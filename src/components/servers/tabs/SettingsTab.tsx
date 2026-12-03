@@ -213,7 +213,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
               <Label htmlFor="s-name">{t("servers.settings.name")}</Label>
               <Input id="s-name" disabled={!editable} {...register("name")} />
               {errors.name && (
-                <p className="text-xs text-red-500">{errors.name.message}</p>
+                <p className="text-xs text-destructive">{errors.name.message}</p>
               )}
             </div>
 
@@ -227,7 +227,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
                 {...register("memory", { valueAsNumber: true })}
               />
               {errors.memory && (
-                <p className="text-xs text-red-500">{errors.memory.message}</p>
+                <p className="text-xs text-destructive">{errors.memory.message}</p>
               )}
             </div>
 
@@ -241,7 +241,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
                 {...register("port", { valueAsNumber: true })}
               />
               {errors.port && (
-                <p className="text-xs text-red-500">{errors.port.message}</p>
+                <p className="text-xs text-destructive">{errors.port.message}</p>
               )}
             </div>
 
@@ -376,9 +376,9 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
       </Card>
 
       {/* Gefahrenzone */}
-      <Card className="border-red-200 dark:border-red-900/50">
+      <Card className="border-destructive/30">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base text-red-600 dark:text-red-400">
+          <CardTitle className="flex items-center gap-2 text-base text-destructive">
             <AlertTriangle className="h-4 w-4" />
             {t("servers.settings.dangerZone")}
           </CardTitle>
@@ -404,13 +404,13 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
               <DialogHeader>
                 <DialogTitle>{t("servers.settings.deleteTitle")}</DialogTitle>
                 <DialogDescription asChild>
-                  <div className="space-y-2 text-sm text-zinc-500 dark:text-zinc-400">
+                  <div className="space-y-2 text-sm text-muted-foreground">
                     <p>{t("servers.settings.deleteDesc")}</p>
-                    <div className="flex items-center gap-2 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-1.5 dark:border-zinc-700 dark:bg-zinc-900">
-                      <span className="flex-1 font-mono text-xs text-zinc-700 dark:text-zinc-300">{server.name}</span>
+                    <div className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-1.5">
+                      <span className="flex-1 font-mono text-xs text-foreground/80">{server.name}</span>
                       <button
                         type="button"
-                        className="shrink-0 text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                        className="shrink-0 text-xs text-muted-foreground hover:text-foreground/80"
                         onClick={() => { navigator.clipboard.writeText(server.name); setDeleteConfirm(server.name); }}
                       >
                         {t("servers.settings.copyPaste")}
@@ -425,7 +425,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
                   onChange={(e) => setDeleteConfirm(e.target.value)}
                   placeholder={server.name}
                   autoFocus
-                  className={deleteConfirm.trim() === server.name.trim() && deleteConfirm.length > 0 ? "border-red-500 pr-8" : ""}
+                  className={deleteConfirm.trim() === server.name.trim() && deleteConfirm.length > 0 ? "border-destructive pr-8" : ""}
                 />
                 {deleteConfirm.trim() === server.name.trim() && deleteConfirm.length > 0 && (
                   <Check className="absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-fade-in text-destructive" />

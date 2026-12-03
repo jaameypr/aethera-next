@@ -2,18 +2,22 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
-  /** Adds hover-lift + elevation transition for clickable/navigational cards. */
+  /** Lifts toward the pointer — for clickable / navigational cards only. */
   interactive?: boolean;
 }
 
+/**
+ * Content-layer panel. A standard material (translucent fill, no backdrop
+ * blur) with a specular top edge — real glass is reserved for navigation
+ * and overlays, per HIG Materials.
+ */
 const Card = React.forwardRef<HTMLDivElement, CardProps>(
   ({ className, interactive = false, ...props }, ref) => (
     <div
       ref={ref}
       className={cn(
-        "rounded-lg border border-border bg-card text-card-foreground shadow-z1",
-        interactive &&
-          "transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:shadow-z2 hover:border-zinc-300 dark:hover:border-zinc-700",
+        "rounded-xl border border-border bg-card text-card-foreground shadow-z1 inset-shadow-edge",
+        interactive && "lift hover:border-foreground/15",
         className,
       )}
       {...props}
@@ -41,7 +45,7 @@ const CardTitle = React.forwardRef<
   <div
     ref={ref}
     className={cn(
-      "text-lg font-semibold leading-none tracking-tight",
+      "text-[1.0625rem] font-semibold leading-tight tracking-tight",
       className,
     )}
     {...props}

@@ -204,7 +204,7 @@ export function ConfigurationTab({ serverId, serverStatus }: ConfigurationTabPro
                 {...register("motd")}
               />
               {errors.motd && (
-                <p className="text-xs text-red-500">{errors.motd.message}</p>
+                <p className="text-xs text-destructive">{errors.motd.message}</p>
               )}
             </div>
 
@@ -220,7 +220,7 @@ export function ConfigurationTab({ serverId, serverStatus }: ConfigurationTabPro
                 {...register("max-players", { valueAsNumber: true })}
               />
               {errors["max-players"] && (
-                <p className="text-xs text-red-500">{errors["max-players"].message}</p>
+                <p className="text-xs text-destructive">{errors["max-players"].message}</p>
               )}
             </div>
 

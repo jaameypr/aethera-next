@@ -22,8 +22,8 @@ function classifyLine(message: string, stream: "stdout" | "stderr"): Severity {
 const SEVERITY_CLASS: Record<Severity, string> = {
   error: "text-destructive",
   warn: "text-warning",
-  trace: "text-muted-foreground/70",
-  normal: "text-zinc-300",
+  trace: "text-muted-foreground",
+  normal: "text-muted-foreground",
 };
 
 export function ServerLogsTab({ serverId }: { serverId: string }) {
@@ -57,7 +57,7 @@ export function ServerLogsTab({ serverId }: { serverId: string }) {
   return (
     <div className="flex h-[600px] flex-col">
       {/* Toolbar */}
-      <div className="flex items-center justify-between border-b border-zinc-200 pb-2 dark:border-zinc-800">
+      <div className="flex items-center justify-between border-b border-border pb-2">
         <div className="flex items-center gap-2">
           <span className="relative flex h-2 w-2">
             {connected && (
@@ -70,13 +70,13 @@ export function ServerLogsTab({ serverId }: { serverId: string }) {
               )}
             />
           </span>
-          <span className="text-sm text-zinc-500">
+          <span className="text-sm text-muted-foreground">
             {t("servers.logs.lines", { count: filtered.length })}
           </span>
           {autoScroll && connected && (
             <span className="text-xs font-medium text-brand">{t("servers.logs.following")}</span>
           )}
-          {error && <span className="text-sm text-red-500">— {error}</span>}
+          {error && <span className="text-sm text-destructive">— {error}</span>}
         </div>
         <div className="flex items-center gap-2">
           {filters.map((f) => (
@@ -100,7 +100,7 @@ export function ServerLogsTab({ serverId }: { serverId: string }) {
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="h-full overflow-y-auto bg-zinc-950 p-3 font-mono text-xs leading-5"
+          className="dark h-full overflow-y-auto bg-well p-3 font-mono text-xs leading-5 text-foreground"
         >
           {filtered.map((entry, i) => {
             const severity = classifyLine(entry.message, entry.stream);
@@ -113,7 +113,7 @@ export function ServerLogsTab({ serverId }: { serverId: string }) {
                   severity === "error" && "border-l-2 border-destructive/60 pl-2 -ml-1",
                 )}
               >
-                <span className="mr-2 text-zinc-600">
+                <span className="mr-2 text-muted-foreground">
                   {new Date(entry.timestamp).toLocaleTimeString()}
                 </span>
                 {entry.message}

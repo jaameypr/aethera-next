@@ -102,7 +102,7 @@ function Bezel({
   return (
     <div
       className={cn(
-        "rounded-[1.75rem] bg-secondary/40 p-1.5 ring-1 ring-black/[0.04] shadow-z2 dark:bg-white/[0.03] dark:ring-white/10",
+        "rounded-[1.75rem] bg-secondary/40 p-1.5 ring-1 ring-border shadow-z2",
         className,
       )}
     >
@@ -209,7 +209,7 @@ function ActionTypeMenu({
           type="button"
           className={cn(
             "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 text-sm transition-colors",
-            "hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background dark:hover:border-zinc-600",
+            "hover:border-input focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
           )}
         >
           <span className={cn(selected.length === 0 && "text-muted-foreground")}>
@@ -748,7 +748,7 @@ export function AuditLogPanel({
                       type="button"
                       disabled={loading}
                       onClick={() => void load(page + 1, false)}
-                      className="group inline-flex items-center gap-3 rounded-full border border-border bg-card py-2 pl-5 pr-2 text-sm font-medium shadow-z1 transition-[transform,box-shadow,border-color] duration-300 hover:border-zinc-300 hover:shadow-z2 active:scale-[0.98] disabled:opacity-60 dark:hover:border-zinc-600"
+                      className="group inline-flex items-center gap-3 rounded-full border border-border bg-card py-2 pl-5 pr-2 text-sm font-medium shadow-z1 transition-[transform,box-shadow,border-color] duration-300 hover:border-input hover:shadow-z2 active:scale-[0.98] disabled:opacity-60"
                       style={{ transitionTimingFunction: SPRING }}
                     >
                       {loading

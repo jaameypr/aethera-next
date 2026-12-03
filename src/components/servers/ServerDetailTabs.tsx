@@ -1,6 +1,23 @@
 "use client";
 
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  Archive,
+  FolderOpen,
+  Gauge,
+  KeyRound,
+  MessageCircle,
+  Puzzle,
+  ScrollText,
+  Settings,
+  SlidersHorizontal,
+  SquareTerminal,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import { useLocale } from "@/context/locale-context";
+import { useMediaQuery } from "@/lib/hooks/use-client-store";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { OverviewTab } from "./tabs/OverviewTab";
 import { ConsoleTab } from "./tabs/ConsoleTab";
@@ -46,45 +63,137 @@ interface Props {
   userPermissions: string[];
 }
 
+type GroupId = "server" | "content" | "game" | "manage";
+
+interface TabDef {
+  value: string;
+  label: string;
+  icon: LucideIcon;
+  group: GroupId;
+  show: boolean;
+}
+
+const GROUP_ORDER: GroupId[] = ["server", "content", "game", "manage"];
+
 export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions }: Props) {
   const { t } = useLocale();
+  const searchParams = useSearchParams();
+  // Radix needs the real orientation for arrow-key navigation; the layout
+  // itself is pure CSS, so nothing shifts when this resolves.
+  const isDesktop = useMediaQuery("(min-width: 1024px)");
   const can = (perm: string) => isOwner || userPermissions.includes(perm);
 
-  const tabs = [
-    { value: "overview",  label: t("servers.tabs.overview"),   show: true },
-    { value: "console",   label: t("servers.tabs.console"),    show: can("server.console") },
-    { value: "logs",      label: t("servers.tabs.logs"),       show: true },
-    { value: "files",     label: t("servers.tabs.files"),      show: can("server.files") },
-    { value: "addons",    label: t("servers.tabs.addons"),     show: can("server.files") },
-    { value: "backups",   label: t("servers.tabs.backups"),    show: can("server.backups") },
-    { value: "config",    label: t("servers.tabs.config"),     show: can("server.settings") },
-    { value: "players",   label: t("servers.tabs.players"),    show: can("server.settings") },
-    { value: "discord",   label: t("servers.tabs.discord"),    show: can("server.settings") },
-    { value: "access",    label: t("servers.tabs.access"),     show: can("server.settings") },
-    { value: "settings",  label: t("servers.tabs.settings"),   show: can("server.settings") },
-  ].filter((tab) => tab.show);
+  // Eleven destinations, sorted into four plain-language groups so the
+  // list can be scanned instead of read.
+  const tabs: TabDef[] = [
+    { value: "overview", label: t("servers.tabs.overview"), icon: Gauge, group: "server", show: true },
+    { value: "console", label: t("servers.tabs.console"), icon: SquareTerminal, group: "server", show: can("server.console") },
+    { value: "logs", label: t("servers.tabs.logs"), icon: ScrollText, group: "server", show: true },
+    { value: "files", label: t("servers.tabs.files"), icon: FolderOpen, group: "content", show: can("server.files") },
+    { value: "addons", label: t("servers.tabs.addons"), icon: Puzzle, group: "content", show: can("server.files") },
+    { value: "backups", label: t("servers.tabs.backups"), icon: Archive, group: "content", show: can("server.backups") },
+    { value: "players", label: t("servers.tabs.players"), icon: Users, group: "game", show: can("server.settings") },
+    { value: "config", label: t("servers.tabs.config"), icon: SlidersHorizontal, group: "game", show: can("server.settings") },
+    { value: "discord", label: t("servers.tabs.discord"), icon: MessageCircle, group: "game", show: can("server.settings") },
+    { value: "access", label: t("servers.tabs.access"), icon: KeyRound, group: "manage", show: can("server.settings") },
+    { value: "settings", label: t("servers.tabs.settings"), icon: Settings, group: "manage", show: can("server.settings") },
+  ].filter((tab) => tab.show) as TabDef[];
 
   const visibleValues = new Set(tabs.map((tab) => tab.value));
   const defaultTab = tabs[0]?.value ?? "overview";
 
+  // The open tab lives in the URL (?tab=console): a reload, a shared link
+  // or the back button returns to the same place.
+  const requested = searchParams.get("tab");
+  const [tab, setTab] = useState(
+    requested && visibleValues.has(requested) ? requested : defaultTab,
+  );
+
+  const onTabChange = (next: string) => {
+    setTab(next);
+    const url = new URL(window.location.href);
+    if (next === defaultTab) url.searchParams.delete("tab");
+    else url.searchParams.set("tab", next);
+    window.history.replaceState(null, "", url);
+  };
+
+  // Phone: the bar scrolls sideways, so keep the open tab in view — a deep
+  // link (?tab=settings) can open one that starts off-screen.
+  const listRef = useRef<HTMLDivElement>(null);
+  const firstRun = useRef(true);
+  useEffect(() => {
+    const list = listRef.current;
+    const active = list?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+    const instant =
+      firstRun.current || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    firstRun.current = false;
+    if (!list || !active || list.scrollWidth <= list.clientWidth) return;
+    const a = active.getBoundingClientRect();
+    const l = list.getBoundingClientRect();
+    list.scrollTo({
+      left: list.scrollLeft + (a.left - l.left) - (l.width - a.width) / 2,
+      behavior: instant ? "auto" : "smooth",
+    });
+  }, [tab]);
+
+  const groups = useMemo(
+    () =>
+      GROUP_ORDER.map((id) => ({
+        id,
+        label: t(`servers.tabGroups.${id}`),
+        tabs: tabs.filter((tab) => tab.group === id),
+      })).filter((g) => g.tabs.length > 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [t, tabs.map((tab) => tab.value).join("|")],
+  );
+
   return (
-    <Tabs defaultValue={defaultTab}>
-      <TabsList className="flex flex-wrap">
-        {tabs.map((tab) => (
-          <TabsTrigger key={tab.value} value={tab.value}>
-            {tab.label}
-          </TabsTrigger>
+    <Tabs
+      value={tab}
+      onValueChange={onTabChange}
+      orientation={isDesktop ? "vertical" : "horizontal"}
+      className="lg:grid lg:grid-cols-[13.5rem_minmax(0,1fr)] lg:items-start lg:gap-8"
+    >
+      {/* Phone: one scrolling bar. Desktop: a grouped rail that stays put. */}
+      <TabsList
+        ref={listRef}
+        bare
+        className="flex gap-1 overflow-x-auto rounded-lg bg-secondary p-1 scrollbar-none lg:sticky lg:top-0 lg:flex-col lg:gap-5 lg:overflow-visible lg:rounded-none lg:bg-transparent lg:p-0"
+      >
+        {groups.map((group) => (
+          <div key={group.id} className="contents lg:flex lg:flex-col lg:gap-0.5">
+            <p
+              role="presentation"
+              className="hidden px-3 pb-1 text-xs font-medium text-muted-foreground lg:block"
+            >
+              {group.label}
+            </p>
+            {group.tabs.map((item) => {
+              const Icon = item.icon;
+              return (
+                <TabsTrigger
+                  key={item.value}
+                  value={item.value}
+                  bare
+                  className="h-9 justify-center px-3.5 lg:h-10 lg:w-full lg:justify-start lg:rounded-lg lg:px-3"
+                >
+                  <Icon />
+                  {item.label}
+                </TabsTrigger>
+              );
+            })}
+          </div>
         ))}
       </TabsList>
 
-      <div className="mt-4">
+      <div className="min-w-0">
         {visibleValues.has("overview") && (
-          <TabsContent value="overview">
+          <TabsContent value="overview" className="lg:mt-0">
             <OverviewTab server={server} projectKey={projectKey} />
           </TabsContent>
         )}
         {visibleValues.has("console") && (
-          <TabsContent value="console">
+          <TabsContent value="console" className="lg:mt-0">
             <ConsoleTab
               serverId={server._id}
               projectKey={projectKey}
@@ -93,17 +202,17 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
           </TabsContent>
         )}
         {visibleValues.has("logs") && (
-          <TabsContent value="logs">
+          <TabsContent value="logs" className="lg:mt-0">
             <ServerLogsTab serverId={server._id} />
           </TabsContent>
         )}
         {visibleValues.has("files") && (
-          <TabsContent value="files">
+          <TabsContent value="files" className="lg:mt-0">
             <ServerFilesTab serverId={server._id} />
           </TabsContent>
         )}
         {visibleValues.has("addons") && (
-          <TabsContent value="addons">
+          <TabsContent value="addons" className="lg:mt-0">
             {(server.serverType === "curseforge" || server.serverType === "modrinth") ? (
               <PackModsTab
                 serverId={server._id}
@@ -115,17 +224,17 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
           </TabsContent>
         )}
         {visibleValues.has("backups") && (
-          <TabsContent value="backups">
+          <TabsContent value="backups" className="lg:mt-0">
             <ServerBackupsTab serverId={server._id} serverName={server.name} />
           </TabsContent>
         )}
         {visibleValues.has("config") && (
-          <TabsContent value="config">
+          <TabsContent value="config" className="lg:mt-0">
             <ConfigurationTab serverId={server._id} serverStatus={server.status} />
           </TabsContent>
         )}
         {visibleValues.has("players") && (
-          <TabsContent value="players">
+          <TabsContent value="players" className="lg:mt-0">
             <PlayersTab
               serverId={server._id}
               serverStatus={server.status}
@@ -134,17 +243,17 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
           </TabsContent>
         )}
         {visibleValues.has("discord") && (
-          <TabsContent value="discord">
+          <TabsContent value="discord" className="lg:mt-0">
             <DiscordTab serverId={server._id} />
           </TabsContent>
         )}
         {visibleValues.has("access") && (
-          <TabsContent value="access">
+          <TabsContent value="access" className="lg:mt-0">
             <ServerAccessTab serverId={server._id} access={server.access} />
           </TabsContent>
         )}
         {visibleValues.has("settings") && (
-          <TabsContent value="settings">
+          <TabsContent value="settings" className="lg:mt-0">
             <SettingsTab server={server} projectKey={projectKey} />
           </TabsContent>
         )}

@@ -184,10 +184,10 @@ export function ModuleDetailPanel({ module: initial }: ModuleDetailPanelProps) {
           {t("admin.moduleDetail.back")}
         </Button>
         <div className="flex-1">
-          <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">
+          <h1 className="text-[1.75rem] font-semibold leading-tight tracking-tight text-foreground">
             {mod.name}
           </h1>
-          <p className="text-sm text-zinc-500">
+          <p className="text-sm text-muted-foreground">
             v{mod.version} · {mod.type} · ID: {mod.moduleId}
           </p>
         </div>
@@ -196,8 +196,8 @@ export function ModuleDetailPanel({ module: initial }: ModuleDetailPanelProps) {
 
       {/* Error message */}
       {mod.errorMessage && (
-        <Card className="border-red-200 dark:border-red-800">
-          <CardContent className="py-3 text-sm text-red-600 dark:text-red-400">
+        <Card className="border-destructive/30">
+          <CardContent className="py-3 text-sm text-destructive">
             {mod.errorMessage}
           </CardContent>
         </Card>
@@ -264,7 +264,7 @@ export function ModuleDetailPanel({ module: initial }: ModuleDetailPanelProps) {
             🔑 {t("admin.moduleDetail.apiKey")}
           </Button>
           {healthStatus && (
-            <span className="flex items-center text-sm text-zinc-500">
+            <span className="flex items-center text-sm text-muted-foreground">
               {healthStatus}
             </span>
           )}
@@ -383,13 +383,13 @@ export function ModuleDetailPanel({ module: initial }: ModuleDetailPanelProps) {
         </CardHeader>
         <CardContent>
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-            <dt className="text-zinc-500">{t("admin.moduleDetail.detailType")}</dt>
+            <dt className="text-muted-foreground">{t("admin.moduleDetail.detailType")}</dt>
             <dd>{mod.type}</dd>
-            <dt className="text-zinc-500">{t("admin.moduleDetail.detailVersion")}</dt>
+            <dt className="text-muted-foreground">{t("admin.moduleDetail.detailVersion")}</dt>
             <dd>{mod.version}</dd>
             {mod.internalUrl && (
               <>
-                <dt className="text-zinc-500">{t("admin.moduleDetail.detailInternalUrl")}</dt>
+                <dt className="text-muted-foreground">{t("admin.moduleDetail.detailInternalUrl")}</dt>
                 <dd className="truncate font-mono text-xs">
                   {mod.internalUrl}
                 </dd>
@@ -397,13 +397,13 @@ export function ModuleDetailPanel({ module: initial }: ModuleDetailPanelProps) {
             )}
             {mod.assignedPort && (
               <>
-                <dt className="text-zinc-500">{t("admin.moduleDetail.detailPort")}</dt>
+                <dt className="text-muted-foreground">{t("admin.moduleDetail.detailPort")}</dt>
                 <dd>{mod.assignedPort}</dd>
               </>
             )}
-            <dt className="text-zinc-500">{t("admin.moduleDetail.detailInstalled")}</dt>
+            <dt className="text-muted-foreground">{t("admin.moduleDetail.detailInstalled")}</dt>
             <dd>{new Date(mod.createdAt).toLocaleString(locale)}</dd>
-            <dt className="text-zinc-500">{t("admin.moduleDetail.detailUpdated")}</dt>
+            <dt className="text-muted-foreground">{t("admin.moduleDetail.detailUpdated")}</dt>
             <dd>{new Date(mod.updatedAt).toLocaleString(locale)}</dd>
           </dl>
         </CardContent>
@@ -454,7 +454,7 @@ export function ModuleDetailPanel({ module: initial }: ModuleDetailPanelProps) {
               {mod.permissions.map((perm) => (
                 <span
                   key={perm}
-                  className="rounded bg-zinc-100 px-2 py-1 font-mono text-xs text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                  className="rounded bg-muted px-2 py-1 font-mono text-xs text-foreground/80"
                 >
                   {perm}
                 </span>
@@ -485,7 +485,7 @@ export function ModuleDetailPanel({ module: initial }: ModuleDetailPanelProps) {
                   <div key={def.key} className="space-y-1">
                     <Label htmlFor={def.key}>{def.label || def.key}</Label>
                     {def.description && (
-                      <p className="text-xs text-zinc-500">{def.description}</p>
+                      <p className="text-xs text-muted-foreground">{def.description}</p>
                     )}
                     <Input
                       id={def.key}

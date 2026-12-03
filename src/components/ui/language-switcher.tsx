@@ -49,7 +49,7 @@ export function LanguageSwitcher({
           size="sm"
           disabled={isPending}
           className={cn(
-            "gap-1.5 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-50",
+            "gap-1.5 text-xs text-muted-foreground hover:text-foreground",
             compact ? "h-8 w-8 p-0 justify-center" : "px-2",
             className,
           )}
@@ -59,7 +59,7 @@ export function LanguageSwitcher({
           {!compact && (
             <>
               <span className="font-medium">{t("common.language")}</span>
-              <span className="font-mono font-bold text-zinc-400 dark:text-zinc-500">
+              <span className="font-mono font-bold text-muted-foreground">
                 {LOCALE_CODES[locale]}
               </span>
               <ChevronRight className="h-3 w-3 opacity-50" />
@@ -75,14 +75,14 @@ export function LanguageSwitcher({
             className={cn(
               "flex items-center gap-2 cursor-pointer",
               l === locale &&
-                "bg-zinc-100 font-semibold text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50",
+                "font-semibold text-foreground",
             )}
           >
             <span className="font-mono text-[11px] font-bold w-6 shrink-0 opacity-60">
               {LOCALE_CODES[l]}
             </span>
             <span className="flex-1">{LOCALE_LABELS[l]}</span>
-            {l === locale && <Check className="h-3.5 w-3.5 shrink-0" />}
+            {l === locale && <Check className="h-3.5 w-3.5 shrink-0 text-brand" />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

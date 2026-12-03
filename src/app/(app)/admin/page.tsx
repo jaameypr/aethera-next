@@ -9,6 +9,7 @@ import { getOrchestrator, getDockerClient } from "@/lib/docker/orchestrator";
 import { listContainers } from "@pruefertit/docker-orchestrator";
 import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 import { getServerT } from "@/lib/i18n/server";
+import { PageHeader } from "@/components/layout/page-header";
 
 export default async function AdminDashboardPage() {
   const session = await requireSession();
@@ -59,13 +60,8 @@ export default async function AdminDashboardPage() {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6">
-      <div className="animate-fade-in">
-        <h1 className="text-2xl font-bold tracking-tight">{t("admin.title")}</h1>
-        <p className="text-sm text-muted-foreground">
-          {t("admin.subtitle")}
-        </p>
-      </div>
+    <div className="space-y-8">
+      <PageHeader title={t("admin.title")} description={t("admin.subtitle")} />
       <AdminDashboardClient data={systemData} />
     </div>
   );

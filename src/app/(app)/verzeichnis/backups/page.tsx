@@ -52,7 +52,7 @@ export default async function BackupsPage() {
           </Link>
         </Button>
         <div>
-          <h1 className="text-2xl font-bold">{t("verzeichnis.backups.title")}</h1>
+          <h1 className="text-[1.75rem] font-semibold leading-tight tracking-tight">{t("verzeichnis.backups.title")}</h1>
           <p className="text-sm text-muted-foreground">
             {t("verzeichnis.backups.allBackups", { count: serialized.length })}
           </p>

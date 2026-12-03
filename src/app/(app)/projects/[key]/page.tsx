@@ -8,6 +8,8 @@ import { connectDB } from "@/lib/db/connection";
 import { ProjectServerSection } from "@/components/projects/ProjectServerSection";
 import { ProjectMembersPanel } from "@/components/projects/ProjectMembersPanel";
 import { DeleteProjectSection } from "@/components/projects/DeleteProjectSection";
+import { PageHeader } from "@/components/layout/page-header";
+import { Badge } from "@/components/ui/badge";
 import { getServerT } from "@/lib/i18n/server";
 
 interface Props {
@@ -41,22 +43,22 @@ export default async function ProjectDetailPage({ params }: Props) {
   const running = servers.filter((s) => s.status === "running");
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="animate-fade-in">
-        <p className="text-sm text-muted-foreground">{t("projects.detail.projectLabel")}</p>
-        <h1 className="text-2xl font-bold">{project.name}</h1>
-        <p className="text-sm text-muted-foreground">
-          <span className="font-mono">{project.key}</span> · {t("projects.detail.serversRunning", {
-            servers: servers.length,
-            running: running.length,
-          })}
-        </p>
-      </div>
+    <div className="space-y-8">
+      <PageHeader
+        title={project.name}
+        badge={
+          <Badge variant="outline" className="font-mono font-medium">
+            {project.key}
+          </Badge>
+        }
+        description={t("projects.detail.serversRunning", {
+          servers: servers.length,
+          running: running.length,
+        })}
+      />
 
-      {/* Main grid: servers (3/4) + members sidebar (1/4) */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_440px]">
-        {/* Left: servers + blueprints */}
+      {/* Servers and blueprints lead; members sit alongside on wide screens. */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_26rem]">
         <ProjectServerSection
           projectKey={key}
           servers={servers.map((s) => ({
@@ -79,7 +81,6 @@ export default async function ProjectDetailPage({ params }: Props) {
           canInitialize={!!canInitialize}
         />
 
-        {/* Right: members sidebar */}
         <aside>
           <ProjectMembersPanel
             projectKey={key}

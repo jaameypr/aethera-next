@@ -141,7 +141,7 @@ export function BackupSelector({
                       ? "border-border opacity-40"
                       : checked
                         ? "border-brand bg-brand text-brand-foreground cursor-pointer"
-                        : "border-border cursor-pointer hover:border-zinc-300 dark:hover:border-zinc-600"
+                        : "border-border cursor-pointer hover:border-input"
                   }`}
                   onClick={() => available && toggleComponent(comp.id)}
                 >

@@ -106,12 +106,12 @@ export function useMetricsStream(serverId: string): UseMetricsStreamResult {
 
 // ── Shared chart config ───────────────────────────────────────────────────────
 
-const TICK_STYLE = { fill: "#a1a1aa", fontSize: 11 };
-const GRID_STROKE = "#3f3f46";
+const TICK_STYLE = { fill: "var(--muted-foreground)", fontSize: 11 };
+const GRID_STROKE = "var(--border)";
 
 // Threshold bands: faint warning 60–80%, faint destructive >80%.
-const WARN_FILL = "#f59e0b"; // warning (amber)
-const DANGER_FILL = "#ef4444"; // destructive (red)
+const WARN_FILL = "var(--warning)"; // warning (amber)
+const DANGER_FILL = "var(--destructive)"; // destructive (red)
 
 function formatTs(v: number): string {
   try {
@@ -139,7 +139,7 @@ function makeGlowDot(color: string, lastIndex: number) {
     return (
       <g>
         <circle cx={cx} cy={cy} r={6} fill={color} opacity={0.25} className="animate-pulse-soft" />
-        <circle cx={cx} cy={cy} r={3} fill={color} stroke="#fff" strokeWidth={1} />
+        <circle cx={cx} cy={cy} r={3} fill={color} stroke="var(--surface)" strokeWidth={1.5} />
       </g>
     );
   }
@@ -155,8 +155,8 @@ export function CpuChart({ points }: { points: MetricsPoint[] }) {
       <ComposedChart data={points} margin={{ top: 4, right: 16, left: 0, bottom: 0 }}>
         <defs>
           <linearGradient id="cpuFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#22c55e" stopOpacity={0.28} />
-            <stop offset="100%" stopColor="#22c55e" stopOpacity={0} />
+            <stop offset="0%" stopColor="var(--brand)" stopOpacity={0.28} />
+            <stop offset="100%" stopColor="var(--brand)" stopOpacity={0} />
           </linearGradient>
         </defs>
         <CartesianGrid strokeDasharray="3 3" stroke={GRID_STROKE} />
@@ -169,9 +169,9 @@ export function CpuChart({ points }: { points: MetricsPoint[] }) {
         />
         <YAxis domain={[0, 100]} unit="%" tick={TICK_STYLE} width={42} />
         <Tooltip
-          contentStyle={{ background: "#18181b", border: "1px solid #3f3f46" }}
-          labelStyle={{ color: "#a1a1aa", fontSize: 11 }}
-          itemStyle={{ color: "#22c55e" }}
+          contentStyle={{ background: "var(--glass-bg-thick)", border: "1px solid var(--glass-border)", borderRadius: 10, backdropFilter: "blur(24px)" }}
+          labelStyle={{ color: "var(--muted-foreground)", fontSize: 11 }}
+          itemStyle={{ color: "var(--brand)" }}
           labelFormatter={(v) => formatTs(v as number)}
           formatter={(v) => [`${(v as number).toFixed(1)}%`, "CPU"]}
         />
@@ -179,10 +179,10 @@ export function CpuChart({ points }: { points: MetricsPoint[] }) {
         <Area
           type="monotone"
           dataKey="cpu"
-          stroke="#22c55e"
+          stroke="var(--brand)"
           strokeWidth={1.5}
           fill="url(#cpuFill)"
-          dot={makeGlowDot("#22c55e", lastIndex)}
+          dot={makeGlowDot("var(--brand)", lastIndex)}
           activeDot={{ r: 4 }}
           isAnimationActive
           animationDuration={300}
@@ -199,12 +199,12 @@ function RamTooltip({ active, payload, label }: TooltipContentProps) {
   if (!active || !payload?.length) return null;
   const pt = payload[0]?.payload as MetricsPoint | undefined;
   return (
-    <div className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs">
-      <p className="mb-1 text-zinc-400">
+    <div className="glass-thick rounded-md px-2.5 py-1.5 text-xs">
+      <p className="mb-1 text-muted-foreground">
         {typeof label === "number" ? formatTs(label) : String(label)}
       </p>
-      <p className="text-blue-400">{pt?.ramPct.toFixed(1)}%</p>
-      <p className="text-zinc-300">{pt?.ramUsedMb.toFixed(0)} MB verwendet</p>
+      <p className="text-info">{pt?.ramPct.toFixed(1)}%</p>
+      <p className="text-muted-foreground">{pt?.ramUsedMb.toFixed(0)} MB verwendet</p>
     </div>
   );
 }
@@ -216,8 +216,8 @@ export function RamChart({ points }: { points: MetricsPoint[] }) {
       <ComposedChart data={points} margin={{ top: 4, right: 16, left: 0, bottom: 0 }}>
         <defs>
           <linearGradient id="ramFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#6366f1" stopOpacity={0.28} />
-            <stop offset="100%" stopColor="#6366f1" stopOpacity={0} />
+            <stop offset="0%" stopColor="var(--info)" stopOpacity={0.28} />
+            <stop offset="100%" stopColor="var(--info)" stopOpacity={0} />
           </linearGradient>
         </defs>
         <CartesianGrid strokeDasharray="3 3" stroke={GRID_STROKE} />
@@ -234,10 +234,10 @@ export function RamChart({ points }: { points: MetricsPoint[] }) {
         <Area
           type="monotone"
           dataKey="ramPct"
-          stroke="#6366f1"
+          stroke="var(--info)"
           strokeWidth={1.5}
           fill="url(#ramFill)"
-          dot={makeGlowDot("#6366f1", lastIndex)}
+          dot={makeGlowDot("var(--info)", lastIndex)}
           activeDot={{ r: 4 }}
           isAnimationActive
           animationDuration={300}

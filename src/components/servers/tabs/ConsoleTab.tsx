@@ -38,8 +38,8 @@ function classifyLine(message: string, stream: "stdout" | "stderr"): Severity {
 const SEVERITY_CLASS: Record<Severity, string> = {
   error: "text-destructive border-l-2 border-destructive/60 pl-2 -ml-2",
   warn: "text-warning",
-  trace: "text-muted-foreground/70",
-  normal: "text-zinc-200",
+  trace: "text-muted-foreground",
+  normal: "text-muted-foreground",
 };
 
 // Split a leading "[HH:MM:SS]" / "HH:MM:SS" timestamp so it can be dimmed.
@@ -167,7 +167,7 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
     <div className="flex h-[600px] flex-col gap-2">
       {/* Toolbar */}
       <div className="flex items-center justify-between">
-        <span className="flex items-center gap-2 text-sm text-zinc-500">
+        <span className="flex items-center gap-2 text-sm text-muted-foreground">
           <span className="relative flex h-2 w-2">
             {isRunning && (
               <span className="absolute inline-flex h-full w-full animate-pulse-ring rounded-full bg-brand opacity-75" />
@@ -198,10 +198,10 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
       {/* Log output */}
       <div
         ref={scrollRef}
-        className="flex-1 overflow-y-auto rounded-md bg-zinc-950 p-3 font-mono text-sm"
+        className="dark flex-1 overflow-y-auto rounded-lg border border-border bg-well p-3 font-mono text-sm text-foreground"
       >
         {lines.length === 0 ? (
-          <span className="text-zinc-500">
+          <span className="text-muted-foreground">
             {loading ? t("servers.console.loadingLogs") : t("servers.console.noLogs")}
           </span>
         ) : (
@@ -216,7 +216,7 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
                   SEVERITY_CLASS[severity],
                 )}
               >
-                {ts && <span className="mr-2 text-zinc-600">{ts}</span>}
+                {ts && <span className="mr-2 text-muted-foreground">{ts}</span>}
                 {rest}
               </div>
             );

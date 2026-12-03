@@ -124,10 +124,10 @@ export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">
+          <h1 className="text-[1.75rem] font-semibold leading-tight tracking-tight text-foreground">
             {t("admin.roles.title")}
           </h1>
-          <p className="text-zinc-500">{t("admin.roles.subtitle")}</p>
+          <p className="text-muted-foreground">{t("admin.roles.subtitle")}</p>
         </div>
         <Button onClick={() => setCreateOpen(true)} className="shadow-z1">
           <Plus className="mr-2 h-4 w-4" />
@@ -151,10 +151,10 @@ export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
               </div>
               <div className="flex-1">
                 <p className="font-medium">{role.name}</p>
-                <p className="text-sm text-zinc-500">
+                <p className="text-sm text-muted-foreground">
                   {role.description || t("admin.roles.noDescription")}
                 </p>
-                <p className="mt-0.5 text-xs text-zinc-400">
+                <p className="mt-0.5 text-xs text-muted-foreground">
                   {t("admin.roles.permissionCount", { count: role.permissions.length })}
                 </p>
                 {role.permissions.length > 0 && (
@@ -168,7 +168,7 @@ export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
                       </span>
                     ))}
                     {role.permissions.length > 6 && (
-                      <span className="text-[11px] text-zinc-400">
+                      <span className="text-[11px] text-muted-foreground">
                         +{role.permissions.length - 6}
                       </span>
                     )}

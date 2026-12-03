@@ -301,7 +301,7 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <p className="text-sm text-zinc-500">{t("servers.backups.count", { count: backups.length })}</p>
+          <p className="text-sm text-muted-foreground">{t("servers.backups.count", { count: backups.length })}</p>
           {capabilities?.async && (
             <Badge variant="secondary" className="text-xs">{t("servers.backups.asyncBadge")}</Badge>
           )}
@@ -324,7 +324,7 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
               <Button
                 size="sm"
                 disabled={isPending}
-                className="rounded-l-none border-l border-l-white/20 px-2"
+                className="rounded-l-none border-l border-l-primary-foreground/20 px-2"
               >
                 <ChevronDown className="h-3.5 w-3.5" />
               </Button>
@@ -401,12 +401,12 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
                   )}
                   {backup.shareUrl && (
                     <div className="flex items-center gap-1 mt-1">
-                      <ExternalLink className="h-3 w-3 text-zinc-400" />
+                      <ExternalLink className="h-3 w-3 text-muted-foreground" />
                       <a
                         href={backup.shareUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="text-xs text-blue-500 hover:underline truncate max-w-[200px]"
+                        className="text-xs text-info hover:underline truncate max-w-[200px]"
                       >
                         {backup.shareUrl}
                       </a>
@@ -492,7 +492,7 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
           </DialogHeader>
 
           <div className="space-y-1 py-2">
-            <div className="flex items-center justify-between pb-2 mb-2 border-b border-zinc-200 dark:border-zinc-800">
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-border">
               <Label className="text-sm font-medium cursor-pointer" onClick={toggleAll}>
                 {t("servers.backups.selectAll")}
               </Label>
@@ -510,21 +510,21 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
                   key={comp.id}
                   className={`flex items-center gap-3 rounded-lg border p-3 cursor-pointer transition-colors ${
                     checked
-                      ? "border-zinc-900 bg-zinc-50 dark:border-zinc-50 dark:bg-zinc-900"
-                      : "border-zinc-200 hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700"
+                      ? "border-brand bg-brand-muted"
+                      : "border-border hover:border-input"
                   }`}
                   onClick={() => toggleComponent(comp.id)}
                 >
                   <div className={`rounded-md p-2 ${
                     checked
-                      ? "bg-zinc-900 text-white dark:bg-zinc-50 dark:text-zinc-900"
-                      : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-muted text-muted-foreground"
                   }`}>
                     <Icon className="h-4 w-4" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium">{comp.label}</p>
-                    <p className="text-xs text-zinc-500">{comp.description}</p>
+                    <p className="text-xs text-muted-foreground">{comp.description}</p>
                   </div>
                   <Checkbox
                     checked={checked}

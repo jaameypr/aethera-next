@@ -223,10 +223,10 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">
+          <h1 className="text-[1.75rem] font-semibold leading-tight tracking-tight text-foreground">
             {t("admin.users.title")}
           </h1>
-          <p className="text-zinc-500">{t("admin.users.subtitle")}</p>
+          <p className="text-muted-foreground">{t("admin.users.subtitle")}</p>
         </div>
         <Button onClick={() => setCreateOpen(true)} className="shadow-z1">
           <Plus className="mr-2 h-4 w-4" />
@@ -237,7 +237,7 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
       {/* Search */}
       {users.length > 0 && (
         <div className="relative max-w-sm">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -270,7 +270,7 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
                   "flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-semibold ring-2 transition-colors",
                   user.enabled
                     ? "bg-brand-muted text-brand ring-brand/40"
-                    : "bg-zinc-100 text-zinc-500 ring-zinc-300 dark:bg-zinc-800 dark:text-zinc-400 dark:ring-zinc-700",
+                    : "bg-muted text-muted-foreground ring-border",
                 )}
               >
                 {initialsOf(user.username)}
@@ -282,7 +282,7 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
                     {user.enabled ? t("admin.users.active") : t("admin.users.disabled")}
                   </StatusBadge>
                 </div>
-                <p className="text-sm text-zinc-500">{user.email}</p>
+                <p className="text-sm text-muted-foreground">{user.email}</p>
                 {user.roles.length > 0 && (
                   <div className="mt-1 flex flex-wrap items-center gap-1">
                     {user.roles.map((role) => (

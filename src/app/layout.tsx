@@ -5,6 +5,7 @@ import { Toaster } from "sonner";
 import { LocaleProvider } from "@/context/locale-context";
 import { ThemeProvider, type Theme } from "@/context/theme-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { MotionProvider } from "@/components/layout/motion-provider";
 import { resolveLocale } from "@/lib/i18n/index";
 import "./globals.css";
 
@@ -22,7 +23,7 @@ const geistMono = localFont({
 
 export const metadata: Metadata = {
   title: "Aethera",
-  description: "Aethera — Project Management Platform",
+  description: "Aethera — run and manage your game servers",
 };
 
 function resolveTheme(raw: string | undefined): Theme {
@@ -49,9 +50,11 @@ export default async function RootLayout({
       >
         <ThemeProvider initialTheme={theme}>
           <LocaleProvider initialLocale={locale}>
-            <TooltipProvider delayDuration={300}>
-              {children}
-            </TooltipProvider>
+            <MotionProvider>
+              <TooltipProvider delayDuration={300}>
+                {children}
+              </TooltipProvider>
+            </MotionProvider>
             <Toaster
               position="bottom-right"
               richColors
@@ -59,7 +62,9 @@ export default async function RootLayout({
               theme={theme}
               toastOptions={{
                 style: {
-                  borderRadius: "0.625rem",
+                  borderRadius: "0.875rem",
+                  backdropFilter: "blur(24px) saturate(175%)",
+                  WebkitBackdropFilter: "blur(24px) saturate(175%)",
                 },
               }}
             />

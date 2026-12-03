@@ -344,7 +344,7 @@ export function ImportBackupDialog({
                   ? "border-brand bg-brand-muted/40 ring-2 ring-brand/40"
                   : file
                     ? "border-brand/60 bg-brand-muted/20"
-                    : "border-input hover:border-zinc-400 dark:hover:border-zinc-600"
+                    : "border-input hover:border-input"
               }`}
               onClick={() => fileRef.current?.click()}
               onDragOver={(e) => {

@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Shield, AlertCircle } from "lucide-react";
 import { motion } from "framer-motion";
 import { useLocale } from "@/context/locale-context";
+import { spring } from "@/lib/motion";
 
 export default function SetupPage() {
   const router = useRouter();
@@ -84,7 +85,7 @@ export default function SetupPage() {
 
   if (checking) {
     return (
-      <Card>
+      <Card className="shadow-none">
         <CardContent className="flex items-center justify-center py-12">
           <p className="animate-pulse-soft text-muted-foreground">{t("auth.setup.checkingStatus")}</p>
         </CardContent>
@@ -101,11 +102,11 @@ export default function SetupPage() {
         show: { transition: { staggerChildren: 0.06, delayChildren: 0.04 } },
       }}
     >
-      <Card className="shadow-z3">
+      <Card className="shadow-none">
         <motion.div
           variants={{
             hidden: { opacity: 0, y: 12 },
-            show: { opacity: 1, y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+            show: { opacity: 1, y: 0, transition: spring.smooth },
           }}
         >
           <CardHeader className="text-center">
@@ -128,7 +129,7 @@ export default function SetupPage() {
             className="space-y-2"
             variants={{
               hidden: { opacity: 0, y: 10 },
-              show: { opacity: 1, y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+              show: { opacity: 1, y: 0, transition: spring.smooth },
             }}
           >
             <Label htmlFor="username">{t("auth.setup.username")}</Label>
@@ -144,7 +145,7 @@ export default function SetupPage() {
             className="space-y-2"
             variants={{
               hidden: { opacity: 0, y: 10 },
-              show: { opacity: 1, y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+              show: { opacity: 1, y: 0, transition: spring.smooth },
             }}
           >
             <Label htmlFor="email">{t("auth.setup.email")}</Label>
@@ -160,7 +161,7 @@ export default function SetupPage() {
             className="space-y-2"
             variants={{
               hidden: { opacity: 0, y: 10 },
-              show: { opacity: 1, y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+              show: { opacity: 1, y: 0, transition: spring.smooth },
             }}
           >
             <Label htmlFor="password">{t("auth.setup.password")}</Label>
@@ -176,7 +177,7 @@ export default function SetupPage() {
             className="space-y-2"
             variants={{
               hidden: { opacity: 0, y: 10 },
-              show: { opacity: 1, y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+              show: { opacity: 1, y: 0, transition: spring.smooth },
             }}
           >
             <Label htmlFor="confirmPassword">{t("auth.setup.confirmPassword")}</Label>

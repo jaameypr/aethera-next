@@ -16,9 +16,11 @@ import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
-import { LogIn, AlertCircle } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { motion } from "framer-motion";
 import { useLocale } from "@/context/locale-context";
+import { spring } from "@/lib/motion";
+import { Logo } from "@/components/layout/logo";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -65,17 +67,15 @@ export default function LoginPage() {
         show: { transition: { staggerChildren: 0.07, delayChildren: 0.04 } },
       }}
     >
-      <Card className="shadow-z3">
+      <Card className="shadow-none">
         <motion.div
           variants={{
             hidden: { opacity: 0, y: 12 },
-            show: { opacity: 1, y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+            show: { opacity: 1, y: 0, transition: spring.smooth },
           }}
         >
           <CardHeader className="text-center">
-            <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-brand text-brand-foreground shadow-glow-brand">
-              <LogIn className="h-6 w-6" />
-            </div>
+            <Logo size={56} priority className="mx-auto mb-2 rounded-2xl shadow-z2" />
             <CardTitle className="text-2xl">
               {process.env.NEXT_PUBLIC_APP_NAME || "Aethera"}
             </CardTitle>
@@ -94,7 +94,7 @@ export default function LoginPage() {
             className="space-y-2"
             variants={{
               hidden: { opacity: 0, y: 10 },
-              show: { opacity: 1, y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+              show: { opacity: 1, y: 0, transition: spring.smooth },
             }}
           >
             <Label htmlFor="usernameOrEmail">{t("auth.login.usernameOrEmail")}</Label>
@@ -111,7 +111,7 @@ export default function LoginPage() {
             className="space-y-2"
             variants={{
               hidden: { opacity: 0, y: 10 },
-              show: { opacity: 1, y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+              show: { opacity: 1, y: 0, transition: spring.smooth },
             }}
           >
             <Label htmlFor="password">{t("auth.login.password")}</Label>
@@ -136,7 +136,6 @@ export default function LoginPage() {
         </CardContent>
         <CardFooter className="flex flex-col gap-3">
           <Button type="submit" variant="brand" className="w-full" disabled={loading}>
-            <LogIn className="mr-2 h-4 w-4" />
             {loading ? t("auth.login.signingIn") : t("auth.login.signIn")}
           </Button>
           <p className="text-center text-sm text-muted-foreground">

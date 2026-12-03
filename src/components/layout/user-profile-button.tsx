@@ -47,22 +47,27 @@ export function UserProfileButton({ user, collapsed }: UserProfileButtonProps) {
           <Button
             variant="ghost"
             className={cn(
-              "w-full justify-start gap-3 transition-colors",
-              collapsed && "justify-center px-0",
+              "h-12 w-full justify-start gap-3 px-2",
+              collapsed && "lg:justify-center lg:px-0",
             )}
           >
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-muted text-xs font-semibold text-brand">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-muted text-xs font-semibold text-brand">
               {initials ?? <User className="h-4 w-4" />}
             </div>
-            {!collapsed && (
-              <div className="flex flex-col items-start text-left">
-                <span className="text-sm font-medium">{user.username}</span>
-                <span className="text-xs text-muted-foreground">{user.email}</span>
-              </div>
-            )}
+            <div
+              className={cn(
+                "flex min-w-0 flex-col items-start text-left",
+                collapsed && "lg:hidden",
+              )}
+            >
+              <span className="max-w-full truncate text-sm font-medium">{user.username}</span>
+              <span className="max-w-full truncate text-xs font-normal text-muted-foreground">
+                {user.email}
+              </span>
+            </div>
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuContent align="start" side="top" className="w-60">
           <DropdownMenuLabel className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-muted text-xs font-semibold text-brand">
               {initials ?? <User className="h-4 w-4" />}

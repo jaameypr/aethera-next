@@ -78,8 +78,8 @@ function useSystemMetrics() {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-const TICK_STYLE = { fill: "#a1a1aa", fontSize: 11 };
-const GRID_STROKE = "#3f3f46";
+const TICK_STYLE = { fill: "var(--muted-foreground)", fontSize: 11 };
+const GRID_STROKE = "var(--border)";
 const WARN_THRESHOLD = 70;
 const CRIT_THRESHOLD = 90;
 
@@ -94,7 +94,7 @@ function formatTs(v: number): string {
 /** Small live/offline indicator pill that mirrors the StatusBadge dot idiom. */
 function ConnectionDot({ connected }: { connected: boolean }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-500">
+    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
       <span className="relative flex h-1.5 w-1.5">
         {connected && (
           <span className="absolute inline-flex h-full w-full animate-pulse-ring rounded-full bg-brand" />
@@ -102,7 +102,7 @@ function ConnectionDot({ connected }: { connected: boolean }) {
         <span
           className={cn(
             "relative inline-flex h-1.5 w-1.5 rounded-full",
-            connected ? "bg-brand" : "bg-zinc-400",
+            connected ? "bg-brand" : "bg-muted-foreground/40",
           )}
         />
       </span>
@@ -116,7 +116,7 @@ interface MetricChartProps {
   points: SystemMetricsPoint[];
   connected: boolean;
   dataKey: "cpuPct" | "ramPct";
-  /** Hex stroke/gradient color. */
+  /** Stroke/gradient colour — a CSS colour or token var(). */
   color: string;
   /** Unique gradient id so the two charts don't collide. */
   gradientId: string;
@@ -140,9 +140,9 @@ function MetricChart({
   const loading = points.length === 0;
   const hot =
     value !== undefined && value >= CRIT_THRESHOLD
-      ? "text-red-500"
+      ? "text-destructive"
       : value !== undefined && value >= WARN_THRESHOLD
-        ? "text-amber-500"
+        ? "text-warning"
         : "";
 
   return (
@@ -150,7 +150,7 @@ function MetricChart({
       <CardHeader className="pb-2">
         <div className="flex items-baseline justify-between">
           <div className="flex items-center gap-2">
-            <CardTitle className="text-sm font-medium text-zinc-500">
+            <CardTitle className="text-sm font-medium text-muted-foreground">
               {title}
             </CardTitle>
             <ConnectionDot connected={connected} />
@@ -188,13 +188,13 @@ function MetricChart({
               <ReferenceArea
                 y1={WARN_THRESHOLD}
                 y2={CRIT_THRESHOLD}
-                fill="#f59e0b"
+                fill="var(--warning)"
                 fillOpacity={0.06}
               />
               <ReferenceArea
                 y1={CRIT_THRESHOLD}
                 y2={100}
-                fill="#ef4444"
+                fill="var(--destructive)"
                 fillOpacity={0.08}
               />
               <CartesianGrid strokeDasharray="3 3" stroke={GRID_STROKE} />
@@ -207,18 +207,18 @@ function MetricChart({
               <YAxis domain={[0, 100]} unit="%" tick={TICK_STYLE} width={38} />
               <Tooltip
                 contentStyle={{
-                  background: "#18181b",
-                  border: "1px solid #3f3f46",
+                  background: "var(--glass-bg-thick)",
+                  border: "1px solid var(--glass-border)",
                   borderRadius: 8,
                 }}
-                labelStyle={{ color: "#a1a1aa", fontSize: 11 }}
+                labelStyle={{ color: "var(--muted-foreground)", fontSize: 11 }}
                 itemStyle={{ color }}
                 labelFormatter={(v) => formatTs(v as number)}
                 formatter={(v) => [`${(v as number).toFixed(1)}%`, tooltipLabel]}
               />
               <ReferenceLine
                 y={CRIT_THRESHOLD}
-                stroke="#ef4444"
+                stroke="var(--destructive)"
                 strokeDasharray="4 4"
                 strokeOpacity={0.5}
               />
@@ -254,7 +254,7 @@ export default function SystemMetricsCharts() {
         points={points}
         connected={connected}
         dataKey="cpuPct"
-        color="#818cf8"
+        color="var(--info)"
         gradientId="sysCpuGradient"
         value={latest?.cpuPct}
         tooltipLabel="CPU"
@@ -264,13 +264,13 @@ export default function SystemMetricsCharts() {
         points={points}
         connected={connected}
         dataKey="ramPct"
-        color="#34d399"
+        color="var(--brand)"
         gradientId="sysRamGradient"
         value={latest?.ramPct}
         tooltipLabel="RAM"
         valueSub={
           latest !== undefined ? (
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-muted-foreground">
               {latest.ramUsedMb.toLocaleString()} /{" "}
               {latest.ramTotalMb.toLocaleString()} MB
             </p>

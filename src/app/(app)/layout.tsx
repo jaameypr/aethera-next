@@ -1,5 +1,6 @@
 export const dynamic = "force-dynamic";
 
+import { Fragment } from "react";
 import { requireSession } from "@/lib/auth/guards";
 import { getUserById } from "@/lib/services/user.service";
 import { listAllRoles } from "@/lib/services/role.service";
@@ -65,15 +66,24 @@ export default async function AppLayout({
   };
 
   return (
-    <AppShell
-      currentUser={currentUser}
-      projects={projects}
-      moduleItems={moduleSidebar}
-      isAdmin={isAdmin}
-      canViewAuditLog={canViewAuditLog}
-    >
-      <TokenRefresher />
-      {children}
-    </AppShell>
+    // The keyed Fragment is deliberate. AppShell is a client component, so it
+    // can still be loading when hydration reaches it and React suspends on it.
+    // Next renders this layout inside a children array, and the React build
+    // vendored by Next 16.1 replays a suspended fiber from such an array
+    // without its place in the useId tree: every id below it (all the Radix
+    // menus in the shell) then differs from the server HTML. The Fragment
+    // takes the array slot, so the shell is an only child and keeps its ids.
+    <Fragment key="shell">
+      <AppShell
+        currentUser={currentUser}
+        projects={projects}
+        moduleItems={moduleSidebar}
+        isAdmin={isAdmin}
+        canViewAuditLog={canViewAuditLog}
+      >
+        <TokenRefresher />
+        {children}
+      </AppShell>
+    </Fragment>
   );
 }
