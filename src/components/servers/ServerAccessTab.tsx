@@ -163,7 +163,7 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
         <CardContent className="space-y-4">
           {/* User search */}
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               className="pl-9"
               placeholder={t("servers.access.searchPlaceholder")}
@@ -173,18 +173,18 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
               autoComplete="off"
             />
             {searching && (
-              <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-zinc-400" />
+              <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
             )}
             {showDropdown && results.length > 0 && (
-              <div className="absolute z-10 mt-1 w-full rounded-md border border-zinc-200 bg-white shadow-md dark:border-zinc-700 dark:bg-zinc-900">
+              <div className="absolute z-10 mt-1 w-full rounded-md border border-border bg-card shadow-md">
                 {results.map((u) => (
                   <button
                     key={u._id}
                     type="button"
                     onClick={() => { setSelected(u); setQuery(u.username); setShowDropdown(false); }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-sm hover:bg-muted"
                   >
-                    <div className="flex h-6 w-6 items-center justify-center rounded-full bg-zinc-200 text-xs font-bold uppercase dark:bg-zinc-700">
+                    <div className="flex h-6 w-6 items-center justify-center rounded-full bg-secondary text-xs font-bold uppercase">
                       {u.username[0]}
                     </div>
                     {u.username}
@@ -196,7 +196,7 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
 
           {/* Permission toggles */}
           <div>
-            <p className="mb-2 text-xs font-medium text-zinc-500 uppercase tracking-wide">{t("servers.access.permissionsLabel")}</p>
+            <p className="mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wide">{t("servers.access.permissionsLabel")}</p>
             <div className="flex flex-wrap gap-2">
               {PERMISSION_OPTIONS.map((opt) => {
                 const active = selectedPerms.includes(opt.value);
@@ -245,7 +245,7 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
               <CardContent className="flex items-center justify-between py-3">
                 <div>
                   <div className="flex items-center gap-2">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-full bg-zinc-200 text-xs font-bold uppercase dark:bg-zinc-700 dark:text-zinc-300">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-full bg-secondary text-xs font-bold uppercase">
                       {entry.username[0]}
                     </div>
                     <p className="font-medium text-sm">{entry.username}</p>

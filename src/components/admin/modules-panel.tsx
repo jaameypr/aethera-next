@@ -193,10 +193,10 @@ export function ModulesPanel({ initialModules }: ModulesPanelProps) {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">
+          <h1 className="text-[1.75rem] font-semibold leading-tight tracking-tight text-foreground">
             {t("admin.modules.title")}
           </h1>
-          <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          <p className="text-sm text-muted-foreground">
             {t("admin.modules.subtitle")}
           </p>
         </div>
@@ -215,7 +215,7 @@ export function ModulesPanel({ initialModules }: ModulesPanelProps) {
 
       {/* Installed modules */}
       <section>
-        <h2 className="mb-4 text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+        <h2 className="mb-4 text-lg font-semibold text-foreground">
           {t("admin.modules.installedCount", { count: modules.length })}
         </h2>
         {modules.length === 0 ? (
@@ -249,7 +249,7 @@ export function ModulesPanel({ initialModules }: ModulesPanelProps) {
                           className={
                             mod.status === "running"
                               ? "h-5 w-5 text-brand"
-                              : "h-5 w-5 text-zinc-500"
+                              : "h-5 w-5 text-muted-foreground"
                           }
                         />
                         <CardTitle className="text-base">
@@ -266,7 +266,7 @@ export function ModulesPanel({ initialModules }: ModulesPanelProps) {
                   </CardHeader>
                   <CardContent>
                     {mod.errorMessage && (
-                      <p className="mb-3 text-xs text-red-600 dark:text-red-400">
+                      <p className="mb-3 text-xs text-destructive">
                         {mod.errorMessage}
                       </p>
                     )}
@@ -354,7 +354,7 @@ export function ModulesPanel({ initialModules }: ModulesPanelProps) {
 
       {/* Available modules from registry */}
       <section>
-        <h2 className="mb-4 text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+        <h2 className="mb-4 text-lg font-semibold text-foreground">
           {t("admin.modules.availableCount", { count: availableModules.length })}
         </h2>
         {catalogLoading ? (
@@ -392,7 +392,7 @@ export function ModulesPanel({ initialModules }: ModulesPanelProps) {
                 <Card key={entry.registry.id} interactive>
                   <CardHeader className="pb-3">
                     <div className="flex items-center gap-2">
-                      <Package className="h-5 w-5 text-zinc-400" />
+                      <Package className="h-5 w-5 text-muted-foreground" />
                       <CardTitle className="text-base">
                         {entry.registry.name}
                       </CardTitle>
@@ -406,14 +406,14 @@ export function ModulesPanel({ initialModules }: ModulesPanelProps) {
                       {entry.registry.tags.map((tag) => (
                         <span
                           key={tag}
-                          className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                          className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
                         >
                           {tag}
                         </span>
                       ))}
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-xs text-zinc-500">
+                      <span className="text-xs text-muted-foreground">
                         v{latest?.version} · {entry.registry.type} ·{" "}
                         {entry.registry.author}
                       </span>

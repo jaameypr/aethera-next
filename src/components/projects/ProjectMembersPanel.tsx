@@ -64,18 +64,18 @@ interface ProjectMembersPanelProps {
 // ---------------------------------------------------------------------------
 
 const ROLE_META: Record<string, { label: string; icon: React.ElementType; color: string; badge: string }> = {
-  admin:   { label: "Admin",   icon: Shield, color: "text-purple-600 dark:text-purple-400", badge: "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400" },
-  manager: { label: "Manager", icon: Wrench, color: "text-blue-600 dark:text-blue-400",     badge: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" },
-  viewer:  { label: "Viewer",  icon: Eye,    color: "text-zinc-500 dark:text-zinc-400",      badge: "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400" },
-  member:  { label: "Manager", icon: Wrench, color: "text-blue-600 dark:text-blue-400",     badge: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" },
+  admin:   { label: "Admin",   icon: Shield, color: "text-info", badge: "bg-info-muted text-info" },
+  manager: { label: "Manager", icon: Wrench, color: "text-info",     badge: "bg-info-muted text-info" },
+  viewer:  { label: "Viewer",  icon: Eye,    color: "text-muted-foreground",      badge: "bg-muted text-muted-foreground" },
+  member:  { label: "Manager", icon: Wrench, color: "text-info",     badge: "bg-info-muted text-info" },
 };
 
 function Avatar({ name, role }: { name: string; role: string }) {
   const colors: Record<string, string> = {
-    admin:   "bg-purple-200 text-purple-800 dark:bg-purple-900 dark:text-purple-300",
-    manager: "bg-blue-200 text-blue-800 dark:bg-blue-900 dark:text-blue-300",
-    member:  "bg-blue-200 text-blue-800 dark:bg-blue-900 dark:text-blue-300",
-    viewer:  "bg-zinc-200 text-zinc-700 dark:bg-zinc-700 dark:text-zinc-300",
+    admin:   "bg-info-muted text-info",
+    manager: "bg-info-muted text-info",
+    member:  "bg-info-muted text-info",
+    viewer:  "bg-secondary text-foreground/80",
   };
   return (
     <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold uppercase ${colors[role] ?? colors.viewer}`}>
@@ -318,7 +318,7 @@ export function ProjectMembersPanel({
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">{t("projects.members.title")}</h2>
         {isAdmin && (
-          <Button size="sm" onClick={() => setInviteOpen(true)}>
+          <Button size="sm" variant="outline" onClick={() => setInviteOpen(true)}>
             <UserPlus className="mr-1.5 h-4 w-4" />
             {t("projects.members.invite")}
           </Button>
@@ -329,12 +329,12 @@ export function ProjectMembersPanel({
         {/* Owner */}
         <Card>
           <CardContent className="flex items-center gap-3 px-4 py-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-800 text-sm font-bold uppercase dark:bg-amber-900/30 dark:text-amber-400">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-warning-muted text-warning text-sm font-bold uppercase">
               {ownerUsername[0]}
             </div>
             <div className="flex-1 min-w-0">
               <p className="truncate font-medium text-sm">{ownerUsername}</p>
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
+              <span className="inline-flex items-center gap-1 rounded-full bg-warning-muted px-2 py-0.5 text-xs font-medium text-warning">
                 <Crown className="h-3 w-3" />
                 {t("projects.members.owner")}
               </span>

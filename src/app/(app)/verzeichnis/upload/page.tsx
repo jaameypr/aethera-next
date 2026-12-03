@@ -96,7 +96,7 @@ export default function UploadPage() {
           </Link>
         </Button>
         <div>
-          <h1 className="text-2xl font-bold">{t("verzeichnis.upload.title")}</h1>
+          <h1 className="text-[1.75rem] font-semibold leading-tight tracking-tight">{t("verzeichnis.upload.title")}</h1>
           <p className="text-sm text-muted-foreground">
             {t("verzeichnis.upload.autoDelete")}
           </p>
@@ -136,7 +136,7 @@ export default function UploadPage() {
                     ? "border-brand bg-brand-muted/40 ring-2 ring-brand/40"
                     : file
                       ? "border-brand/60 bg-brand-muted/20"
-                      : "border-input hover:border-zinc-400 dark:hover:border-zinc-500"
+                      : "border-input hover:border-input"
                 }`}
                 onClick={() => !uploading && inputRef.current?.click()}
                 onDragOver={(e) => {

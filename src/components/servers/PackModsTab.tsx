@@ -119,7 +119,7 @@ function AddAdditionalModPanel({
         </Button>
       </div>
 
-      {lookupError && <p className="text-xs text-red-500">{lookupError}</p>}
+      {lookupError && <p className="text-xs text-destructive">{lookupError}</p>}
 
       {found && (
         <div className="animate-slide-up space-y-2">
@@ -138,7 +138,7 @@ function AddAdditionalModPanel({
           <div className="space-y-1">
             <Label htmlFor="version-pin" className="text-xs">
               {source === "modrinth" ? t("servers.packMods.pinVersion") : t("servers.packMods.pinFile")}{" "}
-              <span className="font-normal text-zinc-400">({t("servers.packMods.optional")})</span>
+              <span className="font-normal text-muted-foreground">({t("servers.packMods.optional")})</span>
             </Label>
             <Input
               id="version-pin"
@@ -236,7 +236,7 @@ function AddExclusionPanel({
           value={token}
           onChange={(e) => setToken(e.target.value)}
         />
-        <p className="text-xs text-zinc-400">
+        <p className="text-xs text-muted-foreground">
           {packType === "modrinth"
             ? t("servers.packMods.modrinthExcludeHelper")
             : t("servers.packMods.cfExcludeHelper")}
@@ -361,7 +361,7 @@ export function PackModsTab({
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
               <CardTitle className="flex items-center gap-2 text-base">
-                <PackageX className="h-4 w-4 text-zinc-500" />
+                <PackageX className="h-4 w-4 text-muted-foreground" />
                 {t("servers.packMods.preinstalled")}
               </CardTitle>
               {!showAddExcl && (
@@ -372,7 +372,7 @@ export function PackModsTab({
               )}
             </CardHeader>
             <CardContent className="space-y-3">
-              <p className="text-xs text-zinc-400">
+              <p className="text-xs text-muted-foreground">
                 {t("servers.packMods.packModsDesc", { source: sourceLabel })}
               </p>
 
@@ -397,14 +397,14 @@ export function PackModsTab({
                     <li key={mod._id} className="-mx-2 flex items-center justify-between rounded-md px-2 py-2 transition-colors hover:bg-accent/60">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <p className={cn("truncate text-sm font-medium text-zinc-500 line-through")}>
+                          <p className={cn("truncate text-sm font-medium text-muted-foreground line-through")}>
                             {mod.displayName}
                           </p>
                           <Badge variant="secondary" className="shrink-0 text-xs">
                             {mod.isOverride ? "Override" : t("servers.packMods.excludedBadge")}
                           </Badge>
                         </div>
-                        <p className="font-mono text-xs text-zinc-400">
+                        <p className="font-mono text-xs text-muted-foreground">
                           {mod.cfExcludeToken ?? mod.filenameToken}
                         </p>
                       </div>
@@ -428,7 +428,7 @@ export function PackModsTab({
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
               <CardTitle className="flex items-center gap-2 text-base">
-                <Package className="h-4 w-4 text-zinc-500" />
+                <Package className="h-4 w-4 text-muted-foreground" />
                 {t("servers.packMods.additional")}
               </CardTitle>
               {!showAddMod && (
@@ -439,7 +439,7 @@ export function PackModsTab({
               )}
             </CardHeader>
             <CardContent className="space-y-3">
-              <p className="text-xs text-zinc-400">
+              <p className="text-xs text-muted-foreground">
                 {t("servers.packMods.additionalDesc", { env: packType === "modrinth" ? "MODRINTH_PROJECTS" : "CURSEFORGE_FILES" })}
               </p>
 
@@ -469,7 +469,7 @@ export function PackModsTab({
                             {t("servers.packMods.additionalBadge")}
                           </Badge>
                         </div>
-                        <p className="font-mono text-xs text-zinc-400">
+                        <p className="font-mono text-xs text-muted-foreground">
                           {mod.slug ?? mod.projectId}
                           {(mod.versionId ?? mod.fileId) ? ` @ ${mod.versionId ?? mod.fileId}` : ""}
                         </p>

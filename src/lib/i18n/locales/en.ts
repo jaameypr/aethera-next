@@ -16,6 +16,19 @@ export const en = {
     projectsSection: "Projects",
     noProjects: "No projects yet",
     soon: "Soon",
+    system: "System",
+    server: "Server",
+    newServer: "New server",
+    search: "Search",
+    searchPlaceholder: "Jump to a page or project",
+    searchEmpty: "Nothing matches “{query}”",
+    searchPages: "Pages",
+    searchHint: "to open",
+    collapse: "Collapse sidebar",
+    expand: "Expand sidebar",
+    openMenu: "Open menu",
+    closeMenu: "Close menu",
+    breadcrumb: "Breadcrumb",
   },
   auth: {
     login: {
@@ -455,6 +468,13 @@ export const en = {
       access: "Access",
       settings: "Settings",
     },
+    tabGroups: {
+      server: "Server",
+      content: "Content",
+      game: "Game",
+      manage: "Manage",
+    },
+    backToProject: "Back to {project}",
     status: {
       running: "Running",
       stopped: "Stopped",

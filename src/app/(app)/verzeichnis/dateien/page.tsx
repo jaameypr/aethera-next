@@ -89,7 +89,7 @@ export default async function DateienPage() {
             </Link>
           </Button>
           <div>
-            <h1 className="text-2xl font-bold">{t("verzeichnis.files.title")}</h1>
+            <h1 className="text-[1.75rem] font-semibold leading-tight tracking-tight">{t("verzeichnis.files.title")}</h1>
             <p className="text-sm text-muted-foreground">
               {files.length === 0
                 ? t("verzeichnis.files.noFiles")

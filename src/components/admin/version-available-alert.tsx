@@ -95,15 +95,15 @@ export function VersionAvailableAlert({ canUpdate }: VersionAvailableAlertProps)
   const latest = status.latest ?? "";
 
   return (
-    <Card className="border-amber-200 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/30">
+    <Card className="border-warning/30 bg-warning-muted">
       <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3">
-          <ArrowUpCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <ArrowUpCircle className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+            <p className="text-sm font-semibold text-warning">
               {t("version.available.title", { version: latest })}
             </p>
-            <p className="text-sm text-amber-800/80 dark:text-amber-200/70">
+            <p className="text-sm text-warning/80">
               {t("version.available.description")}
             </p>
           </div>

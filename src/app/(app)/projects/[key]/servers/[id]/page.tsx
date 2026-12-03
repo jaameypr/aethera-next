@@ -6,6 +6,9 @@ import { canAccessServer, getServerUserContext } from "@/lib/services/server-acc
 import { connectDB } from "@/lib/db/connection";
 import { UserModel } from "@/lib/db/models/user";
 import { ServerDetailTabs } from "@/components/servers/ServerDetailTabs";
+import { PageHeader } from "@/components/layout/page-header";
+import { CrumbLabel } from "@/components/layout/crumbs";
+import { Badge } from "@/components/ui/badge";
 
 interface Props {
   params: Promise<{ key: string; id: string }>;
@@ -72,13 +75,29 @@ export default async function ServerDetailPage({ params }: Props) {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 p-6">
-      <div>
-        <h1 className="text-2xl font-bold">{plain.name}</h1>
-        <p className="text-sm text-zinc-500">
-          {plain.runtime} · {plain.identifier} · Port {plain.port}
-        </p>
-      </div>
+    <div className="space-y-6">
+      {/* Names this server in the top-bar breadcrumb. */}
+      <CrumbLabel segment={plain._id} label={plain.name} />
+
+      <PageHeader
+        title={plain.name}
+        description={
+          <span className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary" className="font-medium">
+              {plain.runtime}
+            </Badge>
+            {plain.version && (
+              <Badge variant="secondary" className="font-medium">
+                {plain.version}
+              </Badge>
+            )}
+            <Badge variant="outline" className="font-mono font-medium">
+              :{plain.port}
+            </Badge>
+            <span className="font-mono text-xs">{plain.identifier}</span>
+          </span>
+        }
+      />
 
       <ServerDetailTabs
         server={plain}

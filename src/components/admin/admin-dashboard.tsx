@@ -67,9 +67,9 @@ function DaemonBadge({
 }) {
   const { t } = useLocale();
   const colors = {
-    connected: "bg-emerald-500",
-    disconnected: "bg-red-500",
-    reconnecting: "bg-amber-500",
+    connected: "bg-brand",
+    disconnected: "bg-destructive",
+    reconnecting: "bg-warning",
   };
   const labels = {
     connected: t("admin.dashboard.daemonConnected"),
@@ -91,9 +91,9 @@ function CircuitBadge({
 }) {
   const { t } = useLocale();
   const colors = {
-    closed: "text-emerald-500",
-    open: "text-red-500",
-    "half-open": "text-amber-500",
+    closed: "text-brand",
+    open: "text-destructive",
+    "half-open": "text-warning",
   };
   const labels = {
     closed: t("admin.dashboard.circuitClosed"),
@@ -127,12 +127,12 @@ function StatCard({
   return (
     <Card interactive className="group animate-slide-up">
       <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-        <CardTitle className="text-sm font-medium text-zinc-500">
+        <CardTitle className="text-sm font-medium text-muted-foreground">
           {title}
         </CardTitle>
         <Icon
           className={cn(
-            "h-4 w-4 text-zinc-400 transition-colors group-hover:text-zinc-500",
+            "h-4 w-4 text-muted-foreground transition-colors group-hover:text-muted-foreground",
             accent && "text-brand group-hover:text-brand",
           )}
         />
@@ -140,7 +140,7 @@ function StatCard({
       <CardContent>
         <p className="text-2xl font-bold tabular-nums">{value}</p>
         {subtitle && (
-          <p className="mt-0.5 text-xs text-zinc-500">{subtitle}</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>
         )}
       </CardContent>
     </Card>
@@ -153,14 +153,14 @@ function StatCard({
 
 function MetricBadge({ value }: { value?: number }) {
   if (value === undefined) {
-    return <span className="text-xs text-zinc-400">—</span>;
+    return <span className="text-xs text-muted-foreground">—</span>;
   }
   const cls =
     value > 80
-      ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-400"
+      ? "bg-destructive-muted text-destructive"
       : value >= 50
-        ? "bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400"
-        : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400";
+        ? "bg-warning-muted text-warning"
+        : "bg-brand-muted text-brand";
   return (
     <span className={cn("inline-flex rounded px-1.5 py-0.5 text-xs font-medium tabular-nums", cls)}>
       {value.toFixed(1)}%
@@ -185,36 +185,36 @@ function ContainerTable({ containers }: { containers: ContainerInfo[] }) {
   }
 
   return (
-    <div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
+    <div className="overflow-x-auto rounded-md border border-border">
       <table className="w-full text-sm">
         <thead>
-          <tr className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900">
-            <th className="px-3 py-2 text-left font-medium text-zinc-500">{t("admin.dashboard.colName")}</th>
-            <th className="px-3 py-2 text-left font-medium text-zinc-500">{t("admin.dashboard.colImage")}</th>
-            <th className="px-3 py-2 text-left font-medium text-zinc-500">{t("admin.dashboard.colStatus")}</th>
-            <th className="px-3 py-2 text-left font-medium text-zinc-500">{t("admin.dashboard.colCpu")}</th>
-            <th className="px-3 py-2 text-left font-medium text-zinc-500">{t("admin.dashboard.colRam")}</th>
-            <th className="px-3 py-2 text-left font-medium text-zinc-500">{t("admin.dashboard.colPorts")}</th>
+          <tr className="border-b border-border bg-muted">
+            <th className="px-3 py-2 text-left font-medium text-muted-foreground">{t("admin.dashboard.colName")}</th>
+            <th className="px-3 py-2 text-left font-medium text-muted-foreground">{t("admin.dashboard.colImage")}</th>
+            <th className="px-3 py-2 text-left font-medium text-muted-foreground">{t("admin.dashboard.colStatus")}</th>
+            <th className="px-3 py-2 text-left font-medium text-muted-foreground">{t("admin.dashboard.colCpu")}</th>
+            <th className="px-3 py-2 text-left font-medium text-muted-foreground">{t("admin.dashboard.colRam")}</th>
+            <th className="px-3 py-2 text-left font-medium text-muted-foreground">{t("admin.dashboard.colPorts")}</th>
           </tr>
         </thead>
         <tbody>
           {containers.map((c) => (
             <tr
               key={c.id}
-              className="border-b border-zinc-100 transition-colors last:border-0 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/40"
+              className="border-b border-border transition-colors last:border-0 hover:bg-muted"
             >
               <td className="px-3 py-2 font-mono text-xs">{c.name}</td>
-              <td className="px-3 py-2 text-zinc-600 dark:text-zinc-400">{c.image}</td>
+              <td className="px-3 py-2 text-muted-foreground">{c.image}</td>
               <td className="px-3 py-2">
                 <span className="inline-flex items-center gap-1.5">
                   <Circle
                     className={cn(
                       "h-2 w-2 fill-current",
                       c.state === "running"
-                        ? "text-emerald-500"
+                        ? "text-brand"
                         : c.state === "exited"
-                          ? "text-zinc-400"
-                          : "text-amber-500",
+                          ? "text-muted-foreground"
+                          : "text-warning",
                     )}
                   />
                   {c.status}
@@ -226,7 +226,7 @@ function ContainerTable({ containers }: { containers: ContainerInfo[] }) {
               <td className="px-3 py-2">
                 <MetricBadge value={c.memPct} />
               </td>
-              <td className="px-3 py-2 font-mono text-xs text-zinc-500">
+              <td className="px-3 py-2 font-mono text-xs text-muted-foreground">
                 {c.ports
                   .filter((p) => p.publicPort)
                   .map((p) => `${p.publicPort}→${p.privatePort}`)
@@ -289,7 +289,7 @@ export function AdminDashboardClient({ data }: { data: SystemData }) {
           value={
             <span className="inline-flex items-baseline gap-1">
               <AnimatedCounter value={systemData.containerCount.running} />
-              <span className="text-zinc-400">/</span>
+              <span className="text-muted-foreground">/</span>
               <AnimatedCounter value={systemData.containerCount.total} />
             </span>
           }
@@ -327,21 +327,21 @@ export function AdminDashboardClient({ data }: { data: SystemData }) {
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-sm text-zinc-500">{t("admin.dashboard.daemon")}</span>
+              <span className="text-sm text-muted-foreground">{t("admin.dashboard.daemon")}</span>
               <DaemonBadge status={systemData.docker.daemon} />
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-sm text-zinc-500">{t("admin.dashboard.circuitBreaker")}</span>
+              <span className="text-sm text-muted-foreground">{t("admin.dashboard.circuitBreaker")}</span>
               <CircuitBadge state={systemData.docker.circuit} />
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-sm text-zinc-500">{t("admin.dashboard.activeStreams")}</span>
+              <span className="text-sm text-muted-foreground">{t("admin.dashboard.activeStreams")}</span>
               <span className="text-sm font-medium">
                 {systemData.docker.activeStreams}
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-sm text-zinc-500">
+              <span className="text-sm text-muted-foreground">
                 {t("admin.dashboard.pendingOps")}
               </span>
               <span className="text-sm font-medium">
@@ -365,25 +365,25 @@ export function AdminDashboardClient({ data }: { data: SystemData }) {
             </CardHeader>
             <CardContent className="space-y-2">
               <div className="flex justify-between text-sm">
-                <span className="text-zinc-500">{t("admin.dashboard.memUsed")}</span>
+                <span className="text-muted-foreground">{t("admin.dashboard.memUsed")}</span>
                 <span className="font-medium">
                   {formatBytes(systemData.memory.used)}
                 </span>
               </div>
-              <div className="h-2 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+              <div className="h-2 overflow-hidden rounded-full bg-secondary">
                 <div
                   className={cn(
                     "h-full rounded-full transition-all",
                     Number(memUsedPct) > 90
-                      ? "bg-red-500"
+                      ? "bg-destructive"
                       : Number(memUsedPct) > 70
-                        ? "bg-amber-500"
-                        : "bg-emerald-500",
+                        ? "bg-warning"
+                        : "bg-brand",
                   )}
                   style={{ width: `${memUsedPct}%` }}
                 />
               </div>
-              <div className="flex justify-between text-xs text-zinc-500">
+              <div className="flex justify-between text-xs text-muted-foreground">
                 <span>{t("admin.dashboard.memFree")}: {formatBytes(systemData.memory.free)}</span>
                 <span>{t("admin.dashboard.memTotal")}: {formatBytes(systemData.memory.total)}</span>
               </div>

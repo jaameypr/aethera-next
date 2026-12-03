@@ -244,7 +244,7 @@ export function ProjectServerSection({
                     <MemoryStick className="h-3.5 w-3.5" />
                     {t("projects.blueprints.maxRam")} {ramLabel(bp.maxRam)}
                   </p>
-                  <p className="text-xs text-muted-foreground/70">{t("projects.servers.blueprintNotInit")}</p>
+                  <p className="text-xs text-muted-foreground">{t("projects.servers.blueprintNotInit")}</p>
                 </div>
                 <div className="flex items-center gap-2">
                   {canInitialize && bp.status === "available" && (

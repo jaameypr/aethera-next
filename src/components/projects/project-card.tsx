@@ -1,16 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { Server, Play, Eye } from "lucide-react";
+import { ChevronRight, Server } from "lucide-react";
 import {
   Card,
   CardHeader,
   CardTitle,
   CardDescription,
   CardContent,
-  CardFooter,
 } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
 
@@ -27,6 +25,10 @@ interface ProjectCardProps {
   servers: ServerSummary[];
 }
 
+/**
+ * The whole card is the link: one large target, no "Open" button to aim
+ * for. A stripe on the leading edge gives the project's health at a glance.
+ */
 export function ProjectCard({
   projectKey,
   name,
@@ -37,9 +39,10 @@ export function ProjectCard({
   const running = servers.filter((s) => s.status === "running").length;
   const total = servers.length;
   const hasError = servers.some((s) => s.status === "error");
+  const allUp = total > 0 && running === total && !hasError;
 
-  // Left "health stripe": emerald when all up, amber when mixed,
-  // destructive when something is errored / all down, muted when no servers.
+  // Health stripe: brand when everything is up, amber when mixed,
+  // destructive when something errored, muted when idle or empty.
   const health =
     total === 0
       ? "bg-border"
@@ -48,92 +51,80 @@ export function ProjectCard({
         : running === total
           ? "bg-brand"
           : running === 0
-            ? "bg-destructive"
+            ? "bg-muted-foreground/40"
             : "bg-warning";
 
   return (
-    <Card interactive className="relative flex flex-col overflow-hidden">
-      <span
-        aria-hidden
-        className={cn(
-          "absolute inset-y-0 left-0 w-1 rounded-l-lg",
-          health,
-          total > 0 && running === total && "animate-pulse-soft",
-        )}
-      />
-      <CardHeader>
-        <CardTitle className="flex items-center justify-between gap-2">
-          <span className="truncate">{name}</span>
-          <span
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium",
-              total > 0 && running === total && !hasError
-                ? "bg-brand-muted text-brand"
-                : "bg-muted text-muted-foreground",
-            )}
-          >
-            <Server className="h-3.5 w-3.5" />
-            <span>
+    <Link
+      href={`/projects/${projectKey}`}
+      className="focus-ring group block h-full rounded-xl"
+    >
+      <Card interactive className="relative flex h-full flex-col overflow-hidden">
+        <span
+          aria-hidden
+          className={cn("absolute inset-y-4 left-0 w-1 rounded-r-full", health)}
+        />
+        <CardHeader className="pb-4">
+          <CardTitle className="flex items-center justify-between gap-2">
+            <span className="truncate">{name}</span>
+            <span
+              className={cn(
+                "flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums",
+                allUp ? "bg-brand-muted text-brand" : "bg-muted text-muted-foreground",
+              )}
+            >
+              <Server className="h-3.5 w-3.5" />
               {running}/{total}
             </span>
-          </span>
-        </CardTitle>
-        {description && (
-          <CardDescription className="truncate">{description}</CardDescription>
-        )}
-        <CardDescription className="font-mono text-xs">{projectKey}</CardDescription>
-      </CardHeader>
+          </CardTitle>
+          <CardDescription className="font-mono text-xs">{projectKey}</CardDescription>
+          {description && (
+            <CardDescription className="line-clamp-2">{description}</CardDescription>
+          )}
+        </CardHeader>
 
-      <CardContent className="flex-1">
-        {servers.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            {t("projects.card.noServers")}
-          </p>
-        ) : (
-          <ul className="space-y-1.5">
-            {servers.slice(0, 5).map((s) => (
-              <li key={s._id} className="flex items-center gap-2 text-sm">
-                <span className="relative flex h-2 w-2 shrink-0">
-                  {s.status === "running" && (
-                    <span className="absolute inline-flex h-full w-full animate-pulse-ring rounded-full bg-brand" />
-                  )}
-                  <span
-                    className={cn(
-                      "relative inline-flex h-2 w-2 rounded-full",
-                      s.status === "running"
-                        ? "bg-brand"
-                        : s.status === "error"
-                          ? "bg-destructive"
-                          : "bg-muted-foreground/50",
+        <CardContent className="flex flex-1 items-end justify-between gap-3">
+          {servers.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {t("projects.card.noServers")}
+            </p>
+          ) : (
+            <ul className="min-w-0 space-y-1.5">
+              {servers.slice(0, 4).map((s) => (
+                <li key={s._id} className="flex items-center gap-2 text-sm">
+                  <span className="relative flex h-2 w-2 shrink-0">
+                    {s.status === "running" && (
+                      <span className="absolute inline-flex h-full w-full animate-pulse-ring rounded-full bg-brand" />
                     )}
-                  />
-                </span>
-                <span className="truncate text-foreground/80">{s.name}</span>
-              </li>
-            ))}
-            {servers.length > 5 && (
-              <li className="text-xs text-muted-foreground">
-                {t("projects.card.more", { count: servers.length - 5 })}
-              </li>
-            )}
-          </ul>
-        )}
-      </CardContent>
-
-      <CardFooter className="gap-2">
-        <Button variant="outline" size="sm" asChild>
-          <Link href={`/projects/${projectKey}`}>
-            <Eye className="mr-1.5 h-3.5 w-3.5" />
-            {t("projects.card.open")}
-          </Link>
-        </Button>
-        {running < total && total > 0 && (
-          <Button variant="secondary" size="sm" disabled>
-            <Play className="mr-1.5 h-3.5 w-3.5" />
-            {t("projects.card.startAll")}
-          </Button>
-        )}
-      </CardFooter>
-    </Card>
+                    <span
+                      className={cn(
+                        "relative inline-flex h-2 w-2 rounded-full",
+                        s.status === "running"
+                          ? "bg-brand"
+                          : s.status === "error"
+                            ? "bg-destructive"
+                            : s.status === "starting" || s.status === "stopping"
+                              ? "bg-warning"
+                              : "bg-muted-foreground/50",
+                      )}
+                    />
+                  </span>
+                  <span className="truncate text-foreground/80">{s.name}</span>
+                </li>
+              ))}
+              {servers.length > 4 && (
+                <li className="text-xs text-muted-foreground">
+                  {t("projects.card.more", { count: servers.length - 4 })}
+                </li>
+              )}
+            </ul>
+          )}
+          <ChevronRight
+            aria-hidden
+            className="spring-snappy h-4 w-4 shrink-0 text-muted-foreground transition-[translate,color] group-hover:translate-x-0.5 group-hover:text-foreground"
+          />
+        </CardContent>
+      </Card>
+    </Link>
   );
 }

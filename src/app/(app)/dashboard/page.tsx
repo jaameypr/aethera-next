@@ -6,17 +6,13 @@ import { listAllRoles } from "@/lib/services/role.service";
 import { checkPermission } from "@/lib/services/permission-check";
 import { hasPermission } from "@/lib/permissions";
 import type { PermissionEntry } from "@/lib/api/types";
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardContent,
-} from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { FolderKanban, Server, Users } from "lucide-react";
 import { ProjectCard } from "@/components/projects/project-card";
 import { CreateProjectDialog } from "@/components/projects/create-project-dialog";
 import { AnimatedCounter } from "@/components/ui/animated-counter";
 import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/layout/page-header";
 import { VersionAvailableAlert } from "@/components/admin/version-available-alert";
 import { getServerT } from "@/lib/i18n/server";
 
@@ -76,67 +72,73 @@ export default async function DashboardPage() {
       value: projects.length,
       icon: FolderKanban,
       description: t("dashboard.stats.projectsDesc", { count: projects.length }),
+      live: false,
     },
     {
       label: t("dashboard.stats.servers"),
       value: totalServers,
       icon: Server,
       description: t("dashboard.stats.serversDesc", { count: runningServers }),
+      live: runningServers > 0,
     },
     {
       label: t("dashboard.stats.members"),
       value: totalMembers,
       icon: Users,
       description: t("dashboard.stats.membersDesc"),
+      live: false,
     },
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="animate-fade-in">
-          <h1 className="text-2xl font-bold text-foreground">
-            {t("dashboard.title")}
-          </h1>
-          <p className="text-muted-foreground">
-            {t("dashboard.welcome", { username: user?.username ?? "User" })}
-          </p>
-        </div>
-        <CreateProjectDialog canCreate={canCreate} />
-      </div>
+    <div className="space-y-8">
+      <PageHeader
+        title={t("dashboard.title")}
+        description={t("dashboard.welcome", { username: user?.username ?? "User" })}
+        actions={<CreateProjectDialog canCreate={canCreate} />}
+      />
 
       {isAdmin && <VersionAvailableAlert canUpdate={canUpdate} />}
 
-      {/* Stats */}
-      <div className="grid gap-4 md:grid-cols-3">
-        {stats.map((stat, i) => {
+      {/* One summary panel instead of three look-alike cards. */}
+      <Card className="grid divide-y divide-border sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        {stats.map((stat) => {
           const Icon = stat.icon;
           return (
-            <Card
-              key={stat.label}
-              interactive
-              className="animate-slide-up [animation-fill-mode:backwards]"
-              style={{ animationDelay: `${i * 70}ms` }}
-            >
-              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                <CardTitle className="text-sm font-medium text-muted-foreground">
-                  {stat.label}
-                </CardTitle>
-                <Icon className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">
-                  <AnimatedCounter value={stat.value} />
-                </div>
-                <p className="text-xs text-muted-foreground">{stat.description}</p>
-              </CardContent>
-            </Card>
+            <div key={stat.label} className="flex items-center gap-4 p-5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+                <Icon className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm text-muted-foreground">{stat.label}</p>
+                <p className="flex items-baseline gap-2">
+                  <span className="text-2xl font-semibold tracking-tight">
+                    <AnimatedCounter value={stat.value} />
+                  </span>
+                  <span
+                    className={
+                      stat.live
+                        ? "flex items-center gap-1.5 text-xs font-medium text-brand"
+                        : "text-xs text-muted-foreground"
+                    }
+                  >
+                    {stat.live && (
+                      <span className="relative flex h-1.5 w-1.5">
+                        <span className="absolute inline-flex h-full w-full animate-pulse-ring rounded-full bg-brand" />
+                        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-brand" />
+                      </span>
+                    )}
+                    {stat.description}
+                  </span>
+                </p>
+              </div>
+            </div>
           );
         })}
-      </div>
+      </Card>
 
-      {/* Projects Grid */}
-      <div>
+      {/* Projects */}
+      <section>
         <h2 className="mb-4 text-lg font-semibold text-foreground">
           {t("dashboard.yourProjects")}
         </h2>
@@ -148,28 +150,23 @@ export default async function DashboardPage() {
             action={<CreateProjectDialog canCreate={canCreate} />}
           />
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {projectsWithServers.map(({ project, servers }, i) => (
-              <div
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {projectsWithServers.map(({ project, servers }) => (
+              <ProjectCard
                 key={project.key}
-                className="animate-slide-up [animation-fill-mode:backwards]"
-                style={{ animationDelay: `${i * 50}ms` }}
-              >
-                <ProjectCard
-                  projectKey={project.key}
-                  name={project.name}
-                  description={project.description}
-                  servers={servers.map((s) => ({
-                    _id: s._id.toString(),
-                    name: s.name,
-                    status: s.status,
-                  }))}
-                />
-              </div>
+                projectKey={project.key}
+                name={project.name}
+                description={project.description}
+                servers={servers.map((s) => ({
+                  _id: s._id.toString(),
+                  name: s.name,
+                  status: s.status,
+                }))}
+              />
             ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

@@ -421,7 +421,7 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
       ))}
 
       {typeConfig.isPack && (
-        <div className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">
+        <div className="space-y-3 rounded-lg border border-border p-4">
           <p className="text-sm font-medium">
             {state.serverType === "curseforge" ? t("servers.create.cfModpack") : t("servers.create.mrModpack")}
           </p>
@@ -434,7 +434,7 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
                   onChange={(e) => dispatch({ type: "SET_PACK_REF", field: "slug", value: e.target.value })} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="d-cf-file">{t("servers.create.cfFileIdLabel")} <span className="text-zinc-400 font-normal">{t("servers.create.optional")}</span></Label>
+                <Label htmlFor="d-cf-file">{t("servers.create.cfFileIdLabel")} <span className="text-muted-foreground font-normal">{t("servers.create.optional")}</span></Label>
                 <Input id="d-cf-file" placeholder={t("servers.create.modrinthIdPlaceholder")} value={state.packReference.fileId ?? ""}
                   onChange={(e) => dispatch({ type: "SET_PACK_REF", field: "fileId", value: e.target.value })} />
               </div>
@@ -449,7 +449,7 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
                   onChange={(e) => dispatch({ type: "SET_PACK_REF", field: "projectId", value: e.target.value })} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="d-mr-ver">{t("servers.create.mrVersionIdLabel")} <span className="text-zinc-400 font-normal">{t("servers.create.optional")}</span></Label>
+                <Label htmlFor="d-mr-ver">{t("servers.create.mrVersionIdLabel")} <span className="text-muted-foreground font-normal">{t("servers.create.optional")}</span></Label>
                 <Input id="d-mr-ver" placeholder={t("servers.create.curseforgeIdPlaceholder")} value={state.packReference.versionId ?? ""}
                   onChange={(e) => dispatch({ type: "SET_PACK_REF", field: "versionId", value: e.target.value })} />
               </div>
@@ -459,7 +459,7 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
                   type="file"
                   accept=".mrpack"
                   disabled={state.packResolving}
-                  className="block w-full text-sm text-zinc-600 file:mr-3 file:rounded-md file:border-0 file:bg-zinc-100 file:px-3 file:py-1.5 file:text-sm disabled:opacity-50 dark:file:bg-zinc-800 dark:text-zinc-400"
+                  className="block w-full text-sm text-muted-foreground file:mr-3 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-sm disabled:opacity-50"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
@@ -501,13 +501,13 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
                 />
                 {state.uploadProgress && (
                   <div className="space-y-1">
-                    <div className="h-2 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                    <div className="h-2 overflow-hidden rounded-full bg-secondary">
                       <div
-                        className="h-full bg-zinc-900 transition-all duration-300 ease-out dark:bg-zinc-100"
+                        className="h-full bg-primary transition-all duration-300 ease-out"
                         style={{ width: `${state.uploadProgress.percent}%` }}
                       />
                     </div>
-                    <p className="text-center text-xs text-zinc-500">
+                    <p className="text-center text-xs text-muted-foreground">
                       {(state.uploadProgress.loaded / 1024 / 1024).toFixed(1)} MB /{" "}
                       {(state.uploadProgress.total / 1024 / 1024).toFixed(1)} MB ({state.uploadProgress.percent}%)
                     </p>
@@ -517,12 +517,12 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
             </div>
           )}
 
-          {state.errors.pack && <p className="text-xs text-red-500">{state.errors.pack}</p>}
+          {state.errors.pack && <p className="text-xs text-destructive">{state.errors.pack}</p>}
 
           {state.packMeta ? (
-            <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm dark:border-emerald-800 dark:bg-emerald-950/40">
-              <p className="font-medium text-emerald-700 dark:text-emerald-400">✓ {state.packMeta.packName}</p>
-              <p className="text-emerald-600 dark:text-emerald-500">MC {state.packMeta.mcVersion} · {state.packMeta.loader}{state.packMeta.loaderVersion ? ` ${state.packMeta.loaderVersion}` : ""}</p>
+            <div className="rounded-md border border-brand/30 bg-brand-muted px-3 py-2 text-sm">
+              <p className="font-medium text-brand">✓ {state.packMeta.packName}</p>
+              <p className="text-brand">MC {state.packMeta.mcVersion} · {state.packMeta.loader}{state.packMeta.loaderVersion ? ` ${state.packMeta.loaderVersion}` : ""}</p>
             </div>
           ) : (
             <Button type="button" variant="outline" size="sm" onClick={handleResolve}
@@ -544,15 +544,15 @@ function StepBasis({ state, dispatch }: { state: WizardState; dispatch: React.Di
       <div className="space-y-1.5">
         <Label htmlFor="w-name">{t("servers.create.serverNameLabel")}</Label>
         <Input id="w-name" value={state.name} onChange={(e) => dispatch({ type: "SET_NAME", value: e.target.value })} placeholder={t("servers.create.namePlaceholder")} autoFocus />
-        {state.errors.name && <p className="text-xs text-red-500">{state.errors.name}</p>}
+        {state.errors.name && <p className="text-xs text-destructive">{state.errors.name}</p>}
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="w-id">{t("servers.create.summaryIdentifier")}</Label>
         <Input id="w-id" value={state.identifier} onChange={(e) => dispatch({ type: "SET_IDENTIFIER", value: e.target.value })} placeholder={t("servers.create.identifierPlaceholder")} className="font-mono" />
-        <p className="text-xs text-zinc-500">{t("servers.create.identifierHint")}</p>
-        {state.errors.identifier && <p className="text-xs text-red-500">{state.errors.identifier}</p>}
+        <p className="text-xs text-muted-foreground">{t("servers.create.identifierHint")}</p>
+        {state.errors.identifier && <p className="text-xs text-destructive">{state.errors.identifier}</p>}
       </div>
-      <div className="border-t border-zinc-200 dark:border-zinc-800 pt-4">
+      <div className="border-t border-border pt-4">
         <BackupSelector selection={state.backupSelection} onSelectionChange={(sel) => dispatch({ type: "SET_BACKUP", selection: sel })} />
       </div>
     </div>
@@ -569,10 +569,10 @@ function StepVersion({ state, dispatch }: { state: WizardState; dispatch: React.
   return (
     <div className="space-y-4">
       {isPack && state.packMeta ? (
-        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 space-y-1 dark:border-emerald-800 dark:bg-emerald-950/40">
-          <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">{t("servers.create.resolvedModpack")}</p>
-          <p className="text-sm text-emerald-600 dark:text-emerald-500">Minecraft {state.packMeta.mcVersion} · {state.packMeta.loader}{state.packMeta.loaderVersion ? ` ${state.packMeta.loaderVersion}` : ""}</p>
-          <p className="text-xs text-zinc-500">{t("servers.create.versionFromPack")}</p>
+        <div className="rounded-md border border-brand/30 bg-brand-muted px-4 py-3 space-y-1">
+          <p className="text-sm font-medium text-brand">{t("servers.create.resolvedModpack")}</p>
+          <p className="text-sm text-brand">Minecraft {state.packMeta.mcVersion} · {state.packMeta.loader}{state.packMeta.loaderVersion ? ` ${state.packMeta.loaderVersion}` : ""}</p>
+          <p className="text-xs text-muted-foreground">{t("servers.create.versionFromPack")}</p>
         </div>
       ) : (
         <div className="space-y-2">
@@ -607,7 +607,7 @@ function StepVersion({ state, dispatch }: { state: WizardState; dispatch: React.
               onChange={(e) => dispatch({ type: "SET_FIELD", field: "version", value: e.target.value })}
               placeholder={t("servers.create.versionPlaceholder")}
             />
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-muted-foreground">
               {state.version === "latest"
                 ? t("servers.create.versionLatestHelp")
                 : t("servers.create.versionEmptyHelp")}
@@ -616,11 +616,11 @@ function StepVersion({ state, dispatch }: { state: WizardState; dispatch: React.
         </div>
       )}
       {typeConfig.hasLoader && !isPack && (
-        <div className="rounded-md border border-zinc-200 dark:border-zinc-700">
+        <div className="rounded-md border border-border">
           <button
             type="button"
             onClick={() => setLoaderOpen((o) => !o)}
-            className="flex w-full items-center justify-between px-3 py-2 text-sm font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+            className="flex w-full items-center justify-between px-3 py-2 text-sm font-medium text-muted-foreground hover:text-foreground"
           >
             <span>{t("servers.create.loaderVersionAdvanced")}</span>
             <svg
@@ -634,7 +634,7 @@ function StepVersion({ state, dispatch }: { state: WizardState; dispatch: React.
             </svg>
           </button>
           {loaderOpen && (
-            <div className="space-y-1.5 border-t border-zinc-200 p-3 dark:border-zinc-700">
+            <div className="space-y-1.5 border-t border-border p-3">
               <Label htmlFor="w-loader-version">{t("servers.create.loaderVersionLabel")}</Label>
               <Input
                 id="w-loader-version"
@@ -642,7 +642,7 @@ function StepVersion({ state, dispatch }: { state: WizardState; dispatch: React.
                 onChange={(e) => dispatch({ type: "SET_FIELD", field: "loaderVersion", value: e.target.value })}
                 placeholder={t("servers.create.loaderVersionPlaceholder")}
               />
-              <p className="text-xs text-zinc-500">{t("servers.create.loaderVersionHelp")}</p>
+              <p className="text-xs text-muted-foreground">{t("servers.create.loaderVersionHelp")}</p>
             </div>
           )}
         </div>
@@ -668,7 +668,7 @@ function StepVersion({ state, dispatch }: { state: WizardState; dispatch: React.
               </button>
             ))}
           </div>
-          <p className="text-xs text-zinc-500">
+          <p className="text-xs text-muted-foreground">
             {isPack && state.packMeta
               ? t("servers.create.javaAutoDetected", { mcVersion: state.packMeta.mcVersion })
               : t("servers.create.javaAutoAdjusted")}
@@ -720,7 +720,7 @@ function StepResources({
           max={state.maxRam}
           step={256}
         />
-        <div className="flex justify-between text-xs text-zinc-500">
+        <div className="flex justify-between text-xs text-muted-foreground">
           <span>512 MB</span>
           <span>
             {state.maxRam >= 1024
@@ -729,7 +729,7 @@ function StepResources({
           </span>
         </div>
         {state.errors.memory && (
-          <p className="text-xs text-red-500">{state.errors.memory}</p>
+          <p className="text-xs text-destructive">{state.errors.memory}</p>
         )}
       </div>
 
@@ -751,7 +751,7 @@ function StepResources({
           max={state.maxCpus ?? undefined}
         />
         {state.maxCpus != null && (
-          <p className="text-xs text-zinc-500">{t("servers.wizard.cpuCoresMax", { max: state.maxCpus })}</p>
+          <p className="text-xs text-muted-foreground">{t("servers.wizard.cpuCoresMax", { max: state.maxCpus })}</p>
         )}
       </div>
 
@@ -812,7 +812,7 @@ function StepResources({
           </p>
         )}
         {state.errors.port && (
-          <p className="text-xs text-red-500">{state.errors.port}</p>
+          <p className="text-xs text-destructive">{state.errors.port}</p>
         )}
       </div>
     </div>
@@ -881,7 +881,7 @@ function StepEinstellungen({
             </div>
           </div>
 
-          <label className="flex items-center gap-3 rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700 cursor-pointer">
+          <label className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 cursor-pointer">
             <Checkbox
               checked={state.whitelist}
               onCheckedChange={(v) =>
@@ -890,7 +890,7 @@ function StepEinstellungen({
             />
             <div>
               <span className="text-sm font-medium">{t("servers.create.whitelistLabel")}</span>
-              <p className="text-xs text-zinc-500">{t("servers.create.whitelistHelp")}</p>
+              <p className="text-xs text-muted-foreground">{t("servers.create.whitelistHelp")}</p>
             </div>
           </label>
         </>
@@ -899,7 +899,7 @@ function StepEinstellungen({
       {showWorld && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
-            <Globe className="h-4 w-4 text-zinc-500" />
+            <Globe className="h-4 w-4 text-muted-foreground" />
             <Label className="text-sm font-semibold">{t("servers.create.summaryWorld")}</Label>
           </div>
 
@@ -943,7 +943,7 @@ function StepEinstellungen({
 
           {state.worldSource === "generate" && (
             <div className="space-y-1.5">
-              <Label htmlFor="w-seed">{t("servers.create.seedLabel")} <span className="text-zinc-400 font-normal">{t("servers.create.seedOptional")}</span></Label>
+              <Label htmlFor="w-seed">{t("servers.create.seedLabel")} <span className="text-muted-foreground font-normal">{t("servers.create.seedOptional")}</span></Label>
               <Input
                 id="w-seed"
                 placeholder={t("servers.create.seedPlaceholder")}
@@ -959,19 +959,19 @@ function StepEinstellungen({
               <input
                 type="file"
                 accept=".zip"
-                className="block w-full text-sm text-zinc-600 file:mr-3 file:rounded-md file:border-0 file:bg-zinc-100 file:px-3 file:py-1.5 file:text-sm file:font-medium dark:file:bg-zinc-800 dark:file:text-zinc-300 dark:text-zinc-400"
+                className="block w-full text-sm text-muted-foreground file:mr-3 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-sm file:font-medium"
                 onChange={(e) =>
                   dispatch({ type: "SET_WORLD_FILE", file: e.target.files?.[0] ?? null })
                 }
               />
               {state.worldImportFile && (
-                <p className="text-xs text-emerald-600">{t("servers.create.fileSelected", { name: state.worldImportFile.name })}</p>
+                <p className="text-xs text-brand">{t("servers.create.fileSelected", { name: state.worldImportFile.name })}</p>
               )}
             </div>
           )}
 
           {state.worldSource === "backup" && (
-            <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-700">
+            <div className="rounded-lg border border-border p-3">
               <BackupSelector
                 selection={state.worldBackupSelection}
                 onSelectionChange={(sel) => dispatch({ type: "SET_WORLD_BACKUP", selection: sel })}
@@ -982,7 +982,7 @@ function StepEinstellungen({
       )}
 
       {!isMinecraft && !showWorld && (
-        <p className="text-sm text-zinc-500">{t("servers.create.noRuntimeSettings")}</p>
+        <p className="text-sm text-muted-foreground">{t("servers.create.noRuntimeSettings")}</p>
       )}
     </div>
   );

@@ -457,7 +457,7 @@ export function PlayersTab({ serverId, serverStatus }: PlayersTabProps) {
               </Button>
             </div>
             {whitelistName.length > 0 && !whitelistValid && (
-              <p className="text-xs text-red-500">
+              <p className="text-xs text-destructive">
                 {t("servers.players.invalidUsername")}
               </p>
             )}
@@ -529,7 +529,7 @@ export function PlayersTab({ serverId, serverStatus }: PlayersTabProps) {
                 aria-label={t("servers.players.level")}
                 value={opLevel}
                 onChange={(e) => setOpLevel(Number(e.target.value))}
-                className="h-10 shrink-0 rounded-md border border-zinc-300 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-950 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:ring-offset-zinc-950 dark:focus:ring-zinc-300"
+                className="h-10 shrink-0 rounded-md border border-input bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {[1, 2, 3, 4].map((lvl) => (
                   <option key={lvl} value={lvl}>
@@ -552,7 +552,7 @@ export function PlayersTab({ serverId, serverStatus }: PlayersTabProps) {
               </Button>
             </div>
             {opName.length > 0 && !opValid && (
-              <p className="text-xs text-red-500">
+              <p className="text-xs text-destructive">
                 {t("servers.players.invalidUsername")}
               </p>
             )}
@@ -583,7 +583,7 @@ export function PlayersTab({ serverId, serverStatus }: PlayersTabProps) {
                     value={entry.level}
                     disabled={opLevelBusy[entry.uuid] ?? false}
                     onChange={(e) => void handleChangeOpLevel(entry, Number(e.target.value))}
-                    className="h-8 shrink-0 rounded-md border border-zinc-300 bg-white px-2 text-xs focus:outline-none focus:ring-2 focus:ring-zinc-950 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:ring-offset-zinc-950 dark:focus:ring-zinc-300"
+                    className="h-8 shrink-0 rounded-md border border-input bg-card px-2 text-xs focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {[1, 2, 3, 4].map((lvl) => (
                       <option key={lvl} value={lvl}>

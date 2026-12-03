@@ -1,15 +1,28 @@
 @import "tailwindcss";
 
 /* ------------------------------------------------------------------ *
- * Aethera design system
+ * Aethera design system — "panes in the aether"
  * ------------------------------------------------------------------ *
- * One source of truth. Semantic color tokens, an elevation staircase
- * and motion tokens are declared here and consumed as Tailwind v4
- * utilities (bg-card, text-muted-foreground, shadow-z2, animate-shimmer …).
- * Runtime theming works because every --color-* maps to a plain CSS var
- * that :root / .dark swap. Never re-hardcode raw palette values in
- * components — reach for a token so polish propagates everywhere.
+ * Two layers, following Apple's Human Interface Guidelines (Materials):
+ *
+ *   functional layer  → real glass (blur + specular edge). Sidebar, top
+ *                       bar, menus, popovers, dialogs, tab bars. Use the
+ *                       `glass`, `glass-thin`, `glass-thick` utilities.
+ *   content layer     → standard materials: translucent fills WITHOUT
+ *                       backdrop blur (bg-card, bg-muted …). The backdrop
+ *                       is already a smooth gradient, so a blur here would
+ *                       cost GPU time and change nothing visible.
+ *
+ * Every colour is a semantic token that :root / .dark swap. Components
+ * never hardcode palette values — reach for a token so a change here
+ * propagates everywhere, and so Reduce Transparency / Increase Contrast
+ * can swap the whole system to opaque surfaces in one place.
+ *
+ * Motion follows HIG Motion: springs for anything that moves, brief and
+ * interruptible, and replaced by cross-fades under Reduce Motion.
  * ------------------------------------------------------------------ */
+
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
   /* Surfaces */
@@ -19,6 +32,13 @@
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
+  /* Opaque surface for things content scrolls underneath (sticky headers). */
+  --color-surface: var(--surface);
+  /* Always-dark well for terminals / log viewers, in both themes. */
+  --color-well: var(--well);
+  /* Recessed fill for inputs and other editable controls. */
+  --color-control: var(--control);
+  --color-well-foreground: var(--well-foreground);
 
   /* Brand / intent */
   --color-primary: var(--primary);
@@ -30,7 +50,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
 
-  /* Aethera signal color — "alive / running / online" */
+  /* Aethera signal colour — "alive / running / online" */
   --color-brand: var(--brand);
   --color-brand-foreground: var(--brand-foreground);
   --color-brand-muted: var(--brand-muted);
@@ -58,185 +78,505 @@
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 
-  /* Radii */
-  --radius-xl: 1rem;
+  /* Radii — one soft scale. Nested shapes stay concentric:
+     inner radius = outer radius − padding. */
+  --radius-sm: 0.375rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --radius-xl: 1.125rem;
+  --radius-2xl: 1.5rem;
 
-  /* Elevation staircase — referenced via shadow-z1 … shadow-z4 */
+  /* Elevation staircase — shadow-z1 … shadow-z4 */
   --shadow-z1: var(--elevation-1);
   --shadow-z2: var(--elevation-2);
   --shadow-z3: var(--elevation-3);
   --shadow-z4: var(--elevation-4);
   --shadow-glow-brand: var(--elevation-glow-brand);
+  /* Specular top edge — pairs with any shadow-z*: `shadow-z1 inset-shadow-edge`. */
+  --inset-shadow-edge: inset 0 1px 0 0 var(--glass-highlight);
 
-  /* Motion tokens — shared rhythm for every animation in the app */
-  --animate-in: enter 0.2s ease-out;
-  --animate-out: exit 0.15s ease-in;
-  --animate-fade-in: fade-in 0.25s ease-out both;
-  --animate-slide-up: slide-up 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* Easing. The spring curves are sampled from Apple's spring model
+     (perceptual duration + bounce); each has a matching settle time in
+     the `spring-*` utilities below — always use them as a pair. */
+  --ease-ios: var(--curve-ios);
+  --ease-spring-smooth: var(--curve-spring-smooth);
+  --ease-spring-snappy: var(--curve-spring-snappy);
+  --ease-spring-bouncy: var(--curve-spring-bouncy);
+}
+
+/* Animation tokens are NOT inlined, so Reduce Motion can swap them below. */
+@theme {
+  --animate-in: pop-in 0.42s var(--curve-spring-snappy) both;
+  --animate-out: pop-out 0.16s cubic-bezier(0.4, 0, 1, 1) both;
+  --animate-fade-in: fade-in 0.24s ease-out both;
+  --animate-fade-out: fade-out 0.16s ease-in both;
+  --animate-slide-up: rise-in 0.52s var(--curve-spring-smooth) both;
+  --animate-sheet-in: sheet-in 0.52s var(--curve-spring-smooth) both;
+  --animate-sheet-out: sheet-out 0.22s cubic-bezier(0.4, 0, 1, 1) both;
   --animate-shimmer: shimmer 1.6s ease-in-out infinite;
-  --animate-pulse-ring: pulse-ring 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  --animate-pulse-ring: pulse-ring 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
   --animate-pulse-soft: pulse-soft 2.4s ease-in-out infinite;
   --animate-shake: shake 0.4s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
   --animate-glow: glow 2s ease-in-out infinite;
 }
 
 /* ---------------------------------------------------------------- */
-/* Light theme (default)                                            */
+/* Light theme — daylight aether                                    */
 /* ---------------------------------------------------------------- */
 :root {
-  --background: #ffffff;
-  --foreground: #09090b;
+  color-scheme: light;
 
-  --card: #ffffff;
-  --card-foreground: #09090b;
-  --popover: #ffffff;
-  --popover-foreground: #09090b;
+  /* Motion curves (theme-independent). */
+  --curve-ios: cubic-bezier(0.32, 0.72, 0, 1);
+  --curve-spring-smooth: linear(0, 0.0439, 0.1422, 0.2608, 0.3805, 0.4914, 0.5889, 0.6717, 0.7405, 0.7966, 0.8416, 0.8774, 0.9056, 0.9276, 0.9447, 0.958, 0.9681, 0.9759, 0.9818, 0.9863, 0.9897, 0.9923, 0.9942, 0.9957, 0.9968, 0.9976, 0.9982, 0.9987, 1);
+  --curve-spring-snappy: linear(0, 0.0411, 0.1377, 0.2595, 0.3869, 0.508, 0.6162, 0.7088, 0.7851, 0.8461, 0.8935, 0.9294, 0.9558, 0.9746, 0.9876, 0.9962, 1.0015, 1.0045, 1.0059, 1.0063, 1.006, 1.0054, 1.0047, 1.0039, 1.0031, 1.0024, 1.0018, 1.0014, 1);
+  --curve-spring-bouncy: linear(0, 0.0567, 0.189, 0.3528, 0.5182, 0.6674, 0.7913, 0.8872, 0.9563, 1.0021, 1.0293, 1.0425, 1.046, 1.0432, 1.0371, 1.0295, 1.0219, 1.0151, 1.0095, 1.0051, 1.0019, 0.9999, 0.9986, 0.998, 0.9979, 0.998, 0.9983, 0.9987, 1);
 
-  --primary: #18181b;
-  --primary-foreground: #fafafa;
-  --secondary: #f4f4f5;
-  --secondary-foreground: #18181b;
-  --muted: #f4f4f5;
-  --muted-foreground: #71717a;
-  --accent: #f4f4f5;
-  --accent-foreground: #18181b;
+  --background: #edf1f8;
+  --foreground: #0d1424;
 
-  --brand: #059669;
+  /* Backdrop light fields (see body::before). */
+  --field-1: rgb(167 139 250 / 0.3);
+  --field-2: rgb(56 189 248 / 0.26);
+  --field-3: rgb(52 211 153 / 0.2);
+
+  /* Content-layer materials (translucent, no blur). */
+  --card: rgb(255 255 255 / 0.68);
+  --card-foreground: #0d1424;
+  --popover: rgb(250 251 254 / 0.8);
+  --popover-foreground: #0d1424;
+  --surface: #f7f9fc;
+  --control: rgb(255 255 255 / 0.72);
+  --well: #0b1020;
+  --well-foreground: #dfe6f5;
+
+  --primary: #101828;
+  --primary-foreground: #f8fafc;
+  --secondary: rgb(15 23 42 / 0.06);
+  --secondary-foreground: #101828;
+  --muted: rgb(15 23 42 / 0.045);
+  --muted-foreground: #556079;
+  --accent: rgb(15 23 42 / 0.07);
+  --accent-foreground: #0d1424;
+
+  --brand: #047857;
   --brand-foreground: #ffffff;
-  --brand-muted: #d1fae5;
+  --brand-muted: rgb(16 185 129 / 0.16);
 
-  --success: #16a34a;
+  --success: #15803d;
   --success-foreground: #ffffff;
-  --success-muted: #dcfce7;
-  --warning: #d97706;
+  --success-muted: rgb(34 197 94 / 0.16);
+  --warning: #b45309;
   --warning-foreground: #ffffff;
-  --warning-muted: #fef3c7;
-  --info: #2563eb;
+  --warning-muted: rgb(245 158 11 / 0.18);
+  --info: #1d4ed8;
   --info-foreground: #ffffff;
-  --info-muted: #dbeafe;
-  --destructive: #dc2626;
-  --destructive-foreground: #fafafa;
-  --destructive-muted: #fee2e2;
+  --info-muted: rgb(59 130 246 / 0.14);
+  --destructive: #c81e1e;
+  --destructive-foreground: #ffffff;
+  --destructive-muted: rgb(239 68 68 / 0.13);
 
-  --border: #e4e4e7;
-  --input: #d4d4d8;
-  --ring: #10b981;
+  --border: rgb(15 23 42 / 0.1);
+  --input: rgb(15 23 42 / 0.18);
+  --ring: #059669;
 
-  --elevation-1: 0 1px 2px 0 rgb(24 24 27 / 0.06), 0 1px 1px -1px rgb(24 24 27 / 0.04);
-  --elevation-2: 0 4px 12px -2px rgb(24 24 27 / 0.10), 0 2px 4px -2px rgb(24 24 27 / 0.06);
-  --elevation-3: 0 12px 28px -8px rgb(24 24 27 / 0.16), 0 4px 10px -4px rgb(24 24 27 / 0.08);
-  --elevation-4: 0 24px 56px -12px rgb(24 24 27 / 0.24), 0 8px 16px -8px rgb(24 24 27 / 0.12);
-  --elevation-glow-brand: 0 0 0 1px rgb(16 185 129 / 0.30), 0 8px 24px -6px rgb(16 185 129 / 0.35);
+  /* Functional-layer glass. */
+  --glass-bg: rgb(255 255 255 / 0.56);
+  --glass-bg-thin: rgb(255 255 255 / 0.42);
+  --glass-bg-thick: rgb(252 253 255 / 0.8);
+  --glass-border: rgb(255 255 255 / 0.75);
+  --glass-highlight: rgb(255 255 255 / 0.95);
+  --glass-shadow: 0 10px 36px -10px rgb(30 41 82 / 0.22), 0 0 0 1px rgb(15 23 42 / 0.05);
+  --glass-shadow-raised: 0 28px 70px -18px rgb(30 41 82 / 0.38), 0 0 0 1px rgb(15 23 42 / 0.06);
+  --glass-blur: 24px;
+  --glass-saturate: 175%;
+  --scrim: rgb(15 23 42 / 0.28);
 
-  --scrollbar-thumb: #d4d4d8;
-  --scrollbar-thumb-hover: #a1a1aa;
+  --elevation-1: 0 1px 2px 0 rgb(30 41 82 / 0.06), 0 1px 1px -1px rgb(30 41 82 / 0.04);
+  --elevation-2: 0 6px 16px -4px rgb(30 41 82 / 0.12), 0 2px 4px -2px rgb(30 41 82 / 0.06);
+  --elevation-3: 0 14px 32px -10px rgb(30 41 82 / 0.2), 0 4px 10px -4px rgb(30 41 82 / 0.08);
+  --elevation-4: 0 28px 64px -16px rgb(30 41 82 / 0.3), 0 8px 16px -8px rgb(30 41 82 / 0.12);
+  --elevation-glow-brand: 0 0 0 1px rgb(16 185 129 / 0.3), 0 8px 24px -6px rgb(16 185 129 / 0.4);
+
+  --scrollbar-thumb: rgb(15 23 42 / 0.18);
+  --scrollbar-thumb-hover: rgb(15 23 42 / 0.32);
 }
 
-@custom-variant dark (&:where(.dark, .dark *));
-
 /* ---------------------------------------------------------------- */
-/* Dark theme                                                       */
+/* Dark theme — night aether                                        */
 /* ---------------------------------------------------------------- */
 .dark {
-  --background: #09090b;
-  --foreground: #fafafa;
+  color-scheme: dark;
 
-  --card: #161619;
-  --card-foreground: #fafafa;
-  --popover: #161619;
-  --popover-foreground: #fafafa;
+  --background: #090d1a;
+  --foreground: #eef2fb;
 
-  --primary: #fafafa;
-  --primary-foreground: #18181b;
-  --secondary: #27272a;
-  --secondary-foreground: #fafafa;
-  --muted: #1f1f23;
-  --muted-foreground: #a1a1aa;
-  --accent: #27272a;
-  --accent-foreground: #fafafa;
+  --field-1: rgb(124 58 237 / 0.3);
+  --field-2: rgb(14 165 233 / 0.16);
+  --field-3: rgb(16 185 129 / 0.12);
 
-  --brand: #10b981;
-  --brand-foreground: #022c22;
-  --brand-muted: #064e3b;
+  --card: rgb(255 255 255 / 0.05);
+  --card-foreground: #eef2fb;
+  --popover: rgb(22 28 48 / 0.8);
+  --popover-foreground: #eef2fb;
+  --surface: #121829;
+  --control: rgb(4 7 16 / 0.35);
+  --well: #05070f;
+  --well-foreground: #dfe6f5;
 
-  --success: #22c55e;
+  --primary: #f1f4fb;
+  --primary-foreground: #0c1222;
+  --secondary: rgb(255 255 255 / 0.08);
+  --secondary-foreground: #eef2fb;
+  --muted: rgb(255 255 255 / 0.055);
+  --muted-foreground: #9ba6bd;
+  --accent: rgb(255 255 255 / 0.09);
+  --accent-foreground: #eef2fb;
+
+  --brand: #34d399;
+  --brand-foreground: #03221a;
+  --brand-muted: rgb(52 211 153 / 0.16);
+
+  --success: #4ade80;
   --success-foreground: #052e16;
-  --success-muted: #064e3b;
-  --warning: #f59e0b;
-  --warning-foreground: #451a03;
-  --warning-muted: #422006;
-  --info: #3b82f6;
+  --success-muted: rgb(74 222 128 / 0.15);
+  --warning: #fbbf24;
+  --warning-foreground: #3a1d02;
+  --warning-muted: rgb(251 191 36 / 0.15);
+  --info: #8fb0ff;
   --info-foreground: #0a1a33;
-  --info-muted: #1e3a8a;
-  --destructive: #ef4444;
-  --destructive-foreground: #fef2f2;
-  --destructive-muted: #450a0a;
+  --info-muted: rgb(96 140 255 / 0.18);
+  --destructive: #fb7185;
+  --destructive-foreground: #2a060c;
+  --destructive-muted: rgb(251 113 133 / 0.15);
 
-  --border: #27272a;
-  --input: #3f3f46;
-  --ring: #10b981;
+  --border: rgb(255 255 255 / 0.1);
+  --input: rgb(255 255 255 / 0.17);
+  --ring: #34d399;
 
-  --elevation-1: 0 1px 2px 0 rgb(0 0 0 / 0.40);
-  --elevation-2: 0 4px 14px -2px rgb(0 0 0 / 0.55), 0 2px 4px -2px rgb(0 0 0 / 0.40);
-  --elevation-3: 0 14px 32px -10px rgb(0 0 0 / 0.65), 0 4px 10px -4px rgb(0 0 0 / 0.50);
-  --elevation-4: 0 28px 60px -14px rgb(0 0 0 / 0.75), 0 10px 18px -8px rgb(0 0 0 / 0.55);
-  --elevation-glow-brand: 0 0 0 1px rgb(16 185 129 / 0.40), 0 10px 30px -6px rgb(16 185 129 / 0.45);
+  --glass-bg: rgb(20 26 46 / 0.55);
+  --glass-bg-thin: rgb(20 26 46 / 0.4);
+  --glass-bg-thick: rgb(22 28 50 / 0.78);
+  --glass-border: rgb(255 255 255 / 0.11);
+  --glass-highlight: rgb(255 255 255 / 0.14);
+  --glass-shadow: 0 12px 40px -10px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(0 0 0 / 0.3);
+  --glass-shadow-raised: 0 32px 80px -18px rgb(0 0 0 / 0.75), 0 0 0 1px rgb(0 0 0 / 0.35);
+  --scrim: rgb(2 4 12 / 0.55);
 
-  --scrollbar-thumb: #3f3f46;
-  --scrollbar-thumb-hover: #52525b;
-}
+  --elevation-1: 0 1px 2px 0 rgb(0 0 0 / 0.35);
+  --elevation-2: 0 6px 18px -4px rgb(0 0 0 / 0.5), 0 2px 4px -2px rgb(0 0 0 / 0.35);
+  --elevation-3: 0 16px 36px -10px rgb(0 0 0 / 0.6), 0 4px 10px -4px rgb(0 0 0 / 0.45);
+  --elevation-4: 0 30px 70px -16px rgb(0 0 0 / 0.72), 0 10px 18px -8px rgb(0 0 0 / 0.5);
+  --elevation-glow-brand: 0 0 0 1px rgb(52 211 153 / 0.4), 0 10px 30px -6px rgb(52 211 153 / 0.4);
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-sans), system-ui, sans-serif;
-}
-
-/* Smooth theme cross-fade — enabled only after first paint (see theme-context)
-   so the initial server-rendered theme never animates in. */
-.theme-transitions-enabled,
-.theme-transitions-enabled *,
-.theme-transitions-enabled *::before,
-.theme-transitions-enabled *::after {
-  transition-property: background-color, border-color, color, fill, stroke, box-shadow;
-  transition-duration: 220ms;
-  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  --scrollbar-thumb: rgb(255 255 255 / 0.16);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 0.3);
 }
 
-/* Refined scrollbars — premium, unobtrusive. */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-*::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-*::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb);
-  border-radius: 9999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-thumb-hover);
+/* ---------------------------------------------------------------- */
+/* Accessibility: Reduce Transparency / Increase Contrast           */
+/* Glass and translucent materials collapse to opaque surfaces.     */
+/* ---------------------------------------------------------------- */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root {
+    --card: #ffffff;
+    --control: #ffffff;
+    --popover: #ffffff;
+    --secondary: #e3e8f2;
+    --muted: #e9edf5;
+    --accent: #dde3ef;
+    --glass-bg: #f7f9fc;
+    --glass-bg-thin: #f7f9fc;
+    --glass-bg-thick: #ffffff;
+    --glass-blur: 0px;
+    --glass-saturate: 100%;
+    --field-1: transparent;
+    --field-2: transparent;
+    --field-3: transparent;
+  }
+  .dark {
+    --card: #141a2c;
+    --control: #0d1322;
+    --popover: #171e33;
+    --secondary: #1e2640;
+    --muted: #1a2138;
+    --accent: #232c48;
+    --glass-bg: #121829;
+    --glass-bg-thin: #121829;
+    --glass-bg-thick: #171e33;
+  }
 }
 
-/* Tabular figures for live numbers / metrics / timers — kills layout jitter. */
+@media (prefers-contrast: more) {
+  :root {
+    --border: rgb(15 23 42 / 0.45);
+    --input: rgb(15 23 42 / 0.6);
+    --muted-foreground: #334155;
+    --glass-border: rgb(15 23 42 / 0.45);
+  }
+  .dark {
+    --border: rgb(255 255 255 / 0.45);
+    --input: rgb(255 255 255 / 0.6);
+    --muted-foreground: #cbd5e1;
+    --glass-border: rgb(255 255 255 / 0.45);
+  }
+}
+
+/* ---------------------------------------------------------------- */
+/* Base                                                             */
+/* ---------------------------------------------------------------- */
+@layer base {
+  *,
+  ::before,
+  ::after,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--border);
+  }
+
+  html {
+    background: var(--background);
+  }
+
+  body {
+    color: var(--foreground);
+    font-family: var(--font-sans), system-ui, sans-serif;
+    font-feature-settings: "ss01", "cv11";
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* The aether: a fixed field of soft light that every pane floats over.
+     Fixed pseudo-element instead of background-attachment so scrolling
+     never repaints it. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(60rem 42rem at 8% -8%, var(--field-1), transparent 62%),
+      radial-gradient(52rem 46rem at 104% 18%, var(--field-2), transparent 60%),
+      radial-gradient(56rem 40rem at 46% 112%, var(--field-3), transparent 62%),
+      var(--background);
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--brand) 32%, transparent);
+  }
+
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+}
+
+/* ---------------------------------------------------------------- */
+/* Glass — functional layer only                                    */
+/* ---------------------------------------------------------------- */
+@utility glass {
+  background-color: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1px 0 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+/* Bars: thinner so content reads through while it scrolls underneath. */
+@utility glass-thin {
+  background-color: var(--glass-bg-thin);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1px 0 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+/* Text-heavy overlays (dialogs, menus, popovers): thicker for legibility. */
+@utility glass-thick {
+  background-color: var(--glass-bg-thick);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    var(--glass-shadow-raised),
+    inset 0 1px 0 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 1.4)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(calc(var(--glass-blur) * 1.4)) saturate(var(--glass-saturate));
+}
+
+/* Content-layer panel: standard material + a hairline specular edge. */
+@utility material {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  box-shadow:
+    var(--elevation-1),
+    inset 0 1px 0 0 var(--glass-highlight);
+}
+
+/* Scrim behind modal surfaces. */
+@utility scrim {
+  background-color: var(--scrim);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --glass-bg: #f7f9fc;
+    --glass-bg-thin: #f7f9fc;
+    --glass-bg-thick: #ffffff;
+  }
+  .dark {
+    --glass-bg: #121829;
+    --glass-bg-thin: #121829;
+    --glass-bg-thick: #171e33;
+  }
+}
+
+/* ---------------------------------------------------------------- */
+/* Motion utilities                                                 */
+/* ---------------------------------------------------------------- */
+/* Spring transitions: curve + its settle time, always together. */
+@utility spring-smooth {
+  transition-timing-function: var(--curve-spring-smooth);
+  transition-duration: 515ms;
+}
+@utility spring-snappy {
+  transition-timing-function: var(--curve-spring-snappy);
+  transition-duration: 420ms;
+}
+@utility spring-bouncy {
+  transition-timing-function: var(--curve-spring-bouncy);
+  transition-duration: 655ms;
+}
+
+/* Direct-manipulation feedback: the control gives under the pointer the
+   instant it is pressed and springs back on release. */
+@utility press {
+  transition-property: transform, background-color, border-color, color, box-shadow, opacity, filter;
+  transition-timing-function: var(--curve-spring-snappy);
+  transition-duration: 420ms;
+  @media (prefers-reduced-motion: no-preference) {
+    &:active:not(:disabled) {
+      transform: scale(0.97);
+      transition-duration: 90ms;
+      transition-timing-function: ease-out;
+    }
+  }
+}
+
+/* Navigational surfaces lift toward the pointer. Hover-capable only. */
+@utility lift {
+  transition-property: transform, box-shadow, border-color, background-color;
+  transition-timing-function: var(--curve-spring-snappy);
+  transition-duration: 420ms;
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    &:hover {
+      transform: translateY(-2px);
+      box-shadow:
+        var(--elevation-3),
+        inset 0 1px 0 0 var(--glass-highlight);
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    &:active {
+      transform: translateY(0) scale(0.99);
+      transition-duration: 90ms;
+    }
+  }
+}
+
+/* Keyboard focus: one ring everywhere, no offset (offsets paint a solid
+   halo that breaks on translucent surfaces). */
+@utility focus-ring {
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+/* Scroll-edge effect: content dissolves as it slides under a glass bar. */
+@utility scroll-fade-top {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 1.25rem);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 1.25rem);
+}
+
+/* Smooth theme cross-fade — enabled only after first paint (see
+   theme-context) so the server-rendered theme never animates in. */
+.theme-transitions-enabled body,
+.theme-transitions-enabled body::before {
+  transition:
+    background-color 320ms ease,
+    color 320ms ease;
+}
+
+/* Refined scrollbars. In the base layer so a utility (scrollbar-none) can
+   still switch them off — unlayered rules would win over every utility. */
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+}
+
+/* A strip that scrolls by touch / wheel without showing a bar. */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Tabular figures for live numbers / metrics / timers. */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Touch: HIG minimum hit target is 44×44pt. */
+@media (pointer: coarse) {
+  button,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  a[href] {
+    min-height: 44px;
+  }
+  /* Inline text links stay inline. */
+  p a[href],
+  span a[href],
+  li a[href] {
+    min-height: 0;
+  }
 }
 
 /* ---------------------------------------------------------------- */
 /* Keyframes                                                        */
 /* ---------------------------------------------------------------- */
-@keyframes enter {
+/* Overlays grow out of their trigger: Radix sets the transform origin. */
+@keyframes pop-in {
   from {
     opacity: 0;
-    transform: scale(0.96);
+    transform: scale(0.94);
   }
   to {
     opacity: 1;
@@ -244,14 +584,14 @@ body {
   }
 }
 
-@keyframes exit {
+@keyframes pop-out {
   from {
     opacity: 1;
     transform: scale(1);
   }
   to {
     opacity: 0;
-    transform: scale(0.96);
+    transform: scale(0.97);
   }
 }
 
@@ -264,14 +604,51 @@ body {
   }
 }
 
-@keyframes slide-up {
+@keyframes fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes rise-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+/* Centered modal sheet. Uses the individual `translate`/`scale`
+   properties so it composes with Tailwind's centering translate. */
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+    translate: -50% calc(-50% + 14px);
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    translate: -50% -50%;
+  }
+}
+
+@keyframes sheet-out {
+  from {
+    opacity: 1;
+    scale: 1;
+    translate: -50% -50%;
+  }
+  to {
+    opacity: 0;
+    scale: 0.97;
+    translate: -50% calc(-50% + 6px);
   }
 }
 
@@ -291,11 +668,11 @@ body {
     opacity: 0.7;
   }
   70% {
-    transform: scale(1.7);
+    transform: scale(2);
     opacity: 0;
   }
   100% {
-    transform: scale(1.7);
+    transform: scale(2);
     opacity: 0;
   }
 }
@@ -341,15 +718,30 @@ body {
 }
 
 /* ---------------------------------------------------------------- */
-/* Accessibility — honor reduced-motion everywhere                  */
+/* Accessibility: Reduce Motion                                     */
+/* HIG: replace x/y/z movement and scaling with cross-fades, stop   */
+/* automatic and repeating animation, keep the feedback itself.     */
 /* ---------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
+  :root {
+    --animate-in: fade-in 0.18s ease-out both;
+    --animate-out: fade-out 0.12s ease-in both;
+    --animate-slide-up: fade-in 0.18s ease-out both;
+    --animate-sheet-in: fade-in 0.18s ease-out both;
+    --animate-sheet-out: fade-out 0.12s ease-in both;
+    --animate-shimmer: none;
+    --animate-pulse-ring: none;
+    --animate-pulse-soft: none;
+    --animate-shake: none;
+    --animate-glow: none;
+  }
+
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+    transition-property: color, background-color, border-color, opacity, box-shadow, outline-color !important;
+    transition-duration: 120ms !important;
+    transition-timing-function: ease-out !important;
   }
 }

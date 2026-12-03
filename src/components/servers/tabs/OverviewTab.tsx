@@ -33,15 +33,15 @@ import { useLocale } from "@/context/locale-context";
 
 const STATUS_STYLES: Record<string, string> = {
   running:
-    "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400",
+    "bg-brand-muted text-brand",
   stopped:
-    "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400",
+    "bg-muted text-muted-foreground",
   starting:
-    "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+    "bg-warning-muted text-warning",
   stopping:
-    "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
+    "bg-warning-muted text-warning",
   error:
-    "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
+    "bg-destructive-muted text-destructive",
 };
 
 // Hero status dot: core colour + whether the surrounding ring pulses ("alive").
@@ -49,7 +49,7 @@ const STATUS_DOT: Record<string, { core: string; pulse: boolean; glow: boolean }
   running: { core: "bg-brand", pulse: true, glow: true },
   starting: { core: "bg-warning", pulse: true, glow: false },
   stopping: { core: "bg-warning", pulse: true, glow: false },
-  stopped: { core: "bg-muted-foreground", pulse: false, glow: false },
+  stopped: { core: "bg-muted-foreground/60", pulse: false, glow: false },
   error: { core: "bg-destructive", pulse: false, glow: false },
 };
 
@@ -368,7 +368,7 @@ export function OverviewTab({ server }: OverviewTabProps) {
                   <Button
                     size="sm"
                     variant="destructive"
-                    className="rounded-l-none border-l border-red-700 px-2"
+                    className="rounded-l-none border-l border-white/25 px-2"
                     disabled={isTransitional || !isRunning}
                   >
                     <ChevronDown className="h-4 w-4" />
@@ -387,7 +387,7 @@ export function OverviewTab({ server }: OverviewTabProps) {
             {withReason(
               <Button
                 size="sm"
-                className="bg-amber-500 text-white hover:bg-amber-600"
+                variant="outline"
                 onClick={() => handleAction("recreate", t("servers.overview.restartToast"), "stopping", { recreate: true })}
                 disabled={isTransitional || !isRunning}
               >
@@ -413,7 +413,7 @@ export function OverviewTab({ server }: OverviewTabProps) {
         {info.map((item) => (
           <Card key={item.label}>
             <CardHeader className="pb-1 pt-3">
-              <CardTitle className="text-xs font-medium text-zinc-500">
+              <CardTitle className="text-xs font-medium text-muted-foreground">
                 {item.label}
               </CardTitle>
             </CardHeader>
@@ -439,17 +439,17 @@ export function OverviewTab({ server }: OverviewTabProps) {
           </CardHeader>
           <CardContent className="space-y-1 pb-3">
             <div className="flex items-center gap-2 text-xs">
-              <span className="w-28 shrink-0 text-zinc-500">{t("servers.overview.containerId")}</span>
-              <span className="break-all font-mono text-zinc-800 dark:text-zinc-200">
+              <span className="w-28 shrink-0 text-muted-foreground">{t("servers.overview.containerId")}</span>
+              <span className="break-all font-mono text-foreground">
                 {server.containerId.slice(0, 12)}
               </span>
             </div>
             {server.containerStatus && (
               <div className="flex items-center gap-2 text-xs">
-                <span className="w-28 shrink-0 text-zinc-500">
+                <span className="w-28 shrink-0 text-muted-foreground">
                   {t("servers.overview.containerStatus")}
                 </span>
-                <span className="font-mono text-zinc-800 dark:text-zinc-200">
+                <span className="font-mono text-foreground">
                   {server.containerStatus}
                 </span>
               </div>

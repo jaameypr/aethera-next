@@ -285,7 +285,7 @@ export function ServerAddonsTab({
         supportsToggle={true}
       />
       {!supportsMods && !supportsPlugins && (
-        <p className="col-span-full text-sm text-zinc-500">
+        <p className="col-span-full text-sm text-muted-foreground">
           {t("servers.addons.modsPluginsUnavailable", { modLoader: modLoader ?? "Vanilla" })}
         </p>
       )}

@@ -6,6 +6,7 @@ import { FolderGit2 } from "lucide-react";
 import { ProjectCard } from "@/components/projects/project-card";
 import { CreateProjectDialog } from "@/components/projects/create-project-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/layout/page-header";
 import { getServerT } from "@/lib/i18n/server";
 
 export default async function ProjectsPage() {
@@ -31,18 +32,16 @@ export default async function ProjectsPage() {
   );
 
   return (
-    <div className="space-y-6">
-      <div className="flex animate-fade-in items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">{t("projects.title")}</h1>
-          <p className="text-sm text-muted-foreground">
-            {projects.length === 0
-              ? t("projects.noProjectsDesc")
-              : t("projects.subtitle", { count: projects.length })}
-          </p>
-        </div>
-        <CreateProjectDialog canCreate={canCreate} />
-      </div>
+    <div className="space-y-8">
+      <PageHeader
+        title={t("projects.title")}
+        description={
+          projects.length === 0
+            ? t("projects.noProjectsDesc")
+            : t("projects.subtitle", { count: projects.length })
+        }
+        actions={<CreateProjectDialog canCreate={canCreate} />}
+      />
 
       {projectsWithServers.length === 0 ? (
         <EmptyState
@@ -52,22 +51,15 @@ export default async function ProjectsPage() {
           action={<CreateProjectDialog canCreate={canCreate} />}
         />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {projectsWithServers.map(({ project, servers }, i) => (
-            <div
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {projectsWithServers.map(({ project, servers }) => (
+            <ProjectCard
               key={project.key}
-              className="animate-slide-up"
-              style={{
-                animationDelay: `${Math.min(i, 8) * 50}ms`,
-                animationFillMode: "backwards",
-              }}
-            >
-              <ProjectCard
-                projectKey={project.key}
-                name={project.name}
-                servers={servers}
-              />
-            </div>
+              projectKey={project.key}
+              name={project.name}
+              description={project.description}
+              servers={servers}
+            />
           ))}
         </div>
       )}

@@ -315,7 +315,7 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
   if (loading) {
     return (
       <div className="flex h-[600px] gap-4">
-        <div className="w-72 shrink-0 space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
+        <div className="w-72 shrink-0 space-y-2 rounded-md border border-border p-3">
           {Array.from({ length: 8 }).map((_, i) => (
             <div
               key={i}
@@ -327,7 +327,7 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
             </div>
           ))}
         </div>
-        <div className="flex flex-1 items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800">
+        <div className="flex flex-1 items-center justify-center rounded-md border border-border">
           <span className="sr-only">{t("servers.files.loading")}</span>
         </div>
       </div>
@@ -398,8 +398,8 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
           }
         }}
       >
-        <div className="flex items-center justify-between border-b border-zinc-200 p-2 dark:border-zinc-800">
-          <span className="text-xs font-medium text-zinc-500">{t("servers.files.header")}</span>
+        <div className="flex items-center justify-between border-b border-border p-2">
+          <span className="text-xs font-medium text-muted-foreground">{t("servers.files.header")}</span>
           <label title={t("servers.files.uploadToRoot")}>
             <input
               type="file"
@@ -416,9 +416,9 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
         </div>
 
         {/* Search bar */}
-        <div className="border-b border-zinc-200 px-2 py-1.5 dark:border-zinc-800">
+        <div className="border-b border-border px-2 py-1.5">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -428,7 +428,7 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
             {search && (
               <button
                 onClick={() => setSearch("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-muted-foreground"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -440,7 +440,7 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
           {searchResults ? (
             /* ── Search results (flat list) ── */
             searchResults.length === 0 ? (
-              <p className="px-2 py-4 text-center text-xs text-zinc-400">{t("servers.files.noResults")}</p>
+              <p className="px-2 py-4 text-center text-xs text-muted-foreground">{t("servers.files.noResults")}</p>
             ) : (
               searchResults.map((node) => (
                 <SearchResultRow
@@ -494,7 +494,7 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
       </div>
 
       {/* Editor panel */}
-      <div className="flex flex-1 flex-col overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800">
+      <div className="flex flex-1 flex-col overflow-hidden rounded-md border border-border">
         {selectedFile ? (
           <>
             <div className="flex items-center justify-between border-b border-border px-3 py-2">
@@ -520,7 +520,7 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
             <textarea
               value={fileContent}
               onChange={(e) => setFileContent(e.target.value)}
-              className="flex-1 resize-none bg-zinc-950 p-3 font-mono text-sm text-zinc-200 outline-none"
+              className="dark flex-1 resize-none bg-well p-3 font-mono text-sm text-foreground outline-none"
               spellCheck={false}
             />
           </>
@@ -546,7 +546,7 @@ function HighlightMatch({ text, query }: { text: string; query: string }) {
   return (
     <>
       {text.slice(0, idx)}
-      <mark className="rounded bg-yellow-200 px-0 dark:bg-yellow-700">{text.slice(idx, idx + query.length)}</mark>
+      <mark className="rounded bg-warning-muted px-0">{text.slice(idx, idx + query.length)}</mark>
       {text.slice(idx + query.length)}
     </>
   );
@@ -574,23 +574,23 @@ function SearchResultRow({
         <div className="group flex items-center">
           <button
             className={cn(
-              "flex flex-1 items-center gap-1.5 rounded px-1 py-1 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800",
-              !node.isDirectory && selectedFile === node.path && "bg-zinc-200 dark:bg-zinc-800",
+              "flex flex-1 items-center gap-1.5 rounded px-1 py-1 text-left text-sm hover:bg-muted",
+              !node.isDirectory && selectedFile === node.path && "bg-secondary",
             )}
             onClick={() => { if (!node.isDirectory) onSelect(node.path); }}
           >
             {node.isDirectory
-              ? <Folder className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-              : <FileTypeIcon name={node.name} className="h-3.5 w-3.5 shrink-0 text-zinc-400" />}
-            <span className="truncate text-zinc-700 dark:text-zinc-300">
+              ? <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              : <FileTypeIcon name={node.name} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+            <span className="truncate text-foreground/80">
               <HighlightMatch text={node.name} query={search} />
             </span>
-            <span className="ml-auto shrink-0 truncate text-xs text-zinc-400" title={node.path}>
+            <span className="ml-auto shrink-0 truncate text-xs text-muted-foreground" title={node.path}>
               {node.path.includes("/") ? node.path.split("/").slice(0, -1).join("/") : ""}
             </span>
           </button>
           <button
-            className="mr-1 hidden rounded p-0.5 text-zinc-400 hover:text-red-500 group-hover:block"
+            className="mr-1 hidden rounded p-0.5 text-muted-foreground hover:text-destructive group-hover:block"
             onClick={() => onDelete(node.path, node.isDirectory)}
           >
             <Trash2 className="h-3 w-3" />
@@ -604,7 +604,7 @@ function SearchResultRow({
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem
-          className="text-red-600 focus:text-red-600 dark:text-red-400 dark:focus:text-red-400"
+          className="text-destructive focus:text-destructive"
           onClick={() => onDelete(node.path, node.isDirectory)}
         >
           <Trash2 />
@@ -671,23 +671,23 @@ function TreeNode({
                   e.dataTransfer.effectAllowed = "move";
                 }}
                 className={cn(
-                  "flex flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800",
+                  "flex flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm hover:bg-muted",
                 )}
                 style={{ paddingLeft: `${depth * 12 + 4}px` }}
                 onClick={() => setOpen(!open)}
               >
                 <ChevronRight
                   className={cn(
-                    "h-3 w-3 shrink-0 text-zinc-400 transition-transform duration-200 ease-out",
+                    "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-200 ease-out",
                     open && "rotate-90",
                   )}
                 />
                 {open ? (
                   <FolderOpen className="h-3.5 w-3.5 shrink-0 text-brand" />
                 ) : (
-                  <Folder className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 )}
-                <span className="truncate text-zinc-700 dark:text-zinc-300">{node.name}</span>
+                <span className="truncate text-foreground/80">{node.name}</span>
                 {isDragTarget && (
                   <span className="ml-auto flex shrink-0 items-center gap-1 text-xs font-medium text-brand">
                     <Upload className="h-3 w-3" />
@@ -696,7 +696,7 @@ function TreeNode({
                 )}
               </button>
               <button
-                className="mr-1 hidden rounded p-0.5 text-zinc-400 hover:text-red-500 group-hover:block"
+                className="mr-1 hidden rounded p-0.5 text-muted-foreground hover:text-destructive group-hover:block"
                 onClick={(e) => { e.stopPropagation(); onDelete(node.path, true); }}
               >
                 <Trash2 className="h-3 w-3" />
@@ -727,7 +727,7 @@ function TreeNode({
           </ContextMenuItem>
           <ContextMenuSeparator />
           {/* Custom label-based item so the file picker opens correctly */}
-          <label className="flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800">
+          <label className="flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors hover:bg-muted">
             <Upload className="h-4 w-4 shrink-0" />
             {t("servers.files.uploadHere")}
             <input
@@ -739,7 +739,7 @@ function TreeNode({
           </label>
           <ContextMenuSeparator />
           <ContextMenuItem
-            className="text-red-600 focus:text-red-600 dark:text-red-400 dark:focus:text-red-400"
+            className="text-destructive focus:text-destructive"
             onClick={() => onDelete(node.path, true)}
           >
             <Trash2 />
@@ -761,17 +761,17 @@ function TreeNode({
               e.dataTransfer.effectAllowed = "move";
             }}
             className={cn(
-              "flex flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800",
-              selectedFile === node.path && "bg-zinc-200 dark:bg-zinc-800",
+              "flex flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm hover:bg-muted",
+              selectedFile === node.path && "bg-secondary",
             )}
             style={{ paddingLeft: `${depth * 12 + 16}px` }}
             onClick={() => onSelect(node.path)}
           >
-            <FileTypeIcon name={node.name} className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-            <span className="truncate text-zinc-700 dark:text-zinc-300">{node.name}</span>
+            <FileTypeIcon name={node.name} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate text-foreground/80">{node.name}</span>
           </button>
           <button
-            className="mr-1 hidden rounded p-0.5 text-zinc-400 hover:text-red-500 group-hover:block"
+            className="mr-1 hidden rounded p-0.5 text-muted-foreground hover:text-destructive group-hover:block"
             onClick={() => onDelete(node.path, false)}
           >
             <Trash2 className="h-3 w-3" />
@@ -785,7 +785,7 @@ function TreeNode({
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem
-          className="text-red-600 focus:text-red-600 dark:text-red-400 dark:focus:text-red-400"
+          className="text-destructive focus:text-destructive"
           onClick={() => onDelete(node.path, false)}
         >
           <Trash2 />

@@ -291,7 +291,7 @@ export function DiscordTab({ serverId }: Props) {
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2 text-sm text-zinc-500 py-8">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground py-8">
         <Loader2 className="h-4 w-4 animate-spin" />
         {t("servers.discord.loading")}
       </div>
@@ -300,13 +300,13 @@ export function DiscordTab({ serverId }: Props) {
 
   if (moduleAvailable === false) {
     return (
-      <Card className="border-zinc-800">
+      <Card>
         <CardContent className="pt-6">
           <div className="flex items-start gap-3">
-            <MessageCircle className="h-8 w-8 text-zinc-400 mt-1 shrink-0" />
+            <MessageCircle className="h-8 w-8 text-muted-foreground mt-1 shrink-0" />
             <div>
               <h3 className="font-semibold">{t("servers.discord.notInstalled")}</h3>
-              <p className="text-sm text-zinc-400 mt-1">
+              <p className="text-sm text-muted-foreground mt-1">
                 {t("servers.discord.notInstalledDesc")}
               </p>
             </div>
@@ -324,7 +324,7 @@ export function DiscordTab({ serverId }: Props) {
     <div className="space-y-6">
 
       {/* ---- Bot Setup ---- */}
-      <Card className="border-zinc-800">
+      <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Bot className="h-4 w-4" />
@@ -344,12 +344,12 @@ export function DiscordTab({ serverId }: Props) {
                     {t("servers.discord.inviteBot")}
                   </a>
                 </Button>
-                <span className="text-xs text-zinc-500">
+                <span className="text-xs text-muted-foreground">
                   {t("servers.discord.inviteRequires")}
                 </span>
               </>
             ) : (
-              <p className="text-sm text-zinc-500">
+              <p className="text-sm text-muted-foreground">
                 {t("servers.discord.inviteUnavailable")}
               </p>
             )}
@@ -370,7 +370,7 @@ export function DiscordTab({ serverId }: Props) {
               </Button>
             </div>
             {guilds.length === 0 ? (
-              <p className="text-sm text-zinc-500">
+              <p className="text-sm text-muted-foreground">
                 {t("servers.discord.noGuilds")}
               </p>
             ) : (
@@ -414,9 +414,9 @@ export function DiscordTab({ serverId }: Props) {
             channelsLoading={channelsLoading}
             onChange={(patch) => updateChannelConfig("playerChat", patch)}
             warning={
-              <div className="flex items-start gap-2 rounded border border-yellow-700 bg-yellow-950/40 p-3">
-                <TriangleAlert className="h-4 w-4 text-yellow-500 mt-0.5 shrink-0" />
-                <p className="text-xs text-yellow-300">
+              <div className="flex items-start gap-2 rounded border border-warning/30 bg-warning-muted p-3">
+                <TriangleAlert className="h-4 w-4 text-warning mt-0.5 shrink-0" />
+                <p className="text-xs text-warning">
                   {t("servers.discord.playerChatWarning")}
                 </p>
               </div>
@@ -433,9 +433,9 @@ export function DiscordTab({ serverId }: Props) {
             channelsLoading={channelsLoading}
             onChange={(patch) => updateChannelConfig("playerEvents", patch)}
             warning={
-              <div className="flex items-start gap-2 rounded border border-yellow-700 bg-yellow-950/40 p-3">
-                <TriangleAlert className="h-4 w-4 text-yellow-500 mt-0.5 shrink-0" />
-                <p className="text-xs text-yellow-300">
+              <div className="flex items-start gap-2 rounded border border-warning/30 bg-warning-muted p-3">
+                <TriangleAlert className="h-4 w-4 text-warning mt-0.5 shrink-0" />
+                <p className="text-xs text-warning">
                   {t("servers.discord.playerEventsWarning")}
                 </p>
               </div>
@@ -453,9 +453,9 @@ export function DiscordTab({ serverId }: Props) {
             onChange={(patch) => updateChannelConfig("whitelistRequests", patch)}
             showRoleField
             warning={
-              <div className="flex items-start gap-2 rounded border border-yellow-700 bg-yellow-950/40 p-3">
-                <TriangleAlert className="h-4 w-4 text-yellow-500 mt-0.5 shrink-0" />
-                <p className="text-xs text-yellow-300">
+              <div className="flex items-start gap-2 rounded border border-warning/30 bg-warning-muted p-3">
+                <TriangleAlert className="h-4 w-4 text-warning mt-0.5 shrink-0" />
+                <p className="text-xs text-warning">
                   {t("servers.discord.whitelistWarning")}
                 </p>
               </div>
@@ -475,7 +475,7 @@ export function DiscordTab({ serverId }: Props) {
 
           {/* Pending Requests */}
           {config.whitelistRequests.enabled && requests.length > 0 && (
-            <Card className="border-zinc-800">
+            <Card>
               <CardHeader>
                 <CardTitle className="text-sm flex items-center gap-2">
                   <Bell className="h-4 w-4" />
@@ -486,17 +486,17 @@ export function DiscordTab({ serverId }: Props) {
               <CardContent>
                 <div className="space-y-2">
                   {requests.map((r) => (
-                    <div key={r.id} className="flex items-center gap-3 p-2 rounded border border-zinc-800 bg-zinc-900/50 transition-colors hover:bg-zinc-900">
+                    <div key={r.id} className="flex items-center gap-3 p-2 rounded-md border border-border bg-muted transition-colors hover:bg-accent">
                       {r.skinUrl && (
                         <img src={r.skinUrl} alt={r.playerName} className="w-8 h-8 rounded" />
                       )}
                       <div className="flex-1 min-w-0">
                         <p className="font-medium text-sm">{r.playerName}</p>
                         {r.playerUuid && (
-                          <p className="text-xs text-zinc-500 truncate">{r.playerUuid}</p>
+                          <p className="text-xs text-muted-foreground truncate">{r.playerUuid}</p>
                         )}
                       </div>
-                      <span className="text-xs text-zinc-500">
+                      <span className="text-xs text-muted-foreground">
                         {new Date(r.createdAt).toLocaleString()}
                       </span>
                     </div>
@@ -512,7 +512,7 @@ export function DiscordTab({ serverId }: Props) {
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Save className="h-4 w-4 mr-1" />}
               {t("servers.discord.saveConfig")}
             </Button>
-            <Button variant="ghost" size="sm" className="text-red-400 hover:text-red-300" onClick={handleRemove}>
+            <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={handleRemove}>
               <Trash2 className="h-3 w-3 mr-1" />
               {t("servers.discord.remove")}
             </Button>
@@ -530,7 +530,7 @@ export function DiscordTab({ serverId }: Props) {
             </DialogDescription>
           </DialogHeader>
           <div className="flex items-center gap-2">
-            <code className="flex-1 text-sm bg-zinc-900 rounded px-3 py-2 truncate">{inviteUrl}</code>
+            <code className="flex-1 truncate rounded-md border border-input bg-control px-3 py-2 text-sm">{inviteUrl}</code>
             <Button
               variant="outline"
               size="sm"
@@ -583,7 +583,7 @@ function ChannelConfigCard({
   const { t } = useLocale();
 
   return (
-    <Card className="border-zinc-800">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center justify-between text-sm">
           <span className="flex items-center gap-2">
@@ -620,11 +620,11 @@ function ChannelConfigCard({
           <div className="space-y-1.5">
             <Label className="text-xs">{t("servers.discord.targetChannel")}</Label>
             {channelsLoading ? (
-              <div className="flex items-center gap-1 text-xs text-zinc-500">
+              <div className="flex items-center gap-1 text-xs text-muted-foreground">
                 <Loader2 className="h-3 w-3 animate-spin" /> {t("servers.discord.loadingChannels")}
               </div>
             ) : channels.length === 0 ? (
-              <p className="text-xs text-zinc-500">{t("servers.discord.noChannels")}</p>
+              <p className="text-xs text-muted-foreground">{t("servers.discord.noChannels")}</p>
             ) : (
               <Select
                 value={config.channelId ?? ""}
@@ -648,16 +648,16 @@ function ChannelConfigCard({
             <div className="space-y-1.5">
               <Label className="text-xs">
                 {t("servers.discord.roleIdLabel")}{" "}
-                <span className="text-zinc-500 font-normal">{t("servers.discord.roleIdOptional")}</span>
+                <span className="text-muted-foreground font-normal">{t("servers.discord.roleIdOptional")}</span>
               </Label>
               <input
                 type="text"
-                className="flex h-8 w-full max-w-sm rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1 text-sm"
+                className="flex h-8 w-full max-w-sm rounded-md border border-input bg-control px-3 py-1 text-sm"
                 placeholder={t("servers.discord.roleIdPlaceholder")}
                 value={config.requiredRoleId ?? ""}
                 onChange={(e) => onChange({ requiredRoleId: e.target.value || null })}
               />
-              <p className="text-xs text-zinc-500">
+              <p className="text-xs text-muted-foreground">
                 {t("servers.discord.roleIdHelper")}
               </p>
             </div>

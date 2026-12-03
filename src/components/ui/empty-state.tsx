@@ -12,9 +12,8 @@ interface EmptyStateProps {
 }
 
 /**
- * Shared empty state. Replaces dashed-box-with-a-sentence placeholders.
- * Empty states are conversion moments — give them an icon, a clear line,
- * and a single obvious next action.
+ * Shared empty state. An empty screen is an invitation to act: one icon,
+ * one clear line, one obvious next step.
  */
 export function EmptyState({
   icon,
@@ -26,12 +25,12 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex animate-slide-up flex-col items-center justify-center rounded-xl border border-dashed border-border px-6 py-14 text-center",
+        "flex animate-slide-up flex-col items-center justify-center rounded-2xl border border-dashed border-foreground/15 bg-card/50 px-6 py-14 text-center",
         className,
       )}
     >
       {icon && (
-        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-secondary text-muted-foreground ring-8 ring-secondary/40">
+        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-brand-muted text-brand">
           {icon}
         </div>
       )}

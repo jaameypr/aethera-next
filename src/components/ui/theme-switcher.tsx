@@ -46,8 +46,9 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: "#ccc",
-          transition: ".4s",
+          backgroundColor: "var(--input)",
+          borderRadius: 4,
+          transition: "background-color .3s ease",
         }}
       />
       {/* moon icon (dark mode) */}
@@ -61,7 +62,8 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
           width: "2em",
           imageRendering: "pixelated",
           opacity: isDark ? 0 : 1,
-          transition: ".4s",
+          borderRadius: 4,
+          transition: "transform 420ms var(--curve-spring-snappy), opacity 200ms ease",
           transform: sliderPos,
         }}
       />
@@ -76,7 +78,8 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
           width: "2em",
           imageRendering: "pixelated",
           opacity: isDark ? 1 : 0,
-          transition: ".4s",
+          borderRadius: 4,
+          transition: "transform 420ms var(--curve-spring-snappy), opacity 200ms ease",
           transform: sliderPos,
         }}
       />

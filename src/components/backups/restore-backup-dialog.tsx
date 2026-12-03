@@ -214,7 +214,7 @@ export function RestoreBackupDialog({
                       ? "border-border bg-muted/40 opacity-50"
                       : checked
                         ? "border-brand bg-brand-muted/30 cursor-pointer"
-                        : "border-border hover:border-zinc-300 cursor-pointer dark:hover:border-zinc-700"
+                        : "border-border hover:border-input cursor-pointer"
                   }`}
                   onClick={() => isAvailable && toggleComponent(comp.id)}
                 >
