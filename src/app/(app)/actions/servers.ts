@@ -27,6 +27,7 @@ import {
   type IBlueprint,
 } from "@/lib/services/blueprint.service";
 import { assertServerPermission } from "@/lib/services/server-access";
+import { assertProjectAdmin } from "@/lib/services/project-access";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -53,6 +54,10 @@ export async function createServerAction(data: {
   const session = await requireSession();
 
   try {
+    // Everyone else in the project gets a server by claiming a blueprint,
+    // which limits its RAM and CPU (see initializeBlueprintAction).
+    await assertProjectAdmin(data.projectKey, session.userId);
+
     const server = await createServer(data.projectKey, data.input, session.userId);
     const serverId = String(server._id);
 

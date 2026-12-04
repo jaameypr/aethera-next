@@ -1,14 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { connectDB } from "@/lib/db/connection";
-import { UserModel } from "@/lib/db/models/user";
-import { RefreshTokenModel } from "@/lib/db/models/refresh-token";
-import { verifyRefreshToken, signAccessToken, signRefreshToken } from "@/lib/auth/jwt";
+import { rotateRefreshToken } from "@/lib/auth/refresh-rotation";
 import {
   buildAccessCookieOptions,
   buildAccessExpCookieOptions,
   buildRefreshCookieOptions,
 } from "@/lib/auth/cookie-options";
-import crypto from "crypto";
+
+const REJECTION_MESSAGES = {
+  invalid: "Invalid refresh token",
+  expired_or_revoked: "Refresh token expired or revoked",
+  user_disabled: "User not found or disabled",
+} as const;
 
 export async function POST(req: NextRequest) {
   try {
@@ -20,18 +22,54 @@ export async function POST(req: NextRequest) {
       // No JSON body — fall through to cookie
     }
 
+    token ??= req.cookies.get("refresh_token")?.value;
     if (!token) {
-      const cookieToken = req.cookies.get("refresh_token")?.value;
-      if (!cookieToken) {
-        return NextResponse.json(
-          { error: "Refresh token required" },
-          { status: 400 },
-        );
-      }
-      return handleRefresh(cookieToken);
+      return NextResponse.json(
+        { error: "Refresh token required" },
+        { status: 400 },
+      );
     }
 
-    return handleRefresh(token);
+    const result = await rotateRefreshToken(token);
+    if (!result.ok) {
+      return NextResponse.json(
+        { error: REJECTION_MESSAGES[result.reason] },
+        { status: 401 },
+      );
+    }
+
+    const response = NextResponse.json({
+      accessToken: result.accessToken,
+      accessExpiresAt: result.accessExpiresAt.toISOString(),
+      refreshToken: result.refreshToken,
+      refreshExpiresAt: result.refreshExpiresAt.toISOString(),
+      persistent: result.persistent,
+      userId: result.user.id,
+      username: result.user.username,
+      email: result.user.email,
+      roles: result.user.roles,
+    });
+
+    response.cookies.set(
+      "access_token",
+      result.accessToken,
+      buildAccessCookieOptions(),
+    );
+    response.cookies.set(
+      "access_token_exp",
+      result.accessExpiresAt.toISOString(),
+      buildAccessExpCookieOptions(result.accessExpiresAt),
+    );
+    response.cookies.set(
+      "refresh_token",
+      result.refreshToken,
+      buildRefreshCookieOptions({
+        persist: result.persistent,
+        refreshExpiresAt: result.refreshExpiresAt,
+      }),
+    );
+
+    return response;
   } catch (error) {
     console.error("Refresh error:", error);
     return NextResponse.json(
@@ -39,88 +77,4 @@ export async function POST(req: NextRequest) {
       { status: 500 },
     );
   }
-}
-
-async function handleRefresh(token: string) {
-  let payload;
-  try {
-    payload = await verifyRefreshToken(token);
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid refresh token" },
-      { status: 401 },
-    );
-  }
-
-  await connectDB();
-
-  // Check token in DB
-  const tokenDoc = await RefreshTokenModel.findOne({
-    jti: payload.jti,
-    revoked: false,
-  });
-
-  if (!tokenDoc || tokenDoc.expiresAt < new Date()) {
-    return NextResponse.json(
-      { error: "Refresh token expired or revoked" },
-      { status: 401 },
-    );
-  }
-
-  // Revoke old token
-  tokenDoc.revoked = true;
-  await tokenDoc.save();
-
-  // Get user
-  const user = await UserModel.findById(payload.sub);
-  if (!user || !user.enabled) {
-    return NextResponse.json(
-      { error: "User not found or disabled" },
-      { status: 401 },
-    );
-  }
-
-  // Create new tokens
-  const newJti = crypto.randomUUID();
-  const { token: accessToken, expiresAt: accessExpiresAt } = await signAccessToken(user._id.toString(), user.roles);
-  const { token: refreshToken, expiresAt: refreshExpiresAt } =
-    await signRefreshToken(user._id.toString(), newJti);
-
-  await RefreshTokenModel.create({
-    userId: user._id,
-    jti: newJti,
-    expiresAt: refreshExpiresAt,
-    revoked: false,
-  });
-
-  const responseData = {
-    accessToken,
-    accessExpiresAt: accessExpiresAt.toISOString(),
-    refreshToken,
-    refreshExpiresAt: refreshExpiresAt.toISOString(),
-    userId: user._id.toString(),
-    username: user.username,
-    email: user.email,
-    roles: user.roles,
-  };
-
-  const response = NextResponse.json(responseData);
-
-  response.cookies.set(
-    "access_token",
-    accessToken,
-    buildAccessCookieOptions(),
-  );
-  response.cookies.set(
-    "access_token_exp",
-    accessExpiresAt.toISOString(),
-    buildAccessExpCookieOptions(accessExpiresAt),
-  );
-  response.cookies.set(
-    "refresh_token",
-    refreshToken,
-    buildRefreshCookieOptions({ persist: true, refreshExpiresAt }),
-  );
-
-  return response;
 }

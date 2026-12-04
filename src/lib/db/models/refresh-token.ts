@@ -6,6 +6,18 @@ export interface IRefreshToken extends Document {
   jti: string;
   expiresAt: Date;
   revoked: boolean;
+  /**
+   * Set when the token was exchanged for a successor. Only a token retired
+   * this way may be presented again, and only for a short while — see
+   * REFRESH_REUSE_GRACE_MS. A token revoked by logout has no rotatedAt.
+   */
+  rotatedAt?: Date;
+  /**
+   * Whether the login asked to be remembered: decides if the cookie outlives
+   * the browser session. Absent on tokens issued before this field existed,
+   * which were always refreshed into a persistent cookie.
+   */
+  persistent?: boolean;
 }
 
 const RefreshTokenSchema = new Schema<IRefreshToken>({
@@ -13,6 +25,8 @@ const RefreshTokenSchema = new Schema<IRefreshToken>({
   jti: { type: String, required: true, unique: true },
   expiresAt: { type: Date, required: true },
   revoked: { type: Boolean, default: false },
+  rotatedAt: { type: Date },
+  persistent: { type: Boolean },
 });
 
 RefreshTokenSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

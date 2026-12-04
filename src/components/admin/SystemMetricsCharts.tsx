@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useCallback, useState } from "react";
 import {
   ComposedChart,
   Area,
@@ -16,6 +16,7 @@ import { format } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { useEventStream } from "@/lib/hooks/use-event-stream";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -31,47 +32,33 @@ interface SystemMetricsPoint {
 
 function useSystemMetrics() {
   const [points, setPoints] = useState<SystemMetricsPoint[]>([]);
-  const [connected, setConnected] = useState(false);
-  const esRef = useRef<EventSource | null>(null);
 
-  useEffect(() => {
-    const es = new EventSource("/api/admin/system/metrics/stream");
-    esRef.current = es;
-
-    es.onopen = () => setConnected(true);
-
-    es.onmessage = (event) => {
-      try {
-        const raw = JSON.parse(event.data) as {
-          ts: string;
-          cpuPct: number;
-          ramUsedMb: number;
-          ramTotalMb: number;
-          ramPct: number;
-        };
-        const point: SystemMetricsPoint = {
-          ts: Date.parse(raw.ts),
-          cpuPct: raw.cpuPct,
-          ramPct: raw.ramPct,
-          ramUsedMb: raw.ramUsedMb,
-          ramTotalMb: raw.ramTotalMb,
-        };
-        setPoints((prev) => {
-          const next = [...prev, point];
-          return next.length > 120 ? next.slice(-120) : next;
-        });
-      } catch {
-        // ignore malformed frames
-      }
+  const onEvent = useCallback((_event: string, data: unknown) => {
+    const raw = data as {
+      ts: string;
+      cpuPct: number;
+      ramUsedMb: number;
+      ramTotalMb: number;
+      ramPct: number;
     };
+    const ts = Date.parse(raw?.ts);
+    if (!Number.isFinite(ts)) return;
 
-    es.addEventListener("error", () => setConnected(false));
-
-    return () => {
-      es.close();
-      esRef.current = null;
+    const point: SystemMetricsPoint = {
+      ts,
+      cpuPct: raw.cpuPct,
+      ramPct: raw.ramPct,
+      ramUsedMb: raw.ramUsedMb,
+      ramTotalMb: raw.ramTotalMb,
     };
+    setPoints((prev) => {
+      const next = [...prev, point];
+      return next.length > 120 ? next.slice(-120) : next;
+    });
   }, []);
+
+  // Reconnects by itself after a dropped connection or an expired login.
+  const { connected } = useEventStream("/api/admin/system/metrics/stream", { onEvent });
 
   return { points, connected };
 }

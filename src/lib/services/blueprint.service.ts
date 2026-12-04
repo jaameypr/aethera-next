@@ -5,33 +5,12 @@ import {
   BlueprintModel,
   type IBlueprint,
 } from "@/lib/db/models/blueprint";
-import { ProjectModel } from "@/lib/db/models/project";
 import { createServer, type ServerCreateInput } from "@/lib/services/server.service";
 import { forbidden, notFound } from "@/lib/api/errors";
 import { logAction } from "@/lib/services/project.service";
+import { resolveProjectRole } from "@/lib/services/project-access";
 
 export type { IBlueprint };
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-async function resolveProjectRole(
-  projectKey: string,
-  userId: string,
-): Promise<"owner" | "admin" | "manager" | "viewer" | null> {
-  await connectDB();
-  const project = await ProjectModel.findOne({ key: projectKey }).lean();
-  if (!project) return null;
-
-  if (project.owner.toString() === userId) return "owner";
-
-  const member = project.members.find((m) => m.userId.toString() === userId);
-  if (!member) return null;
-  if (member.role === "admin") return "admin";
-  if (member.role === "viewer") return "viewer";
-  return "manager"; // "manager" and legacy "member" both treated as manager
-}
 
 // ---------------------------------------------------------------------------
 // Queries

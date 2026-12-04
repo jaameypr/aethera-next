@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, cleanup } from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
 // EventSource mock
@@ -33,6 +33,11 @@ class MockEventSource {
     this.onmessage?.(ev);
   }
 
+  dispatchNamed(type: string, data: unknown) {
+    const ev = new MessageEvent(type, { data: JSON.stringify(data) });
+    for (const h of this.listeners[type] ?? []) h(ev);
+  }
+
   dispatchOpen() {
     this.onopen?.(new Event("open"));
   }
@@ -57,6 +62,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Unmount first: the hook reconnects by itself for as long as it is mounted.
+  cleanup();
   vi.unstubAllGlobals();
 });
 
@@ -132,5 +139,54 @@ describe("useMetricsStream", () => {
 
     act(() => es.dispatchError());
     expect(result.current.connected).toBe(false);
+  });
+
+  it("does not connect while the server is not running", async () => {
+    const { useMetricsStream } = await import("@/components/servers/MetricsCharts");
+    const { rerender } = renderHook(
+      ({ enabled }) => useMetricsStream("server-5", { enabled }),
+      { initialProps: { enabled: false } },
+    );
+    expect(MockEventSource.instances).toHaveLength(0);
+
+    rerender({ enabled: true });
+
+    expect(MockEventSource.instances).toHaveLength(1);
+  });
+
+  it("replaces its samples with the history sent on connect, so a reconnect leaves no duplicates", async () => {
+    const { useMetricsStream } = await import("@/components/servers/MetricsCharts");
+    const { result } = renderHook(() => useMetricsStream("server-6"));
+    const es = MockEventSource.instances[0];
+
+    const frames = [0, 1, 2].map(makeFrame);
+    act(() => es.dispatchNamed("history", frames.slice(0, 2)));
+    act(() => es.dispatchMessage(frames[2]));
+    expect(result.current.points).toHaveLength(3);
+
+    // A sample that is in the history and also arrives live counts once.
+    act(() => es.dispatchMessage(frames[2]));
+    expect(result.current.points).toHaveLength(3);
+
+    // After a reconnect the panel sends what it has; that is what is shown.
+    act(() => es.dispatchNamed("history", frames));
+    expect(result.current.points).toHaveLength(3);
+  });
+
+  it("connects again after the stream ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const { useMetricsStream } = await import("@/components/servers/MetricsCharts");
+      renderHook(() => useMetricsStream("server-7"));
+      const es = MockEventSource.instances[0];
+
+      // The container was replaced (restart): the panel ends the stream.
+      act(() => es.dispatchNamed("end", { reason: "container is gone" }));
+      act(() => vi.advanceTimersByTime(1_000));
+
+      expect(MockEventSource.instances).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

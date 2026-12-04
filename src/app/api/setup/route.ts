@@ -77,6 +77,7 @@ export async function POST(req: NextRequest) {
       jti,
       expiresAt: refreshExpiresAt,
       revoked: false,
+      persistent: true,
     });
 
     const responseData = {

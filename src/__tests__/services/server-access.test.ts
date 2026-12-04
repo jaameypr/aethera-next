@@ -63,7 +63,7 @@ async function createServer(access: { userId: string; permissions: string[] }[] 
     status: "stopped",
     env: {},
     properties: {},
-    autoStart: false,
+    startOnBoot: false,
     access,
   });
 }

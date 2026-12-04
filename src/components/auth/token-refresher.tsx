@@ -1,6 +1,11 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
+import {
+  refreshOutcome,
+  startTokenRefresh,
+  type RefreshOutcome,
+} from "@/lib/auth/token-refresh-loop";
 
 /** Read the client-visible access_token_exp cookie (not httpOnly). */
 function readAccessTokenExp(): Date | null {
@@ -15,18 +20,22 @@ function readAccessTokenExp(): Date | null {
 
 // Module-level singletons — shared across re-renders.
 let _originalFetch: typeof globalThis.fetch | null = null;
-let _refreshing: Promise<boolean> | null = null;
+let _refreshing: Promise<RefreshOutcome> | null = null;
 
-function callRefreshEndpoint(): Promise<boolean> {
+function callRefreshEndpoint(): Promise<RefreshOutcome> {
   if (_refreshing) return _refreshing;
   const fetcher = _originalFetch ?? globalThis.fetch;
   _refreshing = fetcher("/api/auth/refresh", { method: "POST" })
-    .then((r) => r.ok)
-    .catch(() => false)
+    .then((r) => refreshOutcome(r.status))
+    .catch((): RefreshOutcome => "unavailable")
     .finally(() => {
       _refreshing = null;
     });
   return _refreshing;
+}
+
+function goToLogin() {
+  window.location.href = "/login";
 }
 
 /**
@@ -35,80 +44,44 @@ function callRefreshEndpoint(): Promise<boolean> {
  * - Coordinates across tabs via BroadcastChannel so only one tab refreshes.
  * - Re-checks expiry on tab visibility change (handles sleep/resume).
  * - Patches window.fetch as a reactive fallback: retries once on 401.
+ *
+ * Only an explicit refusal from the server ends the session. A refresh that
+ * could not be completed (offline after resume, the panel restarting during
+ * an update) is retried instead.
  */
 export function TokenRefresher() {
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Keep a stable ref to `schedule` so the visibility listener can call it.
-  const scheduleRef = useRef<() => void>(() => {});
-
   useEffect(() => {
     const channel =
       typeof BroadcastChannel !== "undefined"
         ? new BroadcastChannel("aethera-auth")
         : null;
 
-    function schedule() {
-      if (timerRef.current) clearTimeout(timerRef.current);
-
-      const exp = readAccessTokenExp();
-      if (!exp) {
-        // Cookie is gone — token has already expired (or was never set).
-        // Attempt a refresh immediately instead of going silent.
-        doRefresh();
-        return;
-      }
-
-      // Another tab may have already refreshed — re-read before acting.
-      const msUntilRefresh = exp.getTime() - Date.now() - 60_000;
-
-      if (msUntilRefresh <= 0) {
-        doRefresh();
-      } else {
-        timerRef.current = setTimeout(doRefresh, msUntilRefresh);
-      }
-    }
-
-    async function doRefresh() {
-      // Re-read cookie: another tab may have refreshed while we were waiting.
-      const exp = readAccessTokenExp();
-      if (exp && exp.getTime() - Date.now() > 60_000) {
-        // Token is still fresh (another tab already refreshed) — just reschedule.
-        schedule();
-        return;
-      }
-
-      const ok = await callRefreshEndpoint();
-      if (ok) {
-        channel?.postMessage({ type: "refreshed" });
-        schedule();
-      } else {
-        window.location.href = "/login";
-      }
-    }
-
-    scheduleRef.current = schedule;
-    schedule();
+    const loop = startTokenRefresh({
+      readExpiry: readAccessTokenExp,
+      refresh: callRefreshEndpoint,
+      onRefreshed: () => channel?.postMessage({ type: "refreshed" }),
+      onSessionEnded: goToLogin,
+    });
+    loop.check();
 
     // When another tab successfully refreshes, reschedule our own timer.
     if (channel) {
       channel.onmessage = (e: MessageEvent) => {
-        if (e.data?.type === "refreshed") {
-          schedule();
-        }
+        if (e.data?.type === "refreshed") loop.check();
       };
     }
 
     // Re-check on tab focus/visibility (handles long sleep periods).
     function onVisible() {
-      if (document.visibilityState === "visible") {
-        schedule();
-      }
+      if (document.visibilityState === "visible") loop.check();
     }
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", loop.check);
 
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      loop.stop();
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", loop.check);
       channel?.close();
     };
   }, []);
@@ -126,11 +99,13 @@ export function TokenRefresher() {
       const url = input instanceof Request ? input.url : String(input);
       if (url.includes("/api/auth/")) return res;
 
-      const ok = await callRefreshEndpoint();
-      if (!ok) {
-        window.location.href = "/login";
+      const outcome = await callRefreshEndpoint();
+      if (outcome === "rejected") {
+        goToLogin();
         return res;
       }
+      // No verdict on the session: hand the 401 back and let the caller cope.
+      if (outcome === "unavailable") return res;
       // Retry the original request once with fresh cookies.
       return _originalFetch!(input, init);
     };

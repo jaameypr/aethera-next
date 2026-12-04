@@ -1379,7 +1379,6 @@ export function CreateServerWizard({ projectKey, blueprintId, maxRam }: Props) {
           resolvedLoaderVersion: state.packMeta?.loaderVersion ?? manualLoaderVersion,
           javaArgs: state.javaArgs || undefined,
           javaVersion: state.javaVersion || undefined,
-          autoStart: needsPostCreation ? false : state.autoStart,
           properties,
         };
 

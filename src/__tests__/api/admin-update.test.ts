@@ -91,14 +91,17 @@ async function requestForUser(
 }
 
 describe("POST /api/admin/update", () => {
-  it("forbids a user WITHOUT system.update (guard rejects before the handler runs)", async () => {
+  it("answers 403 to a user WITHOUT system.update, before the handler runs", async () => {
     const req = await requestForUser([{ name: "admin.users", allow: true }]);
 
     const { POST } = await import("@/app/api/admin/update/route");
 
-    await expect(
-      POST(req, { params: Promise.resolve({}) } as never),
-    ).rejects.toMatchObject({ statusCode: 403 });
+    // A route that rejects is answered by Next with a 500. The guard has to
+    // answer itself, or a missing permission looks like a server fault.
+    const res = await POST(req, { params: Promise.resolve({}) } as never);
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "Insufficient permissions" });
     expect(runUpdate).not.toHaveBeenCalled();
   });
 

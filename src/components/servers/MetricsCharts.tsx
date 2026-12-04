@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useCallback, useState } from "react";
 import {
   ComposedChart,
   Area,
@@ -18,90 +18,84 @@ import { format } from "date-fns";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
+import { useEventStream } from "@/lib/hooks/use-event-stream";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-interface MetricsPoint {
+export interface MetricsPoint {
   ts: number;
   cpu: number;
   ramPct: number;
   ramUsedMb: number;
 }
 
-interface UseMetricsStreamResult {
+export interface MetricsStream {
   points: MetricsPoint[];
   connected: boolean;
-  error: string | null;
 }
 
 // ── Hook ──────────────────────────────────────────────────────────────────────
 
-export function useMetricsStream(serverId: string): UseMetricsStreamResult {
+const MAX_POINTS = 100;
+
+interface RawFrame {
+  ts: string;
+  cpu: number;
+  ramUsed: number;
+  ramPct: number;
+}
+
+function toPoint(raw: RawFrame): MetricsPoint | null {
+  const ts = Date.parse(raw.ts);
+  if (!Number.isFinite(ts)) return null;
+  return {
+    ts,
+    cpu: raw.cpu ?? 0,
+    ramPct: raw.ramPct ?? 0,
+    ramUsedMb: (raw.ramUsed ?? 0) / 1024 / 1024,
+  };
+}
+
+/**
+ * Live CPU/RAM of a server. Call it once per page and hand the result to
+ * whatever shows it: every call is a connection of its own.
+ *
+ * The stream reconnects by itself. Each connection starts with the samples
+ * the panel has collected ("history"), which replace the ones held here, so
+ * a reconnect leaves no gap and no duplicates.
+ */
+export function useMetricsStream(
+  serverId: string,
+  { enabled = true }: { enabled?: boolean } = {},
+): MetricsStream {
   const [points, setPoints] = useState<MetricsPoint[]>([]);
-  const [connected, setConnected] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
 
-  useEffect(() => {
-    const es = new EventSource(`/api/servers/${serverId}/metrics/stream`);
-    esRef.current = es;
+  const onEvent = useCallback((event: string, data: unknown) => {
+    if (event === "history") {
+      if (!Array.isArray(data)) return;
+      const history = (data as RawFrame[])
+        .map(toPoint)
+        .filter((p): p is MetricsPoint => p !== null);
+      setPoints(history.slice(-MAX_POINTS));
+      return;
+    }
 
-    es.onopen = () => {
-      setConnected(true);
-      setError(null);
-    };
-
-    es.onmessage = (event) => {
-      try {
-        const raw = JSON.parse(event.data) as {
-          ts: string;
-          cpu: number;
-          ramUsed: number;
-          ramPct: number;
-        };
-        const point: MetricsPoint = {
-          ts: Date.parse(raw.ts),
-          cpu: raw.cpu,
-          ramPct: raw.ramPct,
-          ramUsedMb: raw.ramUsed / 1024 / 1024,
-        };
-        setPoints((prev) => {
-          const next = [...prev, point];
-          return next.length > 100 ? next.slice(-100) : next;
-        });
-      } catch {
-        // ignore malformed frames
-      }
-    };
-
-    es.addEventListener("error", (event) => {
-      if (es.readyState === EventSource.CLOSED) {
-        setConnected(false);
-        setError("Verbindung unterbrochen");
-      } else if (es.readyState === EventSource.CONNECTING) {
-        setConnected(false);
-      }
-      const messageEvent = event as MessageEvent;
-      if (messageEvent.data) {
-        try {
-          const { error: errMsg } = JSON.parse(messageEvent.data) as { error?: string };
-          if (errMsg) setError(errMsg);
-        } catch { /* ignore */ }
-      }
+    const point = toPoint(data as RawFrame);
+    if (!point) return;
+    setPoints((prev) => {
+      // Already known (sent in the history as well).
+      if (prev.length > 0 && point.ts <= prev[prev.length - 1].ts) return prev;
+      const next = [...prev, point];
+      return next.length > MAX_POINTS ? next.slice(-MAX_POINTS) : next;
     });
+  }, []);
 
-    es.addEventListener("end", () => {
-      setConnected(false);
-      es.close();
-    });
+  const { connected } = useEventStream(
+    enabled ? `/api/servers/${serverId}/metrics/stream` : null,
+    { events: ["history"], onEvent },
+  );
 
-    return () => {
-      es.close();
-      esRef.current = null;
-    };
-  }, [serverId]);
-
-  return { points, connected, error };
+  return { points, connected };
 }
 
 // ── Shared chart config ───────────────────────────────────────────────────────
@@ -196,6 +190,7 @@ export function CpuChart({ points }: { points: MetricsPoint[] }) {
 // ── RamChart ──────────────────────────────────────────────────────────────────
 
 function RamTooltip({ active, payload, label }: TooltipContentProps) {
+  const { t } = useLocale();
   if (!active || !payload?.length) return null;
   const pt = payload[0]?.payload as MetricsPoint | undefined;
   return (
@@ -204,7 +199,9 @@ function RamTooltip({ active, payload, label }: TooltipContentProps) {
         {typeof label === "number" ? formatTs(label) : String(label)}
       </p>
       <p className="text-info">{pt?.ramPct.toFixed(1)}%</p>
-      <p className="text-muted-foreground">{pt?.ramUsedMb.toFixed(0)} MB verwendet</p>
+      <p className="text-muted-foreground">
+        {t("servers.overview.ramUsed", { mb: pt?.ramUsedMb.toFixed(0) ?? "0" })}
+      </p>
     </div>
   );
 }
@@ -251,9 +248,9 @@ export function RamChart({ points }: { points: MetricsPoint[] }) {
 // ── MetricsCharts (default export) ───────────────────────────────────────────
 
 /** Live connection status line: pulsing brand dot streaming / destructive reconnecting. */
-function ConnectionHeader({ connected, error }: { connected: boolean; error: string | null }) {
+function ConnectionHeader({ connected }: { connected: boolean }) {
   const { t } = useLocale();
-  const ok = connected && !error;
+  const ok = connected;
   return (
     <div className="flex items-center gap-2 text-xs font-medium">
       <span className="relative flex h-2 w-2">
@@ -284,14 +281,12 @@ function ChartSkeleton({ label }: { label: string }) {
   );
 }
 
-export default function MetricsCharts({ serverId }: { serverId: string }) {
-  const { points, connected, error } = useMetricsStream(serverId);
-
-  // No data yet AND no live connection → shimmering skeleton instead of bare text.
-  if (points.length === 0 && !connected) {
+export default function MetricsCharts({ points, connected }: MetricsStream) {
+  // Nothing to draw yet → shimmering skeleton instead of an empty chart.
+  if (points.length === 0) {
     return (
       <div className="space-y-4 animate-fade-in">
-        <ConnectionHeader connected={connected} error={error} />
+        <ConnectionHeader connected={connected} />
         <div className="grid gap-4 lg:grid-cols-2">
           <ChartSkeleton label="CPU" />
           <ChartSkeleton label="RAM" />
@@ -302,7 +297,7 @@ export default function MetricsCharts({ serverId }: { serverId: string }) {
 
   return (
     <div className="space-y-4">
-      <ConnectionHeader connected={connected} error={error} />
+      <ConnectionHeader connected={connected} />
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-border bg-card p-4 shadow-z1">
           <p className="mb-2 text-xs font-medium text-muted-foreground">CPU</p>

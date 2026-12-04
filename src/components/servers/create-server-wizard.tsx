@@ -1278,7 +1278,6 @@ export function CreateServerWizard({
           resolvedLoaderVersion: state.packMeta?.loaderVersion ?? manualLoaderVersion,
           javaArgs: state.javaArgs || undefined,
           javaVersion: state.javaVersion || undefined,
-          autoStart: needsPostCreation ? false : state.autoStart,
           properties,
         };
 

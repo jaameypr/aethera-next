@@ -1,6 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { jwtVerify } from "jose";
-import { buildAccessExpCookieOptions } from "@/lib/auth/cookie-options";
+import { verifyAccessToken } from "@/lib/auth/jwt";
+import {
+  buildAccessCookieOptions,
+  buildAccessExpCookieOptions,
+  buildRefreshCookieOptions,
+} from "@/lib/auth/cookie-options";
 
 const PUBLIC_PATHS = [
   "/",
@@ -24,30 +28,116 @@ function isPublicPath(pathname: string): boolean {
   return false;
 }
 
-function getSecret() {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error("JWT_SECRET not configured");
-  return new TextEncoder().encode(secret);
-}
-
+/**
+ * The same check pages and API routes make (issuer and token type included).
+ * If the middleware accepted more than they do, a request would be let
+ * through here only to be refused, without a chance to refresh, there.
+ */
 async function verifyToken(token: string): Promise<boolean> {
   try {
-    await jwtVerify(token, getSecret());
+    await verifyAccessToken(token);
     return true;
   } catch {
     return false;
   }
 }
 
+/**
+ * The address this server process itself listens on, for calling its own API.
+ *
+ * Next builds `request.url` from the listening host and port but takes the
+ * scheme from X-Forwarded-Proto. Behind a TLS-terminating proxy (Caddy,
+ * Cloudflare) that reads `https://0.0.0.0:3000`, and a fetch to it dies in the
+ * TLS handshake, because the listener speaks plain HTTP.
+ */
+function internalOrigin(requestUrl: string): string {
+  const url = new URL(requestUrl);
+  url.protocol = "http:";
+  if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1";
+  else if (url.hostname === "[::]") url.hostname = "[::1]";
+  return url.origin;
+}
+
+/** True when the browser is loading a document, not calling an API. */
+function isPageNavigation(request: NextRequest): boolean {
+  if (request.headers.get("sec-fetch-dest") === "document") return true;
+  return (request.headers.get("accept") ?? "").includes("text/html");
+}
+
+interface RefreshedTokens {
+  accessToken: string;
+  accessExpiresAt?: string;
+  refreshToken: string;
+  refreshExpiresAt?: string;
+  persistent?: boolean;
+}
+
+/** Exchanges the refresh token for new tokens, or returns null if that is not possible. */
+async function refreshTokens(
+  request: NextRequest,
+  refreshToken: string,
+): Promise<RefreshedTokens | null> {
+  try {
+    const response = await fetch(`${internalOrigin(request.url)}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken }),
+    });
+    return response.ok ? ((await response.json()) as RefreshedTokens) : null;
+  } catch (error) {
+    console.error("[middleware] Token refresh request failed:", error);
+    return null;
+  }
+}
+
+function setTokenCookies(response: NextResponse, data: RefreshedTokens): void {
+  response.cookies.set("access_token", data.accessToken, buildAccessCookieOptions());
+  if (data.accessExpiresAt) {
+    response.cookies.set(
+      "access_token_exp",
+      data.accessExpiresAt,
+      buildAccessExpCookieOptions(new Date(data.accessExpiresAt)),
+    );
+  }
+  // Same lifetime the refresh endpoint would have given the cookie itself: a
+  // remembered login must not shrink to a session cookie here.
+  response.cookies.set(
+    "refresh_token",
+    data.refreshToken,
+    buildRefreshCookieOptions({
+      persist: data.persistent !== false,
+      refreshExpiresAt: data.refreshExpiresAt ? new Date(data.refreshExpiresAt) : undefined,
+    }),
+  );
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+
+  const accessToken = request.cookies.get("access_token")?.value;
+  const refreshToken = request.cookies.get("refresh_token")?.value;
+
+  if (pathname === "/login") {
+    // Someone whose login is remembered does not need the form: sign them in
+    // again and move on. With a valid access token the page decides itself;
+    // unlike this code it can ask the database whether the account still
+    // exists (redirecting here regardless would loop with the pages that
+    // send a deleted account to the login page).
+    const hasAccess = !!accessToken && (await verifyToken(accessToken));
+    if (!hasAccess && refreshToken) {
+      const data = await refreshTokens(request, refreshToken);
+      if (data) {
+        const response = NextResponse.redirect(new URL("/dashboard", request.url));
+        setTokenCookies(response, data);
+        return response;
+      }
+    }
+    return NextResponse.next();
+  }
 
   if (isPublicPath(pathname)) {
     return NextResponse.next();
   }
-
-  const accessToken = request.cookies.get("access_token")?.value;
-  const refreshToken = request.cookies.get("refresh_token")?.value;
 
   // Valid access token → continue
   if (accessToken && (await verifyToken(accessToken))) {
@@ -56,62 +146,35 @@ export async function middleware(request: NextRequest) {
 
   // Expired access token but valid refresh token → call refresh endpoint
   if (refreshToken) {
-    try {
-      const refreshUrl = new URL("/api/auth/refresh", request.url);
-      const refreshResponse = await fetch(refreshUrl.toString(), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken }),
-      });
+    const data = await refreshTokens(request, refreshToken);
+    if (data) {
+      // Forward the new access token into the request so that server
+      // components (e.g. requireSession in the layout) read the fresh
+      // token in the same render cycle, not the expired one.
+      const existingCookies = request.headers.get("cookie") ?? "";
+      const filtered = existingCookies
+        .split("; ")
+        .filter((c) => !c.startsWith("access_token="))
+        .join("; ");
+      const updatedCookies = filtered
+        ? `${filtered}; access_token=${data.accessToken}`
+        : `access_token=${data.accessToken}`;
+      const requestHeaders = new Headers(request.headers);
+      requestHeaders.set("cookie", updatedCookies);
 
-      if (refreshResponse.ok) {
-        const data = await refreshResponse.json();
-
-        // Forward the new access token into the request so that server
-        // components (e.g. requireSession in the layout) read the fresh
-        // token in the same render cycle, not the expired one.
-        const existingCookies = request.headers.get("cookie") ?? "";
-        const filtered = existingCookies
-          .split("; ")
-          .filter((c) => !c.startsWith("access_token="))
-          .join("; ");
-        const updatedCookies = filtered
-          ? `${filtered}; access_token=${data.accessToken}`
-          : `access_token=${data.accessToken}`;
-        const requestHeaders = new Headers(request.headers);
-        requestHeaders.set("cookie", updatedCookies);
-
-        const response = NextResponse.next({ request: { headers: requestHeaders } });
-
-        response.cookies.set("access_token", data.accessToken, {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === "production",
-          sameSite: "lax",
-          path: "/",
-        });
-        if (data.accessExpiresAt) {
-          const accessExpiresAt = new Date(data.accessExpiresAt);
-          response.cookies.set(
-            "access_token_exp",
-            data.accessExpiresAt,
-            buildAccessExpCookieOptions(accessExpiresAt),
-          );
-        }
-        response.cookies.set("refresh_token", data.refreshToken, {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === "production",
-          sameSite: "lax",
-          path: "/",
-        });
-
-        return response;
-      }
-    } catch {
-      // Refresh failed, redirect to login
+      const response = NextResponse.next({ request: { headers: requestHeaders } });
+      setTokenCookies(response, data);
+      return response;
     }
   }
 
-  // No valid tokens → redirect to login
+  // No valid tokens. A script calling the API needs a status it can act on
+  // (the client refreshes and retries on 401); a redirect would hand it the
+  // login page's HTML instead.
+  if (pathname.startsWith("/api/") && !isPageNavigation(request)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const loginUrl = new URL("/login", request.url);
   loginUrl.searchParams.set("from", pathname);
   return NextResponse.redirect(loginUrl);

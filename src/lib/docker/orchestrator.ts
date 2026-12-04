@@ -29,7 +29,19 @@ async function init(): Promise<void> {
         defaultNetwork: "aethera-net",
       });
 
-      // Minecraft preset — itzg/minecraft-server with log-based ready check
+      // Minecraft preset — itzg/minecraft-server.
+      //
+      // No gracefulStop: it types "stop" into the server console and waits for
+      // the container to exit. The server then exits on its own, which Docker
+      // treats like a crash and answers by restarting the container (restart
+      // policy), so the stop ended with the server booting again. A plain
+      // Docker stop is already graceful: the image saves the world and shuts
+      // the server down when it receives the stop signal, and a container
+      // stopped that way is not restarted.
+      //
+      // No readyCheck: a deploy returns once the container runs. Modpacks can
+      // take many minutes to install before the server is up, far longer than
+      // any timeout a start request should wait for.
       orch.presets.register(
         definePreset({
           name: "minecraft",
@@ -41,16 +53,6 @@ async function init(): Promise<void> {
             mounts: [],
             labels: { "aethera.type": "minecraft" },
           },
-          readyCheck: {
-            type: "log",
-            match: "Done",
-            timeout: 120_000,
-          },
-          gracefulStop: {
-            command: "stop",
-            waitForExit: true,
-            timeout: 30_000,
-          },
         }),
       );
 
@@ -58,7 +60,14 @@ async function init(): Promise<void> {
     })();
   }
 
-  await _initPromise;
+  try {
+    await _initPromise;
+  } catch (err) {
+    // Docker was not reachable. Forget the attempt so the next call tries
+    // again instead of failing forever with the same stored error.
+    _initPromise = null;
+    throw err;
+  }
 }
 
 export async function getOrchestrator(): Promise<Orchestrator> {

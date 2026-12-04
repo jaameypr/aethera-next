@@ -66,6 +66,7 @@ export async function POST(req: NextRequest) {
       jti,
       expiresAt: refreshExpiresAt,
       revoked: false,
+      persistent: remember === true,
     });
 
     const responseData = {
@@ -95,7 +96,7 @@ export async function POST(req: NextRequest) {
       "refresh_token",
       refreshToken,
       buildRefreshCookieOptions({
-        persist: remember,
+        persist: remember === true,
         refreshExpiresAt,
       }),
     );

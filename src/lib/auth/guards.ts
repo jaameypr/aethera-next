@@ -5,7 +5,7 @@ import { connectDB } from "../db/connection";
 import { UserModel } from "../db/models/user";
 import { RoleModel } from "../db/models/role";
 import { hasPermission } from "../permissions";
-import { unauthorized, forbidden } from "../api/errors";
+import { unauthorized, forbidden, HttpError, errorResponse } from "../api/errors";
 import type { NextRequest } from "next/server";
 
 export interface Session {
@@ -22,6 +22,26 @@ export async function getSession(): Promise<Session | null> {
     const payload: AccessTokenPayload = await verifyAccessToken(accessToken);
     return { userId: payload.sub, roles: payload.roles };
   } catch {
+    return null;
+  }
+}
+
+/**
+ * The session, but only if its account still exists.
+ *
+ * For deciding to send someone *away* from the login page: the app's pages
+ * send a login without an account *to* the login page, so going by the token
+ * alone would bounce the browser between the two.
+ */
+export async function getConfirmedSession(): Promise<Session | null> {
+  const session = await getSession();
+  if (!session) return null;
+
+  try {
+    await connectDB();
+    return (await UserModel.exists({ _id: session.userId })) ? session : null;
+  } catch {
+    // Database trouble must not take the login page down with it.
     return null;
   }
 }
@@ -66,13 +86,23 @@ export function withAuth<P extends RouteParams = Record<string, string>>(
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    let session: Session;
     try {
       const payload = await verifyAccessToken(accessToken);
-      const session: Session = { userId: payload.sub, roles: payload.roles };
-      const params = await segmentData.params;
-      return handler(req, { session, params });
+      session = { userId: payload.sub, roles: payload.roles };
     } catch {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const params = await segmentData.params;
+    try {
+      return await handler(req, { session, params });
+    } catch (error) {
+      // An HttpError is an answer (401 unknown user, 403 missing permission…).
+      // Letting it escape would make Next answer 500 instead. Anything else
+      // is a fault and stays one.
+      if (error instanceof HttpError) return errorResponse(error);
+      throw error;
     }
   };
 }
