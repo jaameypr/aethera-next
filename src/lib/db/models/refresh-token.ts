@@ -13,6 +13,15 @@ export interface IRefreshToken extends Document {
    */
   rotatedAt?: Date;
   /**
+   * The session this token belongs to: the jti of the token the login
+   * issued, carried over to every token that one is exchanged for. A logout
+   * ends all of them. Absent on tokens issued before sessions were tracked;
+   * such a token is the first of its session (see sessionOf).
+   */
+  familyId?: string;
+  /** The jti of the token this one was exchanged for. */
+  successorJti?: string;
+  /**
    * Whether the login asked to be remembered: decides if the cookie outlives
    * the browser session. Absent on tokens issued before this field existed,
    * which were always refreshed into a persistent cookie.
@@ -26,6 +35,8 @@ const RefreshTokenSchema = new Schema<IRefreshToken>({
   expiresAt: { type: Date, required: true },
   revoked: { type: Boolean, default: false },
   rotatedAt: { type: Date },
+  familyId: { type: String, index: true },
+  successorJti: { type: String },
   persistent: { type: Boolean },
 });
 

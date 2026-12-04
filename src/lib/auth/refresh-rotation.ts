@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { connectDB } from "@/lib/db/connection";
 import { UserModel } from "@/lib/db/models/user";
-import { RefreshTokenModel } from "@/lib/db/models/refresh-token";
+import { RefreshTokenModel, type IRefreshToken } from "@/lib/db/models/refresh-token";
 import {
   verifyRefreshToken,
   signAccessToken,
@@ -33,13 +33,43 @@ export type RefreshResult =
     }
   | { ok: false; reason: RefreshRejection };
 
+const REJECTED = { ok: false, reason: "expired_or_revoked" } as const;
+
+/**
+ * The session a token belongs to: a login's refresh token and every token it
+ * was exchanged for since. Tokens from before sessions were tracked carry no
+ * id; such a token is the first of its session.
+ */
+function sessionOf(token: Pick<IRefreshToken, "jti" | "familyId">): string {
+  return token.familyId ?? token.jti;
+}
+
+/** Ends a session: none of its tokens can be exchanged any more, not even within the reuse window. */
+async function revokeSession(sessionId: string): Promise<void> {
+  await RefreshTokenModel.updateMany(
+    { $or: [{ familyId: sessionId }, { jti: sessionId }] },
+    { $set: { revoked: true }, $unset: { rotatedAt: 1 } },
+  );
+}
+
+function isDuplicateKey(err: unknown): boolean {
+  return (err as { code?: number } | null)?.code === 11000;
+}
+
 /**
  * Exchanges a refresh token for a new access/refresh pair.
  *
- * The exchange retires the presented token atomically, so two requests can
- * never both believe they were first. A token retired by an exchange is
- * accepted again within REFRESH_REUSE_GRACE_MS; a token revoked by logout is
- * not.
+ * A session has one usable refresh token at a time. The exchange retires the
+ * presented token atomically, so two requests can never both believe they
+ * were first. What happens to a token that is presented again:
+ *
+ *   - within REFRESH_REUSE_GRACE_MS of its exchange: a request that was
+ *     already on its way. It is given the session's current token, the same
+ *     one the first request got, not a second one of its own.
+ *   - later than that: the browser the session lives in has long had the
+ *     successor, so someone else holds a copy. Which holder is the user
+ *     cannot be told: the whole session is ended and both log in again.
+ *   - after a logout: refused. A logout ends the whole session.
  */
 export async function rotateRefreshToken(token: string): Promise<RefreshResult> {
   let payload;
@@ -52,38 +82,70 @@ export async function rotateRefreshToken(token: string): Promise<RefreshResult> 
   await connectDB();
   const now = new Date();
 
-  let tokenDoc = await RefreshTokenModel.findOneAndUpdate(
+  // The successor is named in the same write that retires the token, so the
+  // requests arriving in its wake know which token the session continues with.
+  let nextJti: string = crypto.randomUUID();
+
+  let presented = await RefreshTokenModel.findOneAndUpdate(
     { jti: payload.jti, revoked: false, expiresAt: { $gt: now } },
-    { $set: { revoked: true, rotatedAt: now } },
+    { $set: { revoked: true, rotatedAt: now, successorJti: nextJti } },
     { returnDocument: "before" },
   );
 
-  if (!tokenDoc) {
+  if (!presented) {
     const retired = await RefreshTokenModel.findOne({ jti: payload.jti });
-    const reusable =
-      !!retired?.rotatedAt &&
-      retired.expiresAt > now &&
-      now.getTime() - retired.rotatedAt.getTime() <= REFRESH_REUSE_GRACE_MS;
-    if (!reusable) return { ok: false, reason: "expired_or_revoked" };
-    tokenDoc = retired;
+    // Unknown, expired, or revoked by a logout (which clears rotatedAt).
+    if (!retired?.rotatedAt || retired.expiresAt <= now) return REJECTED;
+
+    if (now.getTime() - retired.rotatedAt.getTime() > REFRESH_REUSE_GRACE_MS) {
+      console.warn(
+        `[auth] A refresh token of user ${retired.userId} was presented long after it was exchanged: ` +
+          "its session has been ended",
+      );
+      await revokeSession(sessionOf(retired));
+      return REJECTED;
+    }
+
+    const current = await RefreshTokenModel.findOne({
+      familyId: sessionOf(retired),
+      revoked: false,
+      expiresAt: { $gt: now },
+    });
+    const currentJti = current?.jti ?? retired.successorJti;
+    if (!currentJti) return REJECTED;
+
+    nextJti = currentJti;
+    presented = retired;
   }
 
   const user = await UserModel.findById(payload.sub);
   if (!user || !user.enabled) return { ok: false, reason: "user_disabled" };
 
-  const persistent = tokenDoc.persistent ?? true;
+  const persistent = presented.persistent ?? true;
   const userId = user._id.toString();
-  const jti = crypto.randomUUID();
   const access = await signAccessToken(userId, user.roles);
-  const refresh = await signRefreshToken(userId, jti);
+  const refresh = await signRefreshToken(userId, nextJti);
 
-  await RefreshTokenModel.create({
-    userId: user._id,
-    jti,
-    expiresAt: refresh.expiresAt,
-    revoked: false,
-    persistent,
-  });
+  // Stored once, whichever request gets here first: the one that exchanged
+  // the token or one that arrived in its wake.
+  try {
+    await RefreshTokenModel.updateOne(
+      { jti: nextJti },
+      {
+        $setOnInsert: {
+          userId: user._id,
+          familyId: sessionOf(presented),
+          expiresAt: refresh.expiresAt,
+          revoked: false,
+          persistent,
+        },
+      },
+      { upsert: true },
+    );
+  } catch (err) {
+    // Two requests stored it at the same moment: one of them did.
+    if (!isDuplicateKey(err)) throw err;
+  }
 
   return {
     ok: true,
@@ -102,8 +164,8 @@ export async function rotateRefreshToken(token: string): Promise<RefreshResult> 
 }
 
 /**
- * Ends a session for good: the token can no longer be exchanged, not even
- * within the reuse window.
+ * Logs out: ends the session the token belongs to. Neither this token nor
+ * any other token of the session can be exchanged afterwards.
  */
 export async function revokeRefreshToken(token: string): Promise<void> {
   let payload;
@@ -113,8 +175,8 @@ export async function revokeRefreshToken(token: string): Promise<void> {
     return; // not one of ours, nothing to revoke
   }
   await connectDB();
-  await RefreshTokenModel.updateOne(
-    { jti: payload.jti },
-    { $set: { revoked: true }, $unset: { rotatedAt: 1 } },
-  );
+
+  const presented = await RefreshTokenModel.findOne({ jti: payload.jti });
+  if (!presented) return; // expired and gone
+  await revokeSession(sessionOf(presented));
 }

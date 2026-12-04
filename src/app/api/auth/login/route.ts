@@ -64,6 +64,7 @@ export async function POST(req: NextRequest) {
     await RefreshTokenModel.create({
       userId: user._id,
       jti,
+      familyId: jti, // the first token of a new session
       expiresAt: refreshExpiresAt,
       revoked: false,
       persistent: remember === true,

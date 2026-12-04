@@ -144,6 +144,135 @@ describe("refresh token rotation", () => {
   });
 });
 
+// A login starts a session: its refresh token, and every token that token is
+// exchanged for. At any time a session has one token that can be exchanged.
+
+/** The refresh token a response hands out. */
+async function tokenOf(res: Response): Promise<string> {
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { refreshToken: string }).refreshToken;
+}
+
+/** The id a refresh token is stored under. */
+const jtiOf = (token: string): string =>
+  (JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()) as { jti: string }).jti;
+
+async function logout(refreshToken: string) {
+  const { POST } = await import("@/app/api/auth/logout/route");
+  await POST(
+    new Request("http://localhost:3000/api/auth/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken }),
+    }) as never,
+  );
+}
+
+async function usableTokens(): Promise<number> {
+  const { RefreshTokenModel } = await import("@/lib/db/models/refresh-token");
+  return RefreshTokenModel.countDocuments({ revoked: false });
+}
+
+/** Moves every exchange into the past, beyond the reuse window. */
+async function letReuseWindowPass() {
+  const { RefreshTokenModel } = await import("@/lib/db/models/refresh-token");
+  const { REFRESH_REUSE_GRACE_MS } = await import("@/lib/auth/refresh-rotation");
+  await RefreshTokenModel.updateMany(
+    { rotatedAt: { $exists: true } },
+    { $set: { rotatedAt: new Date(Date.now() - REFRESH_REUSE_GRACE_MS - 1000) } },
+  );
+}
+
+describe("a session's tokens", () => {
+  it("gives a request that was already in flight the session's current token, not one of its own", async () => {
+    // A token of its own would be a second way into the session that nobody
+    // holds on purpose, and that a logout would not end.
+    const { refreshToken } = await login(true);
+
+    const first = await tokenOf(await refresh(refreshToken));
+    const inFlight = await tokenOf(await refresh(refreshToken));
+
+    expect(jtiOf(inFlight)).toBe(jtiOf(first));
+    expect(await usableTokens()).toBe(1);
+  });
+
+  it("leaves one usable token after simultaneous refreshes", async () => {
+    const { refreshToken } = await login(true);
+
+    const [a, b, c] = await Promise.all([
+      refresh(refreshToken),
+      refresh(refreshToken),
+      refresh(refreshToken),
+    ]);
+
+    const jtis = [jtiOf(await tokenOf(a)), jtiOf(await tokenOf(b)), jtiOf(await tokenOf(c))];
+    expect(new Set(jtis).size).toBe(1);
+    expect(await usableTokens()).toBe(1);
+  });
+
+  it("keeps working from the token a request in flight was given", async () => {
+    const { refreshToken } = await login(true);
+    await refresh(refreshToken);
+    const inFlight = await tokenOf(await refresh(refreshToken));
+
+    expect((await refresh(inFlight)).status).toBe(200);
+  });
+
+  it("is ended by a logout for everyone who got a token out of it", async () => {
+    // Someone who copied the refresh token and exchanged it inside the reuse
+    // window must not stay logged in when the user logs out.
+    const { refreshToken } = await login(true);
+    const users = await tokenOf(await refresh(refreshToken));
+    const copied = await tokenOf(await refresh(refreshToken));
+
+    await logout(users);
+
+    expect((await refresh(copied)).status).toBe(401);
+    expect((await refresh(users)).status).toBe(401);
+    expect(await usableTokens()).toBe(0);
+  });
+
+  it("is ended when a token is presented long after it was exchanged", async () => {
+    // The browser the session lives in has the successor by then: whoever
+    // presents the old token got hold of a copy. Which of the two holders is
+    // the user cannot be told, so both have to log in again.
+    const { refreshToken } = await login(true);
+    const current = await tokenOf(await refresh(refreshToken));
+    await letReuseWindowPass();
+
+    expect((await refresh(refreshToken)).status).toBe(401);
+
+    expect((await refresh(current)).status).toBe(401);
+    expect(await usableTokens()).toBe(0);
+  });
+
+  it("is not ended by a logout on another device", async () => {
+    const here = await login(true);
+    const there = await login(true);
+
+    await logout(here.refreshToken);
+
+    expect((await refresh(there.refreshToken)).status).toBe(200);
+  });
+
+  it("covers a login from before sessions were tracked", async () => {
+    // Tokens issued by an older version carry no session id.
+    const { RefreshTokenModel } = await import("@/lib/db/models/refresh-token");
+    const { refreshToken } = await login(true);
+    await RefreshTokenModel.collection.updateMany({}, { $unset: { familyId: "" } });
+
+    const next = await tokenOf(await refresh(refreshToken));
+    const inFlight = await tokenOf(await refresh(refreshToken));
+    expect(jtiOf(inFlight)).toBe(jtiOf(next));
+
+    await logout(next);
+
+    expect((await refresh(next)).status).toBe(401);
+    expect((await refresh(refreshToken)).status).toBe(401);
+    expect(await usableTokens()).toBe(0);
+  });
+});
+
 describe("refresh cookie lifetime", () => {
   it("keeps a remembered login persistent across a refresh", async () => {
     const { refreshToken } = await login(true);
