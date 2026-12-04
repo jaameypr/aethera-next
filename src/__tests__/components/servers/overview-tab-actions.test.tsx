@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within, cleanup } from "@testing-library/react";
+import type { ReactNode } from "react";
 
 // A real English `t` without the full LocaleProvider stack.
 vi.mock("@/context/locale-context", async () => {
@@ -297,5 +298,67 @@ describe("a newer Minecraft version on a start", () => {
     await screen.findByRole("dialog");
 
     expect(dialog().textContent).not.toContain("servers.overview.");
+  });
+});
+
+/** What the notification of an accepted action said, and which mob it came with. */
+async function notification(): Promise<{ text: string; mob: string | null }> {
+  await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+  const [text, options] = toast.success.mock.calls[0] as [string, { icon?: ReactNode }?];
+  if (!options?.icon) return { text, mob: null };
+
+  const { container } = render(<>{options.icon}</>);
+  return { text, mob: container.querySelector("[data-mob]")?.getAttribute("data-mob") ?? null };
+}
+
+describe("the notification of an accepted action", () => {
+  it("pops the mob on a hard stop: the container is blown away", async () => {
+    renderTab();
+    fireEvent.click(mainButton("Stop"));
+
+    choose("Hard stop");
+
+    expect(await notification()).toEqual({
+      text: "Server stopping, container is being removed",
+      mob: "popper",
+    });
+  });
+
+  it("pops the mob on a hard restart", async () => {
+    renderTab();
+    fireEvent.click(mainButton("Restart"));
+
+    choose("Hard restart");
+
+    expect(await notification()).toEqual({
+      text: "Server restarting, container is being rebuilt",
+      mob: "popper",
+    });
+  });
+
+  it("stays plain on a normal stop: the container is kept", async () => {
+    renderTab();
+    fireEvent.click(mainButton("Stop"));
+
+    choose("Stop");
+
+    expect(await notification()).toEqual({ text: "Server stopping", mob: null });
+  });
+
+  it("stays plain on a normal restart", async () => {
+    renderTab();
+    fireEvent.click(mainButton("Restart"));
+
+    choose("Restart");
+
+    expect(await notification()).toEqual({ text: "Server restarting", mob: null });
+  });
+
+  it("stays plain on a start: the sheep comes once the server is really up", async () => {
+    renderTab("stopped");
+
+    fireEvent.click(mainButton("Start"));
+
+    expect(await notification()).toEqual({ text: "Server starting", mob: null });
   });
 });

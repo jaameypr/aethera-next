@@ -718,6 +718,220 @@
 }
 
 /* ---------------------------------------------------------------- */
+/* Mobs in notifications (components/ui/mob-sprites.tsx)            */
+/* Pixel art moves in whole pixels: every keyframe is held until    */
+/* the next one (step-end), nothing is eased. Each plays once,      */
+/* after the notification has slid in. Without motion (see the      */
+/* media query) the mob is simply there: what is drawn below is     */
+/* its resting state.                                               */
+/* ---------------------------------------------------------------- */
+
+/* The notification's icon spot is 16px; a mob needs 28. */
+[data-sonner-toast][data-styled="true"] [data-icon].mob-toast-icon {
+  width: 28px;
+  height: 28px;
+  margin-inline-end: 6px;
+}
+
+/* Icons are nudged a pixel to the left there; a mob sits on the pixel grid. */
+[data-sonner-toast][data-styled="true"] [data-icon].mob-toast-icon svg {
+  margin: 0;
+}
+
+.mob {
+  display: block;
+  flex: none;
+  /* A hairline of shade, so white wool also stands on a light notification. */
+  filter: drop-shadow(0 0 0.5px rgb(0 0 0 / 0.45));
+}
+
+.mob svg {
+  display: block;
+  /* The hop and the pieces leave the 14 x 14 drawing. */
+  overflow: visible;
+}
+
+.mob-sheep-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.mob-pop-head {
+  transform-origin: 7px 7px;
+}
+
+.mob-pop-flash,
+.mob-pop-bit,
+.mob-pop-rubble {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mob-sheep-body {
+    animation: mob-sheep-hop 1s step-end 0.35s both;
+  }
+
+  .mob-sheep-shadow {
+    animation: mob-sheep-shadow 1s step-end 0.35s both;
+  }
+
+  .mob-pop-head {
+    animation: mob-pop-swell 1s step-end 0.35s both;
+  }
+
+  .mob-pop-flash {
+    animation: mob-pop-flash 1s step-end 0.35s both;
+  }
+
+  .mob-pop-bit {
+    animation: mob-pop-bit 1s step-end 0.35s both;
+  }
+
+  .mob-pop-rubble {
+    animation: mob-pop-rubble 1s step-end 0.35s both;
+  }
+}
+
+/* Two hops. Lengths are pixels of the drawing, not of the screen. */
+@keyframes mob-sheep-hop {
+  0% {
+    transform: translateY(0);
+  }
+  6% {
+    transform: translateY(-1px);
+  }
+  12% {
+    transform: translateY(-2px);
+  }
+  18% {
+    transform: translateY(-3px);
+  }
+  30% {
+    transform: translateY(-2px);
+  }
+  36% {
+    transform: translateY(-1px);
+  }
+  42% {
+    transform: translateY(0);
+  }
+  56% {
+    transform: translateY(-1px);
+  }
+  62% {
+    transform: translateY(-2px);
+  }
+  68% {
+    transform: translateY(-3px);
+  }
+  80% {
+    transform: translateY(-2px);
+  }
+  86% {
+    transform: translateY(-1px);
+  }
+  92%,
+  100% {
+    transform: translateY(0);
+  }
+}
+
+/* Smaller and fainter while the sheep is in the air. */
+@keyframes mob-sheep-shadow {
+  0%,
+  42%,
+  92%,
+  100% {
+    transform: scaleX(1);
+    opacity: 0.3;
+  }
+  6%,
+  36%,
+  56%,
+  86% {
+    transform: scaleX(0.75);
+    opacity: 0.24;
+  }
+  12%,
+  62% {
+    transform: scaleX(0.5);
+    opacity: 0.18;
+  }
+}
+
+/* Swells with each flash, then is gone. */
+@keyframes mob-pop-swell {
+  0%,
+  20% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  10%,
+  30% {
+    transform: scale(1.1);
+  }
+  40% {
+    transform: scale(1.2);
+  }
+  48%,
+  100% {
+    transform: scale(1.2);
+    opacity: 0;
+  }
+}
+
+@keyframes mob-pop-flash {
+  0%,
+  20% {
+    opacity: 0;
+  }
+  10%,
+  30%,
+  100% {
+    opacity: 0.85;
+  }
+}
+
+/* --dx / --dy: how far this piece flies (set per piece). */
+@keyframes mob-pop-bit {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  48% {
+    opacity: 1;
+    transform: translate(calc(var(--dx) * 0.25), calc(var(--dy) * 0.25));
+  }
+  58% {
+    opacity: 1;
+    transform: translate(calc(var(--dx) * 0.5), calc(var(--dy) * 0.5));
+  }
+  68% {
+    opacity: 1;
+    transform: translate(calc(var(--dx) * 0.75), calc(var(--dy) * 0.75));
+  }
+  78% {
+    opacity: 0.6;
+    transform: translate(var(--dx), var(--dy));
+  }
+  88%,
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx), var(--dy));
+  }
+}
+
+@keyframes mob-pop-rubble {
+  0% {
+    opacity: 0;
+  }
+  68%,
+  100% {
+    opacity: 1;
+  }
+}
+
+/* ---------------------------------------------------------------- */
 /* Accessibility: Reduce Motion                                     */
 /* HIG: replace x/y/z movement and scaling with cross-fades, stop   */
 /* automatic and repeating animation, keep the feedback itself.     */

@@ -490,6 +490,7 @@ export const de = {
       stop: "Stoppen",
       restart: "Neustarten",
       startToast: "Server wird gestartet",
+      onlineToast: "Server ist online",
       stopToast: "Server wird gestoppt",
       removeToast: "Server wird gestoppt, Container wird gelöscht",
       restartToast: "Server wird neu gestartet",
