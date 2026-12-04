@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
@@ -269,6 +269,62 @@ describe("a session's tokens", () => {
 
     expect((await refresh(next)).status).toBe(401);
     expect((await refresh(refreshToken)).status).toBe(401);
+    expect(await usableTokens()).toBe(0);
+  });
+});
+
+// A refresh and a logout of the same session can run at the same moment (a
+// request in flight while the user clicks "log out"). The logout wins: the
+// session must not come out of it with a token that can still be exchanged.
+describe("a logout while a refresh is under way", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is not undone by a refresh that had already taken the old token", async () => {
+    const { UserModel } = await import("@/lib/db/models/user");
+    const { rotateRefreshToken, revokeRefreshToken } = await import("@/lib/auth/refresh-rotation");
+    const { refreshToken } = await login(true);
+
+    // The logout happens after the refresh has retired the token and before
+    // it has stored the successor (it looks the user up in between).
+    const findById = UserModel.findById.bind(UserModel);
+    vi.spyOn(UserModel, "findById").mockImplementationOnce((async (id: unknown) => {
+      await revokeRefreshToken(refreshToken);
+      return findById(id);
+    }) as never);
+
+    const result = await rotateRefreshToken(refreshToken);
+
+    expect(result).toEqual({ ok: false, reason: "expired_or_revoked" });
+    expect(await usableTokens()).toBe(0);
+  });
+
+  it("also ends a successor that was stored while the logout was being written", async () => {
+    const { RefreshTokenModel } = await import("@/lib/db/models/refresh-token");
+    const { revokeRefreshToken } = await import("@/lib/auth/refresh-rotation");
+    const { refreshToken } = await login(true);
+    const sessionId = jtiOf(refreshToken);
+    const { userId } = (await RefreshTokenModel.findOne({ jti: sessionId }).lean())!;
+
+    // A refresh stores its successor just after the logout's write has passed.
+    const updateMany = RefreshTokenModel.updateMany.bind(RefreshTokenModel);
+    vi.spyOn(RefreshTokenModel, "updateMany").mockImplementationOnce((async (
+      ...args: Parameters<typeof updateMany>
+    ) => {
+      const written = await updateMany(...args);
+      await RefreshTokenModel.create({
+        userId,
+        jti: "stored-during-logout",
+        familyId: sessionId,
+        expiresAt: new Date(Date.now() + 60_000),
+        revoked: false,
+      });
+      return written;
+    }) as never);
+
+    await revokeRefreshToken(refreshToken);
+
     expect(await usableTokens()).toBe(0);
   });
 });

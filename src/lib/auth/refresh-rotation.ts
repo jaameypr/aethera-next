@@ -44,12 +44,28 @@ function sessionOf(token: Pick<IRefreshToken, "jti" | "familyId">): string {
   return token.familyId ?? token.jti;
 }
 
-/** Ends a session: none of its tokens can be exchanged any more, not even within the reuse window. */
+/**
+ * Ends a session: none of its tokens can be exchanged any more, not even
+ * within the reuse window.
+ *
+ * An exchange may be storing the session's next token at this very moment.
+ * Two things together make sure that token does not outlive the session:
+ * this function writes until it finds no usable token left, and the exchange
+ * looks once more at the token it took after it has stored the successor
+ * (see rotateRefreshToken). A successor stored before the last look here is
+ * revoked here; one stored after it is revoked by the exchange, which by then
+ * sees that its token was revoked.
+ */
 async function revokeSession(sessionId: string): Promise<void> {
-  await RefreshTokenModel.updateMany(
-    { $or: [{ familyId: sessionId }, { jti: sessionId }] },
-    { $set: { revoked: true }, $unset: { rotatedAt: 1 } },
-  );
+  const ofSession = { $or: [{ familyId: sessionId }, { jti: sessionId }] };
+
+  for (let pass = 0; pass < 5; pass++) {
+    await RefreshTokenModel.updateMany(ofSession, {
+      $set: { revoked: true },
+      $unset: { rotatedAt: 1 },
+    });
+    if (!(await RefreshTokenModel.exists({ ...ofSession, revoked: false }))) return;
+  }
 }
 
 function isDuplicateKey(err: unknown): boolean {
@@ -145,6 +161,18 @@ export async function rotateRefreshToken(token: string): Promise<RefreshResult> 
   } catch (err) {
     // Two requests stored it at the same moment: one of them did.
     if (!isDuplicateKey(err)) throw err;
+  }
+
+  // The session may have been ended (a logout) between taking the token and
+  // storing its successor: then that successor was not there to be revoked.
+  // A session that was ended has no exchanged token left (see revokeSession).
+  const stillExchanged = await RefreshTokenModel.exists({
+    jti: presented.jti,
+    rotatedAt: { $exists: true },
+  });
+  if (!stillExchanged) {
+    await RefreshTokenModel.updateOne({ jti: nextJti }, { $set: { revoked: true } });
+    return REJECTED;
   }
 
   return {
