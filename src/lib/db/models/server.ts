@@ -71,6 +71,22 @@ export interface IExcludedPackMod {
   excludedAt: Date;
 }
 
+/**
+ * Unexpected exits of the server process (non-zero exit code that the panel
+ * did not ask for). Docker restarts the container after each one; this record
+ * is what remains visible of the crash once the server is back up.
+ */
+export interface IServerCrash {
+  /** Crashes in a row (see CRASH_STREAK_GAP_MS in the Docker event listener) */
+  count: number;
+  /** First crash of the current row */
+  firstAt: Date;
+  lastAt: Date;
+  lastExitCode: number;
+  /** The panel stopped the container because it kept crashing */
+  halted?: boolean;
+}
+
 export interface IServer extends Document {
   _id: mongoose.Types.ObjectId;
   name: string;
@@ -119,7 +135,15 @@ export interface IServer extends Document {
   javaVersion?: string;
   containerId?: string;
   containerStatus?: string;
-  autoStart: boolean;
+  crash?: IServerCrash;
+  /**
+   * Start this server when the host boots, even if it was stopped when the
+   * host went down (see boot-start). Off unless set in the server's settings.
+   *
+   * Not the "autoStart" older documents carry: that was the create dialog's
+   * "start immediately" tick, set for nearly every server, and is ignored.
+   */
+  startOnBoot: boolean;
   access: IServerAccess[];
   createdAt: Date;
   updatedAt: Date;
@@ -172,6 +196,17 @@ const ExcludedPackModSchema = new Schema<IExcludedPackMod>(
   { _id: true },
 );
 
+const ServerCrashSchema = new Schema<IServerCrash>(
+  {
+    count: { type: Number, required: true },
+    firstAt: { type: Date, required: true },
+    lastAt: { type: Date, required: true },
+    lastExitCode: { type: Number, required: true },
+    halted: { type: Boolean },
+  },
+  { _id: false },
+);
+
 const SERVER_TYPES = [
   "vanilla", "paper", "spigot", "purpur",
   "forge", "fabric", "neoforge", "quilt", "curseforge", "modrinth",
@@ -216,7 +251,8 @@ const ServerSchema = new Schema<IServer>(
     javaVersion: { type: String },
     containerId: { type: String },
     containerStatus: { type: String },
-    autoStart: { type: Boolean, default: false },
+    crash: { type: ServerCrashSchema },
+    startOnBoot: { type: Boolean, default: false },
     access: [ServerAccessSchema],
   },
   { timestamps: true },

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
@@ -32,6 +32,7 @@ import { CreateBlueprintDialog } from "@/components/projects/CreateBlueprintDial
 import { CreateServerWizard } from "@/components/servers/create-server-wizard";
 import { deleteBlueprintAction, updateBlueprintAction } from "@/app/(app)/actions/servers";
 import { useLocale } from "@/context/locale-context";
+import { useServerStatuses } from "@/lib/hooks/use-server-statuses";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -98,6 +99,14 @@ export function ProjectServerSection({
   const [isDeleting, startDelete] = useTransition();
   const [isEditing, startEdit] = useTransition();
   const { t } = useLocale();
+
+  // The list is rendered on the server; this keeps the statuses current
+  // afterwards (a server stopped or crashed since the page was opened).
+  const rendered = useMemo(
+    () => Object.fromEntries(servers.map((s) => [s._id, s.status])),
+    [servers],
+  );
+  const statuses = useServerStatuses(projectKey, rendered);
 
   function handleDelete() {
     if (!deleteTarget) return;
@@ -185,7 +194,9 @@ export function ProjectServerSection({
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
           {/* Server cards */}
-          {servers.map((server) => (
+          {servers.map((server) => {
+            const status = statuses[server._id] ?? server.status;
+            return (
             <Link
               key={server._id}
               href={`/projects/${projectKey}/servers/${server._id}`}
@@ -198,10 +209,10 @@ export function ProjectServerSection({
                       {server.name}
                     </CardTitle>
                     <StatusBadge
-                      variant={statusVariant(server.status)}
+                      variant={statusVariant(status)}
                       className="shrink-0"
                     >
-                      {server.status}
+                      {status}
                     </StatusBadge>
                   </div>
                 </CardHeader>
@@ -213,7 +224,8 @@ export function ProjectServerSection({
                 </CardContent>
               </Card>
             </Link>
-          ))}
+            );
+          })}
 
           {/* Blueprint cards */}
           {blueprints.map((bp) => (

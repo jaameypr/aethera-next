@@ -69,7 +69,7 @@ export default async function ServerDetailPage({ params }: Props) {
     containerStatus: server.containerStatus,
     javaArgs: server.javaArgs,
     javaVersion: server.javaVersion,
-    autoStart: server.autoStart,
+    startOnBoot: server.startOnBoot ?? false,
     createdAt: server.createdAt.toISOString(),
     access: resolvedAccess,
   };

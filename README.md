@@ -29,11 +29,11 @@ Aethera is a full-featured, self-hosted control panel for managing game servers.
 Server-level permissions (`server.start`, `server.stop`, `server.console`, `server.files`, `server.backups`, `server.settings`) are auto-provisioned on member invite and can be fine-tuned individually.
 
 ### 🖥️ Server Management
-- **Full lifecycle control** — create, start, stop, soft-stop, recreate, delete
+- **Full lifecycle control** — create, start, stop (keep the container) or hard stop (remove it), restart or hard restart (rebuild the container, e.g. for a new Minecraft version or a modpack update), delete
 - **Real-time console** — send commands and stream live log output
 - **Live metrics** — CPU and memory usage streamed from Docker stats
 - **Server status polling** — stopped / starting / running / stopping / error
-- **Auto-start** — flag a server to start automatically with the panel
+- **Start with the host** — flag a server to be started when the host boots, even if it was stopped before
 - **Custom Java args** — pass arbitrary JVM flags per server
 - **`server.properties` editor** — edit all Minecraft server properties in-panel
 - **Environment variable overrides** — set any Docker env var directly

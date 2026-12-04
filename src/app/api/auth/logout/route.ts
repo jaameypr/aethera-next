@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { connectDB } from "@/lib/db/connection";
-import { RefreshTokenModel } from "@/lib/db/models/refresh-token";
-import { verifyRefreshToken } from "@/lib/auth/jwt";
+import { revokeRefreshToken } from "@/lib/auth/refresh-rotation";
 
 export async function POST(req: NextRequest) {
   try {
@@ -20,19 +18,15 @@ export async function POST(req: NextRequest) {
 
     if (token) {
       try {
-        const payload = await verifyRefreshToken(token);
-        await connectDB();
-        await RefreshTokenModel.findOneAndUpdate(
-          { jti: payload.jti },
-          { revoked: true },
-        );
+        await revokeRefreshToken(token);
       } catch {
-        // Token already invalid, that's fine
+        // The cookies are cleared below either way
       }
     }
 
     const response = NextResponse.json({ success: true });
     response.cookies.delete("access_token");
+    response.cookies.delete("access_token_exp");
     response.cookies.delete("refresh_token");
 
     return response;

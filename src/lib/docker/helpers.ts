@@ -3,6 +3,8 @@ import "server-only";
 import type { ContainerConfig } from "@pruefertit/docker-orchestrator";
 import type { IServer } from "../db/models/server";
 import { CONTAINER_PREFIX_MC } from "./orchestrator";
+import { CONFIG_LABEL, fingerprintConfig } from "./config-fingerprint";
+import { STOP_TIMEOUT_SECONDS } from "./lifecycle-ops";
 import { getDockerType } from "@/lib/config/server-types";
 
 /**
@@ -167,7 +169,7 @@ export function deployConfigFromDoc(
     });
   }
 
-  return {
+  const config: ContainerConfig = {
     preset: "minecraft",
     name: containerName(server),
     image: server.image,
@@ -196,7 +198,11 @@ export function deployConfigFromDoc(
       memory: { limit: `${server.memory + 1024}m` },
       ...(server.cpus != null ? { cpu: { nanoCpus: server.cpus } } : {}),
     },
-    stopTimeout: 30,
+    stopTimeout: STOP_TIMEOUT_SECONDS,
     interactive: true,
   };
+
+  // Stamped last, so it covers everything above.
+  config.labels = { ...config.labels, [CONFIG_LABEL]: fingerprintConfig(config) };
+  return config;
 }

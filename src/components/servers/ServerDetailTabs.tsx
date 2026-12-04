@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useLocale } from "@/context/locale-context";
 import { useMediaQuery } from "@/lib/hooks/use-client-store";
+import { useServerStatus } from "@/lib/hooks/use-server-status";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { OverviewTab } from "./tabs/OverviewTab";
 import { ConsoleTab } from "./tabs/ConsoleTab";
@@ -51,7 +52,7 @@ interface ServerPlain {
   containerStatus?: string;
   javaArgs?: string;
   javaVersion?: string;
-  autoStart: boolean;
+  startOnBoot: boolean;
   access: { userId: string; username: string; permissions: string[] }[];
   createdAt: string;
 }
@@ -82,6 +83,11 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
   // itself is pure CSS, so nothing shifts when this resolves.
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const can = (perm: string) => isOwner || userPermissions.includes(perm);
+
+  // One source for the server's status on this page. The tabs used to get the
+  // status the page was rendered with, so a tab opened after a start or stop
+  // (or after a crash) still showed, and acted on, the old one.
+  const live = useServerStatus(server._id, server);
 
   // Eleven destinations, sorted into four plain-language groups so the
   // list can be scanned instead of read.
@@ -189,7 +195,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
       <div className="min-w-0">
         {visibleValues.has("overview") && (
           <TabsContent value="overview" className="lg:mt-0">
-            <OverviewTab server={server} projectKey={projectKey} />
+            <OverviewTab server={server} projectKey={projectKey} live={live} />
           </TabsContent>
         )}
         {visibleValues.has("console") && (
@@ -197,13 +203,13 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
             <ConsoleTab
               serverId={server._id}
               projectKey={projectKey}
-              serverStatus={server.status}
+              serverStatus={live.status}
             />
           </TabsContent>
         )}
         {visibleValues.has("logs") && (
           <TabsContent value="logs" className="lg:mt-0">
-            <ServerLogsTab serverId={server._id} />
+            <ServerLogsTab serverId={server._id} serverStatus={live.status} />
           </TabsContent>
         )}
         {visibleValues.has("files") && (
@@ -230,14 +236,14 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
         )}
         {visibleValues.has("config") && (
           <TabsContent value="config" className="lg:mt-0">
-            <ConfigurationTab serverId={server._id} serverStatus={server.status} />
+            <ConfigurationTab serverId={server._id} serverStatus={live.status} />
           </TabsContent>
         )}
         {visibleValues.has("players") && (
           <TabsContent value="players" className="lg:mt-0">
             <PlayersTab
               serverId={server._id}
-              serverStatus={server.status}
+              serverStatus={live.status}
               serverName={server.name}
             />
           </TabsContent>

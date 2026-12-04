@@ -22,6 +22,12 @@ export async function register() {
       console.error("[instrumentation] startEventListener failed:", error);
     }
 
+    // Not awaited: starting servers takes a while, and the panel is not
+    // ready to serve requests until this function has returned.
+    void import("@/lib/docker/boot-start")
+      .then(({ startServersAfterHostBoot }) => startServersAfterHostBoot())
+      .catch((error) => console.error("[instrumentation] startServersAfterHostBoot failed:", error));
+
     try {
       const { getUpdateStatus } = await import("@/lib/services/app-version.service");
       const s = await getUpdateStatus();

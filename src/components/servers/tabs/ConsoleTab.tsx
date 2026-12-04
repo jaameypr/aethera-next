@@ -1,18 +1,13 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { memo, useState, useEffect, useLayoutEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { RefreshCw, Send } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { useLocale } from "@/context/locale-context";
-
-interface LogLine {
-  stream: "stdout" | "stderr";
-  message: string;
-  timestamp?: string;
-}
+import { useServerLogs, type LogEntry } from "@/lib/hooks/use-server-logs";
 
 interface ConsoleTabProps {
   serverId: string;
@@ -20,7 +15,8 @@ interface ConsoleTabProps {
   serverStatus: string;
 }
 
-const POLL_INTERVAL_MS = 3000;
+/** Distance from the bottom (px) within which the view keeps following new output. */
+const FOLLOW_THRESHOLD_PX = 50;
 const HISTORY_KEY_PREFIX = "aethera:console-history:";
 const HISTORY_MAX = 20;
 
@@ -49,18 +45,44 @@ function splitTimestamp(message: string): [string | null, string] {
   return [null, message];
 }
 
+/** One console line. Memoized: new output renders only the new lines. */
+const ConsoleLine = memo(function ConsoleLine({ line }: { line: LogEntry }) {
+  const severity = classifyLine(line.message, line.stream);
+  const [ts, rest] = splitTimestamp(line.message);
+  return (
+    <div className={cn("whitespace-pre-wrap break-all leading-5", SEVERITY_CLASS[severity])}>
+      {ts && <span className="mr-2 text-muted-foreground">{ts}</span>}
+      {rest}
+    </div>
+  );
+});
+
 export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
   const { t } = useLocale();
-  const [lines, setLines] = useState<LogLine[]>([]);
   const [command, setCommand] = useState("");
-  const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   // -1 = editing a fresh command; >=0 = browsing history from the newest end.
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [sentFlash, setSentFlash] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Follow new output only while the view is at the bottom, so scrolling up
+  // to read something is not undone by the next line.
+  const following = useRef(true);
   const isRunning = serverStatus === "running";
   const historyKey = `${HISTORY_KEY_PREFIX}${serverId}`;
+
+  // The log arrives as a stream, line by line as the server writes it. It
+  // stays connected while the server is starting, running or stopping; for a
+  // stopped or crashed server the last output is read once.
+  const {
+    logs: lines,
+    connected,
+    loading,
+    reload,
+  } = useServerLogs(serverId, {
+    live: serverStatus === "running" || serverStatus === "starting" || serverStatus === "stopping",
+    maxLines: 500,
+  });
 
   // Restore command history from localStorage on mount.
   useEffect(() => {
@@ -72,34 +94,17 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
     }
   }, [historyKey]);
 
-  const loadLogs = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/servers/${serverId}/logs?lines=200`);
-      if (!res.ok) return;
-      const data: LogLine[] = await res.json();
-      setLines(data);
-    } catch {
-      // silently ignore network errors during polling
-    }
-  }, [serverId]);
-
-  // Initial load
-  useEffect(() => {
-    setLoading(true);
-    loadLogs().finally(() => setLoading(false));
-  }, [loadLogs]);
-
-  // Polling when running
-  useEffect(() => {
-    if (!isRunning) return;
-    const id = setInterval(loadLogs, POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [isRunning, loadLogs]);
-
-  // Auto-scroll to bottom on new lines
-  useEffect(() => {
+  function handleScroll() {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    following.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_THRESHOLD_PX;
+  }
+
+  // Keep the newest output in view, before the browser paints it.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && following.current) el.scrollTop = el.scrollHeight;
   }, [lines]);
 
   function pushHistory(cmd: string) {
@@ -168,14 +173,15 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
       {/* Toolbar */}
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-2 text-sm text-muted-foreground">
+          {/* Lit while the log is actually arriving live, not merely while the server runs. */}
           <span className="relative flex h-2 w-2">
-            {isRunning && (
+            {connected && (
               <span className="absolute inline-flex h-full w-full animate-pulse-ring rounded-full bg-brand opacity-75" />
             )}
             <span
               className={cn(
                 "relative inline-flex h-2 w-2 rounded-full",
-                isRunning ? "bg-brand" : "bg-muted-foreground",
+                connected ? "bg-brand" : "bg-muted-foreground",
               )}
             />
           </span>
@@ -185,8 +191,8 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
           variant="outline"
           size="sm"
           onClick={() => {
-            setLoading(true);
-            loadLogs().finally(() => setLoading(false));
+            following.current = true;
+            reload();
           }}
           disabled={loading}
         >
@@ -198,6 +204,7 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
       {/* Log output */}
       <div
         ref={scrollRef}
+        onScroll={handleScroll}
         className="dark flex-1 overflow-y-auto rounded-lg border border-border bg-well p-3 font-mono text-sm text-foreground"
       >
         {lines.length === 0 ? (
@@ -205,22 +212,7 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
             {loading ? t("servers.console.loadingLogs") : t("servers.console.noLogs")}
           </span>
         ) : (
-          lines.map((line, i) => {
-            const severity = classifyLine(line.message, line.stream);
-            const [ts, rest] = splitTimestamp(line.message);
-            return (
-              <div
-                key={i}
-                className={cn(
-                  "whitespace-pre-wrap break-all leading-5",
-                  SEVERITY_CLASS[severity],
-                )}
-              >
-                {ts && <span className="mr-2 text-muted-foreground">{ts}</span>}
-                {rest}
-              </div>
-            );
-          })
+          lines.map((line) => <ConsoleLine key={line.id} line={line} />)
         )}
       </div>
 

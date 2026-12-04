@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { memo, useMemo, useState, useRef, useLayoutEffect } from "react";
 import { ArrowDown } from "lucide-react";
-import { useServerLogs } from "@/lib/hooks/use-server-logs";
+import { useServerLogs, type LogEntry } from "@/lib/hooks/use-server-logs";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
@@ -26,19 +26,52 @@ const SEVERITY_CLASS: Record<Severity, string> = {
   normal: "text-muted-foreground",
 };
 
-export function ServerLogsTab({ serverId }: { serverId: string }) {
+/** One log line. Memoized: new output renders only the new lines. */
+const LogRow = memo(function LogRow({ entry }: { entry: LogEntry }) {
+  const severity = classifyLine(entry.message, entry.stream);
+  return (
+    <div
+      className={cn(
+        "whitespace-pre-wrap break-all",
+        SEVERITY_CLASS[severity],
+        severity === "error" && "border-l-2 border-destructive/60 pl-2 -ml-1",
+      )}
+    >
+      <span className="mr-2 text-muted-foreground">
+        {new Date(entry.timestamp).toLocaleTimeString()}
+      </span>
+      {entry.message}
+    </div>
+  );
+});
+
+export function ServerLogsTab({
+  serverId,
+  serverStatus,
+}: {
+  serverId: string;
+  serverStatus: string;
+}) {
   const { t } = useLocale();
-  const { logs, connected, error, clear } = useServerLogs(serverId);
+  // Stays connected while the server is starting, running or stopping; the
+  // log of a stopped or crashed server is read once.
+  const { logs, connected, clear } = useServerLogs(serverId, {
+    live: serverStatus === "running" || serverStatus === "starting" || serverStatus === "stopping",
+    maxLines: 1000,
+  });
   const [filter, setFilter] = useState<StreamFilter>("all");
   const [autoScroll, setAutoScroll] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const filtered =
-    filter === "all" ? logs : logs.filter((l) => l.stream === filter);
+  const filtered = useMemo(
+    () => (filter === "all" ? logs : logs.filter((l) => l.stream === filter)),
+    [logs, filter],
+  );
 
-  useEffect(() => {
+  // Keep the newest output in view, before the browser paints it.
+  useLayoutEffect(() => {
     if (autoScroll && scrollRef.current) {
-      scrollRef.current.scrollTo(0, scrollRef.current.scrollHeight);
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [filtered, autoScroll]);
 
@@ -76,7 +109,6 @@ export function ServerLogsTab({ serverId }: { serverId: string }) {
           {autoScroll && connected && (
             <span className="text-xs font-medium text-brand">{t("servers.logs.following")}</span>
           )}
-          {error && <span className="text-sm text-destructive">— {error}</span>}
         </div>
         <div className="flex items-center gap-2">
           {filters.map((f) => (
@@ -102,24 +134,9 @@ export function ServerLogsTab({ serverId }: { serverId: string }) {
           onScroll={handleScroll}
           className="dark h-full overflow-y-auto bg-well p-3 font-mono text-xs leading-5 text-foreground"
         >
-          {filtered.map((entry, i) => {
-            const severity = classifyLine(entry.message, entry.stream);
-            return (
-              <div
-                key={i}
-                className={cn(
-                  "whitespace-pre-wrap break-all",
-                  SEVERITY_CLASS[severity],
-                  severity === "error" && "border-l-2 border-destructive/60 pl-2 -ml-1",
-                )}
-              >
-                <span className="mr-2 text-muted-foreground">
-                  {new Date(entry.timestamp).toLocaleTimeString()}
-                </span>
-                {entry.message}
-              </div>
-            );
-          })}
+          {filtered.map((entry) => (
+            <LogRow key={entry.id} entry={entry} />
+          ))}
         </div>
 
         {/* Floating scroll-to-bottom button — only when scrolled up off the tail. */}

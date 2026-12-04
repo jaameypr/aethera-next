@@ -22,13 +22,17 @@ import {
   stopContainer,
   startContainer,
 } from "@pruefertit/docker-orchestrator";
-import { containerName, deployConfigFromDoc } from "@/lib/docker/helpers";
+import { deployConfigFromDoc } from "@/lib/docker/helpers";
+import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
+import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
+import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
+import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
+import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import {
   getServerDataPath,
   ensureServerDir,
 } from "@/lib/docker/storage";
 import {
-  inspectContainer,
   tailLogs,
   checkPortAvailable,
   type LogEntry,
@@ -43,7 +47,7 @@ import {
   versionTracksLatest,
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
-import { VersionUpdateAvailableError } from "@/lib/api/errors";
+import { badRequest, VersionUpdateAvailableError } from "@/lib/api/errors";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 
 export type { LogEntry };
@@ -88,8 +92,39 @@ export interface ServerCreateInput {
   javaVersion?: string;
   env?: Record<string, string>;
   properties?: Record<string, string>;
-  autoStart?: boolean;
 }
+
+/**
+ * The fields of ServerCreateInput. A request is only read for these: what it
+ * carries besides them (a container id, a status, who has access) is the
+ * panel's to set, not the sender's.
+ */
+const CREATE_FIELDS = [
+  "name",
+  "identifier",
+  "runtime",
+  "image",
+  "tag",
+  "port",
+  "rconPort",
+  "memory",
+  "cpus",
+  "maxRamMb",
+  "maxCpus",
+  "maxBackupStorageGb",
+  "version",
+  "serverType",
+  "modLoader",
+  "packSource",
+  "packReference",
+  "resolvedMinecraftVersion",
+  "resolvedLoader",
+  "resolvedLoaderVersion",
+  "javaArgs",
+  "javaVersion",
+  "env",
+  "properties",
+] as const satisfies readonly (keyof ServerCreateInput)[];
 
 // ---------------------------------------------------------------------------
 // CRUD
@@ -125,7 +160,13 @@ export async function createServer(
 ): Promise<IServer> {
   await connectDB();
 
-  let data = dataInput;
+  // `dataInput` is what a client sent: typed, but not checked at runtime.
+  let data = Object.fromEntries(
+    CREATE_FIELDS.filter((field) => dataInput[field] !== undefined).map((field) => [
+      field,
+      dataInput[field],
+    ]),
+  ) as unknown as ServerCreateInput;
 
   // "latest" is a sentinel: resolve it to a concrete release here (the single
   // resolution point). The wizard only ever sends version: "latest".
@@ -144,7 +185,6 @@ export async function createServer(
     status: "stopped",
     env: data.env ?? {},
     properties: data.properties ?? {},
-    autoStart: data.autoStart ?? false,
     access: [],
   });
 
@@ -219,11 +259,30 @@ const CONFIG_FIELDS = new Set([
   "properties",
 ]);
 
+/**
+ * What a user may change about a server: its configuration, its name, and
+ * whether it starts with the host. Everything else is the panel's: which
+ * container it is, whose it is, who may use it, the limits of its blueprint.
+ */
+const EDITABLE_FIELDS = new Set([...CONFIG_FIELDS, "name", "startOnBoot"]);
+
+/**
+ * Changes a server's settings. `patch` is what a client sent (the settings
+ * page, the API): only EDITABLE_FIELDS are accepted, and a request that
+ * carries anything else is refused as a whole.
+ */
 export async function updateServer(
   serverId: string,
   patch: Partial<IServer>,
 ): Promise<IServer> {
   await connectDB();
+
+  // Also catches update operators ("$set", "$unset", ...): the patch is
+  // handed to the database below.
+  const refused = Object.keys(patch).filter((field) => !EDITABLE_FIELDS.has(field));
+  if (refused.length > 0) {
+    throw badRequest(`These fields cannot be changed: ${refused.join(", ")}`);
+  }
 
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
@@ -264,7 +323,9 @@ export async function deleteServer(
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
 
-  if (server.containerId && server.status !== "stopped") {
+  // Whatever the status says: a server that was stopped but not removed still
+  // has a container, and it would be left behind holding the server's name.
+  if (server.containerId) {
     const orch = await getOrchestrator();
     try {
       await orch.destroy(server.containerId, { force: true, removeVolumes: false });
@@ -289,132 +350,370 @@ export async function deleteServer(
 }
 
 // ---------------------------------------------------------------------------
-// LIFECYCLE — private execution helpers
-// These assume the caller has already done the status claim in DB.
-// They always throw on error (re-throw after writing "error" to DB).
+// LIFECYCLE
+//
+// Every start and stop follows the same steps:
+//   1. hold a lifecycle operation for the server (see lifecycle-ops)
+//   2. claim the transitional status ("starting" / "stopping") atomically
+//   3. do the Docker work
+//   4. store the outcome and release the operation
+//
+// While the operation is held the status belongs to it: the status sync and
+// the Docker event listener leave the server alone.
 // ---------------------------------------------------------------------------
 
+function errorCode(err: unknown): string | undefined {
+  return (err as { code?: string } | null)?.code;
+}
+
+function errorText(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+function notifyDiscord(
+  server: IServer,
+  event: "SERVER_STARTED" | "SERVER_STOPPED",
+  details: string,
+): void {
+  // Never rejects: the Discord module being away must not affect a start/stop.
+  void sendServerEventToDiscordModule(server._id.toString(), event, server.name, details);
+}
+
+/** Runs the Docker part of an operation without making the caller wait. */
+function runInBackground(
+  label: string,
+  serverId: string,
+  release: () => void,
+  work: () => Promise<unknown>,
+): void {
+  void work()
+    .catch((err) =>
+      console.error(`[server] Background ${label} failed for ${serverId}:`, err),
+    )
+    .finally(release);
+}
+
+async function claimStart(serverId: string): Promise<IServer> {
+  const server = await ServerModel.findOneAndUpdate(
+    { _id: serverId, status: { $in: ["stopped", "error"] } },
+    // A start the user asked for begins with a clean slate: the reason for the
+    // previous failure and the crash record no longer apply.
+    { $set: { status: "starting" }, $unset: { containerStatus: 1, crash: 1 } },
+    { returnDocument: "before" },
+  );
+  if (!server) {
+    const current = await ServerModel.findById(serverId).select("status").lean();
+    if (!current) throw new Error("Server not found");
+    throw new Error(`Server cannot be started from state: ${current.status}`);
+  }
+  return server;
+}
+
+async function claimStop(
+  serverId: string,
+  from: IServer["status"][],
+  action = "stopped",
+): Promise<IServer> {
+  const server = await ServerModel.findOneAndUpdate(
+    {
+      _id: serverId,
+      status: { $in: from },
+      containerId: { $exists: true, $ne: null },
+    },
+    { $set: { status: "stopping" } },
+    { returnDocument: "before" },
+  );
+  if (!server) {
+    const current = await ServerModel.findById(serverId)
+      .select("status containerId")
+      .lean();
+    if (!current) throw new Error("Server not found");
+    if (!current.containerId && from.includes(current.status)) {
+      throw new Error("Server has no container");
+    }
+    throw new Error(`Server cannot be ${action} from state: ${current.status}`);
+  }
+  return server;
+}
+
+/** Creates and starts a new container from the server's current settings. */
+async function deployContainer(server: IServer) {
+  const orch = await getOrchestrator();
+  const dataDir = getServerDataPath(server.projectKey, server.identifier);
+  await ensureServerDir(server.projectKey, server.identifier);
+
+  const config = deployConfigFromDoc(server, dataDir);
+
+  try {
+    return await orch.deploy(config);
+  } catch (deployErr: unknown) {
+    const e = deployErr as { cause?: { json?: { message?: string } }; message?: string };
+    const msg = e?.cause?.json?.message ?? e?.message ?? "";
+    if (!msg.includes("is already in use")) throw deployErr;
+
+    // A container with this server's name was left behind. Replace it.
+    console.log(`[server] Removing stale container ${config.name} and retrying deploy`);
+    const docker = await getDockerClient();
+    try {
+      await docker.getContainer(config.name).remove({ force: true });
+    } catch {
+      // container might already be gone
+    }
+    return orch.deploy(config);
+  }
+}
+
+/**
+ * Starts the container the server already has. Returns false when there is
+ * nothing to reuse: the container is gone, or it was created from settings
+ * that have changed since. A container keeps the memory, version and mods it
+ * was created with, so restarting it would silently ignore those changes; it
+ * is removed and the caller deploys a new one.
+ */
+async function startExistingContainer(
+  server: IServer,
+  containerId: string,
+): Promise<boolean> {
+  const docker = await getDockerClient();
+  const container = docker.getContainer(containerId);
+
+  let createdFrom: string | undefined;
+  try {
+    createdFrom = (await container.inspect()).Config?.Labels?.[CONFIG_LABEL];
+  } catch (err) {
+    if (isContainerNotFound(err)) return false;
+    throw err;
+  }
+
+  const dataDir = getServerDataPath(server.projectKey, server.identifier);
+  const wanted = deployConfigFromDoc(server, dataDir).labels?.[CONFIG_LABEL];
+
+  if (!wanted || createdFrom !== wanted) {
+    try {
+      // Normally already stopped; if not, let the server save first.
+      await container.stop({ t: STOP_TIMEOUT_SECONDS }).catch(() => {});
+      await container.remove({ force: true });
+    } catch (err) {
+      if (!isContainerNotFound(err)) throw err;
+    }
+    return false;
+  }
+
+  try {
+    await startContainer(docker, containerId);
+  } catch (err) {
+    if (isContainerNotFound(err)) return false;
+    if (errorCode(err) !== "CONTAINER_ALREADY_RUNNING") throw err;
+  }
+  return true;
+}
+
+/** Stops and removes a container. One that no longer exists counts as removed. */
+async function destroyContainer(containerId: string): Promise<void> {
+  const orch = await getOrchestrator();
+  try {
+    await orch.destroy(containerId, { timeout: STOP_TIMEOUT_SECONDS });
+  } catch (err) {
+    if (!isContainerNotFound(err)) throw err;
+  }
+}
+
+/**
+ * Brings the server's container up and stores the result.
+ * Expects the status to be "starting", claimed by the caller.
+ */
 async function _executeStartServer(
   serverId: string,
   server: IServer,
   actorId: string,
 ): Promise<{ containerId: string }> {
+  let containerId = server.containerId;
+  let containerStatus = "running";
+
   try {
-    if (server.containerId) {
-      const docker = await getDockerClient();
-      try {
-        await startContainer(docker, server.containerId);
-        await ServerModel.findByIdAndUpdate(serverId, {
-          status: "running",
-          containerStatus: "running",
-        });
-        await logAction(server.projectKey, "SERVER_STARTED", actorId, {
-          serverId: server._id.toString(),
-          containerId: server.containerId,
-        });
-        return { containerId: server.containerId };
-      } catch (containerErr: unknown) {
-        const e = containerErr as { statusCode?: number; cause?: { statusCode?: number } };
-        const statusCode = e?.statusCode ?? e?.cause?.statusCode ?? 0;
-        if (statusCode === 404) {
-          await ServerModel.findByIdAndUpdate(serverId, { containerId: null });
-        } else {
-          throw containerErr;
-        }
-      }
+    if (!containerId || !(await startExistingContainer(server, containerId))) {
+      const result = await deployContainer(server);
+      containerId = result.containerId;
+      containerStatus = result.status;
     }
-
-    const orch = await getOrchestrator();
-    const dataDir = getServerDataPath(server.projectKey, server.identifier);
-    await ensureServerDir(server.projectKey, server.identifier);
-
-    const config = deployConfigFromDoc(server, dataDir);
-
-    let result;
-    try {
-      result = await orch.deploy(config);
-    } catch (deployErr: unknown) {
-      const e = deployErr as { cause?: { json?: { message?: string } }; message?: string };
-      const msg = e?.cause?.json?.message ?? e?.message ?? "";
-      if (msg.includes("is already in use")) {
-        console.log(`[server] Removing stale container ${config.name} and retrying deploy`);
-        const docker = await getDockerClient();
-        try {
-          const old = docker.getContainer(config.name);
-          await old.remove({ force: true });
-        } catch {
-          // container might already be gone
-        }
-        result = await orch.deploy(config);
-      } else {
-        throw deployErr;
-      }
-    }
-
-    await ServerModel.findByIdAndUpdate(serverId, {
-      containerId: result.containerId,
-      containerStatus: result.status,
-      status: "running",
-    });
-    await logAction(server.projectKey, "SERVER_STARTED", actorId, {
-      serverId: server._id.toString(),
-      containerId: result.containerId,
-    });
-    return { containerId: result.containerId };
   } catch (err) {
-    await ServerModel.findByIdAndUpdate(serverId, {
-      status: "error",
-      containerStatus: err instanceof Error ? err.message : "deploy failed",
-    });
+    await ServerModel.updateOne(
+      { _id: serverId, status: "starting" },
+      { $set: { status: "error", containerStatus: errorText(err, "deploy failed") } },
+    );
     throw err;
   }
+
+  const stored = await ServerModel.findOneAndUpdate(
+    { _id: serverId, status: "starting" },
+    { $set: { status: "running", containerId, containerStatus } },
+  );
+  if (!stored) {
+    // A stop was requested while the container was coming up. The stop wins:
+    // take the container down again instead of leaving it running unseen.
+    await destroyContainer(containerId).catch((err) =>
+      console.warn(`[server] Could not remove container of cancelled start ${serverId}:`, err),
+    );
+    throw new Error("Start was cancelled by a stop request");
+  }
+
+  await logAction(server.projectKey, "SERVER_STARTED", actorId, {
+    serverId: server._id.toString(),
+    containerId,
+  });
+  notifyDiscord(server, "SERVER_STARTED", "Server is now online.");
+  return { containerId };
 }
 
+/**
+ * Hard stop: stops and removes the container.
+ * Expects the status to be "stopping", claimed by the caller.
+ */
 async function _executeStopServer(
   serverId: string,
   server: IServer,
   actorId: string,
 ): Promise<void> {
   try {
-    const orch = await getOrchestrator();
-    await orch.destroy(server.containerId!, { timeout: 30 });
-    await ServerModel.findByIdAndUpdate(serverId, {
-      $set: { status: "stopped" },
-      $unset: { containerId: 1, containerStatus: 1 },
-    });
-    await logAction(server.projectKey, "SERVER_STOPPED", actorId, {
-      serverId: server._id.toString(),
-    });
+    if (server.containerId) await destroyContainer(server.containerId);
   } catch (err) {
-    await ServerModel.findByIdAndUpdate(serverId, {
-      status: "error",
-      containerStatus: err instanceof Error ? err.message : "stop failed",
-    });
+    await ServerModel.updateOne(
+      { _id: serverId, status: "stopping" },
+      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
+    );
     throw err;
   }
+
+  await ServerModel.updateOne(
+    { _id: serverId, status: "stopping" },
+    { $set: { status: "stopped" }, $unset: { containerId: 1, containerStatus: 1 } },
+  );
+  await logAction(server.projectKey, "SERVER_STOPPED", actorId, {
+    serverId: server._id.toString(),
+  });
+  notifyDiscord(server, "SERVER_STOPPED", "Server has been stopped.");
 }
 
+/** Stops a container and keeps it. Returns false if it no longer exists. */
+async function stopAndKeepContainer(containerId: string): Promise<boolean> {
+  const docker = await getDockerClient();
+  try {
+    await stopContainer(docker, containerId, STOP_TIMEOUT_SECONDS);
+  } catch (err) {
+    if (isContainerNotFound(err)) return false;
+    if (errorCode(err) !== "CONTAINER_ALREADY_STOPPED") throw err;
+  }
+  return true;
+}
+
+/**
+ * Soft stop: stops the container but keeps it, so the next start is quick.
+ * Expects the status to be "stopping", claimed by the caller.
+ */
 async function _executeSoftStopServer(
   serverId: string,
   server: IServer,
   actorId: string,
 ): Promise<void> {
+  let containerGone = false;
+
   try {
-    const docker = await getDockerClient();
-    await stopContainer(docker, server.containerId!, 30);
-    await ServerModel.findByIdAndUpdate(serverId, {
-      status: "stopped",
-      containerStatus: "exited",
-    });
-    await logAction(server.projectKey, "SERVER_STOPPED", actorId, {
-      serverId: server._id.toString(),
-    });
+    containerGone = !(await stopAndKeepContainer(server.containerId!));
   } catch (err) {
-    await ServerModel.findByIdAndUpdate(serverId, {
-      status: "error",
-      containerStatus: err instanceof Error ? err.message : "stop failed",
-    });
+    await ServerModel.updateOne(
+      { _id: serverId, status: "stopping" },
+      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
+    );
     throw err;
+  }
+
+  await ServerModel.updateOne(
+    { _id: serverId, status: "stopping" },
+    containerGone
+      ? { $set: { status: "stopped" }, $unset: { containerId: 1, containerStatus: 1 } }
+      : { $set: { status: "stopped", containerStatus: "exited" } },
+  );
+  await logAction(server.projectKey, "SERVER_STOPPED", actorId, {
+    serverId: server._id.toString(),
+  });
+  notifyDiscord(server, "SERVER_STOPPED", "Server has been stopped.");
+}
+
+/**
+ * Restart. Goes from "stopping" straight to "starting", so the server never
+ * looks stopped in between. Expects the status to be "stopping", claimed by
+ * the caller.
+ *
+ *   normal  stops the container and starts the same one again
+ *   hard    removes the container and builds a new one — after switching to
+ *           the Minecraft version `updateTo`, if one is given
+ */
+async function _executeRestartServer(
+  serverId: string,
+  server: IServer,
+  actorId: string,
+  mode: { hard: boolean; updateTo?: string | null },
+): Promise<void> {
+  let containerGone = true;
+
+  try {
+    if (!server.containerId) {
+      // nothing to stop
+    } else if (mode.hard) {
+      await destroyContainer(server.containerId);
+    } else {
+      containerGone = !(await stopAndKeepContainer(server.containerId));
+    }
+  } catch (err) {
+    await ServerModel.updateOne(
+      { _id: serverId, status: "stopping" },
+      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
+    );
+    throw err;
+  }
+
+  await logAction(server.projectKey, "SERVER_STOPPED", actorId, {
+    serverId: server._id.toString(),
+  });
+
+  // A backup may have started while the server was shutting down. It needs
+  // the server to stay down, so the restart ends here.
+  const activeBackup = await BackupModel.findOne({
+    serverId,
+    status: { $in: ["pending", "in_progress"] },
+  }).lean();
+  if (activeBackup) {
+    console.warn(
+      `[server] Restart of ${serverId} ended after the stop: a backup started in the meantime.`,
+    );
+    await ServerModel.updateOne(
+      { _id: serverId, status: "stopping" },
+      containerGone
+        ? { $set: { status: "stopped" }, $unset: { containerId: 1, containerStatus: 1 } }
+        : { $set: { status: "stopped", containerStatus: "exited" } },
+    );
+    notifyDiscord(server, "SERVER_STOPPED", "Server has been stopped.");
+    return;
+  }
+
+  const fresh = await ServerModel.findOneAndUpdate(
+    { _id: serverId, status: "stopping" },
+    {
+      $set: { status: "starting" },
+      $unset: containerGone
+        ? { containerId: 1, containerStatus: 1, crash: 1 }
+        : { containerStatus: 1, crash: 1 },
+    },
+    { returnDocument: "after" },
+  );
+  if (!fresh) return;
+
+  if (mode.updateTo) {
+    await _executeVersionUpdateAndStart(serverId, fresh, actorId, mode.updateTo);
+  } else {
+    // A kept container is started again, unless the settings changed since
+    // it was created: then it is replaced (see startExistingContainer).
+    await _executeStartServer(serverId, fresh, actorId);
   }
 }
 
@@ -428,14 +727,13 @@ export async function startServer(
 ): Promise<{ containerId: string }> {
   await connectDB();
 
-  const server = await ServerModel.findById(serverId);
-  if (!server) throw new Error("Server not found");
-  if (server.status === "running" || server.status === "starting") {
-    throw new Error(`Server is already ${server.status}`);
+  const release = holdLifecycleOp(serverId);
+  try {
+    const server = await claimStart(serverId);
+    return await _executeStartServer(serverId, server, actorId);
+  } finally {
+    release();
   }
-
-  await ServerModel.findByIdAndUpdate(serverId, { status: "starting" });
-  return _executeStartServer(serverId, server, actorId);
 }
 
 /**
@@ -447,12 +745,13 @@ export async function softStopServer(
 ): Promise<void> {
   await connectDB();
 
-  const server = await ServerModel.findById(serverId);
-  if (!server) throw new Error("Server not found");
-  if (!server.containerId) throw new Error("Server has no container");
-
-  await ServerModel.findByIdAndUpdate(serverId, { status: "stopping" });
-  await _executeSoftStopServer(serverId, server, actorId);
+  const release = holdLifecycleOp(serverId);
+  try {
+    const server = await claimStop(serverId, ["running", "starting", "error"]);
+    await _executeSoftStopServer(serverId, server, actorId);
+  } finally {
+    release();
+  }
 }
 
 /**
@@ -464,12 +763,14 @@ export async function stopServer(
 ): Promise<void> {
   await connectDB();
 
-  const server = await ServerModel.findById(serverId);
-  if (!server) throw new Error("Server not found");
-  if (!server.containerId) throw new Error("Server has no container");
-
-  await ServerModel.findByIdAndUpdate(serverId, { status: "stopping" });
-  await _executeStopServer(serverId, server, actorId);
+  const release = holdLifecycleOp(serverId);
+  try {
+    // Also from "stopped": a soft-stopped server still has a container to remove.
+    const server = await claimStop(serverId, ["running", "starting", "error", "stopped"]);
+    await _executeStopServer(serverId, server, actorId);
+  } finally {
+    release();
+  }
 }
 
 export async function recreateServer(
@@ -478,10 +779,10 @@ export async function recreateServer(
 ): Promise<void> {
   await connectDB();
 
-  const server = await ServerModel.findById(serverId);
-  if (!server) throw new Error("Server not found");
+  const existing = await ServerModel.findById(serverId).select("containerId").lean();
+  if (!existing) throw new Error("Server not found");
 
-  if (server.containerId) {
+  if (existing.containerId) {
     await stopServer(serverId, actorId);
   }
   await startServer(serverId, actorId);
@@ -492,25 +793,28 @@ export async function recreateServer(
 // Use these from API routes to avoid blocking the HTTP response on Docker ops.
 // ---------------------------------------------------------------------------
 
+/**
+ * Backs the server up, switches it to the new version and starts it.
+ * Expects the status to be "starting", claimed by the caller.
+ */
 async function _executeVersionUpdateAndStart(
   serverId: string,
+  claimed: IServer,
   actorId: string,
   latest: string,
 ): Promise<void> {
-  // Claim "starting" first so the UI shows busy and parallel starts are blocked.
-  const claimed = await ServerModel.findOneAndUpdate(
-    { _id: serverId, status: { $in: ["stopped", "error"] } },
-    { $set: { status: "starting" } },
-    { returnDocument: "before" },
-  );
-  if (!claimed) {
-    const current = await ServerModel.findById(serverId);
-    throw new Error(`Server cannot be started from state: ${current?.status ?? "unknown"}`);
-  }
-
   const from = claimed.resolvedMinecraftVersion ?? null;
 
-  void (async () => {
+  const fail = (reason: string) =>
+    ServerModel.updateOne(
+      { _id: serverId, status: "starting" },
+      { $set: { status: "error", containerStatus: reason } },
+    );
+
+  let result: Awaited<ReturnType<typeof deployContainer>>;
+  let fresh: IServer | null;
+
+  try {
     // 1) Pre-update backup — orchestration owns the lifecycle, so bypass the
     //    "stopped/running only" guard while status is "starting".
     const backup = await createBackupWithStrategy(
@@ -524,10 +828,7 @@ async function _executeVersionUpdateAndStart(
     const final = await waitForBackupTerminal(backup._id.toString());
 
     if (final.status !== "completed") {
-      await ServerModel.findByIdAndUpdate(serverId, {
-        status: "error",
-        containerStatus: "pre-update backup failed",
-      });
+      await fail("pre-update backup failed");
       await logAction(claimed.projectKey, "BACKUP_FAILED", actorId, {
         serverId,
         backupId: backup._id.toString(),
@@ -547,61 +848,41 @@ async function _executeVersionUpdateAndStart(
       resolvedMinecraftVersion: latest,
       javaVersion: HIGHEST_JAVA_VERSION,
     });
-    const fresh = await ServerModel.findById(serverId);
+    fresh = await ServerModel.findById(serverId);
     if (!fresh) throw new Error("Server not found");
 
-    // 4) Deploy with the same stale-container retry as _executeStartServer.
-    try {
-      const orch = await getOrchestrator();
-      const dataDir = getServerDataPath(fresh.projectKey, fresh.identifier);
-      await ensureServerDir(fresh.projectKey, fresh.identifier);
-      const config = deployConfigFromDoc(fresh, dataDir);
+    // 4) Deploy. A container kept from before the update is replaced.
+    result = await deployContainer(fresh);
+  } catch (err) {
+    await fail(errorText(err, "deploy failed"));
+    throw err;
+  }
 
-      let result;
-      try {
-        result = await orch.deploy(config);
-      } catch (deployErr: unknown) {
-        const e = deployErr as { cause?: { json?: { message?: string } }; message?: string };
-        const msg = e?.cause?.json?.message ?? e?.message ?? "";
-        if (msg.includes("is already in use")) {
-          const docker = await getDockerClient();
-          try {
-            const old = docker.getContainer(config.name);
-            await old.remove({ force: true });
-          } catch {
-            // container might already be gone
-          }
-          result = await orch.deploy(config);
-        } else {
-          throw deployErr;
-        }
-      }
-
-      await ServerModel.findByIdAndUpdate(serverId, {
+  const stored = await ServerModel.findOneAndUpdate(
+    { _id: serverId, status: "starting" },
+    {
+      $set: {
+        status: "running",
         containerId: result.containerId,
         containerStatus: result.status,
-        status: "running",
-      });
-
-      await logAction(fresh.projectKey, "SERVER_VERSION_UPDATED", actorId, {
-        serverId,
-        from,
-        to: latest,
-      });
-      await logAction(fresh.projectKey, "SERVER_STARTED", actorId, {
-        serverId,
-        containerId: result.containerId,
-      });
-    } catch (err) {
-      await ServerModel.findByIdAndUpdate(serverId, {
-        status: "error",
-        containerStatus: err instanceof Error ? err.message : "deploy failed",
-      });
-      throw err;
-    }
-  })().catch((err) =>
-    console.error(`[server] Background version-update start failed for ${serverId}:`, err),
+      },
+    },
   );
+  if (!stored) {
+    await destroyContainer(result.containerId).catch(() => {});
+    throw new Error("Start was cancelled by a stop request");
+  }
+
+  await logAction(fresh.projectKey, "SERVER_VERSION_UPDATED", actorId, {
+    serverId,
+    from,
+    to: latest,
+  });
+  await logAction(fresh.projectKey, "SERVER_STARTED", actorId, {
+    serverId,
+    containerId: result.containerId,
+  });
+  notifyDiscord(fresh, "SERVER_STARTED", `Server is now online (updated to ${latest}).`);
 }
 
 /**
@@ -625,6 +906,51 @@ async function waitForBackupTerminal(
   }
 }
 
+/** What to do when a newer Minecraft release exists for a server tracking "latest". */
+export interface VersionChoice {
+  versionAction?: "update" | "keep";
+}
+
+/**
+ * Version pre-flight for a server that tracks the latest Minecraft release.
+ * Returns the version to update to, or null to go on with the version the
+ * server has. Throws VersionUpdateAvailableError when there is a newer
+ * release and the caller has not said what to do about it.
+ */
+async function resolveVersionUpdate(
+  serverId: string,
+  opts?: VersionChoice,
+): Promise<string | null> {
+  const server = await ServerModel.findById(serverId);
+  if (!server || !versionTracksLatest(server)) return null;
+
+  let latest: string | null = null;
+  try {
+    latest = await getLatestRelease();
+  } catch (err) {
+    // Fail-open: a version-check failure must never block a start.
+    console.warn(
+      `[server] Version pre-flight skipped for ${serverId} (Mojang fetch failed):`,
+      err,
+    );
+  }
+  if (!latest) return null;
+
+  const current = server.resolvedMinecraftVersion;
+  if (current == null) {
+    // First start: silently adopt the latest release.
+    await ServerModel.findByIdAndUpdate(serverId, {
+      resolvedMinecraftVersion: latest,
+      javaVersion: HIGHEST_JAVA_VERSION,
+    });
+    return null;
+  }
+  if (!isUpdateAvailable(current, latest)) return null;
+
+  if (!opts?.versionAction) throw new VersionUpdateAvailableError(current, latest);
+  return opts.versionAction === "update" ? latest : null;
+}
+
 /**
  * Atomically claims "starting" state and fires the Docker start in the background.
  * Returns once the status is set; callers should poll /status for the final state.
@@ -633,61 +959,33 @@ async function waitForBackupTerminal(
 export async function beginStartServer(
   serverId: string,
   actorId: string,
-  opts?: { versionAction?: "update" | "keep" },
+  opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
 
   await assertNoActiveBackupForServer(serverId);
 
-  // --- Version pre-flight (runs BEFORE the status claim) ---
-  const preflight = await ServerModel.findById(serverId);
-  if (preflight && versionTracksLatest(preflight)) {
-    let latest: string | null = null;
-    try {
-      latest = await getLatestRelease();
-    } catch (err) {
-      // Fail-open: a version-check failure must never block a start.
-      console.warn(
-        `[server] Version pre-flight skipped for ${serverId} (Mojang fetch failed):`,
-        err,
-      );
-    }
+  // Runs BEFORE the status claim: asking the user changes nothing yet.
+  const updateTo = await resolveVersionUpdate(serverId, opts);
 
-    if (latest) {
-      const current = preflight.resolvedMinecraftVersion;
-      if (current == null) {
-        // First start: silently adopt the latest release.
-        await ServerModel.findByIdAndUpdate(serverId, {
-          resolvedMinecraftVersion: latest,
-          javaVersion: HIGHEST_JAVA_VERSION,
-        });
-      } else if (isUpdateAvailable(current, latest)) {
-        if (!opts?.versionAction) {
-          throw new VersionUpdateAvailableError(current, latest);
-        }
-        if (opts.versionAction === "update") {
-          await _executeVersionUpdateAndStart(serverId, actorId, latest);
-          return;
-        }
-        // versionAction === "keep" → fall through to a normal start.
-      }
-    }
+  const release = holdLifecycleOp(serverId);
+  let server: IServer;
+  try {
+    server = await claimStart(serverId);
+  } catch (err) {
+    release();
+    throw err;
   }
 
-  const server = await ServerModel.findOneAndUpdate(
-    { _id: serverId, status: { $in: ["stopped", "error"] } },
-    { $set: { status: "starting" } },
-    { returnDocument: "before" },
-  );
-  if (!server) {
-    const current = await ServerModel.findById(serverId);
-    if (!current) throw new Error("Server not found");
-    throw new Error(`Server cannot be started from state: ${current.status}`);
+  if (updateTo) {
+    runInBackground("version-update start", serverId, release, () =>
+      _executeVersionUpdateAndStart(serverId, server, actorId, updateTo),
+    );
+  } else {
+    runInBackground("start", serverId, release, () =>
+      _executeStartServer(serverId, server, actorId),
+    );
   }
-
-  void _executeStartServer(serverId, server, actorId).catch((err) =>
-    console.error(`[server] Background start failed for ${serverId}:`, err),
-  );
 }
 
 /**
@@ -716,23 +1014,17 @@ export async function beginStopServer(
 ): Promise<void> {
   await connectDB();
 
-  const server = await ServerModel.findOneAndUpdate(
-    {
-      _id: serverId,
-      status: { $in: ["running", "starting", "error"] },
-      containerId: { $exists: true, $ne: null },
-    },
-    { $set: { status: "stopping" } },
-    { returnDocument: "before" },
-  );
-  if (!server) {
-    const current = await ServerModel.findById(serverId);
-    if (!current) throw new Error("Server not found");
-    throw new Error(`Server cannot be stopped from state: ${current.status}`);
+  const release = holdLifecycleOp(serverId);
+  let server: IServer;
+  try {
+    server = await claimStop(serverId, ["running", "starting", "error"]);
+  } catch (err) {
+    release();
+    throw err;
   }
 
-  void _executeStopServer(serverId, server, actorId).catch((err) =>
-    console.error(`[server] Background stop failed for ${serverId}:`, err),
+  runInBackground("stop", serverId, release, () =>
+    _executeStopServer(serverId, server, actorId),
   );
 }
 
@@ -745,134 +1037,137 @@ export async function beginSoftStopServer(
 ): Promise<void> {
   await connectDB();
 
-  const server = await ServerModel.findOneAndUpdate(
-    {
-      _id: serverId,
-      status: "running",
-      containerId: { $exists: true, $ne: null },
-    },
-    { $set: { status: "stopping" } },
-    { returnDocument: "before" },
-  );
-  if (!server) {
-    const current = await ServerModel.findById(serverId);
-    if (!current) throw new Error("Server not found");
-    throw new Error(`Server cannot be stopped from state: ${current.status}`);
+  const release = holdLifecycleOp(serverId);
+  let server: IServer;
+  try {
+    server = await claimStop(serverId, ["running"]);
+  } catch (err) {
+    release();
+    throw err;
   }
 
-  void _executeSoftStopServer(serverId, server, actorId).catch((err) =>
-    console.error(`[server] Background soft-stop failed for ${serverId}:`, err),
+  runInBackground("soft-stop", serverId, release, () =>
+    _executeSoftStopServer(serverId, server, actorId),
   );
 }
 
 /**
- * Atomically claims "stopping" and fires a full recreate (hard-stop then start) in background.
+ * Normal restart: atomically claims "stopping", then stops the server and
+ * starts the same container again in the background.
  */
-export async function beginRecreateServer(
+export async function beginRestartServer(
   serverId: string,
   actorId: string,
 ): Promise<void> {
   await connectDB();
 
-  // Prevent recreate while a backup is in progress (recreate will start the server in Phase 2).
+  // A restart starts the server again, which a running backup must not see.
   await assertNoActiveBackupForServer(serverId);
 
-  const server = await ServerModel.findOneAndUpdate(
-    { _id: serverId, status: "running" },
-    { $set: { status: "stopping" } },
-    { returnDocument: "before" },
-  );
-  if (!server) {
-    const current = await ServerModel.findById(serverId);
-    if (!current) throw new Error("Server not found");
-    throw new Error(`Server cannot be restarted from state: ${current.status}`);
+  const release = holdLifecycleOp(serverId);
+  let server: IServer;
+  try {
+    server = await claimStop(serverId, ["running"], "restarted");
+  } catch (err) {
+    release();
+    throw err;
   }
 
-  void (async () => {
-    // Phase 1: hard-stop
-    await _executeStopServer(serverId, server, actorId);
-
-    // Verify stop succeeded before starting
-    const stopped = await ServerModel.findById(serverId);
-    if (!stopped || stopped.status !== "stopped") return;
-
-    // Phase 2: check for a backup that may have started during the stop phase,
-    // then atomically claim "starting".
-    const activeBackup = await BackupModel.findOne({
-      serverId,
-      status: { $in: ["pending", "in_progress"] },
-    }).lean();
-    if (activeBackup) {
-      console.warn(
-        `[server] Recreate Phase 2 aborted for ${serverId}: a backup started during the stop phase.`,
-      );
-      return;
-    }
-
-    const claimed = await ServerModel.findOneAndUpdate(
-      { _id: serverId, status: "stopped" },
-      { $set: { status: "starting" } },
-      { returnDocument: "before" },
-    );
-    if (!claimed) return;
-
-    await _executeStartServer(serverId, stopped, actorId);
-  })().catch((err) =>
-    console.error(`[server] Background recreate failed for ${serverId}:`, err),
+  runInBackground("restart", serverId, release, () =>
+    _executeRestartServer(serverId, server, actorId, { hard: false }),
   );
 }
 
-export async function getServerStatus(
+/**
+ * Hard restart: atomically claims "stopping", then removes the container and
+ * builds a new one in the background. This is how a server is rebuilt for an
+ * update, so a newer Minecraft release is offered first, as on a start.
+ */
+export async function beginRecreateServer(
   serverId: string,
-): Promise<{
-  status: IServer["status"];
-  containerStatus?: string;
-  uptime?: number;
-}> {
+  actorId: string,
+  opts?: VersionChoice,
+): Promise<void> {
   await connectDB();
 
-  const server = await ServerModel.findById(serverId);
-  if (!server) throw new Error("Server not found");
+  await assertNoActiveBackupForServer(serverId);
 
-  // Don't interfere with in-progress lifecycle operations — the background worker updates DB when done.
-  if (server.status === "starting" || server.status === "stopping") {
-    return { status: server.status };
-  }
+  // Runs BEFORE the status claim: the server keeps running while the user
+  // is asked whether to update.
+  const updateTo = await resolveVersionUpdate(serverId, opts);
 
-  if (!server.containerId) {
-    return { status: server.status };
-  }
-
+  const release = holdLifecycleOp(serverId);
+  let server: IServer;
   try {
-    const docker = await getDockerClient();
-    const info = await inspectContainer(docker, server.containerId);
-
-    const dbStatus = info.state.running ? "running" : "stopped";
-    if (server.status !== dbStatus) {
-      await ServerModel.findByIdAndUpdate(serverId, {
-        status: dbStatus,
-        containerStatus: info.state.status,
-      });
-    }
-
-    const uptime = info.state.running
-      ? Date.now() - new Date(info.state.startedAt).getTime()
-      : undefined;
-
-    return {
-      status: dbStatus,
-      containerStatus: info.state.status,
-      uptime,
-    };
-  } catch {
-    // Container gone — sync DB
-    await ServerModel.findByIdAndUpdate(serverId, {
-      status: "stopped",
-      containerId: undefined,
-      containerStatus: undefined,
-    });
-    return { status: "stopped" };
+    server = await claimStop(serverId, ["running"], "restarted");
+  } catch (err) {
+    release();
+    throw err;
   }
+
+  runInBackground("hard restart", serverId, release, () =>
+    _executeRestartServer(serverId, server, actorId, { hard: true, updateTo }),
+  );
+}
+
+export interface ServerStatusInfo {
+  status: IServer["status"];
+  /** Docker's state word, or the reason the server is in "error" */
+  containerStatus?: string;
+  /** Milliseconds the container has been up */
+  uptime?: number;
+  /**
+   * Present while crashes still matter: the server was stopped for crashing,
+   * or crashed recently enough that another crash continues the row.
+   */
+  crash?: {
+    count: number;
+    lastAt: string;
+    lastExitCode: number;
+    halted: boolean;
+    /** Crashes in a row at which the server is stopped */
+    limit: number;
+  };
+}
+
+/**
+ * The server's status, brought in line with its container first.
+ */
+export async function getServerStatus(serverId: string): Promise<ServerStatusInfo> {
+  await connectDB();
+
+  const observed = await syncServerStatus(serverId);
+  const server = await ServerModel.findById(serverId)
+    .select("status containerStatus crash")
+    .lean<IServer>();
+  if (!server || !observed) throw new Error("Server not found");
+
+  const startedAt =
+    observed.kind === "present" && observed.running && observed.startedAt
+      ? Date.parse(observed.startedAt)
+      : NaN;
+
+  const crash = server.crash;
+  const crashMatters =
+    !!crash &&
+    (!!crash.halted ||
+      Date.now() - new Date(crash.lastAt).getTime() <= CRASH_STREAK_GAP_MS);
+
+  return {
+    status: server.status,
+    containerStatus: server.containerStatus,
+    uptime: Number.isFinite(startedAt) ? Math.max(0, Date.now() - startedAt) : undefined,
+    crash:
+      crash && crashMatters
+        ? {
+            count: crash.count,
+            lastAt: new Date(crash.lastAt).toISOString(),
+            lastExitCode: crash.lastExitCode,
+            halted: !!crash.halted,
+            limit: CRASH_LOOP_LIMIT,
+          }
+        : undefined,
+  };
 }
 
 // ---------------------------------------------------------------------------

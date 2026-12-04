@@ -98,11 +98,11 @@ describe("GET /api/admin/version-status", () => {
 
     const { GET } = await import("@/app/api/admin/version-status/route");
 
-    // The permission guard rejects with an HttpError carrying statusCode 403
-    // before the handler (and thus getUpdateStatus) ever runs.
-    await expect(
-      GET(req, { params: Promise.resolve({}) } as never),
-    ).rejects.toMatchObject({ statusCode: 403 });
+    // The permission guard answers 403 before the handler (and thus
+    // getUpdateStatus) ever runs.
+    const res = await GET(req, { params: Promise.resolve({}) } as never);
+
+    expect(res.status).toBe(403);
     expect(getUpdateStatus).not.toHaveBeenCalled();
   });
 });

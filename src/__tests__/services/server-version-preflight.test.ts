@@ -154,6 +154,67 @@ describe("_executeVersionUpdateAndStart via beginStartServer", () => {
   });
 });
 
+describe("hard restart of a server that tracks the latest version", () => {
+  // A hard restart is how a server is rebuilt for an update, so it has to
+  // offer the update the same way a start does.
+  const runningOnOldVersion = () =>
+    makeLatestServer({
+      status: "running",
+      containerId: "c-0",
+      resolvedMinecraftVersion: "1.21.3",
+    });
+
+  it("asks before updating, and leaves the server running until answered", async () => {
+    const s = await runningOnOldVersion();
+
+    await expect(svc.beginRecreateServer(String(s._id), ACTOR)).rejects.toBeInstanceOf(
+      VersionUpdateAvailableError,
+    );
+
+    const after = await ServerModel.findById(s._id);
+    expect(after!.status).toBe("running");
+    expect(after!.containerId).toBe("c-0");
+    expect(mockDeploy).not.toHaveBeenCalled();
+  });
+
+  it("with 'keep' rebuilds the server on the version it has", async () => {
+    const s = await runningOnOldVersion();
+
+    await svc.beginRecreateServer(String(s._id), ACTOR, { versionAction: "keep" });
+    await vi.waitFor(async () => {
+      expect((await ServerModel.findById(s._id))!.status).toBe("running");
+    });
+
+    const after = await ServerModel.findById(s._id);
+    expect(after!.resolvedMinecraftVersion).toBe("1.21.3");
+    expect(after!.containerId).toBe("c-1");
+    expect(mockCreateBackup).not.toHaveBeenCalled();
+  });
+
+  it("with 'update' backs up, switches the version and rebuilds", async () => {
+    const { BackupModel } = await import("@/lib/db/models/backup");
+    const s = await runningOnOldVersion();
+    mockCreateBackup.mockImplementation(async (serverId: string) => {
+      const b = await BackupModel.create({
+        serverId, name: "pre-update", filename: "f.tar.gz", path: "/p/f.tar.gz",
+        size: 1, components: ["world"], status: "completed", strategy: "sync",
+        createdBy: ACTOR,
+      });
+      return b.toObject();
+    });
+
+    await svc.beginRecreateServer(String(s._id), ACTOR, { versionAction: "update" });
+    await vi.waitFor(async () => {
+      expect((await ServerModel.findById(s._id))!.status).toBe("running");
+    });
+
+    const after = await ServerModel.findById(s._id);
+    expect(mockCreateBackup).toHaveBeenCalledTimes(1);
+    expect(after!.resolvedMinecraftVersion).toBe("1.21.4");
+    expect(after!.containerId).toBe("c-1");
+  });
+});
+
 describe("auto-update — backup failure", () => {
   it("sets error, leaves version unchanged, and never deploys when backup fails", async () => {
     const { BackupModel } = await import("@/lib/db/models/backup");

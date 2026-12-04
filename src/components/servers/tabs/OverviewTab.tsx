@@ -1,17 +1,11 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { toast } from "sonner";
-import { Play, Square, RotateCcw, Loader2, ChevronDown, Trash2, Cpu, MemoryStick } from "lucide-react";
+import { Play, Square, RotateCcw, Loader2, Trash2, Hammer, Cpu, MemoryStick, TriangleAlert } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from "@/components/ui/dropdown-menu";
+import { ChoiceDialog, type Choice } from "@/components/ui/choice-dialog";
 import {
   Tooltip,
   TooltipTrigger,
@@ -28,7 +22,8 @@ import {
 } from "@/components/ui/dialog";
 import { AnimatedCounter } from "@/components/ui/animated-counter";
 import { cn } from "@/lib/utils";
-import MetricsCharts, { useMetricsStream } from "@/components/servers/MetricsCharts";
+import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components/servers/MetricsCharts";
+import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
 
 const STATUS_STYLES: Record<string, string> = {
@@ -89,11 +84,10 @@ function StatusHero({ status, label }: { status: string; label: string }) {
 }
 
 /** 2-up live CPU% / RAM% summary, animated counters from the metrics stream. */
-function LiveSummary({ serverId }: { serverId: string }) {
-  const { points } = useMetricsStream(serverId);
+function LiveSummary({ points }: { points: MetricsPoint[] }) {
   const latest = points[points.length - 1];
-  const cpu = latest?.cpu ?? 0;
-  const ram = latest?.ramPct ?? 0;
+  const cpu = latest?.cpu;
+  const ram = latest?.ramPct;
   return (
     <div className="grid grid-cols-2 gap-3">
       {[
@@ -108,7 +102,12 @@ function LiveSummary({ serverId }: { serverId: string }) {
             <div className="min-w-0">
               <p className="text-xs text-muted-foreground">{label}</p>
               <p className="text-xl font-semibold tabular-nums">
-                <AnimatedCounter value={value} decimals={1} suffix="%" />
+                {value === undefined ? (
+                  // No sample yet: a dash, not a 0 % that looks like a reading.
+                  <span className="text-muted-foreground">—</span>
+                ) : (
+                  <AnimatedCounter value={value} decimals={1} suffix="%" />
+                )}
               </p>
             </div>
           </CardContent>
@@ -139,145 +138,150 @@ export interface ServerPlain {
   createdAt: string;
 }
 
+/**
+ * What the panel can be asked to do with a server: the API path, the status
+ * shown while it happens, and what the toast says once it is accepted.
+ */
+const ACTIONS = {
+  start: { transitional: "starting", toast: "servers.overview.startToast" },
+  /** Stops the server, keeps its container */
+  "soft-stop": { transitional: "stopping", toast: "servers.overview.stopToast" },
+  /** Stops the server, removes its container */
+  stop: { transitional: "stopping", toast: "servers.overview.removeToast" },
+  /** Stops the server, starts the same container again */
+  restart: { transitional: "stopping", toast: "servers.overview.restartToast" },
+  /** Removes the container and builds it again */
+  recreate: { transitional: "stopping", toast: "servers.overview.rebuildToast" },
+} as const;
+
+type ActionPath = keyof typeof ACTIONS;
+type VersionAction = "update" | "keep";
+
 interface OverviewTabProps {
   server: ServerPlain;
   projectKey: string;
+  /** The server's status, kept current by the page (see useServerStatus). */
+  live: LiveServerStatus;
 }
 
-export function OverviewTab({ server }: OverviewTabProps) {
-  const router = useRouter();
+export function OverviewTab({ server, live }: OverviewTabProps) {
   const { t } = useLocale();
 
-  // liveStatus tracks what we show the user — starts from SSR prop, then updated by polling.
-  const [liveStatus, setLiveStatus] = useState(server.status);
+  const liveStatus = live.status;
   // Which API path is currently being POSTed (just for the button spinner phase).
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
-  // True during a recreate so we don't treat the intermediate "stopped" as terminal.
-  const isRecreating = useRef(false);
-  // Update-available prompt: holds {current, latest} when /start returns 409.
-  const [updatePrompt, setUpdatePrompt] = useState<{ current: string | null; latest: string } | null>(null);
-
-  // Sync liveStatus when the SSR prop refreshes (after router.refresh() completes).
-  useEffect(() => {
-    setLiveStatus(server.status);
-  }, [server.status]);
+  const [pendingAction, setPendingAction] = useState<ActionPath | null>(null);
+  // The "which kind of stop / restart?" question that is open, if any.
+  const [asking, setAsking] = useState<"stop" | "restart" | null>(null);
+  // The "a newer Minecraft version is out" question, and the action that
+  // raised it: a start or a hard restart of a server that tracks "latest".
+  const [updatePrompt, setUpdatePrompt] = useState<{
+    action: ActionPath;
+    current: string | null;
+    latest: string;
+  } | null>(null);
 
   const isTransitional = liveStatus === "starting" || liveStatus === "stopping";
 
-  // Poll /status every 2 s while a lifecycle op is in progress.
-  useEffect(() => {
-    if (!isTransitional) return;
-
-    let cancelled = false;
-
-    const poll = async () => {
-      if (cancelled) return;
-      try {
-        const res = await fetch(`/api/servers/${server._id}/status`);
-        if (!res.ok || cancelled) return;
-        const { status } = (await res.json()) as { status: string };
-        if (cancelled) return;
-
-        setLiveStatus(status);
-
-        const reachedTerminal = status !== "starting" && status !== "stopping";
-        // For recreate, ignore intermediate "stopped" — wait for "running" or "error".
-        const isDone = reachedTerminal && !(isRecreating.current && status === "stopped");
-
-        if (isDone) {
-          isRecreating.current = false;
-          if (status === "error") {
-            toast.error(t("servers.overview.opFailed"));
-          }
-          router.refresh();
-        }
-      } catch {
-        // transient network error — keep polling
-      }
-    };
-
-    poll();
-    const interval = setInterval(poll, 2000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [isTransitional, server._id, router]);
-
-  async function handleAction(
-    path: string,
-    successMsg: string,
-    transitionalStatus: "starting" | "stopping",
-    opts: { recreate?: boolean } = {},
-  ) {
-    // Optimistically reflect the new transitional state immediately.
-    setLiveStatus(transitionalStatus);
-    if (opts.recreate) isRecreating.current = true;
-    setPendingAction(path);
+  /**
+   * Asks the panel to do something with the server. `versionAction` answers
+   * the question the panel may come back with: update to the newer Minecraft
+   * version, or keep the one the server runs.
+   */
+  async function request(action: ActionPath, versionAction?: VersionAction) {
+    // Show the new state at once; the page's status poller confirms it once
+    // the panel has answered this request (never before).
+    const answered = live.begin(ACTIONS[action].transitional);
+    setPendingAction(action);
 
     try {
-      const res = await fetch(`/api/servers/${server._id}/${path}`, { method: "POST" });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error((body as { error?: string }).error ?? t("servers.overview.actionFailed"));
-      }
-      toast.success(successMsg);
-      // Polling (started above by the isTransitional effect) takes it from here.
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("servers.overview.actionFailed"));
-      setLiveStatus(server.status);
-      isRecreating.current = false;
-    } finally {
-      setPendingAction(null);
-    }
-  }
-
-  async function startServer(versionAction?: "update" | "keep") {
-    setLiveStatus("starting");
-    setPendingAction("start");
-    try {
-      const res = await fetch(`/api/servers/${server._id}/start`, {
+      const res = await fetch(`/api/servers/${server._id}/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(versionAction ? { versionAction } : {}),
       });
-      if (res.status === 409) {
+      if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
           code?: string;
           current?: string | null;
           latest?: string;
         };
-        if (body.code === "VERSION_UPDATE_AVAILABLE" && body.latest) {
-          setLiveStatus(server.status);
-          setUpdatePrompt({ current: body.current ?? null, latest: body.latest });
+        if (res.status === 409 && body.code === "VERSION_UPDATE_AVAILABLE" && body.latest) {
+          // Nothing has been done to the server yet: ask, then send again.
+          answered(false);
+          setUpdatePrompt({ action, current: body.current ?? null, latest: body.latest });
           return;
         }
-        throw new Error((body as { error?: string }).error ?? t("servers.overview.actionFailed"));
+        throw new Error(body.error ?? t("servers.overview.actionFailed"));
       }
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error((body as { error?: string }).error ?? t("servers.overview.actionFailed"));
-      }
-      toast.success(t("servers.overview.startToast"));
-      // Polling (isTransitional effect) takes over from here.
+      toast.success(t(ACTIONS[action].toast));
+      answered(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("servers.overview.actionFailed"));
-      setLiveStatus(server.status);
+      answered(false);
     } finally {
       setPendingAction(null);
     }
   }
 
-  async function confirmUpdate(versionAction: "update" | "keep") {
-    setUpdatePrompt(null);
-    await startServer(versionAction);
+  function choose(action: ActionPath) {
+    setAsking(null);
+    void request(action);
   }
+
+  function answerUpdatePrompt(versionAction: VersionAction) {
+    if (!updatePrompt) return;
+    const { action } = updatePrompt;
+    setUpdatePrompt(null);
+    void request(action, versionAction);
+  }
+
+  // The harmless way first: it has the focus when the dialog opens.
+  const stopChoices: Choice<ActionPath>[] = [
+    {
+      id: "soft-stop",
+      icon: Square,
+      title: t("servers.overview.stopNormal"),
+      description: t("servers.overview.stopNormalDesc"),
+    },
+    {
+      id: "stop",
+      icon: Trash2,
+      title: t("servers.overview.stopHard"),
+      description: t("servers.overview.stopHardDesc"),
+      destructive: true,
+    },
+  ];
+  const restartChoices: Choice<ActionPath>[] = [
+    {
+      id: "restart",
+      icon: RotateCcw,
+      title: t("servers.overview.restartNormal"),
+      description: t("servers.overview.restartNormalDesc"),
+    },
+    {
+      id: "recreate",
+      icon: Hammer,
+      title: t("servers.overview.restartHard"),
+      description: t("servers.overview.restartHardDesc"),
+      destructive: true,
+    },
+  ];
 
   const isRunning = liveStatus === "running";
   const isStopped = liveStatus === "stopped" || liveStatus === "error";
 
-  const spinnerOrIcon = (Icon: React.ComponentType<{ className?: string }>, actionPath: string) =>
-    pendingAction === actionPath ? (
+  // One metrics connection for the page; the summary and the charts share it.
+  const metrics = useMetricsStream(server._id, { enabled: isRunning });
+
+  const crash = live.crash;
+  const containerStatus = live.containerStatus ?? server.containerStatus;
+
+  const spinnerOrIcon = (
+    Icon: React.ComponentType<{ className?: string }>,
+    ...actions: ActionPath[]
+  ) =>
+    pendingAction !== null && actions.includes(pendingAction) ? (
       <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
     ) : (
       <Icon className="mr-1.5 h-4 w-4" />
@@ -341,7 +345,7 @@ export function OverviewTab({ server }: OverviewTabProps) {
               <Button
                 size="sm"
                 variant="brand"
-                onClick={() => startServer()}
+                onClick={() => void request("start")}
                 disabled={isTransitional || !isStopped}
               >
                 {spinnerOrIcon(Play, "start")}
@@ -349,49 +353,27 @@ export function OverviewTab({ server }: OverviewTabProps) {
               </Button>,
               startReason,
             )}
-            <div className="inline-flex items-center rounded-md">
-              {withReason(
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  className="rounded-r-none"
-                  onClick={() => handleAction("soft-stop", t("servers.overview.stopToast"), "stopping")}
-                  disabled={isTransitional || !isRunning}
-                >
-                  {spinnerOrIcon(Square, "soft-stop")}
-                  {t("servers.overview.stop")}
-                </Button>,
-                runningReason,
-              )}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    className="rounded-l-none border-l border-white/25 px-2"
-                    disabled={isTransitional || !isRunning}
-                  >
-                    <ChevronDown className="h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    onClick={() => handleAction("stop", t("servers.overview.removeToast"), "stopping")}
-                  >
-                    <Trash2 className="mr-2 h-4 w-4" />
-                    {t("servers.overview.hardclose")}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+            {/* Stop and Restart each ask which kind is meant before anything is sent. */}
+            {withReason(
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => setAsking("stop")}
+                disabled={isTransitional || !isRunning}
+              >
+                {spinnerOrIcon(Square, "soft-stop", "stop")}
+                {t("servers.overview.stop")}
+              </Button>,
+              runningReason,
+            )}
             {withReason(
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => handleAction("recreate", t("servers.overview.restartToast"), "stopping", { recreate: true })}
+                onClick={() => setAsking("restart")}
                 disabled={isTransitional || !isRunning}
               >
-                {spinnerOrIcon(RotateCcw, "recreate")}
+                {spinnerOrIcon(RotateCcw, "restart", "recreate")}
                 {t("servers.overview.restart")}
               </Button>,
               runningReason,
@@ -400,11 +382,58 @@ export function OverviewTab({ server }: OverviewTabProps) {
         </div>
       </TooltipProvider>
 
+      {/* Why the server is not running, or that it has been crashing */}
+      {crash?.halted ? (
+        <div
+          role="alert"
+          className="flex gap-3 rounded-lg border border-destructive/40 bg-destructive-muted p-3 text-sm"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          <div className="min-w-0">
+            <p className="font-medium text-destructive">{t("servers.overview.crashHaltedTitle")}</p>
+            <p className="text-muted-foreground">
+              {t("servers.overview.crashHaltedDesc", {
+                count: crash.count,
+                code: crash.lastExitCode,
+              })}
+            </p>
+          </div>
+        </div>
+      ) : crash && isRunning ? (
+        <div
+          role="status"
+          className="flex gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <div className="min-w-0">
+            <p className="font-medium text-warning">{t("servers.overview.crashRestartedTitle")}</p>
+            <p className="text-muted-foreground">
+              {t("servers.overview.crashRestartedDesc", {
+                count: crash.count,
+                code: crash.lastExitCode,
+                limit: crash.limit,
+              })}
+            </p>
+          </div>
+        </div>
+      ) : liveStatus === "error" && containerStatus ? (
+        <div
+          role="alert"
+          className="flex gap-3 rounded-lg border border-destructive/40 bg-destructive-muted p-3 text-sm"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          <div className="min-w-0">
+            <p className="font-medium text-destructive">{t("servers.overview.errorTitle")}</p>
+            <p className="break-words font-mono text-xs text-muted-foreground">{containerStatus}</p>
+          </div>
+        </div>
+      ) : null}
+
       {/* Live Metrics */}
       {isRunning && (
         <>
-          <LiveSummary serverId={server._id} />
-          <MetricsCharts serverId={server._id} />
+          <LiveSummary points={metrics.points} />
+          <MetricsCharts points={metrics.points} connected={metrics.connected} />
         </>
       )}
 
@@ -444,13 +473,13 @@ export function OverviewTab({ server }: OverviewTabProps) {
                 {server.containerId.slice(0, 12)}
               </span>
             </div>
-            {server.containerStatus && (
+            {containerStatus && (
               <div className="flex items-center gap-2 text-xs">
                 <span className="w-28 shrink-0 text-muted-foreground">
                   {t("servers.overview.containerStatus")}
                 </span>
                 <span className="font-mono text-foreground">
-                  {server.containerStatus}
+                  {containerStatus}
                 </span>
               </div>
             )}
@@ -458,7 +487,30 @@ export function OverviewTab({ server }: OverviewTabProps) {
         </Card>
       )}
 
-      {/* Version-update prompt (shown when /start returns 409 VERSION_UPDATE_AVAILABLE) */}
+      {/* Stop: keep the container, or remove it? */}
+      <ChoiceDialog
+        open={asking === "stop"}
+        onOpenChange={(open) => !open && setAsking(null)}
+        title={t("servers.overview.stopDialogTitle")}
+        description={t("servers.overview.stopDialogDesc", { name: server.name })}
+        choices={stopChoices}
+        cancelLabel={t("servers.overview.dialogCancel")}
+        onChoose={choose}
+      />
+
+      {/* Restart: the same container, or a new one? */}
+      <ChoiceDialog
+        open={asking === "restart"}
+        onOpenChange={(open) => !open && setAsking(null)}
+        title={t("servers.overview.restartDialogTitle")}
+        description={t("servers.overview.restartDialogDesc", { name: server.name })}
+        choices={restartChoices}
+        cancelLabel={t("servers.overview.dialogCancel")}
+        onChoose={choose}
+      />
+
+      {/* A newer Minecraft version is out: the panel answered a start or a
+          hard restart with 409 VERSION_UPDATE_AVAILABLE. */}
       <Dialog open={updatePrompt !== null} onOpenChange={(o) => !o && setUpdatePrompt(null)}>
         <DialogContent>
           <DialogHeader>
@@ -474,10 +526,10 @@ export function OverviewTab({ server }: OverviewTabProps) {
             <Button variant="outline" onClick={() => setUpdatePrompt(null)}>
               {t("servers.overview.updateCancel")}
             </Button>
-            <Button variant="secondary" onClick={() => confirmUpdate("keep")}>
+            <Button variant="secondary" onClick={() => answerUpdatePrompt("keep")}>
               {t("servers.overview.updateKeep")}
             </Button>
-            <Button variant="brand" onClick={() => confirmUpdate("update")}>
+            <Button variant="brand" onClick={() => answerUpdatePrompt("update")}>
               {t("servers.overview.updateConfirm")}
             </Button>
           </DialogFooter>

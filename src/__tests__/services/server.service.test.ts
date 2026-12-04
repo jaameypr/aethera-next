@@ -26,17 +26,71 @@ const mockOrchestrator = {
   },
 };
 
+// A stand-in for the Docker client: the containers that exist, by id.
+interface FakeContainer {
+  running: boolean;
+  exitCode?: number;
+  /** The settings fingerprint the container was created with */
+  config?: string;
+}
+const containers = new Map<string, FakeContainer>();
+const mockRemove = vi.fn();
+
+function notFound(): Error {
+  return Object.assign(new Error("no such container"), { statusCode: 404 });
+}
+
+const fakeDocker = {
+  getContainer: (id: string) => ({
+    inspect: async () => {
+      const c = containers.get(id);
+      if (!c) throw notFound();
+      return {
+        State: {
+          Running: c.running,
+          ExitCode: c.exitCode ?? 0,
+          OOMKilled: false,
+          Status: c.running ? "running" : "exited",
+          StartedAt: new Date(Date.now() - 5_000).toISOString(),
+        },
+        Config: { Labels: c.config ? { "aethera.config": c.config } : {} },
+      };
+    },
+    stop: async () => {
+      const c = containers.get(id);
+      if (!c) throw notFound();
+      c.running = false;
+    },
+    remove: async () => {
+      mockRemove(id);
+      if (!containers.delete(id)) throw notFound();
+    },
+  }),
+  listContainers: async () => [],
+};
+
+const mockStartContainer = vi.fn(async (_docker: unknown, id: string) => {
+  const c = containers.get(id);
+  if (!c) throw Object.assign(new Error("not found"), { code: "CONTAINER_NOT_FOUND" });
+  c.running = true;
+});
+const mockStopContainer = vi.fn(async (_docker: unknown, id: string, _timeout?: number) => {
+  const c = containers.get(id);
+  if (!c) throw Object.assign(new Error("not found"), { code: "CONTAINER_NOT_FOUND" });
+  c.running = false;
+});
+
 vi.mock("@/lib/docker/orchestrator", () => ({
   getOrchestrator: vi.fn().mockResolvedValue(mockOrchestrator),
-  getDockerClient: vi.fn().mockResolvedValue({}),
+  getDockerClient: vi.fn(async () => fakeDocker),
   CONTAINER_PREFIX_MC: "aethera-mc-",
   CONTAINER_PREFIX_HYT: "aethera-hyt-",
 }));
 
 vi.mock("@pruefertit/docker-orchestrator", () => ({
-  inspectContainer: vi.fn().mockResolvedValue({
-    State: { Status: "running", Running: true, StartedAt: new Date().toISOString() },
-  }),
+  startContainer: (docker: unknown, id: string) => mockStartContainer(docker, id),
+  stopContainer: (docker: unknown, id: string, timeout?: number) =>
+    mockStopContainer(docker, id, timeout),
   listContainers: vi.fn().mockResolvedValue([]),
   tailLogs: vi.fn().mockResolvedValue([]),
   checkPortAvailable: vi.fn().mockResolvedValue(true),
@@ -45,19 +99,28 @@ vi.mock("@pruefertit/docker-orchestrator", () => ({
   definePreset: vi.fn(),
 }));
 
+// What the server's settings currently hash to. Change it to simulate the
+// user editing memory, version, mods, ...
+let settings = "settings-v1";
+
 vi.mock("@/lib/docker/helpers", () => ({
   containerName: vi.fn((server: { runtime: string; identifier: string }) =>
     `aethera-${server.runtime === "minecraft" ? "mc" : "hyt"}-${server.identifier}`,
   ),
   deployConfigFromDoc: vi.fn(() => ({
+    name: "aethera-mc-test",
     image: "itzg/minecraft-server",
     tag: "stable",
     env: { EULA: "TRUE" },
     mounts: [],
-    labels: {},
+    labels: { "aethera.config": settings },
     ports: [],
   })),
   serverEnvFromDoc: vi.fn(() => ({ EULA: "TRUE" })),
+}));
+
+vi.mock("@/lib/services/discord-module.service", () => ({
+  sendServerEventToDiscordModule: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@/lib/docker/storage", () => ({
@@ -117,10 +180,30 @@ afterAll(async () => {
   await mongo.stop();
 });
 
+let deployed = 0;
+
 beforeEach(async () => {
   await ServerModel.deleteMany({});
-  mockDeploy.mockClear();
-  mockDestroy.mockClear();
+  containers.clear();
+  settings = "settings-v1";
+  deployed = 0;
+
+  mockDeploy.mockReset();
+  mockDeploy.mockImplementation(async () => {
+    deployed += 1;
+    const containerId = deployed === 1 ? "container-123" : `container-${deployed}`;
+    containers.set(containerId, { running: true, config: settings });
+    return { containerId, status: "running" };
+  });
+  mockDestroy.mockReset();
+  mockDestroy.mockImplementation(async (id: string) => {
+    if (!containers.delete(id)) {
+      throw Object.assign(new Error("not found"), { code: "CONTAINER_NOT_FOUND" });
+    }
+  });
+  mockStartContainer.mockClear();
+  mockStopContainer.mockClear();
+  mockRemove.mockClear();
 });
 
 // ---------------------------------------------------------------------------
@@ -162,6 +245,29 @@ describe("createServer", () => {
   it("does not start the container on creation", async () => {
     await createTestServer();
     expect(mockDeploy).not.toHaveBeenCalled();
+  });
+
+  it("takes only a server's settings from the request, not the panel's own fields", async () => {
+    // The request used to be stored as it came in: a server could be created
+    // pointing at any container on the host.
+    const server = await createTestServer({
+      containerId: "some-other-container",
+      containerStatus: "running",
+      startOnBoot: true,
+      crash: { count: 1, firstAt: new Date(), lastAt: new Date(), lastExitCode: 1 },
+    });
+
+    const stored = await ServerModel.findById(server._id).lean();
+    expect(stored?.containerId).toBeUndefined();
+    expect(stored?.containerStatus).toBeUndefined();
+    expect(stored?.crash).toBeUndefined();
+    expect(stored?.startOnBoot).toBe(false);
+  });
+
+  it("keeps the limits a blueprint puts on the server", async () => {
+    const server = await createTestServer({ maxRamMb: 4096, maxCpus: 2, maxBackupStorageGb: 10 });
+
+    expect(server).toMatchObject({ maxRamMb: 4096, maxCpus: 2, maxBackupStorageGb: 10 });
   });
 });
 
@@ -236,6 +342,482 @@ describe("deleteServer", () => {
     await serverService.deleteServer(serverId, ACTOR_ID);
 
     expect(mockDestroy).toHaveBeenCalled();
+  });
+
+  it("removes the container a stopped server still has", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    await serverService.softStopServer(serverId, ACTOR_ID);
+    expect((await serverService.getServer(serverId))!.status).toBe("stopped");
+
+    await serverService.deleteServer(serverId, ACTOR_ID);
+
+    expect(mockDestroy).toHaveBeenCalledWith("container-123", expect.anything());
+  });
+});
+
+async function waitForStatus(serverId: string, status: string) {
+  await vi.waitFor(async () => {
+    expect((await serverService.getServer(serverId))!.status).toBe(status);
+  });
+}
+
+describe("stopping a server", () => {
+  it("gives the server time to save before Docker kills it", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    await serverService.stopServer(serverId, ACTOR_ID);
+
+    expect(mockDestroy).toHaveBeenCalledWith("container-123", { timeout: 70 });
+  });
+
+  it("ends as stopped when the container is already gone", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    containers.clear(); // removed behind the panel's back
+
+    await serverService.stopServer(serverId, ACTOR_ID);
+
+    const updated = await serverService.getServer(serverId);
+    expect(updated!.status).toBe("stopped");
+    expect(updated!.containerId).toBeUndefined();
+  });
+
+  it("accepts one stop request and rejects a second one while it runs", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    let finishDestroy!: () => void;
+    mockDestroy.mockImplementation(
+      (id: string) =>
+        new Promise<void>((resolve) => {
+          finishDestroy = () => {
+            containers.delete(id);
+            resolve();
+          };
+        }),
+    );
+
+    await serverService.beginStopServer(serverId, ACTOR_ID);
+    expect((await serverService.getServer(serverId))!.status).toBe("stopping");
+
+    await expect(serverService.beginStopServer(serverId, ACTOR_ID)).rejects.toThrow(
+      "Server cannot be stopped from state: stopping",
+    );
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
+
+    // A status check in the meantime sees the container still running, and
+    // must not report the server as running again.
+    expect((await serverService.getServerStatus(serverId)).status).toBe("stopping");
+
+    finishDestroy();
+    await waitForStatus(serverId, "stopped");
+  });
+
+  it("keeps the container on a soft stop", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    await serverService.softStopServer(serverId, ACTOR_ID);
+
+    expect(mockStopContainer).toHaveBeenCalledWith(expect.anything(), "container-123", 70);
+    expect(mockDestroy).not.toHaveBeenCalled();
+    const updated = await serverService.getServer(serverId);
+    expect(updated!.status).toBe("stopped");
+    expect(updated!.containerId).toBe("container-123");
+  });
+
+  it("takes a start that is still in progress down again", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+
+    // The user stops the server while its container is being deployed.
+    mockDeploy.mockImplementation(async () => {
+      containers.set("late-container", { running: true, config: settings });
+      await ServerModel.updateOne({ _id: serverId }, { $set: { status: "stopping" } });
+      return { containerId: "late-container", status: "running" };
+    });
+
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow(
+      "Start was cancelled",
+    );
+
+    expect(mockDestroy).toHaveBeenCalledWith("late-container", { timeout: 70 });
+    expect((await serverService.getServer(serverId))!.status).toBe("stopping");
+  });
+});
+
+describe("starting a server that still has a container", () => {
+  async function softStopped() {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    await serverService.softStopServer(serverId, ACTOR_ID);
+    mockDeploy.mockClear();
+    return serverId;
+  }
+
+  it("starts that container again when the settings are unchanged", async () => {
+    const serverId = await softStopped();
+
+    const result = await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(result.containerId).toBe("container-123");
+    expect(mockStartContainer).toHaveBeenCalledTimes(1);
+    expect(mockDeploy).not.toHaveBeenCalled();
+    expect((await serverService.getServer(serverId))!.status).toBe("running");
+  });
+
+  it("replaces the container when the settings were changed", async () => {
+    const serverId = await softStopped();
+    settings = "settings-v2"; // e.g. more memory
+
+    const result = await serverService.startServer(serverId, ACTOR_ID);
+
+    // The old container would have come back with the old settings.
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect(mockRemove).toHaveBeenCalledWith("container-123");
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect(result.containerId).toBe("container-2");
+    expect((await serverService.getServer(serverId))!.containerId).toBe("container-2");
+  });
+
+  it("deploys a new container when the old one is gone", async () => {
+    const serverId = await softStopped();
+    containers.clear();
+
+    const result = await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect(result.containerId).toBe("container-2");
+  });
+
+  it("treats a container that is already running as started", async () => {
+    const serverId = await softStopped();
+    mockStartContainer.mockRejectedValueOnce(
+      Object.assign(new Error("already started"), { code: "CONTAINER_ALREADY_RUNNING" }),
+    );
+
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    expect((await serverService.getServer(serverId))!.status).toBe("running");
+  });
+
+  it("clears the record of earlier crashes", async () => {
+    const serverId = await softStopped();
+    await ServerModel.updateOne(
+      { _id: serverId },
+      {
+        $set: {
+          status: "error",
+          containerStatus: "crashed (exit 1), 3 times in a row — stopped",
+          crash: { count: 3, firstAt: new Date(), lastAt: new Date(), lastExitCode: 1, halted: true },
+        },
+      },
+    );
+
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    const updated = await serverService.getServer(serverId);
+    expect(updated!.status).toBe("running");
+    expect(updated!.crash).toBeUndefined();
+  });
+});
+
+describe("restarting a server", () => {
+  async function running() {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    mockDeploy.mockClear();
+    return serverId;
+  }
+
+  it("a normal restart stops the server and starts the same container again", async () => {
+    const serverId = await running();
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "running");
+
+    // Stopped with the same patience as a stop: the world is saved first.
+    expect(mockStopContainer).toHaveBeenCalledWith(expect.anything(), "container-123", 70);
+    expect(mockStartContainer).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).not.toHaveBeenCalled();
+    expect(mockDeploy).not.toHaveBeenCalled();
+    expect((await serverService.getServer(serverId))!.containerId).toBe("container-123");
+  });
+
+  it("a normal restart still applies settings that were changed", async () => {
+    const serverId = await running();
+    settings = "settings-v2"; // e.g. more memory
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "running");
+
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect((await serverService.getServer(serverId))!.containerId).toBe("container-2");
+  });
+
+  it("a hard restart removes the container and builds a new one", async () => {
+    const serverId = await running();
+
+    await serverService.beginRecreateServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "running");
+
+    expect(mockDestroy).toHaveBeenCalledWith("container-123", { timeout: 70 });
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect((await serverService.getServer(serverId))!.containerId).toBe("container-2");
+  });
+
+  it("refuses to restart a server that is not running", async () => {
+    const server = await createTestServer();
+
+    await expect(
+      serverService.beginRestartServer(String(server._id), ACTOR_ID),
+    ).rejects.toThrow("Server cannot be restarted from state: stopped");
+  });
+
+  it("accepts one restart and rejects a second click while it runs", async () => {
+    const serverId = await running();
+    let finishStop!: () => void;
+    mockStopContainer.mockImplementationOnce(
+      (_docker: unknown, id: string) =>
+        new Promise<void>((resolve) => {
+          finishStop = () => {
+            containers.get(id)!.running = false;
+            resolve();
+          };
+        }),
+    );
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await expect(serverService.beginRestartServer(serverId, ACTOR_ID)).rejects.toThrow(
+      "Server cannot be restarted from state: stopping",
+    );
+
+    finishStop();
+    await waitForStatus(serverId, "running");
+    expect(mockStartContainer).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends as an error, with the reason, when the server cannot be stopped", async () => {
+    const serverId = await running();
+    mockStopContainer.mockRejectedValueOnce(new Error("docker did not answer"));
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "error");
+
+    expect((await serverService.getServer(serverId))!.containerStatus).toBe("docker did not answer");
+    expect(mockStartContainer).not.toHaveBeenCalled();
+  });
+
+  it("builds a new container when the old one disappeared", async () => {
+    const serverId = await running();
+    containers.clear(); // removed behind the panel's back
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "running");
+
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect((await serverService.getServer(serverId))!.containerId).toBe("container-2");
+  });
+
+  it("stays down when a backup started while the server was shutting down", async () => {
+    const { BackupModel } = await import("@/lib/db/models/backup");
+    const serverId = await running();
+    mockStopContainer.mockImplementationOnce(async (_docker: unknown, id: string) => {
+      containers.get(id)!.running = false;
+      await BackupModel.create({
+        serverId, name: "nightly", filename: "f.tar.gz", path: "/p/f.tar.gz",
+        size: 0, components: ["world"], status: "pending", strategy: "sync",
+        createdBy: ACTOR_ID,
+      });
+    });
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "stopped");
+
+    // The backup needs the server down. The container is kept for the next start.
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect((await serverService.getServer(serverId))!.containerId).toBe("container-123");
+    await BackupModel.deleteMany({});
+  });
+});
+
+describe("a failed start", () => {
+  it("is reported as an error with the reason", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    mockDeploy.mockRejectedValueOnce(new Error("pull access denied"));
+
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow("pull access denied");
+
+    const updated = await serverService.getServer(serverId);
+    expect(updated!.status).toBe("error");
+    expect(updated!.containerStatus).toBe("pull access denied");
+  });
+
+  it("cannot be started twice at the same time", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+
+    const results = await Promise.allSettled([
+      serverService.startServer(serverId, ACTOR_ID),
+      serverService.startServer(serverId, ACTOR_ID),
+    ]);
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("getServerStatus", () => {
+  it("reports a running server with its uptime", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    const status = await serverService.getServerStatus(serverId);
+
+    expect(status.status).toBe("running");
+    expect(status.uptime).toBeGreaterThan(0);
+  });
+
+  it("keeps a crashed server in error, with the reason, instead of calling it stopped", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    containers.get("container-123")!.running = false;
+    containers.get("container-123")!.exitCode = 1;
+
+    const first = await serverService.getServerStatus(serverId);
+    const second = await serverService.getServerStatus(serverId);
+
+    expect(first).toMatchObject({ status: "error", containerStatus: "crashed (exit 1)" });
+    expect(second).toMatchObject({ status: "error", containerStatus: "crashed (exit 1)" });
+  });
+
+  it("includes the crash record", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    const lastAt = new Date();
+    await ServerModel.updateOne(
+      { _id: serverId },
+      { $set: { crash: { count: 2, firstAt: lastAt, lastAt, lastExitCode: 1 } } },
+    );
+
+    const status = await serverService.getServerStatus(serverId);
+
+    expect(status.crash).toEqual({
+      count: 2,
+      lastAt: lastAt.toISOString(),
+      lastExitCode: 1,
+      halted: false,
+      limit: 3,
+    });
+  });
+
+  it("leaves out a crash that is long past", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    const lastAt = new Date(Date.now() - 60 * 60_000);
+    await ServerModel.updateOne(
+      { _id: serverId },
+      { $set: { crash: { count: 1, firstAt: lastAt, lastAt, lastExitCode: 1 } } },
+    );
+
+    expect((await serverService.getServerStatus(serverId)).crash).toBeUndefined();
+  });
+});
+
+describe("changing a server's settings", () => {
+  // What the settings page and the API accept from a user. The update used to
+  // be handed to the database as it came in, so whoever may edit a server's
+  // settings could also write the fields below.
+  type Patch = Parameters<typeof serverService.updateServer>[1];
+  const update = (serverId: string, patch: Record<string, unknown>) =>
+    serverService.updateServer(serverId, patch as Patch);
+
+  it("stores what a user may change", async () => {
+    const server = await createTestServer();
+
+    const updated = await update(server._id.toString(), {
+      name: "Renamed",
+      memory: 4096,
+      javaArgs: "-XX:+UseG1GC",
+      startOnBoot: true,
+    });
+
+    expect(updated).toMatchObject({
+      name: "Renamed",
+      memory: 4096,
+      javaArgs: "-XX:+UseG1GC",
+      startOnBoot: true,
+    });
+  });
+
+  it.each([
+    // Another container on the host: the next stop or console command would hit it.
+    ["containerId", "some-other-container"],
+    // The limits a blueprint puts on the server.
+    ["maxRamMb", 999_999],
+    ["maxCpus", 64],
+    ["maxBackupStorageGb", 9_999],
+    // Whose server it is, and who may do what with it.
+    ["projectKey", "someone-elses-project"],
+    ["access", [{ userId: new mongoose.Types.ObjectId().toString(), permissions: ["server.settings"] }]],
+    // Where its files are.
+    ["identifier", "another-server"],
+    // What only the panel knows.
+    ["status", "running"],
+    ["containerStatus", "running"],
+  ])("refuses to change %s", async (field, value) => {
+    const server = await createTestServer();
+    const serverId = server._id.toString();
+    const before = await ServerModel.findById(serverId).lean();
+
+    await expect(update(serverId, { name: "Renamed", [field]: value })).rejects.toThrow(
+      `cannot be changed: ${field}`,
+    );
+
+    // Nothing of the request was stored, the allowed part included.
+    expect(await ServerModel.findById(serverId).lean()).toEqual(before);
+  });
+
+  it("refuses database operators", async () => {
+    const server = await createTestServer();
+    const serverId = server._id.toString();
+
+    await expect(
+      update(serverId, { $set: { containerId: "some-other-container" } }),
+    ).rejects.toThrow("cannot be changed: $set");
+
+    expect((await ServerModel.findById(serverId).lean())?.containerId).toBeUndefined();
+  });
+
+  it("still refuses a change of memory beyond the blueprint's limit", async () => {
+    const server = await createTestServer();
+    const serverId = server._id.toString();
+    await ServerModel.updateOne({ _id: serverId }, { $set: { maxRamMb: 4096 } });
+
+    await expect(update(serverId, { memory: 8192 })).rejects.toThrow("RAM exceeds blueprint limit");
+  });
+
+  it("still refuses a change of configuration while the server is running", async () => {
+    const server = await createTestServer();
+    const serverId = server._id.toString();
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    await expect(update(serverId, { memory: 4096 })).rejects.toThrow("must be stopped");
   });
 });
 

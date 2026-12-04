@@ -59,7 +59,7 @@ const settingsSchema = z.object({
   version: z.string().optional(),
   modLoader: z.enum(MOD_LOADERS),
   javaArgs: z.string().optional(),
-  autoStart: z.boolean(),
+  startOnBoot: z.boolean(),
 });
 
 type SettingsForm = z.infer<typeof settingsSchema>;
@@ -75,7 +75,7 @@ export interface ServerPlain {
   serverType?: string;
   javaArgs?: string;
   javaVersion?: string;
-  autoStart: boolean;
+  startOnBoot: boolean;
 }
 
 interface SettingsTabProps {
@@ -114,7 +114,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
           ? server.serverType
           : "vanilla") as ModLoader,
       javaArgs: server.javaArgs ?? "",
-      autoStart: server.autoStart,
+      startOnBoot: server.startOnBoot,
     },
   });
 
@@ -133,7 +133,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
           javaArgs: data.javaArgs || undefined,
           javaVersion,
           tag: `java${javaVersion}`,
-          autoStart: data.autoStart,
+          startOnBoot: data.startOnBoot,
         }),
       });
       if (!res.ok) {
@@ -335,21 +335,30 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
               />
             </div>
 
-            {/* Auto-Start */}
-            <div className="flex items-center gap-3 rounded-lg border border-border p-4 sm:col-span-2">
+            {/* Start with the host */}
+            <div className="flex items-start gap-3 rounded-lg border border-border p-4 sm:col-span-2">
               <Controller
-                name="autoStart"
+                name="startOnBoot"
                 control={control}
                 render={({ field }) => (
                   <Switch
-                    id="s-autoStart"
+                    id="s-startOnBoot"
+                    className="mt-0.5"
                     checked={field.value}
                     onCheckedChange={field.onChange}
                     disabled={!editable}
+                    aria-describedby="s-startOnBoot-hint"
                   />
                 )}
               />
-              <Label htmlFor="s-autoStart" className="cursor-pointer">{t("servers.settings.autoStart")}</Label>
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="s-startOnBoot" className="cursor-pointer">
+                  {t("servers.settings.startOnBoot")}
+                </Label>
+                <p id="s-startOnBoot-hint" className="text-sm text-muted-foreground">
+                  {t("servers.settings.startOnBootHint")}
+                </p>
+              </div>
             </div>
           </CardContent>
 
