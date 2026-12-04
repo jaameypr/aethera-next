@@ -1,5 +1,6 @@
 import "server-only";
 
+import { randomBytes } from "node:crypto";
 import { connectDB } from "@/lib/db/connection";
 import { InstalledModuleModel } from "@/lib/db/models/installed-module";
 import type { ModuleManifest } from "@/lib/api/types";
@@ -89,6 +90,42 @@ export async function provisionApiKey(moduleId: string): Promise<string> {
   }
 
   throw new Error(`API key exchange failed: ${lastError}`);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Shared key for module ↔ panel calls                                */
+/* ------------------------------------------------------------------ */
+
+const INTERNAL_API_KEY = "AETHERA_API_KEY";
+
+/**
+ * Make sure a module that declares the `AETHERA_API_KEY` secret has a value
+ * for it. The panel refuses module calls that carry no valid key, so a module
+ * with an empty key (an install from before secrets were generated, or a key
+ * that was cleared) could no longer reach the panel.
+ *
+ * Changes `config` in place and returns true when it generated a key. The
+ * caller saves the module document and passes the config to the container.
+ */
+export function ensureInternalApiKey(
+  manifest: ModuleManifest,
+  config: Array<{ key: string; value: string; secret: boolean }>,
+): boolean {
+  const declared = manifest.env?.configurable?.find(
+    (def) => def.key === INTERNAL_API_KEY && def.secret,
+  );
+  if (!declared) return false;
+
+  const entry = config.find((c) => c.key === INTERNAL_API_KEY);
+  if (entry?.value) return false;
+
+  const value = randomBytes(24).toString("base64url");
+  if (entry) {
+    entry.value = value;
+  } else {
+    config.push({ key: INTERNAL_API_KEY, value, secret: true });
+  }
+  return true;
 }
 
 /**

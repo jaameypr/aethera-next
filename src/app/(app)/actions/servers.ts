@@ -26,7 +26,7 @@ import {
   initializeBlueprint,
   type IBlueprint,
 } from "@/lib/services/blueprint.service";
-import { assertServerPermission } from "@/lib/services/server-access";
+import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
 import { assertProjectAdmin } from "@/lib/services/project-access";
 
 // ---------------------------------------------------------------------------
@@ -247,9 +247,15 @@ export async function fetchLogsAction(data: {
   serverId: string;
   lines?: number;
 }): Promise<LogEntry[]> {
-  await requireSession();
+  const session = await requireSession();
 
   try {
+    // Same gate as GET /api/servers/[id]/logs and the log stream.
+    const server = await getServer(data.serverId);
+    if (!server) throw new Error("Server not found");
+    if (!(await canAccessServer(server, session.userId))) {
+      throw new Error("Permission denied");
+    }
     return await fetchLogs(data.serverId, data.lines);
   } catch (err) {
     throw new Error(

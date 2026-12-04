@@ -20,7 +20,7 @@ import {
   getRegistryModule,
   fetchManifest,
 } from "@/lib/services/module-registry.service";
-import { provisionApiKey } from "@/lib/services/module-auth.service";
+import { provisionApiKey, ensureInternalApiKey } from "@/lib/services/module-auth.service";
 import { getDataDir, getBackupDir } from "@/lib/docker/storage";
 import type { ModuleManifest, InstalledModuleResponse } from "@/lib/api/types";
 
@@ -608,6 +608,12 @@ async function deployDockerModule(
     console.log(`[module-manager] Public module: allocated host port ${hostPort} for ${manifest.id}`);
   } else {
     console.log(`[module-manager] Internal module: no host port for ${manifest.id}`);
+  }
+
+  // The panel only accepts module calls that carry the shared key, so the
+  // container must never start without one. Every caller saves `doc` afterwards.
+  if (ensureInternalApiKey(manifest, doc.config)) {
+    console.log(`[module-manager] Generated missing AETHERA_API_KEY for ${manifest.id}`);
   }
 
   // Build environment variables
