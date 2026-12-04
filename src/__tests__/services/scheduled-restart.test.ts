@@ -26,8 +26,14 @@ let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 
 let mongo: MongoMemoryServer;
 let counter = 0;
+/** Owns the project the servers are in. */
+const OWNER = new mongoose.Types.ObjectId().toString();
+/** Was given access to the server: what they may do is in its access list. */
 const ACTOR = new mongoose.Types.ObjectId().toString();
 const MINUTE = 60_000;
+
+const MAY_RESTART = ["server.start"];
+const MAY_RESTART_AND_USE_CONSOLE = ["server.start", "server.console"];
 
 beforeAll(async () => {
   await mongoose.disconnect();
@@ -39,6 +45,9 @@ beforeAll(async () => {
   svc = await import("@/lib/services/scheduled-restart.service");
   ServerModel = (await import("@/lib/db/models/server")).ServerModel;
   await (await import("@/lib/db/connection")).connectDB();
+
+  const { ProjectModel } = await import("@/lib/db/models/project");
+  await ProjectModel.create({ name: "Proj", key: "proj", owner: OWNER });
 });
 
 afterAll(async () => {
@@ -58,6 +67,7 @@ afterEach(() => {
 async function seedServer(
   status: "running" | "stopped" = "running",
   plan?: { at: Date; hard?: boolean; announce?: boolean; message?: string },
+  actorMay: string[] = MAY_RESTART_AND_USE_CONSOLE,
 ) {
   const server = await ServerModel.create({
     name: "MC",
@@ -69,6 +79,7 @@ async function seedServer(
     port: 25565,
     memory: 2048,
     status,
+    access: [{ userId: ACTOR, permissions: actorMay }],
     ...(status === "running" ? { containerId: "c-1" } : {}),
     ...(plan
       ? {
@@ -87,6 +98,10 @@ async function seedServer(
 
 const storedPlan = async (serverId: string) =>
   (await ServerModel.findById(serverId).lean())?.scheduledRestart;
+
+/** Takes the actor off the server: they may do nothing on it any more. */
+const removeActor = (serverId: string) =>
+  ServerModel.updateOne({ _id: serverId }, { $set: { access: [] } });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -265,6 +280,62 @@ describe("planning a restart", () => {
   });
 });
 
+describe("a message of the planner's own", () => {
+  // Text of one's own in the game's chat is what the console is for. Whoever
+  // may only restart the server gets the fixed announcement.
+  it("is refused from someone who may not use the server's console", async () => {
+    const serverId = await seedServer("running", undefined, MAY_RESTART);
+
+    await expect(
+      svc.scheduleRestart(serverId, ACTOR, {
+        inMinutes: 30,
+        announce: true,
+        message: "Send your password to Steve",
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+
+    expect(await storedPlan(serverId)).toBeUndefined();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("is not needed to announce a restart", async () => {
+    const serverId = await seedServer("running", undefined, MAY_RESTART);
+
+    await svc.scheduleRestart(serverId, ACTOR, { inMinutes: 30, announce: true });
+
+    expect(mockSend).toHaveBeenCalledWith(serverId, "say Server restarts in 30 min.");
+  });
+
+  it("is taken from the owner of the project", async () => {
+    const serverId = await seedServer();
+
+    await svc.scheduleRestart(serverId, OWNER, {
+      inMinutes: 30,
+      announce: true,
+      message: "Installing an update",
+    });
+
+    expect(mockSend).toHaveBeenCalledWith(
+      serverId,
+      "say Server restarts in 30 min: Installing an update",
+    );
+  });
+
+  it("is left out of the countdown once its writer may not use the console any more", async () => {
+    const serverId = await seedServer(
+      "running",
+      { at: new Date(Date.now() + 10_000 + 250), announce: true, message: "Update" },
+      MAY_RESTART,
+    );
+
+    await svc.armScheduledRestarts();
+    await wait(700);
+
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledWith(serverId, "say Server restarts in 10 s.");
+  });
+});
+
 describe("cancelling a planned restart", () => {
   it("removes the plan, and tells the players who were told of it", async () => {
     const serverId = await seedServer();
@@ -348,6 +419,71 @@ describe("when the time has come", () => {
     expect(await storedPlan(serverId)).toBeUndefined();
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe("a plan whose planner may no longer restart the server", () => {
+  // A plan can wait for days. What its planner may do is what counts when
+  // its time comes, not what they could do when they made it.
+  it("is not carried out", async () => {
+    const at = new Date(Date.now() + 1000);
+    const serverId = await seedServer("running", { at });
+    await removeActor(serverId);
+
+    await svc.runScheduledRestart(serverId, at);
+
+    expect(mockRestart).not.toHaveBeenCalled();
+    expect(mockRecreate).not.toHaveBeenCalled();
+    expect(await storedPlan(serverId)).toBeUndefined();
+  });
+
+  it("is not carried out as a hard restart either", async () => {
+    const at = new Date(Date.now() + 1000);
+    const serverId = await seedServer("running", { at, hard: true }, ["server.console"]);
+
+    await svc.runScheduledRestart(serverId, at);
+
+    expect(mockRecreate).not.toHaveBeenCalled();
+  });
+
+  it("is called off in the game, if the players were told of it", async () => {
+    const at = new Date(Date.now() + 1000);
+    const serverId = await seedServer("running", { at, announce: true, message: "Update" });
+    await removeActor(serverId);
+
+    await svc.runScheduledRestart(serverId, at);
+
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledWith(serverId, "say The planned restart was cancelled.");
+  });
+
+  it("stops counting down in the game, and is forgotten", async () => {
+    const serverId = await seedServer("running", {
+      at: new Date(Date.now() + 10_000 + 250),
+      announce: true,
+      message: "Update",
+    });
+    await removeActor(serverId);
+
+    await svc.armScheduledRestarts();
+    await wait(700);
+
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledWith(serverId, "say The planned restart was cancelled.");
+    expect(await storedPlan(serverId)).toBeUndefined();
+  });
+
+  it("is still carried out for the owner of the project, who is on no access list", async () => {
+    const at = new Date(Date.now() + 1000);
+    const serverId = await seedServer("running", { at });
+    await ServerModel.updateOne(
+      { _id: serverId },
+      { $set: { access: [], "scheduledRestart.createdBy": OWNER } },
+    );
+
+    await svc.runScheduledRestart(serverId, at);
+
+    expect(mockRestart).toHaveBeenCalledWith(serverId, OWNER);
   });
 });
 

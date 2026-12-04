@@ -1,13 +1,14 @@
 import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
-import { ServerModel, type IScheduledRestart } from "@/lib/db/models/server";
+import { ServerModel, type IScheduledRestart, type IServer } from "@/lib/db/models/server";
 import {
   beginRecreateServer,
   beginRestartServer,
   sendConsoleCommand,
 } from "@/lib/services/server.service";
-import { badRequest, notFound } from "@/lib/api/errors";
+import { assertServerPermission } from "@/lib/services/server-access";
+import { HttpError, badRequest, forbidden, notFound } from "@/lib/api/errors";
 import { resolveLocale } from "@/lib/i18n/index";
 import {
   MAX_AHEAD_MS,
@@ -28,6 +29,12 @@ import {
  * there under its own time, so one that was replaced or cancelled in the
  * meantime does nothing, and the plans are picked up again when the panel
  * starts (armScheduledRestarts, from instrumentation).
+ *
+ * A plan acts in its planner's name, and may wait for days. What the planner
+ * may do on the server is therefore asked again whenever the plan does
+ * something: a plan of someone who may no longer restart the server is void,
+ * and a message of their own is only said in the game while they may use the
+ * server's console.
  */
 
 /** After a panel restart, a plan this far past its time is still carried out. */
@@ -59,6 +66,63 @@ async function say(serverId: string, text: string): Promise<void> {
   }
 }
 
+/** What is needed of a server's record to ask what somebody may do on it. */
+const ACCESS_FIELDS = "projectKey access";
+
+/** Whether the user holds the permission on the server at this moment. */
+async function holds(server: IServer, userId: string, permission: string): Promise<boolean> {
+  try {
+    await assertServerPermission(server, userId, permission);
+    return true;
+  } catch (err) {
+    // Refused, or the project is gone. Anything else is no answer.
+    if (err instanceof HttpError) return false;
+    throw err;
+  }
+}
+
+/** The end of a plan whose planner may no longer restart the server. */
+async function voidPlan(serverId: string, plan: Pick<IScheduledRestart, "announce" | "locale">) {
+  console.info(
+    `[scheduled-restart] The restart of ${serverId} was planned by someone who may no longer restart it: dropped`,
+  );
+  if (plan.announce) await say(serverId, cancellationText(plan.locale ?? "en"));
+}
+
+/**
+ * Tells the players how long is left until the restart planned for `at`.
+ * Called by the plan's timers. Never throws.
+ */
+async function announceCountdown(serverId: string, at: Date, secondsLeft: number): Promise<void> {
+  try {
+    await connectDB();
+    const server = await ServerModel.findOne({ _id: serverId, "scheduledRestart.at": at })
+      .select(`${ACCESS_FIELDS} scheduledRestart`)
+      .lean<IServer>();
+    const plan = server?.scheduledRestart;
+    if (!server || !plan?.announce) return;
+
+    const planner = String(plan.createdBy);
+    if (!(await holds(server, planner, "server.start"))) {
+      disarm(serverId);
+      await ServerModel.updateOne(
+        { _id: serverId, "scheduledRestart.at": at },
+        { $unset: { scheduledRestart: 1 } },
+      );
+      await voidPlan(serverId, plan);
+      return;
+    }
+
+    const ownWords = plan.message && (await holds(server, planner, "server.console"));
+    await say(
+      serverId,
+      announcementText(plan.locale, secondsLeft, ownWords ? plan.message : undefined),
+    );
+  } catch (err) {
+    console.warn(`[scheduled-restart] The countdown of ${serverId} could not be announced:`, err);
+  }
+}
+
 function arm(serverId: string, plan: Plan, now: number): void {
   disarm(serverId);
 
@@ -73,9 +137,7 @@ function arm(serverId: string, plan: Plan, now: number): void {
 
   if (plan.announce) {
     for (const mark of countdownMarks(at, now)) {
-      later(mark.at, () =>
-        say(serverId, announcementText(plan.locale, mark.secondsLeft, plan.message)),
-      );
+      later(mark.at, () => announceCountdown(serverId, new Date(at), mark.secondsLeft));
     }
   }
   later(at, () => runScheduledRestart(serverId, new Date(at)));
@@ -123,6 +185,9 @@ function plannedTime(input: ScheduleRestartInput, now: number): number {
 /**
  * Plans a restart of a running server, in place of the one it may already
  * have planned. With `announce`, the players are told at once.
+ *
+ * Whether the actor may restart the server is for the caller to have asked.
+ * A message of their own is more than that, and asked here.
  */
 export async function scheduleRestart(
   serverId: string,
@@ -143,6 +208,16 @@ export async function scheduleRestart(
   };
 
   await connectDB();
+
+  if (message) {
+    // Text of one's own in the game's chat is what the console is for.
+    const record = await ServerModel.findById(serverId).select(ACCESS_FIELDS).lean<IServer>();
+    if (!record) throw notFound("Server not found");
+    if (!(await holds(record, actorId, "server.console"))) {
+      throw forbidden("A message of your own needs the permission to use the server's console");
+    }
+  }
+
   const server = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "running" },
     { $set: { scheduledRestart: plan } },
@@ -199,8 +274,8 @@ export async function runScheduledRestart(serverId: string, at: Date): Promise<v
       { $unset: { scheduledRestart: 1 } },
       { returnDocument: "before" },
     )
-      .select("status scheduledRestart")
-      .lean();
+      .select(`${ACCESS_FIELDS} status scheduledRestart`)
+      .lean<IServer>();
     const plan = server?.scheduledRestart;
     if (!server || !plan) return;
 
@@ -214,6 +289,11 @@ export async function runScheduledRestart(serverId: string, at: Date): Promise<v
     }
 
     const actorId = String(plan.createdBy);
+    if (!(await holds(server, actorId, "server.start"))) {
+      await voidPlan(serverId, plan);
+      return;
+    }
+
     if (plan.hard) {
       // Nobody is there to be asked whether to move to a newer Minecraft
       // version: the server is rebuilt on the one it has.

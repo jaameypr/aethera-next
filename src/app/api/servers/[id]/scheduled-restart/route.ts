@@ -12,6 +12,9 @@ import {
  * Plans a restart of the server for later, in place of the one that may be
  * planned already. Body: `at` (ISO time) or `inMinutes`, and optionally
  * `hard`, `announce`, `message`, `locale`.
+ *
+ * A `message` is text of the planner's own in the game's chat: the service
+ * takes it only from someone who may use the server's console.
  */
 export const POST = withAuth(async (req: NextRequest, { session, params }) => {
   try {

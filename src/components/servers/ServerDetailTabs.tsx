@@ -195,7 +195,12 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
       <div className="min-w-0">
         {visibleValues.has("overview") && (
           <TabsContent value="overview" className="lg:mt-0">
-            <OverviewTab server={server} projectKey={projectKey} live={live} />
+            <OverviewTab
+              server={server}
+              projectKey={projectKey}
+              live={live}
+              canUseConsole={can("server.console")}
+            />
           </TabsContent>
         )}
         {visibleValues.has("console") && (

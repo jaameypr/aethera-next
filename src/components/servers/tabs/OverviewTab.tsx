@@ -184,9 +184,11 @@ interface OverviewTabProps {
   projectKey: string;
   /** The server's status, kept current by the page (see useServerStatus). */
   live: LiveServerStatus;
+  /** The reader may use the server's console (permission server.console). */
+  canUseConsole?: boolean;
 }
 
-export function OverviewTab({ server, live }: OverviewTabProps) {
+export function OverviewTab({ server, live, canUseConsole = false }: OverviewTabProps) {
   const { t } = useLocale();
 
   const liveStatus = live.status;
@@ -624,6 +626,7 @@ export function OverviewTab({ server, live }: OverviewTabProps) {
         open={planning}
         onOpenChange={setPlanning}
         restartPending={live.restartPending}
+        canWriteMessage={canUseConsole}
         onPlanned={() => {
           setPlanning(false);
           live.refresh();

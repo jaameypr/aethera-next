@@ -59,12 +59,14 @@ function renderTab(
   status: "running" | "stopped" = "running",
   restartPending = false,
   scheduledRestart?: Plan,
+  canUseConsole = true,
 ) {
   return render(
     <OverviewTab
       server={SERVER}
       projectKey="proj"
       live={{ status, restartPending, scheduledRestart, begin, refresh }}
+      canUseConsole={canUseConsole}
     />,
   );
 }
@@ -372,8 +374,8 @@ describe("planning a restart for later", () => {
   const field = (label: string) => within(dialog()).getByLabelText(label);
   const plan = () => fireEvent.click(within(dialog()).getByRole("button", { name: "Plan restart" }));
 
-  async function openPlanner() {
-    renderTab();
+  async function openPlanner({ canUseConsole = true } = {}) {
+    renderTab("running", false, undefined, canUseConsole);
     openRestartMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Plan a restart…" }));
     await screen.findByRole("heading", { name: "Plan a restart" });
@@ -435,6 +437,20 @@ describe("planning a restart for later", () => {
         message: "Installing an update",
         locale: "en",
       }),
+    );
+  });
+
+  it("asks for no message from someone who may not use the server's console", async () => {
+    // Text of one's own in the game's chat is what the console is for: the
+    // panel would refuse it. The fixed announcement is still theirs to make.
+    await openPlanner({ canUseConsole: false });
+
+    expect(within(dialog()).getByRole("switch", { name: "Announce in the game" })).toBeTruthy();
+    expect(within(dialog()).queryByLabelText("Message for the players (optional)")).toBeNull();
+
+    plan();
+    await waitFor(() =>
+      expect(sent[0]?.body).toEqual({ inMinutes: 10, hard: false, announce: true, locale: "en" }),
     );
   });
 

@@ -38,6 +38,11 @@ interface PlanRestartDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Saved settings wait for a restart: a normal one applies them. */
   restartPending?: boolean;
+  /**
+   * The planner may use the server's console, and so may tell the players
+   * something in words of their own. The panel refuses a message otherwise.
+   */
+  canWriteMessage?: boolean;
   /** The panel has taken the plan. */
   onPlanned: () => void;
 }
@@ -66,6 +71,7 @@ export function PlanRestartDialog({ open, onOpenChange, ...form }: PlanRestartDi
 function PlanRestartForm({
   serverId,
   restartPending,
+  canWriteMessage = false,
   onPlanned,
   onCancel,
 }: Omit<PlanRestartDialogProps, "open" | "onOpenChange"> & { onCancel: () => void }) {
@@ -96,7 +102,7 @@ function PlanRestartForm({
       at = new Date(Date.now() + Number(when) * 60_000);
     }
 
-    const text = message.trim();
+    const text = canWriteMessage ? message.trim() : "";
     setBusy(true);
     try {
       const res = await fetch(`/api/servers/${serverId}/scheduled-restart`, {
@@ -222,17 +228,19 @@ function PlanRestartForm({
         {announce && (
           <>
             <p className="text-sm text-muted-foreground">{t("servers.schedule.announceHint")}</p>
-            <div className="grid gap-2 pt-1">
-              <Label htmlFor={`${id}-message`}>{t("servers.schedule.message")}</Label>
-              <Input
-                id={`${id}-message`}
-                value={message}
-                maxLength={200}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder={t("servers.schedule.messagePlaceholder")}
-                autoComplete="off"
-              />
-            </div>
+            {canWriteMessage && (
+              <div className="grid gap-2 pt-1">
+                <Label htmlFor={`${id}-message`}>{t("servers.schedule.message")}</Label>
+                <Input
+                  id={`${id}-message`}
+                  value={message}
+                  maxLength={200}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder={t("servers.schedule.messagePlaceholder")}
+                  autoComplete="off"
+                />
+              </div>
+            )}
           </>
         )}
       </div>
