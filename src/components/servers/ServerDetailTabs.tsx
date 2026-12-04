@@ -236,7 +236,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
         )}
         {visibleValues.has("config") && (
           <TabsContent value="config" className="lg:mt-0">
-            <ConfigurationTab serverId={server._id} serverStatus={live.status} />
+            <ConfigurationTab serverId={server._id} live={live} />
           </TabsContent>
         )}
         {visibleValues.has("players") && (
@@ -260,7 +260,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
         )}
         {visibleValues.has("settings") && (
           <TabsContent value="settings" className="lg:mt-0">
-            <SettingsTab server={server} projectKey={projectKey} />
+            <SettingsTab server={server} projectKey={projectKey} live={live} />
           </TabsContent>
         )}
       </div>

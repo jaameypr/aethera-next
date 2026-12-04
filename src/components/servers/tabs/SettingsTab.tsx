@@ -6,7 +6,8 @@ import { useForm, Controller } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
-import { Save, Trash2, AlertTriangle, Check } from "lucide-react";
+import { Save, Trash2, AlertTriangle, Check, RotateCcw } from "lucide-react";
+import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -81,9 +82,11 @@ export interface ServerPlain {
 interface SettingsTabProps {
   server: ServerPlain;
   projectKey: string;
+  /** The server's status, kept current by the page (see useServerStatus). */
+  live: Pick<LiveServerStatus, "status" | "restartPending" | "refresh">;
 }
 
-export function SettingsTab({ server, projectKey }: SettingsTabProps) {
+export function SettingsTab({ server, projectKey, live }: SettingsTabProps) {
   const router = useRouter();
   const { t } = useLocale();
   const [saving, setSaving] = useState(false);
@@ -92,8 +95,6 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [javaVersion, setJavaVersion] = useState(server.javaVersion ?? "21");
   const [savedFlash, setSavedFlash] = useState(false);
-
-  const editable = server.status === "stopped" || server.status === "error";
 
   const {
     register,
@@ -140,10 +141,16 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error ?? t("servers.settings.saveFailed"));
       }
+      const { restartPending } = (await res.json().catch(() => ({}))) as {
+        restartPending?: boolean;
+      };
       reset(data);
       setSavedFlash(true);
       setTimeout(() => setSavedFlash(false), 2000);
-      toast.success(t("servers.settings.saved"));
+      toast.success(
+        t(restartPending ? "servers.settings.savedPending" : "servers.settings.saved"),
+      );
+      live.refresh();
       router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("servers.settings.saveFailed"));
@@ -173,11 +180,14 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
 
   return (
     <div className="space-y-6">
-      {/* Hinweis wenn nicht editierbar */}
-      {!editable && (
-        <div className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning-muted p-3 text-sm text-warning">
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          {t("servers.settings.mustBeStopped")}
+      {/* A running server keeps what it was started with: saved is not yet in effect. */}
+      {live.restartPending && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning-muted p-3 text-sm text-warning"
+        >
+          <RotateCcw className="h-4 w-4 shrink-0" />
+          {t("servers.settings.restartPending")}
         </div>
       )}
       {server.status === "error" && (
@@ -211,7 +221,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
             {/* Name */}
             <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="s-name">{t("servers.settings.name")}</Label>
-              <Input id="s-name" disabled={!editable} {...register("name")} />
+              <Input id="s-name" {...register("name")} />
               {errors.name && (
                 <p className="text-xs text-destructive">{errors.name.message}</p>
               )}
@@ -223,7 +233,6 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
               <Input
                 id="s-memory"
                 type="number"
-                disabled={!editable}
                 {...register("memory", { valueAsNumber: true })}
               />
               {errors.memory && (
@@ -237,7 +246,6 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
               <Input
                 id="s-port"
                 type="number"
-                disabled={!editable}
                 {...register("port", { valueAsNumber: true })}
               />
               {errors.port && (
@@ -256,13 +264,12 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
                     <Input
                       id="s-version"
                       placeholder="latest"
-                      disabled={!editable || field.value === "latest"}
+                      disabled={field.value === "latest"}
                       value={field.value === "latest" ? "" : (field.value ?? "")}
                       onChange={field.onChange}
                     />
                     <button
                       type="button"
-                      disabled={!editable}
                       aria-pressed={field.value === "latest"}
                       onClick={() => field.onChange(field.value === "latest" ? "" : "latest")}
                       className={cn(
@@ -282,7 +289,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
             {/* Java-Version */}
             <div className="space-y-1">
               <Label>{t("servers.settings.javaVersion")}</Label>
-              <Select value={javaVersion} onValueChange={setJavaVersion} disabled={!editable}>
+              <Select value={javaVersion} onValueChange={setJavaVersion}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -306,7 +313,6 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
                   <Select
                     value={field.value}
                     onValueChange={field.onChange}
-                    disabled={!editable}
                   >
                     <SelectTrigger>
                       <SelectValue />
@@ -330,7 +336,6 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
                 id="s-javaArgs"
                 placeholder={t("servers.settings.javaArgsPlaceholder")}
                 className="font-mono"
-                disabled={!editable}
                 {...register("javaArgs")}
               />
             </div>
@@ -346,7 +351,6 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
                     className="mt-0.5"
                     checked={field.value}
                     onCheckedChange={field.onChange}
-                    disabled={!editable}
                     aria-describedby="s-startOnBoot-hint"
                   />
                 )}
@@ -366,7 +370,7 @@ export function SettingsTab({ server, projectKey }: SettingsTabProps) {
             <Button
               type="submit"
               variant={savedFlash ? "brand" : "default"}
-              disabled={saving || !editable}
+              disabled={saving}
               className="transition-colors"
             >
               {savedFlash ? (

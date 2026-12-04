@@ -2,7 +2,20 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Play, Square, RotateCcw, Loader2, Trash2, Hammer, Cpu, MemoryStick, TriangleAlert } from "lucide-react";
+import {
+  Play,
+  Square,
+  RotateCcw,
+  Loader2,
+  Trash2,
+  Hammer,
+  Cpu,
+  MemoryStick,
+  TriangleAlert,
+  ChevronDown,
+  CalendarClock,
+  CalendarX,
+} from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ChoiceDialog, type Choice } from "@/components/ui/choice-dialog";
@@ -20,6 +33,13 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { PlanRestartDialog, PlannedRestartNotice } from "@/components/servers/PlannedRestart";
 import { AnimatedCounter } from "@/components/ui/animated-counter";
 import { PoppingMob, withMob } from "@/components/ui/mob-sprites";
 import { cn } from "@/lib/utils";
@@ -181,6 +201,9 @@ export function OverviewTab({ server, live }: OverviewTabProps) {
     current: string | null;
     latest: string;
   } | null>(null);
+  // Planning a restart for later: the dialog, and a cancellation on its way.
+  const [planning, setPlanning] = useState(false);
+  const [cancellingPlan, setCancellingPlan] = useState(false);
 
   const isTransitional = liveStatus === "starting" || liveStatus === "stopping";
 
@@ -241,6 +264,24 @@ export function OverviewTab({ server, live }: OverviewTabProps) {
     void request(action, versionAction);
   }
 
+  /** Takes back the restart that is planned for later. Nothing happens to the server. */
+  async function cancelPlannedRestart() {
+    setCancellingPlan(true);
+    try {
+      const res = await fetch(`/api/servers/${server._id}/scheduled-restart`, { method: "DELETE" });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? t("servers.schedule.cancelFailed"));
+      }
+      toast.success(t("servers.schedule.cancelledToast"));
+      live.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("servers.schedule.cancelFailed"));
+    } finally {
+      setCancellingPlan(false);
+    }
+  }
+
   // The harmless way first: it has the focus when the dialog opens.
   const stopChoices: Choice<ActionPath>[] = [
     {
@@ -262,7 +303,10 @@ export function OverviewTab({ server, live }: OverviewTabProps) {
       id: "restart",
       icon: RotateCcw,
       title: t("servers.overview.restartNormal"),
-      description: t("servers.overview.restartNormalDesc"),
+      // With changed settings waiting, the container is replaced either way.
+      description: live.restartPending
+        ? t("servers.overview.restartNormalPendingDesc")
+        : t("servers.overview.restartNormalDesc"),
     },
     {
       id: "recreate",
@@ -371,16 +415,48 @@ export function OverviewTab({ server, live }: OverviewTabProps) {
               </Button>,
               runningReason,
             )}
+            {/* Restart now, or behind the arrow: at a time of one's choosing. */}
             {withReason(
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setAsking("restart")}
-                disabled={isTransitional || !isRunning}
-              >
-                {spinnerOrIcon(RotateCcw, "restart", "recreate")}
-                {t("servers.overview.restart")}
-              </Button>,
+              <span className="inline-flex">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="rounded-r-none"
+                  onClick={() => setAsking("restart")}
+                  disabled={isTransitional || !isRunning}
+                >
+                  {spinnerOrIcon(RotateCcw, "restart", "recreate")}
+                  {t("servers.overview.restart")}
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="-ml-px rounded-l-none px-2"
+                      aria-label={t("servers.schedule.more")}
+                      disabled={isTransitional || !isRunning}
+                    >
+                      <ChevronDown className="h-4 w-4" aria-hidden />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => setPlanning(true)}>
+                      <CalendarClock aria-hidden />
+                      {t("servers.schedule.menuPlan")}
+                    </DropdownMenuItem>
+                    {live.scheduledRestart && (
+                      <DropdownMenuItem
+                        onSelect={() => void cancelPlannedRestart()}
+                        disabled={cancellingPlan}
+                      >
+                        <CalendarX aria-hidden />
+                        {t("servers.schedule.menuCancel")}
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </span>,
               runningReason,
             )}
           </div>
@@ -433,6 +509,34 @@ export function OverviewTab({ server, live }: OverviewTabProps) {
           </div>
         </div>
       ) : null}
+
+      {/* The server restarts by itself later */}
+      {live.scheduledRestart && (
+        <PlannedRestartNotice
+          plan={live.scheduledRestart}
+          onCancel={() => void cancelPlannedRestart()}
+          cancelling={cancellingPlan}
+        />
+      )}
+
+      {/* Saved settings the running server does not use yet */}
+      {live.restartPending && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"
+        >
+          <RotateCcw className="h-4 w-4 shrink-0 text-warning" />
+          <p className="min-w-0 flex-1 text-warning">{t("servers.overview.restartPending")}</p>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setAsking("restart")}
+            disabled={busy}
+          >
+            {t("servers.overview.restartNow")}
+          </Button>
+        </div>
+      )}
 
       {/* Live Metrics */}
       {isRunning && (
@@ -512,6 +616,18 @@ export function OverviewTab({ server, live }: OverviewTabProps) {
         choices={restartChoices}
         cancelLabel={t("servers.overview.dialogCancel")}
         onChoose={choose}
+      />
+
+      {/* Restart later: when, which kind, and what the players are told */}
+      <PlanRestartDialog
+        serverId={server._id}
+        open={planning}
+        onOpenChange={setPlanning}
+        restartPending={live.restartPending}
+        onPlanned={() => {
+          setPlanning(false);
+          live.refresh();
+        }}
       />
 
       {/* A newer Minecraft version is out: the panel answered a start or a

@@ -25,6 +25,11 @@ vi.mock("@/lib/docker/storage", () => ({
   ensureServerDir: vi.fn().mockResolvedValue(undefined),
   getServerDataPath: vi.fn(() => "/data/run/x"),
 }));
+// What a start does to server.properties is covered in server-properties.test.ts.
+const mockApplyProperties = vi.fn(async (_server: unknown) => {});
+vi.mock("@/lib/services/server-properties.service", () => ({
+  applyPropertiesBeforeStart: (server: unknown) => mockApplyProperties(server),
+}));
 vi.mock("@/lib/services/project.service", () => ({
   logAction: vi.fn().mockResolvedValue(undefined),
   ROLE_SERVER_PERMISSIONS: {},
@@ -66,6 +71,7 @@ beforeEach(async () => {
   mockGetLatest.mockClear();
   mockGetLatest.mockResolvedValue("1.21.4");
   mockCreateBackup.mockClear();
+  mockApplyProperties.mockClear();
 });
 
 async function makeLatestServer(over: Record<string, unknown> = {}) {
@@ -151,6 +157,11 @@ describe("_executeVersionUpdateAndStart via beginStartServer", () => {
     expect(after!.javaVersion).toBe("25");
     expect(after!.status).toBe("running");
     expect(mockDeploy).toHaveBeenCalledTimes(1);
+    // Property changes that waited for a restart go into the file first.
+    expect(mockApplyProperties).toHaveBeenCalledTimes(1);
+    expect(mockApplyProperties.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDeploy.mock.invocationCallOrder[0],
+    );
   });
 });
 

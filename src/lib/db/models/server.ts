@@ -87,6 +87,21 @@ export interface IServerCrash {
   halted?: boolean;
 }
 
+/** A restart that is planned for a set time (see scheduled-restart.service). */
+export interface IScheduledRestart {
+  at: Date;
+  /** Remove the container and build a new one, instead of starting it again */
+  hard: boolean;
+  /** Tell the players in the game: when it is planned, and counting down */
+  announce: boolean;
+  /** What the players are told besides the time that is left */
+  message?: string;
+  /** The language the players are told in: the planner's */
+  locale: "en" | "de";
+  /** Who planned it. The restart is carried out in their name. */
+  createdBy: mongoose.Types.ObjectId;
+}
+
 export interface IServer extends Document {
   _id: mongoose.Types.ObjectId;
   name: string;
@@ -136,6 +151,21 @@ export interface IServer extends Document {
   containerId?: string;
   containerStatus?: string;
   crash?: IServerCrash;
+  /**
+   * Counts the changes that only a restart can apply (memory, version, port,
+   * ...). `runningRevision` is the count the server was last started with:
+   * while the two differ on a running server, a restart is pending.
+   */
+  configRevision?: number;
+  runningRevision?: number;
+  /**
+   * Changes to server.properties saved while the server was up. The game
+   * owns the file then, so they are written into it at the next start.
+   * A list, not a map: property names contain dots ("rcon.port").
+   */
+  pendingProperties?: { key: string; value: string }[];
+  /** A restart planned for later. Kept here so it survives a panel restart. */
+  scheduledRestart?: IScheduledRestart;
   /**
    * Start this server when the host boots, even if it was stopped when the
    * host went down (see boot-start). Off unless set in the server's settings.
@@ -207,6 +237,18 @@ const ServerCrashSchema = new Schema<IServerCrash>(
   { _id: false },
 );
 
+const ScheduledRestartSchema = new Schema<IScheduledRestart>(
+  {
+    at: { type: Date, required: true },
+    hard: { type: Boolean, default: false },
+    announce: { type: Boolean, default: false },
+    message: { type: String },
+    locale: { type: String, enum: ["en", "de"], default: "en" },
+    createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+  },
+  { _id: false },
+);
+
 const SERVER_TYPES = [
   "vanilla", "paper", "spigot", "purpur",
   "forge", "fabric", "neoforge", "quilt", "curseforge", "modrinth",
@@ -252,6 +294,18 @@ const ServerSchema = new Schema<IServer>(
     containerId: { type: String },
     containerStatus: { type: String },
     crash: { type: ServerCrashSchema },
+    configRevision: { type: Number },
+    runningRevision: { type: Number },
+    pendingProperties: {
+      type: [
+        new Schema(
+          { key: { type: String, required: true }, value: { type: String, default: "" } },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+    scheduledRestart: { type: ScheduledRestartSchema },
     startOnBoot: { type: Boolean, default: false },
     access: [ServerAccessSchema],
   },
