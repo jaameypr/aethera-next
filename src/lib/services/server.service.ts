@@ -3,6 +3,7 @@ import "server-only";
 import os from "node:os";
 import { copyFile, unlink } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { BlueprintModel } from "@/lib/db/models/blueprint";
@@ -49,6 +50,8 @@ import {
 } from "@/lib/services/minecraft-version.service";
 import { badRequest, VersionUpdateAvailableError } from "@/lib/api/errors";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
+import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
+import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 export type { LogEntry };
 
@@ -256,13 +259,15 @@ const CONFIG_FIELDS = new Set([
   "javaArgs",
   "javaVersion",
   "env",
-  "properties",
 ]);
 
 /**
  * What a user may change about a server: its configuration, its name, and
  * whether it starts with the host. Everything else is the panel's: which
  * container it is, whose it is, who may use it, the limits of its blueprint.
+ *
+ * Not among them: `properties`. A server's properties are its
+ * server.properties file, changed through server-properties.service.
  */
 const EDITABLE_FIELDS = new Set([...CONFIG_FIELDS, "name", "startOnBoot"]);
 
@@ -287,13 +292,6 @@ export async function updateServer(
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
 
-  const changesConfig = Object.keys(patch).some((k) => CONFIG_FIELDS.has(k));
-  if (changesConfig && server.status !== "stopped" && server.status !== "error") {
-    throw new Error(
-      "Server must be stopped before changing configuration fields",
-    );
-  }
-
   if (patch.memory != null && server.maxRamMb != null && patch.memory > server.maxRamMb) {
     throw new Error(
       `RAM exceeds blueprint limit: ${patch.memory} MB requested, ${server.maxRamMb} MB allowed`,
@@ -306,9 +304,23 @@ export async function updateServer(
     );
   }
 
-  const updated = await ServerModel.findByIdAndUpdate(serverId, patch, {
-    returnDocument: "after",
-  }).lean<IServer>();
+  // A container runs with the configuration it was created from, whatever is
+  // stored afterwards. A change to it is counted, so that a running server
+  // can be told apart from its settings (see getServerStatus); the next start
+  // or restart builds a new container from them (see startExistingContainer).
+  const stored = server.toObject({ flattenMaps: true }) as unknown as Record<string, unknown>;
+  const changesConfig = Object.entries(patch).some(
+    ([field, value]) =>
+      CONFIG_FIELDS.has(field) &&
+      value !== undefined &&
+      !isDeepStrictEqual(stored[field], value),
+  );
+
+  const updated = await ServerModel.findByIdAndUpdate(
+    serverId,
+    { $set: patch, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
+    { returnDocument: "after" },
+  ).lean<IServer>();
   if (!updated) throw new Error("Server not found");
 
   return updated;
@@ -530,6 +542,10 @@ async function _executeStartServer(
   let containerId = server.containerId;
   let containerStatus = "running";
 
+  // The server is down, so its server.properties is the panel's to write:
+  // changes that were saved while it ran go in now.
+  await applyPropertiesBeforeStart(server);
+
   try {
     if (!containerId || !(await startExistingContainer(server, containerId))) {
       const result = await deployContainer(server);
@@ -546,7 +562,16 @@ async function _executeStartServer(
 
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
-    { $set: { status: "running", containerId, containerStatus } },
+    {
+      $set: {
+        status: "running",
+        containerId,
+        containerStatus,
+        // The settings this start was given, not the ones stored by now:
+        // a change saved in the meantime still waits for a restart.
+        runningRevision: server.configRevision ?? 0,
+      },
+    },
   );
   if (!stored) {
     // A stop was requested while the container was coming up. The stop wins:
@@ -852,6 +877,7 @@ async function _executeVersionUpdateAndStart(
     if (!fresh) throw new Error("Server not found");
 
     // 4) Deploy. A container kept from before the update is replaced.
+    await applyPropertiesBeforeStart(fresh);
     result = await deployContainer(fresh);
   } catch (err) {
     await fail(errorText(err, "deploy failed"));
@@ -865,6 +891,7 @@ async function _executeVersionUpdateAndStart(
         status: "running",
         containerId: result.containerId,
         containerStatus: result.status,
+        runningRevision: fresh.configRevision ?? 0,
       },
     },
   );
@@ -1128,6 +1155,28 @@ export interface ServerStatusInfo {
     /** Crashes in a row at which the server is stopped */
     limit: number;
   };
+  /**
+   * The server runs with older settings than the ones stored: they were
+   * changed since it was started and apply with its next restart.
+   */
+  restartPending: boolean;
+  /** A restart that is planned for later (see scheduled-restart.service). */
+  scheduledRestart?: RestartPlanInfo;
+}
+
+/**
+ * Whether the server runs with something older than what is saved: settings
+ * changed since it was started, or changes to server.properties that wait to
+ * be written. Its next restart applies both.
+ */
+export function isRestartPending(
+  server: Pick<IServer, "status" | "configRevision" | "runningRevision" | "pendingProperties">,
+): boolean {
+  return (
+    server.status === "running" &&
+    ((server.configRevision ?? 0) !== (server.runningRevision ?? 0) ||
+      (server.pendingProperties?.length ?? 0) > 0)
+  );
 }
 
 /**
@@ -1138,7 +1187,9 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
 
   const observed = await syncServerStatus(serverId);
   const server = await ServerModel.findById(serverId)
-    .select("status containerStatus crash")
+    .select(
+      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart",
+    )
     .lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
 
@@ -1167,6 +1218,8 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
             limit: CRASH_LOOP_LIMIT,
           }
         : undefined,
+    restartPending: isRestartPending(server),
+    scheduledRestart: restartPlanInfo(server.scheduledRestart),
   };
 }
 

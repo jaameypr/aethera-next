@@ -136,6 +136,13 @@ vi.mock("@/lib/services/project.service", () => ({
   logAction: vi.fn().mockResolvedValue(undefined),
 }));
 
+// What a start does to server.properties has its own tests
+// (server-properties.test.ts). Here: that it is asked to, and when.
+const mockApplyProperties = vi.fn(async (_server: unknown) => {});
+vi.mock("@/lib/services/server-properties.service", () => ({
+  applyPropertiesBeforeStart: (server: unknown) => mockApplyProperties(server),
+}));
+
 vi.mock("@/lib/services/minecraft-version.service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/services/minecraft-version.service")>();
   return { ...actual, getLatestRelease: vi.fn().mockResolvedValue("1.21.4") };
@@ -204,6 +211,7 @@ beforeEach(async () => {
   mockStartContainer.mockClear();
   mockStopContainer.mockClear();
   mockRemove.mockClear();
+  mockApplyProperties.mockClear();
 });
 
 // ---------------------------------------------------------------------------
@@ -688,6 +696,39 @@ describe("getServerStatus", () => {
 
     expect(status.status).toBe("running");
     expect(status.uptime).toBeGreaterThan(0);
+    expect(status.scheduledRestart).toBeUndefined();
+  });
+
+  it("carries the restart that is planned for the server", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    const at = new Date(Date.now() + 30 * 60_000);
+    await ServerModel.updateOne(
+      { _id: serverId },
+      {
+        $set: {
+          scheduledRestart: {
+            at,
+            hard: true,
+            announce: true,
+            message: "Installing an update",
+            locale: "en",
+            createdBy: ACTOR_ID,
+          },
+        },
+      },
+    );
+
+    const status = await serverService.getServerStatus(serverId);
+
+    // Who planned it, and in which language, is nothing the page needs.
+    expect(status.scheduledRestart).toEqual({
+      at: at.toISOString(),
+      hard: true,
+      announce: true,
+      message: "Installing an update",
+    });
   });
 
   it("keeps a crashed server in error, with the reason, instead of calling it stopped", async () => {
@@ -812,12 +853,165 @@ describe("changing a server's settings", () => {
     await expect(update(serverId, { memory: 8192 })).rejects.toThrow("RAM exceeds blueprint limit");
   });
 
-  it("still refuses a change of configuration while the server is running", async () => {
+});
+
+// A container keeps the memory, version and port it was created with, so a
+// change made while the server runs cannot take effect at once. It is stored
+// and waits for the next restart, which builds a new container from it.
+describe("settings changed while the server is running", () => {
+  type Patch = Parameters<typeof serverService.updateServer>[1];
+  const update = (serverId: string, patch: Record<string, unknown>) =>
+    serverService.updateServer(serverId, patch as Patch);
+  const restartPending = async (serverId: string) =>
+    (await serverService.getServerStatus(serverId)).restartPending;
+
+  async function running(overrides: Record<string, unknown> = {}) {
+    const server = await createTestServer(overrides);
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    mockDeploy.mockClear();
+    return serverId;
+  }
+
+  it("are stored, and wait for the next restart", async () => {
+    const serverId = await running();
+    expect(await restartPending(serverId)).toBe(false);
+
+    const updated = await update(serverId, { memory: 4096 });
+
+    expect(updated.memory).toBe(4096);
+    expect(await restartPending(serverId)).toBe(true);
+  });
+
+  it("are applied by a normal restart, after which nothing waits", async () => {
+    const serverId = await running();
+    await update(serverId, { memory: 4096 });
+    settings = "settings-v2"; // what the new memory hashes to
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "running");
+
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect(await restartPending(serverId)).toBe(false);
+  });
+
+  it("need no restart when only the name or 'start with the host' changed", async () => {
+    const serverId = await running();
+
+    await update(serverId, { name: "Renamed", startOnBoot: true });
+
+    expect(await restartPending(serverId)).toBe(false);
+  });
+
+  it("need no restart when the same values are saved again", async () => {
+    const serverId = await running({ javaArgs: "-XX:+UseG1GC" });
+
+    // The settings page sends every field on save, changed or not.
+    await update(serverId, {
+      name: "Renamed",
+      memory: 2048,
+      port: 25565,
+      tag: "stable",
+      javaArgs: "-XX:+UseG1GC",
+    });
+
+    expect(await restartPending(serverId)).toBe(false);
+  });
+
+  it("wait for nothing on a stopped server: its next start uses them", async () => {
     const server = await createTestServer();
-    const serverId = server._id.toString();
+    const serverId = String(server._id);
+
+    await update(serverId, { memory: 4096 });
+    expect(await restartPending(serverId)).toBe(false);
+
+    await serverService.startServer(serverId, ACTOR_ID);
+    expect(await restartPending(serverId)).toBe(false);
+  });
+
+  it("still wait when they were saved while the server was coming up", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    // Saved after the start had read the settings, before the container ran.
+    mockDeploy.mockImplementationOnce(async () => {
+      await update(serverId, { memory: 4096 });
+      containers.set("container-123", { running: true, config: settings });
+      return { containerId: "container-123", status: "running" };
+    });
+
     await serverService.startServer(serverId, ACTOR_ID);
 
-    await expect(update(serverId, { memory: 4096 })).rejects.toThrow("must be stopped");
+    expect(await restartPending(serverId)).toBe(true);
+  });
+
+  it("still cannot exceed the blueprint's limit", async () => {
+    const serverId = await running();
+    await ServerModel.updateOne({ _id: serverId }, { $set: { maxRamMb: 4096 } });
+
+    await expect(update(serverId, { memory: 8192 })).rejects.toThrow("RAM exceeds blueprint limit");
+    expect(await restartPending(serverId)).toBe(false);
+  });
+});
+
+// server.properties belongs to the game while it runs. What is saved in the
+// meantime waits on the server record and is written while the server is down.
+describe("server.properties and the start of a server", () => {
+  const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
+    mock.mock.invocationCallOrder.at(-1)!;
+
+  it("is brought up to date before a new container is deployed", async () => {
+    const server = await createTestServer();
+
+    await serverService.startServer(String(server._id), ACTOR_ID);
+
+    expect(mockApplyProperties).toHaveBeenCalledTimes(1);
+    expect(order(mockApplyProperties)).toBeLessThan(order(mockDeploy));
+  });
+
+  it("is brought up to date between the stop and the start of a restart", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    mockApplyProperties.mockClear();
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "running");
+
+    expect(mockApplyProperties).toHaveBeenCalledTimes(1);
+    expect(order(mockStopContainer)).toBeLessThan(order(mockApplyProperties));
+    expect(order(mockApplyProperties)).toBeLessThan(order(mockStartContainer));
+  });
+
+  it("keeps a restart pending while a saved property has not reached the file", () => {
+    const waiting = [{ key: "max-players", value: "50" }];
+
+    expect(
+      serverService.isRestartPending({
+        status: "running",
+        configRevision: 3,
+        runningRevision: 3,
+        pendingProperties: waiting,
+      }),
+    ).toBe(true);
+    expect(
+      serverService.isRestartPending({
+        status: "stopped",
+        configRevision: 3,
+        runningRevision: 3,
+        pendingProperties: waiting,
+      }),
+    ).toBe(false);
+  });
+
+  it("is no setting of the container: the file is changed, not the server record", async () => {
+    const server = await createTestServer();
+    type Patch = Parameters<typeof serverService.updateServer>[1];
+
+    await expect(
+      serverService.updateServer(String(server._id), {
+        properties: { motd: "x" },
+      } as unknown as Patch),
+    ).rejects.toThrow("cannot be changed: properties");
   });
 });
 

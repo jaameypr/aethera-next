@@ -180,48 +180,6 @@ export async function updateServerAction(data: {
 }
 
 // ---------------------------------------------------------------------------
-// Properties
-// ---------------------------------------------------------------------------
-
-export async function writePropertiesAction(data: {
-  serverId: string;
-  properties: Record<string, string>;
-}): Promise<void> {
-  const session = await requireSession();
-
-  try {
-    const server = await getServer(data.serverId);
-    if (!server) throw new Error("Server not found");
-    await assertServerPermission(server, session.userId, "server.settings");
-    const updated = await updateServer(data.serverId, {
-      properties: data.properties,
-    });
-    revalidateServer(data.serverId, updated.projectKey);
-  } catch (err) {
-    throw new Error(
-      err instanceof Error ? err.message : "Failed to write properties",
-    );
-  }
-}
-
-export async function readPropertiesAction(data: {
-  serverId: string;
-}): Promise<Record<string, string>> {
-  const session = await requireSession();
-
-  try {
-    const server = await getServer(data.serverId);
-    if (!server) throw new Error("Server not found");
-    await assertServerPermission(server, session.userId, "server.settings");
-    return server.properties ?? {};
-  } catch (err) {
-    throw new Error(
-      err instanceof Error ? err.message : "Failed to read properties",
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Console & Logs
 // ---------------------------------------------------------------------------
 

@@ -11,6 +11,12 @@ vi.mock("@/lib/services/server.service", () => ({
   beginRestartServer: mockRestart,
   beginRecreateServer: mockRecreate,
 }));
+const mockSchedule = vi.fn();
+const mockCancel = vi.fn();
+vi.mock("@/lib/services/scheduled-restart.service", () => ({
+  scheduleRestart: mockSchedule,
+  cancelScheduledRestart: mockCancel,
+}));
 vi.mock("@/lib/services/server-access", () => ({
   assertServerPermission: mockAssertPermission,
 }));
@@ -106,5 +112,62 @@ describe("POST /recreate (hard restart)", () => {
       current: "1.21.3",
       latest: "1.21.4",
     });
+  });
+});
+
+describe("/scheduled-restart (a restart planned for later)", () => {
+  const PLAN = { at: "2026-12-04T20:00:00.000Z", hard: false, announce: true, message: "Update" };
+
+  it("plans the restart in the name of whoever asked", async () => {
+    mockSchedule.mockResolvedValue(PLAN);
+    const route = await import("@/app/api/servers/[id]/scheduled-restart/route");
+    const body = { inMinutes: 30, hard: false, announce: true, message: "Update", locale: "de" };
+
+    const res = await route.POST(post("scheduled-restart", body), context);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(PLAN);
+    expect(mockSchedule).toHaveBeenCalledWith("s1", "u1", body);
+  });
+
+  it("answers a plan that cannot be with what is wrong about it", async () => {
+    const { badRequest } = await import("@/lib/api/errors");
+    mockSchedule.mockRejectedValue(badRequest("The time of the restart must lie in the future"));
+    const route = await import("@/app/api/servers/[id]/scheduled-restart/route");
+
+    const res = await route.POST(post("scheduled-restart", { at: "2020-01-01" }), context);
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/in the future/);
+  });
+
+  it("takes the plan back", async () => {
+    mockCancel.mockResolvedValue(undefined);
+    const route = await import("@/app/api/servers/[id]/scheduled-restart/route");
+
+    const res = await route.DELETE(
+      new NextRequest("http://localhost/api/servers/s1/scheduled-restart", { method: "DELETE" }),
+      context,
+    );
+
+    expect(res.status).toBe(204);
+    expect(mockCancel).toHaveBeenCalledWith("s1");
+  });
+
+  it("needs the permission to start the server, as a restart does", async () => {
+    const { forbidden } = await import("@/lib/api/errors");
+    mockAssertPermission.mockRejectedValue(forbidden());
+    const route = await import("@/app/api/servers/[id]/scheduled-restart/route");
+
+    const plan = await route.POST(post("scheduled-restart", { inMinutes: 30 }), context);
+    const cancel = await route.DELETE(
+      new NextRequest("http://localhost/api/servers/s1/scheduled-restart", { method: "DELETE" }),
+      context,
+    );
+
+    expect([plan.status, cancel.status]).toEqual([403, 403]);
+    expect(mockAssertPermission).toHaveBeenCalledWith({ _id: "s1" }, "u1", "server.start");
+    expect(mockSchedule).not.toHaveBeenCalled();
+    expect(mockCancel).not.toHaveBeenCalled();
   });
 });

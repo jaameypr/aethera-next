@@ -5,6 +5,7 @@ import {
   getServer,
   updateServer,
   deleteServer,
+  isRestartPending,
 } from "@/lib/services/server.service";
 import { canAccessServer, assertServerPermission } from "@/lib/services/server-access";
 
@@ -31,7 +32,9 @@ export const PATCH = withAuth(async (req: NextRequest, { session, params }) => {
 
     const body = await req.json();
     const updated = await updateServer(params.id, body);
-    return Response.json(updated);
+    // Saved is not the same as in effect: a running server keeps what it was
+    // started with until its next restart.
+    return Response.json({ ...updated, restartPending: isRestartPending(updated) });
   } catch (error) {
     return errorResponse(error);
   }

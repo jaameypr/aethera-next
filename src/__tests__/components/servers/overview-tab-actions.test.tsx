@@ -38,17 +38,37 @@ const SERVER: ServerPlain = {
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 
-/** What was sent to the panel, in order. */
-let sent: { action: string; body: unknown }[] = [];
+/** What was sent to the panel, in order; the method only where it is not a POST. */
+let sent: { action: string; body: unknown; method?: string }[] = [];
 /** What the panel answers; replaced per test. */
 let answer: (action: string, body: unknown) => Response;
 
 /** What the page's status hook was told. */
 const answered = vi.fn();
 const begin = vi.fn((_transitional: "starting" | "stopping") => answered);
+const refresh = vi.fn();
 
-function renderTab(status: "running" | "stopped" = "running") {
-  return render(<OverviewTab server={SERVER} projectKey="proj" live={{ status, begin }} />);
+interface Plan {
+  at: string;
+  hard: boolean;
+  announce: boolean;
+  message?: string;
+}
+
+function renderTab(
+  status: "running" | "stopped" = "running",
+  restartPending = false,
+  scheduledRestart?: Plan,
+  canUseConsole = true,
+) {
+  return render(
+    <OverviewTab
+      server={SERVER}
+      projectKey="proj"
+      live={{ status, restartPending, scheduledRestart, begin, refresh }}
+      canUseConsole={canUseConsole}
+    />,
+  );
 }
 
 const mainButton = (name: string) => screen.getByRole("button", { name });
@@ -75,9 +95,19 @@ beforeEach(() => {
     vi.fn(async (url: string, init?: RequestInit) => {
       const action = String(url).replace("/api/servers/s1/", "");
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      sent.push({ action, body });
+      const method = init?.method ?? "GET";
+      sent.push({ action, body, ...(method === "POST" ? {} : { method }) });
       return answer(action, body);
     }),
+  );
+  // The menu next to Restart is positioned by a library that measures.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
   );
 });
 
@@ -147,9 +177,12 @@ describe("stopping a server from the overview", () => {
   it("has one Stop button: the hard stop is no longer behind a second, unlabelled one", () => {
     renderTab();
 
-    const names = screen.getAllByRole("button").map((b) => b.textContent?.trim());
+    const names = screen
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim());
 
-    expect(names).toEqual(["Start", "Stop", "Restart"]);
+    // Every button says what it is; the arrow next to Restart plans one for later.
+    expect(names).toEqual(["Start", "Stop", "Restart", "More ways to restart"]);
   });
 
   it("reports a stop the panel refuses, and takes the status back", async () => {
@@ -298,6 +331,262 @@ describe("a newer Minecraft version on a start", () => {
     await screen.findByRole("dialog");
 
     expect(dialog().textContent).not.toContain("servers.overview.");
+  });
+});
+
+describe("settings that wait for a restart", () => {
+  const WAITING = "Settings were changed. They apply with the next restart.";
+
+  it("are pointed out, with a way to restart right there", () => {
+    renderTab("running", true);
+
+    expect(screen.getByText(WAITING)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Restart now" }));
+
+    expect(within(dialog()).getByRole("heading", { name: "Restart server" })).toBeTruthy();
+    expect(sent).toEqual([]);
+  });
+
+  it("are applied by a normal restart too, and the dialog says so", () => {
+    renderTab("running", true);
+    fireEvent.click(mainButton("Restart"));
+
+    const normal = within(dialog()).getByRole("button", { name: "Restart" });
+
+    // Not "a new container": a changed property or mod file needs none.
+    expect(normal.textContent).toMatch(/with the changed settings/);
+    expect(normal.textContent).not.toMatch(/same container/);
+  });
+
+  it("are not mentioned when nothing waits", () => {
+    renderTab("running", false);
+
+    expect(screen.queryByText(WAITING)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+  });
+});
+
+/** Opens the menu behind the arrow next to Restart. */
+const openRestartMenu = () =>
+  fireEvent.keyDown(mainButton("More ways to restart"), { key: "Enter" });
+
+describe("planning a restart for later", () => {
+  const field = (label: string) => within(dialog()).getByLabelText(label);
+  const plan = () => fireEvent.click(within(dialog()).getByRole("button", { name: "Plan restart" }));
+
+  async function openPlanner({ canUseConsole = true } = {}) {
+    renderTab("running", false, undefined, canUseConsole);
+    openRestartMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Plan a restart…" }));
+    await screen.findByRole("heading", { name: "Plan a restart" });
+  }
+
+  it("is offered behind the arrow next to Restart", async () => {
+    renderTab();
+
+    openRestartMenu();
+
+    expect(await screen.findByRole("menuitem", { name: "Plan a restart…" })).toBeTruthy();
+    // Nothing is planned, so there is nothing to cancel.
+    expect(screen.queryByRole("menuitem", { name: "Cancel the planned restart" })).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it("cannot be asked for while the server is not running", () => {
+    renderTab("stopped");
+
+    expect((mainButton("More ways to restart") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("plans a normal, announced restart in ten minutes unless told otherwise", async () => {
+    await openPlanner();
+    expect(sent).toEqual([]);
+
+    plan();
+
+    await waitFor(() =>
+      expect(sent).toEqual([
+        {
+          action: "scheduled-restart",
+          body: { inMinutes: 10, hard: false, announce: true, locale: "en" },
+        },
+      ]),
+    );
+    // Nothing happens to the server now: its status is left alone.
+    expect(begin).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/^Restart planned for /));
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("sends what was chosen: when, which kind, and what to tell the players", async () => {
+    await openPlanner();
+
+    fireEvent.change(field("When"), { target: { value: "60" } });
+    fireEvent.click(within(dialog()).getByRole("radio", { name: "Hard restart" }));
+    fireEvent.change(field("Message for the players (optional)"), {
+      target: { value: "Installing an update" },
+    });
+    plan();
+
+    await waitFor(() =>
+      expect(sent[0]?.body).toEqual({
+        inMinutes: 60,
+        hard: true,
+        announce: true,
+        message: "Installing an update",
+        locale: "en",
+      }),
+    );
+  });
+
+  it("asks for no message from someone who may not use the server's console", async () => {
+    // Text of one's own in the game's chat is what the console is for: the
+    // panel would refuse it. The fixed announcement is still theirs to make.
+    await openPlanner({ canUseConsole: false });
+
+    expect(within(dialog()).getByRole("switch", { name: "Announce in the game" })).toBeTruthy();
+    expect(within(dialog()).queryByLabelText("Message for the players (optional)")).toBeNull();
+
+    plan();
+    await waitFor(() =>
+      expect(sent[0]?.body).toEqual({ inMinutes: 10, hard: false, announce: true, locale: "en" }),
+    );
+  });
+
+  it("says that a planned hard restart keeps the Minecraft version", async () => {
+    await openPlanner();
+
+    fireEvent.click(within(dialog()).getByRole("radio", { name: "Hard restart" }));
+
+    // Nobody is there to answer the question about a newer version.
+    expect(dialog().textContent).toMatch(/Minecraft version stays/);
+  });
+
+  it("can be planned without telling the players", async () => {
+    await openPlanner();
+
+    fireEvent.click(within(dialog()).getByRole("switch", { name: "Announce in the game" }));
+
+    expect(within(dialog()).queryByLabelText("Message for the players (optional)")).toBeNull();
+    plan();
+    await waitFor(() =>
+      expect(sent[0]?.body).toEqual({ inMinutes: 10, hard: false, announce: false, locale: "en" }),
+    );
+  });
+
+  it("takes a set time in place of a delay", async () => {
+    await openPlanner();
+    const local = "2099-01-01T03:00";
+
+    fireEvent.change(field("When"), { target: { value: "at" } });
+    fireEvent.change(field("Date and time"), { target: { value: local } });
+    plan();
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({
+      at: new Date(local).toISOString(),
+      hard: false,
+      announce: true,
+      locale: "en",
+    });
+  });
+
+  it("does not send a set time that has passed, and says what is wrong", async () => {
+    await openPlanner();
+
+    fireEvent.change(field("When"), { target: { value: "at" } });
+    fireEvent.change(field("Date and time"), { target: { value: "2020-01-01T03:00" } });
+    plan();
+
+    expect(await within(dialog()).findByText("Choose a time that lies ahead.")).toBeTruthy();
+    expect(sent).toEqual([]);
+  });
+
+  it("says why the panel refused the plan, and stays open to change it", async () => {
+    answer = () =>
+      Response.json({ error: "A restart can be planned at most 7 days ahead" }, { status: 400 });
+    await openPlanner();
+
+    plan();
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("A restart can be planned at most 7 days ahead"),
+    );
+    expect(within(dialog()).getByRole("heading", { name: "Plan a restart" })).toBeTruthy();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe("a restart that is planned", () => {
+  const inHalfAnHour = (): Plan => ({
+    at: new Date(Date.now() + 30 * 60_000).toISOString(),
+    hard: false,
+    announce: true,
+    message: "Installing an update",
+  });
+  const cancelled = { action: "scheduled-restart", body: undefined, method: "DELETE" };
+
+  it("is shown with its time, how long that is, and what the players are told", () => {
+    renderTab("running", false, inHalfAnHour());
+
+    const notice = screen.getByText(/^Restart planned for /).closest("[role=status]") as HTMLElement;
+
+    expect(notice.textContent).toMatch(/in 30 min/);
+    expect(notice.textContent).toMatch(/Players are told in the game\./);
+    expect(notice.textContent).toMatch(/Installing an update/);
+  });
+
+  it("is called a hard restart when it is one", () => {
+    renderTab("running", false, { ...inHalfAnHour(), hard: true });
+
+    expect(screen.getByText(/^Hard restart planned for /)).toBeTruthy();
+  });
+
+  it("does not claim that players are told when they are not", () => {
+    renderTab("running", false, { ...inHalfAnHour(), announce: false, message: undefined });
+
+    expect(screen.getByText(/^Restart planned for /)).toBeTruthy();
+    expect(screen.queryByText(/Players are told/)).toBeNull();
+  });
+
+  it("can be cancelled right there", async () => {
+    answer = () => new Response(null, { status: 204 });
+    renderTab("running", false, inHalfAnHour());
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel restart" }));
+
+    await waitFor(() => expect(sent).toEqual([cancelled]));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Planned restart cancelled"));
+    expect(refresh).toHaveBeenCalled();
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it("can be cancelled from the menu next to Restart too", async () => {
+    answer = () => new Response(null, { status: 204 });
+    renderTab("running", false, inHalfAnHour());
+
+    openRestartMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Cancel the planned restart" }));
+
+    await waitFor(() => expect(sent).toEqual([cancelled]));
+  });
+
+  it("says so when the panel could not cancel it", async () => {
+    answer = () => Response.json({ error: "Server not found" }, { status: 404 });
+    renderTab("running", false, inHalfAnHour());
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel restart" }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Server not found"));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("is not mentioned when nothing is planned", () => {
+    renderTab();
+
+    expect(screen.queryByText(/planned for/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel restart" })).toBeNull();
   });
 });
 

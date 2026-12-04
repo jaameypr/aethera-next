@@ -34,6 +34,16 @@ export interface StatusSnapshot {
     /** Crashes in a row at which the server is stopped */
     limit: number;
   };
+  /** Settings were changed since the server started; its next restart applies them. */
+  restartPending?: boolean;
+  /** A restart that is planned for later. */
+  scheduledRestart?: {
+    /** ISO time of the restart */
+    at: string;
+    hard: boolean;
+    announce: boolean;
+    message?: string;
+  };
 }
 
 export interface StatusPollerOptions {

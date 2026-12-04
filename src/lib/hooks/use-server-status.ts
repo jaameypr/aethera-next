@@ -19,6 +19,8 @@ export interface LiveServerStatus extends StatusSnapshot {
    * whether the panel accepted the request.
    */
   begin: (transitional: "starting" | "stopping") => (accepted: boolean) => void;
+  /** Asks the panel now instead of at the next poll, after something was changed. */
+  refresh: () => void;
 }
 
 /**
@@ -92,6 +94,7 @@ export function useServerStatus(
     (transitional) => poller.current?.begin(transitional) ?? (() => {}),
     [],
   );
+  const refresh = useCallback(() => void poller.current?.poll(), []);
 
-  return { ...snapshot, begin };
+  return { ...snapshot, begin, refresh };
 }

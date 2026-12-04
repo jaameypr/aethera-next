@@ -120,21 +120,12 @@ export function serverEnvFromDoc(server: IServer): Record<string, string> {
 
   if (server.javaArgs) env.JVM_XX_OPTS = server.javaArgs;
 
-  // --- Server properties → itzg env vars ---
-  // itzg reads property keys as env vars: uppercase + hyphens → underscores
-  // e.g. "white-list" → WHITE_LIST, "max-players" → MAX_PLAYERS
-  if (server.properties) {
-    const toEnvKey = (key: string) => key.toUpperCase().replace(/-/g, "_");
-    if (server.properties instanceof Map) {
-      server.properties.forEach((value, key) => {
-        env[toEnvKey(key)] = String(value);
-      });
-    } else {
-      Object.entries(server.properties as Record<string, string>).forEach(([key, value]) => {
-        env[toEnvKey(key)] = String(value);
-      });
-    }
-  }
+  // --- Server properties ---
+  // Not here. Given as environment, the image writes them into
+  // server.properties on every start, over whatever the game, a mod or the
+  // user changed in the file since. The file is the truth: the panel edits
+  // it directly (see server-properties.service). Only the port and RCON
+  // above stay the panel's, which is why OVERRIDE_SERVER_PROPERTIES is on.
 
   // --- User-defined env vars (override all above) ---
   if (server.env) {
