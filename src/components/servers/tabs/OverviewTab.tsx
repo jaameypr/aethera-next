@@ -21,6 +21,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { AnimatedCounter } from "@/components/ui/animated-counter";
+import { PoppingMob, withMob } from "@/components/ui/mob-sprites";
 import { cn } from "@/lib/utils";
 import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components/servers/MetricsCharts";
 import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
@@ -140,18 +141,19 @@ export interface ServerPlain {
 
 /**
  * What the panel can be asked to do with a server: the API path, the status
- * shown while it happens, and what the toast says once it is accepted.
+ * shown while it happens, what the toast says once it is accepted, and
+ * whether the container is blown away (the toast then shows it).
  */
 const ACTIONS = {
-  start: { transitional: "starting", toast: "servers.overview.startToast" },
+  start: { transitional: "starting", toast: "servers.overview.startToast", removesContainer: false },
   /** Stops the server, keeps its container */
-  "soft-stop": { transitional: "stopping", toast: "servers.overview.stopToast" },
+  "soft-stop": { transitional: "stopping", toast: "servers.overview.stopToast", removesContainer: false },
   /** Stops the server, removes its container */
-  stop: { transitional: "stopping", toast: "servers.overview.removeToast" },
+  stop: { transitional: "stopping", toast: "servers.overview.removeToast", removesContainer: true },
   /** Stops the server, starts the same container again */
-  restart: { transitional: "stopping", toast: "servers.overview.restartToast" },
+  restart: { transitional: "stopping", toast: "servers.overview.restartToast", removesContainer: false },
   /** Removes the container and builds it again */
-  recreate: { transitional: "stopping", toast: "servers.overview.rebuildToast" },
+  recreate: { transitional: "stopping", toast: "servers.overview.rebuildToast", removesContainer: true },
 } as const;
 
 type ActionPath = keyof typeof ACTIONS;
@@ -214,7 +216,10 @@ export function OverviewTab({ server, live }: OverviewTabProps) {
         }
         throw new Error(body.error ?? t("servers.overview.actionFailed"));
       }
-      toast.success(t(ACTIONS[action].toast));
+      toast.success(
+        t(ACTIONS[action].toast),
+        ACTIONS[action].removesContainer ? withMob(<PoppingMob />) : undefined,
+      );
       answered(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("servers.overview.actionFailed"));

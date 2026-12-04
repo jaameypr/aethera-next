@@ -487,6 +487,7 @@ export const en = {
       stop: "Stop",
       restart: "Restart",
       startToast: "Server starting",
+      onlineToast: "Server is online",
       stopToast: "Server stopping",
       removeToast: "Server stopping, container is being removed",
       restartToast: "Server restarting",

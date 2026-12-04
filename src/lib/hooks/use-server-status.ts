@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { HoppingSheep, withMob } from "@/components/ui/mob-sprites";
 import { useLocale } from "@/context/locale-context";
 import {
   createStatusPoller,
@@ -45,6 +46,11 @@ export function useServerStatus(
     onSettled.current = (next) => {
       if (next.status === "error") {
         toast.error(t("servers.overview.opFailed"), { description: next.containerStatus });
+      }
+      // Only reported when it was something else before: a start, a restart
+      // or a recovery has really finished.
+      if (next.status === "running") {
+        toast.success(t("servers.overview.onlineToast"), withMob(createElement(HoppingSheep)));
       }
       // The rest of the page (container id, what may be edited) is rendered
       // on the server from the same record.
