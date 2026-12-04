@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import mongoose from "mongoose";
@@ -13,7 +14,8 @@ import { uploadBackupToShare, isPaperviewReady } from "@/lib/services/paperview.
 import { getBackupDir, getServerDataPath, resolveServerDataPath } from "@/lib/docker/storage";
 import { logAction } from "@/lib/services/project.service";
 import { dispatchBackupJob } from "@/lib/workers/backup-runner";
-import { badRequest, conflict } from "@/lib/api/errors";
+import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
+import { isInsideDir } from "@/lib/utils/backup-paths";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
 
@@ -131,6 +133,10 @@ async function createAsyncBackup(
   const safeName = server.name.replace(/[^a-zA-Z0-9_-]/g, "_");
   const filename = `${ts}-${safeName}.tar.gz`;
 
+  // The module reports the outcome to an endpoint that has no session. This
+  // token, sent back in the callback URL, is what authenticates that report.
+  const callbackToken = randomBytes(32).toString("base64url");
+
   // Atomically claim the per-server backup slot.
   // The unique partial index on {serverId} (status in [pending, in_progress])
   // ensures only one active backup per server. An E11000 error becomes 409.
@@ -146,6 +152,7 @@ async function createAsyncBackup(
       status: "pending",
       strategy: "async",
       saveOffIssued: false,
+      callbackTokenHash: hashCallbackToken(callbackToken),
       createdBy: actorId,
     });
   } catch (err: unknown) {
@@ -172,7 +179,7 @@ async function createAsyncBackup(
 
     // Determine callback URL
     const baseUrl = process.env.AETHERA_INTERNAL_URL || "http://aethera-app:3000";
-    const callbackUrl = `${baseUrl}/api/backups/callback`;
+    const callbackUrl = `${baseUrl}/api/backups/callback?token=${callbackToken}`;
 
     // Send request to async module
     const res = await fetch(`${asyncMod.internalUrl}/api/backups/create`, {
@@ -233,45 +240,95 @@ async function createAsyncBackup(
 /*  Callback — called by the async module when a job finishes         */
 /* ------------------------------------------------------------------ */
 
-export async function completeAsyncBackup(payload: {
-  backupId: string;
-  jobId: string;
-  status: "completed" | "failed";
-  filename?: string;
-  size?: number;
-  path?: string;
-  error?: string;
-  shareUrl?: string;
-  shareId?: string;
-}): Promise<IBackup> {
+function hashCallbackToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function callbackTokenMatches(token: string, storedHash: string): boolean {
+  const given = Buffer.from(hashCallbackToken(token), "hex");
+  const expected = Buffer.from(storedHash, "hex");
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Record the outcome the async-backups module reports for a backup.
+ *
+ * The caller has no session, so `callbackToken` is the only proof that the
+ * report comes from the module that was handed this job. A missing backup and
+ * a wrong token get the same answer.
+ */
+export async function completeAsyncBackup(
+  payload: {
+    backupId: string;
+    jobId: string;
+    status: "completed" | "failed";
+    filename?: string;
+    size?: number;
+    path?: string;
+    error?: string;
+    shareUrl?: string;
+    shareId?: string;
+  },
+  callbackToken: string | null,
+): Promise<IBackup> {
   await connectDB();
 
-  const backup = await BackupModel.findById(payload.backupId);
-  if (!backup) throw new Error("Backup not found");
+  const backup = mongoose.isValidObjectId(payload.backupId)
+    ? await BackupModel.findById(payload.backupId).select("+callbackTokenHash")
+    : null;
+  if (
+    !backup ||
+    !backup.callbackTokenHash ||
+    !callbackToken ||
+    !callbackTokenMatches(callbackToken, backup.callbackTokenHash)
+  ) {
+    throw unauthorized("Invalid callback token");
+  }
+
+  if (payload.status !== "completed" && payload.status !== "failed") {
+    throw badRequest("status must be 'completed' or 'failed'");
+  }
 
   if (payload.status === "completed") {
-    backup.status = "completed";
-    backup.filename = payload.filename ?? backup.filename;
-    backup.size = payload.size ?? backup.size;
-
-    // Translate path from module's mount (/aethera/backups/...) to Aethera's backup dir
+    // Translate path from module's mount (/aethera/backups/...) to Aethera's backup dir.
+    // The path is later read, shared and deleted, so it must stay inside that dir.
+    let resolvedPath: string | undefined;
     if (payload.path) {
       const moduleBackupPrefix = "/aethera/backups/";
-      if (payload.path.startsWith(moduleBackupPrefix)) {
-        const relativePath = payload.path.slice(moduleBackupPrefix.length);
-        backup.path = `${getBackupDir()}/${relativePath}`;
-      } else {
-        backup.path = payload.path;
+      resolvedPath = payload.path.startsWith(moduleBackupPrefix)
+        ? path.join(getBackupDir(), payload.path.slice(moduleBackupPrefix.length))
+        : payload.path;
+      if (!isInsideDir(getBackupDir(), resolvedPath)) {
+        throw badRequest("Backup path is outside the backup directory");
       }
     }
 
-    if (payload.shareUrl) backup.shareUrl = payload.shareUrl;
-    if (payload.shareId) backup.shareId = payload.shareId;
+    backup.status = "completed";
+    backup.filename = payload.filename ?? backup.filename;
+    backup.size = payload.size ?? backup.size;
+    if (resolvedPath) backup.path = resolvedPath;
+
+    // The link is rendered as an href, so only web links are stored.
+    if (payload.shareUrl && isHttpUrl(payload.shareUrl)) {
+      backup.shareUrl = payload.shareUrl;
+      if (payload.shareId) backup.shareId = payload.shareId;
+    }
   } else {
     backup.status = "failed";
     backup.errorMessage = payload.error ?? "Unknown error";
   }
 
+  // One report per backup: the token is spent.
+  backup.callbackTokenHash = undefined;
   await backup.save();
 
   // Re-enable auto-save now that the backup outcome is persisted.

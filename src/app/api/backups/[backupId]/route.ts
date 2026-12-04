@@ -1,17 +1,11 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
-import { errorResponse, notFound } from "@/lib/api/errors";
-import { connectDB } from "@/lib/db/connection";
-import { BackupModel } from "@/lib/db/models/backup";
+import { errorResponse } from "@/lib/api/errors";
+import { assertBackupAccess } from "@/lib/services/backup-access";
 
-export const GET = withAuth(async (_req: NextRequest, { params }) => {
+export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
   try {
-    await connectDB();
-    const backup = await BackupModel.findById(params.backupId)
-      .select("_id name filename size components status strategy createdAt")
-      .lean();
-
-    if (!backup) throw notFound("Backup not found");
+    const backup = await assertBackupAccess(params.backupId, session.userId);
 
     return Response.json({
       _id: backup._id.toString(),
@@ -21,7 +15,7 @@ export const GET = withAuth(async (_req: NextRequest, { params }) => {
       components: backup.components,
       status: backup.status,
       strategy: backup.strategy,
-      createdAt: backup.createdAt.toISOString(),
+      createdAt: new Date(backup.createdAt).toISOString(),
     });
   } catch (error) {
     return errorResponse(error);

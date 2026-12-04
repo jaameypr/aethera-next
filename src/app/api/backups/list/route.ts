@@ -3,11 +3,13 @@ import { withAuth } from "@/lib/auth/guards";
 import { errorResponse } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { BackupModel } from "@/lib/db/models/backup";
+import { accessibleBackupFilter } from "@/lib/services/backup-access";
 
-export const GET = withAuth(async (_req: NextRequest) => {
+export const GET = withAuth(async (_req: NextRequest, { session }) => {
   try {
     await connectDB();
-    const backups = await BackupModel.find({ status: "completed" })
+    const mayUse = await accessibleBackupFilter(session.userId);
+    const backups = await BackupModel.find({ $and: [mayUse, { status: "completed" }] })
       .sort({ createdAt: -1 })
       .limit(100)
       .select("_id name filename size components status strategy createdAt")
@@ -22,7 +24,7 @@ export const GET = withAuth(async (_req: NextRequest) => {
         components: b.components,
         status: b.status,
         strategy: b.strategy,
-        createdAt: b.createdAt.toISOString(),
+        createdAt: new Date(b.createdAt).toISOString(),
       })),
     );
   } catch (error) {

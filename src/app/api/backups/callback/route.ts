@@ -3,9 +3,13 @@ import { errorResponse, badRequest } from "@/lib/api/errors";
 import { completeAsyncBackup } from "@/lib/services/backup-strategy.service";
 
 /**
- * POST /api/backups/callback
+ * POST /api/backups/callback?token=…
  * Called by the async-backups module when a backup job completes.
- * Secured by Docker network isolation (internal only).
+ *
+ * The module has no session, so this path is exempt from the session check in
+ * the middleware and reachable by anyone who can reach the panel. Each job
+ * gets a one-time token in its callback URL; completeAsyncBackup refuses a
+ * report that does not carry it.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -15,17 +19,25 @@ export async function POST(req: NextRequest) {
       throw badRequest("Missing required fields: backupId, jobId, status");
     }
 
-    const backup = await completeAsyncBackup({
-      backupId: body.backupId,
-      jobId: body.jobId,
-      status: body.status,
-      filename: body.filename,
-      size: body.size,
-      path: body.path,
-      error: body.error,
-      shareUrl: body.shareUrl,
-      shareId: body.shareId,
-    });
+    const authHeader = req.headers.get("authorization") ?? "";
+    const token =
+      req.nextUrl.searchParams.get("token") ??
+      (authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null);
+
+    const backup = await completeAsyncBackup(
+      {
+        backupId: String(body.backupId),
+        jobId: String(body.jobId),
+        status: body.status,
+        filename: typeof body.filename === "string" ? body.filename : undefined,
+        size: typeof body.size === "number" ? body.size : undefined,
+        path: typeof body.path === "string" ? body.path : undefined,
+        error: typeof body.error === "string" ? body.error : undefined,
+        shareUrl: typeof body.shareUrl === "string" ? body.shareUrl : undefined,
+        shareId: typeof body.shareId === "string" ? body.shareId : undefined,
+      },
+      token,
+    );
 
     return Response.json({ success: true, backupId: backup._id.toString() });
   } catch (error) {
