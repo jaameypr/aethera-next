@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { badRequest, errorResponse } from "@/lib/api/errors";
 import { panelStore } from "@/lib/hosts";
-import { parseMrpack } from "@/lib/services/pack-resolution.service";
+import { describeMrpackIndex } from "@/lib/services/pack-resolution.service";
 
 /**
  * Finalizes an .mrpack chunked upload: reads the reassembled temp file,
@@ -21,10 +21,17 @@ export const POST = withAuth(async (req: NextRequest) => {
     }
 
     const packs = panelStore().packs;
-    const staged = await packs.readStaged(uploadId).catch(() => null);
-    if (!staged) throw badRequest("Upload-Datei nicht gefunden. Bitte erneut hochladen.");
+    // Only the pack's index is read, from the file on disk: the pack itself
+    // is never held in memory.
+    let index: string | null;
+    try {
+      index = await packs.stagedIndex(uploadId);
+    } catch (err) {
+      throw badRequest(err instanceof Error ? err.message : "Ungültige .mrpack-Datei");
+    }
+    if (index === null) throw badRequest("Upload-Datei nicht gefunden. Bitte erneut hochladen.");
 
-    const info = await parseMrpack(Buffer.from(staged));
+    const info = describeMrpackIndex(index);
 
     // Kept under its id so createServer can find it later
     await packs.keep(uploadId).catch(() => {});

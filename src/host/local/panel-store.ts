@@ -1,5 +1,6 @@
 import path from "node:path";
-import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import yauzl from "yauzl";
 import { HostError } from "../errors";
 import { assertPlainName } from "../paths";
 import type { PanelStore } from "../types";
@@ -29,13 +30,61 @@ function isMissing(err: unknown): boolean {
   return (err as { code?: string } | null)?.code === "ENOENT";
 }
 
-async function readOrNull(file: string): Promise<Uint8Array | null> {
-  try {
-    return new Uint8Array(await readFile(file));
-  } catch (err) {
-    if (isMissing(err)) return null;
-    throw err;
-  }
+async function isThere(file: string): Promise<boolean> {
+  return stat(file).then(
+    () => true,
+    () => false,
+  );
+}
+
+const MRPACK_INDEX = "modrinth.index.json";
+/** An index of a modpack lists files and their hashes: a megabyte is plenty. */
+const MRPACK_INDEX_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The text of one entry of a zip on disk, read without reading the rest. At
+ * most `maxBytes` (TOO_LARGE beyond). Fails with a plain message for a file
+ * that is no zip, or has no such entry.
+ */
+function readZipEntryText(file: string, entryName: string, maxBytes: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    yauzl.open(file, { lazyEntries: true, autoClose: true }, (err, zip) => {
+      if (err || !zip) return reject(new Error("The uploaded file is not an .mrpack file"));
+      let done = false;
+      const finish = (fail: Error | null, text?: string) => {
+        if (done) return;
+        done = true;
+        zip.close();
+        if (fail) reject(fail);
+        else resolve(text!);
+      };
+      zip.on("error", () => finish(new Error("The uploaded file is not an .mrpack file")));
+      zip.on("end", () => finish(new Error(`${entryName} is not in the .mrpack file`)));
+      zip.on("entry", (entry: yauzl.Entry) => {
+        if (entry.fileName !== entryName) return zip.readEntry();
+        if (entry.uncompressedSize > maxBytes) {
+          return finish(new HostError("TOO_LARGE", `${entryName} is larger than it may be`));
+        }
+        zip.openReadStream(entry, (streamErr, stream) => {
+          if (streamErr || !stream) return finish(new Error(`${entryName} cannot be read`));
+          const chunks: Buffer[] = [];
+          let size = 0;
+          stream.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > maxBytes) {
+              stream.destroy();
+              finish(new HostError("TOO_LARGE", `${entryName} is larger than it may be`));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          stream.on("end", () => finish(null, Buffer.concat(chunks).toString("utf-8")));
+          stream.on("error", () => finish(new Error(`${entryName} cannot be read`)));
+        });
+      });
+      zip.readEntry();
+    });
+  });
 }
 
 export function createPanelStore(deps: PanelStoreDeps): PanelStore {
@@ -107,16 +156,25 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
         return sweepOld(packDir(), (name) => PACK_FILE.test(name), maxAgeMs);
       },
 
-      async readStaged(uploadId) {
-        return readOrNull(stagedFile(uploadId));
+      async stagedIndex(uploadId) {
+        const file = stagedFile(uploadId);
+        if (!(await isThere(file))) return null;
+        return readZipEntryText(file, MRPACK_INDEX, MRPACK_INDEX_MAX_BYTES);
       },
 
       async keep(uploadId) {
         await rename(stagedFile(uploadId), keptFile(uploadId));
       },
 
-      async read(uploadId) {
-        return readOrNull(keptFile(uploadId));
+      async open(uploadId) {
+        let handle;
+        try {
+          handle = await open(keptFile(uploadId), "r");
+        } catch (err) {
+          if (isMissing(err)) return null;
+          throw err;
+        }
+        return nodeStreamToWeb(handle.createReadStream());
       },
 
       async remove(uploadId) {

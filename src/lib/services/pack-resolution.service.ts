@@ -93,6 +93,35 @@ export async function resolveModrinthPack(
 /**
  * Parse a .mrpack ZIP buffer and extract pack metadata from modrinth.index.json.
  */
+/** What a modpack's modrinth.index.json says about it. Throws for an index that says nothing usable. */
+export function describeMrpackIndex(text: string): ResolvedPackInfo {
+  let index: {
+    name?: string;
+    summary?: string;
+    dependencies?: Record<string, string>;
+  };
+  try {
+    index = JSON.parse(text);
+  } catch {
+    throw new Error("modrinth.index.json konnte nicht geparst werden");
+  }
+  const deps = index?.dependencies ?? {};
+  const mcVersion = deps.minecraft;
+  if (!mcVersion) throw new Error("modrinth.index.json enthält keine Minecraft-Version");
+
+  const loaderEntry = Object.entries(deps).find(([k]) => k !== "minecraft");
+  const loader = loaderEntry ? loaderEntry[0].replace("-loader", "") : "fabric";
+  const loaderVersion = loaderEntry?.[1];
+
+  return {
+    packName: index.name ?? "Unbekanntes Pack",
+    packDescription: index.summary,
+    mcVersion,
+    loader,
+    loaderVersion,
+  };
+}
+
 export async function parseMrpack(buffer: Buffer): Promise<ResolvedPackInfo> {
   // Dynamically import yauzl (already in serverExternalPackages)
   const yauzl = await import("yauzl");

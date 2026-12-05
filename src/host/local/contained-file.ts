@@ -1,5 +1,6 @@
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { Readable } from "node:stream";
 import { constants, existsSync, type Stats } from "node:fs";
 import {
   lstat,
@@ -621,11 +622,11 @@ export async function openForReplaceInside(
 export async function replaceFileInside(
   root: string,
   segments: readonly string[],
-  data: string | Uint8Array,
+  data: string | Uint8Array | Readable,
   options: WriteOptions = {},
 ): Promise<void> {
-  if (typeof data !== "string" && !(data instanceof Uint8Array)) {
-    throw new TypeError("What is written must be text or bytes");
+  if (typeof data !== "string" && !(data instanceof Uint8Array) && !(data instanceof Readable)) {
+    throw new TypeError("What is written must be text, bytes or a stream");
   }
   const { parent, name } = split(segments);
   plain(name);
@@ -643,7 +644,17 @@ export async function replaceFileInside(
     const temp = `.aethera-${randomBytes(6).toString("hex")}.tmp`;
     const handle = await createFileIn(folder, temp);
     try {
-      await handle.writeFile(data);
+      if (data instanceof Readable) {
+        // One piece after the other: the stream is never held whole.
+        for await (const chunk of data) {
+          const bytes = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Uint8Array);
+          for (let offset = 0; offset < bytes.byteLength; ) {
+            offset += (await handle.write(bytes, offset)).bytesWritten;
+          }
+        }
+      } else {
+        await handle.writeFile(data);
+      }
       if (before?.isFile()) {
         await handle.chmod(before.mode & 0o7777).catch(() => {});
         await handle.chown(before.uid, before.gid).catch(() => {});

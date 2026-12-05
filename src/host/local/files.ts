@@ -1,4 +1,4 @@
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import path from "node:path";
 import archiver from "archiver";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
@@ -228,6 +228,16 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
       const { dir, segments } = await locate(server, filePath);
 
       await replaceFileInside(dir, segments, data);
+    },
+
+    async uploadStream(server, filePath, data) {
+      const { dir, segments } = await locate(server, filePath);
+
+      await replaceFileInside(
+        dir,
+        segments,
+        Readable.fromWeb(data as unknown as Parameters<typeof Readable.fromWeb>[0]),
+      );
     },
 
     async move(server, fromPath, toPath) {

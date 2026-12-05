@@ -254,6 +254,8 @@ export interface HostFiles {
   write(server: ServerRef, path: string, content: string): Promise<void>;
   remove(server: ServerRef, path: string): Promise<void>;
   upload(server: ServerRef, path: string, data: Uint8Array): Promise<void>;
+  /** The same for a file that arrives as a stream: never held whole in memory. */
+  uploadStream(server: ServerRef, path: string, data: ReadableStream<Uint8Array>): Promise<void>;
   move(server: ServerRef, from: string, to: string): Promise<void>;
   download(
     server: ServerRef,
@@ -505,12 +507,16 @@ export interface PanelStore {
     stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<void>;
     /** Removes files older than `maxAgeMs`, finished or not. Says how many. */
     sweepStaged(maxAgeMs: number): Promise<number>;
-    /** The file as far as it has arrived, or null if there is none. */
-    readStaged(uploadId: string): Promise<Uint8Array | null>;
+    /**
+     * The text of modrinth.index.json in the file as far as it has arrived,
+     * read without reading the rest; null if there is no such upload. Fails
+     * for a file that is no .mrpack, and TOO_LARGE for an index over 1 MiB.
+     */
+    stagedIndex(uploadId: string): Promise<string | null>;
     /** Keeps a file that has arrived until a server takes it. */
     keep(uploadId: string): Promise<void>;
-    /** A kept file, or null if there is none. */
-    read(uploadId: string): Promise<Uint8Array | null>;
+    /** A kept file as a stream, or null if there is none. */
+    open(uploadId: string): Promise<ReadableStream<Uint8Array> | null>;
     /** Removing what is gone is fine. */
     remove(uploadId: string): Promise<void>;
   };
