@@ -304,6 +304,37 @@ describe("a folder that a deleted server left behind", () => {
   });
 });
 
+describe("a create whose folder cannot be made ready", () => {
+  it("leaves no record behind, and goes through once the cause is gone", async () => {
+    const gone = await existing("acme", "busy");
+    await ServerModel.deleteOne({ _id: gone });
+    const { getLocalHost } = await import("@/lib/hosts");
+    const ensure = vi
+      .spyOn(getLocalHost().serverDir, "ensure")
+      .mockRejectedValueOnce(Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" }));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const failed = await create("acme", "busy");
+      expect(failed.status).toBe(500);
+      expect(await ServerModel.countDocuments({ projectKey: "acme", identifier: "busy" })).toBe(0);
+      // The world the deleted server left is where it was.
+      expect(await world("acme-busy")).toBe("world of acme/busy");
+    } finally {
+      ensure.mockRestore();
+      error.mockRestore();
+    }
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect((await create("acme", "busy")).status).toBe(201);
+    } finally {
+      log.mockRestore();
+    }
+    expect(await readdir(path.join(run, "acme-busy"))).toEqual([]);
+  });
+});
+
 describe("two servers created at the same moment", () => {
   it("whose names meet: one is created, the other refused", async () => {
     const answers = await Promise.all([create("a", "b-c"), create("a-b", "c")]);

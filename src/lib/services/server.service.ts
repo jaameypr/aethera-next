@@ -220,8 +220,15 @@ export async function createServer(
       throw err;
     }
 
-    // A folder a deleted server left under this name is moved aside.
-    await hostFor(created).serverDir.ensure(serverRef(created));
+    // A folder a deleted server left under this name is moved aside. If that
+    // fails, the record goes again: a server whose folder is someone else's
+    // world must not be left behind to start in it.
+    try {
+      await hostFor(created).serverDir.ensure(serverRef(created));
+    } catch (err) {
+      await ServerModel.deleteOne({ _id: created._id });
+      throw err;
+    }
     return created;
   });
 
