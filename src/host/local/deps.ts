@@ -1,5 +1,6 @@
 import * as dockerClient from "./docker-client";
 import * as storage from "./storage";
+import type { PortProbe } from "./port-probe";
 
 /**
  * What the local host is built on: the Docker client of this process and the
@@ -22,6 +23,12 @@ export interface LocalHostDeps {
     | "deleteServerDir"
     | "getServerDirSize"
   >;
+  /**
+   * How the host asks Docker to publish a port for a moment, to see whether
+   * the port is free. Left out, the host uses the image of the container this
+   * program runs in, and listens on the port itself when it runs in none.
+   */
+  portProbe?: PortProbe;
 }
 
 /** The host's own modules: what a program made only of host code uses. */

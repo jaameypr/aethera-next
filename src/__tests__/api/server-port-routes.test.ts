@@ -24,7 +24,15 @@ vi.mock("@pruefertit/docker-orchestrator", () => ({
 
 vi.mock("@/lib/docker/orchestrator", () => ({
   getOrchestrator: vi.fn(),
-  getDockerClient: vi.fn(async () => ({})),
+  // The panel of these tests runs on the host itself: Docker knows no
+  // container that it would be, wherever the tests are run.
+  getDockerClient: vi.fn(async () => ({
+    getContainer: () => ({
+      inspect: async () => {
+        throw Object.assign(new Error("no such container"), { statusCode: 404 });
+      },
+    }),
+  })),
   CONTAINER_PREFIX_MC: "aethera-mc-",
 }));
 

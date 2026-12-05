@@ -68,6 +68,9 @@ function setup() {
       getOrchestrator: vi.fn(async () => orchestrator) as never,
     },
     storage,
+    // These tests are about a program that runs on the host itself (see
+    // port-probe.test.ts for one in a container), wherever they are run.
+    portProbe: { image: async () => null },
   });
   return { host, docker, container, orchestrator, storage };
 }
