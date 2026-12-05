@@ -1,4 +1,5 @@
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { constants, existsSync, type Stats } from "node:fs";
 import {
   lstat,
@@ -575,6 +576,71 @@ export async function openForReplaceInside(
       }
     }
     throw new NotAPlainFileError();
+  } finally {
+    await folder.close();
+  }
+}
+
+/**
+ * Writes `data` as the file `segments` name in `root`, in one step: it goes
+ * into a new file in the same folder, which then takes the name. A write that
+ * fails leaves the file as it was, never cut short. A file that is replaced
+ * keeps its mode and owner. The folders on the way are created.
+ *
+ * Nothing is written through a link: a link in the file's place is refused
+ * (or replaced, with replaceLinks), and so is a folder or anything that is
+ * not a plain file.
+ */
+export async function replaceFileInside(
+  root: string,
+  segments: readonly string[],
+  data: string | Uint8Array,
+  options: WriteOptions = {},
+): Promise<void> {
+  if (typeof data !== "string" && !(data instanceof Uint8Array)) {
+    throw new TypeError("What is written must be text or bytes");
+  }
+  const { parent, name } = split(segments);
+  plain(name);
+  const folder = await enterFolder(root, parent, { create: true, ...options });
+  if (!folder) throw missingError(parent);
+
+  try {
+    const before = await lstatOrNull(folder.at(name));
+    if (before?.isSymbolicLink()) {
+      if (!options.replaceLinks) throw new NotAPlainFileError();
+    } else if (before && !before.isFile()) {
+      throw new NotAPlainFileError();
+    }
+
+    const temp = `.aethera-${randomBytes(6).toString("hex")}.tmp`;
+    const handle = await createFileIn(folder, temp);
+    try {
+      await handle.writeFile(data);
+      if (before?.isFile()) {
+        await handle.chmod(before.mode & 0o7777).catch(() => {});
+        await handle.chown(before.uid, before.gid).catch(() => {});
+      }
+      await handle.datasync().catch(() => {});
+    } catch (err) {
+      await handle.close().catch(() => {});
+      await unlinkName(folder.at(temp)).catch(() => {});
+      throw err;
+    }
+    await handle.close();
+
+    try {
+      // Takes the name as it is now: a file is replaced, a link that was put
+      // there meanwhile is replaced as the link it is, never written through.
+      await rename(folder.at(temp), folder.at(name));
+    } catch (err) {
+      await unlinkName(folder.at(temp)).catch(() => {});
+      const code = codeOf(err);
+      if (code === "EISDIR" || code === "ENOTEMPTY" || code === "EEXIST" || code === "EPERM") {
+        throw new NotAPlainFileError();
+      }
+      throw err;
+    }
   } finally {
     await folder.close();
   }

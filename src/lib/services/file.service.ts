@@ -4,6 +4,8 @@ import { connectDB } from "@/lib/db/connection";
 import { ServerModel } from "@/lib/db/models/server";
 import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
 import type { FileNode } from "@/host/types";
+import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
+import { badRequest } from "@/lib/api/errors";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -72,6 +74,13 @@ export async function writeFile(
   filepath: string,
   content: string,
 ): Promise<void> {
+  // `content` is what a client sent: checked before anything is touched.
+  if (typeof content !== "string") throw badRequest("File content must be text");
+  if (Buffer.byteLength(content, "utf-8") > TEXT_FILE_MAX_BYTES) {
+    throw badRequest(
+      `The file is larger than ${TEXT_FILE_MAX_BYTES / 1024 / 1024} MB and cannot be saved in the editor`,
+    );
+  }
   const { host, ref } = await filesOf(serverId);
   await host.files.write(ref, filepath, content);
 }

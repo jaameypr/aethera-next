@@ -281,6 +281,50 @@ describe("a text file of a server", () => {
   );
 });
 
+describe("a file that is saved", () => {
+  it("is left as it was when the content is no text, and nothing else is left behind", async () => {
+    const s = await seed({ "server.properties": "motd=Before" });
+
+    await expect(host.files.write(s.server, "server.properties", {} as never)).rejects.toThrow();
+    await expect(host.files.write(s.server, "server.properties", null as never)).rejects.toThrow();
+
+    expect(await readFile(path.join(s.dir, "server.properties"), "utf-8")).toBe("motd=Before");
+    expect(await readdir(s.dir)).toEqual(["server.properties"]);
+  });
+
+  it("is replaced in one step: the old file is never cut short", async () => {
+    const s = await seed({ "server.properties": "motd=Before" });
+    const before = await lstat(path.join(s.dir, "server.properties"));
+
+    await host.files.write(s.server, "server.properties", "motd=After");
+
+    const after = await lstat(path.join(s.dir, "server.properties"));
+    expect(await readFile(path.join(s.dir, "server.properties"), "utf-8")).toBe("motd=After");
+    // A new file took the name; the old one was not written into.
+    expect(after.ino === before.ino && after.ino !== 0).toBe(false);
+    expect(await readdir(s.dir)).toEqual(["server.properties"]);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the mode of the file it replaces", async () => {
+    const s = await seed({ "server.properties": "motd=Before" });
+    const { chmod } = await import("node:fs/promises");
+    await chmod(path.join(s.dir, "server.properties"), 0o640);
+
+    await host.files.write(s.server, "server.properties", "motd=After");
+
+    expect((await lstat(path.join(s.dir, "server.properties"))).mode & 0o777).toBe(0o640);
+  });
+
+  it("is written as an upload in one step as well", async () => {
+    const s = await seed({ "mods/a.jar": "old" });
+
+    await host.files.upload(s.server, "mods/a.jar", Buffer.from("new"));
+
+    expect(await readFile(path.join(s.dir, "mods", "a.jar"), "utf-8")).toBe("new");
+    expect(await readdir(path.join(s.dir, "mods"))).toEqual(["a.jar"]);
+  });
+});
+
 describe("finding the text files of a server", () => {
   const query = { depth: 0, extensions: ["yml", "toml"], maxBytes: 100, limit: 100 };
 

@@ -62,8 +62,8 @@ export const PUT = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
     await assertServerPermission(server, session.userId, "server.files");
 
     const filepath = extractFilepath(params);
-    const { content } = await req.json();
-    await writeFile(params.id, filepath, content);
+    const body = (await req.json().catch(() => null)) as { content?: unknown } | null;
+    await writeFile(params.id, filepath, body?.content as string);
     return Response.json({ success: true });
   } catch (error) {
     return errorResponse(error);

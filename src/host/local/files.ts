@@ -8,13 +8,14 @@ import {
   missingError,
   moveInside,
   NotAPlainFileError,
-  openForReplaceInside,
   openInside,
   removeInside,
+  replaceFileInside,
   segmentsInside,
   walkInside,
 } from "./contained-file";
 import { assertServerRef, resolveInside } from "../paths";
+import { TEXT_FILE_MAX_BYTES } from "../limits";
 import type { FileNode, HostFiles, ServerRef } from "../types";
 
 /**
@@ -170,14 +171,14 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
     },
 
     async write(server, filePath, content) {
+      // Checked before anything is touched.
+      if (typeof content !== "string") throw new TypeError("File content must be text");
+      if (Buffer.byteLength(content, "utf-8") > TEXT_FILE_MAX_BYTES) {
+        throw new RangeError("File content is larger than a text file may be");
+      }
       const { dir, segments } = await locate(server, filePath);
 
-      const handle = await openForReplaceInside(dir, segments);
-      try {
-        await handle.writeFile(content, "utf-8");
-      } finally {
-        await handle.close();
-      }
+      await replaceFileInside(dir, segments, content);
     },
 
     async remove(server, filePath) {
@@ -191,12 +192,7 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
     async upload(server, filePath, data) {
       const { dir, segments } = await locate(server, filePath);
 
-      const handle = await openForReplaceInside(dir, segments);
-      try {
-        await handle.writeFile(data);
-      } finally {
-        await handle.close();
-      }
+      await replaceFileInside(dir, segments, data);
     },
 
     async move(server, fromPath, toPath) {

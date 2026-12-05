@@ -5,6 +5,7 @@
  */
 export * from "./types";
 export * from "./errors";
+export * from "./limits";
 export { toContainerSpec } from "./container-spec";
 export {
   assertPlainName,
