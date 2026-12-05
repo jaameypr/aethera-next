@@ -1,4 +1,4 @@
-import { exec } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import type { BackupJob, BackupJobResult, BackupProgress } from "../types";
 import { withoutHostPaths } from "../paths";
 
@@ -15,6 +15,12 @@ import { withoutHostPaths } from "../paths";
  * Docker: set in docker-entrypoint.sh.
  * Dev: add AETHERA_WORKER_SCRIPT=<project_root>/scripts/backup-worker.js to .env.local
  */
+
+/**
+ * A worker that says nothing about its progress for this long is ended, and
+ * its job fails: a job must not stay "running" (and its server busy) forever.
+ */
+export const WORKER_IDLE_LIMIT_MS = 30 * 60 * 1000;
 
 /** A worker that packs a million files says so five thousand times. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -49,6 +55,7 @@ export function runBackupJob(
   sink?: { onProgress(progress: BackupProgress): void },
   /** The server's folder in the data directory, as the host resolved it. */
   folder?: string,
+  options: { idleMs?: number } = {},
 ): Promise<BackupJobResult> {
   return new Promise<BackupJobResult>((resolve, reject) => {
     const script = resolveWorkerScript();
@@ -56,6 +63,23 @@ export function runBackupJob(
     let result: BackupJobResult | undefined;
     let failure: string | undefined;
     let pending = "";
+
+    const idleMs = options.idleMs ?? WORKER_IDLE_LIMIT_MS;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let endedForSilence = false;
+    const watch = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        endedForSilence = true;
+        if (process.platform === "win32" && child?.pid) {
+          // There the shell stays in between: end it with the worker under it.
+          execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], () => {});
+        } else {
+          child?.kill("SIGKILL");
+        }
+      }, idleMs);
+      idleTimer.unref?.();
+    };
 
     const onLine = (text: string) => {
       if (!text.trim()) return;
@@ -69,6 +93,7 @@ export function runBackupJob(
 
       if (line.t === "progress") {
         if (typeof line.percent !== "number" || typeof line.message !== "string") return;
+        watch();
         try {
           sink?.onProgress({ percent: line.percent, message: line.message });
         } catch {
@@ -86,12 +111,24 @@ export function runBackupJob(
 
     // exec() takes a plain shell command string; Turbopack does NOT analyze
     // shell strings as module paths (unlike fork/spawn which are special-cased).
+    // On Linux the shell gives way to node ("exec"), so ending the child ends
+    // the worker itself.
+    const command = process.platform === "win32" ? `node "${script}"` : `exec node "${script}"`;
     const child = exec(
-      `node "${script}"`,
+      command,
       { env: { ...process.env }, maxBuffer: MAX_OUTPUT_BYTES },
       (err) => {
+        clearTimeout(idleTimer);
         onLine(pending);
         pending = "";
+
+        if (endedForSilence) {
+          const span =
+            idleMs >= 60_000
+              ? `${Math.round(idleMs / 60_000)} minutes`
+              : `${Math.round(idleMs / 1000)} seconds`;
+          return reject(new Error(`The backup worker reported nothing for ${span} and was ended`));
+        }
 
         // What a job fails with is stored, shown and sent on: no path of the
         // host goes with it. The whole of it goes to the log.
@@ -115,5 +152,6 @@ export function runBackupJob(
     // A worker that ended before it read its job: its exit says what happened.
     child?.stdin?.on("error", () => {});
     child?.stdin?.end(JSON.stringify({ dirs, job, ...(folder !== undefined ? { folder } : {}) }));
+    watch();
   });
 }
