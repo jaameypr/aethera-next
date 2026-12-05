@@ -411,6 +411,23 @@ describe("console, log and metrics of a container", () => {
     expect(pkg.tailLogs).toHaveBeenCalledWith(docker, "c-1", 200);
   });
 
+  it.each([
+    [1_000_000_000, 5000],
+    [5000, 5000],
+    [0, 1],
+    [-3, 1],
+    [2.7, 2],
+    [Number.NaN, 200],
+    [Number.POSITIVE_INFINITY, 200],
+  ])("asks Docker for at most 5000 lines of the log (%s → %s)", async (asked, given) => {
+    const { host, docker } = setup();
+    pkg.tailLogs.mockResolvedValue([]);
+
+    await host.containers.tailLogs("c-1", asked);
+
+    expect(pkg.tailLogs).toHaveBeenCalledWith(docker, "c-1", given);
+  });
+
   it("reads one metrics sample", async () => {
     const { host } = setup();
     pkg.getMetrics.mockResolvedValue({

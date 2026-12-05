@@ -40,6 +40,7 @@ import {
   normaliseIdentifier,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
+import { logTailLines } from "@/host/limits";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -1258,7 +1259,8 @@ export async function fetchLogs(
   if (!server) throw new Error("Server not found");
   if (!server.containerId) return [];
 
-  const entries = await hostFor(server).containers.tailLogs(server.containerId, lines ?? 200);
+  // What a request asked for, held to what a host hands out.
+  const entries = await hostFor(server).containers.tailLogs(server.containerId, logTailLines(lines));
   return entries.map((entry) => ({
     stream: entry.stream,
     timestamp: entry.timestamp ? new Date(entry.timestamp) : null,

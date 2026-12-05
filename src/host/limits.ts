@@ -6,6 +6,16 @@
 /** A file read or written as text (the file manager's editor). */
 export const TEXT_FILE_MAX_BYTES = 5 * 1024 * 1024;
 
+/** Lines of a container's log handed out at once, and the number taken when none is given. */
+export const LOG_TAIL_MAX_LINES = 5000;
+export const LOG_TAIL_DEFAULT_LINES = 200;
+
+/** A number of log lines as a host hands them out: a whole number from 1 to LOG_TAIL_MAX_LINES. */
+export function logTailLines(asked: unknown): number {
+  if (typeof asked !== "number" || !Number.isFinite(asked)) return LOG_TAIL_DEFAULT_LINES;
+  return Math.min(Math.max(Math.floor(asked), 1), LOG_TAIL_MAX_LINES);
+}
+
 /** An upload that arrives in pieces, when AETHERA_MAX_UPLOAD_BYTES does not say otherwise. */
 export const UPLOAD_MAX_BYTES_DEFAULT = 20 * 1024 * 1024 * 1024;
 

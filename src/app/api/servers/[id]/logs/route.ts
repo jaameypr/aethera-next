@@ -11,6 +11,7 @@ export const GET = withAuth(async (req: NextRequest, { session, params }) => {
     if (!(await canAccessServer(server, session.userId))) throw forbidden();
 
     const url = new URL(req.url);
+    // Held to what a host hands out at once (see logTailLines).
     const lines = Number(url.searchParams.get("lines")) || 200;
     const entries = await fetchLogs(params.id, lines);
     return Response.json(entries);

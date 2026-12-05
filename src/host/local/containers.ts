@@ -15,6 +15,7 @@ import { followContainerLog } from "./log-follow";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import type { DockerClient } from "./docker-client";
 import { toContainerSpec } from "../container-spec";
+import { logTailLines } from "../limits";
 import { isContainerNotFound } from "../errors";
 import { assertServerRef } from "../paths";
 import type {
@@ -244,7 +245,7 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
     },
 
     async tailLogs(containerId, lines) {
-      const entries = await tailLogs(await docker(), containerId, lines);
+      const entries = await tailLogs(await docker(), containerId, logTailLines(lines));
       return entries.map((entry) => ({
         stream: entry.stream,
         timestamp: isoOrNull(entry.timestamp),
