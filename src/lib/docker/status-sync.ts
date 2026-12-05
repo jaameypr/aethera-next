@@ -2,7 +2,8 @@ import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { getDockerClient } from "@/lib/docker/orchestrator";
+import { isContainerNotFound } from "@/host/errors";
+import { getLocalHost, hostFor, type Host } from "@/lib/hosts";
 import { isLifecycleOpActive } from "@/lib/docker/lifecycle-ops";
 import {
   reconcileStatus,
@@ -10,41 +11,30 @@ import {
   type StatusPatch,
 } from "@/lib/docker/server-state";
 
-/** True for "this container does not exist", false for every other failure. */
-export function isContainerNotFound(err: unknown): boolean {
-  const e = err as {
-    statusCode?: number;
-    code?: string;
-    cause?: { statusCode?: number };
-  } | null;
-  return (
-    e?.statusCode === 404 ||
-    e?.cause?.statusCode === 404 ||
-    e?.code === "CONTAINER_NOT_FOUND"
-  );
-}
+export { isContainerNotFound };
 
 /**
- * Asks Docker about a container. Only a definite "no such container" counts
- * as missing: a daemon that cannot be reached, or an inspect that failed for
+ * Asks the host about a container. Only a definite "no such container" counts
+ * as missing: a host that cannot be reached, or an inspect that failed for
  * any other reason, is reported as unavailable so the caller leaves the
  * stored status alone.
  */
 export async function observeContainer(
   containerId: string | null | undefined,
+  host: Host = getLocalHost(),
 ): Promise<ContainerObservation> {
   if (!containerId) return { kind: "missing" };
   try {
-    const docker = await getDockerClient();
-    const data = await docker.getContainer(containerId).inspect();
-    const state = data.State;
+    const found = await host.containers.inspect(containerId);
+    if (!found) return { kind: "missing" };
+    if (!found.state) return { kind: "unavailable" };
     return {
       kind: "present",
-      running: !!state.Running,
-      exitCode: state.ExitCode ?? 0,
-      oomKilled: !!state.OOMKilled,
-      state: state.Status ?? (state.Running ? "running" : "exited"),
-      startedAt: state.StartedAt,
+      running: found.state.running,
+      exitCode: found.state.exitCode,
+      oomKilled: found.state.oomKilled,
+      state: found.state.status,
+      startedAt: found.state.startedAt,
     };
   } catch (err) {
     return isContainerNotFound(err) ? { kind: "missing" } : { kind: "unavailable" };
@@ -85,7 +75,15 @@ async function reconcileServer(server: IServer): Promise<ContainerObservation> {
   // The running operation owns the status; no need to ask Docker.
   if (isLifecycleOpActive(serverId)) return { kind: "unavailable" };
 
-  const observed = await observeContainer(server.containerId);
+  let host: Host;
+  try {
+    host = hostFor(server);
+  } catch {
+    // A host this panel does not know cannot be asked.
+    return { kind: "unavailable" };
+  }
+
+  const observed = await observeContainer(server.containerId, host);
   const patch = reconcileStatus(
     {
       status: server.status,
@@ -143,22 +141,16 @@ export async function syncAllServerStatuses(): Promise<void> {
  * up again, matched by the labels it was deployed with.
  */
 async function adoptOrphanedContainers(): Promise<void> {
-  let containers: { Id: string; State: string; Labels?: Record<string, string> }[];
+  let containers: Awaited<ReturnType<Host["containers"]["listRunningServers"]>>;
   try {
-    const docker = await getDockerClient();
-    containers = await docker.listContainers({
-      filters: JSON.stringify({
-        label: ["aethera.identifier"],
-        status: ["running"],
-      }),
-    });
+    containers = await getLocalHost().containers.listRunningServers();
   } catch {
     return; // Docker unavailable — nothing to adopt right now
   }
 
   for (const container of containers) {
-    const projectKey = container.Labels?.["aethera.project"];
-    const identifier = container.Labels?.["aethera.identifier"];
+    const projectKey = container.labels["aethera.project"];
+    const identifier = container.labels["aethera.identifier"];
     if (!projectKey || !identifier) continue;
 
     const server = await ServerModel.findOne({ projectKey, identifier }).lean<IServer>();
@@ -171,8 +163,8 @@ async function adoptOrphanedContainers(): Promise<void> {
       {
         $set: {
           status: "running",
-          containerId: container.Id,
-          containerStatus: container.State,
+          containerId: container.id,
+          containerStatus: container.state,
         },
       },
     );

@@ -1,13 +1,11 @@
-import { appendFile, writeFile, mkdir } from "node:fs/promises";
-import path from "node:path";
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { errorResponse, badRequest } from "@/lib/api/errors";
-import { getBackupDir } from "@/lib/docker/storage";
+import { getLocalHost } from "@/lib/hosts";
 
 /**
  * Receives a single chunk of a large file upload.
- * Chunks arrive sequentially; chunk 0 creates / overwrites the temp file,
+ * Chunks arrive sequentially; chunk 0 creates / overwrites the staged file,
  * subsequent chunks are appended.
  *
  * Headers:
@@ -24,17 +22,8 @@ export const POST = withAuth(async (req: NextRequest) => {
       throw badRequest("Valid X-Upload-Id header required");
     }
 
-    const importDir = path.join(getBackupDir(), "imports");
-    await mkdir(importDir, { recursive: true });
-
-    const tempPath = path.join(importDir, `upload-${uploadId}.tmp`);
-    const chunk = Buffer.from(await req.arrayBuffer());
-
-    if (chunkIndex === 0) {
-      await writeFile(tempPath, chunk);
-    } else {
-      await appendFile(tempPath, chunk);
-    }
+    const chunk = new Uint8Array(await req.arrayBuffer());
+    await getLocalHost().backups.stageChunk(uploadId, chunkIndex, chunk);
 
     return Response.json({ ok: true, chunk: chunkIndex, received: chunk.length });
   } catch (error) {

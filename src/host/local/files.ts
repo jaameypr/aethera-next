@@ -1,0 +1,305 @@
+import { Readable } from "node:stream";
+import path from "node:path";
+import archiver from "archiver";
+import { olderFolderCheck, type LocalHostDeps } from "./deps";
+import {
+  listDetailedInside,
+  lookInside,
+  missingError,
+  moveInside,
+  NotAPlainFileError,
+  openInside,
+  readTextAtMost,
+  removeInside,
+  replaceFileInside,
+  segmentsInside,
+  walkInside,
+} from "./contained-file";
+import { assertServerRef, resolveInside } from "../paths";
+import { TEXT_FILE_MAX_BYTES } from "../limits";
+import { HostError } from "../errors";
+import type { FileNode, HostFiles, ServerRef } from "../types";
+
+/**
+ * The file manager's view of a server's folder.
+ *
+ * Every path is given relative to the server's folder and resolved here.
+ * Entries whose name starts with a dot are not listed.
+ *
+ * A link inside the folder is never followed (see contained-file): it is
+ * listed as the one name it is, and can be renamed and removed as such. It is
+ * not read, not written through, and nothing behind it is reached.
+ */
+
+const MAX_DEPTH = 5;
+
+async function buildTree(
+  root: string,
+  segments: readonly string[],
+  depth: number,
+): Promise<FileNode[]> {
+  if (depth > MAX_DEPTH) return [];
+
+  let entries;
+  try {
+    // Each name as what it is by itself: a link is not looked through.
+    entries = await listDetailedInside(root, segments);
+  } catch {
+    return [];
+  }
+  if (!entries) return [];
+
+  const nodes: FileNode[] = [];
+
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+
+    const child = [...segments, entry.name];
+    const isDirectory = entry.kind === "folder";
+    const node: FileNode = {
+      name: entry.name,
+      path: path.join(...child),
+      isDirectory,
+      size: entry.size,
+      modifiedAt: entry.modifiedAt,
+    };
+
+    if (isDirectory) {
+      node.children = await buildTree(root, child, depth + 1);
+    }
+
+    nodes.push(node);
+  }
+
+  return nodes.sort((a, b) => {
+    if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/** How far a download is read ahead of the client that takes it. */
+const READ_AHEAD_BYTES = 1024 * 1024;
+
+/**
+ * A Node stream as the web stream a response body is made of. The source is
+ * read only as fast as the client takes it: once READ_AHEAD_BYTES wait in
+ * the queue, it is paused until the client asks for more.
+ */
+export function nodeStreamToWeb(nodeStream: Readable): ReadableStream<Uint8Array> {
+  let finished = false;
+  return new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        nodeStream.on("data", (chunk: Buffer | string) => {
+          if (finished) return;
+          controller.enqueue(new Uint8Array(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
+          if ((controller.desiredSize ?? 0) <= 0) nodeStream.pause();
+        });
+        nodeStream.on("end", () => {
+          if (finished) return;
+          finished = true;
+          controller.close();
+        });
+        nodeStream.on("error", (err) => {
+          if (finished) return;
+          finished = true;
+          controller.error(err);
+        });
+        // Nothing is read before the client asks.
+        nodeStream.pause();
+      },
+      pull() {
+        nodeStream.resume();
+      },
+      cancel() {
+        finished = true;
+        nodeStream.destroy();
+      },
+    },
+    new ByteLengthQueuingStrategy({ highWaterMark: READ_AHEAD_BYTES }),
+  );
+}
+
+/**
+ * Feeds the plain files and real folders below a folder into a zip, one
+ * after the other, so that only one file is open at a time.
+ */
+async function zipFolder(
+  archive: archiver.Archiver,
+  root: string,
+  folder: readonly string[],
+): Promise<void> {
+  for await (const entry of walkInside(root, folder)) {
+    const name = entry.segments.slice(folder.length).join("/");
+
+    // Each entry keeps the mode and the time it has on disk.
+    if (entry.kind === "folder") {
+      const seen = await lookInside(root, entry.segments).catch(() => null);
+      archive.append("", {
+        name: `${name}/`,
+        ...(seen ? { mode: seen.stats.mode & 0o7777, date: seen.stats.mtime } : {}),
+      });
+      continue;
+    }
+
+    const opened = await openInside(root, entry.segments, "read").catch(() => null);
+    if (!opened) continue;
+    const { mtime, mode } = await opened.handle.stat();
+
+    await new Promise<void>((resolve, reject) => {
+      const done = () => {
+        archive.off("error", failed);
+        resolve();
+      };
+      const failed = (err: Error) => {
+        archive.off("entry", done);
+        reject(err);
+      };
+      archive.once("entry", done);
+      archive.once("error", failed);
+      archive.append(opened.handle.createReadStream(), { name, date: mtime, mode: mode & 0o7777 });
+    });
+  }
+}
+
+export function createLocalFiles(deps: LocalHostDeps): HostFiles {
+  function serverDir(server: ServerRef): Promise<string> {
+    assertServerRef(server);
+    return deps.storage.resolveServerDataPath(
+      server.projectKey,
+      server.identifier,
+      olderFolderCheck(deps, server),
+    );
+  }
+
+  /** Where a path of the server is. Refuses one that leaves its folder. */
+  async function locate(server: ServerRef, relative: string) {
+    const dir = await serverDir(server);
+    const resolved = resolveInside(dir, relative);
+    return { dir, resolved, segments: segmentsInside(dir, resolved) };
+  }
+
+  return {
+    async tree(server) {
+      const dir = await serverDir(server);
+      return buildTree(dir, [], 0);
+    },
+
+    async read(server, filePath) {
+      const { dir, segments } = await locate(server, filePath);
+
+      const seen = await lookInside(dir, segments);
+      if (!seen) throw missingError(segments);
+      if (seen.kind === "folder") throw new Error("Cannot read a directory");
+      // A link, a pipe, a device: not opened at all.
+      if (seen.kind !== "file") throw new NotAPlainFileError();
+
+      const opened = await openInside(dir, segments, "read");
+      if (!opened) throw missingError(segments);
+      try {
+        const content = await readTextAtMost(opened.handle, opened.size, TEXT_FILE_MAX_BYTES);
+        if (content === null) {
+          throw new HostError(
+            "TOO_LARGE",
+            `The file is larger than ${TEXT_FILE_MAX_BYTES / 1024 / 1024} MB: download it instead`,
+          );
+        }
+        return { content, size: Buffer.byteLength(content, "utf-8") };
+      } finally {
+        await opened.handle.close();
+      }
+    },
+
+    async write(server, filePath, content) {
+      // Checked before anything is touched.
+      if (typeof content !== "string") throw new TypeError("File content must be text");
+      if (Buffer.byteLength(content, "utf-8") > TEXT_FILE_MAX_BYTES) {
+        throw new RangeError("File content is larger than a text file may be");
+      }
+      const { dir, segments } = await locate(server, filePath);
+
+      await replaceFileInside(dir, segments, content);
+    },
+
+    async remove(server, filePath) {
+      const { dir, segments } = await locate(server, filePath);
+
+      // A link is removed as the link it is, and nothing behind one is
+      // removed. Removing what is gone is fine.
+      await removeInside(dir, segments);
+    },
+
+    async upload(server, filePath, data) {
+      const { dir, segments } = await locate(server, filePath);
+
+      await replaceFileInside(dir, segments, data);
+    },
+
+    async uploadStream(server, filePath, data) {
+      const { dir, segments } = await locate(server, filePath);
+
+      await replaceFileInside(
+        dir,
+        segments,
+        Readable.fromWeb(data as unknown as Parameters<typeof Readable.fromWeb>[0]),
+      );
+    },
+
+    async move(server, fromPath, toPath) {
+      const dir = await serverDir(server);
+      const from = resolveInside(dir, fromPath);
+      const to = resolveInside(dir, toPath);
+
+      // Guard against moving into itself or a child of itself
+      const fromNorm = path.normalize(from) + path.sep;
+      if (path.normalize(to) === path.normalize(from) || path.normalize(to).startsWith(fromNorm)) {
+        throw new Error("Cannot move a path into itself or one of its subdirectories");
+      }
+
+      // A link is moved as the link it is; nothing is moved through one.
+      await moveInside(dir, segmentsInside(dir, from), segmentsInside(dir, to));
+    },
+
+    async download(server, filePath) {
+      const { dir, resolved, segments } = await locate(server, filePath);
+
+      const seen = await lookInside(dir, segments);
+      if (!seen) throw missingError(segments);
+      if (seen.kind === "folder") {
+        throw new Error("Path is a directory – use downloadFolderAsZip instead");
+      }
+      // A link, a pipe, a device: not opened at all.
+      if (seen.kind !== "file") throw new NotAPlainFileError();
+
+      const opened = await openInside(dir, segments, "read");
+      if (!opened) throw missingError(segments);
+
+      return {
+        // Read through the file that was checked, not through its name again.
+        stream: nodeStreamToWeb(opened.handle.createReadStream()),
+        filename: path.basename(resolved),
+        size: opened.size,
+      };
+    },
+
+    async downloadZip(server, folderPath) {
+      const { dir, resolved, segments } = await locate(server, folderPath);
+
+      const seen = await lookInside(dir, segments);
+      if (!seen) throw missingError(segments);
+      if (seen.kind === "link") throw new NotAPlainFileError();
+      if (seen.kind !== "folder") throw new Error("Path is not a directory");
+
+      const archive = archiver("zip", { zlib: { level: 6 } });
+      zipFolder(archive, dir, segments).then(
+        () => archive.finalize(),
+        (err) => archive.destroy(err instanceof Error ? err : new Error(String(err))),
+      );
+
+      return {
+        stream: nodeStreamToWeb(archive),
+        filename: path.basename(resolved) + ".zip",
+      };
+    },
+  };
+}

@@ -1,43 +1,49 @@
 import "server-only";
 
-import { exec } from "node:child_process";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type AsyncJobType } from "@/lib/db/models/async-job";
-import { BackupModel } from "@/lib/db/models/backup";
+import { BackupModel, type BackupComponent } from "@/lib/db/models/backup";
 import { logAction } from "@/lib/services/project.service";
 import { ServerModel } from "@/lib/db/models/server";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
+import { hostFor, localBackupPath } from "@/lib/hosts";
+import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
+import {
+  assertContainerStopped,
+  releaseAllRestores,
+  releaseRestore,
+} from "@/lib/services/server-restore";
+import type { BackupJob, BackupJobResult } from "@/host/types";
 
 // ---------------------------------------------------------------------------
-// Worker script resolution
+// Backup jobs run on the host of the server or archive they are about, in a
+// process of their own (the host's backup worker). The host reports how far a
+// job is and what came of it; this module is the only one that writes that
+// down: the AsyncJob the browser polls, and the Backup record.
 //
-// Set AETHERA_WORKER_SCRIPT to the absolute path of scripts/backup-worker.js.
-// Docker: set in docker-entrypoint.sh.
-// Dev: add AETHERA_WORKER_SCRIPT=<project_root>/scripts/backup-worker.js to .env.local
+// The worker script itself is the host's business (AETHERA_WORKER_SCRIPT, see
+// the host's backup jobs).
 // ---------------------------------------------------------------------------
 
-function resolveWorkerScript(): string {
-  const script = process.env.AETHERA_WORKER_SCRIPT;
-  if (!script) {
-    throw new Error(
-      "[backup-runner] AETHERA_WORKER_SCRIPT env var is not set. " +
-        "Set it to the absolute path of scripts/backup-worker.js.",
-    );
-  }
-  return script;
+const COMPONENTS: readonly BackupComponent[] = ["world", "config", "mods", "plugins", "datapacks"];
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 // ---------------------------------------------------------------------------
-// Dispatch — fire-and-forget via exec().
-//
-// exec() takes a plain shell command string; Turbopack does NOT analyze
-// shell strings as module paths (unlike fork/spawn which are special-cased).
-// The worker process connects to MongoDB independently and updates the
-// AsyncJob document directly — no IPC channel needed.
+// Dispatch — fire-and-forget.
 // ---------------------------------------------------------------------------
 
+/**
+ * Starts a job on its host and returns once it is under way.
+ *
+ * `workerPayload` is what the host needs to know: the server and the archive
+ * as the host names them, never a path on its disk. `host` in it says which
+ * host; without it the job runs on the local one.
+ */
 export async function dispatchBackupJob(
   jobId: string,
   type: AsyncJobType,
@@ -46,7 +52,7 @@ export async function dispatchBackupJob(
   await connectDB();
 
   // Add the worker's fields to the payload the job was created with. Replacing
-  // it would drop what the worker and finalizeJob() read from there: the
+  // it would drop what recordResult() and finalizeJob() read from there: the
   // backup a create job has to mark as finished, the user an import belongs
   // to, the ids a restore is logged with.
   const update: Record<string, unknown> = { status: "running", message: "Starting…" };
@@ -55,55 +61,161 @@ export async function dispatchBackupJob(
   }
   await AsyncJobModel.findByIdAndUpdate(jobId, { $set: update });
 
-  const script = resolveWorkerScript();
-  // jobId contains only hex chars — safe to interpolate without quoting
-  const cmd = `node "${script}" "${jobId}"`;
+  // Not awaited: whoever asked gets an answer while the job runs.
+  void runJob(jobId, type, workerPayload);
+}
 
-  exec(cmd, { env: { ...process.env } }, (err) => {
-    if (err) {
-      console.error(`[backup-runner] Worker for job ${jobId} exited with error:`, err.message);
-      // Best-effort: mark job as failed if the worker didn't update it already
-      AsyncJobModel.findOneAndUpdate(
-        { _id: jobId, status: { $in: ["pending", "running"] } },
-        { status: "error", error: err.message },
-      ).catch(() => {});
+async function runJob(
+  jobId: string,
+  type: AsyncJobType,
+  workerPayload: Record<string, unknown>,
+): Promise<void> {
+  let failure: string | null = null;
+
+  try {
+    const { host: hostId, ...fields } = workerPayload;
+    const host = hostFor({ host: typeof hostId === "string" ? hostId : undefined });
+
+    // A restore writes into the folder the game uses: not while its container
+    // runs (it may have been started from outside the panel since).
+    if (type === "backup:restore") {
+      const server = await ServerModel.findById(restoredServerId(workerPayload))
+        .select("host containerId")
+        .lean();
+      if (!server) throw new Error("Server not found");
+      await assertContainerStopped(server);
     }
 
-    // For backup:create jobs, re-enable Minecraft saves (if they were disabled)
-    // and send a Discord notification on completion or failure.
-    // Look up the backup by jobId (set when the backup record is created) to get the
-    // server context.
-    if (type === "backup:create") {
-      BackupModel.findOne({ jobId }).then(async (backup) => {
-        if (!backup) return;
-        const server = await ServerModel.findById(backup.serverId);
-        if (!server) return;
+    // One write after the other, so that the last word on the job is the last
+    // one written.
+    let writes: Promise<unknown> = Promise.resolve();
+    const result = await host.backups.runJob({ type, ...fields } as BackupJob, {
+      onProgress({ percent, message }) {
+        writes = writes
+          .then(() =>
+            AsyncJobModel.updateOne({ _id: jobId, status: "running" }, { progress: percent, message }),
+          )
+          .catch(() => {});
+      },
+    });
+    await writes;
 
-        // Re-enable auto-save if save-off was issued before the worker started.
-        if (backup.saveOffIssued) {
-          await issueMinecraftSaveOn(server._id.toString());
-          await BackupModel.findByIdAndUpdate(backup._id, { saveOffIssued: false });
-        }
+    await recordResult(jobId, result);
+  } catch (err) {
+    failure = messageOf(err);
+    console.error(`[backup-runner] Job ${jobId} failed:`, failure);
+    await recordFailure(jobId, type, failure).catch((e) =>
+      console.warn(`[backup-runner] Could not record the failure of job ${jobId}:`, e),
+    );
+  }
 
-        const details = err
-          ? `Backup failed: ${err.message}`
-          : `Backup "${backup.filename}" completed successfully.`;
-        await sendServerEventToDiscordModule(
-          server._id.toString(),
-          err ? "BACKUP_FAILED" : "BACKUP_COMPLETED",
-          server.name,
-          details,
-        );
-      }).catch((e) => console.warn("[backup-runner] Post-worker cleanup failed:", e));
-    }
+  if (type === "backup:create") {
+    await afterCreate(jobId, failure).catch((e) =>
+      console.warn("[backup-runner] Post-worker cleanup failed:", e),
+    );
+  }
+  if (type === "backup:restore") {
+    // The claim of restoreBackupViaWorker: the server may be started again.
+    await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
+      console.warn("[backup-runner] Could not give the server free after the restore:", e),
+    );
+  }
+}
+
+function restoredServerId(workerPayload: Record<string, unknown>): string {
+  return String((workerPayload.server as { id?: unknown } | undefined)?.id);
+}
+
+/** Writes down what a finished job produced. What a host reports is checked, not trusted. */
+async function recordResult(jobId: string, result: BackupJobResult): Promise<void> {
+  const job = await AsyncJobModel.findById(jobId).lean();
+  const meta = (job?.payload ?? {}) as Record<string, unknown>;
+  let jobResult: Record<string, unknown> = {};
+
+  if (result.type === "backup:create") {
+    const backupId = String(meta.backupId);
+    await BackupModel.findByIdAndUpdate(backupId, {
+      status: "completed",
+      path: localBackupPath(result.location),
+      size: sizeOf(result.size),
+    });
+    jobResult = { backupId };
+  } else if (result.type === "backup:import") {
+    const storedFilename = sanitizeBackupFilename(result.storedFilename);
+    const backup = await BackupModel.create({
+      serverId: new mongoose.Types.ObjectId("000000000000000000000000"),
+      name: storedFilename.replace(/\.(tar\.gz|tgz|zip)$/i, ""),
+      filename: storedFilename,
+      path: localBackupPath(result.location),
+      size: sizeOf(result.size),
+      components: COMPONENTS.filter((c) => result.components?.includes(c)),
+      status: "completed",
+      strategy: "import",
+      createdBy: new mongoose.Types.ObjectId(String(meta.actorId)),
+    });
+    jobResult = { backupId: backup._id.toString() };
+  }
+
+  await AsyncJobModel.findByIdAndUpdate(jobId, {
+    status: "done",
+    progress: 100,
+    message: "Done",
+    result: jobResult,
   });
 }
 
+function sizeOf(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+async function recordFailure(jobId: string, type: AsyncJobType, message: string): Promise<void> {
+  await AsyncJobModel.findOneAndUpdate(
+    { _id: jobId, status: { $in: ["pending", "running"] } },
+    { status: "error", message, error: message },
+  );
+
+  // The backup a create job was making will not be finished by anyone: it
+  // must not keep the server's one slot for a running backup.
+  if (type === "backup:create") {
+    await BackupModel.updateOne(
+      { jobId, status: { $in: ["pending", "in_progress"] } },
+      { status: "failed", errorMessage: message },
+    );
+  }
+}
+
+/**
+ * For backup:create jobs, re-enable Minecraft saves (if they were disabled)
+ * and send a Discord notification on completion or failure.
+ * Look up the backup by jobId (set when the backup record is created) to get
+ * the server context.
+ */
+async function afterCreate(jobId: string, failure: string | null): Promise<void> {
+  const backup = await BackupModel.findOne({ jobId });
+  if (!backup) return;
+  const server = await ServerModel.findById(backup.serverId);
+  if (!server) return;
+
+  // Re-enable auto-save if save-off was issued before the worker started.
+  if (backup.saveOffIssued) {
+    await issueMinecraftSaveOn(server._id.toString());
+    await BackupModel.findByIdAndUpdate(backup._id, { saveOffIssued: false });
+  }
+
+  const details = failure
+    ? `Backup failed: ${failure}`
+    : `Backup "${backup.filename}" completed successfully.`;
+  await sendServerEventToDiscordModule(
+    server._id.toString(),
+    failure ? "BACKUP_FAILED" : "BACKUP_COMPLETED",
+    server.name,
+    details,
+  );
+}
+
 // ---------------------------------------------------------------------------
-// Post-completion helpers — called by the worker via MongoDB updates,
-// but DB-side audit logging still needs to happen in the main process
-// on the next SSE poll / job fetch. We expose this so the GET /jobs/[id]
-// route can trigger it lazily on first "done" read.
+// Post-completion helpers — audit logging for a finished job. We expose this
+// so the GET /jobs/[id] route can trigger it lazily on first "done" read.
 // ---------------------------------------------------------------------------
 
 export async function finalizeJob(jobId: string): Promise<void> {
@@ -156,8 +268,14 @@ export async function finalizeJob(jobId: string): Promise<void> {
 // previously crashed/restarted (their worker processes are gone).
 // ---------------------------------------------------------------------------
 
+const RESTARTED = "Server restarted while backup was in progress";
+
 export async function resetStuckJobs(): Promise<void> {
   await connectDB();
+
+  // No restore of the process before is under way any more.
+  await releaseAllRestores();
+
   const result = await AsyncJobModel.updateMany(
     { status: "running" },
     { status: "error", error: "Server restarted while job was in progress" },
@@ -169,8 +287,9 @@ export async function resetStuckJobs(): Promise<void> {
   // Re-enable Minecraft saves for any backup where save-off was issued but
   // Aethera crashed before save-on could be sent.
   //
-  // Worker-path (strategy:"sync") backups: the worker process is guaranteed dead
-  // after a restart, so we mark these failed and restore saves.
+  // Worker-path (strategy:"sync") backups: nobody is left to report what came
+  // of the worker's job after a restart, so we mark these failed and restore
+  // saves.
   //
   // Async-path (strategy:"async") backups: the Java module may still be running
   // and will call back when done. We re-enable saves immediately (safest for the
@@ -185,7 +304,7 @@ export async function resetStuckJobs(): Promise<void> {
     const update: Record<string, unknown> = { saveOffIssued: false };
     if (backup.strategy === "sync") {
       update.status = "failed";
-      update.errorMessage = "Server restarted while backup was in progress";
+      update.errorMessage = RESTARTED;
     }
     await BackupModel.findByIdAndUpdate(backup._id, update);
     console.warn(
@@ -193,5 +312,15 @@ export async function resetStuckJobs(): Promise<void> {
         `(backup ${backup._id}, strategy:${backup.strategy})`,
     );
   }
-}
 
+  // The same goes for a worker-path backup of a server that was stopped: its
+  // job is gone, and left "in progress" it would keep the server's one slot
+  // for a running backup forever.
+  const abandoned = await BackupModel.updateMany(
+    { strategy: "sync", status: { $in: ["pending", "in_progress"] } },
+    { status: "failed", errorMessage: RESTARTED },
+  );
+  if (abandoned.modifiedCount > 0) {
+    console.warn(`[backup-runner] Marked ${abandoned.modifiedCount} abandoned backup(s) as failed`);
+  }
+}

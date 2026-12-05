@@ -15,6 +15,31 @@ export async function register() {
       console.error("[instrumentation] resetStuckJobs failed:", error);
     }
 
+    // Backups whose file is not in the backup folder (it was moved): said once.
+    try {
+      const { reportBackupsOutsideFolder } = await import("@/lib/services/backup.service");
+      await reportBackupsOutsideFolder();
+    } catch (error) {
+      console.error("[instrumentation] reportBackupsOutsideFolder failed:", error);
+    }
+
+    // Uploads that never finished: removed after a day, now and daily.
+    try {
+      const { scheduleStagedUploadSweep } = await import("@/lib/services/staged-uploads");
+      scheduleStagedUploadSweep();
+    } catch (error) {
+      console.error("[instrumentation] scheduleStagedUploadSweep failed:", error);
+    }
+
+    // Servers that share a folder name from before the rule against it: said
+    // once, changed never.
+    try {
+      const { reportSharedServerFolders } = await import("@/lib/services/server-folders.service");
+      await reportSharedServerFolders();
+    } catch (error) {
+      console.error("[instrumentation] reportSharedServerFolders failed:", error);
+    }
+
     try {
       const { startEventListener } = await import("@/lib/docker/event-listener");
       await startEventListener();

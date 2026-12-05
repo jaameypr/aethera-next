@@ -1,0 +1,665 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { EventEmitter } from "node:events";
+import type { IServer } from "@/lib/db/models/server";
+
+// The local host's container calls against a stand-in for Docker: which
+// Docker call each one makes, and what it hands back as plain data.
+
+const pkg = vi.hoisted(() => ({
+  startContainer: vi.fn(),
+  stopContainer: vi.fn(),
+  listContainers: vi.fn(),
+  tailLogs: vi.fn(),
+  getMetrics: vi.fn(),
+  streamMetrics: vi.fn(),
+  subscribeEvents: vi.fn(),
+  pullImage: vi.fn(),
+  checkPortAvailable: vi.fn(),
+}));
+
+vi.mock("@pruefertit/docker-orchestrator", () => pkg);
+vi.mock("@/lib/docker/orchestrator", () => ({ CONTAINER_PREFIX_MC: "aethera-mc-" }));
+
+import { createLocalHost } from "@/host/local";
+import { deployConfigFromDoc } from "@/lib/docker/helpers";
+
+const SERVER = { id: "65f000000000000000000001", projectKey: "proj", identifier: "mc" };
+
+function notFound(): Error {
+  return Object.assign(new Error("no such container"), { statusCode: 404 });
+}
+
+function setup() {
+  const container = {
+    inspect: vi.fn(),
+    stop: vi.fn().mockResolvedValue(undefined),
+    remove: vi.fn().mockResolvedValue(undefined),
+    logs: vi.fn(),
+  };
+  const docker = {
+    getContainer: vi.fn((_id: string) => container),
+    listContainers: vi.fn(),
+    ping: vi.fn().mockResolvedValue("OK"),
+  };
+  const orchestrator = {
+    deploy: vi.fn().mockResolvedValue({ containerId: "c-1", status: "running", name: "x", ports: [] }),
+    destroy: vi.fn().mockResolvedValue(undefined),
+    health: vi.fn().mockReturnValue({
+      daemon: "connected",
+      circuit: "closed",
+      activeStreams: 0,
+      pendingOperations: 0,
+    }),
+    attach: { send: vi.fn().mockResolvedValue(undefined) },
+  };
+  const storage = {
+    getDataDir: vi.fn(() => "/data/run"),
+    getBackupDir: vi.fn(() => "/data/backup"),
+    getUploadDir: vi.fn(() => "/data/upload"),
+    getServerDataPath: vi.fn((projectKey: string, identifier: string) => `/data/run/${projectKey}-${identifier}`),
+    resolveServerDataPath: vi.fn(async (projectKey: string, identifier: string) => `/data/run/${projectKey}-${identifier}`),
+    ensureServerDir: vi.fn().mockResolvedValue(undefined),
+    deleteServerDir: vi.fn().mockResolvedValue(undefined),
+    getServerDirSize: vi.fn().mockResolvedValue(4096),
+  };
+  const host = createLocalHost({
+    docker: {
+      getDockerClient: vi.fn(async () => docker) as never,
+      getOrchestrator: vi.fn(async () => orchestrator) as never,
+    },
+    storage,
+    // These tests are about a program that runs on the host itself (see
+    // port-probe.test.ts for one in a container), wherever they are run.
+    portProbe: { image: async () => null },
+  });
+  return { host, docker, container, orchestrator, storage };
+}
+
+beforeEach(() => {
+  for (const fn of Object.values(pkg)) fn.mockReset();
+});
+
+describe("deploying a server's container", () => {
+  it("creates it under the server's name, with the server's folder as its only mount", async () => {
+    const { host, orchestrator, storage } = setup();
+
+    const result = await host.containers.deploy(SERVER, {
+      preset: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "java21",
+      env: { EULA: "TRUE" },
+      labels: { "aethera.config": "abc" },
+    });
+
+    expect(result).toEqual({ containerId: "c-1", status: "running" });
+    // With the question whether the server may use a folder of the older naming.
+    expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+    expect(orchestrator.deploy.mock.calls[0][0]).toEqual({
+      preset: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "java21",
+      env: { EULA: "TRUE" },
+      name: "aethera-mc-proj-mc",
+      mounts: [{ type: "bind", source: "/data/run/proj-mc", target: "/data", readOnly: false }],
+      labels: {
+        "aethera.config": "abc",
+        "aethera.type": "minecraft",
+        "aethera.identifier": "mc",
+        "aethera.project": "proj",
+      },
+    });
+  });
+
+  it("hands Docker exactly the configuration the panel has always built", async () => {
+    const { host, orchestrator } = setup();
+    const doc = {
+      name: "MC",
+      projectKey: "proj",
+      identifier: "mc",
+      runtime: "minecraft",
+      serverType: "paper",
+      version: "1.21.4",
+      image: "itzg/minecraft-server",
+      tag: "java21",
+      port: 25565,
+      rconPort: 25575,
+      memory: 4096,
+      env: { MOTD: "Hello" },
+      properties: {},
+    } as unknown as IServer;
+    const before = deployConfigFromDoc(doc, "/data/run/proj-mc");
+
+    // What the panel sends: everything but the name and the mount.
+    const { name: _name, mounts: _mounts, ...spec } = before;
+    await host.containers.deploy(SERVER, spec as never);
+
+    expect(orchestrator.deploy.mock.calls[0][0]).toEqual(before);
+  });
+
+  it("cannot be given a name, a mount, or anything else the host decides", async () => {
+    const { host, orchestrator } = setup();
+
+    await host.containers.deploy(SERVER, {
+      image: "itzg/minecraft-server",
+      name: "something-else",
+      mounts: [{ type: "bind", source: "/", target: "/host" }],
+      privileged: true,
+      networkMode: "host",
+      labels: { "aethera.identifier": "another", "aethera.project": "other" },
+    } as never);
+
+    const config = orchestrator.deploy.mock.calls[0][0];
+    expect(config.name).toBe("aethera-mc-proj-mc");
+    expect(config.mounts).toEqual([
+      { type: "bind", source: "/data/run/proj-mc", target: "/data", readOnly: false },
+    ]);
+    expect(config).not.toHaveProperty("privileged");
+    expect(config).not.toHaveProperty("networkMode");
+    expect(config.labels["aethera.identifier"]).toBe("mc");
+    expect(config.labels["aethera.project"]).toBe("proj");
+  });
+
+  it("replaces a container left behind under the server's name, and tries once more", async () => {
+    const { host, orchestrator, docker, container } = setup();
+    orchestrator.deploy.mockRejectedValueOnce(
+      Object.assign(new Error("deploy failed"), {
+        cause: { json: { message: 'Conflict. The container name "/aethera-mc-proj-mc" is already in use' } },
+      }),
+    );
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const result = await host.containers.deploy(SERVER, { image: "x" });
+
+    expect(result.containerId).toBe("c-1");
+    expect(docker.getContainer).toHaveBeenCalledWith("aethera-mc-proj-mc");
+    expect(container.remove).toHaveBeenCalledWith({ force: true });
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes on any other failure without touching a container", async () => {
+    const { host, orchestrator, container } = setup();
+    orchestrator.deploy.mockRejectedValueOnce(new Error("pull access denied"));
+
+    await expect(host.containers.deploy(SERVER, { image: "x" })).rejects.toThrow("pull access denied");
+    expect(container.remove).not.toHaveBeenCalled();
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a server reference that could name another folder", async () => {
+    const { host, orchestrator, storage } = setup();
+
+    await expect(
+      host.containers.deploy({ ...SERVER, identifier: "../other" }, { image: "x" }),
+    ).rejects.toMatchObject({ code: "INVALID_SERVER_REF" });
+    expect(storage.ensureServerDir).not.toHaveBeenCalled();
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+  });
+});
+
+describe("looking at a container", () => {
+  it("reports its state and the labels it was created with", async () => {
+    const { host, container } = setup();
+    container.inspect.mockResolvedValue({
+      State: { Running: false, ExitCode: 137, OOMKilled: true, Status: "exited", StartedAt: "2026-01-01T00:00:00Z" },
+      Config: { Labels: { "aethera.config": "abc" } },
+    });
+
+    expect(await host.containers.inspect("c-1")).toEqual({
+      state: { running: false, exitCode: 137, oomKilled: true, status: "exited", startedAt: "2026-01-01T00:00:00Z" },
+      labels: { "aethera.config": "abc" },
+    });
+  });
+
+  it("is null for a container that does not exist", async () => {
+    const { host, container } = setup();
+    container.inspect.mockRejectedValue(notFound());
+
+    expect(await host.containers.inspect("gone")).toBeNull();
+  });
+
+  it("fails when Docker cannot be asked, which says nothing about the container", async () => {
+    const { host, container } = setup();
+    container.inspect.mockRejectedValue(new Error("connect ECONNREFUSED"));
+
+    await expect(host.containers.inspect("c-1")).rejects.toThrow("ECONNREFUSED");
+  });
+
+  it("reports no state when Docker sent none", async () => {
+    const { host, container } = setup();
+    container.inspect.mockResolvedValue({ Config: { Labels: {} } });
+
+    expect(await host.containers.inspect("c-1")).toEqual({ state: null, labels: {} });
+  });
+});
+
+describe("starting, stopping and removing a container", () => {
+  it("starts and stops through the library, with the time the server gets to save", async () => {
+    const { host, docker } = setup();
+
+    await host.containers.start("c-1");
+    await host.containers.stop("c-1", 70);
+
+    expect(pkg.startContainer).toHaveBeenCalledWith(docker, "c-1");
+    expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
+  });
+
+  it("waits while Docker restarts the container, so the stop reaches the process that runs", async () => {
+    // Docker drops the stop signal for a container it is about to restart: the
+    // restart still happens, and the stop then kills the new process after its
+    // whole timeout. Seen against Docker 29.6.1 and 20.10.
+    vi.useFakeTimers();
+    try {
+      const { host, docker, container } = setup();
+      const restarting = { State: { Status: "restarting", Running: true, Restarting: true } };
+      const running = { State: { Status: "running", Running: true, Restarting: false } };
+      container.inspect
+        .mockResolvedValueOnce(restarting)
+        .mockResolvedValueOnce(restarting)
+        .mockResolvedValue(running);
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(150);
+      // Running again: the new process gets a moment to listen for the signal.
+      expect(container.inspect).toHaveBeenCalledTimes(3);
+      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await stopped;
+
+      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a container Docker keeps restarting after a while, as before", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, docker, container } = setup();
+      container.inspect.mockResolvedValue({ State: { Status: "restarting", Running: true, Restarting: true } });
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await stopped;
+
+      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops at once a container that is not being restarted, or that Docker cannot tell about", async () => {
+    const { host, docker, container } = setup();
+    container.inspect.mockResolvedValueOnce({ State: { Status: "running", Running: true, Restarting: false } });
+    container.inspect.mockRejectedValueOnce(notFound());
+
+    await host.containers.stop("c-1", 70);
+    await host.containers.stop("c-2", 70);
+
+    expect(pkg.stopContainer).toHaveBeenNthCalledWith(1, docker, "c-1", 70);
+    expect(pkg.stopContainer).toHaveBeenNthCalledWith(2, docker, "c-2", 70);
+  });
+
+  it("lets Docker's own errors through, so the caller can tell them apart", async () => {
+    const { host } = setup();
+    const already = Object.assign(new Error("already running"), { code: "CONTAINER_ALREADY_RUNNING" });
+    pkg.startContainer.mockRejectedValue(already);
+
+    await expect(host.containers.start("c-1")).rejects.toBe(already);
+  });
+
+  it("removes gracefully: the server saves first", async () => {
+    const { host, orchestrator } = setup();
+
+    await host.containers.remove("c-1", { mode: "graceful", stopTimeoutSeconds: 70 });
+
+    expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { timeout: 70 });
+  });
+
+  it("removes by force, keeping named volumes", async () => {
+    const { host, orchestrator } = setup();
+
+    await host.containers.remove("c-1", { mode: "force" });
+
+    expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { force: true, removeVolumes: false });
+  });
+
+  it("replaces: asks the container to stop, ignores that it already has, removes it", async () => {
+    const { host, container, orchestrator } = setup();
+    container.stop.mockRejectedValue(Object.assign(new Error("already stopped"), { statusCode: 304 }));
+
+    await host.containers.remove("c-1", { mode: "replace", stopTimeoutSeconds: 70 });
+
+    expect(container.stop).toHaveBeenCalledWith({ t: 70 });
+    expect(container.remove).toHaveBeenCalledWith({ force: true });
+    expect(orchestrator.destroy).not.toHaveBeenCalled();
+  });
+});
+
+describe("listing containers", () => {
+  it("lists every container on the host", async () => {
+    const { host, docker } = setup();
+    pkg.listContainers.mockResolvedValue([
+      {
+        id: "c-1",
+        name: "aethera-mc-proj-mc",
+        image: "itzg/minecraft-server:java21",
+        state: "running",
+        status: "Up 2 hours",
+        ports: [{ privatePort: 25565, publicPort: 25565, type: "tcp" }],
+        created: 1_700_000_000,
+        extra: "dropped",
+      },
+    ]);
+
+    expect(await host.containers.list({ all: true })).toEqual([
+      {
+        id: "c-1",
+        name: "aethera-mc-proj-mc",
+        image: "itzg/minecraft-server:java21",
+        state: "running",
+        status: "Up 2 hours",
+        ports: [{ privatePort: 25565, publicPort: 25565, type: "tcp" }],
+        created: 1_700_000_000,
+      },
+    ]);
+    expect(pkg.listContainers).toHaveBeenCalledWith(docker, true);
+  });
+
+  it("lists the running containers that carry a server's labels", async () => {
+    const { host, docker } = setup();
+    docker.listContainers.mockResolvedValue([
+      { Id: "c-9", State: "running", Labels: { "aethera.identifier": "mc", "aethera.project": "proj" } },
+      { Id: "c-8", State: "running" },
+    ]);
+
+    expect(await host.containers.listRunningServers()).toEqual([
+      { id: "c-9", state: "running", labels: { "aethera.identifier": "mc", "aethera.project": "proj" } },
+      { id: "c-8", state: "running", labels: {} },
+    ]);
+    expect(JSON.parse(docker.listContainers.mock.calls[0][0].filters)).toEqual({
+      label: ["aethera.identifier"],
+      status: ["running"],
+    });
+  });
+});
+
+describe("console, log and metrics of a container", () => {
+  it("types a line into the console", async () => {
+    const { host, orchestrator } = setup();
+
+    await host.containers.sendLine("c-1", "say hi");
+
+    expect(orchestrator.attach.send).toHaveBeenCalledWith("c-1", "say hi");
+  });
+
+  it("returns the end of the log with times as text", async () => {
+    const { host, docker } = setup();
+    pkg.tailLogs.mockResolvedValue([
+      { stream: "stdout", timestamp: new Date("2026-01-01T00:00:00.000Z"), message: "Done!" },
+      { stream: "stderr", timestamp: null, message: "no time" },
+    ]);
+
+    expect(await host.containers.tailLogs("c-1", 200)).toEqual([
+      { stream: "stdout", timestamp: "2026-01-01T00:00:00.000Z", message: "Done!" },
+      { stream: "stderr", timestamp: null, message: "no time" },
+    ]);
+    expect(pkg.tailLogs).toHaveBeenCalledWith(docker, "c-1", 200);
+  });
+
+  it.each([
+    [1_000_000_000, 5000],
+    [5000, 5000],
+    [0, 1],
+    [-3, 1],
+    [2.7, 2],
+    [Number.NaN, 200],
+    [Number.POSITIVE_INFINITY, 200],
+  ])("asks Docker for at most 5000 lines of the log (%s → %s)", async (asked, given) => {
+    const { host, docker } = setup();
+    pkg.tailLogs.mockResolvedValue([]);
+
+    await host.containers.tailLogs("c-1", asked);
+
+    expect(pkg.tailLogs).toHaveBeenCalledWith(docker, "c-1", given);
+  });
+
+  it("reads one metrics sample", async () => {
+    const { host } = setup();
+    pkg.getMetrics.mockResolvedValue({
+      containerId: "c-1",
+      timestamp: new Date(1_700_000_000_000),
+      cpu: { percent: 150, cores: 4, extra: 1 },
+      memory: { usedBytes: 1024, limitBytes: 4096, percent: 25 },
+      network: {},
+      blockIO: {},
+    });
+
+    expect(await host.containers.metrics("c-1")).toEqual({
+      time: 1_700_000_000_000,
+      cpu: { percent: 150, cores: 4 },
+      memory: { usedBytes: 1024, limitBytes: 4096, percent: 25 },
+    });
+  });
+
+  it("feeds a sink with metrics until stopped", async () => {
+    const { host } = setup();
+    const stream = Object.assign(new EventEmitter(), { stop: vi.fn() });
+    pkg.streamMetrics.mockResolvedValue(stream);
+    const sink = { onMetrics: vi.fn(), onError: vi.fn(), onEnd: vi.fn() };
+
+    const handle = await host.containers.followMetrics("c-1", sink);
+    stream.emit("data", {
+      timestamp: new Date(5),
+      cpu: { percent: 1, cores: 2 },
+      memory: { usedBytes: 3, limitBytes: 4, percent: 75 },
+    });
+    stream.emit("error", new Error("broken"));
+    stream.emit("end");
+    handle.stop();
+
+    // Delivered while the stream emits, not a tick later.
+    expect(sink.onMetrics).toHaveBeenCalledWith({
+      time: 5,
+      cpu: { percent: 1, cores: 2 },
+      memory: { usedBytes: 3, limitBytes: 4, percent: 75 },
+    });
+    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ message: "broken" }));
+    expect(sink.onEnd).toHaveBeenCalledTimes(1);
+    expect(stream.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports container events as plain data", async () => {
+    const { host, docker } = setup();
+    const subscription = Object.assign(new EventEmitter(), { unsubscribe: vi.fn() });
+    pkg.subscribeEvents.mockResolvedValue(subscription);
+    const sink = { onEvent: vi.fn(), onError: vi.fn() };
+
+    const handle = await host.containers.watchEvents(sink);
+    subscription.emit("event", {
+      type: "container",
+      action: "die",
+      actor: { id: "c-1", attributes: { exitCode: "1", "aethera.type": "minecraft" } },
+      timestamp: new Date(1_700_000_000_000),
+      raw: { timeNano: 1_700_000_000_000_000_001, status: "die" },
+    });
+    subscription.emit("error", new Error("dropped"));
+    handle.stop();
+
+    expect(pkg.subscribeEvents).toHaveBeenCalledWith(docker, { type: "container" });
+    expect(sink.onEvent).toHaveBeenCalledWith({
+      action: "die",
+      containerId: "c-1",
+      attributes: { exitCode: "1", "aethera.type": "minecraft" },
+      time: 1_700_000_000_000,
+      timeNano: 1_700_000_000_000_000_001,
+    });
+    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ message: "dropped" }));
+    expect(subscription.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start watching when Docker cannot be asked", async () => {
+    const { host } = setup();
+    pkg.subscribeEvents.mockRejectedValue(new Error("connect ENOENT /var/run/docker.sock"));
+
+    await expect(
+      host.containers.watchEvents({ onEvent: vi.fn(), onError: vi.fn() }),
+    ).rejects.toThrow("ENOENT");
+  });
+
+  it("pulls an image", async () => {
+    const { host, docker } = setup();
+
+    await host.containers.pullImage("itzg/minecraft-server:java21");
+
+    expect(pkg.pullImage).toHaveBeenCalledWith(docker, "itzg/minecraft-server:java21");
+  });
+});
+
+describe("is this port free on the host", () => {
+  const published = (id: string, name: string, port: number, type = "tcp") => ({
+    id,
+    name,
+    image: "x",
+    state: "running",
+    status: "Up",
+    ports: [{ privatePort: port, publicPort: port, type }],
+    created: 0,
+  });
+
+  it("is free when no container publishes it and nothing listens on it", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockResolvedValue([published("c-2", "other", 25570)]);
+    pkg.checkPortAvailable.mockResolvedValue(true);
+
+    expect(await host.ports.check(25565)).toEqual({ status: "free" });
+    expect(pkg.checkPortAvailable).toHaveBeenCalledWith(25565);
+  });
+
+  it("is taken when a container publishes it, and names the container", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockResolvedValue([published("c-2", "aethera-mc-proj-other", 25565)]);
+    pkg.checkPortAvailable.mockResolvedValue(true);
+
+    expect(await host.ports.check(25565)).toEqual({
+      status: "taken",
+      by: "container",
+      container: "aethera-mc-proj-other",
+    });
+  });
+
+  it("does not count the container that is to be ignored", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockResolvedValue([published("c-own", "aethera-mc-proj-mc", 25565)]);
+    pkg.checkPortAvailable.mockResolvedValue(true);
+
+    expect(await host.ports.check(25565, { ignoreContainerId: "c-own" })).toEqual({ status: "free" });
+  });
+
+  it("does not count a UDP port of the same number", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockResolvedValue([published("c-2", "voice", 25565, "udp")]);
+    pkg.checkPortAvailable.mockResolvedValue(true);
+
+    expect(await host.ports.check(25565)).toEqual({ status: "free" });
+  });
+
+  it("does not count a port a container only exposes without publishing it", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockResolvedValue([
+      { ...published("c-2", "internal", 25565), ports: [{ privatePort: 25565, type: "tcp" }] },
+    ]);
+    pkg.checkPortAvailable.mockResolvedValue(true);
+
+    expect(await host.ports.check(25565)).toEqual({ status: "free" });
+  });
+
+  it("is taken when something listens on it where the panel runs", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockResolvedValue([]);
+    pkg.checkPortAvailable.mockResolvedValue(false);
+
+    expect(await host.ports.check(3000)).toEqual({ status: "taken", by: "listener" });
+  });
+
+  it("is unknown, not free, when Docker cannot be asked", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    pkg.checkPortAvailable.mockResolvedValue(true);
+
+    expect(await host.ports.check(25565)).toEqual({
+      status: "unknown",
+      reason: "connect ECONNREFUSED",
+    });
+  });
+
+  it("is still taken when Docker cannot be asked but something listens on it", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    pkg.checkPortAvailable.mockResolvedValue(false);
+
+    expect(await host.ports.check(25565)).toEqual({ status: "taken", by: "listener" });
+  });
+
+  it.each([0, -1, 65536, 1.5, Number.NaN])("refuses %s as a port", async (port) => {
+    const { host } = setup();
+
+    await expect(host.ports.check(port)).rejects.toThrow("Not a port number");
+  });
+});
+
+describe("the server's folder and the host itself", () => {
+  it("creates, measures and removes the folder of the server it is given", async () => {
+    const { host, storage } = setup();
+
+    await host.serverDir.ensure(SERVER);
+    expect(await host.serverDir.size(SERVER)).toBe(4096);
+    await host.serverDir.remove(SERVER);
+
+    // A new server's folder never takes over one of the older naming; the
+    // others ask whether the server may use one.
+    expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc");
+    expect(storage.getServerDirSize).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
+    expect(storage.deleteServerDir).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
+  });
+
+  it("refuses a folder call for a server reference that is not one", async () => {
+    const { host, storage } = setup();
+
+    await expect(host.serverDir.remove({ ...SERVER, projectKey: ".." })).rejects.toMatchObject({
+      code: "INVALID_SERVER_REF",
+    });
+    expect(storage.deleteServerDir).not.toHaveBeenCalled();
+  });
+
+  it("says whether Docker answers, and how Docker is", async () => {
+    const { host, docker } = setup();
+
+    await expect(host.system.ping()).resolves.toBeUndefined();
+    expect(docker.ping).toHaveBeenCalled();
+    expect(await host.system.health()).toEqual({
+      daemon: "connected",
+      circuit: "closed",
+      activeStreams: 0,
+      pendingOperations: 0,
+    });
+  });
+
+  it("reports uptime and memory as numbers", async () => {
+    const { host } = setup();
+
+    expect(await host.system.uptimeSeconds()).toBeGreaterThan(0);
+    const memory = await host.system.memory();
+    expect(memory.total).toBeGreaterThan(0);
+    expect(memory.free).toBeGreaterThan(0);
+    expect(memory.free).toBeLessThanOrEqual(memory.total);
+  });
+
+  it("is the local host", () => {
+    expect(setup().host.id).toBe("local");
+  });
+});

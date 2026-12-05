@@ -148,6 +148,11 @@ export interface IServer extends Document {
    * Auto-detected from the resolved MC version; can be overridden manually.
    */
   javaVersion?: string;
+  /**
+   * The host the server is on. No value means the local host: the machine
+   * the panel runs on.
+   */
+  host?: string;
   containerId?: string;
   containerStatus?: string;
   crash?: IServerCrash;
@@ -174,6 +179,18 @@ export interface IServer extends Document {
    * "start immediately" tick, set for nearly every server, and is ignored.
    */
   startOnBoot: boolean;
+  /**
+   * Set while a backup is restored into the server (see server-restore):
+   * nothing starts the server meanwhile. Cleared when the restore ends, and
+   * when the panel starts.
+   */
+  restoringSince?: Date;
+  /**
+   * Set when the server is created: the values chosen then (`properties`)
+   * still have to go into server.properties, also over a file a restore put
+   * there before the first start. Cleared once they are written.
+   */
+  seedProperties?: boolean;
   access: IServerAccess[];
   createdAt: Date;
   updatedAt: Date;
@@ -291,6 +308,7 @@ const ServerSchema = new Schema<IServer>(
     additionalMods: { type: [AdditionalModSchema], default: [] },
     excludedPackMods: { type: [ExcludedPackModSchema], default: [] },
     javaVersion: { type: String },
+    host: { type: String },
     containerId: { type: String },
     containerStatus: { type: String },
     crash: { type: ServerCrashSchema },
@@ -307,6 +325,8 @@ const ServerSchema = new Schema<IServer>(
     },
     scheduledRestart: { type: ScheduledRestartSchema },
     startOnBoot: { type: Boolean, default: false },
+    restoringSince: { type: Date },
+    seedProperties: { type: Boolean },
     access: [ServerAccessSchema],
   },
   { timestamps: true },

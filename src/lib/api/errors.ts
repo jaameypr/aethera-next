@@ -1,3 +1,5 @@
+import { isHostError } from "@/host/errors";
+
 export class HttpError extends Error {
   public code?: string;
   constructor(
@@ -54,6 +56,13 @@ export function errorResponse(error: unknown) {
       body.latest = error.latest;
     }
     return Response.json(body, { status: error.statusCode });
+  }
+  // The request was fine; the host it is about could not be asked.
+  if (isHostError(error) && error.code === "HOST_UNREACHABLE") {
+    return Response.json({ error: error.message, code: error.code }, { status: 503 });
+  }
+  if (isHostError(error) && error.code === "TOO_LARGE") {
+    return Response.json({ error: error.message, code: error.code }, { status: 413 });
   }
   if (error instanceof Error && error.message) {
     console.error("Unhandled error:", error);

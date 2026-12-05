@@ -1,0 +1,38 @@
+/**
+ * How much the host hands over in one piece. What is larger is refused, or
+ * cut and said so, instead of being held in memory whole.
+ */
+
+/** A file read or written as text (the file manager's editor). */
+export const TEXT_FILE_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Characters of one line of a followed log; a longer line is cut and marked.
+ * Well above the 16 KB pieces Docker splits a long line into, which are joined.
+ */
+export const LOG_LINE_MAX_CHARS = 256 * 1024;
+
+/** File names a description of an archive lists at most. */
+export const ANALYSE_MAX_NAMES = 10_000;
+
+/** Lines of a container's log handed out at once, and the number taken when none is given. */
+export const LOG_TAIL_MAX_LINES = 5000;
+export const LOG_TAIL_DEFAULT_LINES = 200;
+
+/** A number of log lines as a host hands them out: a whole number from 1 to LOG_TAIL_MAX_LINES. */
+export function logTailLines(asked: unknown): number {
+  if (typeof asked !== "number" || !Number.isFinite(asked)) return LOG_TAIL_DEFAULT_LINES;
+  return Math.min(Math.max(Math.floor(asked), 1), LOG_TAIL_MAX_LINES);
+}
+
+/** An upload that arrives in pieces, when AETHERA_MAX_UPLOAD_BYTES does not say otherwise. */
+export const UPLOAD_MAX_BYTES_DEFAULT = 20 * 1024 * 1024 * 1024;
+
+/** The most an upload that arrives in pieces may hold: AETHERA_MAX_UPLOAD_BYTES, or 20 GiB. */
+export function uploadMaxBytes(): number {
+  const value = Number(process.env.AETHERA_MAX_UPLOAD_BYTES);
+  return Number.isSafeInteger(value) && value > 0 ? value : UPLOAD_MAX_BYTES_DEFAULT;
+}
+
+/** How long an upload that is not finished, or a file waiting for its server, is kept. */
+export const STAGED_MAX_AGE_MS = 24 * 60 * 60 * 1000;

@@ -1,10 +1,11 @@
 import "server-only";
 
-import { writeFile, unlink, mkdir } from "node:fs/promises";
-import path from "node:path";
 import { connectDB } from "@/lib/db/connection";
 import { UserFileModel, type IUserFile } from "@/lib/db/models/user-file";
-import { getUploadDir } from "@/lib/docker/storage";
+import { notFound } from "@/lib/api/errors";
+import { localUploadPath, panelStore, uploadName } from "@/lib/hosts";
+import { isHostError } from "@/host/errors";
+import { assertPlainName } from "@/host/paths";
 
 const EXPIRY_MS = 48 * 60 * 60 * 1000; // 48 hours
 
@@ -15,12 +16,11 @@ export async function uploadUserFile(
 ): Promise<IUserFile> {
   await connectDB();
 
-  const uploadDir = getUploadDir();
-  await mkdir(uploadDir, { recursive: true });
-
-  const storagePath = path.join(uploadDir, `${identifier}-${file.name}`);
-  const buffer = Buffer.from(await file.arrayBuffer());
-  await writeFile(storagePath, buffer);
+  // The file's name is whatever the sender says it is, and it becomes part of
+  // a file name on disk.
+  const name = `${identifier}-${assertPlainName(file.name)}`;
+  await panelStore().uploads.save(name, new Uint8Array(await file.arrayBuffer()));
+  const storagePath = localUploadPath(name);
 
   const expiresAt = new Date(Date.now() + EXPIRY_MS);
 
@@ -49,15 +49,28 @@ export async function getUserFile(fileId: string): Promise<IUserFile | null> {
   return UserFileModel.findById(fileId).lean<IUserFile>();
 }
 
+/** The bytes of an upload. Only a file of the upload directory is read. */
+export async function openUserFile(
+  file: Pick<IUserFile, "storagePath">,
+): Promise<ReadableStream<Uint8Array>> {
+  try {
+    return await panelStore().uploads.open(uploadName(file));
+  } catch (err) {
+    if (isHostError(err) && err.code === "NOT_FOUND") throw notFound("File not found");
+    throw err;
+  }
+}
+
 export async function deleteUserFile(fileId: string): Promise<void> {
   await connectDB();
   const doc = await UserFileModel.findById(fileId);
   if (!doc) return;
 
   try {
-    await unlink(doc.storagePath);
+    await panelStore().uploads.remove(uploadName(doc));
   } catch {
-    // file may already be gone (TTL expired or manually removed)
+    // The file may already be gone (TTL expired or manually removed), or the
+    // record names no file of the upload directory: then only the record goes.
   }
 
   await UserFileModel.findByIdAndDelete(fileId);

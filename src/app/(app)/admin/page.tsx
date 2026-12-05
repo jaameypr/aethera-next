@@ -1,12 +1,10 @@
-import os from "node:os";
 import { requireSession } from "@/lib/auth/guards";
 import { getUserById } from "@/lib/services/user.service";
 import { listAllRoles } from "@/lib/services/role.service";
 import { hasPermission } from "@/lib/permissions";
 import { redirect } from "next/navigation";
 import type { PermissionEntry } from "@/lib/api/types";
-import { getOrchestrator, getDockerClient } from "@/lib/docker/orchestrator";
-import { listContainers } from "@pruefertit/docker-orchestrator";
+import { getLocalHost } from "@/lib/hosts";
 import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 import { getServerT } from "@/lib/i18n/server";
 import { PageHeader } from "@/components/layout/page-header";
@@ -33,19 +31,15 @@ export default async function AdminDashboardPage() {
   // Gather system data server-side
   let dockerHealth = null;
   let containers: unknown[] = [];
+  const host = getLocalHost();
   try {
-    const [orch, docker] = await Promise.all([
-      getOrchestrator(),
-      getDockerClient(),
-    ]);
-    dockerHealth = orch.health();
-    containers = await listContainers(docker, true);
+    dockerHealth = await host.system.health();
+    containers = await host.containers.list({ all: true });
   } catch {
     // Docker may not be available in dev
   }
 
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
+  const { total: totalMem, free: freeMem } = await host.system.memory();
 
   const systemData = {
     docker: dockerHealth,

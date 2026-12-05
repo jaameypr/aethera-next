@@ -1,8 +1,7 @@
 import type { NextRequest } from "next/server";
-import { createReadStream } from "node:fs";
 import { withAuth } from "@/lib/auth/guards";
 import { errorResponse, forbidden, notFound } from "@/lib/api/errors";
-import { getUserFile, deleteUserFile } from "@/lib/services/user-file.service";
+import { getUserFile, deleteUserFile, openUserFile } from "@/lib/services/user-file.service";
 
 export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
   try {
@@ -10,21 +9,7 @@ export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
     if (!doc) throw notFound("File not found");
     if (doc.userId.toString() !== session.userId) throw forbidden();
 
-    const nodeStream = createReadStream(doc.storagePath);
-    const webStream = new ReadableStream({
-      start(controller) {
-        nodeStream.on("data", (chunk) =>
-          controller.enqueue(
-            typeof chunk === "string" ? Buffer.from(chunk) : chunk,
-          ),
-        );
-        nodeStream.on("end", () => controller.close());
-        nodeStream.on("error", (err) => controller.error(err));
-      },
-      cancel() {
-        nodeStream.destroy();
-      },
-    });
+    const webStream = await openUserFile(doc);
 
     return new Response(webStream, {
       headers: {

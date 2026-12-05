@@ -1,18 +1,9 @@
 import "server-only";
 
-import path from "node:path";
-import { lstat, readdir } from "node:fs/promises";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { resolveServerDataPath } from "@/lib/docker/storage";
-import {
-  NotAPlainFileError,
-  isRealFolderInside,
-  openInside,
-  readTextInside,
-  replaceText,
-  type OpenedFile,
-} from "@/lib/docker/contained-file";
+import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
+import { isVisibleName } from "@/host/paths";
 import { parseProperties } from "@/lib/minecraft/properties-file";
 import { badRequest, notFound } from "@/lib/api/errors";
 
@@ -35,8 +26,9 @@ import { badRequest, notFound } from "@/lib/api/errors";
  *
  * Mods and plugins write these folders. A link in them is never followed: a
  * linked folder is not listed, and a file that is a link, or lies behind
- * one, does not exist as far as this service is concerned (see
- * contained-file).
+ * one, does not exist as far as this service is concerned. The files are on
+ * the server's host, which is where that is made sure of (the host's text
+ * files).
  */
 
 const EXTENSIONS = new Set(["toml", "json", "json5", "yml", "yaml", "properties", "cfg", "conf", "ini"]);
@@ -50,9 +42,6 @@ const MAX_FILES_PER_GROUP = 40;
 const MAX_FILES_SCANNED = 3000;
 /** config/a/b/c/file */
 const MAX_CONFIG_SEGMENTS = 5;
-
-/** A file or folder name: not hidden, and nothing a path could be built from. */
-const SEGMENT = /^[^.\\/:*?"<>|\u0000-\u001f][^\\/:*?"<>|\u0000-\u001f]*$/;
 
 export interface ConfigFile {
   /** Inside the server's folder, with forward slashes */
@@ -79,7 +68,8 @@ export function isConfigFilePath(filePath: unknown): filePath is string {
   if (typeof filePath !== "string") return false;
 
   const segments = filePath.split("/");
-  if (segments.some((segment) => !SEGMENT.test(segment))) return false;
+  // Not hidden, and nothing a path could be built from.
+  if (segments.some((segment) => !isVisibleName(segment))) return false;
 
   const extension = extensionOf(segments[segments.length - 1]);
   if (segments.length === 1) return ROOT_EXTENSIONS.has(extension);
@@ -105,51 +95,14 @@ async function requireServer(serverId: string): Promise<IServer> {
 // Finding them
 // ---------------------------------------------------------------------------
 
-/** The configuration files in `folder`, and in the folders up to `depth` levels below it. */
-async function filesIn(
-  root: string,
-  folder: string,
-  depth: number,
-  budget: { left: number },
-): Promise<ConfigFile[]> {
-  const segments = folder ? folder.split("/") : [];
-  // "config" or "plugins" may be a link to anywhere on the host.
-  if (!(await isRealFolderInside(root, segments))) return [];
-
-  let entries;
-  try {
-    entries = await readdir(path.join(root, ...segments), { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  const found: ConfigFile[] = [];
-  for (const entry of entries) {
-    if (budget.left <= 0) break;
-    if (entry.isSymbolicLink() || !SEGMENT.test(entry.name)) continue;
-
-    const child = folder ? `${folder}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) {
-      if (depth > 0) found.push(...(await filesIn(root, child, depth - 1, budget)));
-    } else if (entry.isFile() && isConfigFilePath(child)) {
-      budget.left -= 1;
-      try {
-        const { size } = await lstat(path.join(root, ...child.split("/")));
-        if (size <= MAX_BYTES) found.push({ path: child, size });
-      } catch {
-        // gone in the meantime
-      }
-    }
-  }
-  return found;
-}
-
 /** The folder of the world, from server.properties ("world" unless set). */
-async function worldFolder(root: string): Promise<string> {
+async function worldFolder(host: Host, ref: ServerRef): Promise<string> {
   try {
-    const text = await readTextInside(root, ["server.properties"]);
-    const name = text && parseProperties(text).find((entry) => entry.key === "level-name")?.value;
-    if (name && SEGMENT.test(name)) return name;
+    const read = await host.textFiles.read(ref, "server.properties");
+    const name =
+      read.status === "ok" &&
+      parseProperties(read.content).find((entry) => entry.key === "level-name")?.value;
+    if (name && isVisibleName(name)) return name;
   } catch {
     // not a file the panel reads
   }
@@ -174,15 +127,42 @@ function ownerOf(filePath: string): Pick<ConfigFileGroup, "kind" | "name"> {
 
 export async function listConfigFiles(serverId: string): Promise<ConfigFileGroup[]> {
   const server = await requireServer(serverId);
-  const root = await resolveServerDataPath(server.projectKey, server.identifier);
-  const budget = { left: MAX_FILES_SCANNED };
+  const host = hostFor(server);
+  const ref = serverRef(server);
 
-  const found = [
-    ...(await filesIn(root, "", 0, budget)),
-    ...(await filesIn(root, "config", MAX_CONFIG_SEGMENTS - 2, budget)),
-    ...(await filesIn(root, `${await worldFolder(root)}/serverconfig`, 0, budget)),
-    ...(await filesIn(root, "plugins", 2, budget)),
-  ];
+  let left = MAX_FILES_SCANNED;
+  const found: ConfigFile[] = [];
+
+  /** The configuration files in `folder`, and in the folders up to `depth` levels below it. */
+  const scan = async (
+    folder: string,
+    depth: number,
+    extensions: ReadonlySet<string>,
+    skipTopLevel = false,
+  ) => {
+    if (left <= 0) return;
+    const result = await host.textFiles.find(ref, {
+      folder,
+      depth,
+      extensions: [...extensions],
+      skipTopLevel,
+      maxBytes: MAX_BYTES,
+      limit: left,
+    });
+    left -= result.counted;
+    for (const file of result.files) {
+      // What a host lists is taken as a claim, not as checked.
+      if (isConfigFilePath(file.path) && Number.isFinite(file.size) && file.size <= MAX_BYTES) {
+        found.push({ path: file.path, size: file.size });
+      }
+    }
+  };
+
+  await scan("", 0, ROOT_EXTENSIONS);
+  await scan("config", MAX_CONFIG_SEGMENTS - 2, EXTENSIONS);
+  await scan(`${await worldFolder(host, ref)}/serverconfig`, 0, EXTENSIONS);
+  // plugins/<Plugin>/...: a file directly in "plugins" is the plugin itself.
+  await scan("plugins", 2, EXTENSIONS, true);
 
   const groups = new Map<string, ConfigFileGroup>();
   for (const file of found) {
@@ -215,40 +195,23 @@ export async function listConfigFiles(serverId: string): Promise<ConfigFileGroup
 // Reading and writing one
 // ---------------------------------------------------------------------------
 
-/** Opens one of the server's configuration files. The caller closes it. */
-async function locate(serverId: string, filePath: unknown, access: "read" | "write") {
-  if (!isConfigFilePath(filePath)) throw badRequest("Not a configuration file");
-
-  const server = await requireServer(serverId);
-  const root = await resolveServerDataPath(server.projectKey, server.identifier);
-
-  let opened: OpenedFile | null;
-  try {
-    opened = await openInside(root, filePath.split("/"), access);
-  } catch (err) {
-    // A link may point anywhere on the host: here it is no file at all.
-    if (!(err instanceof NotAPlainFileError)) throw err;
-    opened = null;
-  }
-  if (!opened) throw notFound("File not found");
-
-  if (opened.size > MAX_BYTES) {
-    await opened.handle.close();
-    throw badRequest("The file is too large to edit here");
-  }
-  return { server, handle: opened.handle };
-}
+const TOO_LARGE = "The file is too large to edit here";
 
 export async function readConfigFile(
   serverId: string,
   filePath: unknown,
 ): Promise<{ content: string }> {
-  const { handle } = await locate(serverId, filePath, "read");
-  try {
-    return { content: await handle.readFile("utf-8") };
-  } finally {
-    await handle.close();
-  }
+  if (!isConfigFilePath(filePath)) throw badRequest("Not a configuration file");
+
+  const server = await requireServer(serverId);
+  const read = await hostFor(server).textFiles.read(serverRef(server), filePath, {
+    maxBytes: MAX_BYTES,
+  });
+
+  if (read.status === "too-large") throw badRequest(TOO_LARGE);
+  // A link may point anywhere on the host: here it is no file at all.
+  if (read.status !== "ok") throw notFound("File not found");
+  return { content: read.content };
 }
 
 export async function writeConfigFile(
@@ -260,13 +223,15 @@ export async function writeConfigFile(
   if (Buffer.byteLength(content, "utf-8") > MAX_BYTES) {
     throw badRequest("The text is too large for a configuration file");
   }
+  if (!isConfigFilePath(filePath)) throw badRequest("Not a configuration file");
 
-  const { server, handle } = await locate(serverId, filePath, "write");
-  try {
-    await replaceText(handle, content);
-  } finally {
-    await handle.close();
-  }
+  const server = await requireServer(serverId);
+  const written = await hostFor(server).textFiles.write(serverRef(server), filePath, content, {
+    maxBytes: MAX_BYTES,
+  });
+
+  if (written.status === "too-large") throw badRequest(TOO_LARGE);
+  if (written.status !== "ok") throw notFound("File not found");
 
   // Most mods and plugins read their files once, when the server starts.
   const restartNeeded = isUp(server.status);

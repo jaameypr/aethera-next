@@ -1,9 +1,8 @@
 import type { NextRequest } from "next/server";
 import { verifyAccessToken } from "@/lib/auth/jwt";
 import { getServer } from "@/lib/services/server.service";
-import { getDockerClient } from "@/lib/docker/orchestrator";
+import { hostFor } from "@/lib/hosts";
 import { canAccessServer } from "@/lib/services/server-access";
-import { getMetrics } from "@pruefertit/docker-orchestrator";
 
 export const dynamic = "force-dynamic";
 
@@ -38,13 +37,12 @@ export async function GET(
     return Response.json({ error: "Server is not running" }, { status: 400 });
   }
 
-  const docker = await getDockerClient();
   const containerId = server.containerId;
 
   try {
-    const metrics = await getMetrics(docker, containerId);
+    const metrics = await hostFor(server).containers.metrics(containerId);
     return Response.json({
-      ts: metrics.timestamp.toISOString(),
+      ts: new Date(metrics.time).toISOString(),
       cpu: metrics.cpu.percent,
       ramUsed: metrics.memory.usedBytes,
       ramLimit: metrics.memory.limitBytes,

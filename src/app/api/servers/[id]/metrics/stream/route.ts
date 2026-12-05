@@ -4,6 +4,7 @@ import { getServer } from "@/lib/services/server.service";
 import { canAccessServer } from "@/lib/services/server-access";
 import { sseResponse } from "@/lib/api/sse";
 import { subscribeMetrics } from "@/lib/docker/metrics-hub";
+import { hostFor } from "@/lib/hosts";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,7 @@ export const GET = withAuth(async (req: NextRequest, { session, params }) => {
         },
       },
       cpuLimit,
+      hostFor(server),
     );
     channel.onClose(unsubscribe);
     channel.send("history", history);

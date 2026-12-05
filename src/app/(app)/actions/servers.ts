@@ -454,9 +454,12 @@ export async function lookupPackModAction(data: {
 // ---------------------------------------------------------------------------
 
 export async function checkPortAction(data: {
+  projectKey: string;
   port: number;
 }): Promise<boolean> {
-  await requireSession();
+  const session = await requireSession();
+  // Answered only for someone who may create a server in the project.
+  await assertProjectAdmin(data.projectKey, session.userId);
 
   try {
     return await isPortAvailable(data.port);

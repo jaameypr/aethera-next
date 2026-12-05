@@ -8,14 +8,10 @@
 
 export type ServerStatus = "stopped" | "starting" | "running" | "stopping" | "error";
 
-/** Crashes in a row after which the panel stops the server. */
-export const CRASH_LOOP_LIMIT = 3;
+import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/host/rules/crash";
 
-/**
- * Two crashes belong to the same row if the second follows within this time.
- * Long enough for a large modpack to boot and fail again.
- */
-export const CRASH_STREAK_GAP_MS = 15 * 60_000;
+// The crash rule itself is host code: a host acting on its own applies it too.
+export { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS };
 
 /** What Docker says about a server's container. */
 export type ContainerObservation =
