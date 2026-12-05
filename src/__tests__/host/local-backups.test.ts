@@ -1,0 +1,483 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createGunzip, createGzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+import tar from "tar-stream";
+import { createLocalHost } from "@/host/local";
+import type { BackupProgress, Host, ServerRef } from "@/host/types";
+
+// The local host's backups on throwaway data and backup directories: an
+// archive is named by where it is inside the backup directory, and nothing
+// outside that directory or the server's folder is ever touched.
+
+const SCRIPT = path.resolve(__dirname, "../../../scripts/backup-worker.js");
+
+let root: string;
+let dataDir: string;
+let backupDir: string;
+let host: Host;
+let counter = 0;
+let workerScriptBefore: string | undefined;
+
+beforeAll(async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "aethera-host-backups-"));
+  dataDir = path.join(root, "run");
+  backupDir = path.join(root, "backup");
+  await mkdir(dataDir, { recursive: true });
+
+  const dirOf = (projectKey: string, identifier: string) =>
+    path.join(dataDir, `${projectKey}-${identifier}`);
+
+  host = createLocalHost({
+    docker: {} as never,
+    storage: {
+      getDataDir: () => dataDir,
+      getBackupDir: () => backupDir,
+      getUploadDir: () => path.join(root, "upload"),
+      getServerDataPath: dirOf,
+      resolveServerDataPath: async (projectKey, identifier) => dirOf(projectKey, identifier),
+      ensureServerDir: async () => {},
+      deleteServerDir: async () => {},
+      getServerDirSize: async () => 0,
+    },
+  });
+
+  workerScriptBefore = process.env.AETHERA_WORKER_SCRIPT;
+  process.env.AETHERA_WORKER_SCRIPT = SCRIPT;
+});
+
+afterAll(async () => {
+  if (workerScriptBefore === undefined) delete process.env.AETHERA_WORKER_SCRIPT;
+  else process.env.AETHERA_WORKER_SCRIPT = workerScriptBefore;
+  await rm(root, { recursive: true, force: true });
+});
+
+async function seedServer(files: Record<string, string>) {
+  const n = ++counter;
+  const server: ServerRef = {
+    id: `65f0000000000000000001${String(n).padStart(2, "0")}`,
+    projectKey: "proj",
+    identifier: `mc-${n}`,
+  };
+  const dir = path.join(dataDir, `proj-${server.identifier}`);
+  await mkdir(dir, { recursive: true });
+  for (const [file, content] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await writeFile(path.join(dir, file), content, "utf-8");
+  }
+  return {
+    server,
+    dir,
+    content: (file: string) => readFile(path.join(dir, file), "utf-8"),
+    exists: (file: string) => exists(path.join(dir, file)),
+  };
+}
+
+function exists(file: string): Promise<boolean> {
+  return stat(file).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function writeTarGz(file: string, entries: Record<string, string>): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const pack = tar.pack();
+  for (const [name, content] of Object.entries(entries)) pack.entry({ name }, content);
+  pack.finalize();
+  await pipeline(pack, createGzip(), createWriteStream(file));
+}
+
+async function readTarGz(file: string): Promise<Record<string, string>> {
+  const entries: Record<string, string> = {};
+  await new Promise<void>((resolve, reject) => {
+    const extract = tar.extract();
+    extract.on("entry", (header, stream, next) => {
+      const chunks: Buffer[] = [];
+      stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+      stream.on("end", () => {
+        if (header.type === "file") entries[header.name] = Buffer.concat(chunks).toString("utf-8");
+        next();
+      });
+    });
+    extract.on("finish", resolve);
+    extract.on("error", reject);
+    createReadStream(file).pipe(createGunzip()).pipe(extract);
+  });
+  return entries;
+}
+
+async function codeOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (err) {
+    return (err as { code?: unknown }).code;
+  }
+  return "nothing thrown";
+}
+
+/** A file outside the backup directory, and the ways one might try to name it. */
+async function outsideArchive() {
+  const file = path.join(root, `outside-${++counter}.tar.gz`);
+  await writeTarGz(file, { "world/level.dat": "theirs" });
+  return {
+    file,
+    names: [`../${path.basename(file)}`, `x/../../${path.basename(file)}`, file],
+  };
+}
+
+describe("a backup the host creates", () => {
+  it("is an archive in the server's backup folder, named by where it is", async () => {
+    const s = await seedServer({
+      "world/level.dat": "level",
+      "server.properties": "motd=Hi",
+      "config/a.toml": "a = 1",
+      "mods/a.jar": "mod",
+    });
+
+    const archive = await host.backups.create(s.server, {
+      filename: "one.tar.gz",
+      components: ["world", "config"],
+    });
+
+    const file = path.join(backupDir, s.server.id, "one.tar.gz");
+    expect(archive).toEqual({
+      location: `${s.server.id}/one.tar.gz`,
+      size: (await stat(file)).size,
+    });
+    // Forward slashes in the archive, on every system.
+    expect(await readTarGz(file)).toEqual({
+      "world/level.dat": "level",
+      "server.properties": "motd=Hi",
+      "config/a.toml": "a = 1",
+    });
+  });
+
+  it.each(["../escaped.tar.gz", "a/b.tar.gz", "..", ""])(
+    "cannot be given the file name %j",
+    async (filename) => {
+      const s = await seedServer({ "world/level.dat": "level" });
+
+      expect(await codeOf(host.backups.create(s.server, { filename, components: ["world"] }))).toBe(
+        "INVALID_NAME",
+      );
+      expect(await exists(path.join(backupDir, "escaped.tar.gz"))).toBe(false);
+    },
+  );
+
+  it("is refused for a server reference that is not made of plain names", async () => {
+    const s = await seedServer({ "world/level.dat": "level" });
+
+    for (const server of [
+      { ...s.server, id: "../outside" },
+      { ...s.server, projectKey: ".." },
+      { ...s.server, identifier: "a/b" },
+    ]) {
+      expect(
+        await codeOf(host.backups.create(server, { filename: "x.tar.gz", components: ["world"] })),
+      ).toBe("INVALID_SERVER_REF");
+    }
+    expect(await exists(path.join(root, "outside"))).toBe(false);
+  });
+
+  it("holds only components the host knows", async () => {
+    const s = await seedServer({ "world/level.dat": "level" });
+
+    expect(
+      await codeOf(
+        host.backups.create(s.server, {
+          filename: "x.tar.gz",
+          components: ["world", "../../etc" as never],
+        }),
+      ),
+    ).toBe("INVALID_NAME");
+  });
+});
+
+describe("an archive in the backup directory", () => {
+  it("is restored into the server's folder, whole or by component", async () => {
+    const s = await seedServer({ "world/level.dat": "new" });
+    const location = `${s.server.id}/r.tar.gz`;
+    await writeTarGz(path.join(backupDir, location), {
+      "world/level.dat": "old",
+      "mods/a.jar": "mod",
+    });
+
+    await host.backups.restore(s.server, location, ["world"]);
+    expect(await s.content("world/level.dat")).toBe("old");
+    expect(await s.exists("mods/a.jar")).toBe(false);
+
+    await host.backups.restore(s.server, location);
+    expect(await s.content("mods/a.jar")).toBe("mod");
+  });
+
+  it("is described, measured and read in pieces", async () => {
+    const location = "imports/described.tar.gz";
+    const file = path.join(backupDir, location);
+    await writeTarGz(file, { "world/level.dat": "12345", "plugins/a.jar": "123", "eula.txt": "1" });
+    const bytes = await readFile(file);
+
+    expect(await host.backups.analyse(location)).toEqual({
+      components: {
+        world: ["world/level.dat"],
+        config: [],
+        mods: [],
+        plugins: ["plugins/a.jar"],
+        datapacks: [],
+      },
+      totalFiles: 3,
+      totalSize: 9,
+    });
+    expect(await host.backups.size(location)).toBe(bytes.length);
+
+    const first = await host.backups.read(location, 0, 10);
+    const rest = await host.backups.read(location, 10, bytes.length);
+    expect(Buffer.from(first)).toEqual(bytes.subarray(0, 10));
+    expect(Buffer.from(rest)).toEqual(bytes.subarray(10));
+  });
+
+  it("is removed, and removing what is gone is not an error", async () => {
+    const location = "imports/gone.tar.gz";
+    await writeTarGz(path.join(backupDir, location), { "world/level.dat": "x" });
+
+    await host.backups.remove(location);
+    await host.backups.remove(location);
+
+    expect(await exists(path.join(backupDir, location))).toBe(false);
+    expect(await host.backups.size(location)).toBeNull();
+  });
+
+  it("is the only kind of file a call can name", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    const outside = await outsideArchive();
+
+    for (const name of outside.names) {
+      expect(await codeOf(host.backups.restore(s.server, name))).toBe("OUTSIDE_SERVER_DIR");
+      expect(await codeOf(host.backups.remove(name))).toBe("OUTSIDE_SERVER_DIR");
+      expect(await codeOf(host.backups.analyse(name))).toBe("OUTSIDE_SERVER_DIR");
+      expect(await codeOf(host.backups.size(name))).toBe("OUTSIDE_SERVER_DIR");
+      expect(await codeOf(host.backups.read(name, 0, 10))).toBe("OUTSIDE_SERVER_DIR");
+    }
+
+    expect(await s.content("world/level.dat")).toBe("mine");
+    expect(await exists(outside.file)).toBe(true);
+  });
+
+  it("cannot be the backup directory itself", async () => {
+    await mkdir(backupDir, { recursive: true });
+
+    for (const name of ["", ".", "imports/.."]) {
+      expect(await codeOf(host.backups.remove(name))).toBe("OUTSIDE_SERVER_DIR");
+    }
+    expect(await exists(backupDir)).toBe(true);
+  });
+});
+
+describe("an archive that is uploaded", () => {
+  const UPLOAD = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+  it("arrives in pieces: the first starts the file, the others are added", async () => {
+    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([1, 2, 3]));
+    const second = await host.backups.stageChunk(UPLOAD, 1, new Uint8Array([4, 5]));
+
+    expect(second).toEqual({ staged: `imports/upload-${UPLOAD}.tmp` });
+    expect(await host.backups.stagedUpload(UPLOAD)).toEqual({
+      staged: `imports/upload-${UPLOAD}.tmp`,
+      size: 5,
+    });
+
+    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([9]));
+    expect([...(await readFile(path.join(backupDir, "imports", `upload-${UPLOAD}.tmp`)))]).toEqual([9]);
+  });
+
+  it("is unknown before its first piece", async () => {
+    expect(await host.backups.stagedUpload("11111111-2222-3333-4444-555555555555")).toBeNull();
+  });
+
+  it.each(["../../evil", "not-a-uuid", "0f8fad5b-d9cb-469f-a165-70867728950e/../x", ""])(
+    "cannot be given the id %j",
+    async (id) => {
+      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(1)))).toBe("INVALID_NAME");
+      expect(await codeOf(host.backups.stagedUpload(id))).toBe("INVALID_NAME");
+    },
+  );
+
+  it("can arrive as one stream, under a name the host chooses", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3]));
+        controller.close();
+      },
+    });
+
+    const { staged } = await host.backups.stageStream(stream);
+
+    expect(staged).toMatch(/^imports\/download-\d+-[a-z0-9]+$/);
+    expect([...(await readFile(path.join(backupDir, staged)))]).toEqual([1, 2, 3]);
+  });
+
+  it("is taken into the import folder as a backup, a .zip as a .tar.gz", async () => {
+    const staged = `imports/upload-${UPLOAD}.tmp`;
+    await writeTarGz(path.join(backupDir, staged), { "world/level.dat": "level" });
+
+    const imported = await host.backups.importArchive(staged, "../My World.tar.gz");
+
+    expect(imported.storedFilename).toBe("My World.tar.gz");
+    expect(imported.location).toMatch(/^imports\/\d+-My World\.tar\.gz$/);
+    expect(imported.components).toEqual(["world"]);
+    expect(imported.size).toBe((await stat(path.join(backupDir, imported.location))).size);
+    expect(await exists(path.join(backupDir, staged))).toBe(false);
+  });
+
+  it("is only taken from the import folder", async () => {
+    const outside = await outsideArchive();
+    const other = "65f000000000000000000001/other.tar.gz";
+    await writeTarGz(path.join(backupDir, other), { "world/level.dat": "x" });
+
+    for (const name of [...outside.names, other, "imports", "imports/.."]) {
+      await expect(host.backups.importArchive(name, "x.tar.gz")).rejects.toThrow(
+        /outside the import directory/,
+      );
+    }
+    expect(await exists(outside.file)).toBe(true);
+    expect(await exists(path.join(backupDir, other))).toBe(true);
+  });
+});
+
+describe("a backup job in a process of its own", () => {
+  it("creates a backup, says how far it is, and hands back where the archive is", async () => {
+    const s = await seedServer({ "world/level.dat": "level", "server.properties": "motd=Hi" });
+    const progress: BackupProgress[] = [];
+
+    const result = await host.backups.runJob(
+      {
+        type: "backup:create",
+        server: s.server,
+        filename: "job.tar.gz",
+        components: ["world", "config"],
+      },
+      { onProgress: (p) => progress.push(p) },
+    );
+
+    const file = path.join(backupDir, s.server.id, "job.tar.gz");
+    expect(result).toEqual({
+      type: "backup:create",
+      location: `${s.server.id}/job.tar.gz`,
+      size: (await stat(file)).size,
+    });
+    expect(progress.length).toBeGreaterThan(0);
+    expect(progress[0]).toEqual({ percent: 5, message: "Building archive…" });
+    expect(await readTarGz(file)).toEqual({
+      "world/level.dat": "level",
+      "server.properties": "motd=Hi",
+    });
+  });
+
+  it("restores and imports", async () => {
+    const s = await seedServer({});
+    const staged = "imports/upload-job.tmp";
+    await writeTarGz(path.join(backupDir, staged), { "world/level.dat": "imported" });
+
+    const imported = await host.backups.runJob({
+      type: "backup:import",
+      staged,
+      filename: "job-import.tar.gz",
+    });
+    if (imported.type !== "backup:import") throw new Error("wrong kind of result");
+    expect(imported.storedFilename).toBe("job-import.tar.gz");
+    expect(imported.components).toEqual(["world"]);
+
+    const restored = await host.backups.runJob({
+      type: "backup:restore",
+      server: s.server,
+      location: imported.location,
+      components: ["world"],
+    });
+    expect(restored).toEqual({ type: "backup:restore" });
+    expect(await s.content("world/level.dat")).toBe("imported");
+  });
+
+  it("fails with what the worker says went wrong", async () => {
+    const s = await seedServer({});
+
+    await expect(
+      host.backups.runJob({
+        type: "backup:restore",
+        server: s.server,
+        location: "../outside.tar.gz",
+        components: ["world"],
+      }),
+    ).rejects.toThrow("Backup is outside the backup directory");
+  });
+
+  it("fails when the worker script is not where the host was told", async () => {
+    const before = process.env.AETHERA_WORKER_SCRIPT;
+    process.env.AETHERA_WORKER_SCRIPT = path.join(root, "no-such-worker.js");
+    try {
+      await expect(
+        host.backups.runJob({ type: "backup:import", staged: "imports/x.tmp", filename: "x.tar.gz" }),
+      ).rejects.toThrow();
+    } finally {
+      process.env.AETHERA_WORKER_SCRIPT = before;
+    }
+  });
+
+  it("fails when the host was not told where the worker script is", async () => {
+    const before = process.env.AETHERA_WORKER_SCRIPT;
+    delete process.env.AETHERA_WORKER_SCRIPT;
+    try {
+      await expect(
+        host.backups.runJob({ type: "backup:import", staged: "imports/x.tmp", filename: "x.tar.gz" }),
+      ).rejects.toThrow(/AETHERA_WORKER_SCRIPT/);
+    } finally {
+      process.env.AETHERA_WORKER_SCRIPT = before;
+    }
+  });
+
+  it.each([
+    '/app/x"; touch /tmp/pwned; ".js',
+    "/app/$(touch pwned).js",
+    "/app/`touch pwned`.js",
+    "/app/a\nb.js",
+  ])(
+    "does not start a worker script named %j",
+    async (script) => {
+      const before = process.env.AETHERA_WORKER_SCRIPT;
+      process.env.AETHERA_WORKER_SCRIPT = script;
+      try {
+        await expect(
+          host.backups.runJob({ type: "backup:import", staged: "imports/x.tmp", filename: "x.tar.gz" }),
+        ).rejects.toThrow(/must be a plain path/);
+      } finally {
+        process.env.AETHERA_WORKER_SCRIPT = before;
+      }
+    },
+  );
+
+  it("leaves nothing behind in the import folder but what was asked for", async () => {
+    const names = await readdir(path.join(backupDir, "imports"));
+    expect(names.some((name) => name.includes(".."))).toBe(false);
+  });
+});
+
+describe("where a server's folder is", () => {
+  it("is told with its name inside the data directory and whether it is there", async () => {
+    const s = await seedServer({ "world/level.dat": "x" });
+
+    expect(await host.serverDir.locate(s.server)).toEqual({
+      path: s.dir,
+      folder: `proj-${s.server.identifier}`,
+      exists: true,
+    });
+    expect(
+      await host.serverDir.locate({ ...s.server, identifier: "never-started" }),
+    ).toMatchObject({ folder: "proj-never-started", exists: false });
+    expect(await codeOf(host.serverDir.locate({ ...s.server, identifier: ".." }))).toBe(
+      "INVALID_SERVER_REF",
+    );
+  });
+});

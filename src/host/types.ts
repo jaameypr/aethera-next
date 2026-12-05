@@ -221,6 +221,12 @@ export interface HostServerDir {
   /** Bytes in the folder. 0 if there is none. */
   size(server: ServerRef): Promise<number>;
   remove(server: ServerRef): Promise<void>;
+  /**
+   * Where the folder is on the host's disk and whether it is there. `folder`
+   * is its name inside the host's data directory. For a program on the same
+   * machine that is handed the data directory, and for messages.
+   */
+  locate(server: ServerRef): Promise<{ path: string; folder: string; exists: boolean }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -403,12 +409,19 @@ export interface HostBackups {
    */
   importArchive(staged: string, filename: string): Promise<ImportedArchive>;
   /**
+   * One piece of an archive that is uploaded in pieces. Piece 0 starts the
+   * file anew, every other one is added to its end. `uploadId` is a UUID.
+   */
+  stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<{ staged: string }>;
+  /** The upload as far as it has arrived, or null if there is none. */
+  stagedUpload(uploadId: string): Promise<{ staged: string; size: number } | null>;
+  /** Stores a whole archive that arrives as one stream, under a name of the host's choosing. */
+  stageStream(stream: ReadableStream<Uint8Array>): Promise<{ staged: string }>;
+  /**
    * Runs one operation in a process of its own and reports how far it is.
    * Rejects with the operation's error.
    */
   runJob(job: BackupJob, sink?: { onProgress(progress: BackupProgress): void }): Promise<BackupJobResult>;
-  /** Where a location is on this host's disk. For what must hand a real path to another program on the same machine. */
-  describe(location: string): Promise<{ path: string }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -445,5 +458,6 @@ export interface Host {
   files: HostFiles;
   textFiles: HostTextFiles;
   addons: HostAddons;
+  backups: HostBackups;
   system: HostSystem;
 }

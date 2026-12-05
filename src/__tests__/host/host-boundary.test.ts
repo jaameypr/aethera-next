@@ -9,6 +9,8 @@ import { importsOf, packageOf, sourceFiles } from "./imports";
 
 const REPO = path.resolve(__dirname, "..", "..", "..");
 const HOST_DIR = path.join(REPO, "src", "host");
+/** Host code that is not in the host directory: a plain script, started as a process of its own. */
+const WORKER_SCRIPT = path.join(REPO, "scripts", "backup-worker.js");
 
 /** Packages host code may use. Each one ends up in the runner. */
 const ALLOWED_PACKAGES = new Set([
@@ -21,6 +23,8 @@ const ALLOWED_PACKAGES = new Set([
 function allowed(specifier: string, file: string): boolean {
   if (specifier.startsWith("node:")) return true;
   if (specifier.startsWith(".")) {
+    // The worker script stands alone: it is copied into the image by itself.
+    if (file === WORKER_SCRIPT) return false;
     const inside = path.relative(HOST_DIR, path.resolve(path.dirname(file), specifier));
     return !inside.startsWith("..") && !path.isAbsolute(inside);
   }
@@ -70,9 +74,7 @@ describe("the import reader of the boundary tests", () => {
 });
 
 describe("host code", () => {
-  // scripts/backup-worker.js joins this list once it no longer writes the
-  // database itself.
-  const files = sourceFiles(HOST_DIR);
+  const files = [...sourceFiles(HOST_DIR), WORKER_SCRIPT];
 
   it("exists", () => {
     expect(files.length).toBeGreaterThan(5);
@@ -94,6 +96,16 @@ describe("host code", () => {
     "../lib/db/connection",
   ])("may not import %s", (specifier) => {
     expect(allowed(specifier, path.join(HOST_DIR, "index.ts"))).toBe(false);
+  });
+
+  it("has the backup worker among its files, which knows no database", () => {
+    const imports = importsOf(readFileSync(WORKER_SCRIPT, "utf-8"));
+
+    expect(imports).toContain("tar-stream");
+    expect(imports).not.toContain("mongoose");
+    expect(allowed("mongoose", WORKER_SCRIPT)).toBe(false);
+    expect(allowed("../src/host/paths", WORKER_SCRIPT)).toBe(false);
+    expect(allowed("node:fs/promises", WORKER_SCRIPT)).toBe(true);
   });
 
   it.each(["node:fs", "./types", "./local/files", "archiver", "@pruefertit/docker-orchestrator"])(

@@ -1,11 +1,5 @@
 import "server-only";
 
-import { createWriteStream } from "node:fs";
-import { stat } from "node:fs/promises";
-import { mkdir } from "node:fs/promises";
-import path from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { connectDB } from "@/lib/db/connection";
 import { InstalledModuleModel } from "@/lib/db/models/installed-module";
 
@@ -45,10 +39,12 @@ export interface PaperviewShareResult {
 
 /**
  * Upload a backup file to Paperview using chunked uploads.
- * Streams from disk in 5 MB chunks — safe for multi-GB files.
+ * Reads it in 5 MB chunks — safe for multi-GB files. The archive is on a
+ * host: `read` hands over a piece of it, `size` is its length.
  */
 export async function uploadBackupToShare(opts: {
-  filePath: string;
+  size: number;
+  read: (offset: number, length: number) => Promise<Uint8Array>;
   filename: string;
   title: string;
   description?: string;
@@ -57,8 +53,7 @@ export async function uploadBackupToShare(opts: {
   const { internalUrl, apiKey } = await getPaperviewConfig();
 
   const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB
-  const fileStats = await stat(opts.filePath);
-  const totalSize = fileStats.size;
+  const totalSize = opts.size;
   const totalChunks = Math.ceil(totalSize / CHUNK_SIZE);
   const uploadId = crypto.randomUUID();
 
@@ -71,7 +66,11 @@ export async function uploadBackupToShare(opts: {
     const start = i * CHUNK_SIZE;
     const end = Math.min(start + CHUNK_SIZE, totalSize);
 
-    const chunkBuf = await readFileChunk(opts.filePath, start, end);
+    const piece = await opts.read(start, end - start);
+    const chunkBuf = piece.buffer.slice(
+      piece.byteOffset,
+      piece.byteOffset + piece.byteLength,
+    ) as ArrayBuffer;
 
     const res = await fetch(`${internalUrl}/api/upload/chunk`, {
       method: "POST",
@@ -140,24 +139,6 @@ export async function uploadBackupToShare(opts: {
   };
 }
 
-/** Read a specific byte range from a file into an ArrayBuffer */
-async function readFileChunk(
-  filePath: string,
-  start: number,
-  end: number,
-): Promise<ArrayBuffer> {
-  const { open } = await import("node:fs/promises");
-  const fh = await open(filePath, "r");
-  try {
-    const length = end - start;
-    const buf = Buffer.alloc(length);
-    await fh.read(buf, 0, length, start);
-    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-  } finally {
-    await fh.close();
-  }
-}
-
 /**
  * List shares from Paperview (backups uploaded by Aethera).
  */
@@ -187,13 +168,13 @@ export async function listShares(): Promise<
 }
 
 /**
- * Download a file from a Paperview share URL directly to disk.
- * Streams the response — safe for multi-GB files.
+ * Download a file from a Paperview share URL.
+ * Hands back the response as a stream — safe for multi-GB files. Whoever
+ * asked puts it where it belongs.
  */
-export async function downloadFromPaperviewToFile(
+export async function downloadFromPaperview(
   shareUrl: string,
-  destDir: string,
-): Promise<{ tempPath: string; filename: string }> {
+): Promise<{ body: ReadableStream<Uint8Array>; filename: string }> {
   const match = shareUrl.match(/\/shares\/([a-f0-9]+)\/?$/i);
   if (!match) throw new Error("Invalid Paperview share URL");
   const shareId = match[1];
@@ -237,17 +218,7 @@ export async function downloadFromPaperviewToFile(
 
   if (!res.body) throw new Error("Empty response body from Paperview");
 
-  await mkdir(destDir, { recursive: true });
-  const tempPath = path.join(
-    destDir,
-    `download-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-  );
-  const nodeStream = Readable.fromWeb(
-    res.body as unknown as Parameters<typeof Readable.fromWeb>[0],
-  );
-  await pipeline(nodeStream, createWriteStream(tempPath));
-
-  return { tempPath, filename };
+  return { body: res.body as ReadableStream<Uint8Array>, filename };
 }
 
 /**

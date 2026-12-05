@@ -1,7 +1,6 @@
 import "server-only";
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { stat } from "node:fs/promises";
 import path from "node:path";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
@@ -11,7 +10,7 @@ import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
 import { ServerModel } from "@/lib/db/models/server";
 import { createBackup as createSyncBackup, assertBackupQuota } from "@/lib/services/backup.service";
 import { uploadBackupToShare, isPaperviewReady } from "@/lib/services/paperview.service";
-import { getBackupDir, getServerDataPath, resolveServerDataPath } from "@/lib/docker/storage";
+import { backupLocation, hostFor, localBackupDir, localBackupPath, serverRef } from "@/lib/hosts";
 import { logAction } from "@/lib/services/project.service";
 import { dispatchBackupJob } from "@/lib/workers/backup-runner";
 import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
@@ -93,17 +92,16 @@ async function createAsyncBackup(
 
   const serverWasRunning = server.status === "running";
 
-  // Resolve actual data directory (handles legacy identifier-only dir naming)
-  const dataPath = await resolveServerDataPath(server.projectKey, server.identifier);
-  try {
-    await stat(dataPath);
-  } catch {
+  // The module works on the data directory it is handed, so it is told the
+  // name of the server's folder in it (handles legacy identifier-only naming).
+  const dataFolder = await hostFor(server).serverDir.locate(serverRef(server));
+  if (!dataFolder.exists) {
     throw badRequest(
-      `Server data directory does not exist (${dataPath}). ` +
+      `Server data directory does not exist (${dataFolder.path}). ` +
         "Ensure the server has been started at least once before creating a backup.",
     );
   }
-  const serverDataIdentifier = path.basename(dataPath);
+  const serverDataIdentifier = dataFolder.folder;
 
   const asyncMod = await InstalledModuleModel.findOne({
     moduleId: "async-backups",
@@ -146,7 +144,7 @@ async function createAsyncBackup(
       serverId: server._id,
       name: server.name,
       filename,
-      path: `${getBackupDir()}/${serverId}/${filename}`,
+      path: localBackupPath(`${serverId}/${filename}`),
       size: 0,
       components,
       status: "pending",
@@ -305,9 +303,9 @@ export async function completeAsyncBackup(
     if (payload.path) {
       const moduleBackupPrefix = "/aethera/backups/";
       resolvedPath = payload.path.startsWith(moduleBackupPrefix)
-        ? path.join(getBackupDir(), payload.path.slice(moduleBackupPrefix.length))
+        ? path.join(localBackupDir(), payload.path.slice(moduleBackupPrefix.length))
         : payload.path;
-      if (!isInsideDir(getBackupDir(), resolvedPath)) {
+      if (!isInsideDir(localBackupDir(), resolvedPath)) {
         throw badRequest("Backup path is outside the backup directory");
       }
     }
@@ -385,8 +383,15 @@ export async function shareBackup(
   const ready = await isPaperviewReady();
   if (!ready) throw new Error("Paperview is not available");
 
+  // The archive is on the backup's host and is read from there piece by piece.
+  const host = hostFor(backup);
+  const location = backupLocation(backup);
+  const size = await host.backups.size(location);
+  if (size === null) throw new Error("Backup file not found");
+
   const result = await uploadBackupToShare({
-    filePath: backup.path,
+    size,
+    read: (offset, length) => host.backups.read(location, offset, length),
     filename: backup.filename,
     title: `Backup: ${backup.name} — ${new Date(backup.createdAt).toLocaleString("de-DE")}`,
     description: `Server backup (${backup.components.join(", ")})`,
@@ -435,8 +440,7 @@ async function createBackupViaWorker(
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const safeName = server.name.replace(/[^a-zA-Z0-9_-]/g, "_");
   const filename = `${ts}-${safeName}.tar.gz`;
-  const destDir = path.join(getBackupDir(), serverId);
-  const filePath = path.join(destDir, filename);
+  const filePath = localBackupPath(`${serverId}/${filename}`);
 
   // Atomically claim the per-server backup slot (see unique partial index on BackupModel).
   let backup: IBackup;
@@ -495,12 +499,13 @@ async function createBackupViaWorker(
       strategy: "worker",
     });
 
-    const serverDir = await resolveServerDataPath(server.projectKey, server.identifier);
+    // The host is told the server and the name of the archive; where that is
+    // on its disk is the host's business.
     dispatchBackupJob(job._id.toString(), "backup:create", {
-      serverDir,
-      destDir,
+      server: serverRef(server),
       filename,
       components,
+      ...(server.host ? { host: server.host } : {}),
     }).catch((err) => {
       console.error(`[backup-strategy] Failed to dispatch backup:create job ${job._id}:`, err);
     });
@@ -541,6 +546,12 @@ export async function restoreBackupViaWorker(
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
 
+  // An archive is unpacked on the host it is on.
+  if (hostFor(backup) !== hostFor(server)) {
+    throw badRequest("The backup is on another host than the server");
+  }
+  const location = backupLocation(backup);
+
   const job = await AsyncJobModel.create({
     type: "backup:restore",
     status: "pending",
@@ -549,11 +560,11 @@ export async function restoreBackupViaWorker(
     payload: { backupId, serverId, components, actorId },
   });
 
-  const serverDir = await resolveServerDataPath(server.projectKey, server.identifier);
   dispatchBackupJob(job._id.toString(), "backup:restore", {
-    backupPath: backup.path,
-    serverDir,
+    server: serverRef(server),
+    location,
     components,
+    ...(server.host ? { host: server.host } : {}),
   }).catch((err) => {
     console.error(`[backup-strategy] Failed to dispatch backup:restore job ${job._id}:`, err);
   });
@@ -562,17 +573,16 @@ export async function restoreBackupViaWorker(
 }
 
 /**
- * Import a backup file off the main thread.
+ * Import an uploaded archive off the main thread. `staged` names the upload
+ * in the import staging of the panel's machine, as the host's backups do.
  * Returns a job record; the backup document is created when the worker finishes.
  */
 export async function importBackupViaWorker(
-  tempFilePath: string,
+  staged: string,
   filename: string,
   actorId: string,
 ): Promise<IAsyncJob> {
   await connectDB();
-
-  const importDir = path.join(getBackupDir(), "imports");
 
   const job = await AsyncJobModel.create({
     type: "backup:import",
@@ -583,9 +593,8 @@ export async function importBackupViaWorker(
   });
 
   dispatchBackupJob(job._id.toString(), "backup:import", {
-    tempFilePath,
+    staged,
     filename,
-    importDir,
   }).catch((err) => {
     console.error(`[backup-strategy] Failed to dispatch backup:import job ${job._id}:`, err);
   });

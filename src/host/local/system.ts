@@ -86,5 +86,15 @@ export function createLocalServerDir(deps: LocalHostDeps): HostServerDir {
       assertServerRef(server);
       await deps.storage.deleteServerDir(server.projectKey, server.identifier);
     },
+
+    async locate(server) {
+      assertServerRef(server);
+      const dir = await deps.storage.resolveServerDataPath(server.projectKey, server.identifier);
+      const exists = await stat(dir).then(
+        () => true,
+        () => false,
+      );
+      return { path: dir, folder: path.basename(dir), exists };
+    },
   };
 }

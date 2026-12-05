@@ -1,5 +1,6 @@
 import type { Host } from "../types";
 import { createLocalAddons } from "./addons";
+import { createLocalBackups } from "./backups";
 import { createLocalContainers } from "./containers";
 import { defaultLocalHostDeps, type LocalHostDeps } from "./deps";
 import { createLocalFiles } from "./files";
@@ -25,6 +26,7 @@ export function createLocalHost(deps: LocalHostDeps = defaultLocalHostDeps): Hos
     files: createLocalFiles(deps),
     textFiles: createLocalTextFiles(deps),
     addons: createLocalAddons(deps),
+    backups: createLocalBackups(deps),
     system: createLocalSystem(deps),
   };
 }

@@ -3,8 +3,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
 
-const execFileAsync = promisify(execFile);
-
 export interface FileEntry {
   name: string;
   path: string;
@@ -73,7 +71,7 @@ export async function ensureServerDir(projectKey: string, identifier: string): P
     }
   } catch { /* legacy doesn't exist */ }
   await mkdir(newDir, { recursive: true });
-  try { await execFileAsync("chown", ["-R", "1000:1000", newDir]); } catch {}
+  try { await promisify(execFile)("chown", ["-R", "1000:1000", newDir]); } catch {}
 }
 
 export async function deleteServerDir(projectKey: string, identifier: string): Promise<void> {

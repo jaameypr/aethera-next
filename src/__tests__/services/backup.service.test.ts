@@ -183,6 +183,48 @@ describe("creating a backup", () => {
     expect(await server.exists("logs/latest.log")).toBe(false);
   });
 
+  it("packs a world that is larger than what is held in memory at once", async () => {
+    const region = "r".repeat(3 * 1024 * 1024);
+    const server = await seedServer({ "world/region/r.0.0.mca": region, "world/level.dat": "level" });
+
+    const backup = await svc.createBackup(server.id, ["world"], ACTOR);
+    await server.wipe();
+    await svc.restoreBackup(String(backup._id), server.id);
+
+    expect((await server.content("world/region/r.0.0.mca")).length).toBe(region.length);
+    expect(await server.content("world/level.dat")).toBe("level");
+  }, 20_000);
+
+  it("holds the single files of a component, not only its folders", async () => {
+    const server = await seedServer({
+      "server.properties": "motd=Hi",
+      "bukkit.yml": "a: 1",
+      "spigot.yml": "b: 2",
+      "paper.yml": "c: 3",
+      "config/mod.toml": "d = 4",
+      "eula.txt": "eula=true",
+    });
+
+    const backup = await svc.createBackup(server.id, ["config"], ACTOR);
+    const described = await svc.describeBackupComponents(String(backup._id));
+    await server.wipe();
+    await svc.restoreBackup(String(backup._id), server.id);
+
+    expect([...described.components.config].sort()).toEqual([
+      "bukkit.yml",
+      "config/mod.toml",
+      "paper.yml",
+      "server.properties",
+      "spigot.yml",
+    ]);
+    expect(await server.content("server.properties")).toBe("motd=Hi");
+    expect(await server.content("bukkit.yml")).toBe("a: 1");
+    expect(await server.content("spigot.yml")).toBe("b: 2");
+    expect(await server.content("paper.yml")).toBe("c: 3");
+    expect(await server.content("config/mod.toml")).toBe("d = 4");
+    expect(await server.exists("eula.txt")).toBe(false);
+  });
+
   it("is refused while the server is not stopped", async () => {
     const server = await seedServer({ "world/level.dat": "x" }, { status: "running", containerId: "c-1" });
 
@@ -365,11 +407,15 @@ describe("looking into a backup", () => {
 });
 
 describe("importing a backup", () => {
+  // An upload waits in the import folder of the backup directory, and is named
+  // by where it is in that directory.
+  const stagedAt = (name: string) => path.join(backupDir, "imports", name);
+
   it("moves a .tar.gz into the import folder and records what it holds", async () => {
-    const temp = path.join(root, "incoming", "upload-1.tmp");
+    const temp = stagedAt("upload-1.tmp");
     await writeTarGz(temp, { "world/level.dat": "level", "mods/a.jar": "mod" });
 
-    const backup = await svc.importBackup(temp, "My World.tar.gz", ACTOR);
+    const backup = await svc.importBackup("imports/upload-1.tmp", "My World.tar.gz", ACTOR);
 
     expect(await exists(temp)).toBe(false);
     expect(path.dirname(backup.path)).toBe(path.join(backupDir, "imports"));
@@ -386,10 +432,10 @@ describe("importing a backup", () => {
   });
 
   it("turns a .zip into a .tar.gz that can be restored", async () => {
-    const temp = path.join(root, "incoming", "upload-2.tmp");
+    const temp = stagedAt("upload-2.tmp");
     await writeZip(temp, { "world/level.dat": "level", "plugins/b.jar": "plugin" });
 
-    const backup = await svc.importBackup(temp, "pack.zip", ACTOR);
+    const backup = await svc.importBackup("imports/upload-2.tmp", "pack.zip", ACTOR);
 
     expect(await exists(temp)).toBe(false);
     expect(backup).toMatchObject({
@@ -406,12 +452,27 @@ describe("importing a backup", () => {
   });
 
   it("stores the archive under the name's last part only", async () => {
-    const temp = path.join(root, "incoming", "upload-3.tmp");
+    const temp = stagedAt("upload-3.tmp");
     await writeTarGz(temp, { "world/level.dat": "x" });
 
-    const backup = await svc.importBackup(temp, "../../etc/evil.tar.gz", ACTOR);
+    const backup = await svc.importBackup("imports/upload-3.tmp", "../../etc/evil.tar.gz", ACTOR);
 
     expect(path.dirname(backup.path)).toBe(path.join(backupDir, "imports"));
     expect((await readdir(path.join(backupDir, "imports"))).every((f) => !f.includes(".."))).toBe(true);
+  });
+
+  it("takes nothing from outside the import folder", async () => {
+    const outside = path.join(root, "incoming", "upload-4.tmp");
+    await writeTarGz(outside, { "world/level.dat": "x" });
+
+    await expect(svc.importBackup(outside, "x.tar.gz", ACTOR)).rejects.toThrow(
+      "Import source is outside the import directory",
+    );
+    await expect(svc.importBackup("../incoming/upload-4.tmp", "x.tar.gz", ACTOR)).rejects.toThrow(
+      "Import source is outside the import directory",
+    );
+
+    expect(await exists(outside)).toBe(true);
+    expect(await BackupModel.countDocuments()).toBe(0);
   });
 });

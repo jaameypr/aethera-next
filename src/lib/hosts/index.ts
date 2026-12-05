@@ -1,8 +1,10 @@
 import "server-only";
 
+import path from "node:path";
 import * as orchestrator from "@/lib/docker/orchestrator";
 import * as storage from "@/lib/docker/storage";
 import { HostError } from "@/host/errors";
+import { isInsideDir } from "@/host/paths";
 import { createLocalHost, LOCAL_HOST_ID } from "@/host/local";
 import type { Host, ServerRef } from "@/host/types";
 
@@ -61,4 +63,43 @@ export function serverRef(server: {
  */
 export function fingerprintDataDir(server: { projectKey: string; identifier: string }): string {
   return storage.getServerDataPath(server.projectKey, server.identifier);
+}
+
+// ---------------------------------------------------------------------------
+// Backups of the local host
+//
+// A host names an archive by where it is inside its backup directory. The
+// record of a backup on the local host keeps what it always kept: the full
+// path of the archive on the panel's machine. The two are converted here, and
+// only here does the panel know where the local backup directory is.
+// ---------------------------------------------------------------------------
+
+const OUTSIDE_BACKUPS = "Backup path is outside the backup directory";
+
+/** The backup directory of the panel's machine. */
+export function localBackupDir(): string {
+  return path.resolve(storage.getBackupDir());
+}
+
+/** The path a backup record of the local host stores for an archive. */
+export function localBackupPath(location: string): string {
+  const dir = localBackupDir();
+  const resolved = path.resolve(dir, location);
+  if (path.isAbsolute(location) || resolved === dir || !isInsideDir(dir, resolved)) {
+    throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_BACKUPS);
+  }
+  return resolved;
+}
+
+/**
+ * The archive of a backup as its host names it. Refuses a record whose path
+ * is not inside the backup directory.
+ */
+export function backupLocation(backup: { path: string }): string {
+  const dir = localBackupDir();
+  const file = path.resolve(backup.path);
+  if (!path.isAbsolute(backup.path) || file === dir || !isInsideDir(dir, file)) {
+    throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_BACKUPS);
+  }
+  return path.relative(dir, file).split(path.sep).join("/");
 }
