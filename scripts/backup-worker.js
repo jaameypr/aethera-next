@@ -224,8 +224,10 @@ const NOT_PLAIN = "Not a plain file in the server's folder";
 
 // Unknown to Windows, where this only runs for development.
 const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
-// A pipe with a file's name must not hold the worker up.
+// A pipe with a file's name must not hold the worker up, nor a terminal
+// become its own (the same flags as the host's own code).
 const NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
+const NOCTTY = fsConstants.O_NOCTTY ?? 0;
 // Where an open file is, by its handle (Linux).
 const PROC_FD = process.platform === 'linux' && existsSync('/proc/self/fd') ? '/proc/self/fd' : null;
 
@@ -345,7 +347,7 @@ async function openInside(root, segments, access) {
     // Not truncated here: it is not known yet to be the file that was checked.
     handle = await fsOpen(
       file,
-      (access === 'read' ? fsConstants.O_RDONLY : fsConstants.O_WRONLY) | NOFOLLOW | NONBLOCK,
+      (access === 'read' ? fsConstants.O_RDONLY : fsConstants.O_WRONLY) | NOFOLLOW | NONBLOCK | NOCTTY,
     );
   } catch (err) {
     if (isMissing(err)) return null;
@@ -426,7 +428,7 @@ async function openForReplaceInside(root, segments) {
         // Only if nothing has the name, and never where a link leads.
         handle = await fsOpen(
           file,
-          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW | NOCTTY,
         );
       } catch (err) {
         // Something took the name in between: look at it again.
