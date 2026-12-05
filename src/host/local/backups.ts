@@ -12,6 +12,7 @@ import { runBackupJob } from "./backup-jobs";
 import {
   ensureFolderInside,
   lookInside,
+  NotAPlainFileError,
   openForReplaceInside,
   openInside,
   removeInside,
@@ -115,9 +116,11 @@ async function addFileToTar(
   let opened;
   try {
     opened = await openInside(serverDir, segments, "read");
-  } catch {
-    // A link, a pipe, or a file that is gone by now.
-    return 0;
+  } catch (err) {
+    // A link, a pipe, or a file that is gone by now is left out; a file that
+    // is there and cannot be opened ends the backup.
+    if (isLeftOut(err)) return 0;
+    throw new Error(`Could not read ${segments.join("/")}: ${messageOf(err)}`);
   }
   if (!opened) return 0;
 
@@ -137,12 +140,20 @@ async function addFileToTar(
     });
     return size;
   } catch (err) {
-    throw new Error(
-      `Could not read ${segments.join("/")}: ${err instanceof Error ? err.message : String(err)}`,
-    );
+    throw new Error(`Could not read ${segments.join("/")}: ${messageOf(err)}`);
   } finally {
     await handle.close().catch(() => {});
   }
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** What a backup leaves out without a word: a name that is gone, a link, anything but a plain file. */
+function isLeftOut(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code;
+  return err instanceof NotAPlainFileError || code === "ENOENT" || code === "ENOTDIR";
 }
 
 /**
@@ -155,12 +166,16 @@ async function addToTar(
   serverDir: string,
   segments: readonly string[],
 ): Promise<number> {
-  const seen = await lookInside(serverDir, segments).catch(() => null);
+  const seen = await lookInside(serverDir, segments).catch((err) => {
+    if (isLeftOut(err)) return null;
+    throw new Error(`Could not read ${segments.join("/")}: ${messageOf(err)}`);
+  });
   if (seen?.kind === "file") return addFileToTar(pack, serverDir, segments);
   if (seen?.kind !== "folder") return 0;
 
   let totalSize = 0;
-  for await (const entry of walkInside(serverDir, segments)) {
+  // A folder below that cannot be read ends the backup too.
+  for await (const entry of walkInside(serverDir, segments, { strict: true })) {
     if (entry.kind === "file") totalSize += await addFileToTar(pack, serverDir, entry.segments);
   }
   return totalSize;

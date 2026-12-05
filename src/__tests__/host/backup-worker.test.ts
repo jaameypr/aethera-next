@@ -307,6 +307,25 @@ describe("the worker and a file it cannot read to the end", () => {
   });
 });
 
+describe("the worker and a file it may not open", () => {
+  it("ends the backup as failed and leaves no archive", async () => {
+    const s = await seedServer({ "world/level.dat": "level", "world/denied.dat": "x" });
+
+    const run = await runWorker(
+      {
+        dirs: dirs(),
+        job: { type: "backup:create", server: s.server, filename: "denied.tar.gz", components: ["world"] },
+      },
+      false,
+      ["--require", path.resolve(__dirname, "fixtures/failing-open.cjs")],
+    );
+
+    expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^Could not read world\/denied\.dat: EACCES/);
+    expect(await exists(path.join(backupDir, s.server.id, "denied.tar.gz"))).toBe(false);
+  });
+});
+
 describe("the worker importing a file that is no readable archive", () => {
   it.each([
     ["no archive at all", async (file: string) => writeFile(file, "this is not an archive")],

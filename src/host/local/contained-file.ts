@@ -866,12 +866,20 @@ export interface WalkedEntry {
 export async function* walkInside(
   root: string,
   segments: readonly string[],
+  options: {
+    /** A folder that is there and cannot be read is an error, not left out. */
+    strict?: boolean;
+  } = {},
 ): AsyncGenerator<WalkedEntry> {
   let entries;
   try {
     entries = await listInside(root, segments);
-  } catch {
-    return;
+  } catch (err) {
+    const gone = err instanceof NotAPlainFileError || isMissing(err);
+    if (!options.strict || gone) return;
+    throw new Error(
+      `Could not read ${segments.join("/")}: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
   if (!entries) return;
 
@@ -879,7 +887,7 @@ export async function* walkInside(
     if (entry.kind !== "file" && entry.kind !== "folder") continue;
     const child = [...segments, entry.name];
     yield { segments: child, kind: entry.kind };
-    if (entry.kind === "folder") yield* walkInside(root, child);
+    if (entry.kind === "folder") yield* walkInside(root, child, options);
   }
 }
 

@@ -265,8 +265,11 @@ async function* walkInside(root, segments) {
     entries = await readdir(seen.file, { withFileTypes: true });
     // It was read through its name: make sure the name still is that folder.
     if ((await realpath(seen.file)) !== seen.file) return;
-  } catch {
-    return;
+  } catch (err) {
+    // Gone, or a link: left out. A folder that is there and cannot be read
+    // ends the backup.
+    if (isLeftOut(err)) return;
+    throw new Error(`Could not read ${segments.join('/')}: ${err?.message ?? String(err)}`);
   }
 
   for (const entry of entries) {
@@ -469,8 +472,11 @@ async function addFileToTar(pack, serverDir, segments, onFile) {
   let handle;
   try {
     handle = await openInside(serverDir, segments, 'read');
-  } catch {
-    return 0; // a link, a pipe, or a file that is gone by now
+  } catch (err) {
+    // A link, a pipe, or a file that is gone by now is left out; a file that
+    // is there and cannot be opened ends the backup.
+    if (isLeftOut(err)) return 0;
+    throw new Error(`Could not read ${segments.join('/')}: ${err?.message ?? String(err)}`);
   }
   if (!handle) return 0;
 
@@ -505,8 +511,16 @@ async function addFileToTar(pack, serverDir, segments, onFile) {
  * file. A link is not followed, neither in place of the folder or file nor
  * anywhere below.
  */
+/** What a backup leaves out without a word: a name that is gone, a link, anything but a plain file. */
+function isLeftOut(err) {
+  return err?.message === NOT_PLAIN || err?.code === 'ENOENT' || err?.code === 'ENOTDIR';
+}
+
 async function addToTar(pack, serverDir, segments, onFile) {
-  const seen = await lookInside(serverDir, segments).catch(() => null);
+  const seen = await lookInside(serverDir, segments).catch((err) => {
+    if (isLeftOut(err)) return null;
+    throw new Error(`Could not read ${segments.join('/')}: ${err?.message ?? String(err)}`);
+  });
   if (seen?.kind === 'file') return addFileToTar(pack, serverDir, segments, onFile);
   if (seen?.kind !== 'folder') return 0;
 
