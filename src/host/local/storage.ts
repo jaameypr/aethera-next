@@ -1,4 +1,4 @@
-import { mkdir, stat, rename } from "node:fs/promises";
+import { lstat, mkdir, stat, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -79,14 +79,26 @@ export async function resolveServerDataPath(
 /**
  * Makes sure the server's folder is there and belongs to the game's user. A
  * folder of the older naming that the server may use is renamed to the new
- * name first. Without a check (a new server) nothing is ever renamed.
+ * name first. Without a check nothing of the older naming is used.
+ *
+ * For a new server (`newServer`) a folder that is there already belongs to
+ * no server (one that was deleted left it): it is moved aside, never used,
+ * never removed, and the new server starts with an empty folder.
  */
 export async function ensureServerDir(
   projectKey: string,
   identifier: string,
   mayUseOlder: OlderFolderCheck = never,
+  options: { newServer?: boolean } = {},
 ): Promise<void> {
   const newDir = getServerDataPath(projectKey, identifier);
+  if (options.newServer && (await lstat(newDir).catch(() => null))) {
+    const time = new Date().toISOString().replace(/[:.]/g, "-");
+    // No server's folder can start with a dot.
+    const aside = path.join(path.dirname(newDir), `.orphaned-${path.basename(newDir)}-${time}`);
+    await rename(newDir, aside);
+    console.log(`[storage] ${newDir} belonged to no server and was moved to ${aside}`);
+  }
   const older = await olderFolder(projectKey, identifier, mayUseOlder);
   if (older) {
     await rename(older, newDir);

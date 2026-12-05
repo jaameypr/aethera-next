@@ -38,6 +38,7 @@ import {
   assertServerNamesFree,
   IDENTIFIER_TAKEN,
   normaliseIdentifier,
+  withServerNamesLock,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
 import { logTailLines } from "@/host/limits";
@@ -181,7 +182,7 @@ export async function createServer(
   // allows, and no other server of the host has, or may have, the folder and
   // container name it gives.
   data = { ...data, identifier: normaliseIdentifier(data.identifier) };
-  await assertServerNamesFree({ projectKey, identifier: data.identifier });
+  const named = data;
 
   // No other server of the host may have the ports, and the host itself must
   // have nothing on them. A new server is on the local host.
@@ -189,32 +190,40 @@ export async function createServer(
     ports: [data.port, ...(data.rconPort != null ? [data.rconPort] : [])],
   });
 
-  let server;
-  try {
-    server = await ServerModel.create({
-      ...data,
-      projectKey,
-      // The wizard's values go into server.properties at the first start,
-      // also over a file that a restore puts there before it.
-      seedProperties: true,
-      status: "stopped",
-      env: data.env ?? {},
-      properties: data.properties ?? {},
-      access: [],
-    });
-  } catch (err) {
-    // Two creates with the same identifier in one project at once.
-    if ((err as { code?: number }).code === 11000) {
-      throw new HttpError(
-        409,
-        `The identifier "${data.identifier}" is already used in this project`,
-        IDENTIFIER_TAKEN,
-      );
-    }
-    throw err;
-  }
+  // The check of the names, the record and the folder as one step among the
+  // creates on this host: two creates whose names meet cannot both pass.
+  const server = await withServerNamesLock(undefined, async () => {
+    await assertServerNamesFree({ projectKey, identifier: named.identifier });
 
-  await hostFor(server).serverDir.ensure(serverRef(server));
+    let created;
+    try {
+      created = await ServerModel.create({
+        ...named,
+        projectKey,
+        // The wizard's values go into server.properties at the first start,
+        // also over a file that a restore puts there before it.
+        seedProperties: true,
+        status: "stopped",
+        env: named.env ?? {},
+        properties: named.properties ?? {},
+        access: [],
+      });
+    } catch (err) {
+      // Two creates with the same identifier in one project at once.
+      if ((err as { code?: number }).code === 11000) {
+        throw new HttpError(
+          409,
+          `The identifier "${named.identifier}" is already used in this project`,
+          IDENTIFIER_TAKEN,
+        );
+      }
+      throw err;
+    }
+
+    // A folder a deleted server left under this name is moved aside.
+    await hostFor(created).serverDir.ensure(serverRef(created));
+    return created;
+  });
 
   // If an .mrpack was uploaded via the wizard, hand it to the server's host
   // so the itzg image can find it at MODRINTH_MODPACK=/data/pack.mrpack.

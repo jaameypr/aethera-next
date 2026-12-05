@@ -57,8 +57,11 @@ export function createLocalServerDir(deps: LocalHostDeps): HostServerDir {
   return {
     async ensure(server) {
       assertServerRef(server);
-      // A new server's folder: never one of the older naming.
-      await deps.storage.ensureServerDir(server.projectKey, server.identifier);
+      // A new server's folder: never one of the older naming, and never one
+      // a deleted server left behind (that is moved aside).
+      await deps.storage.ensureServerDir(server.projectKey, server.identifier, undefined, {
+        newServer: true,
+      });
     },
 
     async size(server) {

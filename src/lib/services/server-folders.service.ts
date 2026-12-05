@@ -51,6 +51,33 @@ function onHost(host: string | null | undefined) {
   return !host || host === LOCAL_HOST_ID ? { $in: [null, LOCAL_HOST_ID] } : host;
 }
 
+const lockState = globalThis as typeof globalThis & {
+  __aetheraServerNameLocks?: Map<string, Promise<unknown>>;
+};
+const nameLocks = (lockState.__aetheraServerNameLocks ??= new Map());
+
+/**
+ * Runs `work` alone among the creates of servers on one host: the check of
+ * the names, the insert and the new folder happen as one step. The panel is
+ * one process (on globalThis, so copies of this module in several bundles
+ * share it). A guarantee in the database itself is for a later stage.
+ */
+export async function withServerNamesLock<T>(
+  host: string | null | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  const key = host || LOCAL_HOST_ID;
+  const before = nameLocks.get(key) ?? Promise.resolve();
+  const result = before.then(work, work);
+  const tail = result.catch(() => {});
+  nameLocks.set(key, tail);
+  try {
+    return await result;
+  } finally {
+    if (nameLocks.get(key) === tail) nameLocks.delete(key);
+  }
+}
+
 /**
  * Refuses (409, IDENTIFIER_TAKEN) a new server whose folder or container
  * another server of the host has, or could have under the older naming, and

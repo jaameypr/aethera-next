@@ -219,7 +219,10 @@ export interface HostServerDir {
   /**
    * Creates the folder of a new server and hands it to the game's user. Never
    * takes over a folder of the older naming: a server's start does that, for
-   * a server that may use it (see LocalHostDeps.olderFolder).
+   * a server that may use it (see LocalHostDeps.olderFolder). A folder that is
+   * there already under the new server's name (a deleted server left it) is
+   * moved aside under a name no server can have, and logged; it is never
+   * used or removed.
    */
   ensure(server: ServerRef): Promise<void>;
   /** Bytes in the folder. 0 if there is none. */

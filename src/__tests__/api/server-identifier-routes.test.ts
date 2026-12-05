@@ -4,7 +4,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 
 // A server's folder and container are named `<project key>-<identifier>`, and
 // servers of the older naming have a folder named `<identifier>` alone. A new
@@ -267,6 +267,49 @@ describe("creating a server whose names another server has, or could have", () =
     const files = await import("@/lib/services/file.service");
 
     await expect(files.readFile(insertedId.toString(), "world/level.dat")).rejects.toThrow();
+  });
+});
+
+describe("a folder that a deleted server left behind", () => {
+  it("is moved aside, not taken over, when another project's server gets its name", async () => {
+    const gone = await existing("a", "b-c");
+    await ServerModel.deleteOne({ _id: gone });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    try {
+      expect((await create("a-b", "c")).status).toBe(201);
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(await readdir(path.join(run, "a-b-c"))).toEqual([]);
+    const aside = (await readdir(run)).filter((name) => name.startsWith(".orphaned-a-b-c-"));
+    expect(aside).toHaveLength(1);
+    expect(await world(aside[0])).toBe("world of a/b-c");
+  });
+
+  it("is moved aside as well when a server of the same name is made again in its project", async () => {
+    const gone = await existing("acme", "again");
+    await ServerModel.deleteOne({ _id: gone });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    try {
+      expect((await create("acme", "again")).status).toBe(201);
+      expect(log.mock.calls.map((call) => call.join(" ")).join("\n")).toContain(".orphaned-acme-again-");
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(await readdir(path.join(run, "acme-again"))).toEqual([]);
+  });
+});
+
+describe("two servers created at the same moment", () => {
+  it("whose names meet: one is created, the other refused", async () => {
+    const answers = await Promise.all([create("a", "b-c"), create("a-b", "c")]);
+
+    expect(answers.map((res) => res.status).sort()).toEqual([201, 409]);
+    expect(await ServerModel.countDocuments({})).toBe(1);
   });
 });
 
