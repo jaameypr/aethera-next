@@ -20,6 +20,7 @@ import {
 } from "./contained-file";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { appendChunk, sweepOld } from "./staging";
+import { ANALYSE_MAX_NAMES } from "../limits";
 import { HostError } from "../errors";
 import {
   assertPlainName,
@@ -467,6 +468,8 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       };
       let totalFiles = 0;
       let totalSize = 0;
+      let listed = 0;
+      let truncated = false;
 
       await walkArchive(archivePath, (header, stream, next) => {
         if (header.type === "file") {
@@ -475,14 +478,21 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
 
           const name = entryName(header.name);
           const component = name === null ? null : componentOf(name);
-          if (name !== null && component) components[component].push(name);
+          if (name !== null && component) {
+            if (listed < ANALYSE_MAX_NAMES) {
+              components[component].push(name);
+              listed++;
+            } else {
+              truncated = true;
+            }
+          }
         }
 
         stream.resume();
         next();
       });
 
-      return { components, totalFiles, totalSize };
+      return { components, truncated, totalFiles, totalSize };
     },
 
     async size(location) {

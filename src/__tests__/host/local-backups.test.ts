@@ -257,6 +257,19 @@ describe("an archive in the backup directory", () => {
     expect(await s.exists("plugins/x.jar")).toBe(false);
   });
 
+  it("names at most 10000 files, says so when it left names out, and counts them all", async () => {
+    const location = "imports/many.tar.gz";
+    const entries: Record<string, string> = {};
+    for (let i = 0; i < 10_005; i++) entries[`world/region/r.${i}.mca`] = "x";
+    await writeTarGz(path.join(backupDir, location), entries);
+
+    const described = await host.backups.analyse(location);
+
+    expect(described.components.world).toHaveLength(10_000);
+    expect(described.truncated).toBe(true);
+    expect(described.totalFiles).toBe(10_005);
+  }, 60_000);
+
   it("describes an archive by what its entries' names lead to", async () => {
     const location = "imports/names.tar.gz";
     await writeTarGz(path.join(backupDir, location), {
@@ -285,6 +298,7 @@ describe("an archive in the backup directory", () => {
         plugins: ["plugins/a.jar"],
         datapacks: [],
       },
+      truncated: false,
       totalFiles: 3,
       totalSize: 9,
     });

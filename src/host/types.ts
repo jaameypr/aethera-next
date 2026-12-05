@@ -365,7 +365,10 @@ export interface BackupArchive {
 }
 
 export interface BackupContents {
+  /** The files of each component, at most ANALYSE_MAX_NAMES in all. */
   components: Record<BackupComponent, string[]>;
+  /** True when files were left out of `components`. The totals count them all. */
+  truncated: boolean;
   totalFiles: number;
   totalSize: number;
 }

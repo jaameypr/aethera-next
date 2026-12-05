@@ -6,6 +6,9 @@
 /** A file read or written as text (the file manager's editor). */
 export const TEXT_FILE_MAX_BYTES = 5 * 1024 * 1024;
 
+/** File names a description of an archive lists at most. */
+export const ANALYSE_MAX_NAMES = 10_000;
+
 /** Lines of a container's log handed out at once, and the number taken when none is given. */
 export const LOG_TAIL_MAX_LINES = 5000;
 export const LOG_TAIL_DEFAULT_LINES = 200;

@@ -400,6 +400,7 @@ describe("looking into a backup", () => {
         plugins: ["plugins/b.jar"],
         datapacks: [],
       },
+      truncated: false,
       totalFiles: 6,
       totalSize: 19,
     });
