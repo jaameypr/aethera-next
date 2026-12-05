@@ -32,9 +32,9 @@
  */
 
 const path = require('node:path');
-const { createReadStream, createWriteStream, constants: fsConstants } = require('node:fs');
+const { createReadStream, createWriteStream, constants: fsConstants, existsSync } = require('node:fs');
 const {
-  lstat, mkdir, rm, rename, stat, open: fsOpen, readdir, realpath, unlink,
+  lstat, mkdir, rm, rename, stat, open: fsOpen, readdir, readlink, realpath, unlink,
 } = require('node:fs/promises');
 const { createGzip, createGunzip } = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
@@ -202,6 +202,10 @@ const NOT_PLAIN = "Not a plain file in the server's folder";
 
 // Unknown to Windows, where this only runs for development.
 const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+// A pipe with a file's name must not hold the worker up.
+const NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
+// Where an open file is, by its handle (Linux).
+const PROC_FD = process.platform === 'linux' && existsSync('/proc/self/fd') ? '/proc/self/fd' : null;
 
 function isMissing(err) {
   return err?.code === 'ENOENT' || err?.code === 'ENOTDIR';
@@ -288,6 +292,13 @@ async function assertOpenedIs(handle, file, seen) {
   ) {
     throw new Error(NOT_PLAIN);
   }
+  // The checks above go by name, and a name can be pointed elsewhere and back
+  // between them. Where the open file itself is, Linux says through its
+  // handle: that no swap of a name can change.
+  if (PROC_FD) {
+    const actual = await readlink(`${PROC_FD}/${handle.fd}`).catch(() => null);
+    if (actual !== file) throw new Error(NOT_PLAIN);
+  }
 }
 
 /**
@@ -309,7 +320,7 @@ async function openInside(root, segments, access) {
     // Not truncated here: it is not known yet to be the file that was checked.
     handle = await fsOpen(
       file,
-      (access === 'read' ? fsConstants.O_RDONLY : fsConstants.O_WRONLY) | NOFOLLOW,
+      (access === 'read' ? fsConstants.O_RDONLY : fsConstants.O_WRONLY) | NOFOLLOW | NONBLOCK,
     );
   } catch (err) {
     if (isMissing(err)) return null;
@@ -828,4 +839,4 @@ async function main() {
 // Run only when started as a script; the tests load this file for its helpers.
 if (require.main === module) main();
 
-module.exports = { sanitizeBackupFilename, isInsideDir, isPlainName, resolveInside };
+module.exports = { sanitizeBackupFilename, isInsideDir, isPlainName, resolveInside, assertOpenedIs };
