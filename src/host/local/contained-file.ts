@@ -892,13 +892,20 @@ export async function sizeInside(root: string): Promise<number> {
   const folder = await enterFolder(root, []).catch(() => null);
   if (!folder) return 0;
   try {
-    return await sizeOf(folder);
+    return await sizeOf(folder, 0);
   } finally {
     await folder.close();
   }
 }
 
-async function sizeOf(folder: Folder): Promise<number> {
+/**
+ * How deep a walk that holds a folder open for each level goes. A tree
+ * deeper than this (none a game makes) would otherwise run the host out of
+ * open files.
+ */
+const MAX_OPEN_DEPTH = 100;
+
+async function sizeOf(folder: Folder, depth: number): Promise<number> {
   let names: string[];
   try {
     names = await readdir(folder.self);
@@ -911,14 +918,14 @@ async function sizeOf(folder: Folder): Promise<number> {
     if (!stats) continue;
     if (stats.isFile()) {
       total += stats.size;
-    } else if (stats.isDirectory()) {
+    } else if (stats.isDirectory() && depth < MAX_OPEN_DEPTH) {
       const child = await (ANCHORED
         ? enterAnchored(folder, name, {})
         : enterNamed(folder, name, {})
       ).catch(() => null);
       if (!child) continue;
       try {
-        total += await sizeOf(child);
+        total += await sizeOf(child, depth + 1);
       } finally {
         await child.close();
       }
@@ -932,7 +939,7 @@ async function sizeOf(folder: Folder): Promise<number> {
 // ---------------------------------------------------------------------------
 
 /** Removes `name` from the folder: a link as the link it is, a folder with all that is in it. */
-async function removeIn(folder: Folder, name: string): Promise<boolean> {
+async function removeIn(folder: Folder, name: string, depth = 0): Promise<boolean> {
   const target = folder.at(name);
 
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -945,6 +952,8 @@ async function removeIn(folder: Folder, name: string): Promise<boolean> {
       continue;
     }
 
+    if (depth >= MAX_OPEN_DEPTH) throw new Error("The folder is nested too deeply to be removed here");
+
     // A real folder is emptied through itself, not through a name that may
     // be pointed elsewhere while this goes on.
     const child = ANCHORED
@@ -955,7 +964,7 @@ async function removeIn(folder: Folder, name: string): Promise<boolean> {
       if (!ANCHORED && (await realpath(child.self)) !== child.self) {
         throw new NotAPlainFileError();
       }
-      for (const entry of await readdir(child.self)) await removeIn(child, entry);
+      for (const entry of await readdir(child.self)) await removeIn(child, entry, depth + 1);
     } finally {
       await child.close();
     }

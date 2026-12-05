@@ -176,15 +176,29 @@ function walkArchive(
     fail: (err: unknown) => void,
   ) => void,
 ): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<void>((resolve, settleWithError) => {
     const extract = tar.extract();
-
-    extract.on("entry", (header, stream, next) => onEntry(header, stream, next, reject));
-    extract.on("finish", resolve);
-    extract.on("error", reject);
-
     const source = createReadStream(archivePath);
     const gunzip = createGunzip();
+
+    // Whatever fails first ends the walk, and every stream with it: the
+    // archive is let go of, not left open until it is collected.
+    let settled = false;
+    const reject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      source.destroy();
+      gunzip.destroy();
+      extract.destroy();
+      settleWithError(err);
+    };
+
+    extract.on("entry", (header, stream, next) => onEntry(header, stream, next, reject));
+    extract.on("finish", () => {
+      settled = true;
+      resolve();
+    });
+    extract.on("error", reject);
     source.on("error", reject);
     gunzip.on("error", reject);
     source.pipe(gunzip).pipe(extract);
