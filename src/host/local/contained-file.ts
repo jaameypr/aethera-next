@@ -888,11 +888,20 @@ export async function* walkInside(
  * handle. A link counts as nothing, and nothing behind it is looked at. 0 if
  * there is no such folder.
  */
-export async function sizeInside(root: string): Promise<number> {
+export async function sizeInside(
+  root: string,
+  options: {
+    /**
+     * What happens below MAX_OPEN_DEPTH levels: "skip" leaves it out (a number
+     * to show), "fail" refuses to measure (a number something is held to).
+     */
+    tooDeep?: "skip" | "fail";
+  } = {},
+): Promise<number> {
   const folder = await enterFolder(root, []).catch(() => null);
   if (!folder) return 0;
   try {
-    return await sizeOf(folder, 0);
+    return await sizeOf(folder, 0, options.tooDeep ?? "skip");
   } finally {
     await folder.close();
   }
@@ -905,7 +914,7 @@ export async function sizeInside(root: string): Promise<number> {
  */
 const MAX_OPEN_DEPTH = 100;
 
-async function sizeOf(folder: Folder, depth: number): Promise<number> {
+async function sizeOf(folder: Folder, depth: number, tooDeep: "skip" | "fail"): Promise<number> {
   let names: string[];
   try {
     names = await readdir(folder.self);
@@ -918,14 +927,18 @@ async function sizeOf(folder: Folder, depth: number): Promise<number> {
     if (!stats) continue;
     if (stats.isFile()) {
       total += stats.size;
-    } else if (stats.isDirectory() && depth < MAX_OPEN_DEPTH) {
+    } else if (stats.isDirectory()) {
+      if (depth >= MAX_OPEN_DEPTH) {
+        if (tooDeep === "fail") throw new Error("The folder is nested too deeply to be measured");
+        continue;
+      }
       const child = await (ANCHORED
         ? enterAnchored(folder, name, {})
         : enterNamed(folder, name, {})
       ).catch(() => null);
       if (!child) continue;
       try {
-        total += await sizeOf(child, depth + 1);
+        total += await sizeOf(child, depth + 1, tooDeep);
       } finally {
         await child.close();
       }

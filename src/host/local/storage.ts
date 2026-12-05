@@ -114,5 +114,9 @@ export async function getServerDirSize(
   identifier: string,
   mayUseOlder: OlderFolderCheck = never,
 ): Promise<number> {
-  return sizeInside(await resolveServerDataPath(projectKey, identifier, mayUseOlder));
+  // What a server's backups are held to: a folder too deep to measure is
+  // refused, not counted short.
+  return sizeInside(await resolveServerDataPath(projectKey, identifier, mayUseOlder), {
+    tooDeep: "fail",
+  });
 }
