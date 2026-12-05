@@ -194,6 +194,9 @@ export async function createServer(
     server = await ServerModel.create({
       ...data,
       projectKey,
+      // The wizard's values go into server.properties at the first start,
+      // also over a file that a restore puts there before it.
+      seedProperties: true,
       status: "stopped",
       env: data.env ?? {},
       properties: data.properties ?? {},

@@ -257,9 +257,14 @@ export async function applyPropertiesBeforeStart(
 ): Promise<void> {
   try {
     await connectDB();
-    const current = await ServerModel.findById(server._id).select("pendingProperties").lean();
+    const current = await ServerModel.findById(server._id)
+      .select("pendingProperties seedProperties")
+      .lean();
     const waiting = current?.pendingProperties ?? [];
     const staged = withoutLocked(Object.fromEntries(waiting.map((p) => [p.key, p.value])));
+    // The values chosen at creation, before the first start only: they win
+    // over a file a restore put there (a server created from a backup).
+    const seed = current?.seedProperties ? withoutLocked(toRecord(server.properties)) : {};
 
     const text = await readText(server);
 
@@ -274,8 +279,12 @@ export async function applyPropertiesBeforeStart(
           { uid: GAME_UID, gid: GAME_UID },
         );
       }
-    } else if (waiting.length > 0) {
-      await writeText(server, patchProperties(text, staged));
+    } else if (waiting.length > 0 || Object.keys(seed).length > 0) {
+      await writeText(server, patchProperties(text, { ...seed, ...staged }));
+    }
+
+    if (current?.seedProperties) {
+      await ServerModel.updateOne({ _id: server._id }, { $unset: { seedProperties: 1 } });
     }
 
     if (waiting.length > 0) {

@@ -185,6 +185,12 @@ export interface IServer extends Document {
    * when the panel starts.
    */
   restoringSince?: Date;
+  /**
+   * Set when the server is created: the values chosen then (`properties`)
+   * still have to go into server.properties, also over a file a restore put
+   * there before the first start. Cleared once they are written.
+   */
+  seedProperties?: boolean;
   access: IServerAccess[];
   createdAt: Date;
   updatedAt: Date;
@@ -320,6 +326,7 @@ const ServerSchema = new Schema<IServer>(
     scheduledRestart: { type: ScheduledRestartSchema },
     startOnBoot: { type: Boolean, default: false },
     restoringSince: { type: Date },
+    seedProperties: { type: Boolean },
     access: [ServerAccessSchema],
   },
   { timestamps: true },
