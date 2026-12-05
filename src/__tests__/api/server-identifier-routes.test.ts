@@ -128,6 +128,9 @@ async function existing(projectKey: string, identifier: string): Promise<string>
   return String(((await res.json()) as { _id: string })._id);
 }
 
+/** Before the first release with project-scoped folders (v0.0.1). */
+const BEFORE_THE_CHANGE = new Date("2026-03-01T00:00:00Z");
+
 /** A server of the older naming: its record, and its world in a folder named after the identifier alone. */
 async function legacy(projectKey: string, identifier: string): Promise<string> {
   const { insertedId } = await ServerModel.collection.insertOne({
@@ -143,8 +146,8 @@ async function legacy(projectKey: string, identifier: string): Promise<string> {
     env: {},
     properties: {},
     access: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: BEFORE_THE_CHANGE,
+    updatedAt: BEFORE_THE_CHANGE,
   });
   await mkdir(path.join(run, identifier, "world"), { recursive: true });
   await writeFile(path.join(run, identifier, "world", "level.dat"), `world of ${projectKey}/${identifier}`);
@@ -232,6 +235,38 @@ describe("creating a server whose names another server has, or could have", () =
     expect(res.status).toBe(201);
     expect(await world("smp")).toBe("world of old/smp");
     expect(await exists(path.join(run, "x-smp", "world"))).toBe(false);
+  });
+
+  it("leaves the older server its world when another project takes its identifier later", async () => {
+    const old = await legacy("old", "smp");
+
+    expect((await create("x", "smp")).status).toBe(201);
+
+    const files = await import("@/lib/services/file.service");
+    expect((await files.readFile(old, "world/level.dat")).content).toBe("world of old/smp");
+    // And on its next start the folder gets the new name, as before.
+    const storage = await import("@/host/local/storage");
+    const { mayUseOlderFolder } = await import("@/lib/services/server-folders.service");
+    await storage.ensureServerDir("old", "smp", () =>
+      mayUseOlderFolder({ id: old, projectKey: "old", identifier: "smp" }),
+    );
+    expect(await world("old-smp")).toBe("world of old/smp");
+    expect(await exists(path.join(run, "x-smp", "world"))).toBe(false);
+  });
+
+  it("gives a folder of the older naming to no server created after the change", async () => {
+    // As if `smp` were left on disk by something else, and a server made
+    // today, whose own folder is gone, looked for it.
+    const { insertedId } = await ServerModel.collection.insertOne({
+      ...(await ServerModel.collection.findOne({ _id: new mongoose.Types.ObjectId(await legacy("p", "fresh")) }))!,
+      _id: new mongoose.Types.ObjectId(),
+      projectKey: "q",
+      createdAt: new Date(),
+    });
+    await ServerModel.deleteMany({ projectKey: "p" });
+    const files = await import("@/lib/services/file.service");
+
+    await expect(files.readFile(insertedId.toString(), "world/level.dat")).rejects.toThrow();
   });
 });
 

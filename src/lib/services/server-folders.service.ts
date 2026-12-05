@@ -86,11 +86,23 @@ export async function assertServerNamesFree(server: {
 }
 
 /**
+ * Servers created before this have, or may have, a folder of the older
+ * naming: the first release with project-scoped folders (v0.0.1). A server
+ * created after it never had one. A record without a creation time counts
+ * as older.
+ */
+export const OLDER_NAMING_UNTIL = new Date("2026-06-02T14:04:08Z");
+
+const CREATED_BEFORE_THE_CHANGE = {
+  $or: [{ createdAt: { $lt: OLDER_NAMING_UNTIL } }, { createdAt: null }],
+};
+
+/**
  * Whether a server may use the folder of the older naming, `<identifier>`.
- * Only a server that is stored, and only when no other server of the host
- * could claim that folder: one with the same identifier, or one whose folder
- * has that name. When another could, a warning names both and the folder is
- * left where it is.
+ * Only a stored server created before the naming changed can claim one, and
+ * only when it is the one such server with that identifier on the host and
+ * the folder is no server's current folder. Otherwise a warning names the
+ * servers and the folder is left where it is.
  */
 export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
   if (!mongoose.isValidObjectId(ref.id)) return false;
@@ -101,14 +113,21 @@ export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
     projectKey: ref.projectKey,
     identifier: ref.identifier,
   })
-    .select("host")
-    .lean<{ host?: string | null }>();
+    .select("host createdAt")
+    .lean<{ host?: string | null; createdAt?: Date | null }>();
   if (!own) return false;
+  // Created after the change: it never had such a folder.
+  if (own.createdAt && new Date(own.createdAt) >= OLDER_NAMING_UNTIL) return false;
 
   const other = await ServerModel.findOne({
     _id: { $ne: new mongoose.Types.ObjectId(ref.id) },
     host: onHost(own.host),
-    $or: [{ identifier: ref.identifier }, { $expr: { $eq: [STORED_FOLDER, ref.identifier] } }],
+    $or: [
+      // Another server that may have the same folder of the older naming.
+      { identifier: ref.identifier, ...CREATED_BEFORE_THE_CHANGE },
+      // A server whose current folder has that name.
+      { $expr: { $eq: [STORED_FOLDER, ref.identifier] } },
+    ],
   })
     .select("projectKey identifier")
     .lean<{ projectKey: string; identifier: string }>();
