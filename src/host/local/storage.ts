@@ -129,6 +129,6 @@ export async function getServerDirSize(
   // What a server's backups are held to: a folder too deep to measure is
   // refused, not counted short.
   return sizeInside(await resolveServerDataPath(projectKey, identifier, mayUseOlder), {
-    tooDeep: "fail",
+    strict: true,
   });
 }

@@ -900,16 +900,26 @@ export async function sizeInside(
   root: string,
   options: {
     /**
-     * What happens below MAX_OPEN_DEPTH levels: "skip" leaves it out (a number
-     * to show), "fail" refuses to measure (a number something is held to).
+     * A number something is held to (a server's backup quota): anything that
+     * cannot be measured (a folder that cannot be read, a tree deeper than
+     * MAX_OPEN_DEPTH) makes it fail, instead of being left out. Only a root
+     * that is not there yet is 0. Without it (a number to show), what cannot
+     * be read is left out.
      */
-    tooDeep?: "skip" | "fail";
+    strict?: boolean;
   } = {},
 ): Promise<number> {
-  const folder = await enterFolder(root, []).catch(() => null);
+  const strict = options.strict ?? false;
+  let folder: Folder | null;
+  try {
+    folder = await enterFolder(root, []);
+  } catch (err) {
+    if (strict) throw err;
+    return 0;
+  }
   if (!folder) return 0;
   try {
-    return await sizeOf(folder, 0, options.tooDeep ?? "skip");
+    return await sizeOf(folder, 0, strict);
   } finally {
     await folder.close();
   }
@@ -922,31 +932,43 @@ export async function sizeInside(
  */
 const MAX_OPEN_DEPTH = 100;
 
-async function sizeOf(folder: Folder, depth: number, tooDeep: "skip" | "fail"): Promise<number> {
+async function sizeOf(folder: Folder, depth: number, strict: boolean): Promise<number> {
   let names: string[];
   try {
     names = await readdir(folder.self);
-  } catch {
+  } catch (err) {
+    if (strict) throw err;
     return 0;
   }
   let total = 0;
   for (const name of names) {
-    const stats = await lstatOrNull(folder.at(name)).catch(() => null);
+    let stats: Stats | null;
+    try {
+      // Gone since the folder was read: counts nothing.
+      stats = await lstatOrNull(folder.at(name));
+    } catch (err) {
+      if (strict) throw err;
+      stats = null;
+    }
     if (!stats) continue;
     if (stats.isFile()) {
       total += stats.size;
     } else if (stats.isDirectory()) {
       if (depth >= MAX_OPEN_DEPTH) {
-        if (tooDeep === "fail") throw new Error("The folder is nested too deeply to be measured");
+        if (strict) throw new Error("The folder is nested too deeply to be measured");
         continue;
       }
-      const child = await (ANCHORED
-        ? enterAnchored(folder, name, {})
-        : enterNamed(folder, name, {})
-      ).catch(() => null);
+      let child: Folder | null;
+      try {
+        child = await (ANCHORED ? enterAnchored(folder, name, {}) : enterNamed(folder, name, {}));
+      } catch (err) {
+        // A folder that became a link meanwhile counts nothing, as a link.
+        if (strict && !(err instanceof NotAPlainFileError)) throw err;
+        child = null;
+      }
       if (!child) continue;
       try {
-        total += await sizeOf(child, depth + 1, tooDeep);
+        total += await sizeOf(child, depth + 1, strict);
       } finally {
         await child.close();
       }

@@ -117,7 +117,7 @@ describe.skipIf(process.platform !== "linux")("a folder nested very deeply", () 
     expect(await sizeInside(top)).toBe(2);
     // A server's size bounds its backups: there a tree too deep to measure
     // is refused, not counted short.
-    await expect(sizeInside(top, { tooDeep: "fail" })).rejects.toThrow(/nested too deeply/);
+    await expect(sizeInside(top, { strict: true })).rejects.toThrow(/nested too deeply/);
     await expect(removeInside(top, [])).rejects.toThrow(/nested too deeply/);
   });
 });
