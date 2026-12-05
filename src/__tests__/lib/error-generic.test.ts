@@ -50,6 +50,56 @@ describe("an error that reaches a client", () => {
   });
 });
 
+describe("a request that was wrong", () => {
+  it("with a body that is no JSON is answered 400", async () => {
+    let syntax: unknown;
+    try {
+      JSON.parse("{not json");
+    } catch (err) {
+      syntax = err;
+    }
+
+    const res = errorResponse(syntax);
+
+    expect(res.status).toBe(400);
+    expect((await body(res)).error).toBe("The request body is not valid JSON");
+  });
+
+  it("with an id that is no id is answered 400", async () => {
+    const mongoose = (await import("mongoose")).default;
+    const cast = new mongoose.Error.CastError("ObjectId", "not-an-id", "_id");
+
+    const res = errorResponse(cast);
+
+    expect(res.status).toBe(400);
+    expect((await body(res)).error).toBe("Invalid id");
+  });
+
+  it("whose data the database refuses is answered 400 with what is wrong", async () => {
+    const mongoose = (await import("mongoose")).default;
+    const invalid = new mongoose.Error.ValidationError();
+    invalid.addError("port", new mongoose.Error.ValidatorError({ message: "Path `port` is required.", path: "port" }));
+
+    const res = errorResponse(invalid);
+
+    expect(res.status).toBe(400);
+    expect((await body(res)).error).toContain("Path `port` is required.");
+  });
+});
+
+describe("the text a client is given for an error", () => {
+  it("follows the same rule wherever it is given", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { publicErrorMessage } = await import("@/lib/api/errors");
+    const fs = Object.assign(new Error("connect ENOENT /var/run/docker.sock"), { code: "ENOENT", syscall: "connect" });
+
+    expect(publicErrorMessage(fs)).toBe("Internal error");
+    expect(publicErrorMessage(badRequest("Server must be stopped"))).toBe("Server must be stopped");
+    expect(publicErrorMessage(new Error("Server not found"))).toBe("Server not found");
+    expect(publicErrorMessage("not an error", "Failed to start server")).toBe("Failed to start server");
+  });
+});
+
 describe("a path of the host in a message", () => {
   it.each([
     ["EACCES: permission denied, open '/home/my files/world.dat'", "EACCES: permission denied, open '<path>'"],

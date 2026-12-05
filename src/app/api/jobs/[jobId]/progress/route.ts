@@ -4,6 +4,7 @@ import { connectDB } from "@/lib/db/connection";
 import mongoose from "mongoose";
 import { AsyncJobModel } from "@/lib/db/models/async-job";
 import { canSeeJob } from "@/lib/services/job-access";
+import { publicErrorMessage } from "@/lib/api/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -109,7 +110,7 @@ export async function GET(
           }
         } catch (err) {
           clearInterval(interval);
-          enqueue("error", { error: err instanceof Error ? err.message : "Poll error" });
+          enqueue("error", { error: publicErrorMessage(err, "Poll error") });
           close();
         }
       }, POLL_INTERVAL_MS);

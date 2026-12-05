@@ -1,6 +1,7 @@
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
+import { HostError } from "../errors";
 import { constants, existsSync, type Stats } from "node:fs";
 import {
   lstat,
@@ -92,12 +93,12 @@ function isMissing(err: unknown): boolean {
 }
 
 /** What the file system says for a name nothing has, without a path of the host in it. */
-export function missingError(segments: readonly string[]): NodeJS.ErrnoException {
-  const err: NodeJS.ErrnoException = new Error(
-    `ENOENT: no such file or directory, '${segments.join("/")}'`,
-  );
-  err.code = "ENOENT";
-  return err;
+/**
+ * What the host says for a name nothing has: NOT_FOUND, with the path inside
+ * the server's folder and no path of the host.
+ */
+export function missingError(segments: readonly string[]): HostError {
+  return new HostError("NOT_FOUND", `ENOENT: no such file or directory, '${segments.join("/")}'`);
 }
 
 /** One part of a path: never a way to somewhere else. */

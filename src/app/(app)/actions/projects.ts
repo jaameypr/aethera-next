@@ -13,6 +13,7 @@ import {
   logAction,
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
+import { publicErrorMessage } from "@/lib/api/errors";
 
 function revalidateProject(projectKey?: string) {
   revalidatePath("/projects");
@@ -30,7 +31,7 @@ export async function createProjectAction(data: {
     await createProject({ key: data.key, name: data.name, owner: session.userId });
     await logAction(data.key, "PROJECT_CREATED", session.userId, { name: data.name });
   } catch (err) {
-    throw new Error(err instanceof Error ? err.message : "Failed to create project");
+    throw new Error(publicErrorMessage(err, "Failed to create project"));
   }
 
   revalidateProject(data.key);
@@ -49,7 +50,7 @@ export async function renameProjectAction(data: {
       value: data.name,
     });
   } catch (err) {
-    throw new Error(err instanceof Error ? err.message : "Failed to rename project");
+    throw new Error(publicErrorMessage(err, "Failed to rename project"));
   }
 
   revalidateProject(data.projectKey);
@@ -69,7 +70,7 @@ export async function deleteProjectAction(data: {
     }
     await deleteProject(data.projectKey, data.confirmationName);
   } catch (err) {
-    throw new Error(err instanceof Error ? err.message : "Failed to delete project");
+    throw new Error(publicErrorMessage(err, "Failed to delete project"));
   }
 
   revalidateProject(data.projectKey);
@@ -89,7 +90,7 @@ export async function addProjectMemberAction(data: {
       role: data.role,
     });
   } catch (err) {
-    throw new Error(err instanceof Error ? err.message : "Failed to add member");
+    throw new Error(publicErrorMessage(err, "Failed to add member"));
   }
 
   revalidateProject(data.projectKey);
@@ -109,7 +110,7 @@ export async function updateProjectMemberRoleAction(data: {
       role: data.role,
     });
   } catch (err) {
-    throw new Error(err instanceof Error ? err.message : "Failed to update member role");
+    throw new Error(publicErrorMessage(err, "Failed to update member role"));
   }
 
   revalidateProject(data.projectKey);
@@ -127,7 +128,7 @@ export async function removeProjectMemberAction(data: {
       userId: data.userId,
     });
   } catch (err) {
-    throw new Error(err instanceof Error ? err.message : "Failed to remove member");
+    throw new Error(publicErrorMessage(err, "Failed to remove member"));
   }
 
   revalidateProject(data.projectKey);

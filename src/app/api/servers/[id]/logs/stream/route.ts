@@ -5,6 +5,7 @@ import { hostFor } from "@/lib/hosts";
 import { canAccessServer } from "@/lib/services/server-access";
 import type { LogLine, StreamHandle } from "@/host/types";
 import { sseResponse } from "@/lib/api/sse";
+import { publicErrorMessage } from "@/lib/api/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -103,7 +104,7 @@ export const GET = withAuth(async (req: NextRequest, { session, params }) => {
         { onLine, onEnd: finish },
       );
     } catch (err) {
-      finish(err instanceof Error ? err.message : "log unavailable");
+      finish(publicErrorMessage(err, "log unavailable"));
       return;
     }
 
