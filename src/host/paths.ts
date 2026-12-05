@@ -1,0 +1,107 @@
+import path from "node:path";
+import { HostError } from "./errors";
+
+// scripts/backup-worker.js is plain CommonJS and cannot import this file. It
+// carries its own copy of sanitizeBackupFilename and isInsideDir; keep them in
+// step. src/__tests__/lib/backup-paths.test.ts runs the same cases against both.
+
+const FALLBACK_FILENAME = "upload.tar.gz";
+const MAX_FILENAME_LENGTH = 150;
+const ARCHIVE_EXTENSION = /(\.tar\.gz|\.tgz|\.zip)$/i;
+
+/**
+ * Reduce an archive name that came from outside (a request body, a
+ * Content-Disposition header) to a plain file name.
+ *
+ * The name becomes part of a path on disk. Directory parts are dropped, every
+ * character outside letters, digits, dot, underscore, dash and space becomes
+ * an underscore, and leading dots are removed.
+ */
+export function sanitizeBackupFilename(input: unknown): string {
+  if (typeof input !== "string") return FALLBACK_FILENAME;
+
+  const base = input.replace(/\\/g, "/").split("/").pop() ?? "";
+  let name = base
+    .replace(/[^\p{L}\p{N}._ -]/gu, "_")
+    .replace(/^[.\s]+/, "")
+    .trim();
+  if (!name) return FALLBACK_FILENAME;
+
+  if (name.length > MAX_FILENAME_LENGTH) {
+    const extension = name.match(ARCHIVE_EXTENSION)?.[0] ?? "";
+    const stem = extension ? name.slice(0, -extension.length) : name;
+    name = stem.slice(0, MAX_FILENAME_LENGTH - extension.length) + extension;
+  }
+  return name;
+}
+
+/**
+ * True when `candidate` is `root` itself or lies below it.
+ *
+ * A plain `candidate.startsWith(root)` also accepts a sibling whose name only
+ * begins the same way ("/srv/smp-test" for the root "/srv/smp").
+ */
+export function isInsideDir(root: string, candidate: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  if (relative === "") return true;
+  if (path.isAbsolute(relative)) return false;
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`);
+}
+
+const OUTSIDE = "Access denied: path is outside the server directory";
+
+/**
+ * Where a path given relative to `root` is on disk.
+ *
+ * A call names a path relative to a server's folder, never an absolute one.
+ * Anything that would end up outside `root` is refused, compared by path
+ * segment.
+ */
+export function resolveInside(root: string, relative: string, message: string = OUTSIDE): string {
+  if (typeof relative !== "string" || relative.includes("\0") || path.isAbsolute(relative)) {
+    throw new HostError("OUTSIDE_SERVER_DIR", message);
+  }
+  const resolved = path.resolve(root, relative);
+  if (!isInsideDir(root, resolved)) throw new HostError("OUTSIDE_SERVER_DIR", message);
+  return resolved;
+}
+
+/** True for a name that is exactly one path segment. */
+export function isPlainName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    name !== "." &&
+    name !== ".." &&
+    !/[/\\\0]/.test(name)
+  );
+}
+
+/** Returns `name` if it is one path segment, refuses it otherwise. */
+export function assertPlainName(name: unknown, what = "File name"): string {
+  if (!isPlainName(name)) {
+    throw new HostError("INVALID_NAME", `${what} must be a plain file name`);
+  }
+  return name;
+}
+
+/**
+ * The parts of a server reference become folder and container names. They are
+ * checked here, in host code, whoever built the reference.
+ */
+export function assertServerRef(ref: unknown): asserts ref is {
+  id: string;
+  projectKey: string;
+  identifier: string;
+} {
+  const r = ref as { id?: unknown; projectKey?: unknown; identifier?: unknown } | null;
+  if (
+    !r ||
+    typeof r !== "object" ||
+    !isPlainName(r.id) ||
+    !isPlainName(r.projectKey) ||
+    !isPlainName(r.identifier)
+  ) {
+    throw new HostError("INVALID_SERVER_REF", "Not a valid server reference");
+  }
+}

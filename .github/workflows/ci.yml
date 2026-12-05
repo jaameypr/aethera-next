@@ -27,6 +27,9 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Build host code on its own
+        run: npm run build:host
+
       - name: Build
         run: npm run build
 
