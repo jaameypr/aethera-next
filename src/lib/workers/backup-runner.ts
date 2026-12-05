@@ -44,12 +44,16 @@ export async function dispatchBackupJob(
   workerPayload: Record<string, unknown>,
 ): Promise<void> {
   await connectDB();
-  await AsyncJobModel.findByIdAndUpdate(jobId, {
-    status: "running",
-    message: "Starting…",
-    // Store payload so the worker can load the full job spec from MongoDB
-    payload: workerPayload,
-  });
+
+  // Add the worker's fields to the payload the job was created with. Replacing
+  // it would drop what the worker and finalizeJob() read from there: the
+  // backup a create job has to mark as finished, the user an import belongs
+  // to, the ids a restore is logged with.
+  const update: Record<string, unknown> = { status: "running", message: "Starting…" };
+  for (const [key, value] of Object.entries(workerPayload)) {
+    update[`payload.${key}`] = value;
+  }
+  await AsyncJobModel.findByIdAndUpdate(jobId, { $set: update });
 
   const script = resolveWorkerScript();
   // jobId contains only hex chars — safe to interpolate without quoting
@@ -68,7 +72,7 @@ export async function dispatchBackupJob(
     // For backup:create jobs, re-enable Minecraft saves (if they were disabled)
     // and send a Discord notification on completion or failure.
     // Look up the backup by jobId (set when the backup record is created) to get the
-    // server context without relying on the payload (which is overwritten by workerPayload).
+    // server context.
     if (type === "backup:create") {
       BackupModel.findOne({ jobId }).then(async (backup) => {
         if (!backup) return;

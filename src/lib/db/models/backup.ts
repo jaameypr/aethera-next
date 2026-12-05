@@ -24,6 +24,12 @@ export interface IBackup extends Document {
    * recovery signal on startup so saves are never permanently disabled.
    */
   saveOffIssued?: boolean;
+  /**
+   * SHA-256 of the one-time token the async-backups module must present when
+   * it reports the outcome of this backup. Not selected by default, removed
+   * once the callback was accepted.
+   */
+  callbackTokenHash?: string;
   createdBy: mongoose.Types.ObjectId;
   createdAt: Date;
 }
@@ -42,6 +48,7 @@ const BackupSchema = new Schema<IBackup>({
   shareId: { type: String },
   errorMessage: { type: String },
   saveOffIssued: { type: Boolean, default: false },
+  callbackTokenHash: { type: String, select: false },
   createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
   createdAt: { type: Date, default: Date.now },
 });

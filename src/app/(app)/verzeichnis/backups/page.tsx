@@ -8,13 +8,14 @@ import { ServerModel } from "@/lib/db/models/server";
 import { AllBackupsList } from "@/components/backups/all-backups-list";
 import { requireSession } from "@/lib/auth/guards";
 import { getServerT } from "@/lib/i18n/server";
+import { accessibleBackupFilter } from "@/lib/services/backup-access";
 
 export default async function BackupsPage() {
   const session = await requireSession();
   await connectDB();
   const { t } = await getServerT();
 
-  const backups = await BackupModel.find()
+  const backups = await BackupModel.find(await accessibleBackupFilter(session.userId))
     .sort({ createdAt: -1 })
     .limit(100)
     .lean();

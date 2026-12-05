@@ -92,6 +92,45 @@ const COMPONENT_DIRS = {
 };
 
 // ---------------------------------------------------------------------------
+// Path safety
+//
+// Copies of the helpers in src/lib/utils/backup-paths.ts, which this script
+// cannot import. Keep the two in step; src/__tests__/lib/backup-paths.test.ts
+// runs the same cases against both.
+// ---------------------------------------------------------------------------
+
+const FALLBACK_FILENAME = 'upload.tar.gz';
+const MAX_FILENAME_LENGTH = 150;
+const ARCHIVE_EXTENSION = /(\.tar\.gz|\.tgz|\.zip)$/i;
+
+/** Reduce an archive name that came from outside to a plain file name. */
+function sanitizeBackupFilename(input) {
+  if (typeof input !== 'string') return FALLBACK_FILENAME;
+
+  const base = input.replace(/\\/g, '/').split('/').pop() ?? '';
+  let name = base
+    .replace(/[^\p{L}\p{N}._ -]/gu, '_')
+    .replace(/^[.\s]+/, '')
+    .trim();
+  if (!name) return FALLBACK_FILENAME;
+
+  if (name.length > MAX_FILENAME_LENGTH) {
+    const extension = name.match(ARCHIVE_EXTENSION)?.[0] ?? '';
+    const stem = extension ? name.slice(0, -extension.length) : name;
+    name = stem.slice(0, MAX_FILENAME_LENGTH - extension.length) + extension;
+  }
+  return name;
+}
+
+/** True when `candidate` is `root` itself or lies below it. */
+function isInsideDir(root, candidate) {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  if (relative === '') return true;
+  if (path.isAbsolute(relative)) return false;
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`);
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -187,7 +226,12 @@ async function convertZipToTarGz(zipPath, tarGzPath, onEntry) {
 // ---------------------------------------------------------------------------
 
 async function runImport(jobId, payload) {
-  const { tempFilePath, filename, importDir, actorId } = payload;
+  const { tempFilePath, importDir, actorId } = payload;
+  // The name becomes part of the stored path below.
+  const filename = sanitizeBackupFilename(payload.filename);
+  if (!isInsideDir(importDir, tempFilePath)) {
+    throw new Error('Import source is outside the import directory');
+  }
   await mkdir(importDir, { recursive: true });
 
   await setProgress(jobId, 5, 'Detecting archive format…');
@@ -269,7 +313,7 @@ async function runRestore(jobId, payload) {
       if (!matches) { stream.resume(); next(); return; }
 
       const destPath = path.resolve(serverDir, filePath);
-      if (!destPath.startsWith(serverDir)) { stream.resume(); next(); return; }
+      if (!isInsideDir(serverDir, destPath)) { stream.resume(); next(); return; }
 
       count++;
       if (count % 200 === 0) {
@@ -372,4 +416,7 @@ async function main() {
   }
 }
 
-main();
+// Run only when started as a script; the tests load this file for its helpers.
+if (require.main === module) main();
+
+module.exports = { sanitizeBackupFilename, isInsideDir };

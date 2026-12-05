@@ -1,5 +1,6 @@
 import "server-only";
 
+import { timingSafeEqual } from "node:crypto";
 import { connectDB } from "@/lib/db/connection";
 import { InstalledModuleModel } from "@/lib/db/models/installed-module";
 
@@ -152,6 +153,10 @@ export async function sendServerEventToDiscordModule(
 /**
  * Verifies that a given Bearer token matches the Discord module's API key.
  * Used to authenticate requests from the Discord module to Aethera's internal endpoints.
+ *
+ * Those endpoints are served by the same app as the public panel and are
+ * exempt from the session check in the middleware, so the key is the only
+ * thing protecting them. Without a configured key every request is refused.
  */
 export async function verifyDiscordModuleApiKey(token: string): Promise<boolean> {
   await connectDB();
@@ -160,8 +165,16 @@ export async function verifyDiscordModuleApiKey(token: string): Promise<boolean>
 
   const storedKey = mod.config.find((c) => c.key === "AETHERA_API_KEY")?.value ?? "";
 
-  // If no API key is configured, rely on Docker-network isolation (same model as backup callbacks)
-  if (!storedKey) return true;
+  if (!storedKey) {
+    console.warn(
+      "[discord-module] Request refused: the module has no AETHERA_API_KEY. " +
+        "Stop and start the module once in the panel to generate one.",
+    );
+    return false;
+  }
+  if (!token) return false;
 
-  return storedKey === token;
+  const expected = Buffer.from(storedKey);
+  const given = Buffer.from(token);
+  return expected.length === given.length && timingSafeEqual(expected, given);
 }

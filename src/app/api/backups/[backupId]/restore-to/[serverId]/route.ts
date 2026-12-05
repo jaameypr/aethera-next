@@ -4,6 +4,7 @@ import { errorResponse, badRequest, notFound } from "@/lib/api/errors";
 import { restoreBackupViaWorker } from "@/lib/services/backup-strategy.service";
 import { getServer } from "@/lib/services/server.service";
 import { assertServerPermission } from "@/lib/services/server-access";
+import { assertBackupAccess } from "@/lib/services/backup-access";
 import type { BackupComponent } from "@/lib/db/models/backup";
 
 const VALID_COMPONENTS: BackupComponent[] = [
@@ -21,6 +22,8 @@ export const POST = withAuth(async (req: NextRequest, { session, params }) => {
     const server = await getServer(serverId);
     if (!server) throw notFound("Server not found");
     await assertServerPermission(server, session.userId, "server.backups");
+    // Rights on the target server do not include other servers' backups.
+    await assertBackupAccess(backupId, session.userId);
 
     const body = await req.json();
     const components: BackupComponent[] = body.components;

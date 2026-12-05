@@ -16,6 +16,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { logAction } from "@/lib/services/project.service";
 import { getBackupDir, getServerDataPath, resolveServerDataPath, getServerDirSize } from "@/lib/docker/storage";
 import { badRequest } from "@/lib/api/errors";
+import { isInsideDir, sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 
 // ---------------------------------------------------------------------------
 // Component → directory mapping (relative to server data dir)
@@ -256,7 +257,7 @@ export async function restoreBackup(
       const destPath = path.resolve(serverDir, header.name);
 
       // Prevent path traversal
-      if (!destPath.startsWith(serverDir)) {
+      if (!isInsideDir(serverDir, destPath)) {
         stream.resume();
         next();
         return;
@@ -339,7 +340,7 @@ export async function restoreBackupSelective(
       const destPath = path.resolve(serverDir, filePath);
 
       // Prevent path traversal
-      if (!destPath.startsWith(serverDir)) {
+      if (!isInsideDir(serverDir, destPath)) {
         stream.resume();
         next();
         return;
@@ -474,10 +475,13 @@ async function convertZipToTarGz(
  */
 export async function importBackup(
   tempFilePath: string,
-  filename: string,
+  requestedFilename: string,
   actorId: string,
 ): Promise<IBackup> {
   await connectDB();
+
+  // The name becomes part of the stored path below.
+  const filename = sanitizeBackupFilename(requestedFilename);
 
   const importDir = path.join(getBackupDir(), "imports");
   await mkdir(importDir, { recursive: true });

@@ -6,6 +6,7 @@ import { errorResponse, badRequest } from "@/lib/api/errors";
 import { importBackupViaWorker } from "@/lib/services/backup-strategy.service";
 import { downloadFromPaperviewToFile } from "@/lib/services/paperview.service";
 import { getBackupDir } from "@/lib/docker/storage";
+import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 
 export const POST = withAuth(async (req: NextRequest, { session }) => {
   try {
@@ -22,7 +23,7 @@ export const POST = withAuth(async (req: NextRequest, { session }) => {
       console.log(`[backup-import] Downloading from Paperview: ${body.url}`);
       const result = await downloadFromPaperviewToFile(body.url, importDir);
       tempPath = result.tempPath;
-      filename = result.filename;
+      filename = sanitizeBackupFilename(result.filename);
     } else if (body.uploadId) {
       // Finalize a chunked upload
       const uploadId = body.uploadId;
@@ -31,7 +32,8 @@ export const POST = withAuth(async (req: NextRequest, { session }) => {
       }
 
       tempPath = path.join(importDir, `upload-${uploadId}.tmp`);
-      filename = body.filename || "upload.tar.gz";
+      // The name ends up in a path on disk; keep only a plain file name.
+      filename = sanitizeBackupFilename(body.filename);
 
       try {
         const s = await stat(tempPath);
