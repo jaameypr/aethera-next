@@ -58,14 +58,14 @@ interface WorkerRun {
 }
 
 /** Starts the worker, hands it `input` and waits for it to end. */
-function runWorker(input: unknown, raw = false): Promise<WorkerRun> {
+function runWorker(input: unknown, raw = false, nodeArgs: string[] = []): Promise<WorkerRun> {
   return new Promise((resolve, reject) => {
     // No database address: the worker must not look for one.
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([key]) => key !== "MONGODB_URI"),
     ) as NodeJS.ProcessEnv;
 
-    const child = spawn(process.execPath, [SCRIPT], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [...nodeArgs, SCRIPT], { env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -285,6 +285,25 @@ describe("the worker creating a backup", () => {
     expect(await exists(path.join(root, "escaped.tar.gz"))).toBe(false);
     expect(await exists(path.join(backupDir, "escaped.tar.gz"))).toBe(false);
     expect(await exists(path.join(root, "outside"))).toBe(false);
+  });
+});
+
+describe("the worker and a file it cannot read to the end", () => {
+  it("ends the backup as failed, says which file, and leaves no archive", async () => {
+    const s = await seedServer({ "world/level.dat": "level", "world/broken.dat": "x".repeat(200_000) });
+
+    const run = await runWorker(
+      {
+        dirs: dirs(),
+        job: { type: "backup:create", server: s.server, filename: "broken.tar.gz", components: ["world"] },
+      },
+      false,
+      ["--require", path.resolve(__dirname, "fixtures/failing-read.cjs")],
+    );
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Could not read world/broken.dat: EIO: i/o error, read");
+    expect(await exists(path.join(backupDir, s.server.id, "broken.tar.gz"))).toBe(false);
   });
 });
 

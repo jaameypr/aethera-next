@@ -108,32 +108,44 @@ async function fixOwnership(dirPath: string): Promise<void> {
 
 /**
  * Adds one plain file of the server's folder. What is not one (a link, or a
- * file that is gone by now) is left out.
+ * file that is gone by now) is left out. A file that cannot be read to the
+ * end ends the backup: an archive with half a file in it is no backup.
  */
 async function addFileToTar(
   pack: tar.Pack,
   serverDir: string,
   segments: readonly string[],
 ): Promise<number> {
+  let opened;
   try {
-    const opened = await openInside(serverDir, segments, "read");
-    if (!opened) return 0;
-    const { size, mtime } = await opened.handle.stat();
+    opened = await openInside(serverDir, segments, "read");
+  } catch {
+    // A link, a pipe, or a file that is gone by now.
+    return 0;
+  }
+  if (!opened) return 0;
 
+  const handle = opened.handle;
+  try {
+    const { size, mtime } = await handle.stat();
     await new Promise<void>((resolve, reject) => {
       // Names in an archive have forward slashes, on every system.
       const entryStream = pack.entry({ name: segments.join("/"), size, mtime }, (err) =>
         err ? reject(err) : resolve(),
       );
       // Read through the file that was checked, not through its name again.
-      const source = opened.handle.createReadStream();
+      const source = handle.createReadStream();
+      // The backup ends with the message below (see create), not this one.
       source.on("error", reject);
       source.pipe(entryStream);
     });
     return size;
-  } catch {
-    // a link, or the file may have been removed
-    return 0;
+  } catch (err) {
+    throw new Error(
+      `Could not read ${segments.join("/")}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  } finally {
+    await handle.close().catch(() => {});
   }
 }
 
@@ -373,7 +385,17 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       };
 
       // Packed and written at the same time: the archive is not held in memory.
-      await Promise.all([addAll(), pipeline(pack, createGzip(), createWriteStream(filePath))]);
+      const written = pipeline(pack, createGzip(), createWriteStream(filePath));
+      try {
+        await Promise.all([addAll(), written]);
+      } catch (err) {
+        // Half an archive is none: it goes, and so does what still writes it.
+        // (Without the error: the pack's open entry would throw it again.)
+        pack.destroy();
+        await written.catch(() => {});
+        await rm(filePath, { force: true });
+        throw err;
+      }
 
       const archiveStat = await stat(filePath);
       return { location: locationOf(filePath), size: archiveStat.size };

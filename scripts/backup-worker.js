@@ -455,9 +455,17 @@ async function fixOwnership(dirPath) {
  * file that is gone by now) is left out.
  */
 async function addFileToTar(pack, serverDir, segments, onFile) {
+  let handle;
   try {
-    const handle = await openInside(serverDir, segments, 'read');
-    if (!handle) return 0;
+    handle = await openInside(serverDir, segments, 'read');
+  } catch {
+    return 0; // a link, a pipe, or a file that is gone by now
+  }
+  if (!handle) return 0;
+
+  // A file that cannot be read to the end ends the backup: an archive with
+  // half a file in it is no backup.
+  try {
     const { size, mtime } = await handle.stat();
     onFile?.();
 
@@ -469,11 +477,16 @@ async function addFileToTar(pack, serverDir, segments, onFile) {
       );
       // Read through the file that was checked, not through its name again.
       const source = handle.createReadStream();
+      // The backup ends with the message below (see runCreate), not this one.
       source.on('error', reject);
       source.pipe(e);
     });
     return size;
-  } catch { return 0; /* a link, or file removed mid-operation */ }
+  } catch (err) {
+    throw new Error(`Could not read ${segments.join('/')}: ${err?.message ?? String(err)}`);
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 /**
@@ -700,10 +713,17 @@ async function runCreate(dirs, job, folder) {
     pack.finalize();
   };
 
-  await Promise.all([
-    addAll(),
-    pipeline(pack, createGzip(), createWriteStream(filePath)),
-  ]);
+  const written = pipeline(pack, createGzip(), createWriteStream(filePath));
+  try {
+    await Promise.all([addAll(), written]);
+  } catch (err) {
+    // Half an archive is none: it goes, and so does what still writes it.
+    // (Without the error: the pack's open entry would throw it again.)
+    pack.destroy();
+    await written.catch(() => {});
+    await rm(filePath, { force: true });
+    throw err;
+  }
 
   const archiveStat = await stat(filePath);
   return {

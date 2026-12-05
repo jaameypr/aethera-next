@@ -265,6 +265,32 @@ describe("a backup created through the worker", () => {
     expect((await jobEnded(next.jobId!)).status).toBe("done");
   });
 
+  it("is failed, with the file named, when a file cannot be read to the end; no archive is left", async () => {
+    const server = await seedServer(
+      { "world/level.dat": "level", "world/broken.dat": "x".repeat(200_000) },
+      { status: "running", containerId: "c-1" },
+    );
+    const before = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = `--require ${path.resolve(__dirname, "../host/fixtures/failing-read.cjs")}`;
+
+    try {
+      const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+      const job = await jobEnded(started.jobId!);
+      await notified();
+
+      expect(job.status).toBe("error");
+      const backup = await BackupModel.findById(started._id).lean();
+      expect(backup?.status).toBe("failed");
+      expect(backup?.errorMessage).toContain("Could not read world/broken.dat");
+      expect(backup?.saveOffIssued).toBe(false);
+      expect(saves.issueMinecraftSaveOn).toHaveBeenCalledWith(server.id);
+      expect(await exists(started.path)).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = before;
+    }
+  });
+
   it("is failed when the host is not told where the worker script is", async () => {
     delete process.env.AETHERA_WORKER_SCRIPT;
     const server = await seedServer({ "world/level.dat": "level" });
