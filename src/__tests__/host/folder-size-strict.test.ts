@@ -10,7 +10,10 @@ import path from "node:path";
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const readdir = (async (...args: Parameters<typeof real.readdir>) => {
-    if (String(args[0]).endsWith("locked") || String(args[0]).includes(`locked${path.sep}`)) {
+    // On Linux a folder is listed through its handle (/proc/self/fd/N): what
+    // counts is which folder that really is.
+    const listed = await real.realpath(String(args[0])).catch(() => String(args[0]));
+    if (path.basename(listed) === "locked") {
       throw Object.assign(new Error("EACCES: permission denied, scandir"), { code: "EACCES" });
     }
     return real.readdir(...args);
