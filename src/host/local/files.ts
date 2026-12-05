@@ -132,14 +132,19 @@ async function zipFolder(
   for await (const entry of walkInside(root, folder)) {
     const name = entry.segments.slice(folder.length).join("/");
 
+    // Each entry keeps the mode and the time it has on disk.
     if (entry.kind === "folder") {
-      archive.append("", { name: `${name}/` });
+      const seen = await lookInside(root, entry.segments).catch(() => null);
+      archive.append("", {
+        name: `${name}/`,
+        ...(seen ? { mode: seen.stats.mode & 0o7777, date: seen.stats.mtime } : {}),
+      });
       continue;
     }
 
     const opened = await openInside(root, entry.segments, "read").catch(() => null);
     if (!opened) continue;
-    const { mtime } = await opened.handle.stat();
+    const { mtime, mode } = await opened.handle.stat();
 
     await new Promise<void>((resolve, reject) => {
       const done = () => {
@@ -152,7 +157,7 @@ async function zipFolder(
       };
       archive.once("entry", done);
       archive.once("error", failed);
-      archive.append(opened.handle.createReadStream(), { name, date: mtime });
+      archive.append(opened.handle.createReadStream(), { name, date: mtime, mode: mode & 0o7777 });
     });
   }
 }

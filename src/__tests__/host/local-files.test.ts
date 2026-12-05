@@ -540,7 +540,47 @@ describe("a folder of a server as a zip", () => {
     }
     expect(zip.includes(Buffer.from("world/"))).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")("keeps the mode and the time of each file and folder", async () => {
+    const s = await seed({ "world/start.sh": "#!/bin/sh", "world/level.dat": "level" });
+    const { chmod, utimes } = await import("node:fs/promises");
+    await chmod(path.join(s.dir, "world", "start.sh"), 0o755);
+    await chmod(path.join(s.dir, "world", "level.dat"), 0o640);
+    await mkdir(path.join(s.dir, "world", "data"));
+    await chmod(path.join(s.dir, "world", "data"), 0o750);
+    const then = new Date("2024-03-04T05:06:08Z");
+    await utimes(path.join(s.dir, "world", "level.dat"), then, then);
+
+    const zip = await bytesOf((await host.files.downloadZip(s.server, "world")).stream);
+
+    const entries = await zipEntries(zip);
+    expect(entries["start.sh"].mode).toBe(0o755);
+    expect(entries["level.dat"].mode).toBe(0o640);
+    expect(entries["data/"].mode).toBe(0o750);
+    expect(entries["level.dat"].modified.getTime()).toBe(then.getTime());
+  });
 });
+
+/** Mode and time of each entry of a zip. */
+async function zipEntries(zip: Buffer): Promise<Record<string, { mode: number; modified: Date }>> {
+  const yauzl = (await import("yauzl")).default;
+  return new Promise((resolve, reject) => {
+    yauzl.fromBuffer(zip, { lazyEntries: true }, (err, file) => {
+      if (err || !file) return reject(err);
+      const found: Record<string, { mode: number; modified: Date }> = {};
+      file.on("entry", (entry) => {
+        found[entry.fileName] = {
+          mode: (entry.externalFileAttributes >>> 16) & 0o777,
+          modified: entry.getLastModDate(),
+        };
+        file.readEntry();
+      });
+      file.on("end", () => resolve(found));
+      file.on("error", reject);
+      file.readEntry();
+    });
+  });
+}
 
 // What is in a server's folder is written by the game, its mods and plugins.
 // Any name in there may be a link to somewhere else on the host.
