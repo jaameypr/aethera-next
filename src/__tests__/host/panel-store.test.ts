@@ -13,6 +13,9 @@ let uploadDir: string;
 let dataDir: string;
 let store: PanelStore;
 
+/** The user the uploads of these tests belong to. */
+const OWNER = "65f00000000000000000a0a0";
+
 beforeAll(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "aethera-panel-store-"));
   uploadDir = path.join(root, "world_upload");
@@ -81,13 +84,27 @@ describe("a modpack file that is still arriving", () => {
     const before = process.env.AETHERA_MAX_UPLOAD_BYTES;
     process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
     try {
-      await store.packs.stageChunk(id, 0, new Uint8Array(8));
-      expect(await codeOf(store.packs.stageChunk(id, 1, new Uint8Array(8)))).toBe("TOO_LARGE");
-      expect(await exists(path.join(dataDir, ".mrpack-uploads", `upload-${id}.tmp`))).toBe(false);
+      await store.packs.stageChunk(id, 0, new Uint8Array(8), OWNER);
+      expect(await codeOf(store.packs.stageChunk(id, 1, new Uint8Array(8), OWNER))).toBe("TOO_LARGE");
+      expect(await exists(path.join(dataDir, ".mrpack-uploads", `upload-${OWNER}-${id}.tmp`))).toBe(false);
     } finally {
       if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
       else process.env.AETHERA_MAX_UPLOAD_BYTES = before;
     }
+  });
+
+  it("belongs to the user who started it, also once it is kept", async () => {
+    const id = "bbbbbbbb-0000-0000-0000-000000000009";
+    const alice = "65f0000000000000000000a1";
+    const bob = "65f0000000000000000000b2";
+    await store.packs.stageChunk(id, 0, new Uint8Array([1, 2]), alice);
+
+    expect(await codeOf(store.packs.stageChunk(id, 1, new Uint8Array([9]), bob))).toBe("NOT_FOUND");
+    expect(await store.packs.stagedIndex(id, bob)).toBeNull();
+    await store.packs.keep(id, alice);
+    expect(await store.packs.open(id, bob)).toBeNull();
+    expect(await store.packs.open(id, alice)).not.toBeNull();
+    await store.packs.remove(id, alice);
   });
 
   it("is removed when it has waited more than a day, and so is a kept one", async () => {
@@ -132,59 +149,59 @@ async function readAll(stream: ReadableStream<Uint8Array>): Promise<number[]> {
 
 describe("a modpack file on its way into a new server", () => {
   const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
-  const staged = () => path.join(dataDir, ".mrpack-uploads", `upload-${ID}.tmp`);
+  const staged = () => path.join(dataDir, ".mrpack-uploads", `upload-${OWNER}-${ID}.tmp`);
 
   it("arrives in pieces: the first starts the file, the others are added", async () => {
-    await store.packs.stageChunk(ID, 0, new Uint8Array([1, 2]));
-    await store.packs.stageChunk(ID, 1, new Uint8Array([3]));
+    await store.packs.stageChunk(ID, 0, new Uint8Array([1, 2]), OWNER);
+    await store.packs.stageChunk(ID, 1, new Uint8Array([3]), OWNER);
 
     expect([...(await readFile(staged()))]).toEqual([1, 2, 3]);
 
-    await store.packs.stageChunk(ID, 0, new Uint8Array([7]));
+    await store.packs.stageChunk(ID, 0, new Uint8Array([7]), OWNER);
     expect([...(await readFile(staged()))]).toEqual([7]);
   });
 
   it("is described by its modrinth.index.json alone, read from the file on disk", async () => {
     const index = JSON.stringify({ name: "Pack", dependencies: { minecraft: "1.21" } });
-    await store.packs.stageChunk(ID, 0, await mrpack({ "modrinth.index.json": index, "overrides/a.txt": "x" }));
+    await store.packs.stageChunk(ID, 0, await mrpack({ "modrinth.index.json": index, "overrides/a.txt": "x" }), OWNER);
 
-    expect(await store.packs.stagedIndex(ID)).toBe(index);
+    expect(await store.packs.stagedIndex(ID, OWNER)).toBe(index);
   });
 
   it.each([
     ["no modrinth.index.json", async () => mrpack({ "a.txt": "x" }), /modrinth\.index\.json/],
     ["no zip at all", async () => new Uint8Array(Buffer.from("not a zip")), /not an \.mrpack/],
   ])("is refused with a plain message when it has %s", async (_what, make, message) => {
-    await store.packs.stageChunk(ID, 0, await make());
+    await store.packs.stageChunk(ID, 0, await make(), OWNER);
 
-    await expect(store.packs.stagedIndex(ID)).rejects.toThrow(message);
+    await expect(store.packs.stagedIndex(ID, OWNER)).rejects.toThrow(message);
   });
 
   it("is refused when its modrinth.index.json is larger than a megabyte", async () => {
-    await store.packs.stageChunk(ID, 0, await mrpack({ "modrinth.index.json": "x".repeat(1024 * 1024 + 1) }));
+    await store.packs.stageChunk(ID, 0, await mrpack({ "modrinth.index.json": "x".repeat(1024 * 1024 + 1) }), OWNER);
 
-    expect(await codeOf(store.packs.stagedIndex(ID))).toBe("TOO_LARGE");
+    expect(await codeOf(store.packs.stagedIndex(ID, OWNER))).toBe("TOO_LARGE");
   });
 
   it("is kept under its id once it was read, until a server takes it as a stream", async () => {
-    await store.packs.stageChunk(ID, 0, new Uint8Array([4, 5, 6]));
+    await store.packs.stageChunk(ID, 0, new Uint8Array([4, 5, 6]), OWNER);
 
-    await store.packs.keep(ID);
+    await store.packs.keep(ID, OWNER);
 
-    expect(await store.packs.stagedIndex(ID)).toBeNull();
-    expect(await readAll((await store.packs.open(ID))!)).toEqual([4, 5, 6]);
-    expect(await readdir(path.join(dataDir, ".mrpack-uploads"))).toEqual([`pack-${ID}.mrpack`]);
+    expect(await store.packs.stagedIndex(ID, OWNER)).toBeNull();
+    expect(await readAll((await store.packs.open(ID, OWNER))!)).toEqual([4, 5, 6]);
+    expect(await readdir(path.join(dataDir, ".mrpack-uploads"))).toEqual([`pack-${OWNER}-${ID}.mrpack`]);
 
-    await store.packs.remove(ID);
-    expect(await store.packs.open(ID)).toBeNull();
-    await store.packs.remove(ID);
+    await store.packs.remove(ID, OWNER);
+    expect(await store.packs.open(ID, OWNER)).toBeNull();
+    await store.packs.remove(ID, OWNER);
   });
 
   it("is nothing before it arrived", async () => {
     const unknown = "11111111-2222-3333-4444-555555555555";
 
-    expect(await store.packs.stagedIndex(unknown)).toBeNull();
-    expect(await store.packs.open(unknown)).toBeNull();
+    expect(await store.packs.stagedIndex(unknown, OWNER)).toBeNull();
+    expect(await store.packs.open(unknown, OWNER)).toBeNull();
   });
 
   it.each(["../../victim", "x/../../victim", "not-a-uuid", "", `${ID}/../x`])(
@@ -194,11 +211,11 @@ describe("a modpack file on its way into a new server", () => {
       const victim = path.join(dataDir, "victim.mrpack");
       await writeFile(victim, "keep");
 
-      expect(await codeOf(store.packs.stageChunk(id, 0, new Uint8Array([9])))).toBe("INVALID_NAME");
-      expect(await codeOf(store.packs.stagedIndex(id))).toBe("INVALID_NAME");
-      expect(await codeOf(store.packs.keep(id))).toBe("INVALID_NAME");
-      expect(await codeOf(store.packs.open(id))).toBe("INVALID_NAME");
-      expect(await codeOf(store.packs.remove(id))).toBe("INVALID_NAME");
+      expect(await codeOf(store.packs.stageChunk(id, 0, new Uint8Array([9]), OWNER))).toBe("INVALID_NAME");
+      expect(await codeOf(store.packs.stagedIndex(id, OWNER))).toBe("INVALID_NAME");
+      expect(await codeOf(store.packs.keep(id, OWNER))).toBe("INVALID_NAME");
+      expect(await codeOf(store.packs.open(id, OWNER))).toBe("INVALID_NAME");
+      expect(await codeOf(store.packs.remove(id, OWNER))).toBe("INVALID_NAME");
 
       expect(await readFile(victim, "utf-8")).toBe("keep");
     },

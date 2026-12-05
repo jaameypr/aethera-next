@@ -39,7 +39,17 @@ export async function appendChunk(file: string, index: number, data: Uint8Array)
   await appendFile(file, data);
 }
 
-function tooLarge(max: number): HostError {
+/** A user an upload belongs to, as part of a file name: a plain id. */
+const OWNER = /^[a-z0-9]{1,64}$/i;
+
+export function assertUploadOwner(owner: unknown): string {
+  if (typeof owner !== "string" || !OWNER.test(owner)) {
+    throw new HostError("INVALID_NAME", "Not a user an upload can belong to");
+  }
+  return owner;
+}
+
+export function tooLarge(max: number): HostError {
   const gib = max / 1024 / 1024 / 1024;
   const limit = gib >= 1 ? `${Math.round(gib * 10) / 10} GiB` : `${max} bytes`;
   return new HostError("TOO_LARGE", `An upload may be at most ${limit}`);

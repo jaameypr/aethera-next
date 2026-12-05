@@ -6,7 +6,7 @@ import { assertPlainName } from "../paths";
 import type { PanelStore } from "../types";
 import type { LocalHostDeps } from "./deps";
 import { nodeStreamToWeb } from "./files";
-import { appendChunk, sweepOld } from "./staging";
+import { appendChunk, assertUploadOwner, sweepOld } from "./staging";
 
 /**
  * The panel's own store on this machine: user uploads in the upload
@@ -20,7 +20,7 @@ import { appendChunk, sweepOld } from "./staging";
 
 const UPLOAD_ID = /^[a-f0-9-]{36}$/i;
 const PACK_FOLDER = ".mrpack-uploads";
-const PACK_FILE = /^(upload-[a-f0-9-]{36}\.tmp|pack-[a-f0-9-]{36}\.mrpack)$/i;
+const PACK_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|pack-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.mrpack)$/i;
 
 export interface PanelStoreDeps {
   storage: Pick<LocalHostDeps["storage"], "getUploadDir" | "getDataDir">;
@@ -108,13 +108,15 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
   }
 
   /** A file that is still arriving. */
-  function stagedFile(uploadId: string): string {
-    return path.join(packDir(), `upload-${packId(uploadId)}.tmp`);
+  // The user an upload belongs to is part of each name: another user who
+  // sends a piece under the same id adds to a file of their own.
+  function stagedFile(uploadId: string, owner: string): string {
+    return path.join(packDir(), `upload-${assertUploadOwner(owner)}-${packId(uploadId)}.tmp`);
   }
 
   /** A file that has arrived and waits for its server. */
-  function keptFile(uploadId: string): string {
-    return path.join(packDir(), `pack-${packId(uploadId)}.mrpack`);
+  function keptFile(uploadId: string, owner: string): string {
+    return path.join(packDir(), `pack-${assertUploadOwner(owner)}-${packId(uploadId)}.mrpack`);
   }
 
   return {
@@ -145,8 +147,8 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
     },
 
     packs: {
-      async stageChunk(uploadId, index, data) {
-        const file = stagedFile(uploadId);
+      async stageChunk(uploadId, index, data, owner) {
+        const file = stagedFile(uploadId, owner);
         await mkdir(packDir(), { recursive: true });
         await appendChunk(file, index, data);
       },
@@ -156,20 +158,20 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
         return sweepOld(packDir(), (name) => PACK_FILE.test(name), maxAgeMs);
       },
 
-      async stagedIndex(uploadId) {
-        const file = stagedFile(uploadId);
+      async stagedIndex(uploadId, owner) {
+        const file = stagedFile(uploadId, owner);
         if (!(await isThere(file))) return null;
         return readZipEntryText(file, MRPACK_INDEX, MRPACK_INDEX_MAX_BYTES);
       },
 
-      async keep(uploadId) {
-        await rename(stagedFile(uploadId), keptFile(uploadId));
+      async keep(uploadId, owner) {
+        await rename(stagedFile(uploadId, owner), keptFile(uploadId, owner));
       },
 
-      async open(uploadId) {
+      async open(uploadId, owner) {
         let handle;
         try {
-          handle = await open(keptFile(uploadId), "r");
+          handle = await open(keptFile(uploadId, owner), "r");
         } catch (err) {
           if (isMissing(err)) return null;
           throw err;
@@ -177,8 +179,8 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
         return nodeStreamToWeb(handle.createReadStream());
       },
 
-      async remove(uploadId) {
-        await rm(keptFile(uploadId), { force: true });
+      async remove(uploadId, owner) {
+        await rm(keptFile(uploadId, owner), { force: true });
       },
     },
   };

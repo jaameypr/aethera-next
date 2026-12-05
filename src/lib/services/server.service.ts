@@ -234,10 +234,11 @@ export async function createServer(
       const uploadId = data.packReference.mrpackUploadId;
       const packs = panelStore().packs;
       // Streamed from the panel's store into the server's folder.
-      const pack = await packs.open(uploadId);
+      // Only a pack the creating user uploaded.
+      const pack = await packs.open(uploadId, actorId);
       if (!pack) throw new Error(`No uploaded .mrpack file with the id ${uploadId}`);
       await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack);
-      await packs.remove(uploadId).catch(() => {});
+      await packs.remove(uploadId, actorId).catch(() => {});
     } catch (err) {
       console.warn("[createServer] Could not copy .mrpack file:", err);
     }

@@ -65,6 +65,9 @@ export function errorResponse(error: unknown) {
   if (isHostError(error) && error.code === "TOO_LARGE") {
     return Response.json({ error: error.message, code: error.code }, { status: 413 });
   }
+  if (isHostError(error) && error.code === "NOT_FOUND") {
+    return Response.json({ error: error.message, code: error.code }, { status: 404 });
+  }
   if (error instanceof Error && error.message) {
     // The whole error goes to the log; the user is told its message without
     // a path of the host in it.

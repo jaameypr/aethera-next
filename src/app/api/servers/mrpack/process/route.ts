@@ -11,7 +11,7 @@ import { describeMrpackIndex } from "@/lib/services/pack-resolution.service";
  * to the new server.
  * Body: { uploadId: string, filename?: string }
  */
-export const POST = withAuth(async (req: NextRequest) => {
+export const POST = withAuth(async (req: NextRequest, { session }) => {
   try {
     const body = await req.json() as { uploadId?: string; filename?: string };
     const { uploadId } = body;
@@ -25,7 +25,7 @@ export const POST = withAuth(async (req: NextRequest) => {
     // is never held in memory.
     let index: string | null;
     try {
-      index = await packs.stagedIndex(uploadId);
+      index = await packs.stagedIndex(uploadId, session.userId);
     } catch (err) {
       throw badRequest(err instanceof Error ? err.message : "Ungültige .mrpack-Datei");
     }
@@ -34,7 +34,7 @@ export const POST = withAuth(async (req: NextRequest) => {
     const info = describeMrpackIndex(index);
 
     // Kept under its id so createServer can find it later
-    await packs.keep(uploadId).catch(() => {});
+    await packs.keep(uploadId, session.userId).catch(() => {});
 
     return Response.json({ ok: true, uploadId, data: info });
   } catch (error) {

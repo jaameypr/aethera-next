@@ -33,7 +33,8 @@ export const POST = withAuth(async (req: NextRequest, { session }) => {
       // The name ends up in a path on disk; keep only a plain file name.
       filename = sanitizeBackupFilename(body.filename);
 
-      const upload = await backups.stagedUpload(uploadId);
+      // Only the user who sent the pieces finds the upload.
+      const upload = await backups.stagedUpload(uploadId, session.userId);
       if (!upload) throw badRequest("Upload not found — chunks may have expired");
       console.log(`[backup-import] Queuing chunked upload: ${filename} (${upload.size} bytes)`);
       staged = upload.staged;
