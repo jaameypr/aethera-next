@@ -278,7 +278,7 @@ describe("the identifier rule, checked by the server", () => {
     ["an underscore", "a_b"],
     ["a dot", "a.b"],
     ["nothing", ""],
-    ["33 characters", "a".repeat(33)],
+    ["41 characters", "a".repeat(41)],
     ["not a string", 42],
     ["an object", { $ne: null }],
   ])("refuses %s", async (_what, identifier) => {
@@ -286,6 +286,12 @@ describe("the identifier rule, checked by the server", () => {
 
     expect(res.status).toBe(400);
     expect(await ServerModel.countDocuments({})).toBe(0);
+  });
+
+  it("takes an identifier of 40 characters, as the create page makes from a long name", async () => {
+    const res = await create("x", "my-awesome-survival-server-season-two-xx");
+
+    expect(res.status).toBe(201);
   });
 
   it("takes capitals and surrounding blanks as the database always did: lower case, trimmed", async () => {

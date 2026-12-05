@@ -21,8 +21,9 @@ import type { ServerRef } from "@/host/types";
 
 export const IDENTIFIER_TAKEN = "IDENTIFIER_TAKEN";
 
-/** What the wizard allows for an identifier. */
-const IDENTIFIER = /^[a-z0-9-]{1,32}$/;
+/** What the create pages allow for an identifier: what the main wizard always allowed. */
+export const IDENTIFIER_MAX_LENGTH = 40;
+const IDENTIFIER = new RegExp(`^[a-z0-9-]{1,${IDENTIFIER_MAX_LENGTH}}$`);
 
 /**
  * The identifier a server is created with: what was sent, trimmed and in
@@ -33,7 +34,7 @@ export function normaliseIdentifier(value: unknown): string {
   const identifier = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (!IDENTIFIER.test(identifier)) {
     throw badRequest(
-      "The identifier must be 1 to 32 characters: lower-case letters, digits and hyphens",
+      `The identifier must be 1 to ${IDENTIFIER_MAX_LENGTH} characters: lower-case letters, digits and hyphens`,
     );
   }
   return identifier;

@@ -216,7 +216,7 @@ function slugify(str: string): string {
     })
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 32);
+    .slice(0, 40);
 }
 
 function reducer(state: WizardState, action: WizardAction): WizardState {
@@ -310,7 +310,7 @@ function buildStepSchemas(t: (key: string) => string) {
     // Step 1 — Basis
     z.object({
       name: z.string().min(1, t("servers.create.valName")).max(48),
-      identifier: z.string().min(1, t("servers.create.valIdentifier")).max(32).regex(/^[a-z0-9-]+$/, t("servers.create.valIdentifierFormat")),
+      identifier: z.string().min(1, t("servers.create.valIdentifier")).max(40).regex(/^[a-z0-9-]+$/, t("servers.create.valIdentifierFormat")),
     }),
     // Step 2 — Version
     z.object({}),
