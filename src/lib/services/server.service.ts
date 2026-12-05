@@ -33,6 +33,7 @@ import {
 import { badRequest, VersionUpdateAvailableError } from "@/lib/api/errors";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
+import { assertPortsFree, findPortUse } from "@/lib/services/port-check.service";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -169,6 +170,13 @@ export async function createServer(
     };
   }
 
+  // Whatever the page checked before: no other server of the host may have
+  // the ports, and the host itself must have nothing on them. A new server is
+  // on the local host.
+  await assertPortsFree({
+    ports: [data.port, ...(data.rconPort != null ? [data.rconPort] : [])],
+  });
+
   const server = await ServerModel.create({
     ...data,
     projectKey,
@@ -292,6 +300,20 @@ export async function updateServer(
     throw new Error(
       `CPU exceeds blueprint limit: ${patch.cpus} cores requested, ${server.maxCpus} cores allowed`,
     );
+  }
+
+  // A port the server is to get must be free on its host. The ports it has
+  // already are its own, also when they only change places.
+  const newPorts = [patch.port, patch.rconPort].filter(
+    (port): port is number => port != null && port !== server.port && port !== server.rconPort,
+  );
+  if (newPorts.length > 0) {
+    await assertPortsFree({
+      ports: newPorts,
+      host: server.host,
+      exceptServerId: serverId,
+      ignoreContainerId: server.containerId ?? undefined,
+    });
   }
 
   // A container runs with the configuration it was created from, whatever is
@@ -1231,8 +1253,12 @@ export async function sendConsoleCommand(
   await hostFor(server).containers.sendLine(server.containerId, command);
 }
 
+/**
+ * Whether a new server could have this port: the same check that creating
+ * the server makes (see port-check.service).
+ */
 export async function isPortAvailable(port: number): Promise<boolean> {
-  return (await getLocalHost().ports.check(port)).status !== "taken";
+  return (await findPortUse({ ports: [port] })) === null;
 }
 
 export async function getRamRemaining(): Promise<{

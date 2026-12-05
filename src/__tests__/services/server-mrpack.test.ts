@@ -9,6 +9,20 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 // id of its upload. Creating the server hands it over: it ends up in the new
 // server's folder as pack.mrpack, and the waiting copy is gone.
 
+// Docker is not part of this: every port is free.
+vi.mock("@pruefertit/docker-orchestrator", () => ({
+  listContainers: vi.fn(async () => []),
+  checkPortAvailable: vi.fn(async () => true),
+  createClient: vi.fn(),
+  createOrchestrator: vi.fn(),
+  definePreset: vi.fn(),
+}));
+vi.mock("@/lib/docker/orchestrator", () => ({
+  getOrchestrator: vi.fn(),
+  getDockerClient: vi.fn(async () => ({})),
+  CONTAINER_PREFIX_MC: "aethera-mc-",
+}));
+
 let svc: typeof import("@/lib/services/server.service");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 
@@ -73,7 +87,7 @@ function create(mrpackUploadId: string) {
         runtime: "minecraft",
         image: "itzg/minecraft-server",
         tag: "stable",
-        port: 25565,
+        port: 25000 + counter,
         memory: 2048,
         packSource: "modrinth",
         packReference: { mrpackUploadId },
