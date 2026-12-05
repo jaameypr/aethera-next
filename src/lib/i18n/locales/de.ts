@@ -822,6 +822,7 @@ export const de = {
       uploadHere: "Hier hochladen",
       loadFailed: "Dateien konnten nicht geladen werden",
       readFailed: "Datei konnte nicht gelesen werden",
+      tooLargeToOpen: "Diese Datei ist zu groß, um sie hier zu öffnen. Lade sie stattdessen herunter.",
       saved: "Datei gespeichert",
       saveFailed: "Fehler beim Speichern",
       deleted: "Gelöscht",

@@ -9,6 +9,7 @@ import {
   moveInside,
   NotAPlainFileError,
   openInside,
+  readTextAtMost,
   removeInside,
   replaceFileInside,
   segmentsInside,
@@ -16,6 +17,7 @@ import {
 } from "./contained-file";
 import { assertServerRef, resolveInside } from "../paths";
 import { TEXT_FILE_MAX_BYTES } from "../limits";
+import { HostError } from "../errors";
 import type { FileNode, HostFiles, ServerRef } from "../types";
 
 /**
@@ -190,8 +192,14 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
       const opened = await openInside(dir, segments, "read");
       if (!opened) throw missingError(segments);
       try {
-        const content = await opened.handle.readFile("utf-8");
-        return { content, size: opened.size };
+        const content = await readTextAtMost(opened.handle, opened.size, TEXT_FILE_MAX_BYTES);
+        if (content === null) {
+          throw new HostError(
+            "TOO_LARGE",
+            `The file is larger than ${TEXT_FILE_MAX_BYTES / 1024 / 1024} MB: download it instead`,
+          );
+        }
+        return { content, size: Buffer.byteLength(content, "utf-8") };
       } finally {
         await opened.handle.close();
       }

@@ -818,6 +818,7 @@ export const en = {
       uploadHere: "Upload here",
       loadFailed: "Could not load files",
       readFailed: "Could not read file",
+      tooLargeToOpen: "This file is too large to open here. Download it instead.",
       saved: "File saved",
       saveFailed: "Failed to save",
       deleted: "Deleted",

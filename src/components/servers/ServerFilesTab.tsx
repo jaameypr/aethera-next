@@ -164,6 +164,15 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
     setSelectedFile(filepath);
     try {
       const res = await fetch(`/api/servers/${serverId}/files/${encodePath(filepath)}`);
+      if (res.status === 413) {
+        // Too large for the editor: offered as a download instead.
+        setSelectedFile(null);
+        setFileContent("");
+        toast.error(t("servers.files.tooLargeToOpen"), {
+          action: { label: t("servers.files.download"), onClick: () => handleDownload(filepath) },
+        });
+        return;
+      }
       if (!res.ok) throw new Error((await res.json()).error);
       const { content } = await res.json();
       setFileContent(content);

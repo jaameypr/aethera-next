@@ -88,6 +88,22 @@ async function save(body: unknown) {
 
 const onDisk = () => readFile(path.join(folder, "server.properties"), "utf8");
 
+describe("opening a file", () => {
+  it("answers 413 for a file larger than the editor takes, so the page can offer the download", async () => {
+    const { TEXT_FILE_MAX_BYTES } = await import("@/host/limits");
+    await writeFile(path.join(folder, "big.log"), "x".repeat(TEXT_FILE_MAX_BYTES + 1));
+    const route = await import("@/app/api/servers/[id]/files/[...path]/route");
+
+    const res = await route.GET(
+      new NextRequest(`http://localhost/api/servers/${serverId}/files/big.log`),
+      { id: serverId, path: ["big.log"] } as unknown as never,
+    );
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ code: "TOO_LARGE" });
+  });
+});
+
 describe("saving a file", () => {
   it("writes the text that was sent", async () => {
     const res = await save({ content: "motd=After" });

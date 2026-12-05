@@ -281,6 +281,23 @@ describe("a text file of a server", () => {
   );
 });
 
+describe("a file that is read as text", () => {
+  it("is refused beyond the size the editor takes, without being read whole", async () => {
+    const { TEXT_FILE_MAX_BYTES } = await import("@/host/limits");
+    const s = await seed({ "logs/big.log": "x".repeat(TEXT_FILE_MAX_BYTES + 1), "small.txt": "fits" });
+
+    await expect(host.files.read(s.server, "logs/big.log")).rejects.toMatchObject({ code: "TOO_LARGE" });
+    expect(await host.files.read(s.server, "small.txt")).toEqual({ content: "fits", size: 4 });
+  });
+
+  it("is refused by the text files too, when the caller gives no limit", async () => {
+    const { TEXT_FILE_MAX_BYTES } = await import("@/host/limits");
+    const s = await seed({ "config/big.toml": "x".repeat(TEXT_FILE_MAX_BYTES + 1) });
+
+    expect(await host.textFiles.read(s.server, "config/big.toml")).toEqual({ status: "too-large" });
+  });
+});
+
 describe("a file that is saved", () => {
   it("is left as it was when the content is no text, and nothing else is left behind", async () => {
     const s = await seed({ "server.properties": "motd=Before" });

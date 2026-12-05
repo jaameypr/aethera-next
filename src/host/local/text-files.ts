@@ -4,9 +4,11 @@ import {
   createFileInside,
   listDetailedInside,
   openInside,
+  readTextAtMost,
   replaceText,
   type OpenedFile,
 } from "./contained-file";
+import { TEXT_FILE_MAX_BYTES } from "../limits";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { HostError } from "../errors";
 import { assertPlainName, assertServerRef, isVisibleName } from "../paths";
@@ -120,10 +122,14 @@ export function createLocalTextFiles(deps: LocalHostDeps): HostTextFiles {
       if (opened === "missing" || opened === "not-plain") return { status: opened };
 
       try {
-        if (options?.maxBytes !== undefined && opened.size > options.maxBytes) {
-          return { status: "too-large" };
-        }
-        return { status: "ok", content: await opened.handle.readFile("utf-8") };
+        // Without a limit of the caller's: what the editor takes.
+        const content = await readTextAtMost(
+          opened.handle,
+          opened.size,
+          options?.maxBytes ?? TEXT_FILE_MAX_BYTES,
+        );
+        if (content === null) return { status: "too-large" };
+        return { status: "ok", content };
       } finally {
         await opened.handle.close();
       }

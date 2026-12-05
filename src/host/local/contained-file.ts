@@ -436,6 +436,33 @@ export async function openInside(
 }
 
 /** Replaces all of a file that was opened for writing. */
+/**
+ * The text of an open file, read from its start, or null when it holds more
+ * than `maxBytes`. Never reads more than one byte past the limit, whatever
+ * the file grows to meanwhile.
+ */
+export async function readTextAtMost(
+  handle: FileHandle,
+  size: number,
+  maxBytes: number,
+): Promise<string | null> {
+  if (size > maxBytes) return null;
+  const buffer = Buffer.alloc(Math.min(size, maxBytes) + 1);
+  let filled = 0;
+  for (;;) {
+    if (filled === buffer.length) {
+      // As much as it may hold and more: look whether it ends here.
+      if (filled > maxBytes) return null;
+      break;
+    }
+    const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled);
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  if (filled > maxBytes) return null;
+  return buffer.subarray(0, filled).toString("utf-8");
+}
+
 export async function replaceText(handle: FileHandle, text: string): Promise<void> {
   await handle.truncate(0);
   await handle.writeFile(text, "utf-8");
