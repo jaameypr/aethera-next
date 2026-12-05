@@ -13,6 +13,7 @@ import {
 import { CONTAINER_PREFIX_MC } from "../container-spec";
 import { followContainerLog } from "./log-follow";
 import type { LocalHostDeps } from "./deps";
+import type { DockerClient } from "./docker-client";
 import { toContainerSpec } from "../container-spec";
 import { isContainerNotFound } from "../errors";
 import { assertServerRef } from "../paths";
@@ -26,6 +27,42 @@ import type {
 
 /** Where the game keeps its files inside the container. */
 const DATA_MOUNT = "/data";
+
+/*
+ * Docker drops the stop signal for a container it is about to restart (its
+ * process has just ended and the restart policy brings it back): the restart
+ * still happens, nobody tells the new process to stop, and the stop ends after
+ * its whole timeout by killing a server that is starting up. So a stop waits
+ * until Docker has the process running again, for at most RESTART_WAIT_MS,
+ * and then gives the new process a moment to set up its handling of the stop
+ * signal (as the container's first process it would otherwise ignore it).
+ */
+const RESTART_WAIT_MS = 15_000;
+const RESTART_POLL_MS = 100;
+const RESTARTED_GRACE_MS = 1_000;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function isRestarting(client: DockerClient, containerId: string): Promise<boolean> {
+  try {
+    const data = await client.getContainer(containerId).inspect();
+    return data?.State?.Restarting === true;
+  } catch {
+    // The stop itself says what is wrong.
+    return false;
+  }
+}
+
+async function untilRestarted(client: DockerClient, containerId: string): Promise<void> {
+  const end = Date.now() + RESTART_WAIT_MS;
+  let waited = false;
+  while (await isRestarting(client, containerId)) {
+    waited = true;
+    if (Date.now() >= end) return;
+    await sleep(RESTART_POLL_MS);
+  }
+  if (waited) await sleep(RESTARTED_GRACE_MS);
+}
 
 /** The name of a server's container. */
 export function serverContainerName(server: ServerRef): string {
@@ -141,7 +178,9 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
     },
 
     async stop(containerId, timeoutSeconds) {
-      await stopContainer(await docker(), containerId, timeoutSeconds);
+      const client = await docker();
+      await untilRestarted(client, containerId);
+      await stopContainer(client, containerId, timeoutSeconds);
     },
 
     async remove(containerId, how) {

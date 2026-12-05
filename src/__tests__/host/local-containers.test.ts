@@ -243,6 +243,66 @@ describe("starting, stopping and removing a container", () => {
     expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
   });
 
+  it("waits while Docker restarts the container, so the stop reaches the process that runs", async () => {
+    // Docker drops the stop signal for a container it is about to restart: the
+    // restart still happens, and the stop then kills the new process after its
+    // whole timeout. Seen against Docker 29.6.1 and 20.10.
+    vi.useFakeTimers();
+    try {
+      const { host, docker, container } = setup();
+      const restarting = { State: { Status: "restarting", Running: true, Restarting: true } };
+      const running = { State: { Status: "running", Running: true, Restarting: false } };
+      container.inspect
+        .mockResolvedValueOnce(restarting)
+        .mockResolvedValueOnce(restarting)
+        .mockResolvedValue(running);
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(150);
+      // Running again: the new process gets a moment to listen for the signal.
+      expect(container.inspect).toHaveBeenCalledTimes(3);
+      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await stopped;
+
+      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a container Docker keeps restarting after a while, as before", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, docker, container } = setup();
+      container.inspect.mockResolvedValue({ State: { Status: "restarting", Running: true, Restarting: true } });
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await stopped;
+
+      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops at once a container that is not being restarted, or that Docker cannot tell about", async () => {
+    const { host, docker, container } = setup();
+    container.inspect.mockResolvedValueOnce({ State: { Status: "running", Running: true, Restarting: false } });
+    container.inspect.mockRejectedValueOnce(notFound());
+
+    await host.containers.stop("c-1", 70);
+    await host.containers.stop("c-2", 70);
+
+    expect(pkg.stopContainer).toHaveBeenNthCalledWith(1, docker, "c-1", 70);
+    expect(pkg.stopContainer).toHaveBeenNthCalledWith(2, docker, "c-2", 70);
+  });
+
   it("lets Docker's own errors through, so the caller can tell them apart", async () => {
     const { host } = setup();
     const already = Object.assign(new Error("already running"), { code: "CONTAINER_ALREADY_RUNNING" });
