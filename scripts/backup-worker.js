@@ -11,6 +11,7 @@
  * Standard input, one JSON document:
  *
  *   { "dirs": { "data": "/abs/run", "backup": "/abs/backup" },
+ *     "progressEveryMs": 30000   (optional: at most one line per this while reading)
  *     "folder": "<the server's folder in the data directory, when it is not
  *                <project>-<identifier> but the older <identifier>>",
  *     "job":  { "type": "backup:create",  "server": { id, projectKey, identifier },
@@ -53,8 +54,29 @@ function say(line) {
   process.stdout.write(JSON.stringify(line) + '\n');
 }
 
+let lastProgress = { percent: 0, message: 'Starting…' };
+let lastProgressAt = Date.now();
+let bytesRead = 0;
+/** At most one line per this many ms while bytes are read (see sawBytes). */
+let progressEveryMs = 30_000;
+
 function setProgress(percent, message) {
+  lastProgress = { percent, message };
+  lastProgressAt = Date.now();
   say({ t: 'progress', percent, message });
+}
+
+/**
+ * Counts bytes read from the server's files or an archive. While bytes keep
+ * coming, a line is said at least every progressEveryMs, so a large file on
+ * a slow disk does not look like a worker that hangs. A worker that reads
+ * nothing says nothing, and whoever started it may end it.
+ */
+function sawBytes(count) {
+  bytesRead += count;
+  if (Date.now() - lastProgressAt < progressEveryMs) return;
+  const base = lastProgress.message.replace(/ \(\d+ MB read\)$/, '');
+  setProgress(lastProgress.percent, `${base} (${Math.floor(bytesRead / 1024 / 1024)} MB read)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +516,7 @@ async function addFileToTar(pack, serverDir, segments, onFile) {
       );
       // Read through the file that was checked, not through its name again.
       const source = handle.createReadStream();
+      source.on('data', (chunk) => sawBytes(chunk.length));
       // The backup ends with the message below (see runCreate), not this one.
       source.on('error', reject);
       source.pipe(e);
@@ -605,6 +628,7 @@ async function convertZipToTarGz(zipPath, tarGzPath, onEntry) {
             (err3) => { if (err3) return reject(err3); if (!failed) zipfile.readEntry(); },
           );
           readStream.on('error', reject);
+          readStream.on('data', (chunk) => sawBytes(chunk.length));
           readStream.pipe(tarEntry);
         });
       });
@@ -662,6 +686,7 @@ async function runImport(dirs, job) {
         extract.on('finish', resolve);
         extract.on('error', reject);
         const source = createReadStream(tempFilePath);
+        source.on('data', (chunk) => sawBytes(chunk.length));
         const gunzip = createGunzip();
         source.on('error', reject);
         gunzip.on('error', reject);
@@ -755,6 +780,7 @@ async function runRestore(dirs, job, folder) {
     extract.on('finish', resolve);
     extract.on('error', reject);
     const source = createReadStream(backupPath);
+    source.on('data', (chunk) => sawBytes(chunk.length));
     source.on('error', reject);
     const gunzip = createGunzip();
     gunzip.on('error', reject);
@@ -827,7 +853,8 @@ function readInput() {
 }
 
 async function run(input) {
-  const { dirs, job, folder } = JSON.parse(input) ?? {};
+  const { dirs, job, folder, progressEveryMs: every } = JSON.parse(input) ?? {};
+  if (Number.isFinite(every) && every > 0) progressEveryMs = every;
   if (!job || typeof job !== 'object') throw new Error('No job given');
   assertDirs(dirs);
   const where = { data: path.resolve(dirs.data), backup: path.resolve(dirs.backup) };

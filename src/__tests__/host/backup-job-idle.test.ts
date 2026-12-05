@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { runBackupJob } from "@/host/local/backup-jobs";
 
 // A backup worker that reports no progress for a long time is ended, and its
@@ -30,6 +30,37 @@ const alive = (pid: number) => {
     return false;
   }
 };
+
+describe("a backup worker that works slowly", () => {
+  it("says how far it is while it reads, and is not ended", async () => {
+    const dataDir = path.join(root, "slow-run");
+    const server = { id: "65f000000000000000000601", projectKey: "proj", identifier: "mc" };
+    await mkdir(path.join(dataDir, "proj-mc", "world"), { recursive: true });
+    await writeFile(path.join(dataDir, "proj-mc", "world", "slow.dat"), Buffer.alloc(2 * 1024 * 1024, 1));
+    const progress: string[] = [];
+    const scriptBefore = process.env.AETHERA_WORKER_SCRIPT;
+    const optionsBefore = process.env.NODE_OPTIONS;
+    process.env.AETHERA_WORKER_SCRIPT = path.resolve(__dirname, "../../../scripts/backup-worker.js");
+    process.env.NODE_OPTIONS = `--require ${path.resolve(__dirname, "fixtures/slow-read.cjs")}`;
+
+    try {
+      // About three seconds of reading; one second without a line would end it.
+      const result = await runBackupJob(
+        { data: dataDir, backup: path.join(root, "slow-backup") },
+        { type: "backup:create", server, filename: "slow.tar.gz", components: ["world"] },
+        { onProgress: (p) => progress.push(p.message) },
+        "proj-mc",
+        { idleMs: 1_000, progressEveryMs: 250 },
+      );
+      expect(result.type).toBe("backup:create");
+      expect(progress.length).toBeGreaterThanOrEqual(6);
+    } finally {
+      process.env.AETHERA_WORKER_SCRIPT = scriptBefore;
+      if (optionsBefore === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = optionsBefore;
+    }
+  }, 20_000);
+});
 
 describe("a backup worker that reports nothing", () => {
   it("is ended after the time without a progress line, and the job fails", async () => {

@@ -22,6 +22,9 @@ import { withoutHostPaths } from "../paths";
  */
 export const WORKER_IDLE_LIMIT_MS = 30 * 60 * 1000;
 
+/** How often a worker that is reading says how far it is (at most). */
+export const WORKER_PROGRESS_EVERY_MS = 30 * 1000;
+
 /** A worker that packs a million files says so five thousand times. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
@@ -55,7 +58,7 @@ export function runBackupJob(
   sink?: { onProgress(progress: BackupProgress): void },
   /** The server's folder in the data directory, as the host resolved it. */
   folder?: string,
-  options: { idleMs?: number } = {},
+  options: { idleMs?: number; progressEveryMs?: number } = {},
 ): Promise<BackupJobResult> {
   return new Promise<BackupJobResult>((resolve, reject) => {
     const script = resolveWorkerScript();
@@ -151,7 +154,16 @@ export function runBackupJob(
 
     // A worker that ended before it read its job: its exit says what happened.
     child?.stdin?.on("error", () => {});
-    child?.stdin?.end(JSON.stringify({ dirs, job, ...(folder !== undefined ? { folder } : {}) }));
+    child?.stdin?.end(
+      JSON.stringify({
+        dirs,
+        job,
+        ...(folder !== undefined ? { folder } : {}),
+        // The worker says how far it is at least this often while it reads,
+        // well within the time after which it is ended for silence.
+        progressEveryMs: options.progressEveryMs ?? WORKER_PROGRESS_EVERY_MS,
+      }),
+    );
     watch();
   });
 }
