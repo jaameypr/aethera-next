@@ -36,17 +36,30 @@ import type { HostPorts, PortCheck } from "../types";
  * taken: this is a check, not a reservation.
  */
 const MAX_PROBES_WAITING = 8;
+
+/**
+ * One queue of probes per process. Next.js can bundle the host code into
+ * several server chunks, each building a host of its own: on globalThis they
+ * still share the queue, so their probes never meet on a port.
+ */
+interface ProbeQueue {
+  tail: Promise<unknown>;
+  waiting: number;
+}
+const shared = globalThis as typeof globalThis & { __aetheraPortProbeQueue?: ProbeQueue };
+const probeQueue: ProbeQueue = (shared.__aetheraPortProbeQueue ??= {
+  tail: Promise.resolve(),
+  waiting: 0,
+});
 export function createLocalPorts(deps: LocalHostDeps): HostPorts {
   const ownImageProbe = createOwnImageProbe();
   const probe = () => deps.portProbe ?? ownImageProbe;
 
   // One probe at a time: two of them for the same port would find each
   // other's container on it.
-  let queue: Promise<unknown> = Promise.resolve();
-  let waiting = 0;
   function oneAfterTheOther<T>(work: () => Promise<T>): Promise<T> {
-    const result = queue.then(work, work);
-    queue = result.catch(() => {});
+    const result = probeQueue.tail.then(work, work);
+    probeQueue.tail = result.catch(() => {});
     return result;
   }
 
@@ -109,11 +122,11 @@ export function createLocalPorts(deps: LocalHostDeps): HostPorts {
           : { status: "taken", by: "listener" };
       }
 
-      if (waiting >= MAX_PROBES_WAITING) {
+      if (probeQueue.waiting >= MAX_PROBES_WAITING) {
         return { status: "unknown", reason: "Too many port checks at once" };
       }
       const usable = image;
-      waiting++;
+      probeQueue.waiting++;
       let answer;
       try {
         answer = await oneAfterTheOther(() =>
@@ -124,7 +137,7 @@ export function createLocalPorts(deps: LocalHostDeps): HostPorts {
           }),
         );
       } finally {
-        waiting--;
+        probeQueue.waiting--;
       }
       // Docker does not say who has it, only that it is not a container of
       // the list above: something of the host.
