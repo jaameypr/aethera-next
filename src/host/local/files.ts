@@ -75,20 +75,47 @@ async function buildTree(
   });
 }
 
-/** A Node stream as the web stream a response body is made of. */
+/** How far a download is read ahead of the client that takes it. */
+const READ_AHEAD_BYTES = 1024 * 1024;
+
+/**
+ * A Node stream as the web stream a response body is made of. The source is
+ * read only as fast as the client takes it: once READ_AHEAD_BYTES wait in
+ * the queue, it is paused until the client asks for more.
+ */
 export function nodeStreamToWeb(nodeStream: Readable): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      nodeStream.on("data", (chunk: Buffer | string) =>
-        controller.enqueue(new Uint8Array(typeof chunk === "string" ? Buffer.from(chunk) : chunk)),
-      );
-      nodeStream.on("end", () => controller.close());
-      nodeStream.on("error", (err) => controller.error(err));
+  let finished = false;
+  return new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        nodeStream.on("data", (chunk: Buffer | string) => {
+          if (finished) return;
+          controller.enqueue(new Uint8Array(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
+          if ((controller.desiredSize ?? 0) <= 0) nodeStream.pause();
+        });
+        nodeStream.on("end", () => {
+          if (finished) return;
+          finished = true;
+          controller.close();
+        });
+        nodeStream.on("error", (err) => {
+          if (finished) return;
+          finished = true;
+          controller.error(err);
+        });
+        // Nothing is read before the client asks.
+        nodeStream.pause();
+      },
+      pull() {
+        nodeStream.resume();
+      },
+      cancel() {
+        finished = true;
+        nodeStream.destroy();
+      },
     },
-    cancel() {
-      nodeStream.destroy();
-    },
-  });
+    new ByteLengthQueuingStrategy({ highWaterMark: READ_AHEAD_BYTES }),
+  );
 }
 
 /**
