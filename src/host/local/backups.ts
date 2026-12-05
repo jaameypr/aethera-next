@@ -22,6 +22,7 @@ import {
   lookInside,
   openForReplaceInside,
   openInside,
+  removeInside,
   segmentsInside,
   walkInside,
 } from "./contained-file";
@@ -94,8 +95,9 @@ function assertComponents(components: unknown): asserts components is BackupComp
 /** itzg/minecraft-server runs as UID/GID 1000 — fix ownership after restore */
 async function fixOwnership(dirPath: string): Promise<void> {
   // Remove stale session.lock that would block MC from starting
-  const lock = await lookInside(dirPath, ["world", "session.lock"]).catch(() => null);
-  if (lock) await rm(lock.file, { force: true }).catch(() => {});
+  const lock = ["world", "session.lock"];
+  const seen = await lookInside(dirPath, lock).catch(() => null);
+  if (seen && seen.kind !== "folder") await removeInside(dirPath, lock).catch(() => {});
 
   try {
     await promisify(execFile)("chown", ["-R", "1000:1000", dirPath]);

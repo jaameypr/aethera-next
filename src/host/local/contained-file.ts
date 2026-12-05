@@ -1,28 +1,36 @@
 import path from "node:path";
-import { constants, type Stats } from "node:fs";
+import { constants, existsSync, type Stats } from "node:fs";
 import {
   lstat,
   mkdir,
   open,
   readdir,
   realpath,
+  rename,
   rm,
+  rmdir,
   type FileHandle,
 } from "node:fs/promises";
 
 /**
- * Files in a server's folder, opened without ever leaving that folder.
+ * Files in a server's folder, reached without ever leaving that folder.
  *
  * What is in a server's folder is written by the game and by its mods and
  * plugins: code the panel does not control, and which runs with fewer rights
  * than the panel has. Any name in there may be a link to somewhere else on
  * the host. Followed, such a link would have the panel show a file of the
- * host to someone who may only see the server, or write over it.
+ * host to someone who may only see the server, or write over it. And a name
+ * that is a folder now may be a link a moment later.
  *
- * So a path is used only if every part of it is what it looks like: real
- * folders down to a plain file. The file is then opened without following a
- * link, and checked to be the one that was looked at, in case its name was
- * pointed elsewhere in between.
+ * So nothing here trusts a path. From the server's folder, which is the
+ * panel's own, the way goes down one folder at a time, and each folder is
+ * opened without following a link. On Linux everything further is named
+ * through the folder that is open (/proc/self/fd): whatever is done to the
+ * names on the way afterwards, the open folder stays the one that was
+ * reached. Where that is not possible (Windows and macOS, where the panel
+ * only runs for development), a path is used only if every part of it is what
+ * it looks like, and a file that was opened is checked to be the one that was
+ * looked at.
  *
  * A link itself is a name like any other: it is listed, renamed and removed
  * as the link it is. It is never read, never written through, and nothing
@@ -37,8 +45,18 @@ export class NotAPlainFileError extends Error {
   }
 }
 
-// Unknown to Windows, where the panel only runs for development.
+// Unknown to Windows.
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+const DIRECTORY = constants.O_DIRECTORY ?? 0;
+// A pipe or a terminal that has the name of a file must not hold the panel up.
+const NONBLOCK = constants.O_NONBLOCK ?? 0;
+const NOCTTY = constants.O_NOCTTY ?? 0;
+
+const PROC_FD = "/proc/self/fd";
+
+/** Whether an open folder can be named through its handle (see above). */
+const ANCHORED =
+  process.platform === "linux" && NOFOLLOW !== 0 && DIRECTORY !== 0 && existsSync(PROC_FD);
 
 function codeOf(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | null)?.code;
@@ -47,6 +65,39 @@ function codeOf(err: unknown): string | undefined {
 function isMissing(err: unknown): boolean {
   const code = codeOf(err);
   return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/** What the file system says for a name nothing has, without a path of the host in it. */
+export function missingError(segments: readonly string[]): NodeJS.ErrnoException {
+  const err: NodeJS.ErrnoException = new Error(
+    `ENOENT: no such file or directory, '${segments.join("/")}'`,
+  );
+  err.code = "ENOENT";
+  return err;
+}
+
+/** One part of a path: never a way to somewhere else. */
+function plain(name: string): string {
+  if (
+    name === "" ||
+    name === "." ||
+    name === ".." ||
+    name.includes("/") ||
+    name.includes(path.sep) ||
+    name.includes("\0")
+  ) {
+    throw new NotAPlainFileError();
+  }
+  return name;
+}
+
+async function lstatOrNull(file: string): Promise<Stats | null> {
+  try {
+    return await lstat(file);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
 }
 
 /**
@@ -62,26 +113,272 @@ async function realRoot(root: string): Promise<string | null> {
   }
 }
 
-/** Whether `segments` lead to a folder in `root` with no link on the way. */
-export async function isRealFolderInside(
+// ---------------------------------------------------------------------------
+// A folder that was reached without following a link
+// ---------------------------------------------------------------------------
+
+interface Folder {
+  /** A path that names this very folder. */
+  readonly self: string;
+  /** A path that names `name` in this very folder. */
+  at(name: string): string;
+  close(): Promise<void>;
+}
+
+/** Named through its open handle: no name on the way can lead it elsewhere. */
+function anchoredFolder(handle: FileHandle): Folder {
+  const self = `${PROC_FD}/${handle.fd}`;
+  return {
+    self,
+    at: (name) => `${self}/${plain(name)}`,
+    close: () => handle.close(),
+  };
+}
+
+/** Named by its path, which was checked to hold no link. */
+function namedFolder(dir: string): Folder {
+  return {
+    self: dir,
+    at: (name) => path.join(dir, plain(name)),
+    close: async () => {},
+  };
+}
+
+interface EnterOptions {
+  /** Create the folders that are missing. */
+  create?: boolean;
+  /** Remove a link that is in the way (the link, never what it points to). */
+  replaceLinks?: boolean;
+}
+
+/**
+ * Decides what to do about a name on the way that is no folder. True: look
+ * again. False: there is no way here (and none is to be made).
+ *
+ * @throws NotAPlainFileError for a link that stays, or a file where a folder
+ *   is to be created
+ */
+async function makeWay(file: string, options: EnterOptions): Promise<boolean> {
+  const seen = await lstatOrNull(file);
+  if (!seen || seen.isDirectory()) return true;
+
+  if (seen.isSymbolicLink()) {
+    if (!options.replaceLinks) throw new NotAPlainFileError();
+    // Not recursive: this removes the link and nothing else.
+    await rm(file, { force: true });
+    return true;
+  }
+
+  // A file, a pipe, a device.
+  if (options.create) throw new NotAPlainFileError();
+  return false;
+}
+
+/** The folder `name` in `parent`, opened without following a link. */
+async function enterAnchored(
+  parent: Folder,
+  name: string,
+  options: EnterOptions,
+): Promise<Folder | null> {
+  const next = parent.at(name);
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      return anchoredFolder(await open(next, constants.O_RDONLY | DIRECTORY | NOFOLLOW));
+    } catch (err) {
+      const code = codeOf(err);
+      if (code === "ENOENT") {
+        if (!options.create) return null;
+        await mkdir(next).catch((e) => {
+          // Something took the name in between: look at it again.
+          if (codeOf(e) !== "EEXIST") throw e;
+        });
+      } else if (code === "ELOOP" || code === "ENOTDIR") {
+        if (!(await makeWay(next, options))) return null;
+      } else {
+        throw err;
+      }
+    }
+  }
+  throw new NotAPlainFileError();
+}
+
+/** The same by path, for where a folder cannot be named through its handle. */
+async function enterNamed(
+  parent: Folder,
+  name: string,
+  options: EnterOptions,
+): Promise<Folder | null> {
+  const next = parent.at(name);
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const seen = await lstatOrNull(next);
+    if (seen?.isDirectory()) return namedFolder(next);
+
+    if (seen) {
+      if (!(await makeWay(next, options))) return null;
+    } else {
+      if (!options.create) return null;
+      await mkdir(next).catch((e) => {
+        if (codeOf(e) !== "EEXIST") throw e;
+      });
+    }
+  }
+  throw new NotAPlainFileError();
+}
+
+/**
+ * Goes from `root` down `segments`, one folder at a time, never through a
+ * link. Null if a folder on the way is missing and is not to be created. The
+ * caller closes what it gets.
+ *
+ * @throws NotAPlainFileError where a link is in the way (unless it is
+ *   replaced)
+ */
+async function enterFolder(
   root: string,
   segments: readonly string[],
-): Promise<boolean> {
+  options: EnterOptions = {},
+): Promise<Folder | null> {
+  // The server's folder itself is the panel's to create.
+  if (options.create) await mkdir(root, { recursive: true });
   const base = await realRoot(root);
-  if (!base) return false;
+  if (!base) return null;
 
-  const folder = path.join(base, ...segments);
+  let folder: Folder;
+  if (ANCHORED) {
+    try {
+      folder = anchoredFolder(await open(base, constants.O_RDONLY | DIRECTORY));
+    } catch (err) {
+      if (isMissing(err)) return null;
+      throw err;
+    }
+  } else {
+    folder = namedFolder(base);
+  }
+
   try {
-    // With a link on the way, the real path is another one.
-    return (await lstat(folder)).isDirectory() && (await realpath(folder)) === folder;
-  } catch {
-    return false;
+    for (const segment of segments) {
+      const next = ANCHORED
+        ? await enterAnchored(folder, segment, options)
+        : await enterNamed(folder, segment, options);
+      await folder.close();
+      if (!next) return null;
+      folder = next;
+    }
+
+    // By path, a folder on the way may have been pointed elsewhere while
+    // this was going on: then its real path is another one.
+    if (!ANCHORED && (await realpath(folder.self)) !== folder.self) {
+      throw new NotAPlainFileError();
+    }
+    return folder;
+  } catch (err) {
+    await folder.close().catch(() => {});
+    throw err;
   }
 }
+
+/** The folder a path's last part is in, and that last part. */
+function split(segments: readonly string[]): { parent: readonly string[]; name: string } {
+  if (segments.length === 0) throw new NotAPlainFileError();
+  return { parent: segments.slice(0, -1), name: segments[segments.length - 1] };
+}
+
+// ---------------------------------------------------------------------------
+// Opening files
+// ---------------------------------------------------------------------------
 
 export interface OpenedFile {
   handle: FileHandle;
   size: number;
+}
+
+/** Opens the plain file `name` in the folder. Null if nothing has that name. */
+async function openFileIn(
+  folder: Folder,
+  name: string,
+  access: "read" | "write",
+): Promise<OpenedFile | null> {
+  const file = folder.at(name);
+
+  // By path, the file is looked at first and compared with what was opened.
+  let seen = null;
+  if (!ANCHORED) {
+    try {
+      seen = await lstat(file, { bigint: true });
+    } catch (err) {
+      if (isMissing(err)) return null;
+      throw err;
+    }
+    // A link, a folder, a device, a pipe.
+    if (!seen.isFile()) throw new NotAPlainFileError();
+    // With a link among the folders on the way, the real path is another one.
+    if ((await realpath(file)) !== file) throw new NotAPlainFileError();
+  }
+
+  let handle: FileHandle;
+  try {
+    // Not truncated here: it is not known yet to be a plain file.
+    handle = await open(
+      file,
+      (access === "read" ? constants.O_RDONLY : constants.O_WRONLY) | NOFOLLOW | NONBLOCK | NOCTTY,
+    );
+  } catch (err) {
+    if (isMissing(err)) return null;
+    // A link has the name, or a folder, or a pipe nobody reads.
+    const code = codeOf(err);
+    if (code === "ELOOP" || code === "EISDIR" || code === "ENXIO") throw new NotAPlainFileError();
+    throw err;
+  }
+
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile()) throw new NotAPlainFileError();
+    if (seen) {
+      // Windows names no device for a path (0), only for an open file.
+      const sameDevice = seen.dev === BigInt(0) || opened.dev === seen.dev;
+      if (opened.ino !== seen.ino || !sameDevice) throw new NotAPlainFileError();
+    }
+    return { handle, size: Number(opened.size) };
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+}
+
+/**
+ * Creates the file `name` in the folder. Fails with EEXIST if anything has
+ * that name already, a link that points to nothing included: no file is
+ * created where a link leads.
+ */
+async function createFileIn(folder: Folder, name: string): Promise<FileHandle> {
+  const file = folder.at(name);
+  const handle = await open(
+    file,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW,
+  );
+  if (ANCHORED) return handle;
+
+  // By path: make sure the file is where its name looks to be.
+  try {
+    const opened = await handle.stat({ bigint: true });
+    const named = await lstat(file, { bigint: true });
+    const sameDevice = named.dev === BigInt(0) || opened.dev === named.dev;
+    if (
+      !opened.isFile() ||
+      !named.isFile() ||
+      opened.ino !== named.ino ||
+      !sameDevice ||
+      (await realpath(file)) !== file
+    ) {
+      throw new NotAPlainFileError();
+    }
+    return handle;
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
 }
 
 /**
@@ -96,47 +393,13 @@ export async function openInside(
   segments: readonly string[],
   access: "read" | "write",
 ): Promise<OpenedFile | null> {
-  const base = await realRoot(root);
-  if (!base) return null;
-  const file = path.join(base, ...segments);
-
-  let seen;
+  const { parent, name } = split(segments);
+  const folder = await enterFolder(root, parent);
+  if (!folder) return null;
   try {
-    seen = await lstat(file, { bigint: true });
-  } catch (err) {
-    if (isMissing(err)) return null;
-    throw err;
-  }
-  // A link, a folder, a device, a pipe.
-  if (!seen.isFile()) throw new NotAPlainFileError();
-  // With a link among the folders on the way, the real path is another one.
-  if ((await realpath(file)) !== file) throw new NotAPlainFileError();
-
-  let handle: FileHandle;
-  try {
-    // Not truncated here: it is not known yet to be the file that was checked.
-    handle = await open(
-      file,
-      (access === "read" ? constants.O_RDONLY : constants.O_WRONLY) | NOFOLLOW,
-    );
-  } catch (err) {
-    if (isMissing(err)) return null;
-    // A link took the file's place since it was looked at.
-    if (codeOf(err) === "ELOOP") throw new NotAPlainFileError();
-    throw err;
-  }
-
-  try {
-    const opened = await handle.stat({ bigint: true });
-    // Windows names no device for a path (0), only for an open file.
-    const sameDevice = seen.dev === BigInt(0) || opened.dev === seen.dev;
-    if (!opened.isFile() || opened.ino !== seen.ino || !sameDevice) {
-      throw new NotAPlainFileError();
-    }
-    return { handle, size: Number(opened.size) };
-  } catch (err) {
-    await handle.close();
-    throw err;
+    return await openFileIn(folder, name, access);
+  } finally {
+    await folder.close();
   }
 }
 
@@ -187,17 +450,101 @@ export async function createFileInside(
   text: string,
   owner?: { uid: number; gid: number },
 ): Promise<void> {
-  const base = await realpath(root);
-  const handle = await open(
-    path.join(base, name),
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW,
-  );
+  const folder = await enterFolder(root, []);
+  if (!folder) throw missingError([]);
+
+  let handle: FileHandle;
+  try {
+    handle = await createFileIn(folder, name);
+  } finally {
+    await folder.close();
+  }
   try {
     await handle.writeFile(text, "utf-8");
     // Through the open file, never through its name.
     if (owner) await handle.chown(owner.uid, owner.gid).catch(() => {});
   } finally {
     await handle.close();
+  }
+}
+
+export interface WriteOptions {
+  /**
+   * What to do with a link where a folder or the file itself is to be: by
+   * default the call is refused. With this, the link is removed (the link,
+   * never what it points to) and a real folder or file takes its place.
+   */
+  replaceLinks?: boolean;
+}
+
+/**
+ * Makes sure `segments` name a folder in `root`, creating what is missing.
+ * No link on the way is followed.
+ *
+ * @throws NotAPlainFileError for a link on the way (unless it is replaced),
+ *   or anything else that is not a folder
+ */
+export async function ensureFolderInside(
+  root: string,
+  segments: readonly string[],
+  options: WriteOptions = {},
+): Promise<void> {
+  const folder = await enterFolder(root, segments, { create: true, ...options });
+  await folder?.close();
+}
+
+/**
+ * Opens the file `segments` name in `root` to write all of it anew. The file
+ * and the folders on the way are created if they are missing; what the file
+ * held is gone. The caller closes the handle.
+ *
+ * No link is written through, neither in place of the file nor on the way.
+ *
+ * @throws NotAPlainFileError for a link (unless it is replaced), a folder,
+ *   or anything else that is not a plain file
+ */
+export async function openForReplaceInside(
+  root: string,
+  segments: readonly string[],
+  options: WriteOptions = {},
+): Promise<FileHandle> {
+  const { parent, name } = split(segments);
+  const folder = await enterFolder(root, parent, { create: true, ...options });
+  if (!folder) throw missingError(parent);
+
+  try {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        // Only if nothing has the name, and never where a link leads.
+        return await createFileIn(folder, name);
+      } catch (err) {
+        if (codeOf(err) !== "EEXIST") throw err;
+      }
+
+      // Something has the name.
+      const seen = await lstatOrNull(folder.at(name));
+      if (!seen) continue;
+      if (seen.isSymbolicLink()) {
+        if (!options.replaceLinks) throw new NotAPlainFileError();
+        // Not recursive: this removes the link and nothing else.
+        await rm(folder.at(name), { force: true });
+        continue;
+      }
+
+      // Known to be a plain file inside the folder before anything is cut off.
+      const opened = await openFileIn(folder, name, "write");
+      if (!opened) continue;
+      try {
+        await opened.handle.truncate(0);
+        return opened.handle;
+      } catch (err) {
+        await opened.handle.close();
+        throw err;
+      }
+    }
+    throw new NotAPlainFileError();
+  } finally {
+    await folder.close();
   }
 }
 
@@ -224,9 +571,21 @@ export function segmentsInside(root: string, resolved: string): string[] {
   return path.relative(root, resolved).split(path.sep).filter(Boolean);
 }
 
+/** Whether `segments` lead to a folder in `root` with no link on the way. */
+export async function isRealFolderInside(
+  root: string,
+  segments: readonly string[],
+): Promise<boolean> {
+  try {
+    const folder = await enterFolder(root, segments);
+    await folder?.close();
+    return folder !== null;
+  } catch {
+    return false;
+  }
+}
+
 export interface SeenEntry {
-  /** Where it is on disk. */
-  file: string;
   kind: EntryKind;
   /** Of the name itself, not of what a link points to. */
   stats: Stats;
@@ -242,63 +601,87 @@ export async function lookInside(
   root: string,
   segments: readonly string[],
 ): Promise<SeenEntry | null> {
-  const base = await realRoot(root);
-  if (!base) return null;
-  const file = path.join(base, ...segments);
-
-  if (segments.length > 0) {
-    const parent = path.dirname(file);
-    let real;
-    try {
-      real = await realpath(parent);
-    } catch (err) {
-      if (isMissing(err)) return null;
-      throw err;
-    }
-    // With a link among the folders on the way, the real path is another one.
-    if (real !== parent) throw new NotAPlainFileError();
+  if (segments.length === 0) {
+    const base = await realRoot(root);
+    const stats = base ? await lstatOrNull(base) : null;
+    return stats ? { kind: kindOf(stats), stats } : null;
   }
 
+  const { parent, name } = split(segments);
+  const folder = await enterFolder(root, parent);
+  if (!folder) return null;
   try {
-    const stats = await lstat(file);
-    return { file, kind: kindOf(stats), stats };
-  } catch (err) {
-    if (isMissing(err)) return null;
-    throw err;
+    const stats = await lstatOrNull(folder.at(name));
+    return stats ? { kind: kindOf(stats), stats } : null;
+  } finally {
+    await folder.close();
   }
 }
 
 export interface ListedEntry {
   name: string;
-  /** Where it is on disk. */
-  file: string;
   kind: EntryKind;
+}
+
+export interface DetailedEntry extends ListedEntry {
+  /** Of the name itself: a link has no size here. */
+  size: number;
+  modifiedAt: number;
+}
+
+async function namesIn(folder: Folder): Promise<ListedEntry[]> {
+  const entries = await readdir(folder.self, { withFileTypes: true });
+  // By path, it was read through its name: make sure the name still is that folder.
+  if (!ANCHORED && (await realpath(folder.self)) !== folder.self) {
+    throw new NotAPlainFileError();
+  }
+  return entries.map((entry) => ({ name: entry.name, kind: kindOf(entry) }));
 }
 
 /**
  * The names in the folder `segments` lead to, each with what it is by
  * itself. Null if there is no such folder.
  *
- * @throws NotAPlainFileError if it is not a folder, or the way there leads
- *   through a link
+ * @throws NotAPlainFileError if the folder is a link or the way there leads
+ *   through one
  */
 export async function listInside(
   root: string,
   segments: readonly string[],
 ): Promise<ListedEntry[] | null> {
-  const seen = await lookInside(root, segments);
-  if (!seen) return null;
-  if (seen.kind !== "folder") throw new NotAPlainFileError();
+  const folder = await enterFolder(root, segments);
+  if (!folder) return null;
+  try {
+    return await namesIn(folder);
+  } finally {
+    await folder.close();
+  }
+}
 
-  const entries = await readdir(seen.file, { withFileTypes: true });
-  // It was read through its name: make sure the name still is that folder.
-  if ((await realpath(seen.file)) !== seen.file) throw new NotAPlainFileError();
-
-  return entries.map((entry) => ({
-    name: entry.name,
-    file: path.join(seen.file, entry.name),
-    kind: kindOf(entry),
-  }));
+/** The same, with the size and the time of each name. What is gone by then is left out. */
+export async function listDetailedInside(
+  root: string,
+  segments: readonly string[],
+): Promise<DetailedEntry[] | null> {
+  const folder = await enterFolder(root, segments);
+  if (!folder) return null;
+  try {
+    const detailed: DetailedEntry[] = [];
+    for (const entry of await namesIn(folder)) {
+      const stats = await lstatOrNull(folder.at(entry.name)).catch(() => null);
+      if (!stats) continue;
+      const kind = kindOf(stats);
+      detailed.push({
+        name: entry.name,
+        kind,
+        size: kind === "link" ? 0 : stats.size,
+        modifiedAt: stats.mtime.getTime(),
+      });
+    }
+    return detailed;
+  } finally {
+    await folder.close();
+  }
 }
 
 export interface WalkedEntry {
@@ -332,150 +715,109 @@ export async function* walkInside(
 }
 
 // ---------------------------------------------------------------------------
-// Writing
+// Removing and moving
 // ---------------------------------------------------------------------------
 
-export interface WriteOptions {
-  /**
-   * What to do with a link where a folder or the file itself is to be: by
-   * default the call is refused. With this, the link is removed (the link,
-   * never what it points to) and a real folder or file takes its place.
-   */
-  replaceLinks?: boolean;
-}
+/** Removes `name` from the folder: a link as the link it is, a folder with all that is in it. */
+async function removeIn(folder: Folder, name: string): Promise<boolean> {
+  const target = folder.at(name);
 
-async function lstatOrNull(file: string): Promise<Stats | null> {
-  try {
-    return await lstat(file);
-  } catch (err) {
-    if (isMissing(err)) return null;
-    throw err;
-  }
-}
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const seen = await lstatOrNull(target);
+    if (!seen) return attempt > 0;
 
-/**
- * Makes sure `segments` name a folder in `root`, creating what is missing,
- * and returns where it is. No link on the way is followed.
- *
- * @throws NotAPlainFileError for a link on the way (unless it is replaced),
- *   or anything else that is not a folder
- */
-export async function ensureFolderInside(
-  root: string,
-  segments: readonly string[],
-  options: WriteOptions = {},
-): Promise<string> {
-  // The server's folder itself is the panel's to create.
-  await mkdir(root, { recursive: true });
-  let current = await realpath(root);
-
-  for (const segment of segments) {
-    current = path.join(current, segment);
-
-    for (let attempt = 0; ; attempt++) {
-      const seen = await lstatOrNull(current);
-      if (seen?.isDirectory()) break;
-      if (seen?.isSymbolicLink() && options.replaceLinks && attempt < 3) {
-        // Not recursive: this removes the link and nothing else.
-        await rm(current, { force: true });
-        continue;
-      }
-      if (seen) throw new NotAPlainFileError();
-
-      try {
-        await mkdir(current);
-        break;
-      } catch (err) {
-        // Something took the name in between: look at it again.
-        if (codeOf(err) !== "EEXIST" || attempt >= 3) throw err;
-      }
-    }
-  }
-
-  // A folder on the way was pointed elsewhere while this was going on.
-  if ((await realpath(current)) !== current) throw new NotAPlainFileError();
-  return current;
-}
-
-/** The open file is the plain file that has this name, where the name looks to be. */
-async function assertOpenedIs(handle: FileHandle, file: string): Promise<void> {
-  const opened = await handle.stat({ bigint: true });
-  const named = await lstat(file, { bigint: true });
-  // Windows names no device for a path (0), only for an open file.
-  const sameDevice = named.dev === BigInt(0) || opened.dev === named.dev;
-  if (
-    !opened.isFile() ||
-    !named.isFile() ||
-    opened.ino !== named.ino ||
-    !sameDevice ||
-    (await realpath(file)) !== file
-  ) {
-    throw new NotAPlainFileError();
-  }
-}
-
-/**
- * Opens the file `segments` name in `root` to write all of it anew. The file
- * and the folders on the way are created if they are missing; what the file
- * held is gone. The caller closes the handle.
- *
- * No link is written through, neither in place of the file nor on the way.
- *
- * @throws NotAPlainFileError for a link (unless it is replaced), a folder,
- *   or anything else that is not a plain file
- */
-export async function openForReplaceInside(
-  root: string,
-  segments: readonly string[],
-  options: WriteOptions = {},
-): Promise<FileHandle> {
-  if (segments.length === 0) throw new NotAPlainFileError();
-  const folder = await ensureFolderInside(root, segments.slice(0, -1), options);
-  const file = path.join(folder, segments[segments.length - 1]);
-
-  for (let attempt = 0; attempt < 4; attempt++) {
-    let seen = await lstatOrNull(file);
-
-    if (seen?.isSymbolicLink()) {
-      if (!options.replaceLinks) throw new NotAPlainFileError();
-      // Not recursive: this removes the link and nothing else.
-      await rm(file, { force: true });
-      seen = null;
+    if (!seen.isDirectory()) {
+      // Not recursive: this removes the one name and nothing else.
+      await rm(target, { force: true });
+      return true;
     }
 
-    if (!seen) {
-      let handle: FileHandle;
-      try {
-        // Only if nothing has the name, and never where a link leads.
-        handle = await open(
-          file,
-          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW,
-        );
-      } catch (err) {
-        // Something took the name in between: look at it again.
-        if (codeOf(err) === "EEXIST") continue;
-        throw err;
-      }
-      try {
-        await assertOpenedIs(handle, file);
-        return handle;
-      } catch (err) {
-        await handle.close();
-        throw err;
-      }
-    }
-
-    // Checked to be a plain file inside the folder before anything is cut off.
-    const opened = await openInside(root, segments, "write");
-    if (!opened) continue;
+    // A real folder is emptied through itself, not through a name that may
+    // be pointed elsewhere while this goes on.
+    const child = ANCHORED
+      ? await enterAnchored(folder, name, {}).catch(() => null)
+      : await enterNamed(folder, name, {});
+    if (!child) continue;
     try {
-      await opened.handle.truncate(0);
-      return opened.handle;
+      if (!ANCHORED && (await realpath(child.self)) !== child.self) {
+        throw new NotAPlainFileError();
+      }
+      for (const entry of await readdir(child.self)) await removeIn(child, entry);
+    } finally {
+      await child.close();
+    }
+
+    try {
+      await rmdir(target);
+      return true;
     } catch (err) {
-      await opened.handle.close();
-      throw err;
+      // Gone already, or filled again in between: look once more.
+      if (!isMissing(err) && codeOf(err) !== "ENOTEMPTY" && codeOf(err) !== "EEXIST") throw err;
     }
   }
-
   throw new NotAPlainFileError();
+}
+
+/**
+ * Removes what `segments` name in `root`: a link as the link it is, a folder
+ * with all that is in it. False if nothing had that name. Nothing behind a
+ * link is removed.
+ *
+ * @throws NotAPlainFileError if the way there leads through a link
+ */
+export async function removeInside(root: string, segments: readonly string[]): Promise<boolean> {
+  if (segments.length === 0) {
+    // The server's folder itself, which is the panel's own.
+    const folder = await enterFolder(root, []);
+    if (!folder) return false;
+    try {
+      for (const entry of await readdir(folder.self)) await removeIn(folder, entry);
+    } finally {
+      await folder.close();
+    }
+    const base = await realRoot(root);
+    if (base) await rmdir(base).catch(() => {});
+    return true;
+  }
+
+  const { parent, name } = split(segments);
+  const folder = await enterFolder(root, parent);
+  if (!folder) return false;
+  try {
+    return await removeIn(folder, name);
+  } finally {
+    await folder.close();
+  }
+}
+
+/**
+ * Gives what `from` names in `root` the name `to`, creating the folders on
+ * the way to it. A link is moved as the link it is.
+ *
+ * @throws NotAPlainFileError if either way leads through a link
+ * @throws ENOENT if nothing has the name `from`
+ */
+export async function moveInside(
+  root: string,
+  from: readonly string[],
+  to: readonly string[],
+): Promise<void> {
+  const source = split(from);
+  const target = split(to);
+
+  const fromFolder = await enterFolder(root, source.parent);
+  try {
+    const toFolder = await enterFolder(root, target.parent, { create: true });
+    if (!toFolder) throw missingError(target.parent);
+    try {
+      if (!fromFolder || !(await lstatOrNull(fromFolder.at(source.name)))) {
+        throw missingError(from);
+      }
+      await rename(fromFolder.at(source.name), toFolder.at(target.name));
+    } finally {
+      await toFolder.close();
+    }
+  } finally {
+    await fromFolder?.close();
+  }
 }

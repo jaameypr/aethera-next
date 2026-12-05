@@ -1,9 +1,8 @@
-import path from "node:path";
-import { lstat, mkdir, readdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import {
   NotAPlainFileError,
   createFileInside,
-  isRealFolderInside,
+  listDetailedInside,
   openInside,
   replaceText,
   type OpenedFile,
@@ -77,39 +76,35 @@ export function createLocalTextFiles(deps: LocalHostDeps): HostTextFiles {
     top: boolean,
   ): Promise<FoundTextFile[]> {
     const segments = folder ? folder.split("/") : [];
-    // A folder on the way may be a link to anywhere on the host.
-    if (!(await isRealFolderInside(root, segments))) return [];
 
     let entries;
     try {
-      entries = await readdir(path.join(root, ...segments), { withFileTypes: true });
+      // A folder on the way may be a link to anywhere on the host: then
+      // there is nothing to list.
+      entries = await listDetailedInside(root, segments);
     } catch {
       return [];
     }
+    if (!entries) return [];
 
     const found: FoundTextFile[] = [];
     for (const entry of entries) {
       if (state.left <= 0) break;
-      if (entry.isSymbolicLink() || !isVisibleName(entry.name)) continue;
+      if (entry.kind === "link" || !isVisibleName(entry.name)) continue;
 
       const child = folder ? `${folder}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
+      if (entry.kind === "folder") {
         if (depth > 0) {
           found.push(...(await filesIn(root, child, depth - 1, query, extensions, state, false)));
         }
       } else if (
-        entry.isFile() &&
+        entry.kind === "file" &&
         !(top && query.skipTopLevel) &&
         extensions.has(extensionOf(entry.name))
       ) {
         state.left -= 1;
         state.counted += 1;
-        try {
-          const { size } = await lstat(path.join(root, ...child.split("/")));
-          if (size <= query.maxBytes) found.push({ path: child, size });
-        } catch {
-          // gone in the meantime
-        }
+        if (entry.size <= query.maxBytes) found.push({ path: child, size: entry.size });
       }
     }
     return found;

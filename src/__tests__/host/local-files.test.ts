@@ -1,7 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import {
+  lstat,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createLocalHost } from "@/host/local";
 import type { Host, ServerRef } from "@/host/types";
 
@@ -446,5 +457,208 @@ describe("an add-on of a server", () => {
     expect(await codeOf(host.addons.list(s.server, "constructor" as never))).toBe("INVALID_NAME");
 
     expect(await s.content("config/a.toml")).toBe("a = 1");
+  });
+});
+
+async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
+  return Buffer.from(await new Response(stream).arrayBuffer());
+}
+
+describe("a folder of a server as a zip", () => {
+  it("holds all that is in it: hidden files and empty folders too", async () => {
+    const s = await seed({ "world/level.dat": "level", "world/data/a.dat": "a", "world/.hidden": "h" });
+    await mkdir(path.join(s.dir, "world", "empty"));
+
+    const download = await host.files.downloadZip(s.server, "world");
+    const zip = await bytesOf(download.stream);
+
+    expect(download.filename).toBe("world.zip");
+    // Entry names are stored uncompressed in a zip.
+    for (const name of ["level.dat", "data/a.dat", ".hidden", "empty/"]) {
+      expect(zip.includes(Buffer.from(name)), name).toBe(true);
+    }
+    expect(zip.includes(Buffer.from("world/"))).toBe(false);
+  });
+});
+
+// What is in a server's folder is written by the game, its mods and plugins.
+// Any name in there may be a link to somewhere else on the host.
+describe("a link in a server's folder", () => {
+  const NOT_PLAIN = "Not a plain file in the server's folder";
+
+  async function linked() {
+    const s = await seed({ "config/a.toml": "a = 1", "mods/real.jar": "real" });
+    const outside = path.join(root, `elsewhere-${++counter}`);
+    await mkdir(path.join(outside, "inner"), { recursive: true });
+    await writeFile(path.join(outside, "secret.txt"), "secret");
+    await writeFile(path.join(outside, "inner", "deep.txt"), "deep");
+    // A link in place of a file, one in place of a folder.
+    await symlink(path.join(outside, "secret.txt"), path.join(s.dir, "link.txt"), "file");
+    await symlink(outside, path.join(s.dir, "linked"), "dir");
+    return { s, outside };
+  }
+
+  async function untouched(dir: string): Promise<void> {
+    expect(await readdir(dir)).toEqual(["inner", "secret.txt"]);
+    expect(await readdir(path.join(dir, "inner"))).toEqual(["deep.txt"]);
+    expect(await readFile(path.join(dir, "secret.txt"), "utf-8")).toBe("secret");
+    expect(await readFile(path.join(dir, "inner", "deep.txt"), "utf-8")).toBe("deep");
+  }
+
+  it("is listed as the one name it is, with nothing of what is behind it", async () => {
+    const { s } = await linked();
+
+    const tree = await host.files.tree(s.server);
+
+    expect(tree.map((node) => node.name)).toEqual(["config", "mods", "link.txt", "linked"]);
+    expect(tree.find((node) => node.name === "link.txt")).toMatchObject({
+      isDirectory: false,
+      size: 0,
+    });
+    const folderLink = tree.find((node) => node.name === "linked")!;
+    expect(folderLink).toMatchObject({ isDirectory: false, size: 0 });
+    expect(folderLink.children).toBeUndefined();
+  });
+
+  it("is not read and not downloaded, nor is anything behind it", async () => {
+    const { s } = await linked();
+
+    await expect(host.files.read(s.server, "link.txt")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.read(s.server, "linked/secret.txt")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.read(s.server, "linked/inner/deep.txt")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.download(s.server, "link.txt")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.download(s.server, "linked/secret.txt")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.downloadZip(s.server, "linked")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.downloadZip(s.server, "linked/inner")).rejects.toThrow(NOT_PLAIN);
+  });
+
+  it("is left out of the zip of the folder it is in", async () => {
+    const { s } = await linked();
+    await symlink(path.join(s.dir, "linked"), path.join(s.dir, "config", "again"), "dir");
+
+    const zip = await bytesOf((await host.files.downloadZip(s.server, ".")).stream);
+
+    expect(zip.includes(Buffer.from("config/a.toml"))).toBe(true);
+    for (const name of ["secret.txt", "deep.txt", "link.txt", "linked", "again"]) {
+      expect(zip.includes(Buffer.from(name)), name).toBe(false);
+    }
+  });
+
+  it("is not written through, by a write or an upload", async () => {
+    const { s, outside } = await linked();
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    await expect(host.files.write(s.server, "link.txt", "mine")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.write(s.server, "linked/secret.txt", "mine")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.write(s.server, "linked/new.txt", "mine")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.write(s.server, "linked/new/deep.txt", "mine")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.upload(s.server, "link.txt", bytes)).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.upload(s.server, "linked/secret.txt", bytes)).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.upload(s.server, "linked/new.bin", bytes)).rejects.toThrow(NOT_PLAIN);
+
+    await untouched(outside);
+  });
+
+  it("is removed as the link it is; nothing behind it is removed", async () => {
+    const { s, outside } = await linked();
+
+    await expect(host.files.remove(s.server, "linked/secret.txt")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.remove(s.server, "linked/inner")).rejects.toThrow(NOT_PLAIN);
+    await host.files.remove(s.server, "linked");
+    await host.files.remove(s.server, "link.txt");
+
+    await untouched(outside);
+    expect(await lstat(path.join(s.dir, "linked")).catch(() => null)).toBeNull();
+    expect(await lstat(path.join(s.dir, "link.txt")).catch(() => null)).toBeNull();
+  });
+
+  it("is moved as the link it is; nothing is moved into or out of what is behind it", async () => {
+    const { s, outside } = await linked();
+
+    await expect(host.files.move(s.server, "config/a.toml", "linked/a.toml")).rejects.toThrow(NOT_PLAIN);
+    await expect(host.files.move(s.server, "config/a.toml", "linked/new/a.toml")).rejects.toThrow(
+      NOT_PLAIN,
+    );
+    await expect(host.files.move(s.server, "linked/secret.txt", "stolen.txt")).rejects.toThrow(NOT_PLAIN);
+    await host.files.move(s.server, "link.txt", "config/renamed.txt");
+
+    await untouched(outside);
+    expect(await s.content("config/a.toml")).toBe("a = 1");
+    expect(await s.exists("stolen.txt")).toBe(false);
+    expect((await lstat(path.join(s.dir, "config", "renamed.txt"))).isSymbolicLink()).toBe(true);
+  });
+
+  it("is not looked behind where it stands for a folder of add-ons", async () => {
+    const { s, outside } = await linked();
+    await writeFile(path.join(outside, "theirs.jar"), "theirs");
+    await mkdir(path.join(outside, ".disabled"));
+    await writeFile(path.join(outside, ".disabled", "off.jar"), "off");
+    await symlink(outside, path.join(s.dir, "plugins"), "dir");
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    expect(await host.addons.list(s.server, "plugins")).toEqual([]);
+    await expect(host.addons.upload(s.server, "plugins", "mine.jar", bytes)).rejects.toThrow(NOT_PLAIN);
+    await host.addons.remove(s.server, "plugins", "theirs.jar");
+    await host.addons.remove(s.server, "plugins", "off.jar");
+    await expect(host.addons.setEnabled(s.server, "plugins", "theirs.jar", false)).rejects.toThrow();
+    await expect(host.addons.setEnabled(s.server, "plugins", "off.jar", true)).rejects.toThrow();
+
+    expect((await readdir(outside)).sort()).toEqual([".disabled", "inner", "secret.txt", "theirs.jar"]);
+    expect(await readdir(path.join(outside, ".disabled"))).toEqual(["off.jar"]);
+  });
+
+  it("is not looked behind where it stands for the folder of switched-off add-ons", async () => {
+    const { s, outside } = await linked();
+    await writeFile(path.join(outside, "theirs.jar"), "theirs");
+    await symlink(outside, path.join(s.dir, "mods", ".disabled"), "dir");
+
+    expect((await host.addons.list(s.server, "mods")).map((mod) => mod.filename)).toEqual(["real.jar"]);
+    await expect(host.addons.setEnabled(s.server, "mods", "real.jar", false)).rejects.toThrow(NOT_PLAIN);
+    await expect(host.addons.setEnabled(s.server, "mods", "theirs.jar", true)).rejects.toThrow();
+    await host.addons.remove(s.server, "mods", "theirs.jar");
+
+    expect(await s.content("mods/real.jar")).toBe("real");
+    expect((await readdir(outside)).sort()).toEqual(["inner", "secret.txt", "theirs.jar"]);
+  });
+
+  // A pipe waits for someone at its other end: opened like a file, it would
+  // hold the caller up for good.
+  it.skipIf(process.platform === "win32")(
+    "is as little read or written as a pipe that has the name of a file",
+    async () => {
+      const s = await seed({ "config/a.toml": "a = 1" });
+      execFileSync("mkfifo", [path.join(s.dir, "config", "pipe.toml")]);
+
+      await expect(host.files.read(s.server, "config/pipe.toml")).rejects.toThrow(NOT_PLAIN);
+      await expect(host.files.download(s.server, "config/pipe.toml")).rejects.toThrow(NOT_PLAIN);
+      await expect(host.files.write(s.server, "config/pipe.toml", "x")).rejects.toThrow(NOT_PLAIN);
+      expect(await host.textFiles.read(s.server, "config/pipe.toml")).toEqual({ status: "not-plain" });
+      expect(await host.textFiles.write(s.server, "config/pipe.toml", "x")).toEqual({
+        status: "not-plain",
+      });
+      const zip = await bytesOf((await host.files.downloadZip(s.server, "config")).stream);
+      expect(zip.includes(Buffer.from("a.toml"))).toBe(true);
+      expect(zip.includes(Buffer.from("pipe.toml"))).toBe(false);
+    },
+    5000,
+  );
+
+  it("is listed as an add-on of no size, removed as the link it is and never written through", async () => {
+    const { s, outside } = await linked();
+    await symlink(path.join(outside, "secret.txt"), path.join(s.dir, "mods", "link.jar"), "file");
+
+    expect(
+      (await host.addons.list(s.server, "mods")).map((mod) => [mod.filename, mod.size]),
+    ).toEqual([
+      ["link.jar", 0],
+      ["real.jar", 4],
+    ]);
+    await expect(
+      host.addons.upload(s.server, "mods", "link.jar", new Uint8Array([1, 2, 3])),
+    ).rejects.toThrow(NOT_PLAIN);
+    await host.addons.remove(s.server, "mods", "link.jar");
+
+    await untouched(outside);
+    expect(await lstat(path.join(s.dir, "mods", "link.jar")).catch(() => null)).toBeNull();
   });
 });
