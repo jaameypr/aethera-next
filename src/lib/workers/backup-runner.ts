@@ -10,6 +10,11 @@ import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.se
 import { issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
 import { hostFor, localBackupPath } from "@/lib/hosts";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
+import {
+  assertContainerStopped,
+  releaseAllRestores,
+  releaseRestore,
+} from "@/lib/services/server-restore";
 import type { BackupJob, BackupJobResult } from "@/host/types";
 
 // ---------------------------------------------------------------------------
@@ -71,6 +76,16 @@ async function runJob(
     const { host: hostId, ...fields } = workerPayload;
     const host = hostFor({ host: typeof hostId === "string" ? hostId : undefined });
 
+    // A restore writes into the folder the game uses: not while its container
+    // runs (it may have been started from outside the panel since).
+    if (type === "backup:restore") {
+      const server = await ServerModel.findById(restoredServerId(workerPayload))
+        .select("host containerId")
+        .lean();
+      if (!server) throw new Error("Server not found");
+      await assertContainerStopped(server);
+    }
+
     // One write after the other, so that the last word on the job is the last
     // one written.
     let writes: Promise<unknown> = Promise.resolve();
@@ -99,6 +114,16 @@ async function runJob(
       console.warn("[backup-runner] Post-worker cleanup failed:", e),
     );
   }
+  if (type === "backup:restore") {
+    // The claim of restoreBackupViaWorker: the server may be started again.
+    await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
+      console.warn("[backup-runner] Could not give the server free after the restore:", e),
+    );
+  }
+}
+
+function restoredServerId(workerPayload: Record<string, unknown>): string {
+  return String((workerPayload.server as { id?: unknown } | undefined)?.id);
 }
 
 /** Writes down what a finished job produced. What a host reports is checked, not trusted. */
@@ -247,6 +272,10 @@ const RESTARTED = "Server restarted while backup was in progress";
 
 export async function resetStuckJobs(): Promise<void> {
   await connectDB();
+
+  // No restore of the process before is under way any more.
+  await releaseAllRestores();
+
   const result = await AsyncJobModel.updateMany(
     { status: "running" },
     { status: "error", error: "Server restarted while job was in progress" },

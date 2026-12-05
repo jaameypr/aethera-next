@@ -39,6 +39,7 @@ import {
   IDENTIFIER_TAKEN,
   normaliseIdentifier,
 } from "@/lib/services/server-folders.service";
+import { assertNotRestoring } from "@/lib/services/server-restore";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -445,15 +446,17 @@ function runInBackground(
 
 async function claimStart(serverId: string): Promise<IServer> {
   const server = await ServerModel.findOneAndUpdate(
-    { _id: serverId, status: { $in: ["stopped", "error"] } },
+    // Never while a backup is restored into it (see server-restore).
+    { _id: serverId, status: { $in: ["stopped", "error"] }, restoringSince: null },
     // A start the user asked for begins with a clean slate: the reason for the
     // previous failure and the crash record no longer apply.
     { $set: { status: "starting" }, $unset: { containerStatus: 1, crash: 1 } },
     { returnDocument: "before" },
   );
   if (!server) {
-    const current = await ServerModel.findById(serverId).select("status").lean();
+    const current = await ServerModel.findById(serverId).select("status restoringSince").lean();
     if (!current) throw new Error("Server not found");
+    assertNotRestoring(current);
     throw new Error(`Server cannot be started from state: ${current.status}`);
   }
   return server;
@@ -1036,6 +1039,8 @@ export async function beginStartServer(
  * Throws a descriptive error otherwise.
  */
 async function assertNoActiveBackupForServer(serverId: string): Promise<void> {
+  assertNotRestoring(await ServerModel.findById(serverId).select("restoringSince").lean());
+
   const active = await BackupModel.findOne({
     serverId,
     status: { $in: ["pending", "in_progress"] },

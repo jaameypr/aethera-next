@@ -179,6 +179,12 @@ export interface IServer extends Document {
    * "start immediately" tick, set for nearly every server, and is ignored.
    */
   startOnBoot: boolean;
+  /**
+   * Set while a backup is restored into the server (see server-restore):
+   * nothing starts the server meanwhile. Cleared when the restore ends, and
+   * when the panel starts.
+   */
+  restoringSince?: Date;
   access: IServerAccess[];
   createdAt: Date;
   updatedAt: Date;
@@ -313,6 +319,7 @@ const ServerSchema = new Schema<IServer>(
     },
     scheduledRestart: { type: ScheduledRestartSchema },
     startOnBoot: { type: Boolean, default: false },
+    restoringSince: { type: Date },
     access: [ServerAccessSchema],
   },
   { timestamps: true },

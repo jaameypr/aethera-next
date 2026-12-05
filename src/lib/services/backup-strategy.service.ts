@@ -13,6 +13,7 @@ import { uploadBackupToShare, isPaperviewReady } from "@/lib/services/paperview.
 import { backupLocation, hostFor, localBackupDir, localBackupPath, serverRef } from "@/lib/hosts";
 import { logAction } from "@/lib/services/project.service";
 import { dispatchBackupJob } from "@/lib/workers/backup-runner";
+import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
 import { isInsideDir } from "@/lib/utils/backup-paths";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
@@ -537,28 +538,34 @@ export async function restoreBackupViaWorker(
 ): Promise<IAsyncJob> {
   await connectDB();
 
-  const server = await ServerModel.findById(serverId);
-  if (!server) throw new Error("Server not found");
-  if (server.status !== "stopped") {
-    throw badRequest("Server must be stopped to restore a backup");
-  }
+  const found = await ServerModel.findById(serverId);
+  if (!found) throw new Error("Server not found");
 
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
 
   // An archive is unpacked on the host it is on.
-  if (hostFor(backup) !== hostFor(server)) {
+  if (hostFor(backup) !== hostFor(found)) {
     throw badRequest("The backup is on another host than the server");
   }
   const location = backupLocation(backup);
 
-  const job = await AsyncJobModel.create({
-    type: "backup:restore",
-    status: "pending",
-    progress: 0,
-    message: "Queued",
-    payload: { backupId, serverId, components, actorId },
-  });
+  // Nothing starts the server until the job has ended; the runner gives the
+  // claim back (see backup-runner).
+  const server = await claimRestore(serverId);
+  let job;
+  try {
+    job = await AsyncJobModel.create({
+      type: "backup:restore",
+      status: "pending",
+      progress: 0,
+      message: "Queued",
+      payload: { backupId, serverId, components, actorId },
+    });
+  } catch (err) {
+    await releaseRestore(serverId);
+    throw err;
+  }
 
   dispatchBackupJob(job._id.toString(), "backup:restore", {
     server: serverRef(server),
@@ -567,6 +574,7 @@ export async function restoreBackupViaWorker(
     ...(server.host ? { host: server.host } : {}),
   }).catch((err) => {
     console.error(`[backup-strategy] Failed to dispatch backup:restore job ${job._id}:`, err);
+    void releaseRestore(serverId).catch(() => {});
   });
 
   return job.toObject() as IAsyncJob;

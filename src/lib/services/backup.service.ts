@@ -13,6 +13,7 @@ import {
   serverRef,
   type Host,
 } from "@/lib/hosts";
+import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest } from "@/lib/api/errors";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 
@@ -162,16 +163,16 @@ export async function restoreBackup(
 ): Promise<void> {
   await connectDB();
 
-  const server = await ServerModel.findById(serverId);
-  if (!server) throw new Error("Server not found");
-  if (server.status !== "stopped") {
-    throw badRequest("Server must be stopped to restore a backup");
-  }
-
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
 
-  await hostOfBoth(backup, server).backups.restore(serverRef(server), backupLocation(backup));
+  // Nothing starts the server until the restore has ended.
+  const server = await claimRestore(serverId);
+  try {
+    await hostOfBoth(backup, server).backups.restore(serverRef(server), backupLocation(backup));
+  } finally {
+    await releaseRestore(serverId);
+  }
 
   await logAction(server.projectKey, "BACKUP_RESTORED", backup.createdBy.toString(), {
     backupId,
@@ -187,20 +188,20 @@ export async function restoreBackupSelective(
 ): Promise<void> {
   await connectDB();
 
-  const server = await ServerModel.findById(serverId);
-  if (!server) throw new Error("Server not found");
-  if (server.status !== "stopped") {
-    throw badRequest("Server must be stopped to restore a backup");
-  }
-
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
 
-  await hostOfBoth(backup, server).backups.restore(
-    serverRef(server),
-    backupLocation(backup),
-    components,
-  );
+  // Nothing starts the server until the restore has ended.
+  const server = await claimRestore(serverId);
+  try {
+    await hostOfBoth(backup, server).backups.restore(
+      serverRef(server),
+      backupLocation(backup),
+      components,
+    );
+  } finally {
+    await releaseRestore(serverId);
+  }
 
   await logAction(server.projectKey, "BACKUP_RESTORED", backup.createdBy.toString(), {
     backupId,
