@@ -29,6 +29,6 @@ describe("what a host refuses", () => {
     const res = errorResponse(new HostError(code, message));
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: message });
+    expect(await res.json()).toEqual({ error: message, code });
   });
 });

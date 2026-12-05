@@ -116,14 +116,22 @@ export function assertServerRef(ref: unknown): asserts ref is {
   }
 }
 
-/** An absolute path of Unix (two parts at least) or Windows, where a message starts or after a blank, quote or bracket. */
-const ABSOLUTE_PATH = /(^|[\s'"(=])(?:\/[^\s'"()/]+(?:\/[^\s'"()]*)+|[A-Za-z]:\\[^\s'"()]*)/g;
+/** An absolute path (or file: URL) in quotes: everything up to the closing quote, blanks included. */
+const QUOTED_PATH = /(['"`])(?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])[^'"`]*\1/g;
+/** A file: URL outside quotes. */
+const FILE_URL = /file:\/\/[^\s'"`()]+/g;
+/** An absolute path of Unix (two parts at least) or Windows, where a message starts or after a blank, quote, bracket, "=" or ":". */
+const ABSOLUTE_PATH = /(^|[\s'"(=:])(?:\/[^\s'"()/:]+(?:\/[^\s'"()]*)+|[A-Za-z]:\\[^\s'"()]*)/g;
 
 /**
  * A message without the absolute paths of the host it may hold (an error of
  * the file system names the file it failed on): each becomes "<path>". A
- * path inside a server's folder, which has no leading slash, stays.
+ * path inside a server's folder, which has no leading slash, stays, and so
+ * does a web address.
  */
 export function withoutHostPaths(message: string): string {
-  return message.replace(ABSOLUTE_PATH, (_match, before: string) => `${before}<path>`);
+  return message
+    .replace(QUOTED_PATH, (_match, quote: string) => `${quote}<path>${quote}`)
+    .replace(FILE_URL, "<path>")
+    .replace(ABSOLUTE_PATH, (_match, before: string) => `${before}<path>`);
 }

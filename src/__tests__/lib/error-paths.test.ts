@@ -29,7 +29,8 @@ describe("a path of the host in an error", () => {
     const body = (await errorResponse(err).json()) as { error: string };
 
     expect(body.error).not.toContain("/home");
-    expect(body.error).toContain("ENOENT");
+    // An error of the file system is told as the generic text (see error-generic).
+    expect(body.error).toBe("Internal error");
   });
 
   it("leaves the API's own messages as they are", async () => {
