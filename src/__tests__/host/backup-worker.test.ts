@@ -308,6 +308,30 @@ describe("the worker and a file it cannot read to the end", () => {
 });
 
 describe("the worker restoring a backup", () => {
+  it("restores by component what an entry's name leads to, not how it starts", async () => {
+    const s = await seedServer({ "world/level.dat": "new" });
+    await writeTarGz(path.join(backupDir, s.server.id, "names.tar.gz"), {
+      "world/../plugins/x.jar": "not world",
+      "./world/level.dat": "old",
+      "world/./region/r.mca": "region",
+    });
+
+    const run = await runWorker({
+      dirs: dirs(),
+      job: {
+        type: "backup:restore",
+        server: s.server,
+        location: `${s.server.id}/names.tar.gz`,
+        components: ["world"],
+      },
+    });
+
+    expect(run.code).toBe(0);
+    expect(await s.content("world/level.dat")).toBe("old");
+    expect(await s.content("world/region/r.mca")).toBe("region");
+    expect(await s.exists("plugins/x.jar")).toBe(false);
+  });
+
   it("unpacks the chosen components into the server's folder", async () => {
     const s = await seedServer({ "world/level.dat": "new", "world/session.lock": "locked" });
     await writeTarGz(path.join(backupDir, s.server.id, "r.tar.gz"), {

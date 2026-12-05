@@ -506,6 +506,22 @@ async function addToTar(pack, serverDir, segments, onFile) {
   return totalSize;
 }
 
+/**
+ * Where an archive entry's name leads, inside the server's folder, with
+ * forward slashes: "./world/a" and "world/./a" are "world/a", and
+ * "world/../plugins/x" is "plugins/x". Null for a name that leads out of the
+ * folder or to the folder itself. (The same as entryName in the host's
+ * backups.)
+ */
+function entryName(raw) {
+  if (typeof raw !== 'string') return null;
+  const name = path.posix.normalize(raw.replace(/\\/g, '/')).replace(/\/+$/, '');
+  if (name === '.' || name === '..' || name.startsWith('../') || path.posix.isAbsolute(name)) {
+    return null;
+  }
+  return name;
+}
+
 function detectComponents(paths) {
   const found = new Set();
   for (const p of paths) {
@@ -540,8 +556,9 @@ async function convertZipToTarGz(zipPath, tarGzPath, onEntry) {
       output.on('finish', () => resolve(entryPaths));
       zipfile.readEntry();
       zipfile.on('entry', (entry) => {
-        const name = entry.fileName.replace(/\\/g, '/');
-        if (/\/$/.test(name)) { zipfile.readEntry(); return; }
+        // Folders come with their files; a name that leads out is left out.
+        const name = /[\\/]$/.test(entry.fileName) ? null : entryName(entry.fileName);
+        if (name === null) { zipfile.readEntry(); return; }
         entryPaths.push(name);
         onEntry?.();
         zipfile.openReadStream(entry, (err2, readStream) => {
@@ -599,7 +616,8 @@ async function runImport(dirs, job) {
     await new Promise((resolve, reject) => {
       const extract = tar.extract();
       extract.on('entry', (header, stream, next) => {
-        if (header.type === 'file') { entryPaths.push(header.name); count++; }
+        const name = entryName(header.name);
+        if (header.type === 'file' && name !== null) { entryPaths.push(name); count++; }
         stream.resume();
         next();
       });
@@ -641,14 +659,19 @@ async function runRestore(dirs, job, folder) {
   await new Promise((resolve, reject) => {
     const extract = tar.extract();
     extract.on('entry', (header, stream, next) => {
-      const filePath = header.name;
+      // Which component an entry belongs to, and where it goes, is decided by
+      // where its name leads, never by how the name starts.
+      const filePath = entryName(header.name);
+      if (filePath === null) { stream.resume(); next(); return; }
       const matches = allowedPrefixes.some(
         (p) => filePath === p || filePath.startsWith(p.endsWith('/') ? p : p + '/'),
       );
       if (!matches) { stream.resume(); next(); return; }
 
-      const destPath = path.resolve(serverDir, filePath);
-      if (!isInsideDir(serverDir, destPath)) { stream.resume(); next(); return; }
+      const destPath = path.resolve(serverDir, ...filePath.split('/'));
+      if (!isInsideDir(serverDir, destPath) || destPath === path.resolve(serverDir)) {
+        stream.resume(); next(); return;
+      }
 
       // Only files and folders: a link in an archive is never made.
       const isFolder = header.type === 'directory';

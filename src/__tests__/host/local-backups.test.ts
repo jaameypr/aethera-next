@@ -224,6 +224,36 @@ describe("an archive in the backup directory", () => {
     expect(await s.content("mods/a.jar")).toBe("mod");
   });
 
+  it("restores by component what an entry's name leads to, not how it starts", async () => {
+    const s = await seedServer({ "world/level.dat": "new" });
+    const location = `${s.server.id}/names.tar.gz`;
+    await writeTarGz(path.join(backupDir, location), {
+      "world/../plugins/x.jar": "not world",
+      "./world/level.dat": "old",
+      "world/./region/r.mca": "region",
+    });
+
+    await host.backups.restore(s.server, location, ["world"]);
+
+    expect(await s.content("world/level.dat")).toBe("old");
+    expect(await s.content("world/region/r.mca")).toBe("region");
+    expect(await s.exists("plugins/x.jar")).toBe(false);
+  });
+
+  it("describes an archive by what its entries' names lead to", async () => {
+    const location = "imports/names.tar.gz";
+    await writeTarGz(path.join(backupDir, location), {
+      "./world/level.dat": "1",
+      "world/../plugins/a.jar": "2",
+      "../outside.txt": "3",
+    });
+
+    const described = await host.backups.analyse(location);
+
+    expect(described.components.world).toEqual(["world/level.dat"]);
+    expect(described.components.plugins).toEqual(["plugins/a.jar"]);
+  });
+
   it("is described, measured and read in pieces", async () => {
     const location = "imports/described.tar.gz";
     const file = path.join(backupDir, location);

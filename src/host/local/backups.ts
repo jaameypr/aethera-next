@@ -199,6 +199,21 @@ function walkArchive(
 const MAKE_WAY = { replaceLinks: true };
 
 /**
+ * Where an archive entry's name leads, inside the server's folder, with
+ * forward slashes: "./world/a" and "world/./a" are "world/a", and
+ * "world/../plugins/x" is "plugins/x". Null for a name that leads out of the
+ * folder or to the folder itself. Everything about an entry (which component
+ * it belongs to, where it is written) goes by this name, never the raw one.
+ */
+export function entryName(raw: string): string | null {
+  const name = path.posix.normalize(raw.replace(/\\/g, "/")).replace(/\/+$/, "");
+  if (name === "." || name === ".." || name.startsWith("../") || path.posix.isAbsolute(name)) {
+    return null;
+  }
+  return name;
+}
+
+/**
  * Unpacks the entries `wanted` accepts into `serverDir`. One that would land
  * outside is left out, and so is everything that is neither a file nor a
  * folder: a link in an archive is never made. Nothing is written through a
@@ -210,12 +225,19 @@ function extractInto(
   wanted: (name: string) => boolean,
 ): Promise<void> {
   return walkArchive(archivePath, (header, stream, next, fail) => {
-    const destPath = path.resolve(serverDir, header.name);
+    const name = entryName(header.name);
+    const destPath = name === null ? null : path.resolve(serverDir, ...name.split("/"));
     const isFolder = header.type === "directory";
     const isFile = header.type === "file" || header.type === "contiguous-file";
 
-    // Prevent path traversal
-    if (!wanted(header.name) || !isInsideDir(serverDir, destPath) || !(isFolder || isFile)) {
+    if (
+      name === null ||
+      destPath === null ||
+      !isInsideDir(serverDir, destPath) ||
+      destPath === path.resolve(serverDir) ||
+      !wanted(name) ||
+      !(isFolder || isFile)
+    ) {
       stream.resume();
       next();
       return;
@@ -296,10 +318,10 @@ function convertZipToTarGz(zipPath: string, tarGzPath: string): Promise<string[]
       zipfile.readEntry();
 
       zipfile.on("entry", (entry: yauzl.Entry) => {
-        const name = entry.fileName.replace(/\\/g, "/");
-
-        // Skip directory entries — tar-stream creates them implicitly
-        if (/\/$/.test(name)) {
+        // Skip directory entries — tar-stream creates them implicitly — and
+        // names that lead out of the server's folder.
+        const name = /[\\/]$/.test(entry.fileName) ? null : entryName(entry.fileName);
+        if (name === null) {
           zipfile.readEntry();
           return;
         }
@@ -439,8 +461,9 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
           totalFiles++;
           totalSize += header.size ?? 0;
 
-          const component = componentOf(header.name);
-          if (component) components[component].push(header.name);
+          const name = entryName(header.name);
+          const component = name === null ? null : componentOf(name);
+          if (name !== null && component) components[component].push(name);
         }
 
         stream.resume();
@@ -501,7 +524,8 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         // Stream through tar entries to detect components
         entryPaths = [];
         await walkArchive(finalPath, (header, stream, next) => {
-          if (header.type === "file") entryPaths.push(header.name);
+          const name = entryName(header.name);
+          if (header.type === "file" && name !== null) entryPaths.push(name);
           stream.resume();
           next();
         });
