@@ -3,6 +3,7 @@ import {
   NotAPlainFileError,
   createFileInside,
   listDetailedInside,
+  listInside,
   openInside,
   readTextAtMost,
   replaceText,
@@ -83,31 +84,46 @@ export function createLocalTextFiles(deps: LocalHostDeps): HostTextFiles {
   ): Promise<FoundTextFile[]> {
     const segments = folder ? folder.split("/") : [];
 
-    let entries;
+    const isCandidate = (entry: { name: string; kind: string }) =>
+      entry.kind === "file" &&
+      isVisibleName(entry.name) &&
+      !(top && query.skipTopLevel) &&
+      extensions.has(extensionOf(entry.name));
+
+    let names;
     try {
       // A folder on the way may be a link to anywhere on the host: then
       // there is nothing to list.
-      entries = await listDetailedInside(root, segments);
+      names = await listInside(root, segments);
     } catch {
       return [];
     }
-    if (!entries) return [];
+    if (!names) return [];
+
+    // Only the files that could be wanted are looked at closely, and no more
+    // of them than the budget has left.
+    let budget = state.left;
+    let sized;
+    try {
+      sized = await listDetailedInside(root, segments, (entry) => isCandidate(entry) && budget-- > 0);
+    } catch {
+      sized = null;
+    }
+    const sizes = new Map((sized ?? []).map((entry) => [entry.name, entry]));
 
     const found: FoundTextFile[] = [];
-    for (const entry of entries) {
+    for (const named of names) {
       if (state.left <= 0) break;
-      if (entry.kind === "link" || !isVisibleName(entry.name)) continue;
+      if (named.kind === "link" || !isVisibleName(named.name)) continue;
+      const entry = named.kind === "file" ? sizes.get(named.name) : { ...named, size: 0 };
+      if (!entry) continue;
 
       const child = folder ? `${folder}/${entry.name}` : entry.name;
       if (entry.kind === "folder") {
         if (depth > 0) {
           found.push(...(await filesIn(root, child, depth - 1, query, extensions, state, false)));
         }
-      } else if (
-        entry.kind === "file" &&
-        !(top && query.skipTopLevel) &&
-        extensions.has(extensionOf(entry.name))
-      ) {
+      } else if (isCandidate(entry)) {
         state.left -= 1;
         state.counted += 1;
         if (entry.size <= query.maxBytes) found.push({ path: child, size: entry.size });

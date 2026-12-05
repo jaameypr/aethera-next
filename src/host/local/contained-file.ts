@@ -794,16 +794,22 @@ export async function listInside(
   }
 }
 
-/** The same, with the size and the time of each name. What is gone by then is left out. */
+/**
+ * The same, with the size and the time of each name. What is gone by then is
+ * left out. With `wanted`, only the names it accepts are looked at closely and
+ * listed; it sees each name with what it is by itself, in the folder's order.
+ */
 export async function listDetailedInside(
   root: string,
   segments: readonly string[],
+  wanted?: (entry: ListedEntry) => boolean,
 ): Promise<DetailedEntry[] | null> {
   const folder = await enterFolder(root, segments);
   if (!folder) return null;
   try {
     const detailed: DetailedEntry[] = [];
     for (const entry of await namesIn(folder)) {
+      if (wanted && !wanted(entry)) continue;
       const stats = await lstatOrNull(folder.at(entry.name)).catch(() => null);
       if (!stats) continue;
       const kind = kindOf(stats);
