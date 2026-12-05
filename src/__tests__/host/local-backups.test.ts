@@ -2,7 +2,17 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
@@ -479,5 +489,134 @@ describe("where a server's folder is", () => {
     expect(await codeOf(host.serverDir.locate({ ...s.server, identifier: ".." }))).toBe(
       "INVALID_SERVER_REF",
     );
+  });
+});
+
+// What is in a server's folder is written by the game, its mods and plugins.
+// Any name in there may be a link to somewhere else on the host.
+describe("a link in a server's folder", () => {
+  /** A folder that is none of the host's business, with files nobody may get at. */
+  async function elsewhere() {
+    const dir = path.join(root, `elsewhere-${++counter}`);
+    await mkdir(path.join(dir, "inner"), { recursive: true });
+    await writeFile(path.join(dir, "secret.txt"), "secret");
+    await writeFile(path.join(dir, "inner", "deep.txt"), "deep");
+    return dir;
+  }
+
+  async function untouched(dir: string): Promise<void> {
+    expect(await readdir(dir)).toEqual(["inner", "secret.txt"]);
+    expect(await readdir(path.join(dir, "inner"))).toEqual(["deep.txt"]);
+    expect(await readFile(path.join(dir, "secret.txt"), "utf-8")).toBe("secret");
+    expect(await readFile(path.join(dir, "inner", "deep.txt"), "utf-8")).toBe("deep");
+  }
+
+  async function linkedServer() {
+    const s = await seedServer({ "world/level.dat": "level", "config/a.toml": "a = 1" });
+    const outside = await elsewhere();
+    // In place of a single file and of a whole folder a component names,
+    // and further down in folders that are real.
+    await symlink(path.join(outside, "secret.txt"), path.join(s.dir, "server.properties"), "file");
+    await symlink(outside, path.join(s.dir, "mods"), "dir");
+    await symlink(outside, path.join(s.dir, "world", "linked"), "dir");
+    await symlink(path.join(outside, "secret.txt"), path.join(s.dir, "config", "link.txt"), "file");
+    return { s, outside };
+  }
+
+  const restoreEntries = {
+    "server.properties": "motd=New",
+    "mods/secret.txt": "from the archive",
+    "mods/new.jar": "mod",
+    "world/linked/secret.txt": "from the archive",
+    "world/level.dat": "new",
+    "config/link.txt": "from the archive",
+  };
+
+  async function restoredAsRealFiles(s: Awaited<ReturnType<typeof seedServer>>): Promise<void> {
+    for (const [name, content] of Object.entries(restoreEntries)) {
+      expect(await s.content(name)).toBe(content);
+    }
+    expect((await lstat(path.join(s.dir, "server.properties"))).isFile()).toBe(true);
+    expect((await lstat(path.join(s.dir, "mods"))).isDirectory()).toBe(true);
+    expect((await lstat(path.join(s.dir, "world", "linked"))).isDirectory()).toBe(true);
+    expect((await lstat(path.join(s.dir, "config", "link.txt"))).isFile()).toBe(true);
+  }
+
+  it("is left out of a backup, with all that is behind it", async () => {
+    const { s } = await linkedServer();
+
+    const archive = await host.backups.create(s.server, {
+      filename: "links.tar.gz",
+      components: ["world", "config", "mods"],
+    });
+
+    expect(await readTarGz(path.join(backupDir, archive.location))).toEqual({
+      "world/level.dat": "level",
+      "config/a.toml": "a = 1",
+    });
+  });
+
+  it("is left out of a backup the worker makes", async () => {
+    const { s } = await linkedServer();
+
+    await host.backups.runJob({
+      type: "backup:create",
+      server: s.server,
+      filename: "links.tar.gz",
+      components: ["world", "config", "mods"],
+    });
+
+    expect(await readTarGz(path.join(backupDir, s.server.id, "links.tar.gz"))).toEqual({
+      "world/level.dat": "level",
+      "config/a.toml": "a = 1",
+    });
+  });
+
+  it("is never written through by a restore: it makes way for what the archive holds", async () => {
+    const { s, outside } = await linkedServer();
+    const location = `${s.server.id}/r.tar.gz`;
+    await writeTarGz(path.join(backupDir, location), restoreEntries);
+
+    await host.backups.restore(s.server, location);
+
+    await untouched(outside);
+    await restoredAsRealFiles(s);
+  });
+
+  it("is never written through by a restore the worker does", async () => {
+    const { s, outside } = await linkedServer();
+    const location = `${s.server.id}/r.tar.gz`;
+    await writeTarGz(path.join(backupDir, location), restoreEntries);
+
+    await host.backups.runJob({ type: "backup:restore", server: s.server, location, components: [
+      "world",
+      "config",
+      "mods",
+    ] });
+
+    await untouched(outside);
+    await restoredAsRealFiles(s);
+  });
+
+  it("is not made by a restore: an archive's links are left out", async () => {
+    const s = await seedServer({});
+    const outside = await elsewhere();
+    const location = `${s.server.id}/links.tar.gz`;
+    await mkdir(path.join(backupDir, s.server.id), { recursive: true });
+    const pack = tar.pack();
+    pack.entry({ name: "world/evil", type: "symlink", linkname: outside });
+    pack.entry({ name: "world/evil/secret.txt" }, "from the archive");
+    pack.entry({ name: "world/hard", type: "link", linkname: path.join(outside, "secret.txt") });
+    pack.entry({ name: "world/level.dat" }, "level");
+    pack.finalize();
+    await pipeline(pack, createGzip(), createWriteStream(path.join(backupDir, location)));
+
+    await host.backups.restore(s.server, location);
+
+    await untouched(outside);
+    expect((await lstat(path.join(s.dir, "world", "evil"))).isDirectory()).toBe(true);
+    expect(await s.content("world/evil/secret.txt")).toBe("from the archive");
+    expect(await s.content("world/level.dat")).toBe("level");
+    expect(await s.exists("world/hard")).toBe(false);
   });
 });

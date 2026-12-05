@@ -30,8 +30,10 @@
  */
 
 const path = require('node:path');
-const { createReadStream, createWriteStream } = require('node:fs');
-const { mkdir, rm, rename, stat, open: fsOpen, readdir } = require('node:fs/promises');
+const { createReadStream, createWriteStream, constants: fsConstants } = require('node:fs');
+const {
+  lstat, mkdir, rm, rename, stat, open: fsOpen, readdir, realpath,
+} = require('node:fs/promises');
 const { createGzip, createGunzip } = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { execFile } = require('node:child_process');
@@ -185,58 +187,295 @@ function locationOf(backupDir, file) {
 }
 
 // ---------------------------------------------------------------------------
+// Files in a server's folder, without ever following a link
+//
+// What is in a server's folder is written by the game and by its mods and
+// plugins. Any name in there may be a link to somewhere else on the host.
+// A link is left out of a backup, a restore removes it rather than write
+// through it, and an archive's own links are never made.
+//
+// Copies of the helpers in src/host/local/contained-file.ts, which this
+// script cannot import. Keep them in step;
+// src/__tests__/host/backup-worker.test.ts and
+// src/__tests__/host/local-backups.test.ts hold both to the same cases.
+// ---------------------------------------------------------------------------
+
+const NOT_PLAIN = "Not a plain file in the server's folder";
+
+// Unknown to Windows, where this only runs for development.
+const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+
+function isMissing(err) {
+  return err?.code === 'ENOENT' || err?.code === 'ENOTDIR';
+}
+
+async function lstatOrNull(file, options) {
+  try {
+    return await lstat(file, options);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
+async function realOrNull(file) {
+  try {
+    return await realpath(file);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
+/** What `segments` name in `root`, looked at without following it. Null if nothing has that name. */
+async function lookInside(root, segments) {
+  const base = await realOrNull(root);
+  if (!base) return null;
+  const file = path.join(base, ...segments);
+
+  if (segments.length > 0) {
+    const parent = path.dirname(file);
+    const real = await realOrNull(parent);
+    if (!real) return null;
+    // With a link among the folders on the way, the real path is another one.
+    if (real !== parent) throw new Error(NOT_PLAIN);
+  }
+
+  const stats = await lstatOrNull(file);
+  if (!stats) return null;
+  const kind = stats.isSymbolicLink() ? 'link'
+    : stats.isDirectory() ? 'folder'
+    : stats.isFile() ? 'file'
+    : 'other';
+  return { file, kind };
+}
+
+/**
+ * Every plain file below the folder `segments` lead to. Links are left out,
+ * and nothing behind one is looked at. A folder that cannot be read is left
+ * out as well.
+ */
+async function* walkInside(root, segments) {
+  let entries;
+  try {
+    const seen = await lookInside(root, segments);
+    if (seen?.kind !== 'folder') return;
+    entries = await readdir(seen.file, { withFileTypes: true });
+    // It was read through its name: make sure the name still is that folder.
+    if ((await realpath(seen.file)) !== seen.file) return;
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    const child = [...segments, entry.name];
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) yield* walkInside(root, child);
+    else if (entry.isFile()) yield child;
+  }
+}
+
+/** The open file is the plain file that has this name, where the name looks to be. */
+async function assertOpenedIs(handle, file, seen) {
+  const opened = await handle.stat({ bigint: true });
+  const named = seen ?? (await lstat(file, { bigint: true }));
+  // Windows names no device for a path (0), only for an open file.
+  const sameDevice = named.dev === 0n || opened.dev === named.dev;
+  if (
+    !opened.isFile() ||
+    !named.isFile() ||
+    opened.ino !== named.ino ||
+    !sameDevice ||
+    (await realpath(file)) !== file
+  ) {
+    throw new Error(NOT_PLAIN);
+  }
+}
+
+/**
+ * Opens the plain file `segments` lead to in `root`, without following a
+ * link. Null if there is no such file. The caller closes the handle.
+ */
+async function openInside(root, segments, access) {
+  const base = await realOrNull(root);
+  if (!base) return null;
+  const file = path.join(base, ...segments);
+
+  const seen = await lstatOrNull(file, { bigint: true });
+  if (!seen) return null;
+  if (!seen.isFile()) throw new Error(NOT_PLAIN);
+  if ((await realpath(file)) !== file) throw new Error(NOT_PLAIN);
+
+  let handle;
+  try {
+    // Not truncated here: it is not known yet to be the file that was checked.
+    handle = await fsOpen(
+      file,
+      (access === 'read' ? fsConstants.O_RDONLY : fsConstants.O_WRONLY) | NOFOLLOW,
+    );
+  } catch (err) {
+    if (isMissing(err)) return null;
+    // A link took the file's place since it was looked at.
+    if (err?.code === 'ELOOP') throw new Error(NOT_PLAIN);
+    throw err;
+  }
+
+  try {
+    await assertOpenedIs(handle, file, seen);
+    return handle;
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+}
+
+/**
+ * Makes sure `segments` name a folder in `root`, creating what is missing.
+ * A link on the way is removed (the link, never what it points to) and a
+ * real folder takes its place.
+ */
+async function ensureFolderInside(root, segments) {
+  await mkdir(root, { recursive: true });
+  let current = await realpath(root);
+
+  for (const segment of segments) {
+    current = path.join(current, segment);
+
+    for (let attempt = 0; ; attempt++) {
+      const seen = await lstatOrNull(current);
+      if (seen?.isDirectory()) break;
+      if (seen?.isSymbolicLink() && attempt < 3) {
+        // Not recursive: this removes the link and nothing else.
+        await rm(current, { force: true });
+        continue;
+      }
+      if (seen) throw new Error(NOT_PLAIN);
+
+      try {
+        await mkdir(current);
+        break;
+      } catch (err) {
+        // Something took the name in between: look at it again.
+        if (err?.code !== 'EEXIST' || attempt >= 3) throw err;
+      }
+    }
+  }
+
+  // A folder on the way was pointed elsewhere while this was going on.
+  if ((await realpath(current)) !== current) throw new Error(NOT_PLAIN);
+  return current;
+}
+
+/**
+ * Opens the file `segments` name in `root` to write all of it anew, creating
+ * it and the folders on the way if they are missing. A link in its place or
+ * on the way makes way for a real file or folder; nothing is written through
+ * one. The caller closes the handle.
+ */
+async function openForReplaceInside(root, segments) {
+  if (segments.length === 0) throw new Error(NOT_PLAIN);
+  const folder = await ensureFolderInside(root, segments.slice(0, -1));
+  const file = path.join(folder, segments[segments.length - 1]);
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let seen = await lstatOrNull(file);
+
+    if (seen?.isSymbolicLink()) {
+      // Not recursive: this removes the link and nothing else.
+      await rm(file, { force: true });
+      seen = null;
+    }
+
+    if (!seen) {
+      let handle;
+      try {
+        // Only if nothing has the name, and never where a link leads.
+        handle = await fsOpen(
+          file,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
+        );
+      } catch (err) {
+        // Something took the name in between: look at it again.
+        if (err?.code === 'EEXIST') continue;
+        throw err;
+      }
+      try {
+        await assertOpenedIs(handle, file);
+        return handle;
+      } catch (err) {
+        await handle.close();
+        throw err;
+      }
+    }
+
+    // Checked to be a plain file inside the folder before anything is cut off.
+    const handle = await openInside(root, segments, 'write');
+    if (!handle) continue;
+    try {
+      await handle.truncate(0);
+      return handle;
+    } catch (err) {
+      await handle.close();
+      throw err;
+    }
+  }
+
+  throw new Error(NOT_PLAIN);
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 async function fixOwnership(dirPath) {
-  await rm(path.join(dirPath, 'world', 'session.lock'), { force: true }).catch(() => {});
+  const lock = await lookInside(dirPath, ['world', 'session.lock']).catch(() => null);
+  if (lock) await rm(lock.file, { force: true }).catch(() => {});
   try {
     await execFileAsync('chown', ['-R', '1000:1000', dirPath]);
   } catch { /* chown not available on Windows dev */ }
 }
 
-function addFileToTar(pack, fullPath, archivePath, size, mtime) {
-  return new Promise((resolve, reject) => {
-    const e = pack.entry(
-      { name: archivePath, size, mtime },
-      (err) => (err ? reject(err) : resolve()),
-    );
-    createReadStream(fullPath).pipe(e);
-  });
+/**
+ * Adds one plain file of the server's folder. What is not one (a link, or a
+ * file that is gone by now) is left out.
+ */
+async function addFileToTar(pack, serverDir, segments, onFile) {
+  try {
+    const handle = await openInside(serverDir, segments, 'read');
+    if (!handle) return 0;
+    const { size, mtime } = await handle.stat();
+    onFile?.();
+
+    await new Promise((resolve, reject) => {
+      // Names in an archive have forward slashes, on every system.
+      const e = pack.entry(
+        { name: segments.join('/'), size, mtime },
+        (err) => (err ? reject(err) : resolve()),
+      );
+      // Read through the file that was checked, not through its name again.
+      const source = handle.createReadStream();
+      source.on('error', reject);
+      source.pipe(e);
+    });
+    return size;
+  } catch { return 0; /* a link, or file removed mid-operation */ }
 }
 
-async function addDirectoryToTar(pack, dirPath, prefix, onFile) {
+/**
+ * Adds what a component names: a folder with all that is in it, or a single
+ * file. A link is not followed, neither in place of the folder or file nor
+ * anywhere below.
+ */
+async function addToTar(pack, serverDir, segments, onFile) {
+  const seen = await lookInside(serverDir, segments).catch(() => null);
+  if (seen?.kind === 'file') return addFileToTar(pack, serverDir, segments, onFile);
+  if (seen?.kind !== 'folder') return 0;
+
   let totalSize = 0;
-  let entries;
-  try { entries = await readdir(dirPath, { withFileTypes: true }); } catch { return 0; }
-  for (const entry of entries) {
-    const fullPath    = path.join(dirPath, entry.name);
-    const archivePath = path.posix.join(prefix, entry.name);
-    if (entry.isDirectory()) {
-      totalSize += await addDirectoryToTar(pack, fullPath, archivePath, onFile);
-    } else {
-      try {
-        const s = await stat(fullPath);
-        totalSize += s.size;
-        onFile?.();
-        await addFileToTar(pack, fullPath, archivePath, s.size, s.mtime);
-      } catch { /* file removed mid-operation */ }
-    }
+  for await (const file of walkInside(serverDir, segments)) {
+    totalSize += await addFileToTar(pack, serverDir, file, onFile);
   }
   return totalSize;
-}
-
-/** Adds what a component names: a folder with all that is in it, or a single file. */
-async function addToTar(pack, fullPath, archivePath, onFile) {
-  let s;
-  try { s = await stat(fullPath); } catch { return 0; }
-  if (s.isDirectory()) return addDirectoryToTar(pack, fullPath, archivePath, onFile);
-  if (!s.isFile()) return 0;
-  try {
-    onFile?.();
-    await addFileToTar(pack, fullPath, archivePath, s.size, s.mtime);
-    return s.size;
-  } catch { return 0; /* file removed mid-operation */ }
 }
 
 function detectComponents(paths) {
@@ -383,16 +622,23 @@ async function runRestore(dirs, job) {
       const destPath = path.resolve(serverDir, filePath);
       if (!isInsideDir(serverDir, destPath)) { stream.resume(); next(); return; }
 
+      // Only files and folders: a link in an archive is never made.
+      const isFolder = header.type === 'directory';
+      const isFile = header.type === 'file' || header.type === 'contiguous-file';
+      if (!isFolder && !isFile) { stream.resume(); next(); return; }
+
       count++;
       if (count % 200 === 0) {
         setProgress(Math.min(85, 5 + Math.floor(count / 50)), `Extracting… (${count} files)`);
       }
 
-      if (header.type === 'directory') {
-        mkdir(destPath, { recursive: true }).then(() => { stream.resume(); next(); }, reject);
+      const segments = path.relative(serverDir, destPath).split(path.sep).filter(Boolean);
+
+      if (isFolder) {
+        ensureFolderInside(serverDir, segments).then(() => { stream.resume(); next(); }, reject);
       } else {
-        mkdir(path.dirname(destPath), { recursive: true }).then(() => {
-          const ws = createWriteStream(destPath);
+        openForReplaceInside(serverDir, segments).then((handle) => {
+          const ws = handle.createWriteStream();
           stream.pipe(ws);
           ws.on('finish', next);
           ws.on('error', reject);
@@ -428,7 +674,7 @@ async function runCreate(dirs, job) {
   const addAll = async () => {
     for (const component of job.components) {
       for (const rel of COMPONENT_DIRS[component]) {
-        await addToTar(pack, path.join(serverDir, rel), rel, () => {
+        await addToTar(pack, serverDir, rel.split('/'), () => {
           fileCount++;
           if (fileCount % 200 === 0) {
             setProgress(Math.min(85, 5 + Math.floor(fileCount / 20)), `Packing… (${fileCount} files)`);

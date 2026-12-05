@@ -3,7 +3,6 @@ import {
   appendFile,
   mkdir,
   open as fsOpen,
-  readdir,
   rename,
   rm,
   stat,
@@ -18,6 +17,14 @@ import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import yauzl from "yauzl";
 import { runBackupJob } from "./backup-jobs";
+import {
+  ensureFolderInside,
+  lookInside,
+  openForReplaceInside,
+  openInside,
+  segmentsInside,
+  walkInside,
+} from "./contained-file";
 import type { LocalHostDeps } from "./deps";
 import { HostError } from "../errors";
 import {
@@ -43,6 +50,10 @@ import type {
  * ("<server id>/<file>", "imports/<file>"), a server by its reference. Where
  * that is on disk is worked out here, and nothing outside the two
  * directories is read, written or deleted.
+ *
+ * A link in a server's folder is never followed (see contained-file): it is
+ * left out of a backup, and a restore removes it rather than write through
+ * it. An archive's own links are not restored.
  *
  * scripts/backup-worker.js does the same work in a process of its own (see
  * backup-jobs). It is plain CommonJS and carries its own copy of the archive
@@ -83,7 +94,8 @@ function assertComponents(components: unknown): asserts components is BackupComp
 /** itzg/minecraft-server runs as UID/GID 1000 — fix ownership after restore */
 async function fixOwnership(dirPath: string): Promise<void> {
   // Remove stale session.lock that would block MC from starting
-  await rm(path.join(dirPath, "world", "session.lock"), { force: true }).catch(() => {});
+  const lock = await lookInside(dirPath, ["world", "session.lock"]).catch(() => null);
+  if (lock) await rm(lock.file, { force: true }).catch(() => {});
 
   try {
     await promisify(execFile)("chown", ["-R", "1000:1000", dirPath]);
@@ -92,70 +104,56 @@ async function fixOwnership(dirPath: string): Promise<void> {
   }
 }
 
-function addFileToTar(
+/**
+ * Adds one plain file of the server's folder. What is not one (a link, or a
+ * file that is gone by now) is left out.
+ */
+async function addFileToTar(
   pack: tar.Pack,
-  fullPath: string,
-  archivePath: string,
-  size: number,
-  mtime: Date,
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const entryStream = pack.entry({ name: archivePath, size, mtime }, (err) =>
-      err ? reject(err) : resolve(),
-    );
-    createReadStream(fullPath).pipe(entryStream);
-  });
+  serverDir: string,
+  segments: readonly string[],
+): Promise<number> {
+  try {
+    const opened = await openInside(serverDir, segments, "read");
+    if (!opened) return 0;
+    const { size, mtime } = await opened.handle.stat();
+
+    await new Promise<void>((resolve, reject) => {
+      // Names in an archive have forward slashes, on every system.
+      const entryStream = pack.entry({ name: segments.join("/"), size, mtime }, (err) =>
+        err ? reject(err) : resolve(),
+      );
+      // Read through the file that was checked, not through its name again.
+      const source = opened.handle.createReadStream();
+      source.on("error", reject);
+      source.pipe(entryStream);
+    });
+    return size;
+  } catch {
+    // a link, or the file may have been removed
+    return 0;
+  }
 }
 
-async function addDirectoryToTar(pack: tar.Pack, dirPath: string, prefix: string): Promise<number> {
+/**
+ * Adds what a component names: a folder with all that is in it, or a single
+ * file. A link is not followed, neither in place of the folder or file nor
+ * anywhere below.
+ */
+async function addToTar(
+  pack: tar.Pack,
+  serverDir: string,
+  segments: readonly string[],
+): Promise<number> {
+  const seen = await lookInside(serverDir, segments).catch(() => null);
+  if (seen?.kind === "file") return addFileToTar(pack, serverDir, segments);
+  if (seen?.kind !== "folder") return 0;
+
   let totalSize = 0;
-  let entries;
-
-  try {
-    entries = await readdir(dirPath, { withFileTypes: true });
-  } catch {
-    return 0;
+  for await (const entry of walkInside(serverDir, segments)) {
+    if (entry.kind === "file") totalSize += await addFileToTar(pack, serverDir, entry.segments);
   }
-
-  for (const entry of entries) {
-    const fullPath = path.join(dirPath, entry.name);
-    // Names in an archive have forward slashes, on every system.
-    const archivePath = path.posix.join(prefix, entry.name);
-
-    if (entry.isDirectory()) {
-      totalSize += await addDirectoryToTar(pack, fullPath, archivePath);
-    } else {
-      try {
-        const s = await stat(fullPath);
-        totalSize += s.size;
-        await addFileToTar(pack, fullPath, archivePath, s.size, s.mtime);
-      } catch {
-        // file may have been removed
-      }
-    }
-  }
-
   return totalSize;
-}
-
-/** Adds what a component names: a folder with all that is in it, or a single file. */
-async function addToTar(pack: tar.Pack, fullPath: string, archivePath: string): Promise<number> {
-  let s;
-  try {
-    s = await stat(fullPath);
-  } catch {
-    return 0;
-  }
-  if (s.isDirectory()) return addDirectoryToTar(pack, fullPath, archivePath);
-  if (!s.isFile()) return 0;
-
-  try {
-    await addFileToTar(pack, fullPath, archivePath, s.size, s.mtime);
-    return s.size;
-  } catch {
-    // file may have been removed
-    return 0;
-  }
 }
 
 /** Reads through a .tar.gz and hands every entry to `onEntry`, which decides what becomes of it. */
@@ -183,7 +181,15 @@ function walkArchive(
   });
 }
 
-/** Unpacks the entries `wanted` accepts into `serverDir`. One that would land outside is left out. */
+/** A link in the server's folder makes way for what the archive holds there. */
+const MAKE_WAY = { replaceLinks: true };
+
+/**
+ * Unpacks the entries `wanted` accepts into `serverDir`. One that would land
+ * outside is left out, and so is everything that is neither a file nor a
+ * folder: a link in an archive is never made. Nothing is written through a
+ * link that is in the server's folder.
+ */
 function extractInto(
   archivePath: string,
   serverDir: string,
@@ -191,22 +197,26 @@ function extractInto(
 ): Promise<void> {
   return walkArchive(archivePath, (header, stream, next, fail) => {
     const destPath = path.resolve(serverDir, header.name);
+    const isFolder = header.type === "directory";
+    const isFile = header.type === "file" || header.type === "contiguous-file";
 
     // Prevent path traversal
-    if (!wanted(header.name) || !isInsideDir(serverDir, destPath)) {
+    if (!wanted(header.name) || !isInsideDir(serverDir, destPath) || !(isFolder || isFile)) {
       stream.resume();
       next();
       return;
     }
 
-    if (header.type === "directory") {
-      mkdir(destPath, { recursive: true }).then(() => {
+    const segments = segmentsInside(serverDir, destPath);
+
+    if (isFolder) {
+      ensureFolderInside(serverDir, segments, MAKE_WAY).then(() => {
         stream.resume();
         next();
       }, fail);
     } else {
-      mkdir(path.dirname(destPath), { recursive: true }).then(() => {
-        const ws = createWriteStream(destPath);
+      openForReplaceInside(serverDir, segments, MAKE_WAY).then((handle) => {
+        const ws = handle.createWriteStream();
         stream.pipe(ws);
         ws.on("finish", next);
         ws.on("error", fail);
@@ -350,7 +360,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       const addAll = async () => {
         for (const component of components) {
           for (const rel of COMPONENT_DIRS[component]) {
-            await addToTar(pack, path.join(from, rel), rel);
+            await addToTar(pack, from, rel.split("/"));
           }
         }
         pack.finalize();

@@ -3,7 +3,17 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
@@ -417,5 +427,120 @@ describe("the worker given something it cannot work with", () => {
 
     expect(run.code).toBe(1);
     expect(run.error).toBeTruthy();
+  });
+});
+
+// What is in a server's folder is written by the game, its mods and plugins.
+// Any name in there may be a link to somewhere else on the host.
+describe("the worker and a link in a server's folder", () => {
+  async function elsewhere() {
+    const dir = path.join(root, `elsewhere-${++counter}`);
+    await mkdir(path.join(dir, "inner"), { recursive: true });
+    await writeFile(path.join(dir, "secret.txt"), "secret");
+    await writeFile(path.join(dir, "inner", "deep.txt"), "deep");
+    return dir;
+  }
+
+  async function untouched(dir: string): Promise<void> {
+    expect(await readdir(dir)).toEqual(["inner", "secret.txt"]);
+    expect(await readdir(path.join(dir, "inner"))).toEqual(["deep.txt"]);
+    expect(await readFile(path.join(dir, "secret.txt"), "utf-8")).toBe("secret");
+    expect(await readFile(path.join(dir, "inner", "deep.txt"), "utf-8")).toBe("deep");
+  }
+
+  async function linkedServer() {
+    const s = await seedServer({ "world/level.dat": "level", "config/a.toml": "a = 1" });
+    const outside = await elsewhere();
+    await symlink(path.join(outside, "secret.txt"), path.join(s.dir, "server.properties"), "file");
+    await symlink(outside, path.join(s.dir, "mods"), "dir");
+    await symlink(outside, path.join(s.dir, "world", "linked"), "dir");
+    await symlink(path.join(outside, "secret.txt"), path.join(s.dir, "config", "link.txt"), "file");
+    return { s, outside };
+  }
+
+  it("leaves the link out of a backup, with all that is behind it", async () => {
+    const { s } = await linkedServer();
+
+    const run = await runWorker({
+      dirs: dirs(),
+      job: {
+        type: "backup:create",
+        server: s.server,
+        filename: "links.tar.gz",
+        components: ["world", "config", "mods"],
+      },
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.code).toBe(0);
+    expect(await readTarGz(path.join(backupDir, s.server.id, "links.tar.gz"))).toEqual({
+      "world/level.dat": "level",
+      "config/a.toml": "a = 1",
+    });
+  });
+
+  it("never writes through the link on a restore: it makes way for what the archive holds", async () => {
+    const { s, outside } = await linkedServer();
+    const entries = {
+      "server.properties": "motd=New",
+      "mods/secret.txt": "from the archive",
+      "mods/new.jar": "mod",
+      "world/linked/secret.txt": "from the archive",
+      "world/level.dat": "new",
+      "config/link.txt": "from the archive",
+    };
+    await writeTarGz(path.join(backupDir, s.server.id, "r.tar.gz"), entries);
+
+    const run = await runWorker({
+      dirs: dirs(),
+      job: {
+        type: "backup:restore",
+        server: s.server,
+        location: `${s.server.id}/r.tar.gz`,
+        components: ["world", "config", "mods"],
+      },
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.code).toBe(0);
+    await untouched(outside);
+    for (const [name, content] of Object.entries(entries)) {
+      expect(await s.content(name)).toBe(content);
+    }
+    expect((await lstat(path.join(s.dir, "server.properties"))).isFile()).toBe(true);
+    expect((await lstat(path.join(s.dir, "mods"))).isDirectory()).toBe(true);
+    expect((await lstat(path.join(s.dir, "world", "linked"))).isDirectory()).toBe(true);
+    expect((await lstat(path.join(s.dir, "config", "link.txt"))).isFile()).toBe(true);
+  });
+
+  it("makes no link on a restore: an archive's links are left out", async () => {
+    const s = await seedServer({});
+    const outside = await elsewhere();
+    await mkdir(path.join(backupDir, s.server.id), { recursive: true });
+    const pack = tar.pack();
+    pack.entry({ name: "world/evil", type: "symlink", linkname: outside });
+    pack.entry({ name: "world/evil/secret.txt" }, "from the archive");
+    pack.entry({ name: "world/hard", type: "link", linkname: path.join(outside, "secret.txt") });
+    pack.entry({ name: "world/level.dat" }, "level");
+    pack.finalize();
+    await pipeline(pack, createGzip(), createWriteStream(path.join(backupDir, s.server.id, "links.tar.gz")));
+
+    const run = await runWorker({
+      dirs: dirs(),
+      job: {
+        type: "backup:restore",
+        server: s.server,
+        location: `${s.server.id}/links.tar.gz`,
+        components: ["world"],
+      },
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.code).toBe(0);
+    await untouched(outside);
+    expect((await lstat(path.join(s.dir, "world", "evil"))).isDirectory()).toBe(true);
+    expect(await s.content("world/evil/secret.txt")).toBe("from the archive");
+    expect(await s.content("world/level.dat")).toBe("level");
+    expect(await s.exists("world/hard")).toBe(false);
   });
 });
