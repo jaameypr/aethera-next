@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 
 // A server's folder is `<project>-<identifier>`. A folder of the older naming,
 // `<identifier>` alone, is used (and renamed to the new name) only when the
@@ -97,6 +97,17 @@ describe("removing a server's folder", () => {
 
     expect(await exists("x-smp")).toBe(false);
     expect(await content("smp")).toBe("someone's");
+  });
+
+  it("removes a link in the folder as the link it is, and nothing behind it", async () => {
+    await folder("x-smp", "mine");
+    await folder("elsewhere", "not the server's");
+    await symlink(path.join(run, "elsewhere"), path.join(run, "x-smp", "linked"), "dir");
+
+    await storage.deleteServerDir("x", "smp");
+
+    expect(await exists("x-smp")).toBe(false);
+    expect(await content("elsewhere")).toBe("not the server's");
   });
 
   it("removes the folder of the older naming only for a server that may use it", async () => {

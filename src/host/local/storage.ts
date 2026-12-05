@@ -1,7 +1,8 @@
-import { lstat, mkdir, rm, stat, readdir, rename } from "node:fs/promises";
+import { lstat, mkdir, stat, readdir, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
+import { removeInside } from "./contained-file";
 
 // ---------------------------------------------------------------------------
 // Base directories (resolved to absolute paths)
@@ -95,16 +96,17 @@ export async function ensureServerDir(
   try { await promisify(execFile)("chown", ["-R", "1000:1000", newDir]); } catch {}
 }
 
-/** Removes the server's folder: the one resolveServerDataPath names, nothing else. */
+/**
+ * Removes the server's folder: the one resolveServerDataPath names, nothing
+ * else. What is in it is removed one name at a time through the open folders
+ * (see contained-file): a link is removed as the link it is.
+ */
 export async function deleteServerDir(
   projectKey: string,
   identifier: string,
   mayUseOlder: OlderFolderCheck = never,
 ): Promise<void> {
-  await rm(await resolveServerDataPath(projectKey, identifier, mayUseOlder), {
-    recursive: true,
-    force: true,
-  });
+  await removeInside(await resolveServerDataPath(projectKey, identifier, mayUseOlder), []);
 }
 
 export async function getServerDirSize(

@@ -34,7 +34,7 @@
 const path = require('node:path');
 const { createReadStream, createWriteStream, constants: fsConstants } = require('node:fs');
 const {
-  lstat, mkdir, rm, rename, stat, open: fsOpen, readdir, realpath,
+  lstat, mkdir, rm, rename, stat, open: fsOpen, readdir, realpath, unlink,
 } = require('node:fs/promises');
 const { createGzip, createGunzip } = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
@@ -343,8 +343,8 @@ async function ensureFolderInside(root, segments) {
       const seen = await lstatOrNull(current);
       if (seen?.isDirectory()) break;
       if (seen?.isSymbolicLink() && attempt < 3) {
-        // Not recursive: this removes the link and nothing else.
-        await rm(current, { force: true });
+        // The link and nothing else; a folder by now is looked at again.
+        await unlinkName(current);
         continue;
       }
       if (seen) throw new Error(NOT_PLAIN);
@@ -379,8 +379,8 @@ async function openForReplaceInside(root, segments) {
     let seen = await lstatOrNull(file);
 
     if (seen?.isSymbolicLink()) {
-      // Not recursive: this removes the link and nothing else.
-      await rm(file, { force: true });
+      // The link and nothing else; a folder by now is looked at again.
+      if (!(await unlinkName(file))) continue;
       seen = null;
     }
 
@@ -425,9 +425,26 @@ async function openForReplaceInside(root, segments) {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Removes the one name `file` (a file, a link, never what it points to).
+ * Never a folder: false if the name is one by now. Not rm(): it checks and
+ * removes in two steps by path, and would empty a folder swapped in between.
+ */
+async function unlinkName(file) {
+  try {
+    await unlink(file);
+    return true;
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return true;
+    if (err?.code === 'EISDIR') return false;
+    if (err?.code === 'EPERM' && (await lstatOrNull(file))?.isDirectory()) return false;
+    throw err;
+  }
+}
+
 async function fixOwnership(dirPath) {
   const lock = await lookInside(dirPath, ['world', 'session.lock']).catch(() => null);
-  if (lock) await rm(lock.file, { force: true }).catch(() => {});
+  if (lock) await unlinkName(lock.file).catch(() => {});
   try {
     await execFileAsync('chown', ['-R', '1000:1000', dirPath]);
   } catch { /* chown not available on Windows dev */ }

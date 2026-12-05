@@ -7,8 +7,8 @@ import {
   readdir,
   realpath,
   rename,
-  rm,
   rmdir,
+  unlink,
   type FileHandle,
 } from "node:fs/promises";
 
@@ -91,6 +91,25 @@ function plain(name: string): string {
   return name;
 }
 
+/**
+ * Removes the one name `file`: a file, a link (never what it points to), a
+ * pipe. Never a folder, and never anything below one: false if the name is a
+ * folder by now (look again). Not fs.rm(): it checks and removes in two steps
+ * by path, and removes a folder that was swapped in between with all in it.
+ */
+async function unlinkName(file: string): Promise<boolean> {
+  try {
+    await unlink(file);
+    return true;
+  } catch (err) {
+    if (isMissing(err)) return true;
+    // Linux says EISDIR for a folder; Windows and macOS say EPERM.
+    if (codeOf(err) === "EISDIR") return false;
+    if (codeOf(err) === "EPERM" && (await lstatOrNull(file))?.isDirectory()) return false;
+    throw err;
+  }
+}
+
 async function lstatOrNull(file: string): Promise<Stats | null> {
   try {
     return await lstat(file);
@@ -164,8 +183,8 @@ async function makeWay(file: string, options: EnterOptions): Promise<boolean> {
 
   if (seen.isSymbolicLink()) {
     if (!options.replaceLinks) throw new NotAPlainFileError();
-    // Not recursive: this removes the link and nothing else.
-    await rm(file, { force: true });
+    // The link and nothing else. If it is a folder by now: look again.
+    await unlinkName(file);
     return true;
   }
 
@@ -538,8 +557,9 @@ export async function openForReplaceInside(
       if (!seen) continue;
       if (seen.isSymbolicLink()) {
         if (!options.replaceLinks) throw new NotAPlainFileError();
-        // Not recursive: this removes the link and nothing else.
-        await rm(folder.at(name), { force: true });
+        // The link and nothing else. If it is a folder by now, the next
+        // look says so.
+        await unlinkName(folder.at(name));
         continue;
       }
 
@@ -739,9 +759,9 @@ async function removeIn(folder: Folder, name: string): Promise<boolean> {
     if (!seen) return attempt > 0;
 
     if (!seen.isDirectory()) {
-      // Not recursive: this removes the one name and nothing else.
-      await rm(target, { force: true });
-      return true;
+      // The one name and nothing else. A folder by now: look again.
+      if (await unlinkName(target)) return true;
+      continue;
     }
 
     // A real folder is emptied through itself, not through a name that may
