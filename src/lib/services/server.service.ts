@@ -30,10 +30,15 @@ import {
   versionTracksLatest,
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
-import { badRequest, VersionUpdateAvailableError } from "@/lib/api/errors";
+import { badRequest, HttpError, VersionUpdateAvailableError } from "@/lib/api/errors";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
 import { assertPortsFree, findPortUse } from "@/lib/services/port-check.service";
+import {
+  assertServerNamesFree,
+  IDENTIFIER_TAKEN,
+  normaliseIdentifier,
+} from "@/lib/services/server-folders.service";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -170,21 +175,39 @@ export async function createServer(
     };
   }
 
-  // Whatever the page checked before: no other server of the host may have
-  // the ports, and the host itself must have nothing on them. A new server is
-  // on the local host.
+  // Whatever the page checked before: the identifier is one the wizard
+  // allows, and no other server of the host has, or may have, the folder and
+  // container name it gives.
+  data = { ...data, identifier: normaliseIdentifier(data.identifier) };
+  await assertServerNamesFree({ projectKey, identifier: data.identifier });
+
+  // No other server of the host may have the ports, and the host itself must
+  // have nothing on them. A new server is on the local host.
   await assertPortsFree({
     ports: [data.port, ...(data.rconPort != null ? [data.rconPort] : [])],
   });
 
-  const server = await ServerModel.create({
-    ...data,
-    projectKey,
-    status: "stopped",
-    env: data.env ?? {},
-    properties: data.properties ?? {},
-    access: [],
-  });
+  let server;
+  try {
+    server = await ServerModel.create({
+      ...data,
+      projectKey,
+      status: "stopped",
+      env: data.env ?? {},
+      properties: data.properties ?? {},
+      access: [],
+    });
+  } catch (err) {
+    // Two creates with the same identifier in one project at once.
+    if ((err as { code?: number }).code === 11000) {
+      throw new HttpError(
+        409,
+        `The identifier "${data.identifier}" is already used in this project`,
+        IDENTIFIER_TAKEN,
+      );
+    }
+    throw err;
+  }
 
   await hostFor(server).serverDir.ensure(serverRef(server));
 

@@ -12,7 +12,7 @@ import {
 } from "@pruefertit/docker-orchestrator";
 import { CONTAINER_PREFIX_MC } from "../container-spec";
 import { followContainerLog } from "./log-follow";
-import type { LocalHostDeps } from "./deps";
+import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import type { DockerClient } from "./docker-client";
 import { toContainerSpec } from "../container-spec";
 import { isContainerNotFound } from "../errors";
@@ -121,7 +121,11 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
 
       const orch = await orchestrator();
       const serverDir = deps.storage.getServerDataPath(server.projectKey, server.identifier);
-      await deps.storage.ensureServerDir(server.projectKey, server.identifier);
+      await deps.storage.ensureServerDir(
+        server.projectKey,
+        server.identifier,
+        olderFolderCheck(deps, server),
+      );
 
       const config = containerConfig(server, spec, serverDir);
       const deployed = (result: { containerId: string; status: string }) => ({

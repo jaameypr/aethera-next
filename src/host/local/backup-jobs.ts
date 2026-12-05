@@ -46,6 +46,8 @@ export function runBackupJob(
   dirs: { data: string; backup: string },
   job: BackupJob,
   sink?: { onProgress(progress: BackupProgress): void },
+  /** The server's folder in the data directory, as the host resolved it. */
+  folder?: string,
 ): Promise<BackupJobResult> {
   return new Promise<BackupJobResult>((resolve, reject) => {
     const script = resolveWorkerScript();
@@ -106,6 +108,6 @@ export function runBackupJob(
 
     // A worker that ended before it read its job: its exit says what happened.
     child?.stdin?.on("error", () => {});
-    child?.stdin?.end(JSON.stringify({ dirs, job }));
+    child?.stdin?.end(JSON.stringify({ dirs, job, ...(folder !== undefined ? { folder } : {}) }));
   });
 }

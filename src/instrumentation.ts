@@ -15,6 +15,15 @@ export async function register() {
       console.error("[instrumentation] resetStuckJobs failed:", error);
     }
 
+    // Servers that share a folder name from before the rule against it: said
+    // once, changed never.
+    try {
+      const { reportSharedServerFolders } = await import("@/lib/services/server-folders.service");
+      await reportSharedServerFolders();
+    } catch (error) {
+      console.error("[instrumentation] reportSharedServerFolders failed:", error);
+    }
+
     try {
       const { startEventListener } = await import("@/lib/docker/event-listener");
       await startEventListener();

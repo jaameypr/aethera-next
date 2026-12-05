@@ -36,43 +36,83 @@ export function getServerDataPath(projectKey: string, identifier: string): strin
   return path.resolve(getDataDir(), `${projectKey}-${identifier}`);
 }
 
-export async function resolveServerDataPath(projectKey: string, identifier: string): Promise<string> {
-  const newPath = getServerDataPath(projectKey, identifier);
-  try {
-    await stat(newPath);
-    return newPath;
-  } catch {
-    const legacyPath = path.resolve(getDataDir(), identifier);
-    try {
-      await stat(legacyPath);
-      return legacyPath;
-    } catch {
-      return newPath;
-    }
-  }
+/**
+ * Whether the server may use the folder of the older naming, `<identifier>`:
+ * asked only when that folder is there and the server's own is not. Whoever
+ * knows the servers of the host answers it (see LocalHostDeps.olderFolder).
+ */
+export type OlderFolderCheck = () => Promise<boolean>;
+
+const never: OlderFolderCheck = async () => false;
+
+const exists = (dir: string) =>
+  stat(dir).then(
+    () => true,
+    () => false,
+  );
+
+/** The older folder of the server, if it has one and may use it; otherwise null. */
+async function olderFolder(
+  projectKey: string,
+  identifier: string,
+  mayUse: OlderFolderCheck,
+): Promise<string | null> {
+  if (await exists(getServerDataPath(projectKey, identifier))) return null;
+  const older = path.resolve(getDataDir(), identifier);
+  if (!(await exists(older))) return null;
+  return (await mayUse()) ? older : null;
 }
 
-export async function ensureServerDir(projectKey: string, identifier: string): Promise<void> {
+/** The server's folder: `<project>-<identifier>`, or its folder of the older naming. */
+export async function resolveServerDataPath(
+  projectKey: string,
+  identifier: string,
+  mayUseOlder: OlderFolderCheck = never,
+): Promise<string> {
+  return (
+    (await olderFolder(projectKey, identifier, mayUseOlder)) ??
+    getServerDataPath(projectKey, identifier)
+  );
+}
+
+/**
+ * Makes sure the server's folder is there and belongs to the game's user. A
+ * folder of the older naming that the server may use is renamed to the new
+ * name first. Without a check (a new server) nothing is ever renamed.
+ */
+export async function ensureServerDir(
+  projectKey: string,
+  identifier: string,
+  mayUseOlder: OlderFolderCheck = never,
+): Promise<void> {
   const newDir = getServerDataPath(projectKey, identifier);
-  const legacyDir = path.resolve(getDataDir(), identifier);
-  try {
-    await stat(legacyDir);
-    try { await stat(newDir); } catch {
-      await rename(legacyDir, newDir);
-      console.log(`[storage] Migrated server dir: ${identifier} → ${projectKey}-${identifier}`);
-    }
-  } catch { /* legacy doesn't exist */ }
+  const older = await olderFolder(projectKey, identifier, mayUseOlder);
+  if (older) {
+    await rename(older, newDir);
+    console.log(`[storage] Migrated server dir: ${identifier} → ${projectKey}-${identifier}`);
+  }
   await mkdir(newDir, { recursive: true });
   try { await promisify(execFile)("chown", ["-R", "1000:1000", newDir]); } catch {}
 }
 
-export async function deleteServerDir(projectKey: string, identifier: string): Promise<void> {
-  await rm(getServerDataPath(projectKey, identifier), { recursive: true, force: true });
-  await rm(path.resolve(getDataDir(), identifier), { recursive: true, force: true }).catch(() => {});
+/** Removes the server's folder: the one resolveServerDataPath names, nothing else. */
+export async function deleteServerDir(
+  projectKey: string,
+  identifier: string,
+  mayUseOlder: OlderFolderCheck = never,
+): Promise<void> {
+  await rm(await resolveServerDataPath(projectKey, identifier, mayUseOlder), {
+    recursive: true,
+    force: true,
+  });
 }
 
-export async function getServerDirSize(projectKey: string, identifier: string): Promise<number> {
-  return sumDirSize(await resolveServerDataPath(projectKey, identifier));
+export async function getServerDirSize(
+  projectKey: string,
+  identifier: string,
+  mayUseOlder: OlderFolderCheck = never,
+): Promise<number> {
+  return sumDirSize(await resolveServerDataPath(projectKey, identifier, mayUseOlder));
 }
 
 // ---------------------------------------------------------------------------

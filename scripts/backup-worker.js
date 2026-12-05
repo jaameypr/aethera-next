@@ -11,6 +11,8 @@
  * Standard input, one JSON document:
  *
  *   { "dirs": { "data": "/abs/run", "backup": "/abs/backup" },
+ *     "folder": "<the server's folder in the data directory, when it is not
+ *                <project>-<identifier> but the older <identifier>>",
  *     "job":  { "type": "backup:create",  "server": { id, projectKey, identifier },
  *               "filename": "x.tar.gz", "components": ["world"] }
  *           | { "type": "backup:restore", "server": {...},
@@ -142,22 +144,18 @@ function assertServerRef(server) {
   }
 }
 
-/** A server's folder: `<project>-<identifier>`, or the older `<identifier>` if only that exists. */
-async function resolveServerDir(dataDir, server) {
+/**
+ * A server's folder: `<project>-<identifier>`, or the folder of the older
+ * naming, `<identifier>`, when whoever started the worker names it as the
+ * server's (only the panel knows whether another server could claim it).
+ */
+function resolveServerDir(dataDir, server, folder) {
   assertServerRef(server);
-  const current = path.resolve(dataDir, `${server.projectKey}-${server.identifier}`);
-  try {
-    await stat(current);
-    return current;
-  } catch {
-    const legacy = path.resolve(dataDir, server.identifier);
-    try {
-      await stat(legacy);
-      return legacy;
-    } catch {
-      return current;
-    }
+  const own = `${server.projectKey}-${server.identifier}`;
+  if (folder !== undefined && folder !== own && folder !== server.identifier) {
+    throw new Error('Not the folder of this server');
   }
+  return path.resolve(dataDir, folder ?? own);
 }
 
 function assertDirs(dirs) {
@@ -594,9 +592,9 @@ async function runImport(dirs, job) {
   };
 }
 
-async function runRestore(dirs, job) {
+async function runRestore(dirs, job, folder) {
   assertComponents(job.components);
-  const serverDir = await resolveServerDir(dirs.data, job.server);
+  const serverDir = resolveServerDir(dirs.data, job.server, folder);
   const backupPath = resolveInside(dirs.backup, job.location, 'Backup is outside the backup directory');
 
   const allowedPrefixes = [];
@@ -659,10 +657,10 @@ async function runRestore(dirs, job) {
   return { type: 'backup:restore' };
 }
 
-async function runCreate(dirs, job) {
+async function runCreate(dirs, job, folder) {
   assertComponents(job.components);
   if (!isPlainName(job.filename)) throw new Error('Backup file name must be a plain file name');
-  const serverDir = await resolveServerDir(dirs.data, job.server);
+  const serverDir = resolveServerDir(dirs.data, job.server, folder);
   const destDir = path.join(dirs.backup, job.server.id);
   await mkdir(destDir, { recursive: true });
   const filePath = path.join(destDir, job.filename);
@@ -713,14 +711,14 @@ function readInput() {
 }
 
 async function run(input) {
-  const { dirs, job } = JSON.parse(input) ?? {};
+  const { dirs, job, folder } = JSON.parse(input) ?? {};
   if (!job || typeof job !== 'object') throw new Error('No job given');
   assertDirs(dirs);
   const where = { data: path.resolve(dirs.data), backup: path.resolve(dirs.backup) };
 
   if (job.type === 'backup:import')  return runImport(where, job);
-  if (job.type === 'backup:restore') return runRestore(where, job);
-  if (job.type === 'backup:create')  return runCreate(where, job);
+  if (job.type === 'backup:restore') return runRestore(where, job, folder);
+  if (job.type === 'backup:create')  return runCreate(where, job, folder);
   throw new Error(`Unknown job type: ${job.type}`);
 }
 

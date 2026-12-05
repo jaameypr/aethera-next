@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { readdir, stat } from "node:fs/promises";
-import type { LocalHostDeps } from "./deps";
+import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { assertServerRef } from "../paths";
 import type { HostServerDir, HostSystem } from "../types";
 
@@ -74,22 +74,35 @@ export function createLocalServerDir(deps: LocalHostDeps): HostServerDir {
   return {
     async ensure(server) {
       assertServerRef(server);
+      // A new server's folder: never one of the older naming.
       await deps.storage.ensureServerDir(server.projectKey, server.identifier);
     },
 
     async size(server) {
       assertServerRef(server);
-      return deps.storage.getServerDirSize(server.projectKey, server.identifier);
+      return deps.storage.getServerDirSize(
+        server.projectKey,
+        server.identifier,
+        olderFolderCheck(deps, server),
+      );
     },
 
     async remove(server) {
       assertServerRef(server);
-      await deps.storage.deleteServerDir(server.projectKey, server.identifier);
+      await deps.storage.deleteServerDir(
+        server.projectKey,
+        server.identifier,
+        olderFolderCheck(deps, server),
+      );
     },
 
     async locate(server) {
       assertServerRef(server);
-      const dir = await deps.storage.resolveServerDataPath(server.projectKey, server.identifier);
+      const dir = await deps.storage.resolveServerDataPath(
+        server.projectKey,
+        server.identifier,
+        olderFolderCheck(deps, server),
+      );
       const exists = await stat(dir).then(
         () => true,
         () => false,

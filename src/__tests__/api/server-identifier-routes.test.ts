@@ -1,0 +1,370 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { NextRequest } from "next/server";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import os from "node:os";
+import path from "node:path";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+
+// A server's folder and container are named `<project key>-<identifier>`, and
+// servers of the older naming have a folder named `<identifier>` alone. A new
+// server never gets a name another server of the host has, or could have
+// through the older naming: the create is refused, nothing is renamed or
+// shared. The identifier is checked by the server, whatever the page checked.
+
+vi.mock("@pruefertit/docker-orchestrator", () => ({
+  listContainers: vi.fn(async () => []),
+  checkPortAvailable: vi.fn(async () => true),
+  createClient: vi.fn(),
+  createOrchestrator: vi.fn(),
+  definePreset: vi.fn(),
+}));
+
+const removed: string[] = [];
+vi.mock("@/lib/docker/orchestrator", () => ({
+  getOrchestrator: vi.fn(async () => ({
+    destroy: vi.fn(async (id: string) => void removed.push(id)),
+  })),
+  getDockerClient: vi.fn(async () => ({
+    getContainer: (id: string) => ({
+      inspect: async () => {
+        throw Object.assign(new Error("no such container"), { statusCode: 404 });
+      },
+      remove: async () => void removed.push(id),
+      stop: async () => {},
+    }),
+  })),
+  CONTAINER_PREFIX_MC: "aethera-mc-",
+}));
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
+let currentUser = "";
+vi.mock("@/lib/auth/guards", () => ({
+  requireSession: async () => ({ userId: currentUser, roles: [] }),
+  withAuth:
+    (handler: (req: NextRequest, ctx: { session: { userId: string }; params: Record<string, string> }) => unknown) =>
+    (req: NextRequest, params: Record<string, string>) =>
+      handler(req, { session: { userId: currentUser }, params }),
+}));
+
+type RouteContext = { params: Promise<Record<string, string>> };
+
+const OWNER = new mongoose.Types.ObjectId().toString();
+const PROJECTS = ["acme", "x", "a", "a-b", "old", "p", "q"];
+
+let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
+let mongo: MongoMemoryServer;
+let root: string;
+let run: string;
+let port = 30000;
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  root = await mkdtemp(path.join(os.tmpdir(), "aethera-identifiers-"));
+  run = path.join(root, "run");
+  process.env.AETHERA_DATA_DIR = run;
+
+  await (await import("@/lib/db/connection")).connectDB();
+  ServerModel = (await import("@/lib/db/models/server")).ServerModel;
+  const { ProjectModel } = await import("@/lib/db/models/project");
+  for (const key of PROJECTS) {
+    await ProjectModel.collection.insertOne({
+      name: key,
+      key,
+      owner: new mongoose.Types.ObjectId(OWNER),
+      members: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  }
+  currentUser = OWNER;
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+  await rm(root, { recursive: true, force: true });
+  delete process.env.AETHERA_DATA_DIR;
+});
+
+beforeEach(async () => {
+  await ServerModel.deleteMany({});
+  await rm(run, { recursive: true, force: true });
+  await mkdir(run, { recursive: true });
+  removed.length = 0;
+});
+
+async function create(projectKey: string, identifier: unknown) {
+  const route = await import("@/app/api/projects/[key]/servers/route");
+  return route.POST(
+    new NextRequest(`http://localhost/api/projects/${projectKey}/servers`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Server",
+        identifier,
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "stable",
+        port: ++port,
+        memory: 1024,
+      }),
+    }),
+    { key: projectKey } as unknown as RouteContext,
+  );
+}
+
+/** A server that is there already, created the way the panel creates one, with a world. */
+async function existing(projectKey: string, identifier: string): Promise<string> {
+  const res = await create(projectKey, identifier);
+  expect(res.status).toBe(201);
+  const folder = path.join(run, `${projectKey}-${identifier}`);
+  await mkdir(path.join(folder, "world"), { recursive: true });
+  await writeFile(path.join(folder, "world", "level.dat"), `world of ${projectKey}/${identifier}`);
+  return String(((await res.json()) as { _id: string })._id);
+}
+
+/** A server of the older naming: its record, and its world in a folder named after the identifier alone. */
+async function legacy(projectKey: string, identifier: string): Promise<string> {
+  const { insertedId } = await ServerModel.collection.insertOne({
+    name: "Old",
+    projectKey,
+    identifier,
+    runtime: "minecraft",
+    image: "itzg/minecraft-server",
+    tag: "stable",
+    port: ++port,
+    memory: 1024,
+    status: "stopped",
+    env: {},
+    properties: {},
+    access: [],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  await mkdir(path.join(run, identifier, "world"), { recursive: true });
+  await writeFile(path.join(run, identifier, "world", "level.dat"), `world of ${projectKey}/${identifier}`);
+  return insertedId.toString();
+}
+
+const exists = (file: string) =>
+  stat(file).then(
+    () => true,
+    () => false,
+  );
+
+const world = (folder: string) => readFile(path.join(run, folder, "world", "level.dat"), "utf8");
+
+describe("creating a server whose names another server has, or could have", () => {
+  it("refuses an identifier that is another server's folder, and leaves that folder alone", async () => {
+    await existing("acme", "smp");
+
+    const res = await create("x", "acme-smp");
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "IDENTIFIER_TAKEN" });
+    expect(await world("acme-smp")).toBe("world of acme/smp");
+    expect(await exists(path.join(run, "x-acme-smp"))).toBe(false);
+    expect(await ServerModel.countDocuments({ projectKey: "x" })).toBe(0);
+  });
+
+  it("refuses a server whose folder is the folder of an older server named after its identifier alone", async () => {
+    await legacy("old", "acme-smp");
+
+    const res = await create("acme", "smp");
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "IDENTIFIER_TAKEN" });
+    expect(await world("acme-smp")).toBe("world of old/acme-smp");
+    expect(await ServerModel.countDocuments({ projectKey: "acme" })).toBe(0);
+  });
+
+  it("refuses a server whose folder and container another project's server already has", async () => {
+    await existing("a", "b-c");
+
+    const res = await create("a-b", "c");
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "IDENTIFIER_TAKEN" });
+    expect(await world("a-b-c")).toBe("world of a/b-c");
+    expect(removed).toEqual([]);
+    expect(await ServerModel.countDocuments({ projectKey: "a-b" })).toBe(0);
+  });
+
+  it("refuses the same identifier twice in one project with the same answer", async () => {
+    await existing("acme", "smp");
+
+    const res = await create("acme", "smp");
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "IDENTIFIER_TAKEN" });
+    expect(await ServerModel.countDocuments({ projectKey: "acme" })).toBe(1);
+  });
+
+  it("does not say whose name it is", async () => {
+    await existing("acme", "smp");
+
+    const body = (await (await create("x", "acme-smp")).json()) as { error?: string; message?: string };
+
+    expect(JSON.stringify(body)).not.toContain("acme/");
+    expect(JSON.stringify(body)).not.toContain(OWNER);
+  });
+
+  it("still lets two projects use the same identifier", async () => {
+    await existing("acme", "smp");
+
+    const res = await create("x", "smp");
+
+    expect(res.status).toBe(201);
+    expect(await exists(path.join(run, "x-smp"))).toBe(true);
+    expect(await world("acme-smp")).toBe("world of acme/smp");
+  });
+
+  it("does not take over an older server's folder when a new server has that identifier", async () => {
+    await legacy("old", "smp");
+
+    const res = await create("x", "smp");
+
+    expect(res.status).toBe(201);
+    expect(await world("smp")).toBe("world of old/smp");
+    expect(await exists(path.join(run, "x-smp", "world"))).toBe(false);
+  });
+});
+
+describe("the identifier rule, checked by the server", () => {
+  it.each([
+    ["a path", "../etc"],
+    ["a slash", "a/b"],
+    ["a space", "a b"],
+    ["an underscore", "a_b"],
+    ["a dot", "a.b"],
+    ["nothing", ""],
+    ["33 characters", "a".repeat(33)],
+    ["not a string", 42],
+    ["an object", { $ne: null }],
+  ])("refuses %s", async (_what, identifier) => {
+    const res = await create("x", identifier);
+
+    expect(res.status).toBe(400);
+    expect(await ServerModel.countDocuments({})).toBe(0);
+  });
+
+  it("takes capitals and surrounding blanks as the database always did: lower case, trimmed", async () => {
+    const res = await create("x", "  Survival-2 ");
+
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { identifier: string }).identifier).toBe("survival-2");
+    expect(await exists(path.join(run, "x-survival-2"))).toBe(true);
+  });
+
+  it.each(["identifier", "projectKey"])("never changes %s of a server afterwards", async (field) => {
+    const id = await existing("acme", "smp");
+    const route = await import("@/app/api/servers/[id]/route");
+
+    const res = await route.PATCH(
+      new NextRequest(`http://localhost/api/servers/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ [field]: "other" }),
+      }),
+      { id } as unknown as RouteContext,
+    );
+
+    expect(res.status).toBe(400);
+    expect((await ServerModel.findById(id).lean())?.[field as "identifier"]).not.toBe("other");
+  });
+});
+
+describe("a folder of the older naming", () => {
+  it("is used by the one server it can belong to", async () => {
+    const id = await legacy("old", "keep");
+    const files = await import("@/lib/services/file.service");
+
+    expect((await files.readFile(id, "world/level.dat")).content).toBe("world of old/keep");
+  });
+
+  it("is used by nobody when two servers could claim it, and both are named in a warning", async () => {
+    const first = await legacy("p", "shared");
+    await ServerModel.collection.insertOne({
+      ...(await ServerModel.collection.findOne({ _id: new mongoose.Types.ObjectId(first) }))!,
+      _id: new mongoose.Types.ObjectId(),
+      projectKey: "q",
+      port: ++port,
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const files = await import("@/lib/services/file.service");
+
+    try {
+      await expect(files.readFile(first, "world/level.dat")).rejects.toThrow();
+      const said = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(said).toContain("p/shared");
+      expect(said).toContain("q/shared");
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await world("shared")).toBe("world of p/shared");
+  });
+
+  it("is not used by a server whose own folder is another server's older one", async () => {
+    // Was so before this rule: `x/acme-smp` and `acme/smp` existed together.
+    await existing("acme", "smp");
+    const intruder = await legacy("x", "acme-smp");
+    await rm(path.join(run, "acme-smp", "world", "level.dat"));
+    await writeFile(path.join(run, "acme-smp", "world", "level.dat"), "world of acme/smp");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const files = await import("@/lib/services/file.service");
+
+    try {
+      await expect(files.readFile(intruder, "world/level.dat")).rejects.toThrow();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("is not removed with a server it does not belong to", async () => {
+    await existing("acme", "smp");
+    const intruder = await legacy("x", "acme-smp");
+    await rm(path.join(run, "acme-smp", "world", "level.dat"));
+    await writeFile(path.join(run, "acme-smp", "world", "level.dat"), "world of acme/smp");
+    const { hostFor, serverRef } = await import("@/lib/hosts");
+    const record = (await ServerModel.findById(intruder).lean())!;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      await hostFor(record).serverDir.remove(serverRef(record));
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(await world("acme-smp")).toBe("world of acme/smp");
+  });
+});
+
+describe("servers that already share a name", () => {
+  it("are left as they are, and named in a warning at the panel's start", async () => {
+    await existing("a", "b-c");
+    await ServerModel.collection.insertOne({
+      ...(await ServerModel.collection.findOne({ projectKey: "a" }))!,
+      _id: new mongoose.Types.ObjectId(),
+      projectKey: "a-b",
+      identifier: "c",
+      port: ++port,
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { reportSharedServerFolders } = await import("@/lib/services/server-folders.service");
+
+    try {
+      await reportSharedServerFolders();
+      const said = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(said).toContain("a/b-c");
+      expect(said).toContain("a-b/c");
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await world("a-b-c")).toBe("world of a/b-c");
+    expect(await ServerModel.countDocuments({})).toBe(2);
+  });
+});

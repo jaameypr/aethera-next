@@ -208,18 +208,54 @@ describe("the worker creating a backup", () => {
     }
   });
 
-  it("finds a server whose folder still has its old name", async () => {
+  it("packs the folder of the older naming when the host names it as the server's", async () => {
     const s = await seedServer({ "world/level.dat": "old" }, (identifier) => identifier);
 
     const run = await runWorker({
       dirs: dirs(),
       job: { type: "backup:create", server: s.server, filename: "l.tar.gz", components: ["world"] },
+      folder: s.server.identifier,
     });
 
     expect(run.code).toBe(0);
     expect(await readTarGz(path.join(backupDir, s.server.id, "l.tar.gz"))).toEqual({
       "world/level.dat": "old",
     });
+  });
+
+  it("does not look for a folder of the older naming by itself", async () => {
+    // Whether a server may use it, only the panel can tell: another server
+    // could have the same identifier.
+    const s = await seedServer({ "world/level.dat": "someone's" }, (identifier) => identifier);
+
+    const run = await runWorker({
+      dirs: dirs(),
+      job: { type: "backup:create", server: s.server, filename: "n.tar.gz", components: ["world"] },
+    });
+
+    expect(run.code).toBe(0);
+    expect(await readTarGz(path.join(backupDir, s.server.id, "n.tar.gz"))).toEqual({});
+  });
+
+  it.each([
+    ["another server's folder", "proj-other"],
+    ["a path", "../run"],
+    ["the data directory itself", "."],
+    ["not a name", 7],
+  ])("refuses a folder that is %s", async (_what, folder) => {
+    const s = await seedServer({ "world/level.dat": "level" });
+    await mkdir(path.join(dataDir, "proj-other", "world"), { recursive: true });
+    await writeFile(path.join(dataDir, "proj-other", "world", "level.dat"), "other");
+
+    const run = await runWorker({
+      dirs: dirs(),
+      job: { type: "backup:create", server: s.server, filename: "f.tar.gz", components: ["world"] },
+      folder,
+    });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not the folder of this server");
+    expect(await exists(path.join(backupDir, s.server.id, "f.tar.gz"))).toBe(false);
   });
 
   it.each([

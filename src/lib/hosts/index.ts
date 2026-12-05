@@ -30,7 +30,14 @@ let localHost: Host | null = null;
  * client with it. The host object itself holds no state.
  */
 export function getLocalHost(): Host {
-  return (localHost ??= createLocalHost({ docker: orchestrator, storage }));
+  return (localHost ??= createLocalHost({
+    docker: orchestrator,
+    storage,
+    // Only the database knows whether another server could claim a folder of
+    // the older naming. Loaded when asked: the rule needs the hosts too.
+    olderFolder: async (server) =>
+      (await import("@/lib/services/server-folders.service")).mayUseOlderFolder(server),
+  }));
 }
 
 /** The host a server or a backup is on. No value means the local host. */

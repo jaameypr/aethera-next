@@ -26,7 +26,7 @@ import {
   segmentsInside,
   walkInside,
 } from "./contained-file";
-import type { LocalHostDeps } from "./deps";
+import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { HostError } from "../errors";
 import {
   assertPlainName,
@@ -338,7 +338,11 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
 
   function serverDir(server: ServerRef): Promise<string> {
     assertServerRef(server);
-    return deps.storage.resolveServerDataPath(server.projectKey, server.identifier);
+    return deps.storage.resolveServerDataPath(
+      server.projectKey,
+      server.identifier,
+      olderFolderCheck(deps, server),
+    );
   }
 
   function uploadFile(uploadId: string): string {
@@ -525,7 +529,11 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
 
     async runJob(job, sink) {
       const dirs = { data: path.resolve(deps.storage.getDataDir()), backup: backupDir() };
-      return runBackupJob(dirs, job, sink);
+      // The worker is told which folder is the server's: it cannot tell
+      // whether a folder of the older naming is (see LocalHostDeps.olderFolder).
+      const folder =
+        job.type === "backup:import" ? undefined : path.basename(await serverDir(job.server));
+      return runBackupJob(dirs, job, sink, folder);
     },
   };
 }

@@ -92,7 +92,8 @@ describe("deploying a server's container", () => {
     });
 
     expect(result).toEqual({ containerId: "c-1", status: "running" });
-    expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc");
+    // With the question whether the server may use a folder of the older naming.
+    expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
     expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
     expect(orchestrator.deploy.mock.calls[0][0]).toEqual({
       preset: "minecraft",
@@ -602,9 +603,11 @@ describe("the server's folder and the host itself", () => {
     expect(await host.serverDir.size(SERVER)).toBe(4096);
     await host.serverDir.remove(SERVER);
 
+    // A new server's folder never takes over one of the older naming; the
+    // others ask whether the server may use one.
     expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc");
-    expect(storage.getServerDirSize).toHaveBeenCalledWith("proj", "mc");
-    expect(storage.deleteServerDir).toHaveBeenCalledWith("proj", "mc");
+    expect(storage.getServerDirSize).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
+    expect(storage.deleteServerDir).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
   });
 
   it("refuses a folder call for a server reference that is not one", async () => {

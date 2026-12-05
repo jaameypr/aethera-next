@@ -216,7 +216,11 @@ export interface HostPorts {
 // ---------------------------------------------------------------------------
 
 export interface HostServerDir {
-  /** Creates the folder (taking over one under its old name) and hands it to the game's user. */
+  /**
+   * Creates the folder of a new server and hands it to the game's user. Never
+   * takes over a folder of the older naming: a server's start does that, for
+   * a server that may use it (see LocalHostDeps.olderFolder).
+   */
   ensure(server: ServerRef): Promise<void>;
   /** Bytes in the folder. 0 if there is none. */
   size(server: ServerRef): Promise<number>;

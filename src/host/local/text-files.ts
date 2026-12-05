@@ -7,7 +7,7 @@ import {
   replaceText,
   type OpenedFile,
 } from "./contained-file";
-import type { LocalHostDeps } from "./deps";
+import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { HostError } from "../errors";
 import { assertPlainName, assertServerRef, isVisibleName } from "../paths";
 import type {
@@ -46,7 +46,11 @@ function extensionOf(name: string): string {
 export function createLocalTextFiles(deps: LocalHostDeps): HostTextFiles {
   function serverDir(server: ServerRef): Promise<string> {
     assertServerRef(server);
-    return deps.storage.resolveServerDataPath(server.projectKey, server.identifier);
+    return deps.storage.resolveServerDataPath(
+      server.projectKey,
+      server.identifier,
+      olderFolderCheck(deps, server),
+    );
   }
 
   async function open(

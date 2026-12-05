@@ -1,7 +1,7 @@
 import type { Readable } from "node:stream";
 import path from "node:path";
 import archiver from "archiver";
-import type { LocalHostDeps } from "./deps";
+import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import {
   listDetailedInside,
   lookInside,
@@ -130,7 +130,11 @@ async function zipFolder(
 export function createLocalFiles(deps: LocalHostDeps): HostFiles {
   function serverDir(server: ServerRef): Promise<string> {
     assertServerRef(server);
-    return deps.storage.resolveServerDataPath(server.projectKey, server.identifier);
+    return deps.storage.resolveServerDataPath(
+      server.projectKey,
+      server.identifier,
+      olderFolderCheck(deps, server),
+    );
   }
 
   /** Where a path of the server is. Refuses one that leaves its folder. */

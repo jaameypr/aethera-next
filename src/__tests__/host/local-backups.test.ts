@@ -411,6 +411,47 @@ describe("a backup job in a process of its own", () => {
     expect(await s.content("world/level.dat")).toBe("imported");
   });
 
+  it.each([
+    [true, "old"],
+    [false, undefined],
+  ])("packs a folder of the older naming when the server may use it (%s)", async (mayUse, expected) => {
+    const n = ++counter;
+    const server: ServerRef = {
+      id: `65f0000000000000000002${String(n).padStart(2, "0")}`,
+      projectKey: "proj",
+      identifier: `older-${n}`,
+    };
+    await mkdir(path.join(dataDir, server.identifier, "world"), { recursive: true });
+    await writeFile(path.join(dataDir, server.identifier, "world", "level.dat"), "old");
+    const asked: ServerRef[] = [];
+    const storage = await import("@/host/local/storage");
+    const before = process.env.AETHERA_DATA_DIR;
+    process.env.AETHERA_DATA_DIR = dataDir;
+    const withOlder = createLocalHost({
+      docker: {} as never,
+      storage: { ...storage, getBackupDir: () => backupDir },
+      olderFolder: async (ref) => {
+        asked.push(ref);
+        return mayUse;
+      },
+    });
+
+    try {
+      const result = await withOlder.backups.runJob({
+        type: "backup:create",
+        server,
+        filename: "older.tar.gz",
+        components: ["world"],
+      });
+      if (result.type !== "backup:create") throw new Error("wrong kind of result");
+      expect((await readTarGz(path.join(backupDir, result.location)))["world/level.dat"]).toBe(expected);
+      expect(asked).toEqual([server]);
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_DATA_DIR;
+      else process.env.AETHERA_DATA_DIR = before;
+    }
+  });
+
   it("fails with what the worker says went wrong", async () => {
     const s = await seedServer({});
 
