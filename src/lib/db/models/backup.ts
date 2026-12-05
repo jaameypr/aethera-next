@@ -14,6 +14,11 @@ export interface IBackup extends Document {
   components: BackupComponent[];
   status: BackupStatus;
   strategy: BackupStrategy;
+  /**
+   * The host the archive is on. No value means the local host. A backup keeps
+   * its host when its server is deleted.
+   */
+  host?: string;
   jobId?: string;
   shareUrl?: string;
   shareId?: string;
@@ -43,6 +48,7 @@ const BackupSchema = new Schema<IBackup>({
   components: [{ type: String, enum: ["world", "config", "mods", "plugins", "datapacks"] }],
   status: { type: String, enum: ["pending", "in_progress", "completed", "failed"], default: "completed" },
   strategy: { type: String, enum: ["sync", "async", "import"], default: "sync" },
+  host: { type: String },
   jobId: { type: String },
   shareUrl: { type: String },
   shareId: { type: String },

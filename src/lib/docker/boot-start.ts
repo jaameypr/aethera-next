@@ -1,21 +1,16 @@
 import "server-only";
 
-import os from "node:os";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ProjectModel } from "@/lib/db/models/project";
-import { getDockerClient } from "@/lib/docker/orchestrator";
+import { HOST_BOOT_WINDOW_SECONDS, hostJustBooted } from "@/host/rules/boot";
+import { getLocalHost } from "@/lib/hosts";
 import { syncAllServerStatuses } from "@/lib/docker/status-sync";
 import { startServer } from "@/lib/services/server.service";
 
-/**
- * A panel that comes up this soon after the host did was started by the host
- * booting. Later than that, the panel itself was restarted (an update, a
- * crash): servers that are stopped then were stopped on purpose.
- *
- * Inside a container `os.uptime()` is the host's uptime, not the container's.
- */
-export const HOST_BOOT_WINDOW_SECONDS = 10 * 60;
+// How long after the host came up a start of the panel still counts as part
+// of the host's boot. The rule is host code: a host acting on its own uses it too.
+export { HOST_BOOT_WINDOW_SECONDS };
 
 /**
  * Starts the servers that are set to start with the host ("startOnBoot").
@@ -26,18 +21,16 @@ export const HOST_BOOT_WINDOW_SECONDS = 10 * 60;
  *
  * Does nothing unless the host has just booted.
  */
-export async function startServersAfterHostBoot(
-  uptimeSeconds: number = os.uptime(),
-): Promise<void> {
-  if (uptimeSeconds > HOST_BOOT_WINDOW_SECONDS) return;
+export async function startServersAfterHostBoot(uptimeSeconds?: number): Promise<void> {
+  const host = getLocalHost();
+  if (!hostJustBooted(uptimeSeconds ?? (await host.system.uptimeSeconds()))) return;
 
   await connectDB();
   if (!(await ServerModel.exists({ startOnBoot: true }))) return;
 
   // Without Docker every start would fail and leave its server in "error".
   try {
-    const docker = await getDockerClient();
-    await docker.ping();
+    await host.system.ping();
   } catch (err) {
     console.warn("[boot-start] Docker is not reachable: no server is started automatically", err);
     return;

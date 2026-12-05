@@ -1,6 +1,5 @@
 import "server-only";
 
-import os from "node:os";
 import { copyFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -15,29 +14,15 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
-import {
-  getOrchestrator,
-  getDockerClient,
-} from "@/lib/docker/orchestrator";
-import {
-  stopContainer,
-  startContainer,
-} from "@pruefertit/docker-orchestrator";
+import { fingerprintDataDir, getLocalHost, hostFor, serverRef } from "@/lib/hosts";
+import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
-import {
-  getServerDataPath,
-  ensureServerDir,
-} from "@/lib/docker/storage";
-import {
-  tailLogs,
-  checkPortAvailable,
-  type LogEntry,
-} from "@pruefertit/docker-orchestrator";
+import { getServerDataPath } from "@/lib/docker/storage";
 
 import type { ServerType, PackSource } from "@/lib/config/server-types";
 import type { IPackReference } from "@/lib/db/models/server";
@@ -53,7 +38,12 @@ import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
-export type { LogEntry };
+/** One line from the end of a server's log. */
+export interface LogEntry {
+  stream: "stdout" | "stderr";
+  timestamp: Date | null;
+  message: string;
+}
 
 // ---------------------------------------------------------------------------
 // Input types
@@ -191,7 +181,7 @@ export async function createServer(
     access: [],
   });
 
-  await ensureServerDir(server.projectKey, server.identifier);
+  await hostFor(server).serverDir.ensure(serverRef(server));
 
   // If an .mrpack was uploaded via the wizard, move it into /data so the
   // itzg image can find it at MODRINTH_MODPACK=/data/pack.mrpack
@@ -338,9 +328,12 @@ export async function deleteServer(
   // Whatever the status says: a server that was stopped but not removed still
   // has a container, and it would be left behind holding the server's name.
   if (server.containerId) {
-    const orch = await getOrchestrator();
+    const host = hostFor(server);
+    // A host that cannot be asked stops the delete here: the container would
+    // stay behind unseen, holding the server's name and port.
+    await host.system.health();
     try {
-      await orch.destroy(server.containerId, { force: true, removeVolumes: false });
+      await host.containers.remove(server.containerId, { mode: "force" });
     } catch {
       // container may already be gone
     }
@@ -450,29 +443,10 @@ async function claimStop(
 
 /** Creates and starts a new container from the server's current settings. */
 async function deployContainer(server: IServer) {
-  const orch = await getOrchestrator();
-  const dataDir = getServerDataPath(server.projectKey, server.identifier);
-  await ensureServerDir(server.projectKey, server.identifier);
+  // The host names the container and mounts the server's folder itself.
+  const spec = toContainerSpec(deployConfigFromDoc(server, fingerprintDataDir(server)));
 
-  const config = deployConfigFromDoc(server, dataDir);
-
-  try {
-    return await orch.deploy(config);
-  } catch (deployErr: unknown) {
-    const e = deployErr as { cause?: { json?: { message?: string } }; message?: string };
-    const msg = e?.cause?.json?.message ?? e?.message ?? "";
-    if (!msg.includes("is already in use")) throw deployErr;
-
-    // A container with this server's name was left behind. Replace it.
-    console.log(`[server] Removing stale container ${config.name} and retrying deploy`);
-    const docker = await getDockerClient();
-    try {
-      await docker.getContainer(config.name).remove({ force: true });
-    } catch {
-      // container might already be gone
-    }
-    return orch.deploy(config);
-  }
+  return hostFor(server).containers.deploy(serverRef(server), spec);
 }
 
 /**
@@ -486,25 +460,21 @@ async function startExistingContainer(
   server: IServer,
   containerId: string,
 ): Promise<boolean> {
-  const docker = await getDockerClient();
-  const container = docker.getContainer(containerId);
+  const host = hostFor(server);
 
-  let createdFrom: string | undefined;
-  try {
-    createdFrom = (await container.inspect()).Config?.Labels?.[CONFIG_LABEL];
-  } catch (err) {
-    if (isContainerNotFound(err)) return false;
-    throw err;
-  }
+  const existing = await host.containers.inspect(containerId);
+  if (!existing) return false;
+  const createdFrom: string | undefined = existing.labels[CONFIG_LABEL];
 
-  const dataDir = getServerDataPath(server.projectKey, server.identifier);
-  const wanted = deployConfigFromDoc(server, dataDir).labels?.[CONFIG_LABEL];
+  const wanted = deployConfigFromDoc(server, fingerprintDataDir(server)).labels?.[CONFIG_LABEL];
 
   if (!wanted || createdFrom !== wanted) {
     try {
-      // Normally already stopped; if not, let the server save first.
-      await container.stop({ t: STOP_TIMEOUT_SECONDS }).catch(() => {});
-      await container.remove({ force: true });
+      // Normally already stopped; if not, the server saves first.
+      await host.containers.remove(containerId, {
+        mode: "replace",
+        stopTimeoutSeconds: STOP_TIMEOUT_SECONDS,
+      });
     } catch (err) {
       if (!isContainerNotFound(err)) throw err;
     }
@@ -512,7 +482,7 @@ async function startExistingContainer(
   }
 
   try {
-    await startContainer(docker, containerId);
+    await host.containers.start(containerId);
   } catch (err) {
     if (isContainerNotFound(err)) return false;
     if (errorCode(err) !== "CONTAINER_ALREADY_RUNNING") throw err;
@@ -521,10 +491,12 @@ async function startExistingContainer(
 }
 
 /** Stops and removes a container. One that no longer exists counts as removed. */
-async function destroyContainer(containerId: string): Promise<void> {
-  const orch = await getOrchestrator();
+async function destroyContainer(server: IServer, containerId: string): Promise<void> {
   try {
-    await orch.destroy(containerId, { timeout: STOP_TIMEOUT_SECONDS });
+    await hostFor(server).containers.remove(containerId, {
+      mode: "graceful",
+      stopTimeoutSeconds: STOP_TIMEOUT_SECONDS,
+    });
   } catch (err) {
     if (!isContainerNotFound(err)) throw err;
   }
@@ -576,7 +548,7 @@ async function _executeStartServer(
   if (!stored) {
     // A stop was requested while the container was coming up. The stop wins:
     // take the container down again instead of leaving it running unseen.
-    await destroyContainer(containerId).catch((err) =>
+    await destroyContainer(server, containerId).catch((err) =>
       console.warn(`[server] Could not remove container of cancelled start ${serverId}:`, err),
     );
     throw new Error("Start was cancelled by a stop request");
@@ -600,7 +572,7 @@ async function _executeStopServer(
   actorId: string,
 ): Promise<void> {
   try {
-    if (server.containerId) await destroyContainer(server.containerId);
+    if (server.containerId) await destroyContainer(server, server.containerId);
   } catch (err) {
     await ServerModel.updateOne(
       { _id: serverId, status: "stopping" },
@@ -620,10 +592,9 @@ async function _executeStopServer(
 }
 
 /** Stops a container and keeps it. Returns false if it no longer exists. */
-async function stopAndKeepContainer(containerId: string): Promise<boolean> {
-  const docker = await getDockerClient();
+async function stopAndKeepContainer(server: IServer, containerId: string): Promise<boolean> {
   try {
-    await stopContainer(docker, containerId, STOP_TIMEOUT_SECONDS);
+    await hostFor(server).containers.stop(containerId, STOP_TIMEOUT_SECONDS);
   } catch (err) {
     if (isContainerNotFound(err)) return false;
     if (errorCode(err) !== "CONTAINER_ALREADY_STOPPED") throw err;
@@ -643,7 +614,7 @@ async function _executeSoftStopServer(
   let containerGone = false;
 
   try {
-    containerGone = !(await stopAndKeepContainer(server.containerId!));
+    containerGone = !(await stopAndKeepContainer(server, server.containerId!));
   } catch (err) {
     await ServerModel.updateOne(
       { _id: serverId, status: "stopping" },
@@ -685,9 +656,9 @@ async function _executeRestartServer(
     if (!server.containerId) {
       // nothing to stop
     } else if (mode.hard) {
-      await destroyContainer(server.containerId);
+      await destroyContainer(server, server.containerId);
     } else {
-      containerGone = !(await stopAndKeepContainer(server.containerId));
+      containerGone = !(await stopAndKeepContainer(server, server.containerId));
     }
   } catch (err) {
     await ServerModel.updateOne(
@@ -896,7 +867,7 @@ async function _executeVersionUpdateAndStart(
     },
   );
   if (!stored) {
-    await destroyContainer(result.containerId).catch(() => {});
+    await destroyContainer(fresh, result.containerId).catch(() => {});
     throw new Error("Start was cancelled by a stop request");
   }
 
@@ -1237,8 +1208,12 @@ export async function fetchLogs(
   if (!server) throw new Error("Server not found");
   if (!server.containerId) return [];
 
-  const docker = await getDockerClient();
-  return tailLogs(docker, server.containerId, lines ?? 200);
+  const entries = await hostFor(server).containers.tailLogs(server.containerId, lines ?? 200);
+  return entries.map((entry) => ({
+    stream: entry.stream,
+    timestamp: entry.timestamp ? new Date(entry.timestamp) : null,
+    message: entry.message,
+  }));
 }
 
 export async function sendConsoleCommand(
@@ -1253,12 +1228,11 @@ export async function sendConsoleCommand(
     throw new Error("Server is not running");
   }
 
-  const orch = await getOrchestrator();
-  await orch.attach.send(server.containerId, command);
+  await hostFor(server).containers.sendLine(server.containerId, command);
 }
 
 export async function isPortAvailable(port: number): Promise<boolean> {
-  return checkPortAvailable(port);
+  return (await getLocalHost().ports.check(port)).status !== "taken";
 }
 
 export async function getRamRemaining(): Promise<{
@@ -1266,7 +1240,6 @@ export async function getRamRemaining(): Promise<{
   used: number;
   available: number;
 }> {
-  const total = os.totalmem();
-  const free = os.freemem();
+  const { total, free } = await getLocalHost().system.memory();
   return { total, used: total - free, available: free };
 }
