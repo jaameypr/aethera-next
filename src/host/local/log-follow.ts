@@ -1,5 +1,6 @@
 import { StringDecoder } from "node:string_decoder";
 import type { DockerClient } from "./docker-client";
+import { LOG_LINE_MAX_CHARS } from "../limits";
 
 /**
  * Reading a container's log as it is written.
@@ -40,7 +41,12 @@ interface OpenLine {
   text: string;
   timestamp: string | null;
   decoder: StringDecoder;
+  /** The line was cut at LOG_LINE_MAX_CHARS: its rest is dropped until it ends. */
+  dropping: boolean;
 }
+
+/** What a cut line ends with. */
+const CUT_MARK = " […]";
 
 /**
  * Turns Docker's log stream into lines.
@@ -53,12 +59,15 @@ interface OpenLine {
 export function createLogDecoder(onLine: (line: LogLine) => void) {
   let buffer: Buffer = Buffer.alloc(0);
   const open: Record<StreamName, OpenLine> = {
-    stdout: { text: "", timestamp: null, decoder: new StringDecoder("utf8") },
-    stderr: { text: "", timestamp: null, decoder: new StringDecoder("utf8") },
+    stdout: { text: "", timestamp: null, decoder: new StringDecoder("utf8"), dropping: false },
+    stderr: { text: "", timestamp: null, decoder: new StringDecoder("utf8"), dropping: false },
   };
 
   function emit(stream: StreamName, text: string, timestamp: string | null): void {
-    const message = text.endsWith("\r") ? text.slice(0, -1) : text;
+    let message = text.endsWith("\r") ? text.slice(0, -1) : text;
+    if (message.length > LOG_LINE_MAX_CHARS) {
+      message = `${message.slice(0, LOG_LINE_MAX_CHARS)}${CUT_MARK}`;
+    }
     if (message.length === 0) return;
     onLine({ stream, message, timestamp: timestamp ?? new Date().toISOString() });
   }
@@ -81,10 +90,22 @@ export function createLogDecoder(onLine: (line: LogLine) => void) {
 
     let lineBreak = line.text.indexOf("\n");
     while (lineBreak !== -1) {
-      emit(stream, line.text.slice(0, lineBreak), line.timestamp);
+      // The rest of a line that was cut already is not handed out again.
+      if (!line.dropping) emit(stream, line.text.slice(0, lineBreak), line.timestamp);
+      line.dropping = false;
       line.text = line.text.slice(lineBreak + 1);
       line.timestamp = entryTime;
       lineBreak = line.text.indexOf("\n");
+    }
+
+    // A line that does not end is not held beyond the limit: what it has so
+    // far goes out cut and marked, the rest of it is dropped.
+    if (line.dropping) {
+      line.text = "";
+    } else if (line.text.length > LOG_LINE_MAX_CHARS) {
+      emit(stream, line.text, line.timestamp);
+      line.text = "";
+      line.dropping = true;
     }
   }
 

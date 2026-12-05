@@ -6,6 +6,12 @@
 /** A file read or written as text (the file manager's editor). */
 export const TEXT_FILE_MAX_BYTES = 5 * 1024 * 1024;
 
+/**
+ * Characters of one line of a followed log; a longer line is cut and marked.
+ * Well above the 16 KB pieces Docker splits a long line into, which are joined.
+ */
+export const LOG_LINE_MAX_CHARS = 256 * 1024;
+
 /** File names a description of an archive lists at most. */
 export const ANALYSE_MAX_NAMES = 10_000;
 
