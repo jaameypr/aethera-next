@@ -1168,7 +1168,7 @@ export function CreateServerWizard({
       if (port < 1024 || port > 65535) return;
       dispatch({ type: "SET_PORT_STATUS", status: "checking" });
       try {
-        const available = await checkPortAction({ projectKey, port });
+        const available = await checkPortAction({ projectKey, port, blueprintId });
         dispatch({
           type: "SET_PORT_STATUS",
           status: available ? "available" : "taken",
@@ -1177,7 +1177,7 @@ export function CreateServerWizard({
         dispatch({ type: "SET_PORT_STATUS", status: "idle" });
       }
     },
-    [projectKey],
+    [projectKey, blueprintId],
   );
 
   useEffect(() => {

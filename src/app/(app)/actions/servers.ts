@@ -24,6 +24,7 @@ import {
   deleteBlueprint,
   updateBlueprint,
   initializeBlueprint,
+  assertMayClaimBlueprint,
   type IBlueprint,
 } from "@/lib/services/blueprint.service";
 import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
@@ -456,10 +457,19 @@ export async function lookupPackModAction(data: {
 export async function checkPortAction(data: {
   projectKey: string;
   port: number;
+  /** On a blueprint's page: the blueprint that is to be claimed. */
+  blueprintId?: string;
 }): Promise<boolean> {
   const session = await requireSession();
-  // Answered only for someone who may create a server in the project.
-  await assertProjectAdmin(data.projectKey, session.userId);
+  // Answered only for someone who may create a server in the project, or
+  // claim the blueprint of it that the page is for. Either way it is the
+  // quick check, which starts nothing on the host.
+  if (data.blueprintId !== undefined) {
+    const blueprint = await assertMayClaimBlueprint(data.blueprintId, session.userId);
+    if (blueprint.projectKey !== data.projectKey) throw new Error("Permission denied");
+  } else {
+    await assertProjectAdmin(data.projectKey, session.userId);
+  }
 
   try {
     return await isPortAvailable(data.port);
