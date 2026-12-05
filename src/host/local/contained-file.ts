@@ -302,9 +302,9 @@ async function openFileIn(
 ): Promise<OpenedFile | null> {
   const file = folder.at(name);
 
-  // By path, the file is looked at first and compared with what was opened.
-  let seen = null;
-  if (!ANCHORED) {
+  for (let attempt = 0; ; attempt++) {
+    // Looked at before it is opened: a pipe or a device is not opened at all.
+    let seen;
     try {
       seen = await lstat(file, { bigint: true });
     } catch (err) {
@@ -313,37 +313,49 @@ async function openFileIn(
     }
     // A link, a folder, a device, a pipe.
     if (!seen.isFile()) throw new NotAPlainFileError();
-    // With a link among the folders on the way, the real path is another one.
-    if ((await realpath(file)) !== file) throw new NotAPlainFileError();
-  }
+    // By path, with a link among the folders on the way, the real path is
+    // another one.
+    if (!ANCHORED && (await realpath(file)) !== file) throw new NotAPlainFileError();
 
-  let handle: FileHandle;
-  try {
-    // Not truncated here: it is not known yet to be a plain file.
-    handle = await open(
-      file,
-      (access === "read" ? constants.O_RDONLY : constants.O_WRONLY) | NOFOLLOW | NONBLOCK | NOCTTY,
-    );
-  } catch (err) {
-    if (isMissing(err)) return null;
-    // A link has the name, or a folder, or a pipe nobody reads.
-    const code = codeOf(err);
-    if (code === "ELOOP" || code === "EISDIR" || code === "ENXIO") throw new NotAPlainFileError();
-    throw err;
-  }
+    let handle: FileHandle;
+    try {
+      // Not truncated here: it is not known yet to be the file that was
+      // looked at.
+      handle = await open(
+        file,
+        (access === "read" ? constants.O_RDONLY : constants.O_WRONLY) |
+          NOFOLLOW |
+          NONBLOCK |
+          NOCTTY,
+      );
+    } catch (err) {
+      if (isMissing(err)) return null;
+      // A link took the file's place since it was looked at, or a folder,
+      // or a pipe nobody reads.
+      const code = codeOf(err);
+      if (code === "ELOOP" || code === "EISDIR" || code === "ENXIO") {
+        throw new NotAPlainFileError();
+      }
+      throw err;
+    }
 
-  try {
-    const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile()) throw new NotAPlainFileError();
-    if (seen) {
+    try {
+      const opened = await handle.stat({ bigint: true });
       // Windows names no device for a path (0), only for an open file.
       const sameDevice = seen.dev === BigInt(0) || opened.dev === seen.dev;
-      if (opened.ino !== seen.ino || !sameDevice) throw new NotAPlainFileError();
+      if (opened.isFile() && opened.ino === seen.ino && sameDevice) {
+        return { handle, size: Number(opened.size) };
+      }
+    } catch (err) {
+      await handle.close();
+      throw err;
     }
-    return { handle, size: Number(opened.size) };
-  } catch (err) {
     await handle.close();
-    throw err;
+
+    // Not the file that was looked at: its name was given to something else
+    // in between. The game replaces its files that way, so look again; but
+    // not for ever.
+    if (attempt >= 2) throw new NotAPlainFileError();
   }
 }
 

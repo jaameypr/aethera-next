@@ -152,6 +152,8 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
       const seen = await lookInside(dir, segments);
       if (!seen) throw missingError(segments);
       if (seen.kind === "folder") throw new Error("Cannot read a directory");
+      // A link, a pipe, a device: not opened at all.
+      if (seen.kind !== "file") throw new NotAPlainFileError();
 
       const opened = await openInside(dir, segments, "read");
       if (!opened) throw missingError(segments);
@@ -216,6 +218,8 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
       if (seen.kind === "folder") {
         throw new Error("Path is a directory – use downloadFolderAsZip instead");
       }
+      // A link, a pipe, a device: not opened at all.
+      if (seen.kind !== "file") throw new NotAPlainFileError();
 
       const opened = await openInside(dir, segments, "read");
       if (!opened) throw missingError(segments);
