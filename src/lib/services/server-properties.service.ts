@@ -1,15 +1,8 @@
 import "server-only";
 
-import { mkdir } from "node:fs/promises";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { resolveServerDataPath } from "@/lib/docker/storage";
-import {
-  NotAPlainFileError,
-  createFileInside,
-  readTextInside,
-  writeTextInside,
-} from "@/lib/docker/contained-file";
+import { hostFor, serverRef } from "@/lib/hosts";
 import { parseProperties, patchProperties } from "@/lib/minecraft/properties-file";
 import { badRequest, conflict, notFound } from "@/lib/api/errors";
 
@@ -27,9 +20,10 @@ import { badRequest, conflict, notFound } from "@/lib/api/errors";
  *   no file yet   a server that has never run has none: the values chosen at
  *                 creation are shown, and become the file at the first start
  *
- * The file is in the server's folder, which the game and its plugins write.
- * It is only ever read or written as a plain file of that folder: a link in
- * its place is refused, not followed (see contained-file).
+ * The file is in the server's folder on the server's host, which the game and
+ * its plugins write. It is only ever read or written as a plain file of that
+ * folder: a link in its place is refused, not followed (the host's text
+ * files).
  */
 
 const FILE_NAME = "server.properties";
@@ -76,7 +70,15 @@ export interface PropertiesWriteResult {
   applied: "file" | "seed" | "staged";
 }
 
-type ServerRef = Pick<IServer, "_id" | "projectKey" | "identifier">;
+type ServerDoc = Pick<IServer, "_id" | "projectKey" | "identifier" | "host">;
+
+/** A link, or something else that is no plain file, is where the file should be. */
+class NotAPlainFileError extends Error {
+  constructor() {
+    super(`${FILE_NAME} is not a plain file in the server's folder`);
+    this.name = "NotAPlainFileError";
+  }
+}
 
 function isUp(status: IServer["status"]): boolean {
   return status === "running" || status === "starting" || status === "stopping";
@@ -92,20 +94,20 @@ function withoutLocked(values: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(values).filter(([key]) => !LOCKED_PROPERTIES.has(key)));
 }
 
-function dataFolder(server: ServerRef): Promise<string> {
-  return resolveServerDataPath(server.projectKey, server.identifier);
-}
-
 /** The file's text, or null while the server has no file. */
-function readText(folder: string): Promise<string | null> {
-  return readTextInside(folder, [FILE_NAME]);
+async function readText(server: ServerDoc): Promise<string | null> {
+  const read = await hostFor(server).textFiles.read(serverRef(server), FILE_NAME);
+  if (read.status === "ok") return read.content;
+  if (read.status === "missing") return null;
+  throw new NotAPlainFileError();
 }
 
 /** Writes the text into the file that is there. */
-async function writeText(folder: string, text: string): Promise<void> {
-  if (!(await writeTextInside(folder, [FILE_NAME], text))) {
-    throw new Error(`${FILE_NAME} is gone`);
-  }
+async function writeText(server: ServerDoc, text: string): Promise<void> {
+  const written = await hostFor(server).textFiles.write(serverRef(server), FILE_NAME, text);
+  if (written.status === "ok") return;
+  if (written.status === "missing") throw new Error(`${FILE_NAME} is gone`);
+  throw new NotAPlainFileError();
 }
 
 /** Says what is wrong with the file to whoever asked, instead of "internal error". */
@@ -154,7 +156,7 @@ function validate(changes: unknown): Record<string, string> {
 
 export async function readServerProperties(serverId: string): Promise<ServerPropertiesView> {
   const server = await requireServer(serverId);
-  const text = await readText(await dataFolder(server)).catch(refused);
+  const text = await readText(server).catch(refused);
 
   const base =
     text === null
@@ -205,14 +207,13 @@ export async function writeServerProperties(
     return { applied: "staged" };
   }
 
-  const folder = await dataFolder(server);
-  const text = await readText(folder).catch(refused);
+  const text = await readText(server).catch(refused);
 
   if (text !== null) {
     // What still waited from the last run goes in with it, under the new
     // values: otherwise it would overwrite them at the next start.
     await writeText(
-      folder,
+      server,
       patchProperties(text, { ...Object.fromEntries(waiting), ...clean }),
     ).catch(refused);
     if (waiting.size > 0) {
@@ -252,7 +253,7 @@ export async function writeServerProperties(
  * the changes then stay waiting, and the panel keeps saying so.
  */
 export async function applyPropertiesBeforeStart(
-  server: ServerRef & Pick<IServer, "properties">,
+  server: ServerDoc & Pick<IServer, "properties">,
 ): Promise<void> {
   try {
     await connectDB();
@@ -260,21 +261,21 @@ export async function applyPropertiesBeforeStart(
     const waiting = current?.pendingProperties ?? [];
     const staged = withoutLocked(Object.fromEntries(waiting.map((p) => [p.key, p.value])));
 
-    const folder = await dataFolder(server);
-    const text = await readText(folder);
+    const text = await readText(server);
 
     if (text === null) {
       const values = { ...withoutLocked(toRecord(server.properties)), ...staged };
       if (Object.keys(values).length > 0) {
-        await mkdir(folder, { recursive: true });
         // The game rewrites this file as its own user.
-        await createFileInside(folder, FILE_NAME, patchProperties("", values), {
-          uid: GAME_UID,
-          gid: GAME_UID,
-        });
+        await hostFor(server).textFiles.create(
+          serverRef(server),
+          FILE_NAME,
+          patchProperties("", values),
+          { uid: GAME_UID, gid: GAME_UID },
+        );
       }
     } else if (waiting.length > 0) {
-      await writeText(folder, patchProperties(text, staged));
+      await writeText(server, patchProperties(text, staged));
     }
 
     if (waiting.length > 0) {

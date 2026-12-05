@@ -1,0 +1,499 @@
+/**
+ * The host interface: everything the panel asks of a machine that runs
+ * server containers.
+ *
+ * There is one implementation today, the local host (the machine the panel
+ * runs on). A node will be a second one: the same calls, carried to a runner.
+ * That is what shapes this file:
+ *
+ *   - Arguments and results are plain data that survives JSON: no Mongoose
+ *     documents, no `Date`, no functions. Times are milliseconds since the
+ *     epoch.
+ *   - A call names a server and a path relative to its folder, never an
+ *     absolute path. The implementation works out the folder and refuses
+ *     anything outside the data and backup directory.
+ *   - What flows (a followed log, events, metrics, a download) is an explicit
+ *     stream: either a sink the call feeds until it is stopped, or a web
+ *     `ReadableStream` of bytes.
+ *   - Every call can fail because the host cannot be reached (`HostError`
+ *     with code HOST_UNREACHABLE on a host behind a connection; Docker's own
+ *     error on the local host).
+ */
+
+// ---------------------------------------------------------------------------
+// Naming things
+// ---------------------------------------------------------------------------
+
+/** The server a call is about. The host derives folder and container name from it. */
+export interface ServerRef {
+  /** The server's id in the panel. Names its backup folder. */
+  id: string;
+  projectKey: string;
+  identifier: string;
+}
+
+/** Something that keeps delivering until it is stopped. */
+export interface StreamHandle {
+  stop(): void;
+}
+
+// ---------------------------------------------------------------------------
+// Containers
+// ---------------------------------------------------------------------------
+
+/**
+ * What a server's container is created from. The panel decides it; the host
+ * adds what only the host knows or must guarantee: the container's name, the
+ * one mount (the server's own folder at /data) and the labels that say whose
+ * container it is.
+ */
+export interface ContainerSpec {
+  preset?: string;
+  image?: string;
+  tag?: string;
+  env?: Record<string, string>;
+  ports?: { container: number; host?: number; protocol?: "tcp" | "udp" }[];
+  labels?: Record<string, string>;
+  restartPolicy?: string;
+  resources?: Record<string, unknown>;
+  stopTimeout?: number;
+  interactive?: boolean;
+}
+
+export interface DeployedContainer {
+  containerId: string;
+  /** Docker's word for it right after the start: "running" or "healthy". */
+  status: string;
+}
+
+export interface ContainerState {
+  running: boolean;
+  exitCode: number;
+  oomKilled: boolean;
+  /** Docker's own state word: running, exited, restarting, … */
+  status: string;
+  startedAt?: string;
+}
+
+export interface ContainerInspection {
+  /** null if Docker reported no state for it. */
+  state: ContainerState | null;
+  /** The labels the container was created with. */
+  labels: Record<string, string>;
+}
+
+/** How a container is removed. Each is what one part of the panel does today. */
+export type ContainerRemoval =
+  /** Let the server save, wait up to `stopTimeoutSeconds`, then remove. */
+  | { mode: "graceful"; stopTimeoutSeconds: number }
+  /** Remove at once, running or not. Named volumes are kept. */
+  | { mode: "force" }
+  /**
+   * For a container that is being replaced: ask it to stop (it normally has
+   * already; a failure to stop is ignored), then remove it at once.
+   */
+  | { mode: "replace"; stopTimeoutSeconds: number };
+
+export interface ContainerSummary {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: { privatePort: number; publicPort?: number; type: string }[];
+  created: number;
+}
+
+export interface RunningServerContainer {
+  id: string;
+  state: string;
+  labels: Record<string, string>;
+}
+
+export interface LogEntry {
+  stream: "stdout" | "stderr";
+  /** ISO time, or null if Docker recorded none. */
+  timestamp: string | null;
+  message: string;
+}
+
+export interface LogLine {
+  stream: "stdout" | "stderr";
+  message: string;
+  /** ISO time Docker recorded for the line */
+  timestamp: string;
+}
+
+export interface ContainerMetrics {
+  /** When the sample was taken, milliseconds since the epoch. */
+  time: number;
+  cpu: { percent: number; cores: number };
+  memory: { usedBytes: number; limitBytes: number; percent: number };
+}
+
+export interface HostContainerEvent {
+  action: string;
+  containerId: string;
+  /** The container's labels and Docker's own attributes (exitCode, …). */
+  attributes: Record<string, string>;
+  /** Milliseconds since the epoch. */
+  time: number;
+  /** Docker's own nanosecond time, where it sent one. Tells replayed events apart. */
+  timeNano?: number;
+}
+
+export interface HostContainers {
+  /**
+   * Creates and starts the server's container. A container left behind under
+   * the server's name is removed and the deploy tried once more.
+   */
+  deploy(server: ServerRef, spec: ContainerSpec): Promise<DeployedContainer>;
+  /** null when there is no such container. Any other failure is thrown. */
+  inspect(containerId: string): Promise<ContainerInspection | null>;
+  start(containerId: string): Promise<void>;
+  stop(containerId: string, timeoutSeconds: number): Promise<void>;
+  remove(containerId: string, how: ContainerRemoval): Promise<void>;
+  /** Every container on the host, the panel's or not. */
+  list(options?: { all?: boolean }): Promise<ContainerSummary[]>;
+  /** The running containers that carry a server's labels. */
+  listRunningServers(): Promise<RunningServerContainer[]>;
+  pullImage(image: string): Promise<void>;
+  /** Types one line into the server's console. */
+  sendLine(containerId: string, line: string): Promise<void>;
+  tailLogs(containerId: string, lines: number): Promise<LogEntry[]>;
+  /**
+   * Follows the log, starting with its last `tail` lines. `onEnd` runs once
+   * when Docker ends the stream; nothing is re-opened. Rejects if the log
+   * cannot be opened.
+   */
+  followLogs(
+    containerId: string,
+    options: { tail: number },
+    sink: { onLine(line: LogLine): void; onEnd(reason: string): void },
+  ): Promise<StreamHandle>;
+  metrics(containerId: string): Promise<ContainerMetrics>;
+  followMetrics(
+    containerId: string,
+    sink: {
+      onMetrics(metrics: ContainerMetrics): void;
+      onError(err: unknown): void;
+      onEnd(): void;
+    },
+  ): Promise<StreamHandle>;
+  /**
+   * Reports the host's container events. Resolves once it is listening and
+   * keeps listening across a dropped connection; rejects if the host cannot
+   * be asked right now.
+   */
+  watchEvents(sink: {
+    onEvent(event: HostContainerEvent): void;
+    onError(err: unknown): void;
+  }): Promise<StreamHandle>;
+}
+
+// ---------------------------------------------------------------------------
+// Ports
+// ---------------------------------------------------------------------------
+
+export type PortCheck =
+  | { status: "free" }
+  /** A container publishes it, or something on the host listens on it. */
+  | { status: "taken"; by: "container" | "listener"; container?: string }
+  /** The host could not be asked. Says nothing about the port. */
+  | { status: "unknown"; reason: string };
+
+export interface HostPorts {
+  /**
+   * Is this port free on the host?
+   * @param options.ignoreContainerId a container whose own use of the port
+   *   does not count (the server's own, when its settings are saved again)
+   */
+  check(port: number, options?: { ignoreContainerId?: string }): Promise<PortCheck>;
+}
+
+// ---------------------------------------------------------------------------
+// The server's folder
+// ---------------------------------------------------------------------------
+
+export interface HostServerDir {
+  /** Creates the folder (taking over one under its old name) and hands it to the game's user. */
+  ensure(server: ServerRef): Promise<void>;
+  /** Bytes in the folder. 0 if there is none. */
+  size(server: ServerRef): Promise<number>;
+  remove(server: ServerRef): Promise<void>;
+  /**
+   * Where the folder is on the host's disk and whether it is there. `folder`
+   * is its name inside the host's data directory. For a program on the same
+   * machine that is handed the data directory, and for messages.
+   */
+  locate(server: ServerRef): Promise<{ path: string; folder: string; exists: boolean }>;
+}
+
+// ---------------------------------------------------------------------------
+// Files (the file manager)
+// ---------------------------------------------------------------------------
+
+export interface FileNode {
+  name: string;
+  /** Relative to the server's folder, in the host's own notation. */
+  path: string;
+  isDirectory: boolean;
+  size: number;
+  /** Milliseconds since the epoch. */
+  modifiedAt: number;
+  children?: FileNode[];
+}
+
+export interface HostFiles {
+  tree(server: ServerRef): Promise<FileNode[]>;
+  read(server: ServerRef, path: string): Promise<{ content: string; size: number }>;
+  write(server: ServerRef, path: string, content: string): Promise<void>;
+  remove(server: ServerRef, path: string): Promise<void>;
+  upload(server: ServerRef, path: string, data: Uint8Array): Promise<void>;
+  move(server: ServerRef, from: string, to: string): Promise<void>;
+  download(
+    server: ServerRef,
+    path: string,
+  ): Promise<{ stream: ReadableStream<Uint8Array>; filename: string; size: number }>;
+  downloadZip(
+    server: ServerRef,
+    path: string,
+  ): Promise<{ stream: ReadableStream<Uint8Array>; filename: string }>;
+}
+
+// ---------------------------------------------------------------------------
+// Text files that are never reached through a link
+// ---------------------------------------------------------------------------
+
+export type TextFileRead =
+  | { status: "ok"; content: string }
+  | { status: "missing" }
+  /** A link is in its place or on the way to it. It is not followed. */
+  | { status: "not-plain" }
+  | { status: "too-large" };
+
+export type TextFileWrite =
+  | { status: "ok" }
+  | { status: "missing" }
+  | { status: "not-plain" }
+  | { status: "too-large" };
+
+export interface TextFileQuery {
+  /** Folder inside the server's folder, forward slashes; "" for the folder itself. */
+  folder: string;
+  /** How many levels below `folder` are looked into. */
+  depth: number;
+  /** Lower-case extensions without the dot. */
+  extensions: string[];
+  /** Files in `folder` itself are left out; only those in folders below count. */
+  skipTopLevel?: boolean;
+  /** Larger files are not listed. */
+  maxBytes: number;
+  /** Stop after this many matching files were looked at. */
+  limit: number;
+}
+
+export interface FoundTextFile {
+  /** Inside the server's folder, with forward slashes */
+  path: string;
+  size: number;
+}
+
+/**
+ * The configuration files of a server. Mods and plugins write these folders,
+ * so a link in them is never followed.
+ */
+export interface HostTextFiles {
+  read(server: ServerRef, path: string, options?: { maxBytes?: number }): Promise<TextFileRead>;
+  /** Replaces the text of a file that is there. Creates nothing. */
+  write(
+    server: ServerRef,
+    path: string,
+    text: string,
+    options?: { maxBytes?: number },
+  ): Promise<TextFileWrite>;
+  /**
+   * Creates a file directly in the server's folder (and the folder, if the
+   * server has none yet). Fails if anything has that name already.
+   */
+  create(
+    server: ServerRef,
+    name: string,
+    text: string,
+    owner?: { uid: number; gid: number },
+  ): Promise<void>;
+  /** `counted`: how many matching files were looked at, listed or too large. */
+  find(server: ServerRef, query: TextFileQuery): Promise<{ files: FoundTextFile[]; counted: number }>;
+}
+
+// ---------------------------------------------------------------------------
+// Add-ons
+// ---------------------------------------------------------------------------
+
+export type AddonKind = "mods" | "plugins" | "datapacks";
+
+export interface AddonFile {
+  name: string;
+  filename: string;
+  size: number;
+  /** Milliseconds since the epoch. */
+  modifiedAt: number;
+  enabled: boolean;
+}
+
+export interface HostAddons {
+  list(server: ServerRef, kind: AddonKind): Promise<AddonFile[]>;
+  upload(server: ServerRef, kind: AddonKind, filename: string, data: Uint8Array): Promise<AddonFile>;
+  remove(server: ServerRef, kind: AddonKind, filename: string): Promise<void>;
+  setEnabled(server: ServerRef, kind: AddonKind, filename: string, enabled: boolean): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Backups
+// ---------------------------------------------------------------------------
+
+export type BackupComponent = "world" | "config" | "mods" | "plugins" | "datapacks";
+
+export interface BackupArchive {
+  /** Where the archive is, relative to the host's backup directory. */
+  location: string;
+  size: number;
+}
+
+export interface BackupContents {
+  components: Record<BackupComponent, string[]>;
+  totalFiles: number;
+  totalSize: number;
+}
+
+export interface ImportedArchive extends BackupArchive {
+  /** The name it is stored under: a .zip becomes a .tar.gz. */
+  storedFilename: string;
+  components: BackupComponent[];
+}
+
+export interface BackupProgress {
+  percent: number;
+  message: string;
+}
+
+/** A backup operation that runs in a process of its own. */
+export type BackupJob =
+  | { type: "backup:create"; server: ServerRef; filename: string; components: BackupComponent[] }
+  | { type: "backup:restore"; server: ServerRef; location: string; components: BackupComponent[] }
+  | { type: "backup:import"; staged: string; filename: string };
+
+export type BackupJobResult =
+  | ({ type: "backup:create" } & BackupArchive)
+  | { type: "backup:restore" }
+  | ({ type: "backup:import" } & ImportedArchive);
+
+export interface HostBackups {
+  /** Packs the chosen components of the server's folder into `<server id>/<filename>`. */
+  create(
+    server: ServerRef,
+    options: { filename: string; components: BackupComponent[] },
+  ): Promise<BackupArchive>;
+  /** Unpacks an archive into the server's folder: all of it, or only `components`. */
+  restore(server: ServerRef, location: string, components?: BackupComponent[]): Promise<void>;
+  /** Deleting what is not there is not an error. */
+  remove(location: string): Promise<void>;
+  analyse(location: string): Promise<BackupContents>;
+  /** Size of the archive, or null if there is none. */
+  size(location: string): Promise<number | null>;
+  /** `length` bytes of the archive from `offset`; fewer at its end. */
+  read(location: string, offset: number, length: number): Promise<Uint8Array>;
+  /**
+   * Takes an uploaded archive (`staged`, relative to the backup directory)
+   * into the import folder. A .zip is converted to .tar.gz.
+   */
+  importArchive(staged: string, filename: string): Promise<ImportedArchive>;
+  /**
+   * One piece of an archive that is uploaded in pieces. Piece 0 starts the
+   * file anew, every other one is added to its end. `uploadId` is a UUID.
+   */
+  stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<{ staged: string }>;
+  /** The upload as far as it has arrived, or null if there is none. */
+  stagedUpload(uploadId: string): Promise<{ staged: string; size: number } | null>;
+  /** Stores a whole archive that arrives as one stream, under a name of the host's choosing. */
+  stageStream(stream: ReadableStream<Uint8Array>): Promise<{ staged: string }>;
+  /**
+   * Runs one operation in a process of its own and reports how far it is.
+   * Rejects with the operation's error.
+   */
+  runJob(job: BackupJob, sink?: { onProgress(progress: BackupProgress): void }): Promise<BackupJobResult>;
+}
+
+// ---------------------------------------------------------------------------
+// The host itself
+// ---------------------------------------------------------------------------
+
+export interface HostHealth {
+  daemon: "connected" | "disconnected" | "reconnecting";
+  circuit: "closed" | "open" | "half-open";
+  activeStreams: number;
+  pendingOperations: number;
+}
+
+export interface HostSystem {
+  /** Resolves if Docker answers. */
+  ping(): Promise<void>;
+  /** Seconds since the host booted. */
+  uptimeSeconds(): Promise<number>;
+  health(): Promise<HostHealth>;
+  memory(): Promise<{ total: number; free: number }>;
+  /** The data and backup directory with the bytes in them. */
+  diskUsage(): Promise<{
+    dataDir: { path: string; size: number };
+    backupDir: { path: string; size: number };
+  }>;
+}
+
+export interface Host {
+  /** "local" for the machine the panel runs on. */
+  readonly id: string;
+  containers: HostContainers;
+  ports: HostPorts;
+  serverDir: HostServerDir;
+  files: HostFiles;
+  textFiles: HostTextFiles;
+  addons: HostAddons;
+  backups: HostBackups;
+  system: HostSystem;
+}
+
+// ---------------------------------------------------------------------------
+// The panel's own store
+// ---------------------------------------------------------------------------
+
+/**
+ * What the panel keeps on its own machine without it belonging to a server:
+ * the files users upload, and modpack files on their way into a new server.
+ *
+ * It is not part of a host, a node has neither. It is host code all the same,
+ * because it is code that reads and writes a directory of the machine.
+ */
+export interface PanelStore {
+  /** Files users uploaded, each under one plain file name. */
+  uploads: {
+    /** Stores a file, in place of what was there under that name. */
+    save(name: string, data: Uint8Array): Promise<void>;
+    /** Fails with NOT_FOUND if there is no such file. */
+    open(name: string): Promise<ReadableStream<Uint8Array>>;
+    /** Removing what is gone is fine. */
+    remove(name: string): Promise<void>;
+  };
+  /** Modpack files, each under the id of its upload (a UUID). */
+  packs: {
+    /** One piece of a file. Piece 0 starts the file anew, the others are added to its end. */
+    stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<void>;
+    /** The file as far as it has arrived, or null if there is none. */
+    readStaged(uploadId: string): Promise<Uint8Array | null>;
+    /** Keeps a file that has arrived until a server takes it. */
+    keep(uploadId: string): Promise<void>;
+    /** A kept file, or null if there is none. */
+    read(uploadId: string): Promise<Uint8Array | null>;
+    /** Removing what is gone is fine. */
+    remove(uploadId: string): Promise<void>;
+  };
+}

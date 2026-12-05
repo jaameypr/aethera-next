@@ -1,0 +1,111 @@
+import { exec } from "node:child_process";
+import type { BackupJob, BackupJobResult, BackupProgress } from "../types";
+
+/**
+ * Backup jobs in a process of their own, so that packing or unpacking a
+ * world does not hold up the process that asked for it.
+ *
+ * The worker is scripts/backup-worker.js. It is handed the job and the two
+ * directories on its standard input and answers on its standard output, one
+ * JSON document per line (see the head of that file). It knows no database:
+ * what came of a job is handed back to the caller, who writes it down.
+ *
+ * Set AETHERA_WORKER_SCRIPT to the absolute path of scripts/backup-worker.js.
+ * Docker: set in docker-entrypoint.sh.
+ * Dev: add AETHERA_WORKER_SCRIPT=<project_root>/scripts/backup-worker.js to .env.local
+ */
+
+/** A worker that packs a million files says so five thousand times. */
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+function resolveWorkerScript(): string {
+  const script = process.env.AETHERA_WORKER_SCRIPT;
+  if (!script) {
+    throw new Error(
+      "[backup-runner] AETHERA_WORKER_SCRIPT env var is not set. " +
+        "Set it to the absolute path of scripts/backup-worker.js.",
+    );
+  }
+  // The path is put into a shell command below. It comes from this process's
+  // own environment, never from a request; even so, nothing a shell would act
+  // on is let through.
+  if (/["'`$\r\n]/.test(script)) {
+    throw new Error("[backup-runner] AETHERA_WORKER_SCRIPT must be a plain path");
+  }
+  return script;
+}
+
+interface WorkerLine {
+  t?: unknown;
+  percent?: unknown;
+  message?: unknown;
+  result?: unknown;
+}
+
+export function runBackupJob(
+  dirs: { data: string; backup: string },
+  job: BackupJob,
+  sink?: { onProgress(progress: BackupProgress): void },
+): Promise<BackupJobResult> {
+  return new Promise<BackupJobResult>((resolve, reject) => {
+    const script = resolveWorkerScript();
+
+    let result: BackupJobResult | undefined;
+    let failure: string | undefined;
+    let pending = "";
+
+    const onLine = (text: string) => {
+      if (!text.trim()) return;
+      let line: WorkerLine;
+      try {
+        line = JSON.parse(text) as WorkerLine;
+      } catch {
+        return; // not one of the worker's lines
+      }
+      if (!line || typeof line !== "object") return;
+
+      if (line.t === "progress") {
+        if (typeof line.percent !== "number" || typeof line.message !== "string") return;
+        try {
+          sink?.onProgress({ percent: line.percent, message: line.message });
+        } catch {
+          // the caller's trouble is not the job's
+        }
+      } else if (line.t === "result") {
+        const value = line.result as { type?: unknown } | null;
+        if (value && typeof value === "object" && value.type === job.type) {
+          result = value as BackupJobResult;
+        }
+      } else if (line.t === "error") {
+        failure = typeof line.message === "string" ? line.message : "The backup worker failed";
+      }
+    };
+
+    // exec() takes a plain shell command string; Turbopack does NOT analyze
+    // shell strings as module paths (unlike fork/spawn which are special-cased).
+    const child = exec(
+      `node "${script}"`,
+      { env: { ...process.env }, maxBuffer: MAX_OUTPUT_BYTES },
+      (err) => {
+        onLine(pending);
+        pending = "";
+
+        if (failure !== undefined) return reject(new Error(failure));
+        if (err) return reject(new Error(err.message));
+        if (!result) return reject(new Error("The backup worker ended without a result"));
+        resolve(result);
+      },
+    );
+
+    child?.stdout?.on("data", (chunk: string | Buffer) => {
+      pending += chunk.toString();
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) onLine(line);
+    });
+
+    // A worker that ended before it read its job: its exit says what happened.
+    child?.stdin?.on("error", () => {});
+    child?.stdin?.end(JSON.stringify({ dirs, job }));
+  });
+}

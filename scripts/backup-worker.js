@@ -1,82 +1,58 @@
 'use strict';
 /**
- * backup-worker.js — Standalone Node.js child process for heavy backup I/O.
+ * backup-worker.js — a process of its own for the heavy disk work of backups.
  *
- * Invoked by backup-runner.ts via exec():
- *   node /path/to/backup-worker.js <jobId>
+ * This is host code: it works on the directories of the machine it runs on
+ * and knows nothing of the panel's database. Whoever starts it writes down
+ * what came of the job.
  *
- * The worker connects to MongoDB directly (via MONGODB_URI env var) and
- * updates the AsyncJob document for progress / completion / error.
- * No IPC channel needed — MongoDB is the message bus.
+ *   node /path/to/backup-worker.js
+ *
+ * Standard input, one JSON document:
+ *
+ *   { "dirs": { "data": "/abs/run", "backup": "/abs/backup" },
+ *     "job":  { "type": "backup:create",  "server": { id, projectKey, identifier },
+ *               "filename": "x.tar.gz", "components": ["world"] }
+ *           | { "type": "backup:restore", "server": {...},
+ *               "location": "<server id>/x.tar.gz", "components": ["world"] }
+ *           | { "type": "backup:import",  "staged": "imports/upload-<id>.tmp",
+ *               "filename": "x.zip" } }
+ *
+ * A job names a server and paths relative to the backup directory, never an
+ * absolute path. Where the server's folder is, is worked out here, and
+ * anything outside the two directories is refused.
+ *
+ * Standard output, one JSON document per line:
+ *
+ *   {"t":"progress","percent":40,"message":"Packing… (200 files)"}
+ *   {"t":"result","result":{...}}        once, at the end, exit code 0
+ *   {"t":"error","message":"..."}        once, at the end, exit code 1
  */
 
 const path = require('node:path');
-const { createReadStream, createWriteStream } = require('node:fs');
-const { mkdir, rm, rename, stat, open: fsOpen, readdir } = require('node:fs/promises');
+const { createReadStream, createWriteStream, constants: fsConstants } = require('node:fs');
+const {
+  lstat, mkdir, rm, rename, stat, open: fsOpen, readdir, realpath,
+} = require('node:fs/promises');
 const { createGzip, createGunzip } = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const mongoose = require('mongoose');
 const tar = require('tar-stream');
 const yauzl = require('yauzl');
 
 const execFileAsync = promisify(execFile);
 
 // ---------------------------------------------------------------------------
-// MongoDB — minimal inline schemas (avoids importing Next.js server code)
+// Talking to whoever started the worker
 // ---------------------------------------------------------------------------
 
-const AsyncJob = mongoose.models.AsyncJob || mongoose.model('AsyncJob', new mongoose.Schema(
-  {
-    type:     String,
-    status:   String,
-    progress: Number,
-    message:  String,
-    payload:  mongoose.Schema.Types.Mixed,
-    result:   mongoose.Schema.Types.Mixed,
-    error:    String,
-  },
-  { timestamps: true },
-));
-
-const Backup = mongoose.models.Backup || mongoose.model('Backup', new mongoose.Schema({
-  serverId:   mongoose.Schema.Types.ObjectId,
-  name:       String,
-  filename:   String,
-  path:       String,
-  size:       Number,
-  components: [String],
-  status:     String,
-  strategy:   String,
-  jobId:      String,
-  createdBy:  mongoose.Schema.Types.ObjectId,
-  createdAt:  { type: Date, default: Date.now },
-}));
-
-async function connectMongo() {
-  const uri = process.env.MONGODB_URI;
-  if (!uri) throw new Error('MONGODB_URI is not set');
-  await mongoose.connect(uri, { serverSelectionTimeoutMS: 15000 });
+function say(line) {
+  process.stdout.write(JSON.stringify(line) + '\n');
 }
 
-// ---------------------------------------------------------------------------
-// Progress helpers
-// ---------------------------------------------------------------------------
-
-async function setProgress(jobId, percent, message) {
-  await AsyncJob.findByIdAndUpdate(jobId, { progress: percent, message });
-}
-
-async function setDone(jobId, result) {
-  await AsyncJob.findByIdAndUpdate(jobId, {
-    status: 'done', progress: 100, message: 'Done', result: result ?? {},
-  });
-}
-
-async function setError(jobId, err) {
-  const msg = err?.message ?? String(err);
-  await AsyncJob.findByIdAndUpdate(jobId, { status: 'error', message: msg, error: msg });
+function setProgress(percent, message) {
+  say({ t: 'progress', percent, message });
 }
 
 // ---------------------------------------------------------------------------
@@ -91,12 +67,15 @@ const COMPONENT_DIRS = {
   datapacks: ['world/datapacks'],
 };
 
+const IMPORT_FOLDER = 'imports';
+
 // ---------------------------------------------------------------------------
 // Path safety
 //
-// Copies of the helpers in src/lib/utils/backup-paths.ts, which this script
-// cannot import. Keep the two in step; src/__tests__/lib/backup-paths.test.ts
-// runs the same cases against both.
+// Copies of the helpers in src/host/paths.ts and src/host/local/storage.ts,
+// which this script cannot import. Keep them in step;
+// src/__tests__/lib/backup-paths.test.ts and
+// src/__tests__/host/backup-worker.test.ts hold both to the same cases.
 // ---------------------------------------------------------------------------
 
 const FALLBACK_FILENAME = 'upload.tar.gz';
@@ -130,40 +109,371 @@ function isInsideDir(root, candidate) {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`);
 }
 
+/** True for a name that is exactly one path segment. */
+function isPlainName(name) {
+  return (
+    typeof name === 'string' &&
+    name.length > 0 &&
+    name !== '.' &&
+    name !== '..' &&
+    !/[/\\\0]/.test(name)
+  );
+}
+
+/** Where a path given relative to `root` is on disk. Refuses what leaves `root`. */
+function resolveInside(root, relative, message) {
+  if (typeof relative !== 'string' || relative.includes('\0') || path.isAbsolute(relative)) {
+    throw new Error(message);
+  }
+  const resolved = path.resolve(root, relative);
+  if (!isInsideDir(root, resolved)) throw new Error(message);
+  return resolved;
+}
+
+function assertServerRef(server) {
+  if (
+    !server ||
+    typeof server !== 'object' ||
+    !isPlainName(server.id) ||
+    !isPlainName(server.projectKey) ||
+    !isPlainName(server.identifier)
+  ) {
+    throw new Error('Not a valid server reference');
+  }
+}
+
+/** A server's folder: `<project>-<identifier>`, or the older `<identifier>` if only that exists. */
+async function resolveServerDir(dataDir, server) {
+  assertServerRef(server);
+  const current = path.resolve(dataDir, `${server.projectKey}-${server.identifier}`);
+  try {
+    await stat(current);
+    return current;
+  } catch {
+    const legacy = path.resolve(dataDir, server.identifier);
+    try {
+      await stat(legacy);
+      return legacy;
+    } catch {
+      return current;
+    }
+  }
+}
+
+function assertDirs(dirs) {
+  if (
+    !dirs ||
+    typeof dirs.data !== 'string' ||
+    typeof dirs.backup !== 'string' ||
+    !path.isAbsolute(dirs.data) ||
+    !path.isAbsolute(dirs.backup)
+  ) {
+    throw new Error('The data and backup directories are missing');
+  }
+}
+
+function assertComponents(components) {
+  if (
+    !Array.isArray(components) ||
+    components.some((c) => !Object.prototype.hasOwnProperty.call(COMPONENT_DIRS, c))
+  ) {
+    throw new Error('Not a list of backup components');
+  }
+}
+
+/** A location with forward slashes, whatever the system's separator is. */
+function locationOf(backupDir, file) {
+  return path.relative(backupDir, file).split(path.sep).join('/');
+}
+
+// ---------------------------------------------------------------------------
+// Files in a server's folder, without ever following a link
+//
+// What is in a server's folder is written by the game and by its mods and
+// plugins. Any name in there may be a link to somewhere else on the host.
+// A link is left out of a backup, a restore removes it rather than write
+// through it, and an archive's own links are never made.
+//
+// Copies of the helpers in src/host/local/contained-file.ts, which this
+// script cannot import. Keep them in step;
+// src/__tests__/host/backup-worker.test.ts and
+// src/__tests__/host/local-backups.test.ts hold both to the same cases.
+// ---------------------------------------------------------------------------
+
+const NOT_PLAIN = "Not a plain file in the server's folder";
+
+// Unknown to Windows, where this only runs for development.
+const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+
+function isMissing(err) {
+  return err?.code === 'ENOENT' || err?.code === 'ENOTDIR';
+}
+
+async function lstatOrNull(file, options) {
+  try {
+    return await lstat(file, options);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
+async function realOrNull(file) {
+  try {
+    return await realpath(file);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
+/** What `segments` name in `root`, looked at without following it. Null if nothing has that name. */
+async function lookInside(root, segments) {
+  const base = await realOrNull(root);
+  if (!base) return null;
+  const file = path.join(base, ...segments);
+
+  if (segments.length > 0) {
+    const parent = path.dirname(file);
+    const real = await realOrNull(parent);
+    if (!real) return null;
+    // With a link among the folders on the way, the real path is another one.
+    if (real !== parent) throw new Error(NOT_PLAIN);
+  }
+
+  const stats = await lstatOrNull(file);
+  if (!stats) return null;
+  const kind = stats.isSymbolicLink() ? 'link'
+    : stats.isDirectory() ? 'folder'
+    : stats.isFile() ? 'file'
+    : 'other';
+  return { file, kind };
+}
+
+/**
+ * Every plain file below the folder `segments` lead to. Links are left out,
+ * and nothing behind one is looked at. A folder that cannot be read is left
+ * out as well.
+ */
+async function* walkInside(root, segments) {
+  let entries;
+  try {
+    const seen = await lookInside(root, segments);
+    if (seen?.kind !== 'folder') return;
+    entries = await readdir(seen.file, { withFileTypes: true });
+    // It was read through its name: make sure the name still is that folder.
+    if ((await realpath(seen.file)) !== seen.file) return;
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    const child = [...segments, entry.name];
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) yield* walkInside(root, child);
+    else if (entry.isFile()) yield child;
+  }
+}
+
+/** The open file is the plain file that has this name, where the name looks to be. */
+async function assertOpenedIs(handle, file, seen) {
+  const opened = await handle.stat({ bigint: true });
+  const named = seen ?? (await lstat(file, { bigint: true }));
+  // Windows names no device for a path (0), only for an open file.
+  const sameDevice = named.dev === 0n || opened.dev === named.dev;
+  if (
+    !opened.isFile() ||
+    !named.isFile() ||
+    opened.ino !== named.ino ||
+    !sameDevice ||
+    (await realpath(file)) !== file
+  ) {
+    throw new Error(NOT_PLAIN);
+  }
+}
+
+/**
+ * Opens the plain file `segments` lead to in `root`, without following a
+ * link. Null if there is no such file. The caller closes the handle.
+ */
+async function openInside(root, segments, access) {
+  const base = await realOrNull(root);
+  if (!base) return null;
+  const file = path.join(base, ...segments);
+
+  const seen = await lstatOrNull(file, { bigint: true });
+  if (!seen) return null;
+  if (!seen.isFile()) throw new Error(NOT_PLAIN);
+  if ((await realpath(file)) !== file) throw new Error(NOT_PLAIN);
+
+  let handle;
+  try {
+    // Not truncated here: it is not known yet to be the file that was checked.
+    handle = await fsOpen(
+      file,
+      (access === 'read' ? fsConstants.O_RDONLY : fsConstants.O_WRONLY) | NOFOLLOW,
+    );
+  } catch (err) {
+    if (isMissing(err)) return null;
+    // A link took the file's place since it was looked at.
+    if (err?.code === 'ELOOP') throw new Error(NOT_PLAIN);
+    throw err;
+  }
+
+  try {
+    await assertOpenedIs(handle, file, seen);
+    return handle;
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+}
+
+/**
+ * Makes sure `segments` name a folder in `root`, creating what is missing.
+ * A link on the way is removed (the link, never what it points to) and a
+ * real folder takes its place.
+ */
+async function ensureFolderInside(root, segments) {
+  await mkdir(root, { recursive: true });
+  let current = await realpath(root);
+
+  for (const segment of segments) {
+    current = path.join(current, segment);
+
+    for (let attempt = 0; ; attempt++) {
+      const seen = await lstatOrNull(current);
+      if (seen?.isDirectory()) break;
+      if (seen?.isSymbolicLink() && attempt < 3) {
+        // Not recursive: this removes the link and nothing else.
+        await rm(current, { force: true });
+        continue;
+      }
+      if (seen) throw new Error(NOT_PLAIN);
+
+      try {
+        await mkdir(current);
+        break;
+      } catch (err) {
+        // Something took the name in between: look at it again.
+        if (err?.code !== 'EEXIST' || attempt >= 3) throw err;
+      }
+    }
+  }
+
+  // A folder on the way was pointed elsewhere while this was going on.
+  if ((await realpath(current)) !== current) throw new Error(NOT_PLAIN);
+  return current;
+}
+
+/**
+ * Opens the file `segments` name in `root` to write all of it anew, creating
+ * it and the folders on the way if they are missing. A link in its place or
+ * on the way makes way for a real file or folder; nothing is written through
+ * one. The caller closes the handle.
+ */
+async function openForReplaceInside(root, segments) {
+  if (segments.length === 0) throw new Error(NOT_PLAIN);
+  const folder = await ensureFolderInside(root, segments.slice(0, -1));
+  const file = path.join(folder, segments[segments.length - 1]);
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let seen = await lstatOrNull(file);
+
+    if (seen?.isSymbolicLink()) {
+      // Not recursive: this removes the link and nothing else.
+      await rm(file, { force: true });
+      seen = null;
+    }
+
+    if (!seen) {
+      let handle;
+      try {
+        // Only if nothing has the name, and never where a link leads.
+        handle = await fsOpen(
+          file,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
+        );
+      } catch (err) {
+        // Something took the name in between: look at it again.
+        if (err?.code === 'EEXIST') continue;
+        throw err;
+      }
+      try {
+        await assertOpenedIs(handle, file);
+        return handle;
+      } catch (err) {
+        await handle.close();
+        throw err;
+      }
+    }
+
+    // Checked to be a plain file inside the folder before anything is cut off.
+    const handle = await openInside(root, segments, 'write');
+    if (!handle) continue;
+    try {
+      await handle.truncate(0);
+      return handle;
+    } catch (err) {
+      await handle.close();
+      throw err;
+    }
+  }
+
+  throw new Error(NOT_PLAIN);
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 async function fixOwnership(dirPath) {
-  await rm(path.join(dirPath, 'world', 'session.lock'), { force: true }).catch(() => {});
+  const lock = await lookInside(dirPath, ['world', 'session.lock']).catch(() => null);
+  if (lock) await rm(lock.file, { force: true }).catch(() => {});
   try {
     await execFileAsync('chown', ['-R', '1000:1000', dirPath]);
   } catch { /* chown not available on Windows dev */ }
 }
 
-async function addDirectoryToTar(pack, dirPath, prefix, onFile) {
+/**
+ * Adds one plain file of the server's folder. What is not one (a link, or a
+ * file that is gone by now) is left out.
+ */
+async function addFileToTar(pack, serverDir, segments, onFile) {
+  try {
+    const handle = await openInside(serverDir, segments, 'read');
+    if (!handle) return 0;
+    const { size, mtime } = await handle.stat();
+    onFile?.();
+
+    await new Promise((resolve, reject) => {
+      // Names in an archive have forward slashes, on every system.
+      const e = pack.entry(
+        { name: segments.join('/'), size, mtime },
+        (err) => (err ? reject(err) : resolve()),
+      );
+      // Read through the file that was checked, not through its name again.
+      const source = handle.createReadStream();
+      source.on('error', reject);
+      source.pipe(e);
+    });
+    return size;
+  } catch { return 0; /* a link, or file removed mid-operation */ }
+}
+
+/**
+ * Adds what a component names: a folder with all that is in it, or a single
+ * file. A link is not followed, neither in place of the folder or file nor
+ * anywhere below.
+ */
+async function addToTar(pack, serverDir, segments, onFile) {
+  const seen = await lookInside(serverDir, segments).catch(() => null);
+  if (seen?.kind === 'file') return addFileToTar(pack, serverDir, segments, onFile);
+  if (seen?.kind !== 'folder') return 0;
+
   let totalSize = 0;
-  let entries;
-  try { entries = await readdir(dirPath, { withFileTypes: true }); } catch { return 0; }
-  for (const entry of entries) {
-    const fullPath    = path.join(dirPath, entry.name);
-    const archivePath = path.posix.join(prefix, entry.name);
-    if (entry.isDirectory()) {
-      totalSize += await addDirectoryToTar(pack, fullPath, archivePath, onFile);
-    } else {
-      try {
-        const s = await stat(fullPath);
-        totalSize += s.size;
-        onFile?.();
-        await new Promise((resolve, reject) => {
-          const e = pack.entry(
-            { name: archivePath, size: s.size, mtime: s.mtime },
-            (err) => (err ? reject(err) : resolve()),
-          );
-          createReadStream(fullPath).pipe(e);
-        });
-      } catch { /* file removed mid-operation */ }
-    }
+  for await (const file of walkInside(serverDir, segments)) {
+    totalSize += await addFileToTar(pack, serverDir, file, onFile);
   }
   return totalSize;
 }
@@ -225,28 +535,29 @@ async function convertZipToTarGz(zipPath, tarGzPath, onEntry) {
 // Operations
 // ---------------------------------------------------------------------------
 
-async function runImport(jobId, payload) {
-  const { tempFilePath, importDir, actorId } = payload;
-  // The name becomes part of the stored path below.
-  const filename = sanitizeBackupFilename(payload.filename);
-  if (!isInsideDir(importDir, tempFilePath)) {
+async function runImport(dirs, job) {
+  const importDir = path.join(dirs.backup, IMPORT_FOLDER);
+  const tempFilePath = resolveInside(dirs.backup, job.staged, 'Import source is outside the import directory');
+  if (!isInsideDir(importDir, tempFilePath) || tempFilePath === path.resolve(importDir)) {
     throw new Error('Import source is outside the import directory');
   }
+  // The name becomes part of the stored path below.
+  const filename = sanitizeBackupFilename(job.filename);
   await mkdir(importDir, { recursive: true });
 
-  await setProgress(jobId, 5, 'Detecting archive format…');
+  setProgress(5, 'Detecting archive format…');
   const isZip = await isZipFile(tempFilePath);
   let finalPath, storedFilename, entryPaths;
 
   if (isZip) {
     storedFilename = filename.replace(/\.zip$/i, '.tar.gz');
     finalPath = path.join(importDir, `${Date.now()}-${storedFilename}`);
-    await setProgress(jobId, 10, 'Converting ZIP to tar.gz…');
+    setProgress(10, 'Converting ZIP to tar.gz…');
     let count = 0;
-    entryPaths = await convertZipToTarGz(tempFilePath, finalPath, async () => {
+    entryPaths = await convertZipToTarGz(tempFilePath, finalPath, () => {
       count++;
       if (count % 50 === 0) {
-        await setProgress(jobId, Math.min(88, 10 + Math.floor(count / 10)), `Converting… (${count} files)`);
+        setProgress(Math.min(88, 10 + Math.floor(count / 10)), `Converting… (${count} files)`);
       }
     });
     await rm(tempFilePath, { force: true });
@@ -254,7 +565,7 @@ async function runImport(jobId, payload) {
     storedFilename = filename;
     finalPath = path.join(importDir, `${Date.now()}-${storedFilename}`);
     await rename(tempFilePath, finalPath);
-    await setProgress(jobId, 20, 'Scanning archive contents…');
+    setProgress(20, 'Scanning archive contents…');
     entryPaths = [];
     let count = 0;
     await new Promise((resolve, reject) => {
@@ -268,39 +579,35 @@ async function runImport(jobId, payload) {
       extract.on('error', reject);
       createReadStream(finalPath).pipe(createGunzip()).pipe(extract);
     });
-    await setProgress(jobId, 85, `Scanned ${count} files`);
+    setProgress(85, `Scanned ${count} files`);
   }
 
-  await setProgress(jobId, 90, 'Detecting components…');
-  const detectedComponents = detectComponents(entryPaths);
+  setProgress(90, 'Detecting components…');
   const fileStat = await stat(finalPath);
 
-  const backup = await Backup.create({
-    serverId:   new mongoose.Types.ObjectId('000000000000000000000000'),
-    name:       storedFilename.replace(/\.(tar\.gz|tgz|zip)$/i, ''),
-    filename:   storedFilename,
-    path:       finalPath,
-    size:       fileStat.size,
-    components: detectedComponents,
-    status:     'completed',
-    strategy:   'import',
-    createdBy:  new mongoose.Types.ObjectId(actorId),
-  });
-
-  await setDone(jobId, { backupId: backup._id.toString() });
+  return {
+    type:           'backup:import',
+    location:       locationOf(dirs.backup, finalPath),
+    size:           fileStat.size,
+    storedFilename,
+    components:     detectComponents(entryPaths),
+  };
 }
 
-async function runRestore(jobId, payload) {
-  const { backupPath, serverDir, components } = payload;
+async function runRestore(dirs, job) {
+  assertComponents(job.components);
+  const serverDir = await resolveServerDir(dirs.data, job.server);
+  const backupPath = resolveInside(dirs.backup, job.location, 'Backup is outside the backup directory');
+
   const allowedPrefixes = [];
-  for (const comp of components) {
-    for (const d of (COMPONENT_DIRS[comp] ?? [])) {
+  for (const comp of job.components) {
+    for (const d of COMPONENT_DIRS[comp]) {
       allowedPrefixes.push(d + '/');
       allowedPrefixes.push(d);
     }
   }
 
-  await setProgress(jobId, 5, 'Extracting backup…');
+  setProgress(5, 'Extracting backup…');
   let count = 0;
 
   await new Promise((resolve, reject) => {
@@ -315,16 +622,23 @@ async function runRestore(jobId, payload) {
       const destPath = path.resolve(serverDir, filePath);
       if (!isInsideDir(serverDir, destPath)) { stream.resume(); next(); return; }
 
+      // Only files and folders: a link in an archive is never made.
+      const isFolder = header.type === 'directory';
+      const isFile = header.type === 'file' || header.type === 'contiguous-file';
+      if (!isFolder && !isFile) { stream.resume(); next(); return; }
+
       count++;
       if (count % 200 === 0) {
-        setProgress(jobId, Math.min(85, 5 + Math.floor(count / 50)), `Extracting… (${count} files)`).catch(() => {});
+        setProgress(Math.min(85, 5 + Math.floor(count / 50)), `Extracting… (${count} files)`);
       }
 
-      if (header.type === 'directory') {
-        mkdir(destPath, { recursive: true }).then(() => { stream.resume(); next(); }, reject);
+      const segments = path.relative(serverDir, destPath).split(path.sep).filter(Boolean);
+
+      if (isFolder) {
+        ensureFolderInside(serverDir, segments).then(() => { stream.resume(); next(); }, reject);
       } else {
-        mkdir(path.dirname(destPath), { recursive: true }).then(() => {
-          const ws = createWriteStream(destPath);
+        openForReplaceInside(serverDir, segments).then((handle) => {
+          const ws = handle.createWriteStream();
           stream.pipe(ws);
           ws.on('finish', next);
           ws.on('error', reject);
@@ -333,30 +647,37 @@ async function runRestore(jobId, payload) {
     });
     extract.on('finish', resolve);
     extract.on('error', reject);
-    createReadStream(backupPath).pipe(createGunzip()).pipe(extract);
+    const source = createReadStream(backupPath);
+    source.on('error', reject);
+    const gunzip = createGunzip();
+    gunzip.on('error', reject);
+    source.pipe(gunzip).pipe(extract);
   });
 
-  await setProgress(jobId, 92, 'Fixing file ownership…');
+  setProgress(92, 'Fixing file ownership…');
   await fixOwnership(serverDir);
-  await setDone(jobId, {});
+  return { type: 'backup:restore' };
 }
 
-async function runCreate(jobId, payload) {
-  const { serverDir, destDir, filename, components, backupId } = payload;
+async function runCreate(dirs, job) {
+  assertComponents(job.components);
+  if (!isPlainName(job.filename)) throw new Error('Backup file name must be a plain file name');
+  const serverDir = await resolveServerDir(dirs.data, job.server);
+  const destDir = path.join(dirs.backup, job.server.id);
   await mkdir(destDir, { recursive: true });
-  const filePath = path.join(destDir, filename);
+  const filePath = path.join(destDir, job.filename);
 
-  await setProgress(jobId, 5, 'Building archive…');
+  setProgress(5, 'Building archive…');
   const pack = tar.pack();
   let fileCount = 0;
 
   const addAll = async () => {
-    for (const component of components) {
-      for (const rel of (COMPONENT_DIRS[component] ?? [])) {
-        await addDirectoryToTar(pack, path.join(serverDir, rel), rel, async () => {
+    for (const component of job.components) {
+      for (const rel of COMPONENT_DIRS[component]) {
+        await addToTar(pack, serverDir, rel.split('/'), () => {
           fileCount++;
           if (fileCount % 200 === 0) {
-            await setProgress(jobId, Math.min(85, 5 + Math.floor(fileCount / 20)), `Packing… (${fileCount} files)`);
+            setProgress(Math.min(85, 5 + Math.floor(fileCount / 20)), `Packing… (${fileCount} files)`);
           }
         });
       }
@@ -370,53 +691,52 @@ async function runCreate(jobId, payload) {
   ]);
 
   const archiveStat = await stat(filePath);
-  await Backup.findByIdAndUpdate(backupId, { status: 'completed', path: filePath, size: archiveStat.size });
-  await setDone(jobId, { backupId });
+  return {
+    type:     'backup:create',
+    location: locationOf(dirs.backup, filePath),
+    size:     archiveStat.size,
+  };
 }
 
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
+function readInput() {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => { text += chunk; });
+    process.stdin.on('end', () => resolve(text));
+    process.stdin.on('error', reject);
+  });
+}
+
+async function run(input) {
+  const { dirs, job } = JSON.parse(input) ?? {};
+  if (!job || typeof job !== 'object') throw new Error('No job given');
+  assertDirs(dirs);
+  const where = { data: path.resolve(dirs.data), backup: path.resolve(dirs.backup) };
+
+  if (job.type === 'backup:import')  return runImport(where, job);
+  if (job.type === 'backup:restore') return runRestore(where, job);
+  if (job.type === 'backup:create')  return runCreate(where, job);
+  throw new Error(`Unknown job type: ${job.type}`);
+}
+
 async function main() {
-  const jobId = process.argv[2];
-  if (!jobId) {
-    console.error('[backup-worker] Usage: node backup-worker.js <jobId>');
-    process.exit(1);
-  }
-
-  try { await connectMongo(); } catch (err) {
-    console.error('[backup-worker] MongoDB connection failed:', err);
-    process.exit(1);
-  }
-
-  let job;
+  let code = 0;
   try {
-    job = await AsyncJob.findById(jobId).lean();
-    if (!job) throw new Error(`Job ${jobId} not found in MongoDB`);
+    say({ t: 'result', result: await run(await readInput()) });
   } catch (err) {
-    console.error('[backup-worker] Failed to load job:', err);
-    process.exit(1);
+    say({ t: 'error', message: err?.message ?? String(err) });
+    code = 1;
   }
-
-  try {
-    const { type, payload } = job;
-    if      (type === 'backup:import')  await runImport(jobId, payload);
-    else if (type === 'backup:restore') await runRestore(jobId, payload);
-    else if (type === 'backup:create')  await runCreate(jobId, payload);
-    else throw new Error(`Unknown job type: ${type}`);
-
-    await mongoose.disconnect();
-    process.exit(0);
-  } catch (err) {
-    console.error(`[backup-worker] Job ${jobId} failed:`, err);
-    await setError(jobId, err).catch(() => {});
-    await mongoose.disconnect().catch(() => {});
-    process.exit(1);
-  }
+  // Leave once the last line is out; a pipe is written to asynchronously.
+  process.stdout.write('', () => process.exit(code));
 }
 
 // Run only when started as a script; the tests load this file for its helpers.
 if (require.main === module) main();
 
-module.exports = { sanitizeBackupFilename, isInsideDir };
+module.exports = { sanitizeBackupFilename, isInsideDir, isPlainName, resolveInside };

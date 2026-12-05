@@ -1,9 +1,9 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { getServer } from "@/lib/services/server.service";
-import { getDockerClient } from "@/lib/docker/orchestrator";
+import { hostFor } from "@/lib/hosts";
 import { canAccessServer } from "@/lib/services/server-access";
-import { followContainerLog, type LogFollower, type LogLine } from "@/lib/docker/log-follow";
+import type { LogLine, StreamHandle } from "@/host/types";
 import { sseResponse } from "@/lib/api/sse";
 
 export const dynamic = "force-dynamic";
@@ -92,13 +92,16 @@ export const GET = withAuth(async (req: NextRequest, { session, params }) => {
       }
     };
 
-    let follower: LogFollower;
+    let follower: StreamHandle;
     try {
-      const docker = await getDockerClient();
       // When the log ends (the server stopped, or crashed and was restarted)
       // the client is told and connects again: it then gets the end of the
       // log afresh, so nothing written in between is missing.
-      follower = await followContainerLog(docker, containerId, { tail }, { onLine, onEnd: finish });
+      follower = await hostFor(server).containers.followLogs(
+        containerId,
+        { tail },
+        { onLine, onEnd: finish },
+      );
     } catch (err) {
       finish(err instanceof Error ? err.message : "log unavailable");
       return;

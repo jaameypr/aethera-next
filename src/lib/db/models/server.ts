@@ -148,6 +148,11 @@ export interface IServer extends Document {
    * Auto-detected from the resolved MC version; can be overridden manually.
    */
   javaVersion?: string;
+  /**
+   * The host the server is on. No value means the local host: the machine
+   * the panel runs on.
+   */
+  host?: string;
   containerId?: string;
   containerStatus?: string;
   crash?: IServerCrash;
@@ -291,6 +296,7 @@ const ServerSchema = new Schema<IServer>(
     additionalMods: { type: [AdditionalModSchema], default: [] },
     excludedPackMods: { type: [ExcludedPackModSchema], default: [] },
     javaVersion: { type: String },
+    host: { type: String },
     containerId: { type: String },
     containerStatus: { type: String },
     crash: { type: ServerCrashSchema },

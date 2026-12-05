@@ -1,7 +1,6 @@
 import "server-only";
 
-import { streamMetrics, type ContainerMetrics } from "@pruefertit/docker-orchestrator";
-import { getDockerClient } from "@/lib/docker/orchestrator";
+import { getLocalHost, type Host } from "@/lib/hosts";
 
 /**
  * One Docker stats stream per container, shared by everyone watching it.
@@ -20,6 +19,13 @@ export interface MetricsFrame {
   ramUsed: number;
   ramLimit: number;
   ramPct: number;
+}
+
+/** One sample of a container's use of CPU and memory. */
+export interface MetricsSample {
+  timestamp: Date;
+  cpu: { percent: number; cores: number };
+  memory: { usedBytes: number; limitBytes: number; percent: number };
 }
 
 export interface MetricsSubscriber {
@@ -50,7 +56,7 @@ const hubs = (registry.__aetheraMetricsHubs ??= new Map<string, Hub>());
  * measurement: Docker keeps sending empty samples while a container is down
  * (stopped, or between a crash and its restart).
  */
-export function toFrame(metrics: ContainerMetrics, cpuLimit?: number): MetricsFrame | null {
+export function toFrame(metrics: MetricsSample, cpuLimit?: number): MetricsFrame | null {
   const { percent, cores } = metrics.cpu;
   const { usedBytes, limitBytes } = metrics.memory;
   if (!Number.isFinite(percent) || !Number.isFinite(usedBytes) || !(limitBytes > 0)) {
@@ -82,7 +88,7 @@ function end(containerId: string, hub: Hub, reason: string): void {
   hub.subscribers.clear();
 }
 
-function open(containerId: string, cpuLimit?: number): Hub {
+function open(containerId: string, cpuLimit: number | undefined, host: Host): Hub {
   const hub: Hub = {
     history: [],
     subscribers: new Set(),
@@ -94,30 +100,32 @@ function open(containerId: string, cpuLimit?: number): Hub {
 
   void (async () => {
     try {
-      const docker = await getDockerClient();
-      const stream = await streamMetrics(docker, containerId);
+      const stream = await host.containers.followMetrics(containerId, {
+        onMetrics: (metrics) => {
+          const frame = toFrame(
+            { timestamp: new Date(metrics.time), cpu: metrics.cpu, memory: metrics.memory },
+            cpuLimit,
+          );
+          if (!frame) return;
+
+          hub.history.push(frame);
+          if (hub.history.length > HISTORY_MAX) hub.history.shift();
+          for (const subscriber of [...hub.subscribers]) subscriber.onFrame(frame);
+        },
+        onError: (err) => {
+          hub.stop = null; // the stream is already broken; nothing to stop
+          end(containerId, hub, err instanceof Error ? err.message : "metrics stream failed");
+        },
+        onEnd: () => {
+          hub.stop = null;
+          end(containerId, hub, "container is gone");
+        },
+      });
       if (hub.ended) {
         stream.stop();
         return;
       }
       hub.stop = () => stream.stop();
-
-      stream.on("data", (metrics) => {
-        const frame = toFrame(metrics, cpuLimit);
-        if (!frame) return;
-
-        hub.history.push(frame);
-        if (hub.history.length > HISTORY_MAX) hub.history.shift();
-        for (const subscriber of [...hub.subscribers]) subscriber.onFrame(frame);
-      });
-      stream.on("error", (err) => {
-        hub.stop = null; // the stream is already broken; nothing to stop
-        end(containerId, hub, err instanceof Error ? err.message : "metrics stream failed");
-      });
-      stream.on("end", () => {
-        hub.stop = null;
-        end(containerId, hub, "container is gone");
-      });
     } catch (err) {
       end(containerId, hub, err instanceof Error ? err.message : "metrics unavailable");
     }
@@ -131,13 +139,15 @@ function open(containerId: string, cpuLimit?: number): Hub {
  * far (oldest first) and a function to stop receiving.
  *
  * @param cpuLimit CPU cores the server is limited to, if it is limited
+ * @param host the host the container is on
  */
 export function subscribeMetrics(
   containerId: string,
   subscriber: MetricsSubscriber,
   cpuLimit?: number,
+  host: Host = getLocalHost(),
 ): { history: MetricsFrame[]; unsubscribe: () => void } {
-  const hub = hubs.get(containerId) ?? open(containerId, cpuLimit);
+  const hub = hubs.get(containerId) ?? open(containerId, cpuLimit, host);
 
   if (hub.linger) {
     clearTimeout(hub.linger);

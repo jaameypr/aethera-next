@@ -2,8 +2,8 @@ import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer, type IServerCrash } from "@/lib/db/models/server";
-import { getDockerClient } from "@/lib/docker/orchestrator";
-import { subscribeEvents, stopContainer } from "@pruefertit/docker-orchestrator";
+import { nextCrash } from "@/host/rules/crash";
+import { getLocalHost, hostFor } from "@/lib/hosts";
 import {
   sendServerEventToDiscordModule,
   type DiscordServerEventType,
@@ -203,20 +203,28 @@ async function handleDie(event: ContainerEvent): Promise<void> {
 
   const previous = server.crash;
   const at = event.timestamp;
-  const inStreak =
-    !!previous &&
-    !previous.halted &&
-    at.getTime() - new Date(previous.lastAt).getTime() <= CRASH_STREAK_GAP_MS;
+  const { streak, halt } = nextCrash(
+    previous
+      ? {
+          count: previous.count,
+          firstAt: new Date(previous.firstAt).getTime(),
+          lastAt: new Date(previous.lastAt).getTime(),
+          lastExitCode: previous.lastExitCode,
+          halted: previous.halted,
+        }
+      : null,
+    { exitCode, at: at.getTime() },
+  );
 
   const crash: IServerCrash = {
-    count: inStreak ? previous.count + 1 : 1,
-    firstAt: inStreak ? previous.firstAt : at,
+    count: streak.count,
+    firstAt: new Date(streak.firstAt),
     lastAt: at,
     lastExitCode: exitCode,
   };
   const what = outOfMemory ? "ran out of memory" : "crashed";
 
-  if (crash.count >= CRASH_LOOP_LIMIT) {
+  if (halt) {
     await haltCrashLoop(server, containerId, crash, describeExit(exitCode, outOfMemory), what);
     return;
   }
@@ -260,8 +268,7 @@ async function stopForGood(
     if (!claimed) return;
 
     try {
-      const docker = await getDockerClient();
-      await stopContainer(docker, containerId, STOP_TIMEOUT_SECONDS);
+      await hostFor(server).containers.stop(containerId, STOP_TIMEOUT_SECONDS);
     } catch (err) {
       const code = (err as { code?: string } | null)?.code;
       if (!isContainerNotFound(err) && code !== "CONTAINER_ALREADY_STOPPED") {
@@ -408,15 +415,20 @@ export async function startEventListener(): Promise<void> {
 
   async function connect(): Promise<void> {
     try {
-      const docker = await getDockerClient();
-
       // One subscription for the lifetime of the process: it reconnects by
-      // itself when the stream drops. Subscribing again on "error" would add
+      // itself when the stream drops. Subscribing again on an error would add
       // a second stream, and every event would be handled twice.
-      const subscription = await subscribeEvents(docker, { type: "container" });
-      subscription.on("event", (event: ContainerEvent) => enqueue(event));
-      subscription.on("error", (err: unknown) => {
-        console.warn("[event-listener] Docker event stream error (reconnecting):", err);
+      await getLocalHost().containers.watchEvents({
+        onEvent: (event) =>
+          enqueue({
+            action: event.action,
+            actor: { id: event.containerId, attributes: event.attributes },
+            timestamp: new Date(event.time),
+            ...(event.timeNano !== undefined ? { raw: { timeNano: event.timeNano } } : {}),
+          }),
+        onError: (err) => {
+          console.warn("[event-listener] Docker event stream error (reconnecting):", err);
+        },
       });
 
       if (reportedDown) console.info("[event-listener] Docker is reachable again");
