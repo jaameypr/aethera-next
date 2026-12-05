@@ -1,8 +1,8 @@
-import { lstat, mkdir, stat, readdir, rename } from "node:fs/promises";
+import { mkdir, stat, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
-import { removeInside } from "./contained-file";
+import { removeInside, sizeInside } from "./contained-file";
 
 // ---------------------------------------------------------------------------
 // Base directories (resolved to absolute paths)
@@ -114,37 +114,5 @@ export async function getServerDirSize(
   identifier: string,
   mayUseOlder: OlderFolderCheck = never,
 ): Promise<number> {
-  return sumDirSize(await resolveServerDataPath(projectKey, identifier, mayUseOlder));
-}
-
-// ---------------------------------------------------------------------------
-// Internal utilities
-// ---------------------------------------------------------------------------
-
-async function sumDirSize(dir: string): Promise<number> {
-  let total = 0;
-
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return 0;
-  }
-
-  for (const entry of entries) {
-    const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      total += await sumDirSize(fullPath);
-    } else {
-      try {
-        // Of the name itself: a link in a server's folder may point anywhere.
-        const s = await lstat(fullPath);
-        total += s.size;
-      } catch {
-        // file may have been removed between readdir and stat
-      }
-    }
-  }
-
-  return total;
+  return sizeInside(await resolveServerDataPath(projectKey, identifier, mayUseOlder));
 }

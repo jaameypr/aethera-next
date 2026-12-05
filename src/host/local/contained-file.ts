@@ -56,9 +56,31 @@ const NOCTTY = constants.O_NOCTTY ?? 0;
 
 const PROC_FD = "/proc/self/fd";
 
+export type FileAccessMode = "anchored" | "named" | "refused";
+
+/**
+ * How folders are reached: through open handles on Linux; by name, with the
+ * checks described above, on Windows and macOS (development only). Linux
+ * without /proc/self/fd or the open flags is refused rather than reached by
+ * name: there the panel is in production.
+ */
+export function fileAccessMode(
+  platform: string,
+  hasProcFd: boolean,
+  hasFlags: boolean,
+): FileAccessMode {
+  if (platform === "linux") return hasProcFd && hasFlags ? "anchored" : "refused";
+  return "named";
+}
+
+const MODE = fileAccessMode(
+  process.platform,
+  existsSync(PROC_FD),
+  NOFOLLOW !== 0 && DIRECTORY !== 0,
+);
+
 /** Whether an open folder can be named through its handle (see above). */
-const ANCHORED =
-  process.platform === "linux" && NOFOLLOW !== 0 && DIRECTORY !== 0 && existsSync(PROC_FD);
+const ANCHORED = MODE === "anchored";
 
 function codeOf(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | null)?.code;
@@ -261,6 +283,11 @@ async function enterFolder(
   segments: readonly string[],
   options: EnterOptions = {},
 ): Promise<Folder | null> {
+  if (MODE === "refused") {
+    throw new Error(
+      "This Linux system has no /proc/self/fd: the host does not reach a server's files without it",
+    );
+  }
   // The server's folder itself is the panel's to create.
   if (options.create) await mkdir(root, { recursive: true });
   const base = await realRoot(root);
@@ -854,6 +881,50 @@ export async function* walkInside(
     yield { segments: child, kind: entry.kind };
     if (entry.kind === "folder") yield* walkInside(root, child);
   }
+}
+
+/**
+ * Bytes of the plain files below `root`, each folder entered through its
+ * handle. A link counts as nothing, and nothing behind it is looked at. 0 if
+ * there is no such folder.
+ */
+export async function sizeInside(root: string): Promise<number> {
+  const folder = await enterFolder(root, []).catch(() => null);
+  if (!folder) return 0;
+  try {
+    return await sizeOf(folder);
+  } finally {
+    await folder.close();
+  }
+}
+
+async function sizeOf(folder: Folder): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(folder.self);
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const name of names) {
+    const stats = await lstatOrNull(folder.at(name)).catch(() => null);
+    if (!stats) continue;
+    if (stats.isFile()) {
+      total += stats.size;
+    } else if (stats.isDirectory()) {
+      const child = await (ANCHORED
+        ? enterAnchored(folder, name, {})
+        : enterNamed(folder, name, {})
+      ).catch(() => null);
+      if (!child) continue;
+      try {
+        total += await sizeOf(child);
+      } finally {
+        await child.close();
+      }
+    }
+  }
+  return total;
 }
 
 // ---------------------------------------------------------------------------
