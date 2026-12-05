@@ -461,3 +461,39 @@ export interface Host {
   backups: HostBackups;
   system: HostSystem;
 }
+
+// ---------------------------------------------------------------------------
+// The panel's own store
+// ---------------------------------------------------------------------------
+
+/**
+ * What the panel keeps on its own machine without it belonging to a server:
+ * the files users upload, and modpack files on their way into a new server.
+ *
+ * It is not part of a host, a node has neither. It is host code all the same,
+ * because it is code that reads and writes a directory of the machine.
+ */
+export interface PanelStore {
+  /** Files users uploaded, each under one plain file name. */
+  uploads: {
+    /** Stores a file, in place of what was there under that name. */
+    save(name: string, data: Uint8Array): Promise<void>;
+    /** Fails with NOT_FOUND if there is no such file. */
+    open(name: string): Promise<ReadableStream<Uint8Array>>;
+    /** Removing what is gone is fine. */
+    remove(name: string): Promise<void>;
+  };
+  /** Modpack files, each under the id of its upload (a UUID). */
+  packs: {
+    /** One piece of a file. Piece 0 starts the file anew, the others are added to its end. */
+    stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<void>;
+    /** The file as far as it has arrived, or null if there is none. */
+    readStaged(uploadId: string): Promise<Uint8Array | null>;
+    /** Keeps a file that has arrived until a server takes it. */
+    keep(uploadId: string): Promise<void>;
+    /** A kept file, or null if there is none. */
+    read(uploadId: string): Promise<Uint8Array | null>;
+    /** Removing what is gone is fine. */
+    remove(uploadId: string): Promise<void>;
+  };
+}

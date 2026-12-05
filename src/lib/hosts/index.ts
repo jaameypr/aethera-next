@@ -4,9 +4,9 @@ import path from "node:path";
 import * as orchestrator from "@/lib/docker/orchestrator";
 import * as storage from "@/lib/docker/storage";
 import { HostError } from "@/host/errors";
-import { isInsideDir } from "@/host/paths";
-import { createLocalHost, LOCAL_HOST_ID } from "@/host/local";
-import type { Host, ServerRef } from "@/host/types";
+import { assertPlainName, isInsideDir } from "@/host/paths";
+import { createLocalHost, createPanelStore, LOCAL_HOST_ID } from "@/host/local";
+import type { Host, PanelStore, ServerRef } from "@/host/types";
 
 /**
  * Where the panel gets its hosts from.
@@ -102,4 +102,42 @@ export function backupLocation(backup: { path: string }): string {
     throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_BACKUPS);
   }
   return path.relative(dir, file).split(path.sep).join("/");
+}
+
+// ---------------------------------------------------------------------------
+// The panel's own store
+//
+// What the panel keeps on its own machine without it belonging to a server.
+// The record of an upload keeps what it always kept, the full path of the
+// file; the store names a file by its name alone. The two are converted here.
+// ---------------------------------------------------------------------------
+
+let store: PanelStore | null = null;
+
+/** User uploads, and modpack files on their way into a new server. */
+export function panelStore(): PanelStore {
+  return (store ??= createPanelStore({ storage }));
+}
+
+const OUTSIDE_UPLOADS = "File path is outside the upload directory";
+
+function localUploadDir(): string {
+  return path.resolve(storage.getUploadDir());
+}
+
+/** The path the record of an upload stores for its file. */
+export function localUploadPath(name: string): string {
+  return path.join(localUploadDir(), assertPlainName(name));
+}
+
+/**
+ * The file of an upload as the store names it. Refuses a record whose path is
+ * not a file directly in the upload directory.
+ */
+export function uploadName(file: { storagePath: string }): string {
+  const resolved = path.resolve(file.storagePath);
+  if (!path.isAbsolute(file.storagePath) || path.dirname(resolved) !== localUploadDir()) {
+    throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_UPLOADS);
+  }
+  return assertPlainName(path.basename(resolved));
 }

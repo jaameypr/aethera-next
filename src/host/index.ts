@@ -18,4 +18,10 @@ export {
 export { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS, nextCrash, type CrashStreak } from "./rules/crash";
 export { HOST_BOOT_WINDOW_SECONDS, hostJustBooted } from "./rules/boot";
 export { CONFIG_LABEL, fingerprintConfig } from "./rules/fingerprint";
-export { createLocalHost, LOCAL_HOST_ID, type LocalHostDeps } from "./local";
+export {
+  createLocalHost,
+  createPanelStore,
+  LOCAL_HOST_ID,
+  type LocalHostDeps,
+  type PanelStoreDeps,
+} from "./local";

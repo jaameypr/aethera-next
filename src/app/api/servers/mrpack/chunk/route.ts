@@ -1,13 +1,7 @@
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { badRequest, errorResponse } from "@/lib/api/errors";
-import { getDataDir } from "@/lib/docker/storage";
-
-function getMrpackTempDir(): string {
-  return path.join(getDataDir(), ".mrpack-uploads");
-}
+import { panelStore } from "@/lib/hosts";
 
 /**
  * Receives one chunk of an .mrpack file upload.
@@ -23,17 +17,8 @@ export const POST = withAuth(async (req: NextRequest) => {
       throw badRequest("Valid X-Upload-Id header required");
     }
 
-    const tempDir = getMrpackTempDir();
-    await mkdir(tempDir, { recursive: true });
-
-    const tempPath = path.join(tempDir, `upload-${uploadId}.tmp`);
-    const chunk = Buffer.from(await req.arrayBuffer());
-
-    if (chunkIndex === 0) {
-      await writeFile(tempPath, chunk);
-    } else {
-      await appendFile(tempPath, chunk);
-    }
+    const chunk = new Uint8Array(await req.arrayBuffer());
+    await panelStore().packs.stageChunk(uploadId, chunkIndex, chunk);
 
     return Response.json({ ok: true, chunk: chunkIndex, received: chunk.length });
   } catch (error) {

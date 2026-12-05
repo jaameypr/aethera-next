@@ -9,6 +9,7 @@ import { createLocalServerDir, createLocalSystem } from "./system";
 import { createLocalTextFiles } from "./text-files";
 
 export type { LocalHostDeps };
+export { createPanelStore, type PanelStoreDeps } from "./panel-store";
 
 /** The id of the host that is the machine this program runs on. */
 export const LOCAL_HOST_ID = "local";

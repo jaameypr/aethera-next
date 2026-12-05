@@ -3,7 +3,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 
 // A user's own uploads, on a throwaway upload directory.
 
@@ -114,5 +114,47 @@ describe("a user's uploads", () => {
     await expect(
       svc.deleteUserFile(new mongoose.Types.ObjectId().toString()),
     ).resolves.toBeUndefined();
+  });
+
+  it.each(["../escaped.txt", "../../escaped.txt", "a/b.txt", "..", "/etc/escaped.txt"])(
+    "are refused under the file name %j, which is not a plain name",
+    async (name) => {
+      await expect(svc.uploadUserFile(new File(["evil"], name), "a", USER)).rejects.toThrow(
+        "must be a plain file name",
+      );
+
+      expect(await exists(path.join(root, "escaped.txt"))).toBe(false);
+      expect(await exists(path.join(uploadDir, "escaped.txt"))).toBe(false);
+      expect(await exists(path.join(uploadDir, "b.txt"))).toBe(false);
+      expect(await UserFileModel.countDocuments()).toBe(0);
+    },
+  );
+
+  it("are read back as they were stored", async () => {
+    const doc = await svc.uploadUserFile(new File(["world-bytes"], "world.zip"), "a", USER);
+
+    const stream = await svc.openUserFile(doc);
+
+    expect(await new Response(stream).text()).toBe("world-bytes");
+  });
+
+  it("are not read, and not deleted, where a record points outside the upload folder", async () => {
+    const outside = path.join(root, "outside.txt");
+    await writeFile(outside, "not an upload");
+    const doc = await UserFileModel.create({
+      identifier: "outside",
+      originalFilename: "outside.txt",
+      storagePath: outside,
+      mimeType: "text/plain",
+      sizeBytes: 13,
+      userId: USER,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    await expect(svc.openUserFile(doc)).rejects.toThrow("outside the upload directory");
+    await svc.deleteUserFile(String(doc._id));
+
+    expect(await readFile(outside, "utf-8")).toBe("not an upload");
+    expect(await svc.getUserFile(String(doc._id))).toBeNull();
   });
 });

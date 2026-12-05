@@ -1,7 +1,5 @@
 import "server-only";
 
-import { copyFile, unlink } from "node:fs/promises";
-import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
@@ -14,7 +12,7 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
-import { fingerprintDataDir, getLocalHost, hostFor, serverRef } from "@/lib/hosts";
+import { fingerprintDataDir, getLocalHost, hostFor, panelStore, serverRef } from "@/lib/hosts";
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
@@ -22,7 +20,6 @@ import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-op
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
-import { getServerDataPath } from "@/lib/docker/storage";
 
 import type { ServerType, PackSource } from "@/lib/config/server-types";
 import type { IPackReference } from "@/lib/db/models/server";
@@ -183,15 +180,18 @@ export async function createServer(
 
   await hostFor(server).serverDir.ensure(serverRef(server));
 
-  // If an .mrpack was uploaded via the wizard, move it into /data so the
-  // itzg image can find it at MODRINTH_MODPACK=/data/pack.mrpack
+  // If an .mrpack was uploaded via the wizard, hand it to the server's host
+  // so the itzg image can find it at MODRINTH_MODPACK=/data/pack.mrpack.
+  // The id is what the sender says it is: the store takes nothing but the id
+  // of an upload.
   if (data.packReference?.mrpackUploadId) {
     try {
-      const { getMrpackPackPath } = await import("@/app/api/servers/mrpack/process/route");
-      const src = getMrpackPackPath(data.packReference.mrpackUploadId);
-      const dest = path.join(getServerDataPath(server.projectKey, server.identifier), "pack.mrpack");
-      await copyFile(src, dest);
-      unlink(src).catch(() => {});
+      const uploadId = data.packReference.mrpackUploadId;
+      const packs = panelStore().packs;
+      const pack = await packs.read(uploadId);
+      if (!pack) throw new Error(`No uploaded .mrpack file with the id ${uploadId}`);
+      await hostFor(server).files.upload(serverRef(server), "pack.mrpack", pack);
+      await packs.remove(uploadId).catch(() => {});
     } catch (err) {
       console.warn("[createServer] Could not copy .mrpack file:", err);
     }
