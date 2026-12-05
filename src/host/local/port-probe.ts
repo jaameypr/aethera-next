@@ -28,6 +28,20 @@ const DEFAULT_COMMAND: readonly string[] = ["node", "-e", "0"];
 /** A start takes well under a second. After this long, Docker is not answering. */
 const DEFAULT_TIMEOUT_MS = 20_000;
 
+/** How long a single Docker call of the port check may take. */
+export const DOCKER_CALL_MS = 5_000;
+
+/** `work`, or a rejection once `ms` have passed without an answer. */
+export function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not answer within ${ms / 1000} s`)), ms);
+    timer.unref?.();
+  });
+  work.catch(() => {});
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 /** How Docker says that a port could not be published because it is in use. */
 const IN_USE = [
   // Another container has it.
@@ -89,8 +103,10 @@ export async function publishProbe(
 
   const discard = async () => {
     // Docker removes it by itself, also after a failed start. This is for
-    // the case that it did not.
-    await container?.remove({ force: true }).catch(() => {});
+    // the case that it did not. A Docker that does not answer does not hold
+    // up the check's answer.
+    if (!container) return;
+    await within(container.remove({ force: true }), DOCKER_CALL_MS, "Docker").catch(() => {});
   };
 
   const work = (async (): Promise<ProbeAnswer> => {

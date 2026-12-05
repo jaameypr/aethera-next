@@ -31,6 +31,12 @@ export interface PortQuestion {
   exceptServerId?: string;
   /** The server's own container, whose use of the port does not count on the host. */
   ignoreContainerId?: string;
+  /**
+   * Asks the host only what it knows without trying the port (Docker's list
+   * of containers): for a page that checks while the user types. The create
+   * and the change of a port ask in full.
+   */
+  quick?: boolean;
 }
 
 export interface PortUse {
@@ -54,7 +60,7 @@ function assertPorts(ports: readonly unknown[]): asserts ports is readonly numbe
 
 /** Who has one of the ports on the host, or null if all of them are free. */
 export async function findPortUse(question: PortQuestion): Promise<PortUse | null> {
-  const { ports, host, exceptServerId, ignoreContainerId } = question;
+  const { ports, host, exceptServerId, ignoreContainerId, quick } = question;
   assertPorts(ports);
   if (ports.length === 0) return null;
   await connectDB();
@@ -74,7 +80,7 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
 
   const onHost = hostFor({ host });
   for (const port of ports) {
-    const answer = await onHost.ports.check(port, { ignoreContainerId });
+    const answer = await onHost.ports.check(port, { ignoreContainerId, quick });
     // "unknown": the host could not be asked. That says nothing about the
     // port; the start of the container will.
     if (answer.status === "taken") return { port, by: answer.by };

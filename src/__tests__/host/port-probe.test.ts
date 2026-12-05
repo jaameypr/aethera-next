@@ -291,6 +291,75 @@ describe("a port that Docker is asked to publish for a moment", () => {
   });
 });
 
+describe("a quick check (the create page's, while typing)", () => {
+  it("asks Docker's container list only, and starts no container", async () => {
+    const { host, docker } = setup();
+    pkg.listContainers.mockResolvedValue([published(OTHER_ID, "/other", 25570)]);
+
+    const answers = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => host.ports.check(25500 + i, { quick: true })),
+    );
+
+    expect(answers.every((a) => a.status === "unknown")).toBe(true);
+    expect(await host.ports.check(25570, { quick: true })).toEqual({
+      status: "taken",
+      by: "container",
+      container: "/other",
+    });
+    expect(docker.createContainer).not.toHaveBeenCalled();
+    expect(pkg.checkPortAvailable).not.toHaveBeenCalled();
+  });
+});
+
+describe("many checks at once", () => {
+  it("probe one after the other up to a limit; beyond it the answer is unknown", async () => {
+    const { host, docker, probe } = setup();
+    const started = deferred();
+    probe.start.mockImplementationOnce(() => started.promise);
+
+    const answers = Promise.all(Array.from({ length: 30 }, (_, i) => host.ports.check(26000 + i)));
+    await vi.waitFor(() => expect(docker.createContainer).toHaveBeenCalledTimes(1));
+    started.resolve();
+    const all = await answers;
+
+    expect(all.filter((a) => a.status === "unknown").length).toBeGreaterThan(0);
+    expect(docker.createContainer.mock.calls.length).toBeLessThanOrEqual(9);
+  });
+});
+
+describe("a Docker that does not answer", () => {
+  it("gives the port check an answer after five seconds: unknown", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host } = setup();
+      pkg.listContainers.mockReturnValue(new Promise(() => {}));
+      pkg.checkPortAvailable.mockResolvedValue(true);
+
+      const answer = host.ports.check(25565);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(await answer).toMatchObject({ status: "unknown" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up looking for the panel's own image after five seconds: unknown", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, docker } = setup(() => new Promise(() => {}));
+
+      const answer = host.ports.check(25565);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(await answer).toMatchObject({ status: "unknown" });
+      expect(docker.createContainer).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("a program that does not run in a container", () => {
   it("listens on the port itself: it sees the host's ports, and has no image to use", async () => {
     const { host, docker } = setup(async () => null);

@@ -1282,11 +1282,13 @@ export async function sendConsoleCommand(
 }
 
 /**
- * Whether a new server could have this port: the same check that creating
- * the server makes (see port-check.service).
+ * Whether a new server could have this port, as far as the database and
+ * Docker's list of containers say: the create page's check while the user
+ * types. It starts nothing on the host; creating the server asks in full
+ * (see port-check.service).
  */
 export async function isPortAvailable(port: number): Promise<boolean> {
-  return (await findPortUse({ ports: [port] })) === null;
+  return (await findPortUse({ ports: [port], quick: true })) === null;
 }
 
 export async function getRamRemaining(): Promise<{

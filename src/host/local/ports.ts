@@ -1,6 +1,12 @@
 import { checkPortAvailable, listContainers } from "@pruefertit/docker-orchestrator";
 import type { LocalHostDeps } from "./deps";
-import { createOwnImageProbe, PROBE_NAME_PREFIX, publishProbe } from "./port-probe";
+import {
+  createOwnImageProbe,
+  DOCKER_CALL_MS,
+  PROBE_NAME_PREFIX,
+  publishProbe,
+  within,
+} from "./port-probe";
 import type { HostPorts, PortCheck } from "../types";
 
 /**
@@ -18,9 +24,18 @@ import type { HostPorts, PortCheck } from "../types";
  *      Inside a container the test would see that container's ports only,
  *      so it is not used there.
  *
+ * A quick check (the create page's, while the user types) stops after step
+ * 1: it starts no container, and a port nothing in the list has is "unknown".
+ *
+ * Every Docker call has a time limit (DOCKER_CALL_MS); a Docker that does not
+ * answer makes the answer "unknown", which blocks nothing. Probes run one
+ * after the other, and at most MAX_PROBES_WAITING wait: beyond that the
+ * answer is "unknown" too.
+ *
  * Between any check and the start of the container the port can still be
  * taken: this is a check, not a reservation.
  */
+const MAX_PROBES_WAITING = 8;
 export function createLocalPorts(deps: LocalHostDeps): HostPorts {
   const ownImageProbe = createOwnImageProbe();
   const probe = () => deps.portProbe ?? ownImageProbe;
@@ -28,6 +43,7 @@ export function createLocalPorts(deps: LocalHostDeps): HostPorts {
   // One probe at a time: two of them for the same port would find each
   // other's container on it.
   let queue: Promise<unknown> = Promise.resolve();
+  let waiting = 0;
   function oneAfterTheOther<T>(work: () => Promise<T>): Promise<T> {
     const result = queue.then(work, work);
     queue = result.catch(() => {});
@@ -43,16 +59,15 @@ export function createLocalPorts(deps: LocalHostDeps): HostPorts {
       let client: Awaited<ReturnType<LocalHostDeps["docker"]["getDockerClient"]>>;
       let containers: Awaited<ReturnType<typeof listContainers>>;
       try {
-        client = await deps.docker.getDockerClient();
-        containers = await listContainers(client, true);
+        client = await within(deps.docker.getDockerClient(), DOCKER_CALL_MS, "Docker");
+        containers = await within(listContainers(client, true), DOCKER_CALL_MS, "Docker");
       } catch (err) {
+        const reason = err instanceof Error ? err.message : "Docker could not be asked";
+        if (options?.quick) return { status: "unknown", reason };
         // Docker cannot be asked at all. What this process can still see for
         // itself counts; everything else is not known.
         if (!(await checkPortAvailable(port))) return { status: "taken", by: "listener" };
-        return {
-          status: "unknown",
-          reason: err instanceof Error ? err.message : "Docker could not be asked",
-        };
+        return { status: "unknown", reason };
       }
 
       const prefix = probe().namePrefix ?? PROBE_NAME_PREFIX;
@@ -74,9 +89,13 @@ export function createLocalPorts(deps: LocalHostDeps): HostPorts {
         return { status: "free" };
       }
 
+      if (options?.quick) {
+        return { status: "unknown", reason: "Only Docker's list of containers was asked" };
+      }
+
       let image: string | null;
       try {
-        image = await probe().image(client);
+        image = await within(probe().image(client), DOCKER_CALL_MS, "Docker");
       } catch (err) {
         return {
           status: "unknown",
@@ -90,14 +109,23 @@ export function createLocalPorts(deps: LocalHostDeps): HostPorts {
           : { status: "taken", by: "listener" };
       }
 
+      if (waiting >= MAX_PROBES_WAITING) {
+        return { status: "unknown", reason: "Too many port checks at once" };
+      }
       const usable = image;
-      const answer = await oneAfterTheOther(() =>
-        publishProbe(client, port, {
-          image: usable,
-          command: probe().command,
-          namePrefix: prefix,
-        }),
-      );
+      waiting++;
+      let answer;
+      try {
+        answer = await oneAfterTheOther(() =>
+          publishProbe(client, port, {
+            image: usable,
+            command: probe().command,
+            namePrefix: prefix,
+          }),
+        );
+      } finally {
+        waiting--;
+      }
       // Docker does not say who has it, only that it is not a container of
       // the list above: something of the host.
       return answer.status === "taken" ? { status: "taken", by: "listener" } : answer;

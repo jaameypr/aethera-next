@@ -208,7 +208,7 @@ export interface HostPorts {
    * @param options.ignoreContainerId a container whose own use of the port
    *   does not count (the server's own, when its settings are saved again)
    */
-  check(port: number, options?: { ignoreContainerId?: string }): Promise<PortCheck>;
+  check(port: number, options?: { ignoreContainerId?: string; quick?: boolean }): Promise<PortCheck>;
 }
 
 // ---------------------------------------------------------------------------

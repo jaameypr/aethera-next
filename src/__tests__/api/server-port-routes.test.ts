@@ -296,16 +296,30 @@ describe("PATCH /api/servers/[id]", () => {
 });
 
 describe("the port check of the create page", () => {
-  it("says the same as creating the server would", async () => {
+  it("says what the database and Docker's container list say; the create asks the host itself", async () => {
     const { checkPortAction } = await import("@/app/(app)/actions/servers");
     await existing({ port: 25565, rconPort: 25575 });
     containers = [publishing(25580)];
     listening = [25590];
 
-    expect(await checkPortAction({ port: 25565 })).toBe(false);
-    expect(await checkPortAction({ port: 25575 })).toBe(false);
-    expect(await checkPortAction({ port: 25580 })).toBe(false);
-    expect(await checkPortAction({ port: 25590 })).toBe(false);
-    expect(await checkPortAction({ port: 25600 })).toBe(true);
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25565 })).toBe(false);
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25575 })).toBe(false);
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25580 })).toBe(false);
+    // A program of the host is seen by the create, not while typing.
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25590 })).toBe(true);
+    expect((await create({ port: 25590 })).status).toBe(409);
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25600 })).toBe(true);
+  });
+
+  it("answers only someone who may create a server in the project", async () => {
+    const { checkPortAction } = await import("@/app/(app)/actions/servers");
+    const stranger = new mongoose.Types.ObjectId().toString();
+    currentUser = stranger;
+    try {
+      await expect(checkPortAction({ projectKey: PROJECT_KEY, port: 25600 })).rejects.toThrow();
+      await expect(checkPortAction({ projectKey: "no-such-project", port: 25600 })).rejects.toThrow();
+    } finally {
+      currentUser = OWNER;
+    }
   });
 });
