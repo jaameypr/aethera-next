@@ -61,7 +61,6 @@ function setup() {
     ensureServerDir: vi.fn().mockResolvedValue(undefined),
     deleteServerDir: vi.fn().mockResolvedValue(undefined),
     getServerDirSize: vi.fn().mockResolvedValue(4096),
-    listServerFiles: vi.fn(),
   };
   const host = createLocalHost({
     docker: {

@@ -1,15 +1,7 @@
-import { mkdir, rm, stat, readdir, rename } from "node:fs/promises";
+import { lstat, mkdir, rm, stat, readdir, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
-
-export interface FileEntry {
-  name: string;
-  path: string;
-  size: number;
-  isDirectory: boolean;
-  modifiedAt: Date;
-}
 
 // ---------------------------------------------------------------------------
 // Base directories (resolved to absolute paths)
@@ -83,16 +75,6 @@ export async function getServerDirSize(projectKey: string, identifier: string): 
   return sumDirSize(await resolveServerDataPath(projectKey, identifier));
 }
 
-export async function listServerFiles(
-  projectKey: string,
-  identifier: string,
-  subpath?: string,
-): Promise<FileEntry[]> {
-  const base = await resolveServerDataPath(projectKey, identifier);
-  const target = subpath ? path.resolve(base, subpath) : base;
-  return collectFiles(target, base);
-}
-
 // ---------------------------------------------------------------------------
 // Internal utilities
 // ---------------------------------------------------------------------------
@@ -113,7 +95,8 @@ async function sumDirSize(dir: string): Promise<number> {
       total += await sumDirSize(fullPath);
     } else {
       try {
-        const s = await stat(fullPath);
+        // Of the name itself: a link in a server's folder may point anywhere.
+        const s = await lstat(fullPath);
         total += s.size;
       } catch {
         // file may have been removed between readdir and stat
@@ -122,42 +105,4 @@ async function sumDirSize(dir: string): Promise<number> {
   }
 
   return total;
-}
-
-async function collectFiles(
-  dir: string,
-  baseDir: string,
-): Promise<FileEntry[]> {
-  const results: FileEntry[] = [];
-
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return results;
-  }
-
-  for (const entry of entries) {
-    const fullPath = path.join(dir, entry.name);
-    try {
-      const s = await stat(fullPath);
-      const relativePath = path.relative(baseDir, fullPath);
-
-      results.push({
-        name: entry.name,
-        path: relativePath,
-        size: s.size,
-        isDirectory: entry.isDirectory(),
-        modifiedAt: s.mtime,
-      });
-
-      if (entry.isDirectory()) {
-        results.push(...(await collectFiles(fullPath, baseDir)));
-      }
-    } catch {
-      // entry disappeared between readdir and stat
-    }
-  }
-
-  return results;
 }
