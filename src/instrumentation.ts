@@ -15,6 +15,14 @@ export async function register() {
       console.error("[instrumentation] resetStuckJobs failed:", error);
     }
 
+    // Backups whose file is not in the backup folder (it was moved): said once.
+    try {
+      const { reportBackupsOutsideFolder } = await import("@/lib/services/backup.service");
+      await reportBackupsOutsideFolder();
+    } catch (error) {
+      console.error("[instrumentation] reportBackupsOutsideFolder failed:", error);
+    }
+
     // Uploads that never finished: removed after a day, now and daily.
     try {
       const { scheduleStagedUploadSweep } = await import("@/lib/services/staged-uploads");

@@ -32,7 +32,13 @@ export const DELETE = withAuth(
       await assertServerPermission(server, session.userId, "server.backups");
       await assertBackupBelongsToServer(params.backupId, params.id);
 
-      await deleteBackup(params.backupId);
+      const deleted = await deleteBackup(params.backupId);
+      if (deleted?.fileLeftInPlace) {
+        return Response.json({
+          fileLeftInPlace: true,
+          message: "The backup was removed. Its file lies outside the backup folder and was left in place.",
+        });
+      }
       return new Response(null, { status: 204 });
     } catch (error) {
       return errorResponse(error);

@@ -7,6 +7,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { logAction } from "@/lib/services/project.service";
 import {
   backupLocation,
+  localBackupDir,
   getLocalHost,
   hostFor,
   localBackupPath,
@@ -133,16 +134,37 @@ export async function listBackups(serverId: string): Promise<IBackup[]> {
     .lean<IBackup[]>();
 }
 
-export async function deleteBackup(backupId: string): Promise<void> {
+/** The archive of a backup as its host names it, or null when it lies outside the backup folder. */
+function locationOrNull(backup: { path: string }): string | null {
+  try {
+    return backupLocation(backup);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Removes a backup's record and its file. A file that lies outside the
+ * backup folder (the folder was moved) is left where it is, and said so.
+ */
+export async function deleteBackup(backupId: string): Promise<{ fileLeftInPlace: boolean }> {
   await connectDB();
 
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
 
-  try {
-    await hostFor(backup).backups.remove(backupLocation(backup));
-  } catch {
-    // file may already be gone
+  const location = locationOrNull(backup);
+  if (location === null) {
+    console.warn(
+      `[backups] Backup ${backupId}: its file ${backup.path} lies outside the backup folder; ` +
+        "the record is removed, the file is left in place",
+    );
+  } else {
+    try {
+      await hostFor(backup).backups.remove(location);
+    } catch {
+      // file may already be gone
+    }
   }
 
   const server = await ServerModel.findById(backup.serverId);
@@ -155,6 +177,26 @@ export async function deleteBackup(backupId: string): Promise<void> {
       filename: backup.filename,
     });
   }
+  return { fileLeftInPlace: location === null };
+}
+
+/**
+ * Logs one warning that lists the backup records whose file lies outside
+ * the backup folder: they cannot be restored, read or shared until the file
+ * is moved back. Run when the panel starts.
+ */
+export async function reportBackupsOutsideFolder(): Promise<void> {
+  await connectDB();
+  const backups = await BackupModel.find({ status: "completed" })
+    .select("_id path")
+    .lean<{ _id: { toString(): string }; path: string }[]>();
+  const outside = backups.filter((backup) => locationOrNull(backup) === null);
+  if (outside.length === 0) return;
+  console.warn(
+    `[backups] ${outside.length} backup(s) have their file outside the backup folder ` +
+      `(${localBackupDir()}) and cannot be restored, read or shared: ` +
+      outside.map((backup) => `${backup._id.toString()} (${backup.path})`).join(", "),
+  );
 }
 
 export async function restoreBackup(
