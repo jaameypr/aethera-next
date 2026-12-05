@@ -98,7 +98,7 @@ async function createAsyncBackup(
   const dataFolder = await hostFor(server).serverDir.locate(serverRef(server));
   if (!dataFolder.exists) {
     throw badRequest(
-      `Server data directory does not exist (${dataFolder.path}). ` +
+      `Server data directory does not exist (${dataFolder.folder}). ` +
         "Ensure the server has been started at least once before creating a backup.",
     );
   }

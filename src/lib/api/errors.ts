@@ -1,4 +1,5 @@
 import { isHostError } from "@/host/errors";
+import { withoutHostPaths } from "@/host/paths";
 
 export class HttpError extends Error {
   public code?: string;
@@ -65,8 +66,10 @@ export function errorResponse(error: unknown) {
     return Response.json({ error: error.message, code: error.code }, { status: 413 });
   }
   if (error instanceof Error && error.message) {
+    // The whole error goes to the log; the user is told its message without
+    // a path of the host in it.
     console.error("Unhandled error:", error);
-    return Response.json({ error: error.message }, { status: 400 });
+    return Response.json({ error: withoutHostPaths(error.message) }, { status: 400 });
   }
   console.error("Unhandled error:", error);
   return Response.json({ error: "Internal Server Error" }, { status: 500 });

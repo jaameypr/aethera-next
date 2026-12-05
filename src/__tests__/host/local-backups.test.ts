@@ -595,6 +595,25 @@ describe("a backup job in a process of its own", () => {
     ).rejects.toThrow("Backup is outside the backup directory");
   });
 
+  it("fails with a message that names no path of the host", async () => {
+    const before = process.env.AETHERA_WORKER_SCRIPT;
+    process.env.AETHERA_WORKER_SCRIPT = path.join(root, "no-such-worker.js");
+    try {
+      const failed = await host.backups
+        .runJob({ type: "backup:import", staged: "imports/x.tmp", filename: "x.tar.gz" })
+        .catch((err: Error) => err);
+      expect((failed as Error).message).toBe("The backup worker could not be run");
+    } finally {
+      process.env.AETHERA_WORKER_SCRIPT = before;
+    }
+
+    const missing = await host.backups
+      .runJob({ type: "backup:import", staged: "imports/upload-eeeeeeee-0000-0000-0000-000000000001.tmp", filename: "x.tar.gz" })
+      .catch((err: Error) => err);
+    expect((missing as Error).message).not.toContain(root);
+    expect((missing as Error).message).toContain("ENOENT");
+  });
+
   it("fails when the worker script is not where the host was told", async () => {
     const before = process.env.AETHERA_WORKER_SCRIPT;
     process.env.AETHERA_WORKER_SCRIPT = path.join(root, "no-such-worker.js");

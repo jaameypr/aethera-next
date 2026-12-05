@@ -115,3 +115,15 @@ export function assertServerRef(ref: unknown): asserts ref is {
     throw new HostError("INVALID_SERVER_REF", "Not a valid server reference");
   }
 }
+
+/** An absolute path of Unix (two parts at least) or Windows, where a message starts or after a blank, quote or bracket. */
+const ABSOLUTE_PATH = /(^|[\s'"(=])(?:\/[^\s'"()/]+(?:\/[^\s'"()]*)+|[A-Za-z]:\\[^\s'"()]*)/g;
+
+/**
+ * A message without the absolute paths of the host it may hold (an error of
+ * the file system names the file it failed on): each becomes "<path>". A
+ * path inside a server's folder, which has no leading slash, stays.
+ */
+export function withoutHostPaths(message: string): string {
+  return message.replace(ABSOLUTE_PATH, (_match, before: string) => `${before}<path>`);
+}

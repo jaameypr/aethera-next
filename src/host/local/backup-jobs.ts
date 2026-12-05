@@ -1,5 +1,6 @@
 import { exec } from "node:child_process";
 import type { BackupJob, BackupJobResult, BackupProgress } from "../types";
+import { withoutHostPaths } from "../paths";
 
 /**
  * Backup jobs in a process of their own, so that packing or unpacking a
@@ -92,8 +93,13 @@ export function runBackupJob(
         onLine(pending);
         pending = "";
 
-        if (failure !== undefined) return reject(new Error(failure));
-        if (err) return reject(new Error(err.message));
+        // What a job fails with is stored, shown and sent on: no path of the
+        // host goes with it. The whole of it goes to the log.
+        if (failure !== undefined) return reject(new Error(withoutHostPaths(failure)));
+        if (err) {
+          console.error("[backup-runner] The backup worker could not be run:", err.message);
+          return reject(new Error("The backup worker could not be run"));
+        }
         if (!result) return reject(new Error("The backup worker ended without a result"));
         resolve(result);
       },
