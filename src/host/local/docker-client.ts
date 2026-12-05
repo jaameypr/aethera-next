@@ -9,7 +9,7 @@ import type { Orchestrator } from "@pruefertit/docker-orchestrator";
 export type { ContainerConfig };
 export type DockerClient = Awaited<ReturnType<typeof createClient>>["docker"];
 
-export const CONTAINER_PREFIX_MC = "aethera-mc-";
+export { CONTAINER_PREFIX_MC } from "../container-spec";
 
 let _orchestrator: Orchestrator | null = null;
 let _docker: DockerClient | null = null;

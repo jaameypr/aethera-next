@@ -1,5 +1,11 @@
 import type { ContainerSpec } from "./types";
 
+/**
+ * The name of a server's container starts with this. The host gives the name;
+ * the prefix stands here so that it can be told without the Docker client.
+ */
+export const CONTAINER_PREFIX_MC = "aethera-mc-";
+
 /** What a spec may set. Everything else of a container is the host's to decide. */
 const SPEC_FIELDS = [
   "preset",

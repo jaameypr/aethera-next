@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ContainerConfig } from "@pruefertit/docker-orchestrator";
 import type { IServer } from "../db/models/server";
-import { CONTAINER_PREFIX_MC } from "./orchestrator";
+import { CONTAINER_PREFIX_MC } from "@/host/container-spec";
 import { CONFIG_LABEL, fingerprintConfig } from "./config-fingerprint";
 import { STOP_TIMEOUT_SECONDS } from "./lifecycle-ops";
 import { getDockerType } from "@/lib/config/server-types";

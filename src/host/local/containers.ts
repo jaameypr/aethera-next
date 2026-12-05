@@ -10,7 +10,7 @@ import {
   type ContainerConfig,
   type ContainerMetrics as LibraryMetrics,
 } from "@pruefertit/docker-orchestrator";
-import { CONTAINER_PREFIX_MC } from "./docker-client";
+import { CONTAINER_PREFIX_MC } from "../container-spec";
 import { followContainerLog } from "./log-follow";
 import type { LocalHostDeps } from "./deps";
 import { toContainerSpec } from "../container-spec";
