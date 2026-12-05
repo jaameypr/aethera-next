@@ -51,7 +51,7 @@ vi.mock("@/lib/auth/guards", () => ({
 type RouteContext = { params: Promise<Record<string, string>> };
 
 const OWNER = new mongoose.Types.ObjectId().toString();
-const PROJECTS = ["acme", "x", "a", "a-b", "old", "p", "q"];
+const PROJECTS = ["acme", "x", "a", "a-b", "old", "p", "q", "survival"];
 
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let mongo: MongoMemoryServer;
@@ -163,16 +163,24 @@ const exists = (file: string) =>
 const world = (folder: string) => readFile(path.join(run, folder, "world", "level.dat"), "utf8");
 
 describe("creating a server whose names another server has, or could have", () => {
-  it("refuses an identifier that is another server's folder, and leaves that folder alone", async () => {
+  it("lets an identifier be another server's folder name, and leaves that folder alone", async () => {
+    // A new server never uses a folder of the older naming, so `x/acme-smp`
+    // has only its own folder `x-acme-smp`, and `acme/smp` keeps `acme-smp`.
     await existing("acme", "smp");
 
     const res = await create("x", "acme-smp");
 
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "IDENTIFIER_TAKEN" });
+    expect(res.status).toBe(201);
     expect(await world("acme-smp")).toBe("world of acme/smp");
-    expect(await exists(path.join(run, "x-acme-smp"))).toBe(false);
-    expect(await ServerModel.countDocuments({ projectKey: "x" })).toBe(0);
+    expect(await readdir(path.join(run, "x-acme-smp"))).toEqual([]);
+  });
+
+  it("lets a server be created whose folder a newer server's identifier names", async () => {
+    // `x/survival-smp`, made after the naming changed, never had a folder
+    // `survival-smp`: `survival/smp` may have that name.
+    await existing("x", "survival-smp");
+
+    expect((await create("survival", "smp")).status).toBe(201);
   });
 
   it("refuses a server whose folder is the folder of an older server named after its identifier alone", async () => {
@@ -455,6 +463,22 @@ describe("a folder of the older naming", () => {
     }
 
     expect(await world("acme-smp")).toBe("world of acme/smp");
+  });
+});
+
+describe("the warning at the panel's start", () => {
+  it("is not given for a newer server whose identifier is another's folder name", async () => {
+    await existing("x", "survival-smp");
+    await existing("survival", "smp");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { reportSharedServerFolders } = await import("@/lib/services/server-folders.service");
+
+    try {
+      await reportSharedServerFolders();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

@@ -97,10 +97,10 @@ export async function assertServerNamesFree(server: {
     $or: [
       // The same folder and container name.
       { $expr: { $eq: [STORED_FOLDER, folder] } },
-      // A server of the older naming whose folder is named like this one.
-      { identifier: folder },
-      // A server whose folder has this server's identifier as its name.
-      { $expr: { $eq: [STORED_FOLDER, server.identifier] } },
+      // A server of the older naming (made before the change) whose folder
+      // is named like this one. A new server itself never uses such a
+      // folder, so its own identifier being another's folder name is fine.
+      { identifier: folder, ...CREATED_BEFORE_THE_CHANGE },
     ],
   });
   if (other) {
@@ -178,8 +178,10 @@ export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
 export async function reportSharedServerFolders(): Promise<void> {
   await connectDB();
   const servers = await ServerModel.find({})
-    .select("projectKey identifier host")
-    .lean<{ projectKey: string; identifier: string; host?: string | null }[]>();
+    .select("projectKey identifier host createdAt")
+    .lean<
+      { projectKey: string; identifier: string; host?: string | null; createdAt?: Date | null }[]
+    >();
 
   const byName = new Map<string, string[]>();
   const add = (name: string, who: string) => {
@@ -192,8 +194,10 @@ export async function reportSharedServerFolders(): Promise<void> {
     const who = `${server.projectKey}/${server.identifier}`;
     add(`${host}:${folderOf(server)}`, who);
   }
-  // A folder of the older naming counts only where a server's folder has its name.
+  // A folder of the older naming counts only where a server's folder has its
+  // name, and only for a server made before the naming changed.
   for (const server of servers) {
+    if (server.createdAt && new Date(server.createdAt) >= OLDER_NAMING_UNTIL) continue;
     const host = server.host || LOCAL_HOST_ID;
     const name = `${host}:${server.identifier}`;
     if (byName.has(name)) add(name, `${server.projectKey}/${server.identifier}`);
