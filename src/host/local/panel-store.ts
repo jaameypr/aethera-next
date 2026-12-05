@@ -1,10 +1,11 @@
 import path from "node:path";
-import { appendFile, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { HostError } from "../errors";
 import { assertPlainName } from "../paths";
 import type { PanelStore } from "../types";
 import type { LocalHostDeps } from "./deps";
 import { nodeStreamToWeb } from "./files";
+import { appendChunk, sweepOld } from "./staging";
 
 /**
  * The panel's own store on this machine: user uploads in the upload
@@ -18,6 +19,7 @@ import { nodeStreamToWeb } from "./files";
 
 const UPLOAD_ID = /^[a-f0-9-]{36}$/i;
 const PACK_FOLDER = ".mrpack-uploads";
+const PACK_FILE = /^(upload-[a-f0-9-]{36}\.tmp|pack-[a-f0-9-]{36}\.mrpack)$/i;
 
 export interface PanelStoreDeps {
   storage: Pick<LocalHostDeps["storage"], "getUploadDir" | "getDataDir">;
@@ -97,12 +99,12 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
       async stageChunk(uploadId, index, data) {
         const file = stagedFile(uploadId);
         await mkdir(packDir(), { recursive: true });
+        await appendChunk(file, index, data);
+      },
 
-        if (index === 0) {
-          await writeFile(file, data);
-        } else {
-          await appendFile(file, data);
-        }
+      async sweepStaged(maxAgeMs) {
+        // Files that never finished arriving, and files no server took.
+        return sweepOld(packDir(), (name) => PACK_FILE.test(name), maxAgeMs);
       },
 
       async readStaged(uploadId) {

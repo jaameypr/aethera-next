@@ -307,6 +307,40 @@ describe("the worker and a file it cannot read to the end", () => {
   });
 });
 
+describe("the worker importing a file that is no readable archive", () => {
+  it.each([
+    ["no archive at all", async (file: string) => writeFile(file, "this is not an archive")],
+    ["a .zip with an entry that cannot be read", writeBrokenZip],
+  ])("fails with a plain message for %s, and leaves nothing of it", async (_what, write) => {
+    const imports = path.join(backupDir, "imports");
+    await mkdir(imports, { recursive: true });
+    const before = await readdir(imports);
+    const staged = `imports/upload-cccccccc-0000-0000-0000-00000000000${++counter % 10}.tmp`;
+    await write(path.join(backupDir, staged));
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "backup:import", staged, filename: "x.zip" } });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^The uploaded file is not a backup archive that can be read/);
+    expect(run.stderr).toBe("");
+    expect(await readdir(imports)).toEqual(before);
+  });
+});
+
+/** A .zip whose one entry's compressed data is broken. */
+async function writeBrokenZip(file: string): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const archive = archiver("zip");
+  const done = pipeline(archive, createWriteStream(file));
+  archive.append("level data ".repeat(20_000), { name: "world/level.dat" });
+  await archive.finalize();
+  await done;
+  const bytes = await readFile(file);
+  const start = 30 + "world/level.dat".length;
+  for (let i = start + 20; i < start + 60; i++) bytes[i] = 0xff;
+  await writeFile(file, bytes);
+}
+
 describe("the worker restoring a backup", () => {
   it("restores by component what an entry's name leads to, not how it starts", async () => {
     const s = await seedServer({ "world/level.dat": "new" });

@@ -415,12 +415,18 @@ export interface HostBackups {
   /**
    * One piece of an archive that is uploaded in pieces. Piece 0 starts the
    * file anew, every other one is added to its end. `uploadId` is a UUID.
+   * TOO_LARGE beyond the size an upload may have (AETHERA_MAX_UPLOAD_BYTES).
    */
   stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<{ staged: string }>;
   /** The upload as far as it has arrived, or null if there is none. */
   stagedUpload(uploadId: string): Promise<{ staged: string; size: number } | null>;
   /** Stores a whole archive that arrives as one stream, under a name of the host's choosing. */
   stageStream(stream: ReadableStream<Uint8Array>): Promise<{ staged: string }>;
+  /**
+   * Removes uploads and downloads in the import folder that were not imported
+   * within `maxAgeMs`. Says how many.
+   */
+  sweepStaged(maxAgeMs: number): Promise<number>;
   /**
    * Runs one operation in a process of its own and reports how far it is.
    * Rejects with the operation's error.
@@ -489,8 +495,13 @@ export interface PanelStore {
   };
   /** Modpack files, each under the id of its upload (a UUID). */
   packs: {
-    /** One piece of a file. Piece 0 starts the file anew, the others are added to its end. */
+    /**
+     * One piece of a file. Piece 0 starts the file anew, the others are added
+     * to its end. TOO_LARGE beyond the size an upload may have.
+     */
     stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<void>;
+    /** Removes files older than `maxAgeMs`, finished or not. Says how many. */
+    sweepStaged(maxAgeMs: number): Promise<number>;
     /** The file as far as it has arrived, or null if there is none. */
     readStaged(uploadId: string): Promise<Uint8Array | null>;
     /** Keeps a file that has arrived until a server takes it. */

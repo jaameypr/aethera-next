@@ -15,6 +15,14 @@ export async function register() {
       console.error("[instrumentation] resetStuckJobs failed:", error);
     }
 
+    // Uploads that never finished: removed after a day, now and daily.
+    try {
+      const { scheduleStagedUploadSweep } = await import("@/lib/services/staged-uploads");
+      scheduleStagedUploadSweep();
+    } catch (error) {
+      console.error("[instrumentation] scheduleStagedUploadSweep failed:", error);
+    }
+
     // Servers that share a folder name from before the rule against it: said
     // once, changed never.
     try {

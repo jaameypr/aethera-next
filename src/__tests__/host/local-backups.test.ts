@@ -11,6 +11,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { createGunzip, createGzip } from "node:zlib";
@@ -91,6 +92,22 @@ function exists(file: string): Promise<boolean> {
     () => true,
     () => false,
   );
+}
+
+/** A .zip whose one entry's compressed data is broken. */
+async function writeBrokenZip(file: string): Promise<void> {
+  const archiver = (await import("archiver")).default;
+  await mkdir(path.dirname(file), { recursive: true });
+  const archive = archiver("zip");
+  const done = pipeline(archive, createWriteStream(file));
+  archive.append("level data ".repeat(20_000), { name: "world/level.dat" });
+  await archive.finalize();
+  await done;
+  const bytes = await readFile(file);
+  // The entry's data starts after its 30-byte header and its name.
+  const start = 30 + "world/level.dat".length;
+  for (let i = start + 20; i < start + 60; i++) bytes[i] = 0xff;
+  await writeFile(file, bytes);
 }
 
 async function writeTarGz(file: string, entries: Record<string, string>): Promise<void> {
@@ -371,6 +388,75 @@ describe("an archive that is uploaded", () => {
     expect(imported.components).toEqual(["world"]);
     expect(imported.size).toBe((await stat(path.join(backupDir, imported.location))).size);
     expect(await exists(path.join(backupDir, staged))).toBe(false);
+  });
+
+  it("is refused with a plain message when it is no archive, and nothing of it is left", async () => {
+    const staged = "imports/upload-aaaaaaaa-0000-0000-0000-000000000001.tmp";
+    await mkdir(path.join(backupDir, "imports"), { recursive: true });
+    const before = await readdir(path.join(backupDir, "imports"));
+    await writeFile(path.join(backupDir, staged), "this is not an archive");
+
+    await expect(host.backups.importArchive(staged, "x.tar.gz")).rejects.toThrow(
+      /^The uploaded file is not a backup archive that can be read/,
+    );
+
+    expect(await readdir(path.join(backupDir, "imports"))).toEqual(before);
+  });
+
+  it("is refused when an entry of a .zip cannot be read, and nothing of it is left", async () => {
+    const staged = "imports/upload-aaaaaaaa-0000-0000-0000-000000000002.tmp";
+    await mkdir(path.join(backupDir, "imports"), { recursive: true });
+    const before = await readdir(path.join(backupDir, "imports"));
+    await writeBrokenZip(path.join(backupDir, staged));
+
+    await expect(host.backups.importArchive(staged, "x.zip")).rejects.toThrow(
+      /^The uploaded file is not a backup archive that can be read/,
+    );
+
+    expect(await readdir(path.join(backupDir, "imports"))).toEqual(before);
+  });
+
+  it("may not grow beyond the size an upload may have; what arrived is removed", async () => {
+    const id = "aaaaaaaa-0000-0000-0000-000000000003";
+    const before = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
+    try {
+      await host.backups.stageChunk(id, 0, new Uint8Array(8));
+      expect(await codeOf(host.backups.stageChunk(id, 1, new Uint8Array(8)))).toBe("TOO_LARGE");
+      expect(await host.backups.stagedUpload(id)).toBeNull();
+      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(11)))).toBe("TOO_LARGE");
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = before;
+    }
+  });
+
+  it("is not continued once it is gone", async () => {
+    expect(
+      await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", 3, new Uint8Array(1))),
+    ).toBe("NOT_FOUND");
+    expect(await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", -1, new Uint8Array(1)))).toBe(
+      "INVALID_NAME",
+    );
+  });
+
+  it("is removed when it has waited more than a day; newer ones and kept archives stay", async () => {
+    const imports = path.join(backupDir, "imports");
+    await mkdir(imports, { recursive: true });
+    const old = path.join(imports, "upload-aaaaaaaa-0000-0000-0000-000000000005.tmp");
+    const oldDownload = path.join(imports, "download-1-abc");
+    const fresh = path.join(imports, "upload-aaaaaaaa-0000-0000-0000-000000000006.tmp");
+    const kept = path.join(imports, "1700000000000-kept.tar.gz");
+    for (const file of [old, oldDownload, fresh, kept]) await writeFile(file, "x");
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    for (const file of [old, oldDownload, kept]) await utimes(file, twoDaysAgo, twoDaysAgo);
+
+    expect(await host.backups.sweepStaged(24 * 60 * 60 * 1000)).toBe(2);
+
+    expect(await exists(old)).toBe(false);
+    expect(await exists(oldDownload)).toBe(false);
+    expect(await exists(fresh)).toBe(true);
+    expect(await exists(kept)).toBe(true);
   });
 
   it("is only taken from the import folder", async () => {

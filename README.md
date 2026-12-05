@@ -193,6 +193,7 @@ On first run, the setup wizard will guide you through creating the admin account
 | `JWT_SECRET` | Secret used to sign all JWTs |
 | `AETHERA_DATA_DIR` | Host path for server data volumes |
 | `AETHERA_BACKUP_DIR` | Host path for backup storage |
+| `AETHERA_MAX_UPLOAD_BYTES` | *(Optional)* Most one chunked upload (backup import, modpack) may hold, in bytes (default: 20 GiB). Uploads not finished within a day are removed. |
 | `AETHERA_MINECRAFT_IMAGE` | Docker image for Minecraft servers (default: `itzg/minecraft-server`) |
 | `DISCORD_BOT_TOKEN` | *(Optional)* Enable Discord integration |
 | `CURSEFORGE_API_KEY` | *(Optional)* Enable CurseForge pack support |

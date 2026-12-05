@@ -61,6 +61,9 @@ export function errorResponse(error: unknown) {
   if (isHostError(error) && error.code === "HOST_UNREACHABLE") {
     return Response.json({ error: error.message, code: error.code }, { status: 503 });
   }
+  if (isHostError(error) && error.code === "TOO_LARGE") {
+    return Response.json({ error: error.message, code: error.code }, { status: 413 });
+  }
   if (error instanceof Error && error.message) {
     console.error("Unhandled error:", error);
     return Response.json({ error: error.message }, { status: 400 });

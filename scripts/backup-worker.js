@@ -542,18 +542,29 @@ async function isZipFile(filePath) {
 }
 
 async function convertZipToTarGz(zipPath, tarGzPath, onEntry) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve, settleWithError) => {
     yauzl.open(zipPath, { lazyEntries: true, autoClose: true }, (err, zipfile) => {
-      if (err || !zipfile) return reject(err ?? new Error('Failed to open ZIP'));
+      if (err || !zipfile) return settleWithError(err ?? new Error('Failed to open ZIP'));
       const entryPaths = [];
       const pack = tar.pack();
       const gzip = createGzip();
       const output = createWriteStream(tarGzPath);
+      // Whatever fails first ends the conversion, and every stream with it.
+      let failed = false;
+      const reject = (cause) => {
+        if (failed) return;
+        failed = true;
+        zipfile.close();
+        pack.destroy();
+        gzip.destroy();
+        output.destroy();
+        settleWithError(cause);
+      };
       pack.pipe(gzip).pipe(output);
       pack.on('error', reject);
       gzip.on('error', reject);
       output.on('error', reject);
-      output.on('finish', () => resolve(entryPaths));
+      output.on('finish', () => { if (!failed) resolve(entryPaths); });
       zipfile.readEntry();
       zipfile.on('entry', (entry) => {
         // Folders come with their files; a name that leads out is left out.
@@ -562,11 +573,13 @@ async function convertZipToTarGz(zipPath, tarGzPath, onEntry) {
         entryPaths.push(name);
         onEntry?.();
         zipfile.openReadStream(entry, (err2, readStream) => {
+          if (failed) return;
           if (err2 || !readStream) return reject(err2 ?? new Error('Failed to read ZIP entry'));
           const tarEntry = pack.entry(
             { name, size: entry.uncompressedSize, mtime: entry.getLastModDate() },
-            (err3) => { if (err3) return reject(err3); zipfile.readEntry(); },
+            (err3) => { if (err3) return reject(err3); if (!failed) zipfile.readEntry(); },
           );
+          readStream.on('error', reject);
           readStream.pipe(tarEntry);
         });
       });
@@ -592,40 +605,58 @@ async function runImport(dirs, job) {
 
   setProgress(5, 'Detecting archive format…');
   const isZip = await isZipFile(tempFilePath);
-  let finalPath, storedFilename, entryPaths;
+  const storedFilename = isZip ? filename.replace(/\.zip$/i, '.tar.gz') : filename;
+  const finalPath = path.join(importDir, `${Date.now()}-${storedFilename}`);
+  // A .zip is converted into this file first; it gets its name once whole.
+  const converted = `${finalPath}.part`;
+  const entryPaths = [];
+
+  // The archive is read whole before it gets its name. One that cannot be
+  // read is not kept, and neither is the upload it came from.
+  try {
+    if (isZip) {
+      setProgress(10, 'Converting ZIP to tar.gz…');
+      let count = 0;
+      entryPaths.push(...await convertZipToTarGz(tempFilePath, converted, () => {
+        count++;
+        if (count % 50 === 0) {
+          setProgress(Math.min(88, 10 + Math.floor(count / 10)), `Converting… (${count} files)`);
+        }
+      }));
+    } else {
+      setProgress(20, 'Scanning archive contents…');
+      let count = 0;
+      await new Promise((resolve, reject) => {
+        const extract = tar.extract();
+        extract.on('entry', (header, stream, next) => {
+          const name = entryName(header.name);
+          if (header.type === 'file' && name !== null) { entryPaths.push(name); count++; }
+          stream.resume();
+          next();
+        });
+        extract.on('finish', resolve);
+        extract.on('error', reject);
+        const source = createReadStream(tempFilePath);
+        const gunzip = createGunzip();
+        source.on('error', reject);
+        gunzip.on('error', reject);
+        source.pipe(gunzip).pipe(extract);
+      });
+      setProgress(85, `Scanned ${count} files`);
+    }
+  } catch (err) {
+    await rm(converted, { force: true });
+    await rm(tempFilePath, { force: true });
+    throw new Error(
+      `The uploaded file is not a backup archive that can be read (${err?.message ?? String(err)})`,
+    );
+  }
 
   if (isZip) {
-    storedFilename = filename.replace(/\.zip$/i, '.tar.gz');
-    finalPath = path.join(importDir, `${Date.now()}-${storedFilename}`);
-    setProgress(10, 'Converting ZIP to tar.gz…');
-    let count = 0;
-    entryPaths = await convertZipToTarGz(tempFilePath, finalPath, () => {
-      count++;
-      if (count % 50 === 0) {
-        setProgress(Math.min(88, 10 + Math.floor(count / 10)), `Converting… (${count} files)`);
-      }
-    });
+    await rename(converted, finalPath);
     await rm(tempFilePath, { force: true });
   } else {
-    storedFilename = filename;
-    finalPath = path.join(importDir, `${Date.now()}-${storedFilename}`);
     await rename(tempFilePath, finalPath);
-    setProgress(20, 'Scanning archive contents…');
-    entryPaths = [];
-    let count = 0;
-    await new Promise((resolve, reject) => {
-      const extract = tar.extract();
-      extract.on('entry', (header, stream, next) => {
-        const name = entryName(header.name);
-        if (header.type === 'file' && name !== null) { entryPaths.push(name); count++; }
-        stream.resume();
-        next();
-      });
-      extract.on('finish', resolve);
-      extract.on('error', reject);
-      createReadStream(finalPath).pipe(createGunzip()).pipe(extract);
-    });
-    setProgress(85, `Scanned ${count} files`);
   }
 
   setProgress(90, 'Detecting components…');

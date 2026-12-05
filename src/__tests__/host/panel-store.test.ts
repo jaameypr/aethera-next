@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createPanelStore } from "@/host/local";
 import type { PanelStore } from "@/host/types";
 
@@ -72,6 +72,40 @@ describe("a file a user uploaded", () => {
     expect(await codeOf(store.uploads.remove(name))).toBe("INVALID_NAME");
 
     expect(await readFile(path.join(root, "escaped.txt"), "utf-8")).toBe("keep");
+  });
+});
+
+describe("a modpack file that is still arriving", () => {
+  it("may not grow beyond the size an upload may have; what arrived is removed", async () => {
+    const id = "bbbbbbbb-0000-0000-0000-000000000001";
+    const before = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
+    try {
+      await store.packs.stageChunk(id, 0, new Uint8Array(8));
+      expect(await codeOf(store.packs.stageChunk(id, 1, new Uint8Array(8)))).toBe("TOO_LARGE");
+      expect(await store.packs.readStaged(id)).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = before;
+    }
+  });
+
+  it("is removed when it has waited more than a day, and so is a kept one", async () => {
+    const dir = path.join(dataDir, ".mrpack-uploads");
+    await mkdir(dir, { recursive: true });
+    const old = path.join(dir, "upload-bbbbbbbb-0000-0000-0000-000000000002.tmp");
+    const oldKept = path.join(dir, "pack-bbbbbbbb-0000-0000-0000-000000000003.mrpack");
+    const fresh = path.join(dir, "upload-bbbbbbbb-0000-0000-0000-000000000004.tmp");
+    for (const file of [old, oldKept, fresh]) await writeFile(file, "x");
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    for (const file of [old, oldKept]) await utimes(file, twoDaysAgo, twoDaysAgo);
+
+    expect(await store.packs.sweepStaged(24 * 60 * 60 * 1000)).toBe(2);
+
+    expect(await exists(old)).toBe(false);
+    expect(await exists(oldKept)).toBe(false);
+    expect(await exists(fresh)).toBe(true);
+    await rm(fresh);
   });
 });
 

@@ -1,13 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import {
-  appendFile,
-  mkdir,
-  open as fsOpen,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, open as fsOpen, rename, rm, stat } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -27,6 +19,7 @@ import {
   walkInside,
 } from "./contained-file";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
+import { appendChunk, sweepOld } from "./staging";
 import { HostError } from "../errors";
 import {
   assertPlainName,
@@ -75,6 +68,8 @@ const COMPONENT_DIRS: Record<BackupComponent, string[]> = {
 
 const IMPORT_FOLDER = "imports";
 const UPLOAD_ID = /^[a-f0-9-]{36}$/i;
+/** What the import folder holds before it is imported: chunked uploads and downloads. */
+const STAGED = /^(upload-[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+)$/i;
 
 const OUTSIDE_BACKUPS = "Access denied: path is outside the backup directory";
 const OUTSIDE_IMPORTS = "Import source is outside the import directory";
@@ -300,20 +295,35 @@ async function isZipFile(filePath: string): Promise<boolean> {
  * even for multi-GB archives.
  */
 function convertZipToTarGz(zipPath: string, tarGzPath: string): Promise<string[]> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve, settleWithError) => {
     yauzl.open(zipPath, { lazyEntries: true, autoClose: true }, (err, zipfile) => {
-      if (err || !zipfile) return reject(err ?? new Error("Failed to open ZIP"));
+      if (err || !zipfile) return settleWithError(err ?? new Error("Failed to open ZIP"));
 
       const entryPaths: string[] = [];
       const pack = tar.pack();
       const gzip = createGzip();
       const output = createWriteStream(tarGzPath);
 
+      // Whatever fails first ends the conversion, and every stream with it, so
+      // the promise settles and no file stays open.
+      let failed = false;
+      const reject = (cause: unknown) => {
+        if (failed) return;
+        failed = true;
+        zipfile.close();
+        pack.destroy();
+        gzip.destroy();
+        output.destroy();
+        settleWithError(cause);
+      };
+
       pack.pipe(gzip).pipe(output);
       pack.on("error", reject);
       gzip.on("error", reject);
       output.on("error", reject);
-      output.on("finish", () => resolve(entryPaths));
+      output.on("finish", () => {
+        if (!failed) resolve(entryPaths);
+      });
 
       zipfile.readEntry();
 
@@ -329,16 +339,18 @@ function convertZipToTarGz(zipPath: string, tarGzPath: string): Promise<string[]
         entryPaths.push(name);
 
         zipfile.openReadStream(entry, (err, readStream) => {
+          if (failed) return;
           if (err || !readStream) return reject(err ?? new Error("Failed to read ZIP entry"));
 
           const tarEntry = pack.entry(
             { name, size: entry.uncompressedSize, mtime: entry.getLastModDate() },
             (err) => {
               if (err) return reject(err);
-              zipfile.readEntry();
+              if (!failed) zipfile.readEntry();
             },
           );
 
+          readStream.on("error", reject);
           readStream.pipe(tarEntry);
         });
       });
@@ -507,28 +519,39 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       await mkdir(imports, { recursive: true });
 
       const isZip = await isZipFile(tempFilePath);
-      let finalPath: string;
-      let storedFilename: string;
-      let entryPaths: string[];
+      const storedFilename = isZip ? filename.replace(/\.zip$/i, ".tar.gz") : filename;
+      const finalPath = path.join(imports, `${Date.now()}-${storedFilename}`);
+      // A .zip is converted into this file first; it gets its name once whole.
+      const converted = `${finalPath}.part`;
+      let entryPaths: string[] = [];
+
+      // The archive is read whole before it gets its name. One that cannot
+      // be read is not kept, and neither is the upload it came from.
+      try {
+        if (isZip) {
+          entryPaths = await convertZipToTarGz(tempFilePath, converted);
+        } else {
+          await walkArchive(tempFilePath, (header, stream, next) => {
+            const name = entryName(header.name);
+            if (header.type === "file" && name !== null) entryPaths.push(name);
+            stream.resume();
+            next();
+          });
+        }
+      } catch (err) {
+        await rm(converted, { force: true });
+        await rm(tempFilePath, { force: true });
+        throw new Error(
+          "The uploaded file is not a backup archive that can be read " +
+            `(${err instanceof Error ? err.message : String(err)})`,
+        );
+      }
 
       if (isZip) {
-        storedFilename = filename.replace(/\.zip$/i, ".tar.gz");
-        finalPath = path.join(imports, `${Date.now()}-${storedFilename}`);
-        entryPaths = await convertZipToTarGz(tempFilePath, finalPath);
+        await rename(converted, finalPath);
         await rm(tempFilePath, { force: true });
       } else {
-        storedFilename = filename;
-        finalPath = path.join(imports, `${Date.now()}-${storedFilename}`);
         await rename(tempFilePath, finalPath);
-
-        // Stream through tar entries to detect components
-        entryPaths = [];
-        await walkArchive(finalPath, (header, stream, next) => {
-          const name = entryName(header.name);
-          if (header.type === "file" && name !== null) entryPaths.push(name);
-          stream.resume();
-          next();
-        });
       }
 
       const fileStat = await stat(finalPath);
@@ -543,13 +566,13 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
     async stageChunk(uploadId, index, data) {
       const file = uploadFile(uploadId);
       await mkdir(importDir(), { recursive: true });
-
-      if (index === 0) {
-        await writeFile(file, data);
-      } else {
-        await appendFile(file, data);
-      }
+      await appendChunk(file, index, data);
       return { staged: locationOf(file) };
+    },
+
+    async sweepStaged(maxAgeMs) {
+      // Uploads that never finished, and downloads that were never imported.
+      return sweepOld(importDir(), (name) => STAGED.test(name), maxAgeMs);
     },
 
     async stagedUpload(uploadId) {
