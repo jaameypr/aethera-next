@@ -160,7 +160,10 @@ function assertServerRef(server) {
     typeof server !== 'object' ||
     !isPlainName(server.id) ||
     !isPlainName(server.projectKey) ||
-    !isPlainName(server.identifier)
+    !isPlainName(server.identifier) ||
+    // No server's folder starts with a dot (the host's own names do).
+    server.projectKey.startsWith('.') ||
+    server.identifier.startsWith('.')
   ) {
     throw new Error('Not a valid server reference');
   }

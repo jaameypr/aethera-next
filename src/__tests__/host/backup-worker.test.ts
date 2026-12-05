@@ -264,6 +264,7 @@ describe("the worker creating a backup", () => {
     ["a server whose project key climbs out", { server: { projectKey: "..", identifier: "x", id: "65f000000000000000000099" } }],
     ["a server whose identifier holds a path", { server: { projectKey: "proj", identifier: "a/../../b", id: "65f000000000000000000099" } }],
     ["a server whose id holds a path", { server: { projectKey: "proj", identifier: "mc", id: "../outside" } }],
+    ["a server whose project key starts with a dot", { server: { projectKey: ".orphaned-proj", identifier: "mc", id: "65f000000000000000000099" } }],
     ["a component it does not know", { components: ["world", "../../etc"] }],
   ])("refuses %s", async (_what, change) => {
     const s = await seedServer({ "world/level.dat": "level" });

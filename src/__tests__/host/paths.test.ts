@@ -114,6 +114,10 @@ describe("the server a call names", () => {
     [{ ...ok, id: "../65f0" }],
     [{ ...ok, id: "" }],
     [{ ...ok, id: 5 }],
+    // A folder whose name starts with a dot is no server's (a folder moved
+    // aside is ".orphaned-…").
+    [{ ...ok, projectKey: ".orphaned-proj" }],
+    [{ ...ok, identifier: ".hidden" }],
     [null],
     ["proj-mc"],
   ])("is refused as %j", (ref) => {

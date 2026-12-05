@@ -110,7 +110,11 @@ export function assertServerRef(ref: unknown): asserts ref is {
     typeof r !== "object" ||
     !isPlainName(r.id) ||
     !isPlainName(r.projectKey) ||
-    !isPlainName(r.identifier)
+    !isPlainName(r.identifier) ||
+    // No server's folder starts with a dot: those names are the host's own
+    // (a folder moved aside is ".orphaned-…").
+    r.projectKey.startsWith(".") ||
+    r.identifier.startsWith(".")
   ) {
     throw new HostError("INVALID_SERVER_REF", "Not a valid server reference");
   }
