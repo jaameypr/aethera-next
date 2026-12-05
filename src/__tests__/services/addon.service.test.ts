@@ -217,3 +217,54 @@ describe("the datapacks of a server", () => {
     expect(await server.exists("world/datapacks/a.zip")).toBe(false);
   });
 });
+
+describe("an add-on name that is not a plain file name", () => {
+  const REFUSED = "must be a plain file name";
+
+  it("cannot delete outside the add-on folder", async () => {
+    const server = await seedServer({ "mods/a.jar": "a", "server.properties": "motd=Hi" });
+    const other = await seedServer({ "world/level.dat": "level" });
+    const escape = `../../${path.basename(other.dir)}/world`;
+
+    await expect(svc.deleteMod(server.id, "../server.properties")).rejects.toThrow(REFUSED);
+    await expect(svc.deleteMod(server.id, escape)).rejects.toThrow(REFUSED);
+    await expect(svc.deletePlugin(server.id, "..")).rejects.toThrow(REFUSED);
+    await expect(svc.deleteDatapack(server.id, "../../world")).rejects.toThrow(REFUSED);
+
+    expect(await server.content("server.properties")).toBe("motd=Hi");
+    expect(await other.content("world/level.dat")).toBe("level");
+    expect(await server.content("mods/a.jar")).toBe("a");
+  });
+
+  it("cannot be uploaded to outside the add-on folder", async () => {
+    const server = await seedServer({ "server.properties": "motd=Hi" });
+
+    await expect(
+      svc.uploadMod(server.id, new File(["evil"], "../server.properties")),
+    ).rejects.toThrow(REFUSED);
+    await expect(
+      svc.uploadPlugin(server.id, new File(["evil"], "../../escaped.jar")),
+    ).rejects.toThrow(REFUSED);
+
+    expect(await server.content("server.properties")).toBe("motd=Hi");
+    expect(await exists(path.join(dataDir, "escaped.jar"))).toBe(false);
+  });
+
+  it("cannot move a file of the server in or out of the add-on folder", async () => {
+    const server = await seedServer({ "mods/a.jar": "a", "server.properties": "motd=Hi" });
+
+    await expect(svc.excludeMod(server.id, "../server.properties")).rejects.toThrow(REFUSED);
+    await expect(svc.includeMod(server.id, "../../server.properties")).rejects.toThrow(REFUSED);
+    await expect(svc.deactivateDatapack(server.id, "../level.dat")).rejects.toThrow(REFUSED);
+
+    expect(await server.content("server.properties")).toBe("motd=Hi");
+    expect(await server.exists("mods/.disabled/server.properties")).toBe(false);
+  });
+});
+
+async function exists(file: string): Promise<boolean> {
+  return stat(file).then(
+    () => true,
+    () => false,
+  );
+}

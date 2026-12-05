@@ -1,8 +1,11 @@
 import type { Host } from "../types";
+import { createLocalAddons } from "./addons";
 import { createLocalContainers } from "./containers";
 import { defaultLocalHostDeps, type LocalHostDeps } from "./deps";
+import { createLocalFiles } from "./files";
 import { createLocalPorts } from "./ports";
 import { createLocalServerDir, createLocalSystem } from "./system";
+import { createLocalTextFiles } from "./text-files";
 
 export type { LocalHostDeps };
 
@@ -19,6 +22,9 @@ export function createLocalHost(deps: LocalHostDeps = defaultLocalHostDeps): Hos
     containers: createLocalContainers(deps),
     ports: createLocalPorts(deps),
     serverDir: createLocalServerDir(deps),
+    files: createLocalFiles(deps),
+    textFiles: createLocalTextFiles(deps),
+    addons: createLocalAddons(deps),
     system: createLocalSystem(deps),
   };
 }

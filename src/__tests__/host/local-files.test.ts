@@ -1,0 +1,450 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createLocalHost } from "@/host/local";
+import type { Host, ServerRef } from "@/host/types";
+
+// The local host's files, text files and add-ons on a throwaway data
+// directory: what a call may name, and what it must never reach.
+
+let root: string;
+let host: Host;
+let counter = 0;
+
+beforeAll(async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "aethera-host-files-"));
+  const dirOf = (projectKey: string, identifier: string) =>
+    path.join(root, "run", `${projectKey}-${identifier}`);
+
+  host = createLocalHost({
+    docker: {} as never,
+    storage: {
+      getDataDir: () => path.join(root, "run"),
+      getBackupDir: () => path.join(root, "backup"),
+      getUploadDir: () => path.join(root, "upload"),
+      getServerDataPath: dirOf,
+      resolveServerDataPath: async (projectKey, identifier) => dirOf(projectKey, identifier),
+      ensureServerDir: async () => {},
+      deleteServerDir: async () => {},
+      getServerDirSize: async () => 0,
+    },
+  });
+});
+
+afterAll(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function seed(files: Record<string, string>) {
+  const server: ServerRef = {
+    id: "65f000000000000000000001",
+    projectKey: "proj",
+    identifier: `mc-${++counter}`,
+  };
+  const dir = path.join(root, "run", `proj-${server.identifier}`);
+  await mkdir(dir, { recursive: true });
+  for (const [file, content] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await writeFile(path.join(dir, file), content, "utf-8");
+  }
+  return {
+    server,
+    dir,
+    content: (file: string) => readFile(path.join(dir, file), "utf-8"),
+    exists: (file: string) => exists(path.join(dir, file)),
+  };
+}
+
+function exists(file: string): Promise<boolean> {
+  return stat(file).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function codeOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (err) {
+    return (err as { code?: unknown }).code;
+  }
+  return "nothing thrown";
+}
+
+const OUTSIDE = "Access denied: path is outside the server directory";
+
+describe("a file of a server", () => {
+  it("is named by a path relative to the server's folder", async () => {
+    const s = await seed({ "config/a.yml": "a: 1" });
+
+    expect(await host.files.read(s.server, "config/a.yml")).toEqual({ content: "a: 1", size: 4 });
+
+    await host.files.write(s.server, "config/deep/b.yml", "b: 2");
+    expect(await s.content("config/deep/b.yml")).toBe("b: 2");
+
+    await host.files.upload(s.server, "c.bin", new Uint8Array([104, 105]));
+    expect(await s.content("c.bin")).toBe("hi");
+  });
+
+  it("is never named by an absolute path, not even one inside the folder", async () => {
+    const s = await seed({ "a.yml": "a: 1" });
+    const absolute = path.join(s.dir, "a.yml");
+
+    await expect(host.files.read(s.server, absolute)).rejects.toThrow(OUTSIDE);
+    await expect(host.files.write(s.server, absolute, "x")).rejects.toThrow(OUTSIDE);
+    await expect(host.files.remove(s.server, absolute)).rejects.toThrow(OUTSIDE);
+    await expect(host.files.move(s.server, "a.yml", absolute)).rejects.toThrow(OUTSIDE);
+    await expect(host.files.download(s.server, absolute)).rejects.toThrow(OUTSIDE);
+    await expect(host.files.downloadZip(s.server, s.dir)).rejects.toThrow(OUTSIDE);
+
+    expect(await s.content("a.yml")).toBe("a: 1");
+  });
+
+  it("cannot be reached in another server's folder", async () => {
+    const s = await seed({ "a.yml": "a: 1" });
+    const other = await seed({ "secret.yml": "s: 1" });
+    const escape = `../proj-${other.server.identifier}/secret.yml`;
+
+    expect(await codeOf(host.files.read(s.server, escape))).toBe("OUTSIDE_SERVER_DIR");
+    expect(await codeOf(host.files.write(s.server, escape, "x"))).toBe("OUTSIDE_SERVER_DIR");
+    expect(await codeOf(host.files.remove(s.server, escape))).toBe("OUTSIDE_SERVER_DIR");
+    expect(await codeOf(host.files.upload(s.server, escape, new Uint8Array(1)))).toBe(
+      "OUTSIDE_SERVER_DIR",
+    );
+    expect(await codeOf(host.files.move(s.server, escape, "mine.yml"))).toBe("OUTSIDE_SERVER_DIR");
+    expect(await codeOf(host.files.move(s.server, "a.yml", escape))).toBe("OUTSIDE_SERVER_DIR");
+
+    expect(await other.content("secret.yml")).toBe("s: 1");
+    expect(await s.exists("mine.yml")).toBe(false);
+  });
+
+  it("cannot be reached in a folder whose name only starts like the server's", async () => {
+    const s = await seed({ "a.yml": "a: 1" });
+    const sibling = `${s.dir}-old`;
+    await mkdir(sibling, { recursive: true });
+    await writeFile(path.join(sibling, "secret.yml"), "s: 1");
+
+    const escape = `../${path.basename(sibling)}/secret.yml`;
+    expect(await codeOf(host.files.read(s.server, escape))).toBe("OUTSIDE_SERVER_DIR");
+  });
+
+  it("is refused for a server reference that is not made of plain names", async () => {
+    const s = await seed({ "a.yml": "a: 1" });
+
+    for (const server of [
+      { ...s.server, projectKey: ".." },
+      { ...s.server, identifier: `../proj-${s.server.identifier}` },
+      { ...s.server, identifier: "" },
+    ]) {
+      expect(await codeOf(host.files.tree(server))).toBe("INVALID_SERVER_REF");
+      expect(await codeOf(host.files.read(server, "a.yml"))).toBe("INVALID_SERVER_REF");
+      expect(await codeOf(host.textFiles.read(server, "a.yml"))).toBe("INVALID_SERVER_REF");
+      expect(await codeOf(host.addons.list(server, "mods"))).toBe("INVALID_SERVER_REF");
+    }
+  });
+
+  it("is listed as plain data, with times as numbers", async () => {
+    const s = await seed({ "b.txt": "bb", "world/level.dat": "x" });
+
+    const tree = await host.files.tree(s.server);
+
+    expect(JSON.parse(JSON.stringify(tree))).toEqual(tree);
+    expect(tree.map((node) => node.name)).toEqual(["world", "b.txt"]);
+    expect(typeof tree[1].modifiedAt).toBe("number");
+    expect(tree[0].children?.[0].path).toBe(path.join("world", "level.dat"));
+  });
+});
+
+describe("a text file of a server", () => {
+  it("is read and written as text", async () => {
+    const s = await seed({ "server.properties": "motd=Hi", "config/a.toml": "a = 1" });
+
+    expect(await host.textFiles.read(s.server, "server.properties")).toEqual({
+      status: "ok",
+      content: "motd=Hi",
+    });
+    expect(await host.textFiles.write(s.server, "config/a.toml", "a = 2")).toEqual({
+      status: "ok",
+    });
+    expect(await s.content("config/a.toml")).toBe("a = 2");
+  });
+
+  it("is reported missing instead of being created by a write", async () => {
+    const s = await seed({});
+
+    expect(await host.textFiles.read(s.server, "server.properties")).toEqual({ status: "missing" });
+    expect(await host.textFiles.write(s.server, "server.properties", "x")).toEqual({
+      status: "missing",
+    });
+    expect(await s.exists("server.properties")).toBe(false);
+  });
+
+  it("is reported too large beyond the size the caller allows, and left alone", async () => {
+    const s = await seed({ "config/big.toml": "0123456789" });
+
+    expect(await host.textFiles.read(s.server, "config/big.toml", { maxBytes: 9 })).toEqual({
+      status: "too-large",
+    });
+    expect(await host.textFiles.write(s.server, "config/big.toml", "x", { maxBytes: 9 })).toEqual({
+      status: "too-large",
+    });
+    expect(await s.content("config/big.toml")).toBe("0123456789");
+  });
+
+  it("is not followed when a link is in its place or on the way", async () => {
+    const s = await seed({ "config/a.toml": "a = 1" });
+    const elsewhere = await seed({ "secret.toml": "secret" });
+    await symlink(path.join(elsewhere.dir, "secret.toml"), path.join(s.dir, "link.toml"), "file");
+    await symlink(elsewhere.dir, path.join(s.dir, "plugins"), "dir");
+
+    expect(await host.textFiles.read(s.server, "link.toml")).toEqual({ status: "not-plain" });
+    expect(await host.textFiles.write(s.server, "link.toml", "mine")).toEqual({
+      status: "not-plain",
+    });
+    expect(await host.textFiles.read(s.server, "plugins/secret.toml")).toEqual({
+      status: "not-plain",
+    });
+    expect(await host.textFiles.write(s.server, "plugins/secret.toml", "mine")).toEqual({
+      status: "not-plain",
+    });
+    expect(await elsewhere.content("secret.toml")).toBe("secret");
+  });
+
+  it.each(["../x.toml", "config/../../x.toml", "config//a.toml", "/etc/passwd", "config\\a.toml", ""])(
+    "cannot be named as %j",
+    async (name) => {
+      const s = await seed({ "config/a.toml": "a = 1" });
+
+      expect(await codeOf(host.textFiles.read(s.server, name))).toBe("INVALID_NAME");
+      expect(await codeOf(host.textFiles.write(s.server, name, "x"))).toBe("INVALID_NAME");
+    },
+  );
+
+  it("is created directly in the server's folder, and only there", async () => {
+    const s = await seed({});
+
+    await host.textFiles.create(s.server, "server.properties", "motd=Hi");
+    expect(await s.content("server.properties")).toBe("motd=Hi");
+
+    expect(await codeOf(host.textFiles.create(s.server, "../escaped.txt", "x"))).toBe(
+      "INVALID_NAME",
+    );
+    expect(await codeOf(host.textFiles.create(s.server, "config/a.toml", "x"))).toBe(
+      "INVALID_NAME",
+    );
+    expect(await exists(path.join(root, "run", "escaped.txt"))).toBe(false);
+  });
+
+  it("is created together with the folder of a server that has none yet", async () => {
+    const server: ServerRef = { id: "65f000000000000000000002", projectKey: "proj", identifier: "fresh" };
+
+    await host.textFiles.create(server, "server.properties", "motd=New");
+
+    expect(await readFile(path.join(root, "run", "proj-fresh", "server.properties"), "utf-8")).toBe(
+      "motd=New",
+    );
+  });
+
+  it("is not created over a file that has the name already", async () => {
+    const s = await seed({ "server.properties": "motd=Old" });
+
+    await expect(host.textFiles.create(s.server, "server.properties", "x")).rejects.toThrow();
+
+    expect(await s.content("server.properties")).toBe("motd=Old");
+  });
+
+  // Windows, where the panel only runs for development, cannot open a file
+  // without following a link.
+  it.skipIf(process.platform === "win32")(
+    "is not created where a link that points to nothing has the name",
+    async () => {
+      const s = await seed({});
+      const elsewhere = await seed({});
+      await symlink(path.join(elsewhere.dir, "target.txt"), path.join(s.dir, "dangling.txt"), "file");
+
+      await expect(host.textFiles.create(s.server, "dangling.txt", "x")).rejects.toThrow();
+
+      expect(await elsewhere.exists("target.txt")).toBe(false);
+    },
+  );
+});
+
+describe("finding the text files of a server", () => {
+  const query = { depth: 0, extensions: ["yml", "toml"], maxBytes: 100, limit: 100 };
+
+  it("lists the files of a folder with one of the extensions", async () => {
+    const s = await seed({
+      "bukkit.yml": "a: 1",
+      "Spigot.YML": "b: 2",
+      "notes.txt": "no",
+      ".hidden.yml": "no",
+      "config/deep.toml": "no",
+    });
+
+    const found = await host.textFiles.find(s.server, { ...query, folder: "" });
+
+    expect(found.files.map((file) => file.path).sort()).toEqual(["Spigot.YML", "bukkit.yml"]);
+    expect(found.files.find((file) => file.path === "bukkit.yml")?.size).toBe(4);
+    expect(found.counted).toBe(2);
+  });
+
+  it("looks as many levels below the folder as asked, with forward slashes in the paths", async () => {
+    const s = await seed({
+      "config/a.toml": "1",
+      "config/mod/b.toml": "2",
+      "config/mod/sub/c.toml": "3",
+    });
+
+    const paths = async (depth: number) =>
+      (await host.textFiles.find(s.server, { ...query, folder: "config", depth })).files
+        .map((file) => file.path)
+        .sort();
+
+    expect(await paths(0)).toEqual(["config/a.toml"]);
+    expect(await paths(1)).toEqual(["config/a.toml", "config/mod/b.toml"]);
+    expect(await paths(2)).toEqual(["config/a.toml", "config/mod/b.toml", "config/mod/sub/c.toml"]);
+  });
+
+  it("can leave out the files of the folder itself", async () => {
+    const s = await seed({ "plugins/Loose.yml": "1", "plugins/Essentials/config.yml": "2" });
+
+    const found = await host.textFiles.find(s.server, {
+      ...query,
+      folder: "plugins",
+      depth: 2,
+      skipTopLevel: true,
+    });
+
+    expect(found.files.map((file) => file.path)).toEqual(["plugins/Essentials/config.yml"]);
+    expect(found.counted).toBe(1);
+  });
+
+  it("counts a file that is too large, without listing it", async () => {
+    const s = await seed({ "config/big.toml": "0123456789", "config/small.toml": "1" });
+
+    const found = await host.textFiles.find(s.server, { ...query, folder: "config", maxBytes: 5 });
+
+    expect(found.files.map((file) => file.path)).toEqual(["config/small.toml"]);
+    expect(found.counted).toBe(2);
+  });
+
+  it("stops after the number of files it may look at", async () => {
+    const s = await seed({ "config/a.toml": "1", "config/b.toml": "2", "config/c.toml": "3" });
+
+    const found = await host.textFiles.find(s.server, { ...query, folder: "config", limit: 2 });
+
+    expect(found.files).toHaveLength(2);
+    expect(found.counted).toBe(2);
+  });
+
+  it("does not look into a folder that is a link, nor list a file that is one", async () => {
+    const s = await seed({ "config/a.toml": "1" });
+    const elsewhere = await seed({ "secret.toml": "s", "Evil/config.yml": "s" });
+    await symlink(elsewhere.dir, path.join(s.dir, "plugins"), "dir");
+    await symlink(elsewhere.dir, path.join(s.dir, "config", "linked"), "dir");
+    await symlink(
+      path.join(elsewhere.dir, "secret.toml"),
+      path.join(s.dir, "config", "link.toml"),
+      "file",
+    );
+
+    const inPlugins = await host.textFiles.find(s.server, { ...query, folder: "plugins", depth: 2 });
+    const inConfig = await host.textFiles.find(s.server, { ...query, folder: "config", depth: 2 });
+
+    expect(inPlugins).toEqual({ files: [], counted: 0 });
+    expect(inConfig.files.map((file) => file.path)).toEqual(["config/a.toml"]);
+  });
+
+  it("is an empty list for a folder that is not there", async () => {
+    const s = await seed({});
+
+    expect(await host.textFiles.find(s.server, { ...query, folder: "config" })).toEqual({
+      files: [],
+      counted: 0,
+    });
+  });
+
+  it.each(["..", "../other", "config/..", "/etc", "a\\b"])(
+    "refuses to look into %j",
+    async (folder) => {
+      const s = await seed({});
+
+      expect(await codeOf(host.textFiles.find(s.server, { ...query, folder }))).toBe(
+        "INVALID_NAME",
+      );
+    },
+  );
+});
+
+describe("an add-on of a server", () => {
+  it("is listed, uploaded, switched off and on, and removed by its file name", async () => {
+    const s = await seed({ "mods/a.jar": "a" });
+
+    const uploaded = await host.addons.upload(s.server, "mods", "b.jar", new Uint8Array([1, 2]));
+    expect(uploaded).toMatchObject({ name: "b", filename: "b.jar", size: 2, enabled: true });
+    expect(typeof uploaded.modifiedAt).toBe("number");
+
+    await host.addons.setEnabled(s.server, "mods", "a.jar", false);
+    expect(
+      (await host.addons.list(s.server, "mods")).map((mod) => [mod.filename, mod.enabled]),
+    ).toEqual([
+      ["a.jar", false],
+      ["b.jar", true],
+    ]);
+
+    await host.addons.setEnabled(s.server, "mods", "a.jar", true);
+    await host.addons.remove(s.server, "mods", "b.jar");
+    expect((await host.addons.list(s.server, "mods")).map((mod) => mod.filename)).toEqual([
+      "a.jar",
+    ]);
+  });
+
+  it.each(["../server.properties", "..", ".", "a/b.jar", "a\\b.jar", "", "nul\0.jar"])(
+    "cannot be named as %j",
+    async (name) => {
+      const s = await seed({ "mods/a.jar": "a", "server.properties": "motd=Hi" });
+
+      expect(await codeOf(host.addons.upload(s.server, "mods", name, new Uint8Array(1)))).toBe(
+        "INVALID_NAME",
+      );
+      expect(await codeOf(host.addons.remove(s.server, "mods", name))).toBe("INVALID_NAME");
+      expect(await codeOf(host.addons.setEnabled(s.server, "mods", name, false))).toBe(
+        "INVALID_NAME",
+      );
+      expect(await codeOf(host.addons.setEnabled(s.server, "mods", name, true))).toBe(
+        "INVALID_NAME",
+      );
+
+      expect(await s.content("server.properties")).toBe("motd=Hi");
+      expect(await s.content("mods/a.jar")).toBe("a");
+    },
+  );
+
+  it("cannot be the folder of the switched-off add-ons, nor any hidden name", async () => {
+    const s = await seed({ "mods/a.jar": "a", "mods/.disabled/b.jar": "b" });
+
+    expect(await codeOf(host.addons.remove(s.server, "mods", ".disabled"))).toBe("INVALID_NAME");
+    expect(await codeOf(host.addons.setEnabled(s.server, "mods", ".disabled", false))).toBe(
+      "INVALID_NAME",
+    );
+    expect(
+      await codeOf(host.addons.upload(s.server, "mods", ".hidden.jar", new Uint8Array(1))),
+    ).toBe("INVALID_NAME");
+
+    expect(await s.content("mods/.disabled/b.jar")).toBe("b");
+    expect(await s.exists("mods/.hidden.jar")).toBe(false);
+  });
+
+  it("is of one of the three kinds", async () => {
+    const s = await seed({ "config/a.toml": "a = 1" });
+
+    expect(await codeOf(host.addons.list(s.server, "config" as never))).toBe("INVALID_NAME");
+    expect(await codeOf(host.addons.remove(s.server, "../config" as never, "a.toml"))).toBe(
+      "INVALID_NAME",
+    );
+    expect(await codeOf(host.addons.list(s.server, "constructor" as never))).toBe("INVALID_NAME");
+
+    expect(await s.content("config/a.toml")).toBe("a = 1");
+  });
+});

@@ -4,6 +4,7 @@ import {
   assertPlainName,
   assertServerRef,
   isInsideDir,
+  isVisibleName,
   resolveInside,
 } from "@/host/paths";
 import { HostError } from "@/host/errors";
@@ -117,5 +118,36 @@ describe("the server a call names", () => {
     ["proj-mc"],
   ])("is refused as %j", (ref) => {
     expect(codeOf(() => assertServerRef(ref))).toBe("INVALID_SERVER_REF");
+  });
+});
+
+describe("a name that is shown", () => {
+  it.each(["bukkit.yml", "My Plugin", "world_nether", "a.b.c", "Ünïcode"])("accepts %j", (name) => {
+    expect(isVisibleName(name)).toBe(true);
+  });
+
+  it.each([
+    "",
+    ".",
+    "..",
+    ".hidden",
+    "a/b",
+    "a" + String.fromCharCode(92) + "b",
+    "C:evil",
+    "a*b",
+    "a?b",
+    'a"b',
+    "a<b",
+    "a>b",
+    "a|b",
+    "a" + String.fromCharCode(0) + "b",
+    "a" + String.fromCharCode(10) + "b",
+  ])("refuses %j", (name) => {
+    expect(isVisibleName(name)).toBe(false);
+  });
+
+  it("refuses what is not a string", () => {
+    expect(isVisibleName(undefined)).toBe(false);
+    expect(isVisibleName(["world"])).toBe(false);
   });
 });

@@ -442,5 +442,8 @@ export interface Host {
   containers: HostContainers;
   ports: HostPorts;
   serverDir: HostServerDir;
+  files: HostFiles;
+  textFiles: HostTextFiles;
+  addons: HostAddons;
   system: HostSystem;
 }

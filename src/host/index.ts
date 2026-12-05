@@ -11,6 +11,7 @@ export {
   assertServerRef,
   isInsideDir,
   isPlainName,
+  isVisibleName,
   resolveInside,
   sanitizeBackupFilename,
 } from "./paths";

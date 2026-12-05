@@ -77,6 +77,16 @@ export function isPlainName(name: unknown): name is string {
   );
 }
 
+const VISIBLE_NAME = /^[^.\\/:*?"<>|\u0000-\u001f][^\\/:*?"<>|\u0000-\u001f]*$/;
+
+/**
+ * True for a file or folder name that is not hidden and holds nothing a path
+ * could be built from, on any system.
+ */
+export function isVisibleName(name: unknown): name is string {
+  return typeof name === "string" && VISIBLE_NAME.test(name);
+}
+
 /** Returns `name` if it is one path segment, refuses it otherwise. */
 export function assertPlainName(name: unknown, what = "File name"): string {
   if (!isPlainName(name)) {
