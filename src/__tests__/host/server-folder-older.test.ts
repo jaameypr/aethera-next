@@ -110,6 +110,16 @@ describe("removing a server's folder", () => {
     expect(await content("elsewhere")).toBe("not the server's");
   });
 
+  it("removes a link that stands where the server's folder should be, and nothing behind it", async () => {
+    await folder("elsewhere", "not the server's");
+    await symlink(path.join(run, "elsewhere"), path.join(run, "x-smp"), "dir");
+
+    await storage.deleteServerDir("x", "smp");
+
+    expect(await exists("x-smp")).toBe(false);
+    expect(await content("elsewhere")).toBe("not the server's");
+  });
+
   it("removes the folder of the older naming only for a server that may use it", async () => {
     await folder("smp", "someone's");
 

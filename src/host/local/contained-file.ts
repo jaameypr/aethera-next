@@ -799,7 +799,14 @@ async function removeIn(folder: Folder, name: string): Promise<boolean> {
  */
 export async function removeInside(root: string, segments: readonly string[]): Promise<boolean> {
   if (segments.length === 0) {
-    // The server's folder itself, which is the panel's own.
+    // The server's folder itself, which is the panel's own. Should a link or
+    // anything else stand where it is to be, that one name goes, and nothing
+    // behind it.
+    const seen = await lstatOrNull(root);
+    if (!seen) return false;
+    if (!seen.isDirectory()) {
+      if (await unlinkName(root)) return true;
+    }
     const folder = await enterFolder(root, []);
     if (!folder) return false;
     try {
