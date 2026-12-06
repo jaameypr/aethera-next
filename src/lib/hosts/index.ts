@@ -5,7 +5,7 @@ import * as orchestrator from "@/lib/docker/orchestrator";
 import * as storage from "@/lib/docker/storage";
 import { HostError } from "@/host/errors";
 import { assertPlainName, isInsideDir } from "@/host/paths";
-import { createLocalHost, createPanelStore, LOCAL_HOST_ID } from "@/host/local";
+import { createLocalHost, createPanelStore, listDataFolders, LOCAL_HOST_ID, type DataFolder } from "@/host/local";
 import { isNodeId } from "@/host/protocol/messages";
 import type { Host, PanelStore, ServerRef } from "@/host/types";
 import { isOnline } from "@/lib/nodes/presence";
@@ -21,7 +21,16 @@ import { createRemoteHost } from "@/lib/nodes/remote-host";
  */
 
 export { LOCAL_HOST_ID };
-export type { Host, ServerRef };
+export type { Host, ServerRef, DataFolder };
+
+/**
+ * Whether the panel's own machine takes no servers: set by a restore on a
+ * machine where a runner runs already (AETHERA_LOCAL_HOST=off). That runner
+ * is the machine's host then; two would manage the same Docker.
+ */
+export function localHostOff(): boolean {
+  return process.env.AETHERA_LOCAL_HOST?.trim().toLowerCase() === "off";
+}
 
 let localHost: Host | null = null;
 
@@ -252,4 +261,13 @@ export function uploadName(file: { storagePath: string }): string {
     throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_UPLOADS);
   }
   return assertPlainName(path.basename(resolved));
+}
+
+/**
+ * The folders of the local data folder no server of this machine claims
+ * (`claimed`: their folder names), with their size: what a move of the panel
+ * offers to take along.
+ */
+export function localDataFolders(claimed: ReadonlySet<string>): Promise<DataFolder[]> {
+  return listDataFolders(claimed);
 }
