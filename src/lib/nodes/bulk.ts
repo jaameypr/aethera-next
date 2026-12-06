@@ -32,10 +32,18 @@ export interface ServedPiece {
   totalSha256?: string;
 }
 
+/**
+ * Lets a piece the node sends in before a byte of it is read: throws a
+ * refusal (404, 409, 429) or gives back what to call once the piece is done
+ * with. So a piece that has to wait never waits with its bytes held.
+ */
+export type Admit = (index: number) => Promise<() => void>;
+
 interface Upload {
   kind: "upload";
   nodeId: string;
   pieces: number;
+  admit?: Admit;
   onPiece(index: number, bytes: Uint8Array, meta: PieceMeta): Promise<void>;
   expiresAt: number;
   onClose?: () => void;
@@ -79,6 +87,7 @@ export function openUpload(
   nodeId: string,
   options: {
     pieces: number;
+    admit?: Admit;
     onPiece(index: number, bytes: Uint8Array, meta: PieceMeta): Promise<void>;
     onClose?: () => void;
   },

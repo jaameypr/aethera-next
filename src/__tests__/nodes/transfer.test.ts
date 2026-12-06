@@ -122,6 +122,48 @@ function put(r: Runner, id: string, index: number, bytes: Uint8Array, extra: Rec
   }, { method: "PUT", raw: Buffer.from(bytes), params: { transfer: id, index: String(index) } });
 }
 
+/**
+ * A piece whose body is a stream that says whether it was read; with `hold`,
+ * its bytes come only once `release` is called.
+ */
+async function streamedPut(
+  r: Runner,
+  id: string,
+  index: number,
+  bytes: Uint8Array,
+  options: { hold?: boolean } = {},
+) {
+  let pulled = false;
+  let release!: () => void;
+  const released = new Promise<void>((res) => (release = res));
+  if (!options.hold) release();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        pulled = true;
+        await released;
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    },
+    new CountQueuingStrategy({ highWaterMark: 0 }),
+  );
+  const req = new NextRequest(`https://panel.example.com/api/runner/bulk/${id}/${index}`, {
+    method: "PUT",
+    headers: {
+      ...r.headers,
+      "x-forwarded-for": "10.0.0.9",
+      "content-type": "application/octet-stream",
+      "content-length": String(bytes.byteLength),
+      [PIECE_HASH_HEADER]: b64url(sha256(bytes)),
+    },
+    body,
+    duplex: "half",
+  } as ConstructorParameters<typeof NextRequest>[1]);
+  const res = routes.put(req, { params: Promise.resolve({ transfer: id, index: String(index) }) });
+  return { res, pulled: () => pulled, release };
+}
+
 function get(r: Runner, id: string, index: number) {
   return call(routes.get, `/api/runner/bulk/${id}/${index}`, undefined, r.headers, {
     method: "GET",
@@ -277,6 +319,43 @@ describe("a file a node sends to the panel", () => {
     } finally {
       transfer.transferTiming.roomWaitMs = before;
     }
+  });
+
+  it("reads no byte of a piece that has to wait for its reader", async () => {
+    const before = transfer.transferTiming.roomWaitMs;
+    transfer.transferTiming.roomWaitMs = 100;
+    try {
+      const r = await runner();
+      const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+      expect((await put(r, incoming.id, 0, randomBytes(PIECE_BYTES))).status).toBe(200);
+      const { res, pulled } = await streamedPut(r, incoming.id, 1, randomBytes(MiB));
+      expect((await res).status).toBe(429);
+      expect(pulled()).toBe(false);
+    } finally {
+      transfer.transferTiming.roomWaitMs = before;
+    }
+  });
+
+  it("lets one piece of a transfer in at a time; another is asked for again unread", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    const read = readAll(incoming.stream);
+    const data = randomBytes(MiB);
+    // The first is on its way: its bytes come slowly.
+    const slow = await streamedPut(r, incoming.id, 0, data, { hold: true });
+    await new Promise((res) => setTimeout(res, 20));
+    const second = await streamedPut(r, incoming.id, 0, data);
+    expect((await second.res).status).toBe(429);
+    expect(second.pulled()).toBe(false);
+    slow.release();
+    expect((await slow.res).status).toBe(200);
+    const last = {
+      [PIECE_LAST_HEADER]: "1",
+      [TOTAL_BYTES_HEADER]: String(data.byteLength),
+      [TOTAL_HASH_HEADER]: b64url(sha256(data)),
+    };
+    expect((await put(r, incoming.id, 1, new Uint8Array(0), last)).status).toBe(200);
+    expect(sha256Hex(await read)).toBe(sha256Hex(data));
   });
 
   it("is no business of another node", async () => {

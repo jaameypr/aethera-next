@@ -49,8 +49,10 @@ function meta(req: Request): PieceMeta {
 /**
  * PUT /api/runner/bulk/<transfer>/<index> — one piece of what the node
  * sends: at most 8 MiB, its length given, its SHA-256 in a header and
- * checked. The last piece names the whole's length and checksum. A node has
- * at most two pieces read at once; a third is asked for again (429).
+ * checked. The last piece names the whole's length and checksum. A piece is
+ * let in before a byte of it is read (in order, one per transfer at a time,
+ * when its reader has room), and a node has at most two pieces read and
+ * handed on at once: what has to wait is asked for again (429), unread.
  */
 export const PUT = runnerRoute<Context>(async (req, { params }) => {
   const { nodeId } = await authenticateRunner(req);
@@ -63,18 +65,22 @@ export const PUT = runnerRoute<Context>(async (req, { params }) => {
   if (req.headers.get("content-length") === null) throw new GatewayError(411, "Length required");
   const said = meta(req);
 
-  const release = takeLargeBodySlot(nodeId, "bulk");
-  if (!release) throw new GatewayError(429, "Too many pieces at once; send it again shortly");
-  let bytes: Uint8Array;
+  const admitted = upload.admit ? await upload.admit(index) : () => {};
   try {
-    bytes = await readBytes(req, PIECE_BYTES);
+    const release = takeLargeBodySlot(nodeId, "bulk");
+    if (!release) throw new GatewayError(429, "Too many pieces at once; send it again shortly");
+    try {
+      const bytes = await readBytes(req, PIECE_BYTES);
+      if (!timingSafeEqual(Buffer.from(b64url(sha256(bytes))), Buffer.from(hash))) {
+        throw new GatewayError(400, "The piece does not match its checksum");
+      }
+      await upload.onPiece(index, bytes, said);
+    } finally {
+      release();
+    }
   } finally {
-    release();
+    admitted();
   }
-  if (!timingSafeEqual(Buffer.from(b64url(sha256(bytes))), Buffer.from(hash))) {
-    throw new GatewayError(400, "The piece does not match its checksum");
-  }
-  await upload.onPiece(index, bytes, said);
   return runnerJson({ ok: true });
 });
 
@@ -99,5 +105,6 @@ export const GET = runnerRoute<Context>(async (req, { params }) => {
     headers[TOTAL_BYTES_HEADER] = String(p.totalBytes);
     headers[TOTAL_HASH_HEADER] = String(p.totalSha256);
   }
-  return new Response(Buffer.from(p.bytes), { headers });
+  // The piece as it is held: a piece asked for again is not copied again.
+  return new Response(p.bytes as Uint8Array<ArrayBuffer>, { headers });
 });

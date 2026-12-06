@@ -220,9 +220,10 @@ export interface IncomingTransfer {
 
 /**
  * Something a node is to send, in pieces in order, at most `maxBytes` (or
- * the size its first piece names). A piece waits until the reader took the
- * one before (up to `transferTiming.roomWaitMs`, then 429), so no more than
- * about two pieces are held.
+ * the size its first piece names). A piece is let in only once the reader
+ * took the one before (it waits up to `transferTiming.roomWaitMs`, unread,
+ * then it is asked for again: 429), so no more than about two pieces are
+ * held.
  */
 export function receiveFromNode(nodeId: string, options: { maxBytes: number }): IncomingTransfer {
   makeRoom(nodeId);
@@ -294,51 +295,67 @@ export function receiveFromNode(nodeId: string, options: { maxBytes: number }): 
   const tooLarge = () =>
     new HostError("TOO_LARGE", `The node sends more than ${options.maxBytes} bytes, which is more than a transfer may hold`);
 
-  const turn = oneAtATime();
+  // One piece on its way at a time, let in before a byte of it is read.
+  let onItsWay = false;
   const id: string = openUpload(nodeId, {
     pieces: MAX_PIECES,
-    onPiece: (index: number, bytes: Uint8Array, meta: PieceMeta) =>
-      turn(async () => {
-        const pieceHash = b64url(sha256(bytes));
-        // Sent again, its answer lost: it was taken.
-        if (index === next - 1 && pieceHash === lastHash && state !== "failed") return;
-        if (state !== "open") throw new GatewayError(404, "No such transfer");
-        if (index !== next) throw new GatewayError(409, "Not the next piece");
+    admit: async (index: number) => {
+      const again = index === next - 1 && state !== "failed";
+      if (state !== "open" && !again) throw new GatewayError(404, "No such transfer");
+      if (index !== next && !again) throw new GatewayError(409, "Not the next piece");
+      if (onItsWay) throw new GatewayError(429, "A piece of this transfer is on its way; send it again shortly");
+      onItsWay = true;
+      try {
+        if (!again && !(await waitForRoom())) {
+          throw new GatewayError(429, "The reader is busy; send the piece again shortly");
+        }
+      } catch (err) {
+        onItsWay = false;
+        throw err;
+      }
+      return () => {
+        onItsWay = false;
+      };
+    },
+    onPiece: async (index: number, bytes: Uint8Array, meta: PieceMeta) => {
+      const pieceHash = b64url(sha256(bytes));
+      // Sent again, its answer lost: it was taken.
+      if (index === next - 1 && pieceHash === lastHash && state !== "failed") return;
+      if (state !== "open") throw new GatewayError(404, "No such transfer");
+      if (index !== next) throw new GatewayError(409, "Not the next piece");
 
-        if (index === 0 && meta.size !== undefined) {
-          if (meta.size > options.maxBytes) {
-            fail(tooLarge());
-            throw new GatewayError(413, "More than a transfer may hold");
-          }
-          declared = meta.size;
+      if (index === 0 && meta.size !== undefined) {
+        if (meta.size > options.maxBytes) {
+          fail(tooLarge());
+          throw new GatewayError(413, "More than a transfer may hold");
         }
-        if (received + bytes.byteLength > (declared ?? options.maxBytes)) {
-          fail(declared !== null ? new Error("The node sends more than it said it would") : tooLarge());
-          throw new GatewayError(413, "More than this transfer may hold");
-        }
-        if (!(await waitForRoom())) throw new GatewayError(429, "The reader is busy; send the piece again shortly");
-        if (state !== "open") throw new GatewayError(404, "No such transfer");
+        declared = meta.size;
+      }
+      if (received + bytes.byteLength > (declared ?? options.maxBytes)) {
+        fail(declared !== null ? new Error("The node sends more than it said it would") : tooLarge());
+        throw new GatewayError(413, "More than this transfer may hold");
+      }
 
-        hash.update(bytes);
-        received += bytes.byteLength;
-        let total: string | null = null;
-        if (meta.last) {
-          total = b64url(hash.digest());
-          if (meta.totalBytes !== received || meta.totalSha256 !== total || (declared !== null && declared !== received)) {
-            fail(new Error("What arrived does not match what the node sent"));
-            throw new GatewayError(400, "The whole does not match its checksum");
-          }
+      hash.update(bytes);
+      received += bytes.byteLength;
+      let total: string | null = null;
+      if (meta.last) {
+        total = b64url(hash.digest());
+        if (meta.totalBytes !== received || meta.totalSha256 !== total || (declared !== null && declared !== received)) {
+          fail(new Error("What arrived does not match what the node sent"));
+          throw new GatewayError(400, "The whole does not match its checksum");
         }
-        if (bytes.byteLength) controller.enqueue(bytes);
-        lastHash = pieceHash;
-        next = index + 1;
-        if (index === 0) started.resolve({ size: declared });
-        if (total !== null) {
-          state = "done";
-          controller.close();
-          complete.resolve({ bytes: received, sha256: total });
-        }
-      }),
+      }
+      if (bytes.byteLength) controller.enqueue(bytes);
+      lastHash = pieceHash;
+      next = index + 1;
+      if (index === 0) started.resolve({ size: declared });
+      if (total !== null) {
+        state = "done";
+        controller.close();
+        complete.resolve({ bytes: received, sha256: total });
+      }
+    },
     onClose: () => fail(new Error("The transfer was ended")),
   });
 
