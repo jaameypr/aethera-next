@@ -1,0 +1,259 @@
+import path from "node:path";
+import { mkdir } from "node:fs/promises";
+import {
+  assertComponents,
+  importStagedArchive,
+  packArchive,
+  unpackArchive,
+  type ArchiveProgress,
+} from "../local/backup-archives";
+import { assertServerRef, isInsideDir, isPlainName, resolveInside } from "../paths";
+import type { BackupJob, BackupJobResult, ServerRef } from "../types";
+
+/**
+ * The backup worker: a process of its own for the heavy disk work of
+ * backups, built from the host code (scripts/backup-worker.js starts it).
+ *
+ *   node scripts/backup-worker.js
+ *
+ * Standard input, one JSON document:
+ *
+ *   { "dirs": { "data": "/abs/run", "backup": "/abs/backup" },
+ *     "progressEveryMs": 30000   (optional: at most one line per this while reading)
+ *     "folder": "<the server's folder in the data directory, when it is not
+ *                <project>-<identifier> but the older <identifier>>",
+ *     "job":  { "type": "backup:create",  "server": { id, projectKey, identifier },
+ *               "filename": "x.tar.gz", "components": ["world"] }
+ *           | { "type": "backup:restore", "server": {...},
+ *               "location": "<server id>/x.tar.gz", "components": ["world"] }
+ *           | { "type": "backup:import",  "staged": "imports/upload-<id>.tmp",
+ *               "filename": "x.zip" } }
+ *
+ * A job names a server and paths relative to the backup directory, never an
+ * absolute path. Where the server's folder is, is worked out here, and
+ * anything outside the two directories is refused. A server's folder is
+ * reached only through the host's handle-anchored file code
+ * (local/contained-file, through local/backup-archives).
+ *
+ * Standard output, one JSON document per line:
+ *
+ *   {"t":"progress","percent":40,"message":"Packing… (200 files)"}
+ *   {"t":"result","result":{...}}        once, at the end, exit code 0
+ *   {"t":"error","message":"..."}        once, at the end, exit code 1
+ */
+
+const IMPORT_FOLDER = "imports";
+
+type Line =
+  | { t: "progress"; percent: number; message: string }
+  | { t: "result"; result: BackupJobResult }
+  | { t: "error"; message: string };
+
+interface Dirs {
+  data: string;
+  backup: string;
+}
+
+function say(line: Line): void {
+  process.stdout.write(JSON.stringify(line) + "\n");
+}
+
+// ---------------------------------------------------------------------------
+// How far it is
+// ---------------------------------------------------------------------------
+
+let lastProgress = { percent: 0, message: "Starting…" };
+let lastProgressAt = Date.now();
+let bytesRead = 0;
+/** At most one line per this many ms while bytes are read (see sawBytes). */
+let progressEveryMs = 30_000;
+
+function setProgress(percent: number, message: string): void {
+  lastProgress = { percent, message };
+  lastProgressAt = Date.now();
+  say({ t: "progress", percent, message });
+}
+
+/**
+ * Counts bytes read from the server's files or an archive. While bytes keep
+ * coming, a line is said at least every progressEveryMs, so a large file on
+ * a slow disk does not look like a worker that hangs. A worker that reads
+ * nothing says nothing, and whoever started it may end it.
+ */
+function sawBytes(count: number): void {
+  bytesRead += count;
+  if (Date.now() - lastProgressAt < progressEveryMs) return;
+  const base = lastProgress.message.replace(/ \(\d+ MB read\)$/, "");
+  setProgress(lastProgress.percent, `${base} (${Math.floor(bytesRead / 1024 / 1024)} MB read)`);
+}
+
+// ---------------------------------------------------------------------------
+// What a job may name
+// ---------------------------------------------------------------------------
+
+function assertDirs(dirs: unknown): asserts dirs is Dirs {
+  const d = dirs as { data?: unknown; backup?: unknown } | null;
+  if (
+    !d ||
+    typeof d.data !== "string" ||
+    typeof d.backup !== "string" ||
+    !path.isAbsolute(d.data) ||
+    !path.isAbsolute(d.backup)
+  ) {
+    throw new Error("The data and backup directories are missing");
+  }
+}
+
+/**
+ * A server's folder: `<project>-<identifier>`, or the folder of the older
+ * naming, `<identifier>`, when whoever started the worker names it as the
+ * server's (only the panel knows whether another server could claim it).
+ */
+function serverFolder(dataDir: string, server: unknown, folder: unknown): string {
+  assertServerRef(server);
+  const own = `${server.projectKey}-${server.identifier}`;
+  if (folder !== undefined && folder !== own && folder !== server.identifier) {
+    throw new Error("Not the folder of this server");
+  }
+  return path.resolve(dataDir, (folder as string | undefined) ?? own);
+}
+
+/** A location with forward slashes, whatever the system's separator is. */
+function locationOf(backupDir: string, file: string): string {
+  return path.relative(backupDir, file).split(path.sep).join("/");
+}
+
+// ---------------------------------------------------------------------------
+// The jobs
+// ---------------------------------------------------------------------------
+
+function counting(every: number, report: (count: number) => void): ArchiveProgress {
+  let count = 0;
+  return {
+    onFile() {
+      count++;
+      if (count % every === 0) report(count);
+    },
+    onBytes: sawBytes,
+  };
+}
+
+async function runCreate(dirs: Dirs, job: Extract<BackupJob, { type: "backup:create" }>, folder: unknown) {
+  assertComponents(job.components);
+  if (!isPlainName(job.filename)) throw new Error("Backup file name must be a plain file name");
+  const from = serverFolder(dirs.data, job.server, folder);
+  const destDir = path.join(dirs.backup, (job.server as ServerRef).id);
+  await mkdir(destDir, { recursive: true });
+  const archive = path.join(destDir, job.filename);
+
+  setProgress(5, "Building archive…");
+  const size = await packArchive(
+    from,
+    archive,
+    job.components,
+    counting(200, (count) =>
+      setProgress(Math.min(85, 5 + Math.floor(count / 20)), `Packing… (${count} files)`),
+    ),
+  );
+  return { type: "backup:create" as const, location: locationOf(dirs.backup, archive), size };
+}
+
+async function runRestore(dirs: Dirs, job: Extract<BackupJob, { type: "backup:restore" }>, folder: unknown) {
+  assertComponents(job.components);
+  const into = serverFolder(dirs.data, job.server, folder);
+  const archive = resolveInside(dirs.backup, job.location, "Backup is outside the backup directory");
+
+  setProgress(5, "Extracting backup…");
+  const progress = counting(200, (count) =>
+    setProgress(Math.min(85, 5 + Math.floor(count / 50)), `Extracting… (${count} files)`),
+  );
+  await unpackArchive(archive, into, job.components, {
+    ...progress,
+    onPhase: (phase) => {
+      if (phase === "ownership") setProgress(92, "Fixing file ownership…");
+    },
+  });
+  return { type: "backup:restore" as const };
+}
+
+async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:import" }>) {
+  const importDir = path.join(dirs.backup, IMPORT_FOLDER);
+  const staged = resolveInside(dirs.backup, job.staged, "Import source is outside the import directory");
+  if (!isInsideDir(importDir, staged) || staged === path.resolve(importDir)) {
+    throw new Error("Import source is outside the import directory");
+  }
+
+  setProgress(5, "Detecting archive format…");
+  let files = 0;
+  const stored = await importStagedArchive(importDir, staged, job.filename, {
+    onFile() {
+      files++;
+      if (files % 50 === 0) {
+        setProgress(Math.min(88, 10 + Math.floor(files / 10)), `Converting… (${files} files)`);
+      }
+    },
+    onBytes: sawBytes,
+    onPhase(phase) {
+      if (phase === "zip") setProgress(10, "Converting ZIP to tar.gz…");
+      if (phase === "scan") setProgress(20, "Scanning archive contents…");
+    },
+  });
+  setProgress(90, "Detecting components…");
+
+  return {
+    type: "backup:import" as const,
+    location: locationOf(dirs.backup, stored.file),
+    size: stored.size,
+    storedFilename: stored.storedFilename,
+    components: stored.components,
+  };
+}
+
+/** Runs the job `input` describes and says what came of it. */
+export async function run(input: string): Promise<BackupJobResult> {
+  const parsed = (JSON.parse(input) ?? {}) as {
+    dirs?: unknown;
+    job?: unknown;
+    folder?: unknown;
+    progressEveryMs?: unknown;
+  };
+  const every = parsed.progressEveryMs;
+  if (typeof every === "number" && Number.isFinite(every) && every > 0) progressEveryMs = every;
+  const job = parsed.job as BackupJob | undefined;
+  if (!job || typeof job !== "object") throw new Error("No job given");
+  assertDirs(parsed.dirs);
+  const dirs = { data: path.resolve(parsed.dirs.data), backup: path.resolve(parsed.dirs.backup) };
+
+  if (job.type === "backup:import") return runImport(dirs, job);
+  if (job.type === "backup:restore") return runRestore(dirs, job, parsed.folder);
+  if (job.type === "backup:create") return runCreate(dirs, job, parsed.folder);
+  throw new Error(`Unknown job type: ${String((job as { type?: unknown }).type)}`);
+}
+
+function readInput(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let text = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      text += chunk;
+    });
+    process.stdin.on("end", () => resolve(text));
+    process.stdin.on("error", reject);
+  });
+}
+
+/** Reads the job from standard input, runs it, answers and ends the process. */
+export async function main(): Promise<void> {
+  let code = 0;
+  try {
+    say({ t: "result", result: await run(await readInput()) });
+  } catch (err) {
+    say({ t: "error", message: err instanceof Error ? err.message : String(err) });
+    code = 1;
+  }
+  // Leave once the last line is out; a pipe is written to asynchronously.
+  process.stdout.write("", () => process.exit(code));
+}
+
+// Started as a file of its own (the built worker): run.
+if (require.main === module) void main();

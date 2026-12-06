@@ -19,6 +19,9 @@
 
 # production
 /build
+/dist
+# the backup worker built into one file (only ever in the image)
+/scripts/backup-worker.bundle.cjs
 
 # misc
 .DS_Store

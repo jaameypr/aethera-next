@@ -14,6 +14,8 @@ COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
+# The backup worker, built from the host code into one file (scripts/build-runtime.mjs)
+RUN npm run build:runtime -- dist/runtime backup-worker
 
 # ---- Runner ----
 FROM node:20-slim AS runner
@@ -29,6 +31,8 @@ RUN groupadd --system --gid 1001 nodejs && \
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static      ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/public             ./public
+# Started through scripts/backup-worker.js, which loads it from beside itself.
+COPY --from=builder --chown=nextjs:nodejs /app/dist/runtime/backup-worker.cjs ./scripts/backup-worker.bundle.cjs
 
 COPY docker-entrypoint.sh ./
 RUN sed -i 's/\r$//' docker-entrypoint.sh && chmod +x docker-entrypoint.sh
