@@ -3,7 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
-import { assertNotMoving } from "@/lib/services/server-move-gate";
+import { assertNotMoving, whileWriting } from "@/lib/services/server-move-gate";
 import { isVisibleName } from "@/host/paths";
 import { parseProperties } from "@/lib/minecraft/properties-file";
 import { badRequest, notFound } from "@/lib/api/errors";
@@ -226,10 +226,14 @@ export async function writeConfigFile(
   }
   if (!isConfigFilePath(filePath)) throw badRequest("Not a configuration file");
 
-  const server = await requireServer(serverId);
-  assertNotMoving(server);
-  const written = await hostFor(server).textFiles.write(serverRef(server), filePath, content, {
-    maxBytes: MAX_BYTES,
+  // A move marked meanwhile waits for it to end (whileWriting).
+  const { server, written } = await whileWriting(serverId, async () => {
+    const server = await requireServer(serverId);
+    assertNotMoving(server);
+    const written = await hostFor(server).textFiles.write(serverRef(server), filePath, content, {
+      maxBytes: MAX_BYTES,
+    });
+    return { server, written };
   });
 
   if (written.status === "too-large") throw badRequest(TOO_LARGE);

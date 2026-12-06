@@ -3,7 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { hostFor, serverRef } from "@/lib/hosts";
-import { assertNotMoving } from "@/lib/services/server-move-gate";
+import { assertNotMoving, whileWriting } from "@/lib/services/server-move-gate";
 import type { AddonFile, AddonKind } from "@/host/types";
 import { ADDON_MAX_BYTES } from "@/host/limits";
 import { HttpError } from "@/lib/api/errors";
@@ -67,12 +67,15 @@ async function uploadAddon(
   kind: AddonKind,
   file: File,
 ): Promise<AddonEntry> {
-  const server = await requireStopped(serverId);
-  if (file.size > ADDON_MAX_BYTES) {
-    throw new HttpError(413, `An add-on may be at most ${ADDON_MAX_BYTES / 1024 / 1024} MB`);
-  }
-  const data = new Uint8Array(await file.arrayBuffer());
-  return toEntry(await hostFor(server).addons.upload(serverRef(server), kind, file.name, data));
+  // A move marked meanwhile waits for it to end (whileWriting).
+  return whileWriting(serverId, async () => {
+    const server = await requireStopped(serverId);
+    if (file.size > ADDON_MAX_BYTES) {
+      throw new HttpError(413, `An add-on may be at most ${ADDON_MAX_BYTES / 1024 / 1024} MB`);
+    }
+    const data = new Uint8Array(await file.arrayBuffer());
+    return toEntry(await hostFor(server).addons.upload(serverRef(server), kind, file.name, data));
+  });
 }
 
 async function deleteAddon(
@@ -80,8 +83,10 @@ async function deleteAddon(
   kind: AddonKind,
   filename: string,
 ): Promise<void> {
-  const server = await requireStopped(serverId);
-  await hostFor(server).addons.remove(serverRef(server), kind, filename);
+  await whileWriting(serverId, async () => {
+    const server = await requireStopped(serverId);
+    await hostFor(server).addons.remove(serverRef(server), kind, filename);
+  });
 }
 
 async function setAddonEnabled(
@@ -90,8 +95,10 @@ async function setAddonEnabled(
   filename: string,
   enabled: boolean,
 ): Promise<void> {
-  const server = await requireStopped(serverId);
-  await hostFor(server).addons.setEnabled(serverRef(server), kind, filename, enabled);
+  await whileWriting(serverId, async () => {
+    const server = await requireStopped(serverId);
+    await hostFor(server).addons.setEnabled(serverRef(server), kind, filename, enabled);
+  });
 }
 
 // ---------------------------------------------------------------------------
