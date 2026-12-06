@@ -1,7 +1,7 @@
 import { mkdir, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { isPublicKey, publicKeyOf } from "../protocol/keys";
-import { isNodeId, isPanelUrl } from "../protocol/messages";
+import { isNodeId, isRunnerPanelUrl } from "../protocol/messages";
 
 /**
  * What a runner keeps: its private key (made on the node, never sent) and
@@ -17,9 +17,13 @@ export function stateDir(): string {
   return process.env.AETHERA_RUNNER_STATE || DEFAULT_STATE_DIR;
 }
 
+/** Other addresses of the panel a runner keeps, at most. */
+export const OTHER_URLS_MAX = 4;
+
 export interface RunnerState {
   nodeId: string;
   nodeName: string;
+  /** Where the panel is: https, or the panel's address in its own Docker network (INTERNAL_PANEL_URL). */
   panelUrl: string;
   panelPublicKey: string;
   panelId: string;
@@ -32,6 +36,12 @@ export interface RunnerState {
    * one that is not newer is refused.
    */
   lastAnnouncement?: { generation: number; issuedAt: number };
+  /**
+   * Other addresses of the panel, newest first: ones it announced, and the
+   * one the runner talked to before it switched. Tried when `panelUrl` stops
+   * answering (runner.ts). Each once, none of them `panelUrl`.
+   */
+  otherUrls?: string[];
 }
 
 function isPair(value: unknown, a: string, b: string): boolean {
@@ -40,20 +50,31 @@ function isPair(value: unknown, a: string, b: string): boolean {
   return !!o && typeof o === "object" && Number.isSafeInteger(o[a]) && Number.isSafeInteger(o[b]);
 }
 
+function isOtherUrls(value: unknown, panelUrl: string): boolean {
+  if (value === undefined) return true;
+  return (
+    Array.isArray(value) &&
+    value.length <= OTHER_URLS_MAX &&
+    value.every((url) => isRunnerPanelUrl(url) && url !== panelUrl) &&
+    new Set(value).size === value.length
+  );
+}
+
 function isState(value: unknown): value is RunnerState {
   const s = value as RunnerState | null;
   return (
     !!s &&
     isNodeId(s.nodeId) &&
     typeof s.nodeName === "string" &&
-    isPanelUrl(s.panelUrl) &&
+    isRunnerPanelUrl(s.panelUrl) &&
     isPublicKey(s.panelPublicKey) &&
     typeof s.panelId === "string" &&
     Number.isSafeInteger(s.highestGeneration) &&
     s.highestGeneration >= 1 &&
     typeof s.enrolledAt === "string" &&
     isPair(s.lastOrder, "generation", "id") &&
-    isPair(s.lastAnnouncement, "generation", "issuedAt")
+    isPair(s.lastAnnouncement, "generation", "issuedAt") &&
+    isOtherUrls(s.otherUrls, s.panelUrl)
   );
 }
 

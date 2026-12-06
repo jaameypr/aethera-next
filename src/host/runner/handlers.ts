@@ -15,6 +15,8 @@ import type {
   LogLine,
   StreamHandle,
 } from "../types";
+import { keepAnnouncement } from "./address";
+import type { StateStore } from "./state";
 import { RUNNER_VERSION } from "./version";
 
 /**
@@ -228,6 +230,9 @@ export function createHandlers(ctx: {
   transfers?: RunnerTransfersApi;
   /** The backup jobs under way (see jobs.ts): `host` counts them, the panel asks for them. */
   jobs?: RunningJobs;
+  /** The runner's state: where an address the panel announces is kept (address.ts). */
+  store?: StateStore;
+  log?: (line: string) => void;
 }): Handlers {
   const { host } = ctx;
   const c = host.containers;
@@ -267,6 +272,26 @@ export function createHandlers(ctx: {
       const o = args(a, ["list"]);
       if (!ctx.autonomy) refuse("This runner does not act alone");
       await ctx.autonomy.setList(o.list);
+    },
+    "node.announce": async (a) => {
+      const o = args(a, ["announcement"]);
+      const store = ctx.store ?? refuse("This runner keeps no address of the panel");
+      let kept: ReturnType<typeof keepAnnouncement>;
+      try {
+        kept = keepAnnouncement(store.state, o.announcement);
+      } catch (err) {
+        refuse(err instanceof Error ? err.message : String(err));
+      }
+      // Nothing is awaited between the check and the change: it is made to
+      // the state it was checked against.
+      await store.update(() => kept.state);
+      const { url, generation } = kept.announcement;
+      const { panelUrl } = kept.state;
+      ctx.log?.(
+        url === panelUrl
+          ? `The panel announced the address this runner talks to, ${url} (generation ${generation}).`
+          : `The panel announced another address, ${url} (generation ${generation}): kept, to try when ${panelUrl} stops answering.`,
+      );
     },
 
     "containers.deploy": async (a) => {

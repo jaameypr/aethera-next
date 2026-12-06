@@ -7,7 +7,6 @@ import {
   FIRST_LINE_TIMEOUT_MS,
   HEARTBEAT_EVERY_MS,
   LONG_POLL_HOLD_MS,
-  openAnnouncement,
   ORDER_HEADER,
   READ_TIMEOUT_MS,
   RUNNER_ROUTES,
@@ -17,6 +16,14 @@ import {
   type Answer,
 } from "../protocol/messages";
 import type { Host } from "../types";
+import {
+  newerAnnouncement,
+  PanelRefused,
+  POINT_FILE,
+  readPoint,
+  removePoint,
+  switchedTo,
+} from "./address";
 import { Autonomy } from "./autonomy";
 import { PanelClient, PanelError } from "./client";
 import { EventReporter } from "./events";
@@ -33,6 +40,11 @@ import { RUNNER_VERSION } from "./version";
  * polling where the stream is held back), say it is there, answer orders,
  * renew the session, and start over with a growing pause whenever the
  * connection is lost. A panel that refuses the node is asked again, rarely.
+ *
+ * When the panel moved (design 6.9) the runner finds it at another address:
+ * one the panel announced, or the one it talked to before it switched
+ * (address.ts), tried once the address it talks to failed a few times in a
+ * row; or one the owner pointed it to on the node, tried first.
  */
 
 export interface Timing {
@@ -54,6 +66,8 @@ export interface Timing {
   reportEveryMs: number;
   /** The wait before an answer the panel had no room for (429) is sent again. */
   answerBusyMs: number;
+  /** Attempts at the panel's address that failed in a row before its other addresses are tried. */
+  switchAfterFailures: number;
 }
 
 const DEFAULT_TIMING: Timing = {
@@ -70,6 +84,7 @@ const DEFAULT_TIMING: Timing = {
   aliveEveryMs: STREAM_ALIVE_EVERY_MS,
   reportEveryMs: 60_000,
   answerBusyMs: 1_000,
+  switchAfterFailures: 3,
 };
 
 /** How often an answer is sent again while the panel has no room for it: about half a minute. */
@@ -86,44 +101,45 @@ function orderIdOf(envelope: unknown): number | null {
   }
 }
 
-/** The panel is not one this runner talks to (another key, a lower generation). */
-export class PanelRefused extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "PanelRefused";
-  }
-}
+export { PanelRefused };
 
 /**
- * A new panel address, if the pinned key signed it, its generation is not
- * lower than the highest seen (design 6.5, 6.9), and it is newer than the
- * last one taken: a higher generation, or the same one issued later (both
- * the panel's own values, so the runner's clock plays no part). The state it
- * returns is to be saved. Sending it is stage 7's.
+ * The state after switching to an announced address at once, if the
+ * announcement is one newerAnnouncement takes (address.ts). The state it
+ * returns is to be saved. The runner itself does not switch at once: it
+ * keeps an announced address as another one (`node.announce`) and switches
+ * only when the address it talks to stops answering.
  */
 export function followAddress(state: RunnerState, signed: unknown): RunnerState {
-  const announcement = openAnnouncement(signed, state.panelPublicKey);
-  const generation = acceptGeneration(state.highestGeneration, announcement.generation);
-  if (!generation.ok) {
-    throw new PanelRefused(
-      `The announcement's generation ${announcement.generation} is lower than ${state.highestGeneration}`,
-    );
-  }
-  const last = state.lastAnnouncement;
-  if (
-    last &&
-    (announcement.generation < last.generation ||
-      (announcement.generation === last.generation && announcement.issuedAt <= last.issuedAt))
-  ) {
-    throw new PanelRefused("The announcement is not newer than the last one this runner took");
-  }
+  const announcement = newerAnnouncement(state, signed);
   return {
-    ...state,
-    panelUrl: announcement.url,
-    highestGeneration: generation.highest,
+    ...switchedTo(state, announcement.url, announcement.generation),
     lastAnnouncement: { generation: announcement.generation, issuedAt: announcement.issuedAt },
   };
 }
+
+/**
+ * Whether a failed attempt says the panel is not (or no longer) at the
+ * address: nothing answered, a server error or something that is not the
+ * panel (no such route, no JSON), a connection that went silent, or a panel
+ * of a lower generation. Not: a panel that answered and refused something (a
+ * session it lost, a revoked node, too many requests), nor a challenge
+ * another key signed.
+ */
+function againstAddress(err: unknown): boolean {
+  if (err instanceof PanelRefused) return err.lowerGeneration;
+  if (err instanceof PanelError) return err.status < 400 || err.status === 404 || err.status >= 500;
+  return true;
+}
+
+/**
+ * How the generation a panel shows is held against the highest this runner
+ * has seen: at its own address it is not lower, and a higher one is kept; at
+ * another address it is higher, or the runner does not switch there (one of
+ * the same generation could be a copy of the panel); at an address the owner
+ * pointed it to by hand it is not lower.
+ */
+type GenerationRule = "own" | "higher" | "notLower";
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -176,6 +192,8 @@ interface OpenSession {
   token: string;
   /** When it runs out, on the runner's monotonic clock. */
   deadline: number;
+  /** The panel's generation, as its challenge showed it. */
+  generation: number;
 }
 
 /** The sessions a runner holds at once: the one it uses, and the ones still open behind it. */
@@ -237,16 +255,26 @@ export async function runRunner(options: {
     log,
   });
   let mode: "stream" | "poll" = "stream";
+  /**
+   * Attempts at the address the runner talks to that failed in a row (see
+   * againstAddress). At `switchAfterFailures` its other addresses are tried.
+   */
+  let failed = 0;
 
   /**
    * A session for this node, from a challenge the pinned key signed for this
-   * request's own nonce. With `renew`, asked for with the session the runner
-   * holds, which the panel counts as this node's.
+   * request's own nonce, of a generation `rule` takes. With `renew`, asked
+   * for with the session the runner holds, which the panel counts as this
+   * node's. `via` another address than the runner's own: the runner has not
+   * switched there yet (switchTo).
    */
-  async function openSession(renew = false): Promise<OpenSession> {
+  async function openSession(
+    options: { renew?: boolean; via?: PanelClient; rule?: GenerationRule } = {},
+  ): Promise<OpenSession> {
+    const { renew = false, via = client, rule = "own" } = options;
     const asked = monotonic();
     const nonce = b64url(randomBytes(32));
-    const c = (await client.json(
+    const c = (await via.json(
       RUNNER_ROUTES.challenge,
       { nodeId: store.state.nodeId, nonce },
       { auth: renew, signal },
@@ -265,17 +293,26 @@ export async function runRunner(options: {
         "The panel's challenge is not signed for this runner's request with the key pinned at enrollment",
       );
     }
-    const accepted = acceptGeneration(store.state.highestGeneration, generation);
-    if (!accepted.ok) {
-      throw new PanelRefused(
-        `The panel's generation ${generation} is lower than ${store.state.highestGeneration}, the highest this runner has seen ` +
-          "(a panel restored from an older copy?). It is not served.",
-      );
+    const highest = store.state.highestGeneration;
+    if (rule === "higher") {
+      if (generation <= highest) {
+        throw new PanelRefused(`Its generation ${generation} is not higher than ${highest}, the highest this runner has seen.`);
+      }
+    } else {
+      const accepted = acceptGeneration(highest, generation);
+      if (!accepted.ok) {
+        throw new PanelRefused(
+          `The panel's generation ${generation} is lower than ${highest}, the highest this runner has seen ` +
+            "(a panel restored from an older copy?). It is not served.",
+          true,
+        );
+      }
+      // At another address it is kept once the runner switched there (switchTo).
+      if (rule === "own" && accepted.highest !== highest) {
+        await store.update((s) => ({ ...s, highestGeneration: Math.max(s.highestGeneration, accepted.highest) }));
+      }
     }
-    if (accepted.highest !== store.state.highestGeneration) {
-      await store.update((s) => ({ ...s, highestGeneration: Math.max(s.highestGeneration, accepted.highest) }));
-    }
-    const s = (await client.json(
+    const s = (await via.json(
       RUNNER_ROUTES.session,
       {
         nodeId: store.state.nodeId,
@@ -291,7 +328,93 @@ export async function runRunner(options: {
       throw new Error("The panel's session is not well-formed");
     }
     // Counted from when the runner asked, so it never outlasts the panel's.
-    return { id: nonce, token: s.token, deadline: asked + (lasts as number) };
+    return { id: nonce, token: s.token, deadline: asked + (lasts as number), generation };
+  }
+
+  /**
+   * Talks to `url` from now on, where `session` was opened: kept on disk,
+   * with the address before as the first other one. The client the transfers
+   * use is the same, at its new address.
+   */
+  async function switchTo(url: string, session: OpenSession, pointed: boolean): Promise<void> {
+    const before = store.state.highestGeneration;
+    const saved = store.update((s) => switchedTo(s, url, session.generation));
+    client.panelUrl = url;
+    failed = 0;
+    log(
+      pointed
+        ? `Switched to ${url}, where this node was pointed: it shows the panel's key and generation ${session.generation}, not lower than ${before}.`
+        : `Switched to ${url}: it shows the panel's key and generation ${session.generation}, higher than ${before}.`,
+    );
+    try {
+      await saved;
+    } catch (err) {
+      log(`Could not keep the switch to ${url} on disk: ${message(err)}. It holds until the runner starts again.`);
+    }
+  }
+
+  /**
+   * The address the owner pointed this node to (POINT_FILE), tried before
+   * its own at every connection attempt: taken when it shows the pinned key,
+   * signed for this request, and a generation not lower than the highest
+   * seen; the file is removed then. One that cannot be used is kept for the
+   * next attempt. A file that holds no address is removed.
+   */
+  async function pointedSession(): Promise<OpenSession | null> {
+    const pointed = await readPoint(options.stateDir);
+    if (!pointed) return null;
+    const remove = () =>
+      removePoint(options.stateDir).catch((err) => log(`Could not remove ${POINT_FILE}: ${message(err)}`));
+    if ("invalid" in pointed) {
+      log(`${POINT_FILE} holds no address this runner talks to (${pointed.invalid}): removed.`);
+      await remove();
+      return null;
+    }
+    const { url } = pointed;
+    if (url === store.state.panelUrl) {
+      log(`${POINT_FILE} points to ${url}, the address this runner talks to: removed.`);
+      await remove();
+      return null;
+    }
+    try {
+      const session = await openSession({ via: new PanelClient(url, options.fetch), rule: "notLower" });
+      await switchTo(url, session, true);
+      await remove();
+      return session;
+    } catch (err) {
+      if (signal.aborted) throw err;
+      log(
+        `Could not use ${url}, where this node was pointed: ${message(err)}. ` +
+          `${POINT_FILE} is kept for the next attempt; trying ${store.state.panelUrl}.`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Each other address of the panel once, in order: switched to only when it
+   * shows the pinned key, signed for this request, and a generation higher
+   * than the highest seen. Null when none is.
+   */
+  async function otherSession(): Promise<OpenSession | null> {
+    const others = store.state.otherUrls ?? [];
+    if (!others.length) return null;
+    log(
+      `The panel at ${store.state.panelUrl} failed ${t.switchAfterFailures} times in a row: ` +
+        `trying its other addresses (${others.join(", ")}).`,
+    );
+    for (const url of others) {
+      if (signal.aborted) return null;
+      try {
+        const session = await openSession({ via: new PanelClient(url, options.fetch), rule: "higher" });
+        await switchTo(url, session, false);
+        return session;
+      } catch (err) {
+        if (signal.aborted) return null;
+        log(`Did not switch to ${url}: ${message(err)}`);
+      }
+    }
+    return null;
   }
 
   async function send(answer: Answer, conn: AbortSignal, lost: (err: unknown) => void): Promise<void> {
@@ -374,7 +497,7 @@ export async function runRunner(options: {
     const renew = async () => {
       if (conn.signal.aborted) return;
       try {
-        const next = await openSession(true);
+        const next = await openSession({ renew: true });
         if (conn.signal.aborted) return;
         current = next;
         held = [...held, next.id].slice(-HELD_SESSIONS);
@@ -525,25 +648,37 @@ export async function runRunner(options: {
   // The pause before connecting again grows with every connection that
   // failed, and starts small again only once a connection worked.
   const reconnecting = new Backoff(t.backoffMinMs, t.backoffMaxMs);
+  // A session opened at another address the runner just switched to: the next connection's.
+  let switched: OpenSession | null = null;
   while (!signal.aborted) {
     try {
-      const session = await openSession();
+      const session = switched ?? (await pointedSession()) ?? (await openSession());
+      switched = null;
       log(`Connected to ${store.state.panelUrl} as node "${store.state.nodeName}".`);
-      await connection(session, () => reconnecting.reset());
+      await connection(session, () => {
+        reconnecting.reset();
+        failed = 0;
+      });
     } catch (err) {
+      switched = null;
       if (signal.aborted) break;
+      if (againstAddress(err)) failed++;
+      let pause: number;
       if (err instanceof PanelRefused) {
-        log(`${err.message} Trying again in ${Math.round(t.refusedWaitMs / 1000)} s.`);
-        await sleep(t.refusedWaitMs, signal);
-        continue;
+        pause = t.refusedWaitMs;
+        log(`${err.message} Trying again in ${Math.round(pause / 1000)} s.`);
+      } else if (err instanceof PanelError && err.status === 403) {
+        pause = t.refusedWaitMs;
+        log(`The panel refuses this node (revoked?): ${err.message}. Trying again in ${Math.round(pause / 1000)} s.`);
+      } else {
+        pause = reconnecting.next();
+        log(`Connection to the panel lost: ${message(err)}. Trying again in ${(pause / 1000).toFixed(1)} s.`);
       }
-      if (err instanceof PanelError && err.status === 403) {
-        log(`The panel refuses this node (revoked?): ${err.message}. Trying again in ${Math.round(t.refusedWaitMs / 1000)} s.`);
-        await sleep(t.refusedWaitMs, signal);
-        continue;
+      if (failed >= t.switchAfterFailures) {
+        failed = 0;
+        switched = await otherSession();
+        if (switched) continue;
       }
-      const pause = reconnecting.next();
-      log(`Connection to the panel lost: ${message(err)}. Trying again in ${(pause / 1000).toFixed(1)} s.`);
       await sleep(pause, signal);
     }
   }

@@ -85,6 +85,8 @@ export class OrderHandler {
       autonomy: ctx.autonomy,
       transfers: ctx.transfers,
       jobs: ctx.jobs,
+      store: ctx.store,
+      log: ctx.log,
     });
   }
 

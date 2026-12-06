@@ -216,6 +216,13 @@ export const ORDER_TYPES = [
   "backups.receive",
   "backups.runJob",
   "backups.running",
+  /**
+   * A new address of the panel (moving it, design 6.9), signed with its key:
+   * `{ announcement: SignedAnnouncement }`. The runner keeps it as another
+   * address to try when the one it talks to stops answering; it does not
+   * switch to it there and then.
+   */
+  "node.announce",
 ] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
 
@@ -426,6 +433,18 @@ export function isPanelUrl(text: unknown): text is string {
   } catch {
     return false;
   }
+}
+
+/**
+ * The panel's address in its own Docker network. A runner on the panel's own
+ * machine talks to it there; it is the only address without https a runner
+ * takes, and only exactly this one. Enrollment and announcements stay https.
+ */
+export const INTERNAL_PANEL_URL = "http://aethera-app:3000";
+
+/** An address a runner may talk to: an https one (isPanelUrl), or exactly INTERNAL_PANEL_URL. */
+export function isRunnerPanelUrl(text: unknown): text is string {
+  return isPanelUrl(text) || text === INTERNAL_PANEL_URL;
 }
 
 export function signAnnouncement(privateKey: string | KeyObject, announcement: Announcement): SignedAnnouncement {
@@ -667,6 +686,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.send": nothing,
   "backups.receive": parseBackupArchive,
   "backups.runJob": parseBackupJobResult,
+  "node.announce": nothing,
 };
 
 // ---------------------------------------------------------------------------
