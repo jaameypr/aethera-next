@@ -10,6 +10,8 @@ import { guardHost } from "@/host/guard";
 import { createLocalHost } from "@/host/local";
 import { sizeInside } from "@/host/local/contained-file";
 import type { Host, ServerRef } from "@/host/types";
+import { b64url } from "@/host/protocol/codec";
+import { TOTAL_HASH_HEADER } from "@/host/protocol/messages";
 
 // A server's files on a node, with the runner program, the panel's real
 // routes (bulk pieces included) and a real folder on the runner's side, in
@@ -38,11 +40,15 @@ const bulkRoutes = {} as Record<"PUT" | "GET", Handler>;
 const PANEL = "https://panel.test";
 const OWNER = new mongoose.Types.ObjectId().toString();
 
-/** A connection that breaks once, before the request reaches the panel or after, its answer lost. */
+/**
+ * A connection that breaks once, before the request reaches the panel or
+ * after, its answer lost. Or a piece that comes with totals that are not
+ * the whole's ("lie"), or after which the panel ends the transfer ("end").
+ */
 interface Cut {
   method: "GET" | "PUT";
   index: number;
-  when: "before" | "after";
+  when: "before" | "after" | "lie" | "end";
 }
 let cuts: Cut[] = [];
 /** Every piece request, as "METHOD index". */
@@ -65,6 +71,12 @@ const routedFetch: typeof fetch = async (input, init) => {
     if (cut?.when === "after") {
       await res.arrayBuffer();
       throw new TypeError("fetch failed: the answer was lost");
+    }
+    if (cut?.when === "end") bulk.closeTransfer(id);
+    if (cut?.when === "lie" && res.headers.get(TOTAL_HASH_HEADER)) {
+      const headers = new Headers(res.headers);
+      headers.set(TOTAL_HASH_HEADER, b64url(createHash("sha256").update("something else").digest()));
+      return new Response(await res.arrayBuffer(), { status: res.status, headers });
     }
     return res;
   }
@@ -347,6 +359,26 @@ describe("the file manager of a server on a node", () => {
     expect(pieces.filter((p) => p === "PUT 0")).toHaveLength(2);
     await until(() => bulk.transferCount(r.nodeId) === 0);
   });
+
+  it.each([
+    ["the whole is not what its last piece says", { method: "GET", index: 2, when: "lie" }, 1],
+    ["a piece cannot be had however often it is asked for", { method: "GET", index: 1, when: "before" }, 10],
+    ["the panel ends it", { method: "GET", index: 1, when: "end" }, 1],
+  ] as const)(
+    "leaves the file on the node as it was when an upload fails after some pieces arrived: %s",
+    async (_what, cut, times) => {
+      const r = await nodeRunning();
+      const old = randomBytes(MiB);
+      const { ref, dir, host } = await serverOn(r, { "world/level.dat": old });
+      cuts = Array.from({ length: times }, () => ({ ...cut }));
+      await expect(host.files.uploadStream(ref, "world/level.dat", streamOf(randomBytes(20 * MiB)))).rejects.toThrow();
+      expect(pieces).toContain("GET 1");
+      expect(sha(await readFile(path.join(dir, "world", "level.dat")))).toBe(sha(old));
+      const left = (await readdir(dir, { recursive: true })).filter((name) => /\.aethera-[^/\\]*\.tmp$/.test(path.basename(name)));
+      expect(left).toEqual([]);
+      expect(bulk.transferCount(r.nodeId)).toBe(0);
+    },
+  );
 
   it("uploads bytes it holds with their size, and an empty file", async () => {
     const r = await nodeRunning();
