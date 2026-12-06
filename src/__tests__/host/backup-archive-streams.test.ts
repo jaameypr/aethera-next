@@ -137,6 +137,46 @@ describe("an archive received as a stream", () => {
   });
 });
 
+describe("an archive that would not fit", () => {
+  it("is refused before anything of it arrives, with what it needs and what is free", async () => {
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(8));
+      },
+    });
+    const huge = 2 ** 50;
+    await expect(host.backups.receive(`${SERVER}/huge.tar.gz`, stream, { size: huge })).rejects.toMatchObject({
+      code: "REFUSED",
+      message: expect.stringMatching(/not enough free space/i),
+    });
+    expect(pulled).toBeLessThanOrEqual(1);
+    expect((await readdir(path.join(backupDir, SERVER))).filter((n) => n.includes("huge") || n.endsWith(".part"))).toEqual([]);
+  });
+});
+
+describe("a copy that never ended", () => {
+  it("is swept from a server's folder and the restore copies when it is older than the age given", async () => {
+    const old = path.join(backupDir, SERVER, ".aethera-0123456789abcdef.part");
+    const oldCopy = path.join(backupDir, "restores", ".aethera-fedcba9876543210.part");
+    const fresh = path.join(backupDir, SERVER, ".aethera-00000000000000aa.part");
+    const kept = path.join(backupDir, SERVER, "not-a-part.tar.gz");
+    await mkdir(path.dirname(oldCopy), { recursive: true });
+    for (const file of [old, oldCopy, fresh, kept]) await writeFile(file, "x");
+    const longAgo = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    for (const file of [old, oldCopy, kept]) await utimes(file, longAgo, longAgo);
+
+    await host.backups.sweepStaged(24 * 60 * 60_000);
+
+    const left = [...(await readdir(path.join(backupDir, SERVER))), ...(await readdir(path.join(backupDir, "restores")))];
+    expect(left).not.toContain(".aethera-0123456789abcdef.part");
+    expect(left).not.toContain(".aethera-fedcba9876543210.part");
+    expect(left).toContain(".aethera-00000000000000aa.part");
+    expect(left).toContain("not-a-part.tar.gz");
+  });
+});
+
 describe("a copy on its way into a restore", () => {
   it("has a place of its own, a new one each time", () => {
     const a = restoreCopyLocation();
