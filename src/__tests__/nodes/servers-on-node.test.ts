@@ -254,13 +254,10 @@ describe("a node as a host", () => {
     await online(node);
     const host = hosts.hostFor({ host: node.nodeId });
     const ref = { id: new mongoose.Types.ObjectId().toString(), projectKey: PROJECT, identifier: "mc" };
-    // Files came with stage 4; backups come later.
-    await expect(host.backups.create(ref, { filename: "a.tar.gz", components: ["world"] })).rejects.toThrow(
-      /not available for a server on a node yet/,
-    );
-    await expect(host.backups.create(ref, { filename: "a.tar.gz", components: ["world"] })).rejects.toMatchObject({
-      code: "REFUSED",
-    });
+    // Files came with stage 4, backups with stage 5; a server's folder is
+    // not handed to the async-backups module on a node.
+    await expect(host.serverDir.locate(ref)).rejects.toThrow(/not available for a server on a node yet/);
+    await expect(host.serverDir.locate(ref)).rejects.toMatchObject({ code: "REFUSED" });
   });
 
   it("follows a log as it comes, and stops following on the node when told", async () => {
