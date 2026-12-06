@@ -947,7 +947,8 @@ export const en = {
       moveFailed: "Failed to move",
       uploaded: "Uploaded",
       uploadedCount: "{count} files uploaded",
-      uploadFailed: "Upload failed: {name}",
+      uploadFailedWith: "Upload failed: {name}: {error}",
+      uploadFailedMore: "({count} more failed)",
       loadingProperties: "Loading properties…",
     },
     access: {

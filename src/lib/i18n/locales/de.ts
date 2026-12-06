@@ -952,7 +952,8 @@ export const de = {
       moveFailed: "Fehler beim Verschieben",
       uploaded: "Hochgeladen",
       uploadedCount: "{count} Dateien hochgeladen",
-      uploadFailed: "Upload fehlgeschlagen: {name}",
+      uploadFailedWith: "Upload fehlgeschlagen: {name}: {error}",
+      uploadFailedMore: "({count} weitere fehlgeschlagen)",
       loadingProperties: "Lade Eigenschaften…",
     },
     access: {
