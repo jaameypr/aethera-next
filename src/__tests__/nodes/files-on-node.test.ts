@@ -306,13 +306,19 @@ describe("the file manager of a server on a node", () => {
     expect(pieces).toContain("GET 0");
   });
 
-  it("tells a message the node's host wrote, as it would locally", async () => {
+  it("tells a message the node's host wrote as it would locally, with the node's name in front", async () => {
     const r = await nodeRunning();
     const { ref, host } = await serverOn(r, { "config/a.toml": "a" });
     const err = await host.files.read(ref, "config").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).name).toBe("Error");
-    expect((err as Error).message).toBe("Cannot read a directory");
+    expect((err as Error).message).toBe("Node node-a: Cannot read a directory");
+    // Shown to the user as it is.
+    const { publicErrorMessage } = await import("@/lib/api/errors");
+    expect(publicErrorMessage(err)).toBe("Node node-a: Cannot read a directory");
+    // The name it has now.
+    await NodeModel.updateOne({ _id: r.nodeId }, { name: "berlin" });
+    await expect(host.files.read(ref, "config")).rejects.toThrow("Node berlin: Cannot read a directory");
   });
 
   it("is refused by the runner for a path out of the server's folder, and nothing outside is touched", async () => {

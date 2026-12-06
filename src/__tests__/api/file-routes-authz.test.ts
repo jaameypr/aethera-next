@@ -169,6 +169,24 @@ function calls(id: string, token: string): [string, () => Promise<Response>][] {
   ];
 }
 
+describe("a download of a server's file", () => {
+  it("is never taken for anything but a download by the browser, a file or a folder's zip", async () => {
+    const s = await seed();
+    const p = (path: string[]) => ({ params: Promise.resolve({ id: s.local, path }) });
+    const file = await routes.file.GET(req(`/api/servers/${s.local}/files/server.properties?download=true`, s.owner), p(["server.properties"]));
+    expect(file.status).toBe(200);
+    expect(file.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(file.headers.get("Content-Disposition")).toMatch(/^attachment;/);
+    expect(await file.text()).toBe("motd=secret");
+
+    const zip = await routes.file.GET(req(`/api/servers/${s.local}/files/mods?download=true`, s.owner), p(["mods"]));
+    expect(zip.status).toBe(200);
+    expect(zip.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(zip.headers.get("Content-Disposition")).toMatch(/^attachment;/);
+    await zip.arrayBuffer();
+  });
+});
+
 describe("a user without the file permission", () => {
   it("gets no file of a server on this machine, and nothing there changes", async () => {
     const s = await seed();

@@ -35,6 +35,8 @@ export const GET = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
             "Content-Type": "application/octet-stream",
             "Content-Disposition": `attachment; filename="${encodeURIComponent(filename)}"`,
             "Content-Length": String(size),
+            // What the server's files hold is never taken for a page or a script.
+            "X-Content-Type-Options": "nosniff",
           },
         });
       } catch {
@@ -43,6 +45,7 @@ export const GET = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
           headers: {
             "Content-Type": "application/zip",
             "Content-Disposition": `attachment; filename="${encodeURIComponent(filename)}"`,
+            "X-Content-Type-Options": "nosniff",
           },
         });
       }

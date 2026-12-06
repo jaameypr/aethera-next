@@ -23,6 +23,8 @@ import type {
   TextFileWrite,
   TransferFor,
 } from "@/host/types";
+import { connectDB } from "@/lib/db/connection";
+import { NodeModel } from "@/lib/db/models/node";
 import { onNodeEvent } from "./node-events";
 import { OrderError, sendOrder } from "./outbox";
 import { isOnline } from "./presence";
@@ -87,14 +89,26 @@ function notYet(): never {
   throw new HostError("REFUSED", NOT_YET);
 }
 
-function fromOrder(err: unknown): Error {
+/** A node's name as it is now, or its id if it has none any more. */
+async function nodeName(nodeId: string): Promise<string> {
+  try {
+    await connectDB();
+    const node = await NodeModel.findById(nodeId).select("name").lean<{ name?: string }>();
+    return node?.name || nodeId;
+  } catch {
+    return nodeId;
+  }
+}
+
+async function fromOrder(nodeId: string, err: unknown): Promise<Error> {
   if (!(err instanceof OrderError)) return err instanceof Error ? err : new Error(String(err));
   if (UNREACHABLE.has(err.code)) return unreachable();
   if (err.code === "BUSY") return new HostError("HOST_UNREACHABLE", "The node has too many orders waiting");
   const message = err.detail ?? err.message;
   if (HOST_CODES.has(err.code as HostErrorCode)) return new HostError(err.code as HostErrorCode, message);
-  // A text the node's host wrote for the user: shown as the panel's own host's would be.
-  if (err.code === "HOST_MESSAGE") return new Error(message);
+  // A text the node's host wrote for the user: shown as the panel's own host's
+  // would be, with the node's name in front, so it is told where it came from.
+  if (err.code === "HOST_MESSAGE") return new Error(`Node ${await nodeName(nodeId)}: ${message}`);
   return new NodeError(err.code, message);
 }
 
@@ -114,7 +128,7 @@ export function createRemoteHost(nodeId: string): Host {
     try {
       return (await sendOrder(nodeId, type, args, orderTimeoutMs(type, args))) as T;
     } catch (err) {
-      throw fromOrder(err);
+      throw await fromOrder(nodeId, err);
     }
   }
 
