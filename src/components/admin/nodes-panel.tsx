@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Check,
   CheckCircle2,
   Copy,
@@ -36,6 +37,8 @@ import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
 import { HostFigures } from "@/components/hosts/host-figures";
 import { NodeSettingsDialog, type ProjectOption } from "./node-settings-dialog";
+import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
+import { EmptyHostRun } from "./empty-host-run";
 
 type Space = { total: number; free: number } | null;
 
@@ -321,6 +324,14 @@ export function NodesPanel({
   const [editing, setEditing] = useState<NodeView | null>(null);
   const [armed, setArmed] = useState(false);
   const [revokeBusy, setRevokeBusy] = useState(false);
+  // "Empty this host": the host chosen, a run going on per host, and a tick that makes the rows ask again.
+  const [emptying, setEmptying] = useState<EmptySource | null>(null);
+  const [emptyBusy, setEmptyBusy] = useState<Record<string, boolean>>({});
+  const [emptyTick, setEmptyTick] = useState(0);
+  const onEmptyBusy = useCallback(
+    (id: string, busy: boolean) => setEmptyBusy((prev) => (prev[id] === busy ? prev : { ...prev, [id]: busy })),
+    [],
+  );
   const mounted = useRef(true);
 
   const load = useCallback(
@@ -415,7 +426,24 @@ export function NodesPanel({
               <p className="text-sm text-muted-foreground">{t("admin.nodes.panelVersion", { version: local.version })}</p>
               <HostFigures capacity={local.capacity} serverCount={local.serverCount} className="mt-1" />
             </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={`${t("admin.nodes.empty.action")} ${t("admin.nodes.localName")}`}
+              disabled={!!emptyBusy[local.id] || !nodes.some((n) => n.state === "active")}
+              onClick={() => setEmptying({ id: local.id, name: null })}
+            >
+              <ArrowRightLeft className="mr-1 h-4 w-4" />
+              {t("admin.nodes.empty.action")}
+            </Button>
           </CardContent>
+          <EmptyHostRun
+            hostId={local.id}
+            projects={projects}
+            refreshKey={emptyTick}
+            onBusyChange={onEmptyBusy}
+            onSettled={() => void load(true)}
+          />
         </Card>
 
         {nodes.length === 0 && (
@@ -476,6 +504,18 @@ export function NodesPanel({
                   <HostFigures capacity={node.capacity} serverCount={node.serverCount} className="mt-1" />
                 )}
               </div>
+              {node.state === "active" && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`${t("admin.nodes.empty.action")} ${node.name}`}
+                  disabled={!node.online || !!emptyBusy[node.id]}
+                  onClick={() => setEmptying({ id: node.id, name: node.name })}
+                >
+                  <ArrowRightLeft className="mr-1 h-4 w-4" />
+                  {t("admin.nodes.empty.action")}
+                </Button>
+              )}
               {node.state !== "revoked" && (
                 <Button
                   variant="ghost"
@@ -503,9 +543,28 @@ export function NodesPanel({
                 </Button>
               )}
             </CardContent>
+            {node.state === "active" && (
+              <EmptyHostRun
+                hostId={node.id}
+                projects={projects}
+                refreshKey={emptyTick}
+                onBusyChange={onEmptyBusy}
+                onSettled={() => void load(true)}
+              />
+            )}
           </Card>
         ))}
       </div>
+
+      <EmptyHostDialog
+        source={emptying}
+        local={local}
+        nodes={nodes}
+        onClose={(started) => {
+          setEmptying(null);
+          if (started) setEmptyTick((n) => n + 1);
+        }}
+      />
 
       <NodeSettingsDialog
         node={editing}

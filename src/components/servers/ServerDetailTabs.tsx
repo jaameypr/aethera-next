@@ -34,6 +34,7 @@ import { SettingsTab } from "./tabs/SettingsTab";
 import { ConfigurationTab } from "./tabs/ConfigurationTab";
 import { PlayersTab } from "./tabs/PlayersTab";
 import { DiscordTab } from "./tabs/DiscordTab";
+import { MoveStatus } from "./move/move-status";
 
 interface ServerPlain {
   _id: string;
@@ -58,6 +59,8 @@ interface ServerPlain {
   createdAt: string;
   /** The node the server is on; none for this machine. */
   node?: { name: string } | null;
+  /** "local" or the id of the node the server is on. */
+  hostId?: string;
   hostReachable?: boolean;
   /** The node was revoked: the server can only be deleted. */
   hostRemoved?: boolean;
@@ -68,6 +71,8 @@ interface Props {
   projectKey: string;
   isOwner: boolean;
   userPermissions: string[];
+  /** May move the server to another host (the project's owner and admins). */
+  canMove?: boolean;
 }
 
 type GroupId = "server" | "content" | "game" | "manage";
@@ -82,7 +87,7 @@ interface TabDef {
 
 const GROUP_ORDER: GroupId[] = ["server", "content", "game", "manage"];
 
-export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions }: Props) {
+export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions, canMove = false }: Props) {
   const { t } = useLocale();
   const searchParams = useSearchParams();
   // Radix needs the real orientation for arrow-key navigation; the layout
@@ -199,6 +204,8 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
       </TabsList>
 
       <div className="min-w-0">
+        {/* A move going on, failed, or waiting for its confirmation (see ServerMoveProvider). */}
+        <MoveStatus />
         {server.hostRemoved ? (
           <div
             role="alert"
@@ -304,7 +311,13 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
         )}
         {visibleValues.has("settings") && (
           <TabsContent value="settings" className="lg:mt-0">
-            <SettingsTab server={server} projectKey={projectKey} live={live} hostRemoved={server.hostRemoved} />
+            <SettingsTab
+              server={server}
+              projectKey={projectKey}
+              live={live}
+              hostRemoved={server.hostRemoved}
+              canMove={canMove}
+            />
           </TabsContent>
         )}
       </div>

@@ -26,3 +26,78 @@ describe("formatActivityLabel", () => {
     expect(label).toBe("bob started server ");
   });
 });
+
+describe("formatActivityLabel for moves", () => {
+  const NODE = "65f0000000000000000000a1";
+
+  it("names the server and the hosts of a move, the panel's machine in words", () => {
+    const details = { serverId: "s1", name: "mc-1", from: "local", to: "berlin", fromId: "local", toId: NODE };
+    expect(formatActivityLabel(t, "SERVER_MOVED", "alice", { ...details, result: "moved" })).toBe(
+      "alice moved server mc-1 from This machine to berlin",
+    );
+    expect(
+      formatActivityLabel(t, "SERVER_MOVED", "alice", { ...details, result: "failed", error: "No space left" }),
+    ).toBe("alice tried to move server mc-1 from This machine to berlin: the move failed");
+  });
+
+  it("says that a move went back, from the host it left (from and to are swapped already)", () => {
+    const label = formatActivityLabel(t, "SERVER_MOVED", "alice", {
+      serverId: "s1",
+      name: "mc-1",
+      from: "berlin",
+      to: "local",
+      fromId: NODE,
+      toId: "local",
+      result: "reverted",
+    });
+    expect(label).toBe("alice took server mc-1 back from berlin to This machine, to the state before its move");
+  });
+
+  it("says where the deleted copy of a move or of an emptied host was, and how large", () => {
+    expect(
+      formatActivityLabel(t, "SERVER_MOVE_SOURCE_DELETED", "alice", {
+        serverId: "s1",
+        name: "mc-1",
+        host: "local",
+        hostId: "local",
+        bytes: 3 * 2 ** 30,
+      }),
+    ).toBe("alice deleted what a move left on This machine (3 GB)");
+    expect(
+      formatActivityLabel(t, "SERVER_MOVE_SOURCE_DELETED", "alice", { serverId: "s1", name: "mc-1", host: "berlin", hostId: NODE, bytes: null }),
+    ).toBe("alice deleted what a move left on berlin (size not known)");
+    expect(
+      formatActivityLabel(t, "SERVER_MOVE_SOURCE_DELETED", "alice", {
+        runId: "r1",
+        host: "berlin",
+        hostId: NODE,
+        backups: 2,
+        bytes: 512 * 2 ** 20,
+      }),
+    ).toBe("alice deleted what a move left on berlin (512 MB)");
+  });
+
+  it("counts what emptying a host moved, failed and skipped", () => {
+    const label = formatActivityLabel(t, "HOST_EMPTIED", "alice", {
+      runId: "r1",
+      from: "berlin",
+      to: "local",
+      fromId: NODE,
+      toId: "local",
+      state: "done",
+      moved: 3,
+      failed: 1,
+      skipped: 0,
+    });
+    expect(label).toBe("alice emptied berlin to This machine: moved 3, failed 1, skipped 0");
+  });
+
+  it("leaves the name of other actions alone, and a version's from and to as they are", () => {
+    expect(formatActivityLabel(t, "BACKUP_CREATED", "bob", { serverId: "s1", name: "nightly" })).toBe(
+      "bob created a backup of ",
+    );
+    expect(formatActivityLabel(t, "SERVER_VERSION_UPDATED", "bob", { serverName: "mc-1", from: "local", to: "1.21" })).toBe(
+      "bob updated server mc-1 from local to 1.21",
+    );
+  });
+});

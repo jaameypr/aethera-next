@@ -62,7 +62,12 @@ export interface MoveView {
    * source, after "back to the state before the move" on the target.
    */
   left: { host: MoveHostView; bytes: number | null; backups: number } | null;
-  /** Cleanups that wait for a host to be reachable. */
+  /**
+   * Cleanups that wait for a host to be reachable, by kind (MoveCleanup in
+   * db/models/server-move): "restartOnSource" and "setAside" are the
+   * source's, the others ("discardStaging", "withdrawPlaced", "removeCopies",
+   * "removeTargetContainer") the target's.
+   */
   pending: string[];
   /** The user may confirm (delete the copy left behind) now. */
   canConfirm: boolean;
