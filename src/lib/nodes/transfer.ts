@@ -104,11 +104,21 @@ function makeRoom(nodeId: string, purpose: TransferPurpose): void {
 }
 
 /**
- * `open` once a slot is free: at once, or after waiting as long as the
- * purpose may (a user's download does not wait). The check and the opening
- * are one step, so two that wait never both take the last slot.
+ * Users' uploads that may wait for a slot of one node at once. Each holds
+ * what it is to send while it waits; one more is refused at once.
  */
-async function whenFree<T>(purpose: TransferPurpose, open: () => T): Promise<T> {
+export const UPLOADS_WAITING_PER_NODE = 4;
+
+/** Users' uploads waiting for a slot, by node. */
+const uploadsWaiting = new Map<string, number>();
+
+/**
+ * `open` once a slot of the node is free: at once, or after waiting as long
+ * as the purpose may (a user's download does not wait, and no more than
+ * UPLOADS_WAITING_PER_NODE users' uploads wait at once). The check and the
+ * opening are one step, so two that wait never both take the last slot.
+ */
+async function whenFree<T>(nodeId: string, purpose: TransferPurpose, open: () => T): Promise<T> {
   const waitMs =
     purpose.kind === "panel"
       ? transferTiming.panelWaitMs
@@ -116,13 +126,28 @@ async function whenFree<T>(purpose: TransferPurpose, open: () => T): Promise<T> 
         ? transferTiming.userUploadWaitMs
         : 0;
   const until = Date.now() + waitMs;
-  for (;;) {
-    try {
-      return open();
-    } catch (err) {
-      const left = until - Date.now();
-      if (!(err instanceof NoRoom) || left <= 0) throw err;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(transferTiming.slotPollMs, left)));
+  let waiting = false;
+  try {
+    for (;;) {
+      try {
+        return open();
+      } catch (err) {
+        const left = until - Date.now();
+        if (!(err instanceof NoRoom) || left <= 0) throw err;
+        if (!waiting && purpose.kind === "user-upload") {
+          const already = uploadsWaiting.get(nodeId) ?? 0;
+          if (already >= UPLOADS_WAITING_PER_NODE) throw err;
+          uploadsWaiting.set(nodeId, already + 1);
+          waiting = true;
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(transferTiming.slotPollMs, left)));
+      }
+    }
+  } finally {
+    if (waiting) {
+      const left = (uploadsWaiting.get(nodeId) ?? 1) - 1;
+      if (left > 0) uploadsWaiting.set(nodeId, left);
+      else uploadsWaiting.delete(nodeId);
     }
   }
 }
@@ -434,7 +459,7 @@ export async function sendForOrder<T>(
 ): Promise<T> {
   let outgoing: OutgoingTransfer | null = null;
   try {
-    outgoing = await whenFree(purpose, () => sendToNode(nodeId, source, purpose));
+    outgoing = await whenFree(nodeId, purpose, () => sendToNode(nodeId, source, purpose));
     return await order({ transfer: outgoing.id, ...(outgoing.size !== null ? { size: outgoing.size } : {}) });
   } finally {
     // Closing it lets go of the source it holds.
@@ -457,7 +482,7 @@ export async function receiveForOrder(
   options: { maxBytes: number },
   order: (transfer: TransferArgs) => Promise<void>,
 ): Promise<{ stream: ReadableStream<Uint8Array>; size: number | null }> {
-  const incoming = await whenFree(purpose, () => receiveFromNode(nodeId, options, purpose));
+  const incoming = await whenFree(nodeId, purpose, () => receiveFromNode(nodeId, options, purpose));
   const answered = order({ transfer: incoming.id });
   answered.then(
     // All of it arrived before the runner answered: nothing more will come.

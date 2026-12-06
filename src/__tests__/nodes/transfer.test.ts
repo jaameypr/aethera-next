@@ -611,6 +611,29 @@ describe("a transfer for an order", () => {
     expect(seen.cancelled).toBe(true);
   });
 
+  it("of a user's upload is refused at once when four wait for a slot of the node already", async () => {
+    expect(transfer.UPLOADS_WAITING_PER_NODE).toBe(4);
+    transfer.transferTiming.userUploadWaitMs = 5_000;
+    const a = await runner("node-a");
+    const b = await runner("node-b");
+    const held = fill(a, transfer.USER_TRANSFERS_PER_NODE);
+    const order = vi.fn(async () => "done");
+    const waiting = Array.from({ length: 4 }, () => transfer.sendForOrder(a.nodeId, new Uint8Array([1]), { kind: "user-upload" }, order));
+    await sleep(50);
+    const { source, seen } = watched();
+    const started = Date.now();
+    await expect(transfer.sendForOrder(a.nodeId, source, { kind: "user-upload" }, order)).rejects.toThrow(/too many transfers/i);
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(seen.cancelled).toBe(true);
+    // Another node's are its own.
+    expect(await transfer.sendForOrder(b.nodeId, new Uint8Array([1]), { kind: "user-upload" }, order)).toBe("done");
+    // The panel's own work is not a user's upload.
+    expect(await transfer.sendForOrder(a.nodeId, new Uint8Array([1]), { kind: "panel" }, order)).toBe("done");
+    // Those that wait go once slots come free; then one may wait again.
+    for (const one of held) one.close();
+    expect(await Promise.all(waiting)).toEqual(["done", "done", "done", "done"]);
+  });
+
   it("of a user's download is refused at once", async () => {
     const r = await runner();
     const who = { kind: "user-download", userId: "alice", serverId: "s1" } as const;
