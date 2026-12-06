@@ -337,12 +337,9 @@ function buildStepSchemas(t: (key: string) => string) {
 function StepTyp({
   state,
   dispatch,
-  nodeOnly = false,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
-  /** The server goes to a node it cannot leave (a blueprint's): no uploaded modpack file. */
-  nodeOnly?: boolean;
 }) {
   const { t } = useLocale();
   const typeConfig = SERVER_TYPE_MAP[state.serverType];
@@ -471,7 +468,7 @@ function StepTyp({
                 <input
                   type="file"
                   accept=".mrpack"
-                  disabled={state.packResolving || nodeOnly}
+                  disabled={state.packResolving}
                   className="block w-full text-sm text-muted-foreground file:mr-3 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-sm disabled:opacity-50"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
@@ -512,7 +509,6 @@ function StepTyp({
                     }
                   }}
                 />
-                {nodeOnly && <p className="text-xs text-muted-foreground">{t("servers.hosts.onlyLocal")}</p>}
                 {state.uploadProgress && (
                   <div className="space-y-1">
                     <div className="h-2 overflow-hidden rounded-full bg-secondary">
@@ -953,7 +949,7 @@ function StepEinstellungen({
             {(["generate", "import", "backup"] as WorldSource[]).map((src) => {
               const selected = state.worldSource === src;
               const SrcIcon = WORLD_SOURCE_ICON[src];
-              const unavailable = onNode && src !== "generate";
+              const unavailable = onNode && src === "backup";
               return (
                 <button
                   key={src}
@@ -1231,15 +1227,16 @@ export function CreateServerWizard({
   useEffect(() => {
     if (fixedHost !== null && state.host !== fixedHost) dispatch({ type: "SET_FIELD", field: "host", value: fixedHost });
   }, [fixedHost, state.host]);
-  // A backup or an uploaded modpack file goes to this machine only, for now.
-  const localOnly = !!state.backupSelection || !!state.packReference.mrpackUploadId;
+  // A backup goes to this machine only, for now: on a node, neither a
+  // backup nor a world from one.
+  const localOnly = !!state.backupSelection;
   useEffect(() => {
     if (localOnly && fixedHost === null && state.host !== LOCAL_HOST) {
       dispatch({ type: "SET_FIELD", field: "host", value: LOCAL_HOST });
     }
   }, [localOnly, fixedHost, state.host]);
   useEffect(() => {
-    if (state.host !== LOCAL_HOST && state.worldSource !== "generate") {
+    if (state.host !== LOCAL_HOST && state.worldSource === "backup") {
       dispatch({ type: "SET_FIELD", field: "worldSource", value: "generate" });
     }
   }, [state.host, state.worldSource]);
@@ -1547,7 +1544,7 @@ export function CreateServerWizard({
                 exit="exit"
                 transition={{ duration: 0.2, ease: "easeInOut" }}
               >
-                {state.step === 0 && <StepTyp state={state} dispatch={dispatch} nodeOnly={nodeOnly} />}
+                {state.step === 0 && <StepTyp state={state} dispatch={dispatch} />}
                 {state.step === 1 && <StepBasis state={state} dispatch={dispatch} nodeOnly={nodeOnly} />}
                 {state.step === 2 && <StepVersion state={state} dispatch={dispatch} />}
                 {state.step === 3 && (

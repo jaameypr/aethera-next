@@ -87,6 +87,35 @@ describe("the server wizard", () => {
     expect(actions.createServerAction.mock.calls[0][0]).toMatchObject({ projectKey: "proj", input: { name: "Survival", host: NODE } });
   });
 
+  it("keeps a node chosen for a world to import, and offers no world backup there", async () => {
+    render(<CreateServerWizard projectKey="proj" />);
+    next();
+    fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+    next();
+    next();
+    const choices = await screen.findAllByTestId("host-choice");
+    fireEvent.click(choices[1]);
+    next();
+    const importWorld = screen.getByRole("button", { name: "Import" }) as HTMLButtonElement;
+    expect(importWorld.disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Backup" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(importWorld);
+    expect(screen.getByRole("button", { name: "Import" }).getAttribute("aria-pressed")).toBe("true");
+    const input = document.querySelector('input[type="file"][accept=".zip"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(["zip"], "world.zip", { type: "application/zip" })] } });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      next();
+      fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+      await waitFor(() => expect(actions.createServerAction).toHaveBeenCalledTimes(1));
+      expect(actions.createServerAction.mock.calls[0][0].input).toMatchObject({ host: NODE });
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/servers/s1/files/world.zip", expect.anything()));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("sends no host for this machine, as before", async () => {
     render(<CreateServerWizard projectKey="proj" />);
     next();
@@ -119,7 +148,7 @@ describe("the server wizard", () => {
 });
 
 describe("claiming a blueprint that names a node", () => {
-  it("offers no backup and no world but a new one, and shows the node it goes to", async () => {
+  it("offers an uploaded modpack file and an imported world, no backup, and shows the node it goes to", async () => {
     render(
       <BlueprintWizard
         projectKey="proj"
@@ -130,17 +159,24 @@ describe("claiming a blueprint that names a node", () => {
         blueprintHostName="berlin"
       />,
     );
+    // A modpack file may be uploaded for a server on a node.
+    fireEvent.click(screen.getAllByRole("button", { name: /Modrinth/ })[0]);
+    const pack = document.querySelector('input[type="file"][accept=".mrpack"]') as HTMLInputElement;
+    expect(pack.disabled).toBe(false);
+    expect(screen.queryByText(/can go only to this machine/)).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: /Vanilla/ })[0]);
+
     let sawWorld = false;
     for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
       if (screen.queryByLabelText(/Server name/i)) {
         fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
-        expect(screen.getByText(/can go only to this machine/)).toBeTruthy();
+        expect(screen.getByText(/A backup can go only to this machine/)).toBeTruthy();
       }
       expect(screen.queryByTestId("backup-selector")).toBeNull();
       const importWorld = screen.queryByRole("button", { name: "Import" });
       if (importWorld) {
         sawWorld = true;
-        expect((importWorld as HTMLButtonElement).disabled).toBe(true);
+        expect((importWorld as HTMLButtonElement).disabled).toBe(false);
         expect((screen.getByRole("button", { name: "Backup" }) as HTMLButtonElement).disabled).toBe(true);
       }
       next();
