@@ -207,7 +207,7 @@ describe("a server that keeps crashing", () => {
 });
 
 describe("the streams a runner keeps for the panel", () => {
-  const handle = (): StreamHandle & { stop: ReturnType<typeof vi.fn> } => ({ stop: vi.fn() });
+  const handle = () => ({ stop: vi.fn<() => void>() }) satisfies StreamHandle;
   const line = (message: string) => ({ stream: "stdout" as const, message, timestamp: "2026-12-06T10:00:00Z" });
   const ID = "S".repeat(22);
 

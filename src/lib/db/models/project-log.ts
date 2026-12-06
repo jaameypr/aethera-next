@@ -6,6 +6,10 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_STARTED",
   "SERVER_STOPPED",
   "SERVER_VERSION_UPDATED",
+  /** A node started a server that starts with the host, after it booted, without the panel. */
+  "SERVER_STARTED_BY_NODE",
+  /** A node stopped a server that kept crashing, without the panel. */
+  "SERVER_HALTED_BY_NODE",
   "BACKUP_CREATED",
   "BACKUP_RESTORED",
   "BACKUP_DELETED",

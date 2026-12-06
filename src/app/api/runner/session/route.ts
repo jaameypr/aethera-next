@@ -10,7 +10,8 @@ import {
 } from "@/host/protocol/messages";
 import { activeNodeKey, failedOpening, renewingNode, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
 import { peekPanelIdentity } from "@/lib/nodes/identity";
-import { GatewayError, readJson } from "@/lib/nodes/limits";
+import { clientAddress, GatewayError, readJson } from "@/lib/nodes/limits";
+import { freshSession } from "@/lib/nodes/presence";
 import { checkChallenge, openSession, spendChallenge } from "@/lib/nodes/sessions";
 
 export const dynamic = "force-dynamic";
@@ -43,10 +44,15 @@ export const POST = runnerRoute(async (req) => {
     const { token } = openSession(request.nodeId, key, request.nonce);
     // Online only once the runner calls with the session (heartbeat, channel).
     await connectDB();
-    await NodeModel.updateOne(
-      { _id: request.nodeId, state: "active" },
-      { $set: { runnerVersion: request.runnerVersion } },
-    );
+    const set: Record<string, unknown> = { runnerVersion: request.runnerVersion };
+    if (!renewing) {
+      // A new connection: compared once it calls (see presence).
+      freshSession(request.nodeId);
+      // Where it called from: offered as the players' address of the node.
+      const from = clientAddress(req);
+      if (/^[0-9a-f.:]{3,45}$/i.test(from)) set.seenAddress = from;
+    }
+    await NodeModel.updateOne({ _id: request.nodeId, state: "active" }, { $set: set });
     // How long, not until when: the runner's clock need not be the panel's.
     return runnerJson({
       token,

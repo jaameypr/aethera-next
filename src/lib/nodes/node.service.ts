@@ -319,3 +319,10 @@ export async function nodeState(nodeId: string): Promise<{ state: NodeState; onl
   if (!n) return null;
   return { state: n.state, online: n.state === "active" && isOnline(nodeId, n.lastSeenAt) };
 }
+
+/** The active nodes the panel hears from now. */
+export async function listNodeIdsOnline(): Promise<string[]> {
+  await connectDB();
+  const nodes = await NodeModel.find({ state: "active" }).select("_id").lean();
+  return nodes.map((n) => n._id.toString()).filter((id) => isOnline(id));
+}

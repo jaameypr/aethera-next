@@ -15,6 +15,7 @@ import { logAction } from "@/lib/services/project.service";
 import { dispatchBackupJob } from "@/lib/workers/backup-runner";
 import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
+import { assertBackupsHere } from "@/lib/nodes/server-guards";
 import { isInsideDir } from "@/lib/utils/backup-paths";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
@@ -55,6 +56,10 @@ export async function createBackupWithStrategy(
   actorId: string,
   opts: { bypassStateGuard?: boolean } = {},
 ): Promise<IBackup> {
+  await connectDB();
+  const where = await ServerModel.findById(serverId).select("host").lean();
+  if (where) assertBackupsHere(where);
+
   const caps = await getBackupCapabilities();
 
   if (caps.async) {

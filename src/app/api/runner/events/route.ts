@@ -1,19 +1,18 @@
-import { EVENT_TYPES } from "@/host/protocol/messages";
+import { EVENTS_BODY_MAX_BYTES, parseEventBatch } from "@/host/protocol/messages";
 import { authenticateRunner, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
-import { GatewayError, readJson } from "@/lib/nodes/limits";
+import { readJson } from "@/lib/nodes/limits";
+import { deliverNodeEvents } from "@/lib/nodes/node-events";
 
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/runner/events — what happened on the node, from a fixed list.
- * The list is empty until servers run on nodes (stage 3): every event is
- * refused.
+ * POST /api/runner/events — what happened to the containers of the node's
+ * servers. Each event is checked (protocol/messages.ts) and handed to the
+ * panel's event listener, which acts only on servers of this node.
  */
 export const POST = runnerRoute(async (req) => {
-  await authenticateRunner(req);
-  const body = (await readJson(req)) as { type?: unknown };
-  if (typeof body.type !== "string" || !EVENT_TYPES.includes(body.type)) {
-    throw new GatewayError(400, "Not an event a node reports");
-  }
+  const { nodeId } = await authenticateRunner(req);
+  const events = parseEventBatch(await readJson(req, EVENTS_BODY_MAX_BYTES));
+  deliverNodeEvents(nodeId, events);
   return runnerJson({ ok: true });
 });

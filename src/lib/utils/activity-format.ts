@@ -18,6 +18,7 @@ export function formatActivityLabel(
     from: String(details.from ?? ""),
     to: String(details.to ?? ""),
     node: String(details.nodeName ?? ""),
+    count: String(details.count ?? ""),
   };
   return t(`activity.actions.${action}`, vars);
 }

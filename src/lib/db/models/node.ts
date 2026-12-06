@@ -44,6 +44,8 @@ export interface INode extends Document {
   hostname?: string;
   /** The address players connect to. Set by an admin; empty until then. */
   address?: string;
+  /** The address the runner last connected from, as the panel saw it: offered for `address`. */
+  seenAddress?: string;
   capacity?: NodeCapacity;
   capacityAt?: Date;
   /** Projects whose servers may run here; null: every project. */
@@ -72,6 +74,7 @@ const NodeSchema = new Schema<INode>({
   runnerVersion: { type: String, maxlength: 64 },
   hostname: { type: String, maxlength: 253 },
   address: { type: String, maxlength: 253 },
+  seenAddress: { type: String, maxlength: 64 },
   capacity: { type: Schema.Types.Mixed },
   capacityAt: { type: Date },
   allowedProjects: { type: [String], default: null },

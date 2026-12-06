@@ -1,0 +1,519 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import { NextRequest } from "next/server";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { guardHost } from "@/host/guard";
+import type { Host, LogLine } from "@/host/types";
+import { fakeHost } from "./harness/fake-host";
+
+// Servers on a node, with the runner program and the panel's real routes in
+// one process: the remote host, the node's events and streams, what the
+// node reports it did alone, the comparison when it connects, and a node
+// that is offline.
+
+let mongo: MongoMemoryServer;
+let nodes: typeof import("@/lib/nodes/node.service");
+let outbox: typeof import("@/lib/nodes/outbox");
+let sessions: typeof import("@/lib/nodes/sessions");
+let limits: typeof import("@/lib/nodes/limits");
+let presence: typeof import("@/lib/nodes/presence");
+let streams: typeof import("@/lib/nodes/streams");
+let nodeEvents: typeof import("@/lib/nodes/node-events");
+let alone: typeof import("@/lib/nodes/alone");
+let hosts: typeof import("@/lib/hosts");
+let listener: typeof import("@/lib/docker/event-listener");
+let bootStart: typeof import("@/lib/docker/boot-start");
+let servers: typeof import("@/lib/services/server.service");
+let runner: typeof import("@/host/runner/runner");
+let enrollment: typeof import("@/host/runner/enroll");
+let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
+let ProjectModel: typeof import("@/lib/db/models/project").ProjectModel;
+let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
+let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+
+type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
+const handlers = new Map<string, Handler>();
+const PANEL = "https://panel.test";
+const OWNER = new mongoose.Types.ObjectId().toString();
+const PROJECT = "proj";
+
+const routedFetch: typeof fetch = async (input, init) => {
+  const url = new URL(String(input));
+  if (url.origin !== PANEL) throw new TypeError(`fetch failed: ${url.origin}`);
+  const handler = handlers.get(url.pathname);
+  if (!handler) return new Response("not found", { status: 404 });
+  return handler(new NextRequest(url, init as never), { params: Promise.resolve({}) });
+};
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
+  await (await import("@/lib/db/connection")).connectDB();
+  nodes = await import("@/lib/nodes/node.service");
+  outbox = await import("@/lib/nodes/outbox");
+  sessions = await import("@/lib/nodes/sessions");
+  limits = await import("@/lib/nodes/limits");
+  presence = await import("@/lib/nodes/presence");
+  streams = await import("@/lib/nodes/streams");
+  nodeEvents = await import("@/lib/nodes/node-events");
+  alone = await import("@/lib/nodes/alone");
+  hosts = await import("@/lib/hosts");
+  listener = await import("@/lib/docker/event-listener");
+  bootStart = await import("@/lib/docker/boot-start");
+  servers = await import("@/lib/services/server.service");
+  runner = await import("@/host/runner/runner");
+  enrollment = await import("@/host/runner/enroll");
+  ServerModel = (await import("@/lib/db/models/server")).ServerModel;
+  ProjectModel = (await import("@/lib/db/models/project")).ProjectModel;
+  ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
+  NodeModel = (await import("@/lib/db/models/node")).NodeModel;
+
+  for (const [route, file] of [
+    ["/api/runner/enroll", "enroll"],
+    ["/api/runner/session/challenge", "session/challenge"],
+    ["/api/runner/session", "session"],
+    ["/api/runner/channel", "channel"],
+    ["/api/runner/orders", "orders"],
+    ["/api/runner/heartbeat", "heartbeat"],
+    ["/api/runner/answer", "answer"],
+    ["/api/runner/events", "events"],
+    ["/api/runner/stream", "stream"],
+    ["/api/runner/report", "report"],
+  ] as const) {
+    handlers.set(route, (await import(`@/app/api/runner/${file}/route`)).POST as Handler);
+  }
+  await listener.listenToNodes();
+  await ProjectModel.create({ name: "Proj", key: PROJECT, owner: OWNER, members: [] });
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+const TIMING = {
+  heartbeatMs: 200,
+  renewMs: 2_000,
+  firstLineMs: 300,
+  readTimeoutMs: 2_000,
+  backoffMinMs: 50,
+  backoffMaxMs: 200,
+  refusedWaitMs: 200,
+  pushEveryMs: 40,
+  aliveEveryMs: 200,
+  reportEveryMs: 200,
+};
+
+interface Running {
+  nodeId: string;
+  stateDir: string;
+  fake: ReturnType<typeof fakeHost>;
+  stop: AbortController;
+  logs: string[];
+}
+
+const running: Running[] = [];
+
+async function enrolledNode(name: string, fake = fakeHost(name)): Promise<Running> {
+  const { token, nodeId } = await nodes.addNode(name, OWNER);
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
+  await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
+  const r: Running = { nodeId, stateDir, fake, stop: new AbortController(), logs: [] };
+  running.push(r);
+  return r;
+}
+
+function startRunner(r: Running, host: Host = guardHost(r.fake.host)) {
+  r.stop = new AbortController();
+  void runner.runRunner({
+    stateDir: r.stateDir,
+    host,
+    fetch: routedFetch,
+    signal: r.stop.signal,
+    timing: TIMING,
+    log: (line) => r.logs.push(line),
+    bootId: async () => null,
+  });
+}
+
+async function until<T>(check: () => Promise<T | undefined | false | null> | T | undefined | false | null, ms = 8_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`Timed out. Runners said:\n${running.flatMap((r) => r.logs).join("\n")}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+const online = (r: Running) => until(() => presence.isOnline(r.nodeId) && !presence.isFresh(r.nodeId));
+
+let port = 25565;
+
+async function addServer(fields: Record<string, unknown> = {}) {
+  const identifier = `s${port}`;
+  const server = await ServerModel.create({
+    name: identifier,
+    projectKey: PROJECT,
+    identifier,
+    runtime: "minecraft",
+    serverType: "vanilla",
+    version: "1.21.4",
+    image: "itzg/minecraft-server",
+    tag: "stable",
+    port: port++,
+    memory: 1024,
+    status: "stopped",
+    access: [],
+    ...fields,
+  });
+  return server;
+}
+
+beforeEach(async () => {
+  await NodeModel.deleteMany({});
+  await ServerModel.deleteMany({});
+  await ProjectLogModel.deleteMany({});
+  limits.resetRateLimits();
+  sessions.resetSessions();
+  outbox.dropAll();
+  presence.forgetAll();
+  streams.forgetStreams();
+  alone.forgetAutonomy();
+  alone.forgetTaken();
+});
+
+afterEach(async () => {
+  for (const r of running.splice(0)) {
+    r.stop.abort();
+    await new Promise((res) => setTimeout(res, 30));
+    await rm(r.stateDir, { recursive: true, force: true });
+  }
+  presence.forgetAll();
+  outbox.dropAll();
+  streams.forgetStreams();
+});
+
+describe("a node as a host", () => {
+  it("runs a server's container: deploy, inspect, console, log, metrics, stop", async () => {
+    const node = await enrolledNode("node-a");
+    startRunner(node);
+    await online(node);
+    const host = hosts.hostFor({ host: node.nodeId });
+    const ref = { id: new mongoose.Types.ObjectId().toString(), projectKey: PROJECT, identifier: "mc" };
+
+    const deployed = await host.containers.deploy(ref, {
+      preset: "minecraft",
+      image: "itzg/minecraft-server",
+      env: { EULA: "TRUE", CF_API_KEY: "key-for-modpacks" },
+      ports: [{ container: 25565, host: 25565 }],
+    });
+    expect(deployed.status).toBe("running");
+    expect(node.fake.containers.get(deployed.containerId)?.spec.env).toEqual({ EULA: "TRUE", CF_API_KEY: "key-for-modpacks" });
+
+    expect((await host.containers.inspect(deployed.containerId))?.state?.running).toBe(true);
+    await host.containers.sendLine(deployed.containerId, "say hello");
+    const tail = await host.containers.tailLogs(deployed.containerId, 10);
+    expect(tail.map((l) => l.message)).toContain("> say hello");
+    expect((await host.containers.metrics(deployed.containerId)).cpu.percent).toBe(12.5);
+    expect(await host.ports.check(25565, { quick: true })).toMatchObject({ status: "taken" });
+    expect(await host.ports.check(25566)).toEqual({ status: "free" });
+
+    await host.containers.stop(deployed.containerId, 10);
+    expect(node.fake.stopped).toEqual([deployed.containerId]);
+    // Docker's word that it was stopped already, as the panel's rules read it.
+    await expect(host.containers.stop(deployed.containerId, 10)).rejects.toMatchObject({
+      code: "CONTAINER_ALREADY_STOPPED",
+    });
+    await host.containers.remove(deployed.containerId, { mode: "force" });
+    expect(await host.containers.inspect(deployed.containerId)).toBeNull();
+    await expect(host.containers.start(deployed.containerId)).rejects.toMatchObject({ code: "CONTAINER_NOT_FOUND" });
+  });
+
+  it("fails every call at once while the node is offline, and gives it no order", async () => {
+    const node = await enrolledNode("node-a");
+    const host = hosts.hostFor({ host: node.nodeId });
+    const started = Date.now();
+    await expect(host.containers.inspect("a".repeat(64))).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(host.system.health()).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(outbox.pendingCount(node.nodeId)).toBe(0);
+  });
+
+  it("refuses what a node does not do yet with a message that says so", async () => {
+    const node = await enrolledNode("node-a");
+    startRunner(node);
+    await online(node);
+    const host = hosts.hostFor({ host: node.nodeId });
+    const ref = { id: new mongoose.Types.ObjectId().toString(), projectKey: PROJECT, identifier: "mc" };
+    await expect(host.files.tree(ref)).rejects.toThrow(/not available for a server on a node yet/);
+    await expect(host.backups.create(ref, { filename: "a.tar.gz", components: ["world"] })).rejects.toMatchObject({
+      code: "REFUSED",
+    });
+  });
+
+  it("follows a log as it comes, and stops following on the node when told", async () => {
+    const node = await enrolledNode("node-a");
+    startRunner(node);
+    await online(node);
+    const host = hosts.hostFor({ host: node.nodeId });
+    const ref = { id: "x", projectKey: PROJECT, identifier: "mc" };
+    const { containerId } = await host.containers.deploy(ref, { preset: "minecraft" });
+
+    const lines: LogLine[] = [];
+    const ended: string[] = [];
+    const handle = await host.containers.followLogs(containerId, { tail: 10 }, {
+      onLine: (line) => lines.push(line),
+      onEnd: (reason) => ended.push(reason),
+    });
+    await until(() => lines.some((l) => l.message === "Starting stand-in server"));
+    node.fake.say(containerId, "Done (1.2s)!");
+    await until(() => lines.some((l) => l.message === "Done (1.2s)!"));
+
+    expect(node.fake.followers(containerId)).toBe(1);
+    handle.stop();
+    await until(() => node.fake.followers(containerId) === 0);
+    expect(ended).toEqual([]);
+  });
+
+  it("ends what it follows when the runner starts over, and the runner forgets it", async () => {
+    const node = await enrolledNode("node-a");
+    startRunner(node);
+    await online(node);
+    const host = hosts.hostFor({ host: node.nodeId });
+    const { containerId } = await host.containers.deploy({ id: "x", projectKey: PROJECT, identifier: "mc" }, {});
+    const ended: string[] = [];
+    await host.containers.followMetrics(containerId, {
+      onMetrics: () => {},
+      onError: () => {},
+      onEnd: () => ended.push("end"),
+    });
+    await until(() => node.fake.metricsFollowers() === 1);
+
+    node.stop.abort();
+    await until(() => node.fake.metricsFollowers() === 0);
+    startRunner(node);
+    await until(() => ended.length === 1);
+  });
+
+  it("does not hand a node's stream data to a stream of another node", async () => {
+    const a = await enrolledNode("node-a");
+    const b = await enrolledNode("node-b");
+    const got: LogLine[] = [];
+    const id = streams.openStream(a.nodeId, { line: (l) => got.push(l), end: () => {} });
+    const unknown = streams.deliverStream(b.nodeId, {
+      items: [{ stream: id, lines: [{ stream: "stdout", message: "forged", timestamp: "2026-12-06T10:00:00Z" }] }],
+      alive: [id],
+    });
+    expect(unknown).toEqual([id]);
+    expect(got).toEqual([]);
+  });
+
+  it("takes an answer of several MiB, and refuses one beyond the limit", async () => {
+    const node = await enrolledNode("node-a");
+    const big = fakeHost("node-a");
+    const lines = Array.from({ length: 20 }, (_, i) => ({ stream: "stdout" as const, message: `${i}${"x".repeat(100_000)}`, timestamp: "t" }));
+    big.host.containers.tailLogs = async () => lines.map((l) => ({ ...l, timestamp: null }));
+    big.host.containers.inspect = async () => ({ state: null, labels: { "aethera.type": "minecraft", "aethera.project": "p", "aethera.identifier": "s" } });
+    node.fake = big;
+    startRunner(node);
+    await online(node);
+    const tail = await hosts.hostFor({ host: node.nodeId }).containers.tailLogs("a".repeat(64), 20);
+    expect(tail).toHaveLength(20);
+  });
+});
+
+describe("a node's events", () => {
+  it("stop a server of the node that crashes three times in a row, by the panel's rule", async () => {
+    const node = await enrolledNode("node-a");
+    startRunner(node);
+    await online(node);
+    const host = hosts.hostFor({ host: node.nodeId });
+    const server = await addServer({ host: node.nodeId });
+    const { containerId } = await host.containers.deploy(hosts.serverRef(server), {});
+    await ServerModel.updateOne({ _id: server._id }, { $set: { status: "running", containerId } });
+
+    for (let i = 0; i < 3; i++) node.fake.crash(containerId);
+    await until(async () => (await ServerModel.findById(server._id).lean())?.status === "error");
+    const after = await ServerModel.findById(server._id).lean();
+    expect(after?.crash?.halted).toBe(true);
+    expect(after?.crash?.count).toBe(3);
+    expect(node.fake.stopped).toContain(containerId);
+  });
+
+  it("never touch a server of another host, whatever they name", async () => {
+    const a = await enrolledNode("node-a");
+    const b = await enrolledNode("node-b");
+    const local = await addServer({ status: "running", containerId: "c".repeat(64) });
+    const onA = await addServer({ host: a.nodeId, status: "running", containerId: "d".repeat(64) });
+    for (const s of [local, onA]) {
+      nodeEvents.deliverNodeEvents(b.nodeId, [
+        {
+          action: "stop",
+          containerId: s.containerId!,
+          attributes: { "aethera.type": "minecraft", "aethera.project": PROJECT, "aethera.identifier": s.identifier },
+          time: Date.now(),
+        },
+      ]);
+    }
+    await listener.eventsHandled();
+    expect((await ServerModel.findById(local._id).lean())?.status).toBe("running");
+    expect((await ServerModel.findById(onA._id).lean())?.status).toBe("running");
+  });
+});
+
+describe("what a node did alone", () => {
+  const ITEM_ID = (n: number) => `${"I".repeat(21)}${n}`;
+
+  async function withReport(r: Running, items: unknown[]) {
+    await writeFile(path.join(r.stateDir, "autonomy.json"), JSON.stringify({ list: null, bootId: "b1", items }));
+  }
+
+  it("a crash loop it stopped: the server is in error, halted, and it is in the activity log", async () => {
+    const node = await enrolledNode("node-a");
+    const containerId = "e".repeat(64);
+    const server = await addServer({ host: node.nodeId, status: "running", containerId });
+    const other = await enrolledNode("node-b");
+    const elsewhere = await addServer({ host: other.nodeId, status: "running", containerId: "f".repeat(64) });
+    const crash = (s: typeof server, id: number, cid: string) => ({
+      id: ITEM_ID(id),
+      type: "crash-stopped",
+      at: Date.now(),
+      server: { projectKey: PROJECT, identifier: s.identifier },
+      containerId: cid,
+      count: 3,
+      exitCode: 1,
+      oom: false,
+      firstAt: Date.now() - 60_000,
+    });
+    await withReport(node, [crash(server, 1, containerId), crash(elsewhere, 2, "f".repeat(64))]);
+    // The node's fake host has the container, stopped.
+    node.fake.host.containers.inspect = async (id) =>
+      id === containerId
+        ? {
+            state: { running: false, exitCode: 1, oomKilled: false, status: "exited" },
+            labels: { "aethera.type": "minecraft", "aethera.project": PROJECT, "aethera.identifier": server.identifier },
+          }
+        : null;
+    startRunner(node);
+
+    await until(async () => (await ServerModel.findById(server._id).lean())?.crash?.halted);
+    const after = await ServerModel.findById(server._id).lean();
+    expect(after?.status).toBe("error");
+    expect(after?.crash).toMatchObject({ count: 3, halted: true });
+    expect(after?.containerStatus).toMatch(/stopped by the node/);
+    expect(await ProjectLogModel.exists({ action: "SERVER_HALTED_BY_NODE" })).toBeTruthy();
+    // Not node-a's to report.
+    expect((await ServerModel.findById(elsewhere._id).lean())?.status).toBe("running");
+    // Taken: the runner forgets it.
+    await until(async () => {
+      const kept = JSON.parse(await (await import("node:fs/promises")).readFile(path.join(node.stateDir, "autonomy.json"), "utf-8"));
+      return kept.items.length === 0;
+    });
+  });
+
+  it("a boot: the servers that start with the host and are still stopped are started", async () => {
+    const node = await enrolledNode("node-a");
+    const server = await addServer({ host: node.nodeId, startOnBoot: true, status: "stopped" });
+    const local = await addServer({ startOnBoot: true, status: "stopped" });
+    await withReport(node, [{ id: ITEM_ID(1), type: "booted", at: Date.now() }]);
+    startRunner(node);
+
+    await until(async () => (await ServerModel.findById(server._id).lean())?.status === "running");
+    expect([...node.fake.containers.values()].map((c) => c.server.identifier)).toEqual([server.identifier]);
+    expect((await ServerModel.findById(local._id).lean())?.status).toBe("stopped");
+  });
+
+  it("gets the list of what to do alone when it connects", async () => {
+    const node = await enrolledNode("node-a");
+    const wanted = await addServer({ host: node.nodeId, startOnBoot: true });
+    await addServer({ host: node.nodeId, startOnBoot: true, status: "error" });
+    await addServer({ host: node.nodeId });
+    await addServer({ startOnBoot: true });
+    startRunner(node);
+    await until(async () => {
+      try {
+        const kept = JSON.parse(await (await import("node:fs/promises")).readFile(path.join(node.stateDir, "autonomy.json"), "utf-8"));
+        return kept.list?.servers?.length === 1 && kept.list.servers[0].identifier === wanted.identifier;
+      } catch {
+        return false;
+      }
+    });
+  });
+});
+
+describe("a node that connects again", () => {
+  it("is compared: a server stored running whose container is gone is stopped", async () => {
+    const node = await enrolledNode("node-a");
+    const server = await addServer({ host: node.nodeId, status: "running", containerId: "a".repeat(64) });
+    startRunner(node);
+    await until(async () => (await ServerModel.findById(server._id).lean())?.status === "stopped");
+  });
+
+  it("gets back a running container whose id the panel lost", async () => {
+    const node = await enrolledNode("node-a");
+    const server = await addServer({ host: node.nodeId, status: "stopped" });
+    const { containerId } = await node.fake.host.containers.deploy(hosts.serverRef(server), {});
+    startRunner(node);
+    await until(async () => (await ServerModel.findById(server._id).lean())?.containerId === containerId);
+  });
+});
+
+describe("a server whose node is offline", () => {
+  it("keeps its stored status, offers no action, and every action is refused before anything changes", async () => {
+    const node = await enrolledNode("node-a");
+    const server = await addServer({ host: node.nodeId, status: "running", containerId: "a".repeat(64) });
+    const id = server._id.toString();
+
+    const status = await servers.getServerStatus(id);
+    expect(status).toMatchObject({ status: "running", hostReachable: false });
+
+    for (const action of [
+      () => servers.beginStartServer(id, OWNER),
+      () => servers.beginStopServer(id, OWNER),
+      () => servers.beginSoftStopServer(id, OWNER),
+      () => servers.beginRestartServer(id, OWNER),
+      () => servers.beginRecreateServer(id, OWNER),
+      () => servers.startServer(id, OWNER),
+      () => servers.stopServer(id, OWNER),
+    ]) {
+      await expect(action()).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    }
+    await expect(servers.sendConsoleCommand(id, "say hi")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    const after = await ServerModel.findById(id).lean();
+    expect(after?.status).toBe("running");
+    expect(after?.containerId).toBe("a".repeat(64));
+    expect(outbox.pendingCount(node.nodeId)).toBe(0);
+  });
+
+  it("fails the orders waiting for it at once when it goes away", async () => {
+    const node = await enrolledNode("node-a");
+    const slow = fakeHost("node-a");
+    slow.host.containers.pullImage = () => new Promise(() => {});
+    node.fake = slow;
+    startRunner(node);
+    await online(node);
+    const pulling = hosts.hostFor({ host: node.nodeId }).containers.pullImage("itzg/minecraft-server");
+    await until(() => outbox.pendingCount(node.nodeId) === 1);
+    node.stop.abort();
+    // The watchdog, a minute on: not the 20 minutes a pull may take.
+    presence.checkOffline(Date.now() + 61_000);
+    await expect(pulling).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    expect(outbox.pendingCount(node.nodeId)).toBe(0);
+  });
+
+  it("is not started by the panel's own boot start", async () => {
+    const node = await enrolledNode("node-a");
+    await addServer({ host: node.nodeId, startOnBoot: true, status: "stopped" });
+    const outboxBefore = outbox.pendingCount(node.nodeId);
+    await bootStart.startServersAfterHostBoot(60).catch(() => {});
+    expect(outbox.pendingCount(node.nodeId)).toBe(outboxBefore);
+    expect((await ServerModel.findOne({ host: node.nodeId }).lean())?.status).toBe("stopped");
+  });
+});

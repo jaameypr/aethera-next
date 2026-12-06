@@ -6,7 +6,9 @@ import * as storage from "@/lib/docker/storage";
 import { HostError } from "@/host/errors";
 import { assertPlainName, isInsideDir } from "@/host/paths";
 import { createLocalHost, createPanelStore, LOCAL_HOST_ID } from "@/host/local";
+import { isNodeId } from "@/host/protocol/messages";
 import type { Host, PanelStore, ServerRef } from "@/host/types";
+import { createRemoteHost } from "@/lib/nodes/remote-host";
 
 /**
  * Where the panel gets its hosts from.
@@ -40,11 +42,37 @@ export function getLocalHost(): Host {
   }));
 }
 
-/** The host a server or a backup is on. No value means the local host. */
+const remoteHosts = new Map<string, Host>();
+
+/**
+ * The host a server or a backup is on. No value means the local host; a
+ * node's id, that node (each call an order to its runner, see remote-host).
+ */
 export function hostFor(record: { host?: string | null } | null | undefined): Host {
   const id = record?.host;
   if (!id || id === LOCAL_HOST_ID) return getLocalHost();
+  if (isNodeId(id)) {
+    let host = remoteHosts.get(id);
+    if (!host) {
+      host = createRemoteHost(id);
+      remoteHosts.set(id, host);
+    }
+    return host;
+  }
   throw new HostError("HOST_UNREACHABLE", `Host "${id}" is not known to this panel`);
+}
+
+/**
+ * The database filter for the servers on a host. A server without a host is
+ * on the local one (null also matches "not set").
+ */
+export function onHost(hostId: string | null | undefined): { host: string | { $in: (string | null)[] } } {
+  return !hostId || hostId === LOCAL_HOST_ID ? { host: { $in: [null, LOCAL_HOST_ID] } } : { host: hostId };
+}
+
+/** Whether a record is on the machine the panel runs on. */
+export function isLocalHost(record: { host?: string | null } | null | undefined): boolean {
+  return !record?.host || record.host === LOCAL_HOST_ID;
 }
 
 /** How a host is told which server a call is about. */

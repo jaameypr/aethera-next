@@ -1,0 +1,198 @@
+import "server-only";
+
+import { connectDB } from "@/lib/db/connection";
+import { NodeModel } from "@/lib/db/models/node";
+import { ProjectModel } from "@/lib/db/models/project";
+import { ServerModel, type IServer } from "@/lib/db/models/server";
+import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/host/rules/crash";
+import type { AloneItem } from "@/host/protocol/reports";
+import { describeExit } from "@/lib/docker/server-state";
+import { isLifecycleOpActive } from "@/lib/docker/lifecycle-ops";
+import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
+import { logAction } from "@/lib/services/project.service";
+import { sendOrder } from "./outbox";
+import { isOnline } from "./presence";
+
+/**
+ * What a node does without the panel (design 6.6), on the panel's side: the
+ * list it acts on, sent when it changes, and what it reports it did.
+ */
+
+export interface NodeAutonomyList {
+  crash: { limit: number; gapMs: number };
+  servers: { projectKey: string; identifier: string }[];
+}
+
+interface State {
+  /** Per node, the list it was last sent (as JSON). */
+  sent: Map<string, string>;
+  /** Report items taken lately: one the runner sends again is not taken twice. */
+  taken: Set<string>;
+}
+
+declare global {
+  var aetheraNodeAlone: State | undefined;
+}
+
+function state(): State {
+  return (globalThis.aetheraNodeAlone ??= { sent: new Map(), taken: new Set() });
+}
+
+const TAKEN_KEPT = 2000;
+
+/**
+ * The servers on a node that start with the host (not those stopped for an
+ * error: those wait for a user), and the crash rule.
+ */
+export async function autonomyList(nodeId: string): Promise<NodeAutonomyList> {
+  await connectDB();
+  const servers = await ServerModel.find({ host: nodeId, startOnBoot: true, status: { $ne: "error" } })
+    .sort({ createdAt: 1 })
+    .select("projectKey identifier")
+    .lean<Pick<IServer, "projectKey" | "identifier">[]>();
+  return {
+    crash: { limit: CRASH_LOOP_LIMIT, gapMs: CRASH_STREAK_GAP_MS },
+    servers: servers.slice(0, 1000).map((s) => ({ projectKey: s.projectKey, identifier: s.identifier })),
+  };
+}
+
+/** Sends a node its list if it changed since it was last sent (or `force`). */
+export async function syncAutonomy(nodeId: string, force = false): Promise<void> {
+  if (!isOnline(nodeId)) return;
+  const list = await autonomyList(nodeId);
+  const json = JSON.stringify(list);
+  if (!force && state().sent.get(nodeId) === json) return;
+  await sendOrder(nodeId, "node.autonomy", { list });
+  state().sent.set(nodeId, json);
+}
+
+/** Forgets what a node was sent: it is sent again. */
+export function forgetAutonomy(nodeId?: string): void {
+  if (nodeId) state().sent.delete(nodeId);
+  else state().sent.clear();
+}
+
+async function serverOf(nodeId: string, item: { server: { projectKey: string; identifier: string } }) {
+  return ServerModel.findOne({
+    host: nodeId,
+    projectKey: item.server.projectKey,
+    identifier: item.server.identifier,
+  }).lean<IServer>();
+}
+
+async function ownerOf(projectKey: string): Promise<string | null> {
+  const project = await ProjectModel.findOne({ key: projectKey }).select("owner").lean();
+  return project?.owner ? project.owner.toString() : null;
+}
+
+/** A time from the node's clock, never later than the panel's. */
+const nodeTime = (at: number) => new Date(Math.min(at, Date.now()));
+
+async function crashStopped(
+  nodeId: string,
+  nodeName: string,
+  item: Extract<AloneItem, { type: "crash-stopped" }>,
+): Promise<void> {
+  const server = await serverOf(nodeId, item);
+  if (!server) return;
+  // The server got another container since: this is about the old one.
+  if (server.containerId && server.containerId !== item.containerId) return;
+  if (isLifecycleOpActive(server._id.toString())) return;
+
+  const reason = describeExit(item.exitCode, item.oom);
+  // Also from "error": the comparison when the node connected may have seen
+  // the stopped container first, without knowing why it stopped.
+  const changed = await ServerModel.findOneAndUpdate(
+    { _id: server._id, status: { $in: ["running", "starting", "stopping", "stopped", "error"] } },
+    {
+      $set: {
+        status: "error",
+        containerStatus: `${reason}, ${item.count} times in a row — stopped by the node`,
+        crash: {
+          count: item.count,
+          firstAt: nodeTime(item.firstAt),
+          lastAt: nodeTime(item.at),
+          lastExitCode: item.exitCode,
+          halted: true,
+        },
+      },
+    },
+  );
+  if (!changed) return;
+
+  const what = item.oom ? "ran out of memory" : "crashed";
+  void sendServerEventToDiscordModule(
+    server._id.toString(),
+    "SERVER_ERROR",
+    server.name,
+    `Server ${what} ${item.count} times in a row (exit code: ${item.exitCode}) and was stopped by its node ` +
+      "while the panel could not reach it. Check the console log, then start it again.",
+  );
+  const owner = await ownerOf(server.projectKey);
+  if (owner) {
+    await logAction(server.projectKey, "SERVER_HALTED_BY_NODE", owner, {
+      serverId: server._id.toString(),
+      serverName: server.name,
+      nodeName,
+      count: item.count,
+    });
+  }
+}
+
+async function bootStarted(
+  nodeId: string,
+  nodeName: string,
+  item: Extract<AloneItem, { type: "boot-started" }>,
+): Promise<void> {
+  const server = await serverOf(nodeId, item);
+  if (!server) return;
+  const owner = await ownerOf(server.projectKey);
+  if (owner) {
+    await logAction(server.projectKey, "SERVER_STARTED_BY_NODE", owner, {
+      serverId: server._id.toString(),
+      serverName: server.name,
+      nodeName,
+    });
+  }
+}
+
+/**
+ * Takes what a node reports it did alone. Returns the ids it took: all of
+ * them, also those about a server the panel does not have (any more) on that
+ * node, which are let go. Only servers of that node are touched. Afterwards
+ * every server of the node is compared, and after a boot the servers that
+ * start with the host and are still stopped are started.
+ */
+export async function takeReport(
+  nodeId: string,
+  items: AloneItem[],
+  after: { compare(nodeId: string): Promise<void>; bootStart(nodeId: string): Promise<void> },
+): Promise<string[]> {
+  await connectDB();
+  const node = await NodeModel.findById(nodeId).select("name").lean();
+  const nodeName = node?.name ?? nodeId;
+  const s = state();
+  let booted = false;
+
+  for (const item of items) {
+    if (s.taken.has(item.id)) continue;
+    s.taken.add(item.id);
+    if (s.taken.size > TAKEN_KEPT) s.taken.delete(s.taken.values().next().value!);
+    try {
+      if (item.type === "booted") booted = true;
+      else if (item.type === "crash-stopped") await crashStopped(nodeId, nodeName, item);
+      else if (item.type === "boot-started") await bootStarted(nodeId, nodeName, item);
+      // boot-missing and boot-failed: the boot start below takes those servers.
+    } catch (err) {
+      console.warn(`[nodes] Taking what node ${nodeName} did alone failed:`, err);
+    }
+  }
+
+  await after.compare(nodeId);
+  if (booted) await after.bootStart(nodeId);
+  return items.map((item) => item.id);
+}
+
+export function forgetTaken(): void {
+  state().taken.clear();
+}

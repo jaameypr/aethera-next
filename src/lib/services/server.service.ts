@@ -31,6 +31,7 @@ import {
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
 import { badRequest, HttpError, VersionUpdateAvailableError } from "@/lib/api/errors";
+import { assertBackupsHere, assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
 import { assertPortsFree, findPortUse } from "@/lib/services/port-check.service";
@@ -466,6 +467,15 @@ function runInBackground(
     .finally(release);
 }
 
+/**
+ * Refuses (503) before anything is claimed when the server's host cannot be
+ * asked: a node that is offline. Its stored status stays as it is.
+ */
+async function assertReachable(serverId: string): Promise<void> {
+  const where = await ServerModel.findById(serverId).select("host").lean();
+  if (where) assertHostReachable(where);
+}
+
 async function claimStart(serverId: string): Promise<IServer> {
   const server = await ServerModel.findOneAndUpdate(
     // Never while a backup is restored into it (see server-restore).
@@ -792,6 +802,7 @@ export async function startServer(
   actorId: string,
 ): Promise<{ containerId: string }> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   try {
@@ -810,6 +821,7 @@ export async function softStopServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   try {
@@ -828,6 +840,7 @@ export async function stopServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   try {
@@ -844,6 +857,7 @@ export async function recreateServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const existing = await ServerModel.findById(serverId).select("containerId").lean();
   if (!existing) throw new Error("Server not found");
@@ -1016,6 +1030,8 @@ async function resolveVersionUpdate(
   if (!isUpdateAvailable(current, latest)) return null;
 
   if (!opts?.versionAction) throw new VersionUpdateAvailableError(current, latest);
+  // The update makes a backup first, which a node cannot make yet.
+  if (opts.versionAction === "update") assertBackupsHere(server, "Version updates");
   return opts.versionAction === "update" ? latest : null;
 }
 
@@ -1030,6 +1046,7 @@ export async function beginStartServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
 
@@ -1083,6 +1100,7 @@ export async function beginStopServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   let server: IServer;
@@ -1106,6 +1124,7 @@ export async function beginSoftStopServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   let server: IServer;
@@ -1130,6 +1149,7 @@ export async function beginRestartServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   // A restart starts the server again, which a running backup must not see.
   await assertNoActiveBackupForServer(serverId);
@@ -1159,6 +1179,7 @@ export async function beginRecreateServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
 
@@ -1205,6 +1226,11 @@ export interface ServerStatusInfo {
   restartPending: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
   scheduledRestart?: RestartPlanInfo;
+  /**
+   * False while the server's node cannot be reached: `status` is then what
+   * was stored last, and no action is offered.
+   */
+  hostReachable: boolean;
 }
 
 /**
@@ -1231,7 +1257,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   const observed = await syncServerStatus(serverId);
   const server = await ServerModel.findById(serverId)
     .select(
-      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart",
+      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host",
     )
     .lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
@@ -1263,6 +1289,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
         : undefined,
     restartPending: isRestartPending(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
+    hostReachable: isHostReachable(server),
   };
 }
 

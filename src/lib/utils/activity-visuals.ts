@@ -32,6 +32,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   SERVER_STARTED: { Icon: Play, className: "text-brand" },
   SERVER_STOPPED: { Icon: Square, className: "text-muted-foreground" },
   SERVER_VERSION_UPDATED: { Icon: ArrowUpCircle, className: "text-info" },
+  SERVER_STARTED_BY_NODE: { Icon: Play, className: "text-brand" },
+  SERVER_HALTED_BY_NODE: { Icon: AlertTriangle, className: "text-destructive" },
   BACKUP_CREATED: { Icon: Database, className: "text-info" },
   BACKUP_STARTED: { Icon: Database, className: "text-info" },
   BACKUP_COMPLETED: { Icon: Database, className: "text-info" },

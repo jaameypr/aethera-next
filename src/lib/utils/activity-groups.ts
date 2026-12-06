@@ -22,6 +22,8 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "SERVER_STARTED",
       "SERVER_STOPPED",
       "SERVER_VERSION_UPDATED",
+      "SERVER_STARTED_BY_NODE",
+      "SERVER_HALTED_BY_NODE",
     ],
   },
   {
