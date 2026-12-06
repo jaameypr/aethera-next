@@ -148,6 +148,16 @@ export const MOVE_ID = /^[0-9a-f]{24}$/;
 export const STAGING_PREFIX = ".aethera-move-";
 /** The folder a move sets the source's folder aside as: `.aethera-left-<move id>`. */
 export const ASIDE_PREFIX = ".aethera-left-";
+/**
+ * The file in a server's folder that says which move the folder is on its
+ * way in: `{"move":"<move id>","project":"<project>","identifier":"<identifier>"}`.
+ * Written on the source before the folder is listed, it is copied with the
+ * folder; a host sets aside or takes out only a folder that carries the
+ * move's own.
+ */
+export const MOVE_MARKER = ".aethera-move";
+/** The most a move's mark may hold: it is read from a server's folder, which is not trusted. */
+export const MOVE_MARKER_MAX_BYTES = 4 * 1024;
 /** Parts a folder's listing names at most: one for each entry at its top. */
 export const LISTING_PARTS_MAX = 512;
 

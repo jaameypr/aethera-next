@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   chmod,
+  chown,
   lstat,
   mkdir,
   mkdtemp,
@@ -212,6 +213,22 @@ async function copied(server: ServerRef, id = moveId()): Promise<{ id: string; l
 const staging = (id: string) => path.join(dataDir, `${STAGING_PREFIX}${id}`);
 const aside = (id: string) => path.join(dataDir, `${ASIDE_PREFIX}${id}`);
 const exists = (file: string) => lstat(file).then(() => true, () => false);
+
+/** The file that says which move a server's folder is on its way in. */
+const MARK = ".aethera-move";
+/** What it holds for a move of a server: exactly this. */
+const markOf = (id: string, server: ServerRef) =>
+  JSON.stringify({ move: id, project: server.projectKey, identifier: server.identifier });
+/** How a host refuses to act on a folder that is not a move's own; the panel matches on it. */
+const NOT_THE_MOVES = /^The folder is not this move's: /;
+
+/** Two servers whose folders have one name: project `<p>`'s `b-c` and project `<p>-b`'s `c`. */
+function sharingAName(): { one: ServerRef; other: ServerRef } {
+  const p = `clash${++counter}`;
+  const one = { id: "65f0000000000000000000e1", projectKey: p, identifier: "b-c" };
+  const other = { id: "65f0000000000000000000e2", projectKey: `${p}-b`, identifier: "c" };
+  return { one, other };
+}
 
 async function refusal(promise: Promise<unknown>): Promise<{ code?: string; message: string }> {
   try {
@@ -655,7 +672,9 @@ describe("a received folder put in place", () => {
 
   it("is taken out and removed again by withdrawPlaced, which finds nothing there without an error", async () => {
     const { server } = await seed({ "a.txt": "a" });
-    const { id } = await copied(server);
+    const id = moveId();
+    await transfer.markServer(id, server);
+    await copied(server, id);
     const target = newServer();
     await transfer.placeReceived(id, target);
 
@@ -669,7 +688,9 @@ describe("a received folder put in place", () => {
 
   it("is not withdrawn while the move's folder is there already", async () => {
     const { server } = await seed({ "a.txt": "a" });
-    const { id } = await copied(server);
+    const id = moveId();
+    await transfer.markServer(id, server);
+    await copied(server, id);
     const placed = newServer();
     await transfer.placeReceived(id, placed);
     await writeTree(staging(id), { "other.txt": "other" });
@@ -678,6 +699,114 @@ describe("a received folder put in place", () => {
     expect(await readFile(path.join(folderOf(placed), "a.txt"), "utf-8")).toBe("a");
     expect(await readFile(path.join(staging(id), "other.txt"), "utf-8")).toBe("other");
   });
+
+  it("is not withdrawn when the folder in its place is not the move's (another project's that took the name)", async () => {
+    // Project <p>'s server b-c was put in place by the move and went again;
+    // project <p>-b's new server c has the folder's name now.
+    const { one: placed, other } = sharingAName();
+    expect(folderOf(placed)).toBe(folderOf(other));
+    await writeTree(folderOf(other), { "new.txt": "new" });
+    const id = moveId();
+    const refused = async () => {
+      const result = await refusal(transfer.withdrawPlaced(id, placed));
+      expect(result.code).toBe("REFUSED");
+      expect(result.message).toMatch(NOT_THE_MOVES);
+      expect(await readFile(path.join(folderOf(other), "new.txt"), "utf-8")).toBe("new");
+      expect(await exists(staging(id))).toBe(false);
+    };
+
+    // No mark of a move at all.
+    await refused();
+    // The mark of the move that brought the other server here.
+    await transfer.markServer(moveId(), other);
+    await refused();
+  });
+});
+
+describe("a server's folder marked for a move", () => {
+  it("holds the move's mark: the move, the project and the identifier as JSON, and nothing else", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    const id = moveId();
+
+    await transfer.markServer(id, server);
+
+    expect(await readFile(path.join(dir, MARK), "utf-8")).toBe(markOf(id, server));
+    // Written in one step: nothing else is left in the folder.
+    expect((await readdir(dir)).sort()).toEqual([MARK, "a.txt"]);
+    if (POSIX) expect((await stat(path.join(dir, MARK))).mode & 0o777).toBe(0o644);
+  });
+
+  it("takes the place of a mark that is there: another move's, or none at all", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    const first = moveId();
+    const second = moveId();
+
+    await transfer.markServer(first, server);
+    await transfer.markServer(second, server);
+    expect(await readFile(path.join(dir, MARK), "utf-8")).toBe(markOf(second, server));
+
+    await writeFile(path.join(dir, MARK), "not a mark at all, and longer than one");
+    await transfer.markServer(first, server);
+    expect(await readFile(path.join(dir, MARK), "utf-8")).toBe(markOf(first, server));
+    expect((await readdir(dir)).sort()).toEqual([MARK, "a.txt"]);
+  });
+
+  it("is refused where a folder has the mark's name, and that folder stays as it is", async () => {
+    const { server, dir } = await seed({ "a.txt": "a", [`${MARK}/kept.txt`]: "kept" });
+
+    expect((await refusal(transfer.markServer(moveId(), server))).code).toBe("REFUSED");
+
+    expect(await readFile(path.join(dir, MARK, "kept.txt"), "utf-8")).toBe("kept");
+    expect((await readdir(dir)).sort()).toEqual([MARK, "a.txt"]);
+  });
+
+  it.skipIf(!POSIX)("is refused where a link has the mark's name, and nothing is written through it", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    const target = path.join(outside, `mark-${moveId()}.txt`);
+    await writeFile(target, "outside");
+    await symlink(target, path.join(dir, MARK));
+
+    expect((await refusal(transfer.markServer(moveId(), server))).code).toBe("REFUSED");
+
+    expect(await readFile(target, "utf-8")).toBe("outside");
+    expect((await lstat(path.join(dir, MARK))).isSymbolicLink()).toBe(true);
+    expect((await readdir(dir)).sort()).toEqual([MARK, "a.txt"]);
+  });
+
+  it("is NOT_FOUND for a server without a folder, and makes none", async () => {
+    const server = newServer();
+    expect((await refusal(transfer.markServer(moveId(), server))).code).toBe("NOT_FOUND");
+    expect(await exists(folderOf(server))).toBe(false);
+  });
+
+  it("refuses a move id that is not one, and writes nothing", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    for (const bad of ["../x", "", "65F000000000000000000000", "65f0000000000000000000"]) {
+      expect([bad, (await refusal(transfer.markServer(bad, server))).code]).toEqual([bad, "REFUSED"]);
+    }
+    expect(await readdir(dir)).toEqual(["a.txt"]);
+  });
+
+  it.skipIf(!POSIX || !AS_ROOT)("belongs to the owner of the server's folder", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    await chown(dir, 1234, 2345);
+
+    await transfer.markServer(moveId(), server);
+
+    const seen = await stat(path.join(dir, MARK));
+    expect([seen.uid, seen.gid, seen.mode & 0o777]).toEqual([1234, 2345, 0o644]);
+  });
+
+  it("is listed and copied with the folder like any file", async () => {
+    const { server } = await seed({ "a.txt": "a" });
+    const id = moveId();
+    await transfer.markServer(id, server);
+
+    const { listing } = await copied(server, id);
+
+    expect(listing.parts.map((part) => part.name)).toEqual([MARK, "a.txt"]);
+    expect(await readFile(path.join(staging(id), MARK), "utf-8")).toBe(markOf(id, server));
+  });
 });
 
 describe("the source's folder set aside", () => {
@@ -685,33 +814,108 @@ describe("the source's folder set aside", () => {
     const { server, dir } = await seed({ "a.txt": "a" });
     const id = moveId();
     const folder = path.basename(dir);
+    await transfer.markServer(id, server);
 
     await transfer.setAside(id, folder);
     await transfer.setAside(id, folder);
     expect(await exists(dir)).toBe(false);
     expect(await readFile(path.join(aside(id), "a.txt"), "utf-8")).toBe("a");
-    expect(await transfer.asideSize(id)).toBe(1);
+    expect(await transfer.asideSize(id)).toBe(1 + Buffer.byteLength(markOf(id, server)));
 
     await transfer.restoreAside(id, folder);
     await transfer.restoreAside(id, folder);
     expect(await readFile(path.join(dir, "a.txt"), "utf-8")).toBe("a");
     expect(await exists(aside(id))).toBe(false);
     expect(await transfer.asideSize(id)).toBeNull();
-    expect((await transfer.listServer(server)).files).toBe(1);
+    expect((await transfer.listServer(server)).files).toBe(2);
   });
 
   it("is NOT_FOUND when neither is there, and REFUSED when both are", async () => {
-    const { dir } = await seed({ "a.txt": "a" });
+    const { server, dir } = await seed({ "a.txt": "a" });
     const folder = path.basename(dir);
     expect((await refusal(transfer.setAside(moveId(), "proj-none"))).code).toBe("NOT_FOUND");
     expect((await refusal(transfer.restoreAside(moveId(), "proj-none"))).code).toBe("NOT_FOUND");
 
     const id = moveId();
+    await transfer.markServer(id, server);
     await writeTree(aside(id), { "b.txt": "b" });
     expect((await refusal(transfer.setAside(id, folder))).code).toBe("REFUSED");
     expect((await refusal(transfer.restoreAside(id, folder))).code).toBe("REFUSED");
     expect(await readFile(path.join(dir, "a.txt"), "utf-8")).toBe("a");
     expect(await readFile(path.join(aside(id), "b.txt"), "utf-8")).toBe("b");
+  });
+
+  it("is refused for a folder without the move's mark, and the folder stays where it is", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    const folder = path.basename(dir);
+    const id = moveId();
+    const refused = async (what: string) => {
+      const result = await refusal(transfer.setAside(id, folder));
+      expect([what, result.code]).toEqual([what, "REFUSED"]);
+      expect([what, result.message]).toEqual([what, expect.stringMatching(NOT_THE_MOVES)]);
+      expect(await readFile(path.join(dir, "a.txt"), "utf-8")).toBe("a");
+      expect(await exists(aside(id))).toBe(false);
+    };
+
+    await refused("no mark");
+    await transfer.markServer(moveId(), server);
+    await refused("another move's mark");
+    for (const [what, text] of [
+      ["not JSON", "not json"],
+      ["not a mark", JSON.stringify([id, server.projectKey, server.identifier])],
+      ["a mark without its server", JSON.stringify({ move: id })],
+      ["a mark larger than 4 KiB", markOf(id, server) + " ".repeat(5000)],
+    ]) {
+      await writeFile(path.join(dir, MARK), text);
+      await refused(what);
+    }
+    await rm(path.join(dir, MARK));
+    await writeTree(path.join(dir, MARK), { inside: markOf(id, server) });
+    await refused("a folder in the mark's place");
+    await rm(path.join(dir, MARK), { recursive: true });
+
+    // With the move's own mark it is set aside, and then done without a word.
+    await transfer.markServer(id, server);
+    await transfer.setAside(id, folder);
+    await transfer.setAside(id, folder);
+    expect(await exists(dir)).toBe(false);
+    expect(await readFile(path.join(aside(id), "a.txt"), "utf-8")).toBe("a");
+  });
+
+  it("leaves another project's folder that took the name alone", async () => {
+    // Project <p>'s server b-c was marked for the move; its folder went, and
+    // project <p>-b's new server c (which came by a move of its own) has the name.
+    const { one: moved, other } = sharingAName();
+    await writeTree(folderOf(moved), { "old.txt": "old" });
+    const id = moveId();
+    await transfer.markServer(id, moved);
+    await rm(folderOf(moved), { recursive: true });
+    await writeTree(folderOf(other), { "new.txt": "new" });
+    await transfer.markServer(moveId(), other);
+
+    const result = await refusal(transfer.setAside(id, path.basename(folderOf(other))));
+
+    expect(result.code).toBe("REFUSED");
+    expect(result.message).toMatch(NOT_THE_MOVES);
+    expect(await readFile(path.join(folderOf(other), "new.txt"), "utf-8")).toBe("new");
+    expect(await exists(aside(id))).toBe(false);
+  });
+
+  it.skipIf(!POSIX)("is refused for a mark that is a link, and for a folder that is a link, even to the move's mark", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    const id = moveId();
+    const elsewhere = path.join(outside, `marked-${id}`);
+    await writeTree(elsewhere, { [MARK]: markOf(id, server) });
+
+    await symlink(path.join(elsewhere, MARK), path.join(dir, MARK));
+    expect((await refusal(transfer.setAside(id, path.basename(dir)))).message).toMatch(NOT_THE_MOVES);
+    expect(await readFile(path.join(dir, "a.txt"), "utf-8")).toBe("a");
+
+    const linked = `proj-linked-${id}`;
+    await symlink(elsewhere, path.join(dataDir, linked));
+    expect((await refusal(transfer.setAside(id, linked))).message).toMatch(NOT_THE_MOVES);
+    expect((await lstat(path.join(dataDir, linked))).isSymbolicLink()).toBe(true);
+    expect(await exists(aside(id))).toBe(false);
   });
 
   it("is refused for a folder that is hidden or a path", async () => {

@@ -5,6 +5,7 @@ import { locateArchive } from "./backups";
 import { removeInside, sizeInside } from "./contained-file";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { hashOpened, listFolder, receiveFolder, sendFolder } from "./folder-transfer";
+import { assertMovesFolder, writeMoveMarker } from "./move-marker";
 import { HostError } from "../errors";
 import { ASIDE_PREFIX, assertFolderName, assertMoveId, assertServerRef, STAGING_PREFIX } from "../paths";
 import type { HostTransfer, ServerRef } from "../types";
@@ -17,6 +18,11 @@ import type { HostTransfer, ServerRef } from "../types";
  * (".aethera-left-<move id>"). Both start with a dot, which no server's folder
  * does. Nothing here removes anything but those two folders of a move; a
  * folder that is in the way is moved aside, never removed.
+ *
+ * A server's folder is marked for its move (move-marker.ts) before it is
+ * listed, and the mark goes with it. A folder is set aside, or taken out
+ * again, only if it carries the move's own mark: by then its name may be
+ * another server's.
  */
 
 export interface LocalTransferOptions {
@@ -78,6 +84,12 @@ export function createLocalTransfer(deps: LocalHostDeps, options: LocalTransferO
   }
 
   return {
+    async markServer(moveId, server) {
+      const move = assertMoveId(moveId);
+      const dir = await serverDir(server);
+      await writeMoveMarker(dir, { move, project: server.projectKey, identifier: server.identifier });
+    },
+
     listServer: async (server) => listFolder(await serverDir(server)),
 
     sendServer: async (server) => ({ stream: await sendFolder(await serverDir(server)), size: null }),
@@ -120,6 +132,8 @@ export function createLocalTransfer(deps: LocalHostDeps, options: LocalTransferO
       const placed = placedDir(server);
       const back = receivedDir(moveId);
       if (!(await lstatOrNull(placed))) return;
+      // Only the folder the move put there: by now the name may be another server's.
+      await assertMovesFolder(placed, moveId);
       if (await lstatOrNull(back)) {
         throw new HostError("REFUSED", "The folder of the move is there already: the server's folder stays in place");
       }
@@ -134,7 +148,12 @@ export function createLocalTransfer(deps: LocalHostDeps, options: LocalTransferO
 
     async setAside(moveId, folder) {
       const from = path.join(dataDir(), assertFolderName(folder));
-      await renameOnce(from, asideDir(moveId), "The server's folder cannot be set aside");
+      const to = asideDir(moveId);
+      // Only the folder that was marked for the move: by now the name may be
+      // another server's. Once it is set aside only the move's own is there,
+      // and that is done already.
+      if (await lstatOrNull(from)) await assertMovesFolder(from, moveId);
+      await renameOnce(from, to, "The server's folder cannot be set aside");
     },
 
     async restoreAside(moveId, folder) {

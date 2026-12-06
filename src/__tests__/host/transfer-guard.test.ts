@@ -41,6 +41,7 @@ async function drain(stream: ReadableStream<Uint8Array>): Promise<number> {
 beforeEach(() => {
   const fn = () => vi.fn(async () => undefined as never);
   transfer = {
+    markServer: fn(),
     listServer: fn(),
     sendServer: vi.fn(async () => ({ stream: streamOf(1), size: null })),
     receiveServer: vi.fn(async (_id: string, stream: ReadableStream<Uint8Array>) => ({ entries: 0, bytes: await drain(stream) })),
@@ -62,6 +63,7 @@ const refused = { code: "REFUSED" };
 describe("a guarded host's moves", () => {
   it("lets calls with arguments it takes through as they were made", async () => {
     const host = guardHost(inner).transfer;
+    await host.markServer(MOVE, SERVER);
     await host.listServer(SERVER);
     await host.sendServer(SERVER, { panelWork: true });
     await host.listReceived(MOVE);
@@ -74,6 +76,7 @@ describe("a guarded host's moves", () => {
     await host.removeAside(MOVE);
     await host.checksumArchive(`${SERVER.id}/a.tar.gz`);
 
+    expect(transfer.markServer).toHaveBeenCalledWith(MOVE, SERVER);
     expect(transfer.listServer).toHaveBeenCalledWith(SERVER);
     expect(transfer.sendServer).toHaveBeenCalledWith(SERVER, { panelWork: true });
     expect(transfer.placeReceived).toHaveBeenCalledWith(MOVE, SERVER);
@@ -88,6 +91,7 @@ describe("a guarded host's moves", () => {
     for (const id of ["", "../x", "65F0000000000000000000B2", "65f0000000000000000000b", `${MOVE}0`, 1, null, { id: MOVE }]) {
       const bad = id as string;
       for (const call of [
+        () => host.markServer(bad, SERVER),
         () => host.listReceived(bad),
         () => host.placeReceived(bad, SERVER),
         () => host.withdrawPlaced(bad, SERVER),
@@ -124,6 +128,7 @@ describe("a guarded host's moves", () => {
     ]) {
       const bad = ref as typeof SERVER;
       for (const call of [
+        () => host.markServer(MOVE, bad),
         () => host.listServer(bad),
         () => host.sendServer(bad),
         () => host.placeReceived(MOVE, bad),
@@ -132,6 +137,7 @@ describe("a guarded host's moves", () => {
         await expect(call()).rejects.toMatchObject({ code: "INVALID_SERVER_REF" });
       }
     }
+    expect(transfer.markServer).not.toHaveBeenCalled();
     expect(transfer.listServer).not.toHaveBeenCalled();
     expect(transfer.placeReceived).not.toHaveBeenCalled();
   });

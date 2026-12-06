@@ -67,6 +67,7 @@ function fakeHost(): Host {
       runJob: fn(),
     },
     transfer: {
+      markServer: fn(),
       listServer: fn(),
       sendServer: fn(),
       receiveServer: fn(),

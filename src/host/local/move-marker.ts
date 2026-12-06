@@ -1,0 +1,237 @@
+import { randomBytes } from "node:crypto";
+import { constants as fsConstants, type Stats } from "node:fs";
+import { lstat, open, readdir, rename, unlink } from "node:fs/promises";
+import path from "node:path";
+import { holdFolderInside, NotAPlainFileError, readTextAtMost } from "./contained-file";
+import { HostError } from "../errors";
+import { ASIDE_PREFIX, isPlainName, MOVE_ID, MOVE_MARKER, MOVE_MARKER_MAX_BYTES } from "../paths";
+import type { ServerRef } from "../types";
+
+/**
+ * The mark of a move in a server's folder (paths.ts, MOVE_MARKER): which
+ * move the folder is on its way in, and whose folder it is.
+ *
+ * A move's cleanups name a folder by its name in the data directory, and may
+ * run long after the move, when that name may be another server's (project
+ * "a"'s server "b-c" and project "a-b"'s server "c" share "a-b-c"). So a host
+ * sets aside or takes out only a folder that carries the move's own mark, and
+ * a start never makes an empty folder for a server whose files a move set
+ * aside here.
+ *
+ * The mark is written by the host, but it lies in a server's folder, where
+ * the game writes too: it is read as untrusted, never through a link, a plain
+ * file only, and no more than MOVE_MARKER_MAX_BYTES of it.
+ */
+
+export interface MoveMarker {
+  /** The move's id: 24 hex characters. */
+  move: string;
+  project: string;
+  identifier: string;
+}
+
+/** The start of the refusal of a folder that is not the move's: the panel matches on it. */
+export const NOT_THE_MOVES_FOLDER = "The folder is not this move's: ";
+
+const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+const NOCTTY = fsConstants.O_NOCTTY ?? 0;
+/** A mark can be read by anyone who may see the folder; only the host writes it. */
+const MARK_MODE = 0o644;
+
+function codeOf(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException | null)?.code;
+}
+
+function isMissing(err: unknown): boolean {
+  const code = codeOf(err);
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+async function lstatOrNull(file: string): Promise<Stats | null> {
+  try {
+    return await lstat(file);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
+/** Whether this process may hand what it writes to another user. */
+function runsAsRoot(): boolean {
+  return process.getuid?.() === 0;
+}
+
+/** The text of a mark, exactly: the move, the project and the identifier, in this order. */
+export function markText(marker: MoveMarker): string {
+  return JSON.stringify({ move: marker.move, project: marker.project, identifier: marker.identifier });
+}
+
+/** A mark as it was read, if it is one: exactly the three names, each what it must be. */
+function parseMarker(text: string): MoveMarker | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  const keys = Object.keys(o);
+  if (keys.length !== 3 || !keys.every((key) => key === "move" || key === "project" || key === "identifier")) {
+    return null;
+  }
+  if (typeof o.move !== "string" || !MOVE_ID.test(o.move)) return null;
+  if (!isPlainName(o.project) || !isPlainName(o.identifier)) return null;
+  return { move: o.move, project: o.project, identifier: o.identifier };
+}
+
+/**
+ * Writes the mark into the server's folder `dir`, in one step: into a new
+ * file of its own in the same folder (never one that is there, never through
+ * a link), which then takes the mark's name, in place of a mark that is
+ * there. Mode 0644; run as root, it belongs to whoever the folder belongs to.
+ *
+ * NOT_FOUND when there is no such folder (none is made). REFUSED when the
+ * folder is not a folder, or something that is not a plain file has the
+ * mark's name (a link, a folder): it is left as it is.
+ */
+export async function writeMoveMarker(dir: string, marker: MoveMarker): Promise<void> {
+  const folder = await lstatOrNull(dir);
+  if (!folder) throw new HostError("NOT_FOUND", "The server's folder is not there");
+  if (!folder.isDirectory()) throw new HostError("REFUSED", "The server's folder is not a folder");
+
+  const file = path.join(dir, MOVE_MARKER);
+  const notPlain = () =>
+    new HostError("REFUSED", "Something that is not a plain file has the name of a move's mark in the server's folder");
+  const before = await lstatOrNull(file);
+  if (before && !before.isFile()) throw notPlain();
+
+  const temp = path.join(dir, `${MOVE_MARKER}.${randomBytes(6).toString("hex")}.tmp`);
+  // Only a file that is not there: never one a link points to.
+  const handle = await open(
+    temp,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW | NOCTTY,
+    MARK_MODE,
+  );
+  try {
+    try {
+      await handle.writeFile(markText(marker), "utf-8");
+      // Through the open file, never through its name. The owner first: a
+      // change of owner may take bits of the mode away.
+      if (runsAsRoot()) await handle.chown(folder.uid, folder.gid);
+      await handle.chmod(MARK_MODE);
+      await handle.datasync().catch(() => {});
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    await unlink(temp).catch(() => {});
+    throw err;
+  }
+
+  try {
+    // Takes the name as it is now: a mark is replaced; a link put there
+    // meanwhile is replaced as the link it is, never written through; a
+    // folder put there meanwhile refuses it.
+    await rename(temp, file);
+  } catch (err) {
+    await unlink(temp).catch(() => {});
+    const code = codeOf(err);
+    // Windows says EPERM where Linux says EISDIR.
+    if (code === "EISDIR" || code === "ENOTEMPTY" || code === "EEXIST" || code === "EPERM") throw notPlain();
+    throw err;
+  }
+}
+
+/** Why a folder is not a move's, or the mark it carries. */
+export type MarkerRead =
+  | { status: "ok"; marker: MoveMarker }
+  | { status: "no-folder" | "not-a-folder" | "missing" | "not-plain" | "too-large" | "invalid" };
+
+/**
+ * The mark in the folder `dir`, read without following a link: neither the
+ * folder nor the mark may be one. Anything that is not a mark says why.
+ */
+export async function readMoveMarker(dir: string): Promise<MarkerRead> {
+  const seen = await lstatOrNull(dir);
+  if (!seen) return { status: "no-folder" };
+  if (!seen.isDirectory()) return { status: "not-a-folder" };
+
+  let folder;
+  try {
+    folder = await holdFolderInside(dir, []);
+  } catch (err) {
+    if (err instanceof NotAPlainFileError) return { status: "not-a-folder" };
+    throw err;
+  }
+  if (!folder) return { status: "no-folder" };
+  try {
+    let opened;
+    try {
+      opened = await folder.openFile(MOVE_MARKER);
+    } catch (err) {
+      if (err instanceof NotAPlainFileError) return { status: "not-plain" };
+      throw err;
+    }
+    if (!opened) return { status: "missing" };
+    try {
+      const text = await readTextAtMost(opened.handle, opened.size, MOVE_MARKER_MAX_BYTES);
+      if (text === null) return { status: "too-large" };
+      const marker = parseMarker(text);
+      return marker ? { status: "ok", marker } : { status: "invalid" };
+    } finally {
+      await opened.handle.close();
+    }
+  } finally {
+    await folder.close();
+  }
+}
+
+const WHY_NOT: Record<Exclude<MarkerRead["status"], "ok">, string> = {
+  "no-folder": "it is not there",
+  "not-a-folder": "it is not a folder",
+  missing: "it holds no mark of a move",
+  "not-plain": "its mark of a move is not a plain file",
+  "too-large": "its mark of a move is larger than a mark can be",
+  invalid: "its mark of a move is not one",
+};
+
+/**
+ * Refuses (REFUSED, "The folder is not this move's: …") unless the folder
+ * `dir` carries the mark of move `moveId`.
+ */
+export async function assertMovesFolder(dir: string, moveId: string): Promise<void> {
+  const seen = await readMoveMarker(dir);
+  if (seen.status === "ok") {
+    if (seen.marker.move === moveId) return;
+    throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}it is marked for another move`);
+  }
+  throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}${WHY_NOT[seen.status]}`);
+}
+
+/**
+ * Whether a move set the files of `server` aside in the data directory
+ * `dataDir`: a `.aethera-left-<move id>` there carries a mark that names the
+ * server (its project and identifier).
+ */
+export async function setAsideByMove(dataDir: string, server: ServerRef): Promise<boolean> {
+  let names: string[];
+  try {
+    names = await readdir(dataDir);
+  } catch (err) {
+    if (isMissing(err)) return false;
+    throw err;
+  }
+  for (const name of names) {
+    if (!name.startsWith(ASIDE_PREFIX) || !MOVE_ID.test(name.slice(ASIDE_PREFIX.length))) continue;
+    const seen = await readMoveMarker(path.join(dataDir, name));
+    if (
+      seen.status === "ok" &&
+      seen.marker.project === server.projectKey &&
+      seen.marker.identifier === server.identifier
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

@@ -727,6 +727,10 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
     },
 
     transfer: {
+      markServer: async (moveId, ref) => {
+        assertMoveId(moveId);
+        return host.transfer.markServer(moveId, server(ref));
+      },
       listServer: async (ref) => host.transfer.listServer(server(ref)),
       sendServer: async (ref, by) => host.transfer.sendServer(server(ref), by),
       receiveServer: guardedReceive(host),

@@ -285,18 +285,25 @@ const WORLD = {
 describe("a server's folder moved between two nodes", () => {
   it("arrives on the other node as it was listed, is put in place, and is set aside on the first", async () => {
     const { a, b, hostA, hostB } = await twoNodes();
-    const { ref, folder } = await serverOn(a, WORLD);
+    const { ref, dir, folder } = await serverOn(a, WORLD);
     const move = moveId();
 
+    // Marked for the move first: only a folder that is the move's is set aside or taken out.
+    await hostA.transfer.markServer(move, ref);
+    expect(JSON.parse(await readFile(path.join(dir, ".aethera-move"), "utf-8"))).toEqual({
+      move,
+      project: ref.projectKey,
+      identifier: ref.identifier,
+    });
     const listed = await hostA.transfer.listServer(ref);
-    expect(listed).toMatchObject({ files: 4, folders: 4, links: 0, others: 0 });
+    expect(listed).toMatchObject({ files: 5, folders: 4, links: 0, others: 0 });
     const sent = await hostA.transfer.sendServer(ref, { panelWork: true });
     expect(sent.size).toBeNull();
     const got = await hostB.transfer.receiveServer(move, sent.stream, {
       expect: { entries: listed.files + listed.folders + listed.links, bytes: listed.bytes },
       by: { panelWork: true },
     });
-    expect(got).toEqual({ entries: 8, bytes: listed.bytes });
+    expect(got).toEqual({ entries: 9, bytes: listed.bytes });
 
     const arrived = await hostB.transfer.listReceived(move);
     expect(arrived.digest).toBe(listed.digest);
@@ -324,6 +331,7 @@ describe("a server's folder moved between two nodes", () => {
     const { a, b, hostA, hostB } = await twoNodes();
     const { ref, folder } = await serverOn(a, { "server.properties": "motd=back\n" });
     const move = moveId();
+    await hostA.transfer.markServer(move, ref);
     const listed = await hostA.transfer.listServer(ref);
     const sent = await hostA.transfer.sendServer(ref, { panelWork: true });
     await hostB.transfer.receiveServer(move, sent.stream, {
@@ -331,6 +339,12 @@ describe("a server's folder moved between two nodes", () => {
       by: { panelWork: true },
     });
     await hostB.transfer.placeReceived(move, ref);
+    // Not the move's on node B (marked for another one): left where it is.
+    await expect(hostB.transfer.withdrawPlaced(moveId(), ref)).rejects.toMatchObject({
+      code: "REFUSED",
+      message: expect.stringMatching(/^The folder is not this move's: /),
+    });
+    expect(await readdir(path.join(b.data, "servers"))).toContain(folder);
     await hostB.transfer.withdrawPlaced(move, ref);
     await hostB.transfer.withdrawPlaced(move, ref);
     expect(await readdir(path.join(b.data, "servers"))).not.toContain(folder);
@@ -450,5 +464,6 @@ describe("the transfers of a move", () => {
     await expect(away.transfer.sendServer(ref, { panelWork: true })).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
     await expect(away.transfer.listServer(ref)).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
     await expect(away.transfer.setAside(moveId(), "proj-gone")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(away.transfer.markServer(moveId(), ref)).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
   });
 });

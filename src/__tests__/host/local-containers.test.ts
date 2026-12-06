@@ -1,5 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
+import os from "node:os";
+import path from "node:path";
+import { lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import type { IServer } from "@/lib/db/models/server";
 
 // The local host's container calls against a stand-in for Docker: which
@@ -194,6 +197,95 @@ describe("deploying a server's container", () => {
     ).rejects.toMatchObject({ code: "INVALID_SERVER_REF" });
     expect(storage.ensureServerDir).not.toHaveBeenCalled();
     expect(orchestrator.deploy).not.toHaveBeenCalled();
+  });
+});
+
+describe("starting a server whose files a move set aside", () => {
+  // A move sets the source's folder aside (".aethera-left-<move id>") once
+  // the server runs on the target. Should the server be started here again
+  // before the move is confirmed or gone back, an empty folder would make a
+  // new world over the one that was set aside.
+  const MOVE = "65f0000000000000000000f1";
+  let dataDir: string;
+
+  beforeEach(async () => {
+    dataDir = await mkdtemp(path.join(os.tmpdir(), "aethera-start-aside-"));
+  });
+
+  afterEach(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  /** The local host on a data directory on disk. */
+  function onDisk() {
+    const parts = setup();
+    const dirOf = (projectKey: string, identifier: string) => path.join(dataDir, `${projectKey}-${identifier}`);
+    parts.storage.getDataDir.mockImplementation(() => dataDir);
+    parts.storage.getServerDataPath.mockImplementation(dirOf);
+    parts.storage.resolveServerDataPath.mockImplementation(async (projectKey, identifier) => dirOf(projectKey, identifier));
+    parts.storage.ensureServerDir.mockImplementation(async (projectKey: string, identifier: string) => {
+      await mkdir(dirOf(projectKey, identifier), { recursive: true });
+    });
+    return { ...parts, dirOf };
+  }
+
+  const exists = (file: string) => lstat(file).then(() => true, () => false);
+
+  /** The server's folder, with a world in it, marked for the move and set aside by it. */
+  async function setAside(host: ReturnType<typeof setup>["host"], dir: string, server: typeof SERVER): Promise<void> {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "level.dat"), "the world");
+    await host.transfer.markServer(MOVE, server);
+    await host.transfer.setAside(MOVE, path.basename(dir));
+  }
+
+  it("is refused while the server has no folder and a move set its files aside, and makes no empty one", async () => {
+    const { host, orchestrator, storage, dirOf } = onDisk();
+    await setAside(host, dirOf("proj", "mc"), SERVER);
+
+    await expect(host.containers.deploy(SERVER, { image: "x" })).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "The server's files were set aside by a move; confirm the move or go back first",
+    });
+
+    expect(storage.ensureServerDir).not.toHaveBeenCalled();
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+    expect(await exists(dirOf("proj", "mc"))).toBe(false);
+    expect(await readdir(dataDir)).toEqual([`.aethera-left-${MOVE}`]);
+  });
+
+  it("goes ahead when what a move set aside is another server's, even one whose folder had the same name", async () => {
+    const { host, orchestrator, dirOf } = onDisk();
+    // Project "pro"'s server "j-mc" had the folder "pro-j-mc", which is also
+    // the name of project "pro-j"'s server "mc".
+    const other = { id: "65f0000000000000000000f2", projectKey: "pro", identifier: "j-mc" };
+    const server = { id: "65f0000000000000000000f3", projectKey: "pro-j", identifier: "mc" };
+    expect(dirOf(other.projectKey, other.identifier)).toBe(dirOf(server.projectKey, server.identifier));
+    await setAside(host, dirOf(other.projectKey, other.identifier), other);
+
+    await expect(host.containers.deploy(server, { image: "x" })).resolves.toEqual({ containerId: "c-1", status: "running" });
+
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+    expect(await exists(dirOf("pro-j", "mc"))).toBe(true);
+  });
+
+  it("goes ahead when the server's folder is there, whatever a move set aside", async () => {
+    const { host, orchestrator, dirOf } = onDisk();
+    await setAside(host, dirOf("proj", "mc"), SERVER);
+    await mkdir(dirOf("proj", "mc"));
+
+    await expect(host.containers.deploy(SERVER, { image: "x" })).resolves.toEqual({ containerId: "c-1", status: "running" });
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes ahead when nothing was set aside, or what was holds no mark of a move", async () => {
+    const { host, orchestrator, dirOf } = onDisk();
+    await mkdir(path.join(dataDir, `.aethera-left-${MOVE}`));
+    await writeFile(path.join(dataDir, `.aethera-left-${MOVE}`, "level.dat"), "no mark");
+
+    await expect(host.containers.deploy(SERVER, { image: "x" })).resolves.toEqual({ containerId: "c-1", status: "running" });
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+    expect(await exists(dirOf("proj", "mc"))).toBe(true);
   });
 });
 

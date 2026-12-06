@@ -221,11 +221,14 @@ export const ORDER_TYPES = [
   "backups.runJob",
   "backups.running",
   /**
-   * A server's folder on its way to another node (a move): listed on both,
-   * sent from one and received on the other as a transfer each, put in place
-   * there, and set aside on the first. A move is named by its id, never by a
-   * path; what a move removes is only ever a folder of its own.
+   * A server's folder on its way to another node (a move): marked for the
+   * move and listed on the first, sent from one and received on the other as
+   * a transfer each, put in place there, and set aside on the first. A move
+   * is named by its id, never by a path; what a move removes is only ever a
+   * folder of its own, and a folder is set aside or taken out only if it
+   * carries the move's mark.
    */
+  "transfer.markServer",
   "transfer.listServer",
   "transfer.sendServer",
   "transfer.receiveServer",
@@ -329,7 +332,8 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "transfer.discardReceived":
     case "transfer.removeAside":
       return 30 * MINUTE;
-    // A folder is renamed.
+    // A folder is renamed, or a small file written in one step.
+    case "transfer.markServer":
     case "transfer.placeReceived":
     case "transfer.setAside":
     case "transfer.restoreAside":
@@ -711,6 +715,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.send": nothing,
   "backups.receive": parseBackupArchive,
   "backups.runJob": parseBackupJobResult,
+  "transfer.markServer": nothing,
   "transfer.listServer": parseFolderListing,
   "transfer.sendServer": nothing,
   "transfer.receiveServer": parseReceivedFolder,

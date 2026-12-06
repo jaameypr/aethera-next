@@ -471,6 +471,7 @@ export function createRemoteHost(nodeId: string): Host {
     },
 
     transfer: {
+      markServer: (moveId, server) => call<void>("transfer.markServer", { moveId, server: ref(server) }),
       listServer: (server) => call<FolderListing>("transfer.listServer", { server: ref(server) }),
       // The node sends the folder as it reads it: its size is not known before.
       sendServer: (server, by) => receiving("transfer.sendServer", server, {}, by),

@@ -535,6 +535,16 @@ export interface FolderListing {
 }
 
 export interface HostTransfer {
+  /**
+   * Marks the server's folder (as listServer finds it) for move `moveId`:
+   * writes `.aethera-move` (paths.ts, MOVE_MARKER) in it, in one step, in
+   * place of a mark that is there. The mark is listed and copied with the
+   * folder; setAside and withdrawPlaced act only on a folder that carries the
+   * move's own, and a start does not make an empty folder for a server whose
+   * marked files a move set aside. NOT_FOUND if the server has no folder (none
+   * is made); REFUSED if something that is not a plain file has the mark's name.
+   */
+  markServer(moveId: string, server: ServerRef): Promise<void>;
   /** Lists the server's folder (move step 3). NOT_FOUND if there is none. */
   listServer(server: ServerRef): Promise<FolderListing>;
   /**
@@ -567,7 +577,9 @@ export interface HostTransfer {
   /**
    * Takes the server's folder that placeReceived put in place back out and
    * removes it: the panel asks only for a move whose record says it placed
-   * it. Not there: not an error.
+   * it. Not there: not an error. A folder there without the move's mark (by
+   * now another server's) is left as it is: REFUSED, "The folder is not this
+   * move's: …".
    */
   withdrawPlaced(moveId: string, server: ServerRef): Promise<void>;
   /** Removes what receiveServer wrote for the move. Not there: not an error. */
@@ -575,7 +587,9 @@ export interface HostTransfer {
   /**
    * Sets the folder `folder` (its name in the data directory, as locate says
    * it) aside as the move's: what stays on the source until the move is
-   * confirmed. Done already: not an error. REFUSED when both are there.
+   * confirmed. Done already: not an error. REFUSED when both are there, and
+   * when the folder does not carry the move's mark (by now another server's):
+   * "The folder is not this move's: …".
    */
   setAside(moveId: string, folder: string): Promise<void>;
   /** Puts what setAside set aside back as `folder`. Done already: not an error. REFUSED when both are there. */
