@@ -1,0 +1,269 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+
+// The orders of stage 3 as the runner carries them out: on the node's own
+// host behind the guard, against a stand-in for Docker. What a runner must
+// refuse, whoever signed the order: a container with more rights than a
+// server's, a mount other than the server's folder, a container that is not
+// a server's.
+
+const pkg = vi.hoisted(() => ({
+  startContainer: vi.fn(),
+  stopContainer: vi.fn(),
+  listContainers: vi.fn(),
+  tailLogs: vi.fn(),
+  getMetrics: vi.fn(),
+  streamMetrics: vi.fn(),
+  subscribeEvents: vi.fn(),
+  pullImage: vi.fn(),
+  checkPortAvailable: vi.fn(),
+}));
+
+vi.mock("@pruefertit/docker-orchestrator", () => pkg);
+vi.mock("@/lib/docker/orchestrator", () => ({ CONTAINER_PREFIX_MC: "aethera-mc-" }));
+
+import { createLocalHost } from "@/host/local";
+import { guardHost } from "@/host/guard";
+import { generateKeyPair } from "@/host/protocol/keys";
+import { signOrder } from "@/host/protocol/messages";
+import { OrderHandler } from "@/host/runner/orders";
+import { fitLog } from "@/host/runner/handlers";
+import { StateStore, saveState, type RunnerState } from "@/host/runner/state";
+
+const NODE = "65f0000000000000000000a1";
+const SESSION = "session-1";
+const SERVER = { id: "65f000000000000000000001", projectKey: "proj", identifier: "mc" };
+const CID = "c".repeat(64);
+const OTHER_CID = "d".repeat(64);
+const panel = generateKeyPair();
+
+let dir: string;
+let nextId = 1;
+
+function setup() {
+  const container = {
+    inspect: vi.fn(async () => ({
+      State: { Running: true, ExitCode: 0, OOMKilled: false, Status: "running" },
+      Config: { Labels: { "aethera.type": "minecraft", "aethera.project": "proj", "aethera.identifier": "mc" } },
+    })),
+    stop: vi.fn().mockResolvedValue(undefined),
+    remove: vi.fn().mockResolvedValue(undefined),
+    start: vi.fn().mockResolvedValue(undefined),
+    logs: vi.fn(),
+  };
+  const foreign = {
+    ...container,
+    inspect: vi.fn(async () => ({
+      State: { Running: true, ExitCode: 0, OOMKilled: false, Status: "running" },
+      Config: { Labels: { "com.example": "owner's own" } },
+    })),
+    stop: vi.fn(),
+  };
+  const docker = {
+    getContainer: vi.fn((id: string) => (id === OTHER_CID ? foreign : container)),
+    listContainers: vi.fn(),
+    ping: vi.fn().mockResolvedValue("OK"),
+  };
+  const orchestrator = {
+    deploy: vi.fn().mockResolvedValue({ containerId: CID, status: "running", name: "x", ports: [] }),
+    destroy: vi.fn().mockResolvedValue(undefined),
+    attach: { send: vi.fn().mockResolvedValue(undefined) },
+  };
+  const storage = {
+    getDataDir: vi.fn(() => "/srv/aethera/data"),
+    getBackupDir: vi.fn(() => "/srv/aethera/backups"),
+    getUploadDir: vi.fn(() => "/srv/aethera/uploads"),
+    getServerDataPath: vi.fn((p: string, i: string) => `/srv/aethera/data/${p}-${i}`),
+    resolveServerDataPath: vi.fn(async (p: string, i: string) => `/srv/aethera/data/${p}-${i}`),
+    ensureServerDir: vi.fn().mockResolvedValue(undefined),
+    deleteServerDir: vi.fn().mockResolvedValue(undefined),
+    getServerDirSize: vi.fn().mockResolvedValue(4096),
+  };
+  const host = guardHost(
+    createLocalHost({
+      docker: {
+        getDockerClient: vi.fn(async () => docker) as never,
+        getOrchestrator: vi.fn(async () => orchestrator) as never,
+      },
+      storage,
+      portProbe: { image: async () => null },
+    }),
+  );
+  return { host, docker, container, foreign, orchestrator };
+}
+
+async function handler(host: ReturnType<typeof setup>["host"]) {
+  const state: RunnerState = {
+    nodeId: NODE,
+    nodeName: "n",
+    panelUrl: "https://panel.test",
+    panelPublicKey: panel.publicKey,
+    panelId: "x",
+    highestGeneration: 1,
+    enrolledAt: new Date().toISOString(),
+  };
+  await saveState(dir, state);
+  return new OrderHandler({
+    nodeId: NODE,
+    panelPublicKey: panel.publicKey,
+    store: new StateStore(dir, state),
+    ownSession: (id) => id === SESSION,
+    host,
+  });
+}
+
+function order(type: string, args: unknown, id = nextId++) {
+  return signOrder(panel.privateKeyPem, {
+    id,
+    type,
+    args,
+    nodeId: NODE,
+    generation: 1,
+    issuedAt: Date.now(),
+    session: SESSION,
+  });
+}
+
+beforeEach(async () => {
+  for (const fn of Object.values(pkg)) fn.mockReset();
+  dir = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-orders-"));
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe("a container order", () => {
+  it.each([
+    ["privileged mode", { privileged: true }],
+    ["the host's network", { networkMode: "host" }],
+    ["a mount of its own", { mounts: [{ type: "bind", source: "/", target: "/host" }] }],
+    ["Docker's host settings", { hostConfig: { Privileged: true } }],
+    ["a volume", { volumes: { "/": {} } }],
+    ["a device", { devices: ["/dev/sda"] }],
+    ["added capabilities", { capAdd: ["SYS_ADMIN"] }],
+  ])("asking for %s is refused before Docker is asked", async (_what, extra) => {
+    const { host, orchestrator } = setup();
+    const answer = await (await handler(host)).handle(
+      order("containers.deploy", { server: SERVER, spec: { preset: "minecraft", image: "itzg/minecraft-server", ...extra } }),
+    );
+    expect(answer).toMatchObject({ ok: false, error: { code: "REFUSED" } });
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+  });
+
+  it("naming a path instead of a server is refused", async () => {
+    const { host, orchestrator } = setup();
+    const h = await handler(host);
+    for (const server of [
+      { ...SERVER, identifier: "../../etc" },
+      { ...SERVER, projectKey: "/" },
+      { ...SERVER, identifier: "mc/../../x" },
+    ]) {
+      const answer = await h.handle(order("containers.deploy", { server, spec: { preset: "minecraft" } }));
+      expect(answer).toMatchObject({ ok: false, error: { code: "INVALID_SERVER_REF" } });
+    }
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+  });
+
+  it("makes a container with the server's folder as its only mount, its labels, never privileged, never on the host's network", async () => {
+    const { host, orchestrator } = setup();
+    const answer = await (await handler(host)).handle(
+      order("containers.deploy", {
+        server: SERVER,
+        spec: { preset: "minecraft", image: "itzg/minecraft-server", tag: "java21", env: { EULA: "TRUE", CF_API_KEY: "k" } },
+      }),
+    );
+    expect(answer).toEqual({ orderId: expect.any(Number), ok: true, result: { containerId: CID, status: "running" } });
+    const config = orchestrator.deploy.mock.calls[0][0];
+    expect(config.mounts).toEqual([{ type: "bind", source: "/srv/aethera/data/proj-mc", target: "/data", readOnly: false }]);
+    expect(config.labels).toMatchObject({ "aethera.type": "minecraft", "aethera.project": "proj", "aethera.identifier": "mc" });
+    expect(config).not.toHaveProperty("privileged");
+    expect(config).not.toHaveProperty("networkMode");
+    expect(config.env).toEqual({ EULA: "TRUE", CF_API_KEY: "k" });
+  });
+
+  it("with an argument more or one missing is refused", async () => {
+    const { host, container } = setup();
+    const h = await handler(host);
+    expect(await h.handle(order("containers.start", { containerId: CID, force: true }))).toMatchObject({
+      ok: false,
+      error: { code: "REFUSED" },
+    });
+    expect(await h.handle(order("containers.stop", { containerId: CID }))).toMatchObject({
+      ok: false,
+      error: { code: "REFUSED" },
+    });
+    expect(container.stop).not.toHaveBeenCalled();
+  });
+
+  it("on a container that is not a server's is refused", async () => {
+    const { host, foreign } = setup();
+    const h = await handler(host);
+    for (const [type, extra] of [
+      ["containers.stop", { timeoutSeconds: 10 }],
+      ["containers.start", {}],
+      ["containers.remove", { how: { mode: "force" } }],
+      ["containers.sendLine", { line: "op someone" }],
+      ["containers.tailLogs", { lines: 10 }],
+    ] as const) {
+      expect(await h.handle(order(type, { containerId: OTHER_CID, ...extra }))).toMatchObject({
+        ok: false,
+        error: { code: "REFUSED" },
+      });
+    }
+    expect(await h.handle(order("containers.inspect", { containerId: OTHER_CID }))).toMatchObject({ ok: true, result: null });
+    expect(foreign.stop).not.toHaveBeenCalled();
+    expect(foreign.remove).not.toHaveBeenCalled();
+  });
+
+  it("says that a container is gone in the code the panel reads", async () => {
+    const { host, container } = setup();
+    container.inspect.mockRejectedValueOnce(Object.assign(new Error("(HTTP code 404) no such container"), { statusCode: 404 }));
+    const answer = await (await handler(host)).handle(order("containers.start", { containerId: CID }));
+    expect(answer).toMatchObject({ ok: false, error: { code: "CONTAINER_NOT_FOUND" } });
+  });
+
+  it("leaves the node's paths out of a failure", async () => {
+    const { host, orchestrator } = setup();
+    orchestrator.deploy.mockRejectedValueOnce(new Error("mkdir /srv/aethera/data/proj-mc: permission denied"));
+    const answer = await (await handler(host)).handle(order("containers.deploy", { server: SERVER, spec: { preset: "minecraft" } }));
+    expect(answer?.ok).toBe(false);
+    expect(answer?.error?.message).not.toContain("/srv/aethera");
+  });
+
+  it("is carried out once when it comes again while it runs, and both get its answer", async () => {
+    const { host, orchestrator } = setup();
+    let release!: () => void;
+    orchestrator.deploy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ containerId: CID, status: "running" });
+        }),
+    );
+    const h = await handler(host);
+    const envelope = order("containers.deploy", { server: SERVER, spec: { preset: "minecraft" } });
+    const first = h.handle(envelope);
+    await new Promise((r) => setTimeout(r, 20));
+    const second = h.handle(envelope);
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toEqual(b);
+    expect(a).toMatchObject({ ok: true, result: { containerId: CID } });
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a log the panel asks for", () => {
+  it("is cut from its oldest lines to what an answer may hold", () => {
+    const line = { stream: "stdout" as const, timestamp: null, message: "x".repeat(1000) };
+    const lines = Array.from({ length: 100 }, (_, i) => ({ ...line, message: `${i}${line.message}` }));
+    const fitted = fitLog(lines, 20_000);
+    expect(fitted.length).toBeGreaterThan(10);
+    expect(fitted.length).toBeLessThan(25);
+    expect(fitted.at(-1)).toEqual(lines.at(-1));
+    expect(fitLog(lines)).toHaveLength(100);
+  });
+});

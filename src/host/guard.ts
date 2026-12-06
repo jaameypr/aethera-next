@@ -406,7 +406,10 @@ export function guardHost(host: Host): Host {
   async function serverContainer(id: unknown): Promise<string> {
     const checked = containerId(id);
     const seen = await c.inspect(checked);
-    if (!seen || !isServerContainer(seen.labels)) refuse("Not the container of a server");
+    // Gone, as Docker would say: the panel's rules for a container that is
+    // gone (build a new one, take the server as stopped) read this code.
+    if (!seen) throw new HostError("CONTAINER_NOT_FOUND", "There is no such container");
+    if (!isServerContainer(seen.labels)) refuse("Not the container of a server");
     return checked;
   }
 

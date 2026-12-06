@@ -1,12 +1,7 @@
-import {
-  isOrderType,
-  openOrder,
-  type Answer,
-  type OrderType,
-} from "../protocol/messages";
+import { ANSWER_MAX_BYTES, isOrderType, openOrder, type Answer } from "../protocol/messages";
 import type { Host } from "../types";
+import { answerError, createHandlers, type AutonomyApi, type Handlers, type RunnerStreamsApi } from "./handlers";
 import type { StateStore } from "./state";
-import { RUNNER_VERSION } from "./version";
 
 /**
  * What the runner does with an order: only one the pinned panel key signed
@@ -15,15 +10,16 @@ import { RUNNER_VERSION } from "./version";
  * from the fixed list. Anything else is not carried out. The highest id is
  * noted on disk before an order is carried out, so an order is carried out
  * once at most, also across restarts; one that comes again is answered
- * again (or refused), not carried out again.
+ * again (or refused), not carried out again. One that comes again while it
+ * is still being carried out (the connection dropped and the panel handed it
+ * over once more) gets the same answer when it is done.
  */
-
-type Handlers = Record<OrderType, (args: unknown) => Promise<unknown>>;
 
 const REMEMBERED = 1000;
 
 export class OrderHandler {
   private readonly answered = new Map<number, Answer>();
+  private readonly running = new Map<number, Promise<Answer>>();
   private readonly handlers: Handlers;
 
   constructor(
@@ -35,13 +31,12 @@ export class OrderHandler {
       /** Whether an order's session is one of the sessions the runner holds now. */
       ownSession: (id: string) => boolean;
       host: Host;
+      streams?: RunnerStreamsApi;
+      autonomy?: AutonomyApi;
       log?: (line: string) => void;
     },
   ) {
-    this.handlers = {
-      "node.version": async () => ({ version: RUNNER_VERSION }),
-      "node.capacity": async () => ctx.host.system.capacity(),
-    };
+    this.handlers = createHandlers({ host: ctx.host, streams: ctx.streams, autonomy: ctx.autonomy });
   }
 
   /** The answer to send, or null for an order that is not carried out. */
@@ -63,6 +58,8 @@ export class OrderHandler {
       return null;
     }
     if (lastOrder && order.generation === lastOrder.generation && order.id <= lastOrder.id) {
+      const running = this.running.get(order.id);
+      if (running) return running;
       return (
         this.answered.get(order.id) ?? {
           orderId: order.id,
@@ -79,11 +76,23 @@ export class OrderHandler {
       highestGeneration: Math.max(s.highestGeneration, order.generation),
       lastOrder: { generation: order.generation, id: order.id },
     }));
-    let answer: Answer;
+    const carried = this.carryOut(order, noted);
+    this.running.set(order.id, carried);
+    try {
+      const answer = await carried;
+      this.answered.set(order.id, answer);
+      if (this.answered.size > REMEMBERED) this.answered.delete(this.answered.keys().next().value!);
+      return answer;
+    } finally {
+      this.running.delete(order.id);
+    }
+  }
+
+  private async carryOut(order: { id: number; type: string; args: unknown }, noted: Promise<void>): Promise<Answer> {
     try {
       await noted;
     } catch (err) {
-      answer = {
+      return {
         orderId: order.id,
         ok: false,
         error: {
@@ -91,28 +100,29 @@ export class OrderHandler {
           message: `The runner could not note the order: ${err instanceof Error ? err.message : String(err)}`.slice(0, 400),
         },
       };
-      return answer;
     }
 
     if (!isOrderType(order.type)) {
-      answer = {
+      return {
         orderId: order.id,
         ok: false,
         error: { code: "UNKNOWN_ORDER", message: `This runner does not take the order "${order.type.slice(0, 64)}"` },
       };
-    } else {
-      try {
-        answer = { orderId: order.id, ok: true, result: await this.handlers[order.type](order.args) };
-      } catch (err) {
-        answer = {
-          orderId: order.id,
-          ok: false,
-          error: { code: "FAILED", message: (err instanceof Error ? err.message : String(err)).slice(0, 400) },
-        };
-      }
     }
-    this.answered.set(order.id, answer);
-    if (this.answered.size > REMEMBERED) this.answered.delete(this.answered.keys().next().value!);
+    let answer: Answer;
+    try {
+      answer = { orderId: order.id, ok: true, result: await this.handlers[order.type](order.args) };
+    } catch (err) {
+      return { orderId: order.id, ok: false, error: answerError(err) };
+    }
+    // The panel takes no larger answer: say so instead of sending it.
+    if (Buffer.byteLength(JSON.stringify(answer)) > ANSWER_MAX_BYTES) {
+      return {
+        orderId: order.id,
+        ok: false,
+        error: { code: "TOO_LARGE", message: "The answer to this order is larger than the panel takes" },
+      };
+    }
     return answer;
   }
 }

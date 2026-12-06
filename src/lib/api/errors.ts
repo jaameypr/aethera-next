@@ -77,7 +77,7 @@ function classify(error: unknown): PublicError {
         ? 503
         : error.code === "TOO_LARGE"
           ? 413
-          : error.code === "NOT_FOUND"
+          : error.code === "NOT_FOUND" || error.code === "CONTAINER_NOT_FOUND"
             ? 404
             : 400;
     return { status, text: withoutHostPaths(error.message), code: error.code };
