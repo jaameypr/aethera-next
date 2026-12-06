@@ -14,6 +14,8 @@ export type MoveStateView =
 
 /** Where a move is, for the progress line on the server page. */
 export type MoveStepView =
+  /** Waits for its turn: at most two moves per node run at a time. */
+  | "queued"
   | "marked"
   | "stopping"
   | "listing"
@@ -53,19 +55,35 @@ export interface MoveView {
   port?: number;
   startedAt: string;
   finishedAt: string | null;
-  /** Why it failed (in English, as the host or the panel said it). */
+  /** Why it failed (in English, as the host or the panel said it): the detail behind `errorCode`. */
   error: string | null;
+  /**
+   * Why it failed, as a code the page translates: PANEL_RESTARTED, SERVER_GONE,
+   * MOVE_UNCOPYABLE {count}, NOT_ENOUGH_DISK {gib}, MOVE_VERIFY_FAILED,
+   * MOVE_FOREIGN_OWNER {count}, BACKUP_VERIFY_FAILED {name}, BACKUP_RUNNING,
+   * MOVE_START_FAILED, MOVE_NOT_READY, MOVE_MARK_LOST, MOVE_SWITCH_FAILED,
+   * HOST_UNREACHABLE, TARGET_REVOKED, NOT_THE_MOVES_FOLDER, MOVE_GIVEN_UP,
+   * REVERT_NOT_STARTED, MOVE_HOST_ERROR (a host's own words in `error`),
+   * MOVE_FAILED (anything else, `error` says what).
+   */
+  errorCode: string | null;
+  errorParams: Record<string, string | number> | null;
+  /** After a failure: the server could not be started again on its source. */
+  notRestarted: boolean;
+  /** Past the switch, the move waits for this host to be reachable again, and goes on then. */
+  waitingFor: MoveHostView | null;
   /** The last log lines of a start that failed on the target. */
   logLines: string[];
   /**
    * The copy left behind, waiting for a confirmation: after a move on the
-   * source, after "back to the state before the move" on the target.
+   * source; after "back to the state before the move", or a failed move that
+   * went back once its folder was in place on the target, on the target.
    */
   left: { host: MoveHostView; bytes: number | null; backups: number } | null;
   /**
    * Cleanups that wait for a host to be reachable, by kind (MoveCleanup in
    * db/models/server-move): "restartOnSource" and "setAside" are the
-   * source's, the others ("discardStaging", "withdrawPlaced", "removeCopies",
+   * source's, the others ("discardStaging", "setAsideOnTarget", "removeCopies",
    * "removeTargetContainer") the target's.
    */
   pending: string[];
@@ -73,6 +91,13 @@ export interface MoveView {
   canConfirm: boolean;
   /** The user may go back to the state before the move now. */
   canRevert: boolean;
+  /**
+   * The user (nodes.manage) may give up a confirmation or a going back that
+   * keeps failing (POST /api/servers/<id>/move/give-up).
+   */
+  canGiveUp: boolean;
+  /** What a given-up confirmation left on a host, for an admin to remove by hand. */
+  givenUp: { host: MoveHostView; folder: string | null; archives: string[] } | null;
   /** Part of an "empty this host" run. */
   runId: string | null;
 }
@@ -110,8 +135,15 @@ export interface EmptyRunItemView {
   name: string;
   projectKey: string | null;
   state: EmptyItemStateView;
-  /** Why it was skipped or failed (English). */
+  /** Why it was skipped or failed (English): the detail behind `reasonCode`. */
   reason: string | null;
+  /** Why, as a code the page translates (the move codes of MoveView.errorCode, and the run's own). */
+  reasonCode: string | null;
+  reasonParams: Record<string, string | number> | null;
+  /** Where its copy waits for the confirmation: this host (a moved server), or the target (one that went back). */
+  left: "source" | "target" | null;
+  /** The run's confirmation could not confirm this item yet. */
+  confirmBlocked: { code: "CLEANUP_PENDING" | "HOST_UNREACHABLE" | "CONFIRM_FAILED"; detail: string | null } | null;
 }
 
 /** The latest run of "empty this host" for a host, as GET /api/nodes/<id>/empty gives it (null: none). */

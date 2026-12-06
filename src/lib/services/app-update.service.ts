@@ -39,7 +39,7 @@ import { getUpdateStatus } from "@/lib/services/app-version.service";
 import { getDockerClient } from "@/lib/docker/orchestrator";
 import { HttpError } from "@/lib/api/errors";
 import { HostEmptyRunModel } from "@/lib/db/models/host-empty-run";
-import { ServerMoveModel } from "@/lib/db/models/server-move";
+import { MOVES_IN_FLIGHT, ServerMoveModel } from "@/lib/db/models/server-move";
 
 const IMAGE_NAME = "ghcr.io/jaameypr/aethera-next";
 const APP_CONTAINER = "aethera-app";
@@ -76,8 +76,10 @@ export async function countInFlight(): Promise<number> {
     InstalledModuleModel.countDocuments({
       status: { $in: ["installing", "updating", "uninstalling"] },
     }),
-    // A server on its way to another host, and runs of "empty this host".
-    ServerMoveModel.countDocuments({ state: { $in: ["moving", "reverting", "confirming"] } }),
+    // A server on its way to another host, and runs of "empty this host". A
+    // move that waits for a host, or is tried again after an error, goes on
+    // after a restart: the update does not wait for it.
+    ServerMoveModel.countDocuments(MOVES_IN_FLIGHT),
     HostEmptyRunModel.countDocuments({ state: { $in: ["running", "stopping", "confirming"] } }),
   ]);
   return jobs + modules + moves + emptyRuns;

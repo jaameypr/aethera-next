@@ -381,11 +381,19 @@ async function writeTree(dir: string, files: Record<string, string | Uint8Array>
   }
 }
 
-/** Every file and folder under `dir` with its content's SHA-256: what "the same files" means here. */
+/** The marker a move puts into the server's folder before it lists it (it goes with the copy). */
+const MARKER = ".aethera-move";
+
+/**
+ * Every file and folder under `dir` with its content's SHA-256: what "the
+ * same files" means here. The move's marker is left out: it is the move's,
+ * not the server's (markerOf reads it).
+ */
 async function treeOf(dir: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const walk = async (at: string, rel: string) => {
     for (const entry of (await readdir(at, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (!rel && entry.name === MARKER) continue;
       const r = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         out[`${r}/`] = "";
@@ -397,6 +405,15 @@ async function treeOf(dir: string): Promise<Record<string, string>> {
   };
   await walk(dir, "");
   return out;
+}
+
+/** The move a folder's marker names, or null without one. */
+async function markerOf(dir: string): Promise<string | null> {
+  try {
+    return (JSON.parse(await readFile(path.join(dir, MARKER), "utf-8")) as { move: string }).move;
+  } catch {
+    return null;
+  }
 }
 
 const exists = (p: string) =>
@@ -557,10 +574,21 @@ describe("moving a stopped server", () => {
     const b = await nodeRunning("node-b");
     const { id, dir, archives } = await serverOn("local", { backups: 1 });
     const before = await treeOf(dir);
+    // What removes anything on the panel's own machine, as the nodes' calls are recorded.
+    const local = hosts.getLocalHost();
+    const removals = [
+      vi.spyOn(local.transfer, "removeAside"),
+      vi.spyOn(local.transfer, "discardReceived"),
+      vi.spyOn(local.transfer, "withdrawPlaced"),
+      vi.spyOn(local.backups, "remove"),
+    ];
+    const removed = () => removals.reduce((n, spy) => n + spy.mock.calls.length, 0);
 
     await moves.requestMove(id, b.nodeId, OWNER);
     const out = await finished(id);
     expect(out.state).toBe("moved");
+    // Nothing on the panel's machine is removed before the confirmation.
+    expect(removed()).toBe(0);
     const server = (await ServerModel.findById(id).lean())!;
     expect(server.host).toBe(b.nodeId);
     expect(await treeOf(path.join(serversDir(b), `proj-${server.identifier}`))).toEqual(before);
@@ -571,6 +599,8 @@ describe("moving a stopped server", () => {
     await moves.confirmMove(id, OWNER);
     expect((await finished(id)).state).toBe("confirmed");
     expect(await exists(path.join(backupsDir("local"), archives[0].location))).toBe(false);
+    expect(removals[0].mock.calls).toEqual([[out._id.toString()]]);
+    for (const spy of removals) spy.mockRestore();
 
     await moves.requestMove(id, "local", OWNER);
     const home = await finished(id);
@@ -620,21 +650,37 @@ describe("moving a running server", () => {
     expect(move.error).toMatch(/did not report running/);
     expect(move.logLines).toContain("Starting stand-in server");
 
+    expect(move.errorCode).toBe("MOVE_NOT_READY");
     const server = (await ServerModel.findById(id).lean())!;
     expect(server.host).toBe(a.nodeId);
     expect(server.move).toBeFalsy();
     await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
     expect(a.fake.containers.get((await ServerModel.findById(id).lean())!.containerId!)?.running).toBe(true);
-    // Nothing of it is left on the target; the source was never touched.
+    // No container of it is left on the target, and the source was never touched.
     expect([...b.fake.containers.values()]).toEqual([]);
     expect(await exists(path.join(serversDir(b), `proj-${server.identifier}`))).toBe(false);
-    expect(await noMoveFolders(b)).toEqual([]);
-    expect(await exists(path.join(backupsDir(b), archives[0].location))).toBe(false);
     expect(await BackupModel.findById(archives[0].id).lean()).toMatchObject({ host: a.nodeId });
     expect(await treeOf(dir)).toEqual(before);
     expect(await ProjectLogModel.findOne({ action: "SERVER_MOVED" }).lean()).toMatchObject({
       details: { result: "failed" },
     });
+    // It ran on the target: what it has there is set aside, as going back by
+    // hand does, and waits for the confirmation with the archive copies.
+    expect(await noMoveFolders(b)).toEqual([`.aethera-left-${move._id.toString()}`]);
+    expect(await exists(path.join(backupsDir(b), archives[0].location))).toBe(true);
+    expect(await moves.moveView(id, OWNER)).toMatchObject({
+      state: "failed",
+      errorCode: "MOVE_NOT_READY",
+      left: { host: { id: b.nodeId }, backups: 1 },
+      canConfirm: true,
+      canRevert: false,
+    });
+    await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({ code: "MOVE_PENDING" });
+    await moves.confirmMove(id, OWNER);
+    expect((await finished(id)).state).toBe("confirmed");
+    expect(await noMoveFolders(b)).toEqual([]);
+    expect(await exists(path.join(backupsDir(b), archives[0].location))).toBe(false);
+    expect(await readFile(path.join(backupsDir(a), archives[0].location))).toEqual(archives[0].bytes);
   }, 60_000);
 });
 
@@ -681,6 +727,8 @@ describe("a move that fails before the switch", () => {
     const move = await finished(id);
     expect(move.state).toBe("failed");
     expect(move.error).toMatch(/Not enough free disk/);
+    expect(move.errorCode).toBe("NOT_ENOUGH_DISK");
+    expect(move.errorParams).toMatchObject({ gib: expect.any(Number) });
     expect(b.calls).not.toContain("receiveServer");
     expect(await treeOf(dir)).toEqual(before);
   }, 60_000);
@@ -725,6 +773,7 @@ describe("a move that fails before the switch", () => {
     const move = await finished(id);
     expect(move.state).toBe("failed");
     expect(move.error).toMatch(/not the same as the source/);
+    expect(move.errorCode).toBe("MOVE_VERIFY_FAILED");
     expect(await treeOf(dir)).toEqual(before);
     expect(await readFile(path.join(backupsDir(a), archives[0].location))).toEqual(archives[0].bytes);
     expect(await noMoveFolders(b)).toEqual([]);
@@ -1014,7 +1063,13 @@ describe("emptying a host", () => {
       [last.server.name]: "moved",
       [`${gone.server.name} (backup-0.tar.gz)`]: "moved",
     });
-    expect(view.items.find((i) => i.name === blocked.server.name)?.reason).toMatch(/Port .* taken/);
+    expect(view.items.find((i) => i.name === blocked.server.name)).toMatchObject({
+      reason: expect.stringMatching(/Port .* taken/),
+      reasonCode: "PORT_IN_USE",
+      reasonParams: { port: blocked.server.port },
+    });
+    expect(view.items.find((i) => i.name === closed.server.name)?.reasonCode).toBe("NODE_NOT_OPEN");
+    expect(view.items.find((i) => i.name === first.server.name)?.left).toBe("source");
     expect(view.canConfirm).toBe(true);
     expect((await ServerModel.findById(first.id).lean())?.status).toBe("running");
     expect(await BackupModel.findById(gone.archives[0].id).lean()).toMatchObject({ host: b.nodeId });
@@ -1127,6 +1182,7 @@ describe("emptying a host", () => {
     expect(run.state).toBe("interrupted");
     expect(run.items.map((i) => i.state)).toEqual(["failed", "waiting"]);
     expect(run.items[0].reason).toMatch(/restarted/);
+    expect(run.items[0].reasonCode).toBe("PANEL_RESTARTED");
     expect((await moveOf(one.id))?.state).toBe("failed");
     expect((await ServerModel.findById(one.id).lean())?.host).toBe(a.nodeId);
     await until(async () => (await ServerModel.findById(one.id).lean())?.status === "running");
@@ -1143,5 +1199,658 @@ describe("emptying a host", () => {
     await away(b);
     await expect(empty.startHostEmptying(a.nodeId, b.nodeId, OWNER)).rejects.toMatchObject({ statusCode: 503 });
     await expect(empty.startHostEmptying(a.nodeId, a.nodeId, OWNER)).rejects.toMatchObject({ statusCode: 400 });
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// What the review of stage 6 asked for
+// ---------------------------------------------------------------------------
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A user who holds nodes.manage. */
+async function nodesAdmin(): Promise<string> {
+  const { createUser } = await import("@/lib/services/user.service");
+  const { user } = await createUser({
+    username: `admin${++counter}`,
+    email: `admin${counter}@test.com`,
+    password: "password123",
+    roles: [],
+    permissions: [{ name: "nodes.manage", allow: true }],
+  });
+  return user._id.toString();
+}
+
+/** A project whose key ends where another project's server name begins: "proj-x" + "c" is "proj" + "x-c". */
+async function clashingProject() {
+  const { ProjectModel } = await import("@/lib/db/models/project");
+  await ProjectModel.updateOne(
+    { key: "proj-x" },
+    { $setOnInsert: { name: "Proj X", key: "proj-x", owner: OWNER, members: [] } },
+    { upsert: true },
+  );
+}
+
+/** A transfer order of the node that fails while `state.failing` holds. */
+function flaky(name: keyof Host["transfer"], error = () => new Error("Input/output error")) {
+  const state = { failing: true };
+  const tamper = (host: Host): Host => ({
+    ...host,
+    transfer: {
+      ...host.transfer,
+      [name]: async (...args: unknown[]) => {
+        if (state.failing) throw error();
+        return (host.transfer[name] as (...a: unknown[]) => unknown)(...args);
+      },
+    },
+  });
+  return { state, tamper };
+}
+
+describe("the last step of a move", () => {
+  it("is tried again when its write fails, and never goes back: the server stays on the target, nothing removed", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, dir } = await serverOn(a, { running: true });
+    const before = await treeOf(dir);
+    const real = ServerMoveModel.updateOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let thrown = false;
+    const spy = vi.spyOn(ServerMoveModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const set = (args[1] as { $set?: { state?: string } } | undefined)?.$set;
+      if (!thrown && set?.state === "moved") {
+        thrown = true;
+        return Promise.reject(new Error("connection reset by the database"));
+      }
+      return real(...args);
+    }) as never);
+    let move;
+    try {
+      await moves.requestMove(id, b.nodeId, OWNER);
+      move = await finished(id);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(thrown).toBe(true);
+    expect(move.state).toBe("moved");
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(server).toMatchObject({ host: b.nodeId, status: "running" });
+    expect(server.move).toBeFalsy();
+    expect(b.fake.containers.get(server.containerId!)?.running).toBe(true);
+    expect(await treeOf(path.join(serversDir(b), `proj-${server.identifier}`))).toEqual(before);
+    expect(await treeOf(leftDir(a, move._id.toString()))).toEqual(before);
+    expect([...a.calls, ...b.calls].filter((c) => /remove|discard|withdraw/i.test(c))).toEqual([]);
+  }, 60_000);
+
+  it("going back after its folder was set aside puts the folder back before it starts on the source", async () => {
+    const watched = { dir: "", seen: [] as boolean[] };
+    const a = await nodeRunning("node-a", (host) => ({
+      ...host,
+      containers: {
+        ...host.containers,
+        deploy: async (server, spec) => {
+          watched.seen.push(await exists(watched.dir));
+          return host.containers.deploy(server, spec);
+        },
+      },
+    }));
+    const b = await nodeRunning("node-b");
+    const { id, dir } = await serverOn(a, { running: true });
+    watched.dir = dir;
+    const before = await treeOf(dir);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const moved = await finished(id);
+    expect(moved.state).toBe("moved");
+    expect(await exists(dir)).toBe(false);
+
+    // As a move that went back after its last step would (what this stage's
+    // first version did on an error there): its record says so.
+    await ServerModel.updateOne({ _id: id }, { $set: { move: { id: moved._id, to: b.nodeId, since: new Date() } } });
+    await ServerMoveModel.updateOne(
+      { _id: moved._id },
+      { $set: { state: "moving", step: "returning", error: "The connection was cut", driver: "a panel that is gone" } },
+    );
+    watched.seen = [];
+    await moves.settleMoves();
+    const back = await finished(id);
+    expect(back.state).toBe("failed");
+    await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
+    expect(watched.seen).toEqual([true]);
+    expect(await treeOf(dir)).toEqual(before);
+    expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
+    // What it had on the target waits there.
+    expect(await exists(leftDir(b, moved._id.toString()))).toBe(true);
+  }, 60_000);
+});
+
+describe("a cleanup that waits for a host", () => {
+  it("on the target keeps the folder name, and never touches another server's folder of that name", async () => {
+    await clashingProject();
+    const a = await nodeRunning("node-a");
+    const setAside = flaky("setAside");
+    const b = await nodeRunning("node-b", setAside.tamper);
+    b.comesUp = false;
+    // "proj" + "x-c": the same folder name as "proj-x" + "c".
+    const { id } = await serverOn(a, { running: true, identifier: "x-c" });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move.state).toBe("failed");
+    expect(move.pending).toContain("setAsideOnTarget");
+
+    // No other server gets the name on the target meanwhile.
+    const folders = await import("@/lib/services/server-folders.service");
+    await expect(
+      folders.assertServerNamesFree({ projectKey: "proj-x", identifier: "c", host: b.nodeId }),
+    ).rejects.toMatchObject({ code: "IDENTIFIER_TAKEN" });
+
+    // A folder there that is not the move's (its marker names another move)
+    // is left alone by the host.
+    const there = path.join(serversDir(b), "proj-x-c");
+    expect(await markerOf(there)).toBe(move._id.toString());
+    await writeFile(path.join(there, MARKER), JSON.stringify({ move: "f".repeat(24), project: "proj-x", identifier: "c" }));
+    const theirs = await treeOf(there);
+    setAside.state.failing = false;
+    await moves.settleMoves();
+    expect(await treeOf(there)).toEqual(theirs);
+    expect(await markerOf(there)).toBe("f".repeat(24));
+    expect(await exists(leftDir(b, move._id.toString()))).toBe(false);
+    expect((await moveOf(id))!.pending).toContain("setAsideOnTarget");
+  }, 60_000);
+
+  it("on the source keeps the folder name, and never touches another server's folder of that name", async () => {
+    await clashingProject();
+    const setAside = flaky("setAside");
+    const a = await nodeRunning("node-a", setAside.tamper);
+    const b = await nodeRunning("node-b");
+    const { id, dir } = await serverOn(a, { identifier: "x-d" });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move.state).toBe("moved");
+    expect(move.pending).toEqual(["setAside"]);
+    expect(await markerOf(dir)).toBe(move._id.toString());
+
+    const folders = await import("@/lib/services/server-folders.service");
+    await expect(
+      folders.assertServerNamesFree({ projectKey: "proj-x", identifier: "d", host: a.nodeId }),
+    ).rejects.toMatchObject({ code: "IDENTIFIER_TAKEN" });
+
+    await writeFile(path.join(dir, MARKER), JSON.stringify({ move: "e".repeat(24), project: "proj-x", identifier: "d" }));
+    const theirs = await treeOf(dir);
+    setAside.state.failing = false;
+    await moves.settleMoves();
+    expect(await treeOf(dir)).toEqual(theirs);
+    expect(await markerOf(dir)).toBe("e".repeat(24));
+    expect(await exists(leftDir(a, move._id.toString()))).toBe(false);
+    expect((await moveOf(id))!.pending).toEqual(["setAside"]);
+  }, 60_000);
+});
+
+describe("leftovers that must not stay for good", () => {
+  it("a server whose move waits for its confirmation is not deleted until then", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    const servers = await import("@/lib/services/server.service");
+    await expect(servers.deleteServer(id, OWNER)).rejects.toMatchObject({ statusCode: 409, code: "MOVE_UNCONFIRMED" });
+    expect(await ServerModel.exists({ _id: id })).not.toBeNull();
+    await moves.confirmMove(id, OWNER);
+    const done = await finished(id);
+    expect(done.state).toBe("confirmed");
+    // Nor while a cleanup of a move that failed still waits for a host.
+    await ServerMoveModel.updateOne({ _id: done._id }, { $set: { state: "failed", pending: ["setAsideOnTarget"] } });
+    await expect(servers.deleteServer(id, OWNER)).rejects.toMatchObject({ code: "MOVE_UNCONFIRMED" });
+    await ServerMoveModel.updateOne({ _id: done._id }, { $set: { state: "confirmed", pending: [] } });
+    await servers.deleteServer(id, OWNER);
+    expect(await ServerModel.exists({ _id: id })).toBeNull();
+  }, 60_000);
+
+  it("a copy left on a node that was revoked since is nothing left to remove", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a, { backups: 1 });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    expect(await moves.movesAwaitingConfirmation()).toBe(1);
+
+    await nodes.revokeNode(a.nodeId, OWNER);
+    await moves.settleMoves();
+    expect((await moveOf(id))!.state).toBe("confirmed");
+    expect(await moves.movesAwaitingConfirmation()).toBe(0);
+    // Nothing was asked of the revoked node.
+    expect(a.calls.filter((c) => /remove/i.test(c))).toEqual([]);
+  }, 60_000);
+
+  it("what is owed to a source that was revoked is dropped: its server is no longer held", async () => {
+    const a = await nodeRunning("node-a");
+    const { id, server } = await serverOn(a);
+    const record = await ServerMoveModel.create({
+      serverId: server._id,
+      projectKey: "proj",
+      identifier: server.identifier,
+      serverName: server.name,
+      from: a.nodeId,
+      to: "local",
+      startedBy: OWNER,
+      state: "failed",
+      step: "copying",
+      wasRunning: true,
+      stoppedByMove: true,
+      pending: ["restartOnSource"],
+    });
+    await ServerModel.updateOne({ _id: id }, { $set: { move: { id: record._id, to: "local", since: new Date() } } });
+    // A run of the node, one of whose archives waits for its confirmation.
+    await HostEmptyRunModel.create({
+      from: a.nodeId,
+      to: "local",
+      startedBy: OWNER,
+      state: "done",
+      items: [{ kind: "backup", refId: new mongoose.Types.ObjectId(), name: "x", state: "moved", fromPath: "x/y.tar.gz" }],
+    });
+    expect(await moves.movesAwaitingConfirmation()).toBe(2);
+
+    await nodes.revokeNode(a.nodeId, OWNER);
+    await moves.settleMoves();
+    expect((await moveOf(id))!.pending).toEqual([]);
+    expect((await ServerModel.findById(id).lean())?.move).toBeFalsy();
+    expect(await moves.movesAwaitingConfirmation()).toBe(0);
+  }, 60_000);
+
+  it("a confirmation that keeps failing is given up by an admin: what is left is listed, nothing removed", async () => {
+    const a = await nodeRunning("node-a", flaky("removeAside").tamper);
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a, { backups: 1 });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    await moves.confirmMove(id, OWNER);
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "confirming" && !!now.error;
+    });
+    // Tried again, but no longer something the self-update waits for.
+    expect(await moves.activeMoveCount()).toBe(0);
+    const { countInFlight } = await import("@/lib/services/app-update.service");
+    expect(await countInFlight()).toBe(0);
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ state: "confirming", canGiveUp: false });
+
+    await expect(moves.giveUpMove(id, OWNER)).rejects.toMatchObject({ statusCode: 403 });
+    const admin = await nodesAdmin();
+    expect(await moves.moveView(id, admin)).toMatchObject({ canGiveUp: true });
+    const view = await moves.giveUpMove(id, admin);
+    expect(view).toMatchObject({
+      state: "confirmed",
+      givenUp: {
+        host: { id: a.nodeId },
+        folder: `.aethera-left-${move._id.toString()}`,
+        archives: [move.backups[0].fromPath],
+      },
+    });
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ state: "confirmed", givenUp: { folder: expect.any(String) } });
+    expect(await moves.movesAwaitingConfirmation()).toBe(0);
+    expect(await ProjectLogModel.findOne({ action: "SERVER_MOVED", "details.result": "givenUp" }).lean()).not.toBeNull();
+    // It is not tried any more, and nothing was removed.
+    await sleep(400);
+    expect((await moveOf(id))!.state).toBe("confirmed");
+    expect(await exists(leftDir(a, move._id.toString()))).toBe(true);
+    expect(await exists(path.join(backupsDir(a), `${id}/backup-0.tar.gz`))).toBe(true);
+    await expect(moves.giveUpMove(id, admin)).rejects.toMatchObject({ statusCode: 409 });
+  }, 60_000);
+
+  it("a going back that keeps failing is given up: the server stays on the target, as after the move", async () => {
+    const a = await nodeRunning("node-a", flaky("restoreAside").tamper);
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a, { backups: 1 });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    await moves.revertMove(id, OWNER, { understood: true });
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && !!now.error;
+    });
+    expect((await moveOf(id))!.step).toBe("revertRestoring");
+    expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
+
+    const view = await moves.giveUpMove(id, await nodesAdmin());
+    expect(view.state).toBe("moved");
+    const after = (await ServerModel.findById(id).lean())!;
+    expect(after.host).toBe(b.nodeId);
+    expect(after.move).toBeFalsy();
+    expect(await BackupModel.findById(move.backups[0].backupId).lean()).toMatchObject({ host: b.nodeId });
+    expect(await exists(path.join(serversDir(b), `proj-${server.identifier}`))).toBe(true);
+    expect(await exists(leftDir(a, move._id.toString()))).toBe(true);
+  }, 60_000);
+});
+
+describe("a panel restart after the switch, with the target back only later", () => {
+  it("waits for the target and goes on: it never goes back for a host that is away", async () => {
+    const a = await nodeRunning("node-a");
+    let reached = false;
+    let release: () => void = () => {};
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    const b = await nodeRunning("node-b", (host) => ({
+      ...host,
+      transfer: {
+        ...host.transfer,
+        placeReceived: async (moveId, ref) => {
+          if (!reached) {
+            reached = true;
+            await blocked;
+          }
+          return host.transfer.placeReceived(moveId, ref);
+        },
+      },
+    }));
+    const { id, dir, server } = await serverOn(a);
+    const before = await treeOf(dir);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    await until(() => reached);
+    expect((await ServerModel.findById(id).lean())?.host).toBe(b.nodeId);
+
+    // The panel restarts while the target is away.
+    await away(b);
+    transfer.forgetTransfers();
+    moves.forgetMoveDriver();
+    await moves.settleMoves();
+    const waiting = await until(async () => {
+      const now = await moveOf(id);
+      return now?.waitingFor ? now : null;
+    });
+    expect(waiting).toMatchObject({ state: "moving", waitingFor: b.nodeId });
+    expect((await ServerModel.findById(id).lean())?.host).toBe(b.nodeId);
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ state: "moving", waitingFor: { id: b.nodeId } });
+    expect(await moves.activeMoveCount()).toBe(0);
+    expect(await treeOf(dir)).toEqual(before);
+
+    // The node's own order ends meanwhile; then it connects again and the move goes on to its end.
+    release();
+    await until(() => exists(path.join(serversDir(b), `proj-${server.identifier}`)));
+    await back(b);
+    await moves.settleMoves();
+    const move = await finished(id);
+    expect(move.state).toBe("moved");
+    expect(move.waitingFor).toBeFalsy();
+    expect(await treeOf(path.join(serversDir(b), `proj-${server.identifier}`))).toEqual(before);
+    expect(await treeOf(leftDir(a, move._id.toString()))).toEqual(before);
+  }, 60_000);
+});
+
+describe("going back and confirming at the same moment", () => {
+  it("leave the server unmarked and the move in one state", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+
+    // The confirmation comes just as going back marks the server.
+    const real = ServerModel.updateOne.bind(ServerModel) as (...args: unknown[]) => unknown;
+    let confirming: Promise<unknown> | null = null;
+    const spy = vi.spyOn(ServerModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const set = (args[1] as { $set?: { move?: unknown } } | undefined)?.$set;
+      if (!confirming && set?.move) {
+        confirming = moves.confirmMove(id, OWNER).then(
+          () => "confirmed",
+          (err: { statusCode?: number }) => err.statusCode,
+        );
+        return confirming.then(() => real(...args));
+      }
+      return real(...args);
+    }) as never);
+    try {
+      await moves.revertMove(id, OWNER, { understood: true });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await confirming).toBe(409);
+    const move = await finished(id);
+    expect(move.state).toBe("reverted");
+    expect((await ServerModel.findById(id).lean())?.move).toBeFalsy();
+  }, 60_000);
+});
+
+describe("moves at the same time", () => {
+  it("copy at most two per node; the others wait their turn, still running", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const one = await serverOn(a);
+    const two = await serverOn(a);
+    const three = await serverOn(a, { running: true });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    onPiece = async (method, _index, nodeId) => {
+      if (method === "GET" && nodeId === b.nodeId) await held;
+    };
+    await moves.requestMove(one.id, b.nodeId, OWNER);
+    await moves.requestMove(two.id, b.nodeId, OWNER);
+    await moves.requestMove(three.id, b.nodeId, OWNER);
+    await until(async () => (await ServerMoveModel.countDocuments({ step: "copying" })) === 2);
+    await sleep(300);
+    expect(await ServerMoveModel.countDocuments({ step: "copying" })).toBe(2);
+    expect((await moveOf(three.id))!.step).toBe("queued");
+    expect(await moves.moveView(three.id, OWNER)).toMatchObject({ state: "moving", step: "queued" });
+    // It still runs while it waits.
+    expect((await ServerModel.findById(three.id).lean())?.status).toBe("running");
+
+    onPiece = null;
+    release();
+    for (const s of [one, two, three]) expect((await finished(s.id)).state).toBe("moved");
+    expect(await ServerModel.findById(three.id).lean()).toMatchObject({ host: b.nodeId, status: "running" });
+  }, 60_000);
+});
+
+describe("archives a record refers to", () => {
+  async function archiveOn(where: Running, location: string) {
+    const bytes = Buffer.from("an archive somebody keeps ".repeat(200));
+    await mkdir(path.dirname(path.join(backupsDir(where), location)), { recursive: true });
+    await writeFile(path.join(backupsDir(where), location), bytes);
+    return {
+      bytes,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      recordPath: hosts.recordPath(where.nodeId, location),
+    };
+  }
+
+  it("are not removed by a run settled after a restart", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const location = `${new mongoose.Types.ObjectId().toString()}/kept.tar.gz`;
+    const archive = await archiveOn(b, location);
+    await BackupModel.create({
+      serverId: new mongoose.Types.ObjectId(),
+      name: "kept",
+      filename: "kept.tar.gz",
+      path: hosts.recordPath(a.nodeId, `${new mongoose.Types.ObjectId().toString()}/kept.tar.gz`),
+      host: a.nodeId,
+      copies: [{ host: b.nodeId, path: archive.recordPath, size: archive.bytes.length }],
+      size: archive.bytes.length,
+      status: "completed",
+      createdBy: OWNER,
+    });
+    await HostEmptyRunModel.create({
+      from: a.nodeId,
+      to: b.nodeId,
+      startedBy: OWNER,
+      state: "running",
+      driver: "a panel that is gone",
+      items: [
+        {
+          kind: "backup",
+          refId: new mongoose.Types.ObjectId(),
+          name: "kept",
+          state: "moving",
+          toPath: archive.recordPath,
+          size: archive.bytes.length,
+          sha256: archive.sha256,
+        },
+      ],
+    });
+    await empty.settleRuns();
+    expect(await readFile(path.join(backupsDir(b), location))).toEqual(archive.bytes);
+  }, 60_000);
+
+  it("as one of its copies are not removed by a move's cleanup", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const location = `${new mongoose.Types.ObjectId().toString()}/copy.tar.gz`;
+    const archive = await archiveOn(b, location);
+    const backup = await BackupModel.create({
+      serverId: new mongoose.Types.ObjectId(),
+      name: "kept",
+      filename: "copy.tar.gz",
+      path: hosts.recordPath(a.nodeId, `${new mongoose.Types.ObjectId().toString()}/copy.tar.gz`),
+      host: a.nodeId,
+      copies: [{ host: b.nodeId, path: archive.recordPath, size: archive.bytes.length }],
+      size: archive.bytes.length,
+      status: "completed",
+      createdBy: OWNER,
+    });
+    await ServerMoveModel.create({
+      serverId: backup.serverId,
+      projectKey: "proj",
+      identifier: "gone",
+      serverName: "gone",
+      from: a.nodeId,
+      to: b.nodeId,
+      startedBy: OWNER,
+      state: "failed",
+      step: "backups",
+      pending: ["removeCopies"],
+      backups: [
+        {
+          backupId: backup._id,
+          fromHost: a.nodeId,
+          fromPath: backup.path,
+          toHost: b.nodeId,
+          toPath: archive.recordPath,
+          size: archive.bytes.length,
+          sha256: archive.sha256,
+          copied: true,
+        },
+      ],
+    });
+    await moves.settleMoves();
+    expect(await readFile(path.join(backupsDir(b), location))).toEqual(archive.bytes);
+  }, 60_000);
+});
+
+describe("a change to the server's files", () => {
+  it("that began before the mark ends before the copy, and is in it; one that begins after is refused", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let writing = false;
+    const a = await nodeRunning("node-a", (host) => ({
+      ...host,
+      files: {
+        ...host.files,
+        write: async (...args: Parameters<Host["files"]["write"]>) => {
+          writing = true;
+          await gate;
+          return host.files.write(...args);
+        },
+      },
+    }));
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    const files = await import("@/lib/services/file.service");
+    const write = files.writeFile(id, "notes.txt", "written while the move began");
+    await until(() => writing);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    await sleep(400);
+    expect(["queued", "marked", "stopping", "listing"]).toContain((await moveOf(id))!.step);
+    await expect(files.writeFile(id, "later.txt", "x")).rejects.toMatchObject({ code: "SERVER_MOVING" });
+
+    release();
+    await write;
+    expect((await finished(id)).state).toBe("moved");
+    expect(await readFile(path.join(serversDir(b), `proj-${server.identifier}`, "notes.txt"), "utf-8")).toBe(
+      "written while the move began",
+    );
+  }, 60_000);
+});
+
+describe("the one confirmation of a run", () => {
+  it("lists what it could not confirm, and can be given again", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const one = await serverOn(a);
+    await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+    await until(async () => (await HostEmptyRunModel.findOne({ from: a.nodeId }).lean())?.state === "done");
+    // No second run while this one waits for its confirmation.
+    await expect(empty.startHostEmptying(a.nodeId, b.nodeId, OWNER)).rejects.toMatchObject({ code: "EMPTY_UNCONFIRMED" });
+
+    await away(a);
+    await empty.confirmHostEmptying(a.nodeId, OWNER);
+    await until(async () => (await HostEmptyRunModel.findOne({ from: a.nodeId }).lean())?.state === "done");
+    const blocked = (await empty.emptyRunView(a.nodeId))!;
+    expect(blocked.items[0]).toMatchObject({ left: "source", confirmBlocked: { code: "HOST_UNREACHABLE" } });
+    expect(blocked.canConfirm).toBe(true);
+    expect((await moveOf(one.id))!.state).toBe("moved");
+
+    await back(a);
+    await empty.confirmHostEmptying(a.nodeId, OWNER);
+    await until(async () => (await HostEmptyRunModel.findOne({ from: a.nodeId }).lean())?.state === "confirmed");
+    expect((await empty.emptyRunView(a.nodeId))!.items[0]).toMatchObject({ left: null, confirmBlocked: null });
+    expect((await moveOf(one.id))!.state).toBe("confirmed");
+    // Now a new run may start.
+    await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+  }, 60_000);
+});
+
+describe("a panel restart before the copy", () => {
+  it("during the chat warning: the server keeps running, and nothing says it could not be started", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a, { running: true });
+    const container = (await ServerModel.findById(id).lean())!.containerId!;
+    await moves.requestMove(id, b.nodeId, OWNER, { warnSeconds: 1 });
+    await until(async () => (await moveOf(id))?.step === "stopping");
+
+    moves.forgetMoveDriver();
+    await moves.settleMoves();
+    const move = (await moveOf(id))!;
+    expect(move).toMatchObject({ state: "failed", errorCode: "PANEL_RESTARTED", notRestarted: false });
+    expect(move.error).not.toMatch(/could not be started/);
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ status: "running", containerId: container });
+    // The loop of the panel before the restart wakes after the warning and stops nothing.
+    await sleep(1_300);
+    expect(a.fake.containers.get(container)?.running).toBe(true);
+    expect((await ServerModel.findById(id).lean())?.move).toBeFalsy();
+  }, 60_000);
+
+  it("in the stop itself: the stop is finished and the server started again", async () => {
+    let stopping = false;
+    let hold = true;
+    const a = await nodeRunning("node-a", (host) => ({
+      ...host,
+      containers: {
+        ...host.containers,
+        // A stop for good is a graceful removal.
+        remove: async (...args: Parameters<Host["containers"]["remove"]>) => {
+          if (hold && args[1]?.mode === "graceful") {
+            hold = false;
+            stopping = true;
+            // The panel that asked for this stop is gone before it ends.
+            await new Promise(() => {});
+          }
+          return host.containers.remove(...args);
+        },
+      },
+    }));
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a, { running: true });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    await until(() => stopping);
+    expect((await ServerModel.findById(id).lean())?.status).toBe("stopping");
+
+    // A restart: the operations of the panel before are gone with it.
+    moves.forgetMoveDriver();
+    (globalThis as { __aetheraLifecycleOps?: Map<string, number> }).__aetheraLifecycleOps?.clear();
+    await moves.settleMoves();
+    const move = (await moveOf(id))!;
+    expect(move).toMatchObject({ state: "failed", errorCode: "PANEL_RESTARTED", notRestarted: false });
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(server).toMatchObject({ status: "running", host: a.nodeId });
+    expect(a.fake.containers.get(server.containerId!)?.running).toBe(true);
+    expect(server.move).toBeFalsy();
   }, 60_000);
 });

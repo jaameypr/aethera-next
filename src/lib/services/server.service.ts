@@ -51,7 +51,7 @@ import {
   withServerNamesLock,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
-import { assertNotMoving } from "@/lib/services/server-move-gate";
+import { assertNoMoveLeft, assertNotMoving } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
@@ -513,6 +513,8 @@ export async function deleteServer(
   if (!server) throw new Error("Server not found");
   // Its record is what the move switches, and its copies are on two hosts.
   assertNotMoving(server);
+  // What a move left on a host waits for its confirmation first.
+  await assertNoMoveLeft(serverId);
 
   // Whatever the status says: a server that was stopped but not removed still
   // has a container, and it would be left behind holding the server's name.

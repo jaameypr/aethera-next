@@ -73,6 +73,16 @@ function req(path: string, method: string, headers: Record<string, string> = {},
 
 const ctx = (params: Record<string, string>) => ({ params: Promise.resolve(params) }) as never;
 
+async function until<T>(check: () => Promise<T | null | undefined>, ms = 5_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > end) throw new Error("Timed out");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 let owner: Awaited<ReturnType<typeof userWith>>;
 let admin: Awaited<ReturnType<typeof userWith>>;
 let manager: Awaited<ReturnType<typeof userWith>>;
@@ -254,6 +264,39 @@ describe("confirming a move and going back", () => {
     expect((await ServerMoveModel.findOne({ serverId }).lean())?.state).toBe("moved");
   });
 
+  it("is given up only with nodes.manage, and only while it keeps failing", async () => {
+    const giveUp = () => import("@/app/api/servers/[id]/move/give-up/route");
+    const post = (who?: { headers: Record<string, string> }) =>
+      giveUp().then((r) => r.POST(req(`/api/servers/${serverId}/move/give-up`, "POST", who?.headers), ctx({ id: serverId })));
+    const record = await movedRecord(owner.id);
+    await ServerMoveModel.updateOne(
+      { _id: record._id },
+      { $set: { state: "confirming", error: "Input/output error", errorCode: "MOVE_HOST_ERROR" } },
+    );
+    expect((await post()).status).toBe(401);
+    // The project's owner and admin are not enough: what is left is an admin's to remove by hand.
+    expect((await post(owner)).status).toBe(403);
+    expect((await post(admin)).status).toBe(403);
+    expect((await ServerMoveModel.findById(record._id).lean())?.state).toBe("confirming");
+
+    const manage = await userWith([{ name: "nodes.manage", allow: true }]);
+    const missing = new mongoose.Types.ObjectId().toString();
+    expect(
+      (await (await giveUp()).POST(req(`/api/servers/${missing}/move/give-up`, "POST", manage.headers), ctx({ id: missing })))
+        .status,
+    ).toBe(404);
+    const res = await post(manage);
+    expect(res.status).toBe(202);
+    expect((await res.json()).move).toMatchObject({ state: "confirmed", givenUp: { host: { id: nodeId } } });
+    // Nothing is left to give up.
+    expect((await post(manage)).status).toBe(409);
+
+    // A move that does not keep failing is not given up.
+    await ServerMoveModel.updateOne({ _id: record._id }, { $set: { state: "confirming" }, $unset: { error: 1, givenUp: 1 } });
+    expect((await post(manage)).status).toBe(409);
+    expect((await ServerMoveModel.findById(record._id).lean())?.state).toBe("confirming");
+  });
+
   it("goes back only when the user said they understood", async () => {
     await movedRecord(owner.id);
     for (const body of [undefined, {}, { understood: "yes" }]) {
@@ -301,19 +344,33 @@ describe("emptying a host", () => {
     expect(await shown.json()).toEqual({ run: null });
   });
 
-  it("is confirmed only once it has ended, and not while the host is offline", async () => {
+  it("is confirmed only once it has ended; what waits for an offline host is listed, not removed", async () => {
     const manage = await userWith([{ name: "nodes.manage", allow: true }]);
     const run = await HostEmptyRunModel.create({
       from: nodeId,
       to: "local",
       startedBy: manage.id,
       state: "running",
-      items: [],
+      items: [
+        {
+          kind: "backup",
+          refId: new mongoose.Types.ObjectId(),
+          name: "Server (backup.tar.gz)",
+          state: "moved",
+          fromPath: `nodes/${nodeId}/${new mongoose.Types.ObjectId().toString()}/backup.tar.gz`,
+        },
+      ],
     });
     const post = () => confirmRun().then((r) => r.POST(req(`/api/nodes/${nodeId}/empty/confirm`, "POST", manage.headers), ctx({ id: nodeId })));
     expect((await post()).status).toBe(409);
     await HostEmptyRunModel.updateOne({ _id: run._id }, { $set: { state: "done" } });
-    expect((await post()).status).toBe(503);
-    expect((await HostEmptyRunModel.findById(run._id).lean())?.state).toBe("done");
+    expect((await post()).status).toBe(200);
+    // The node is offline here: the archive waits, and the run can be confirmed again.
+    const after = await until(async () => {
+      const now = await HostEmptyRunModel.findById(run._id).lean();
+      return now?.state === "done" ? now : null;
+    });
+    expect(after.items[0].removed).toBeFalsy();
+    expect(after.items[0].confirmBlocked).toMatchObject({ code: "HOST_UNREACHABLE" });
   });
 });

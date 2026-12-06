@@ -32,7 +32,13 @@ export interface IEmptyRunItem {
   name: string;
   projectKey?: string;
   state: EmptyItemState;
+  /** Why it was skipped or failed, in English (the detail behind `reasonCode`). */
   reason?: string;
+  /** Why, as a code the page translates (EmptyRunItemView.reasonCode). */
+  reasonCode?: string;
+  reasonParams?: Record<string, string | number>;
+  /** The run's last confirmation could not confirm this item yet. */
+  confirmBlocked?: { code: "CLEANUP_PENDING" | "HOST_UNREACHABLE" | "CONFIRM_FAILED"; detail?: string };
   /** The server's move. */
   moveId?: mongoose.Types.ObjectId;
   /** A backup of a deleted server: where it was and where it goes. */
@@ -56,6 +62,8 @@ export interface IHostEmptyRun extends Document {
   items: IEmptyRunItem[];
   confirmedBy?: mongoose.Types.ObjectId;
   confirmedAt?: Date;
+  /** How it ended, before a confirmation: what it goes back to when not all of it could be confirmed. */
+  endedAs?: "done" | "stopped" | "interrupted";
   finishedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -69,6 +77,15 @@ const ItemSchema = new Schema<IEmptyRunItem>(
     projectKey: { type: String },
     state: { type: String, enum: EMPTY_ITEM_STATES, required: true },
     reason: { type: String },
+    reasonCode: { type: String },
+    reasonParams: { type: Schema.Types.Mixed },
+    confirmBlocked: {
+      type: new Schema(
+        { code: { type: String, required: true }, detail: { type: String } },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     moveId: { type: Schema.Types.ObjectId },
     fromPath: { type: String },
     toPath: { type: String },
@@ -90,6 +107,7 @@ const HostEmptyRunSchema = new Schema<IHostEmptyRun>(
     items: { type: [ItemSchema], default: [] },
     confirmedBy: { type: Schema.Types.ObjectId },
     confirmedAt: { type: Date },
+    endedAs: { type: String, enum: ["done", "stopped", "interrupted"] },
     finishedAt: { type: Date },
   },
   { timestamps: true },

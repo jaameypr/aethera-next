@@ -23,8 +23,17 @@ import { isOnline } from "@/lib/nodes/presence";
 import { isOpenTo, isRemovedNode } from "@/lib/nodes/node.service";
 import { findPortUse } from "@/lib/services/port-check.service";
 import { logAction } from "@/lib/services/project.service";
-import { beginMove, confirmOne, driveMove, settleMoves } from "@/lib/services/server-move.service";
-import type { EmptyItemStateView, EmptyRunView, MoveHostView } from "@/lib/moves/types";
+import {
+  archiveReferenced,
+  awaitsConfirmation,
+  beginMove,
+  confirmOne,
+  driveMove,
+  failureOf,
+  leftOn,
+  settleMoves,
+} from "@/lib/services/server-move.service";
+import type { EmptyItemStateView, EmptyRunItemView, EmptyRunView, MoveHostView } from "@/lib/moves/types";
 
 /**
  * "Empty this host" (design 6.7): every server of a host moves to one
@@ -92,6 +101,36 @@ async function knownHost(value: unknown, what: string): Promise<string> {
 }
 
 const RUNNING = ["running", "stopping", "confirming"] as const;
+const ENDED = ["done", "stopped", "interrupted"] as const;
+
+/** What happened to an item, with the code its page translates. */
+interface Outcome {
+  state: EmptyItemState;
+  reason?: string;
+  reasonCode?: string;
+  reasonParams?: Record<string, string | number> | null;
+  moveId?: mongoose.Types.ObjectId;
+}
+
+function outcome(
+  state: EmptyItemState,
+  reasonCode: string,
+  reason: string,
+  reasonParams?: Record<string, string | number> | null,
+): Outcome {
+  return { state, reasonCode, reason, ...(reasonParams ? { reasonParams } : {}) };
+}
+
+/** Whether something a run moved still waits for its confirmation. */
+async function hasLeftovers(run: Pick<IHostEmptyRun, "items" | "from">): Promise<boolean> {
+  if (run.items.some((i) => i.kind === "backup" && i.state === "moved" && !i.removed)) return true;
+  const moveIds = run.items.filter((i) => i.kind === "server" && i.moveId).map((i) => i.moveId!);
+  if (!moveIds.length) return false;
+  const moves = await ServerMoveModel.find({ _id: { $in: moveIds } })
+    .select("state asideOnTarget")
+    .lean<Pick<IServerMove, "state" | "asideOnTarget">[]>();
+  return moves.some((m) => awaitsConfirmation(m) || m.state === "confirming");
+}
 
 /** What a run handles: the host's servers, then the backups of deleted servers on it. */
 async function itemsOf(from: string): Promise<IEmptyRunItem[]> {
@@ -135,6 +174,16 @@ export async function startHostEmptying(from: unknown, to: unknown, userId: stri
   }
   if (await HostEmptyRunModel.exists({ from: source, state: { $in: RUNNING } })) {
     throw new HttpError(409, "This host is being emptied already", "EMPTY_RUNNING");
+  }
+  // The one confirmation of an earlier run comes first: the page knows the latest run only.
+  for (const earlier of await HostEmptyRunModel.find({ from: source, state: { $in: ENDED } }).lean<IHostEmptyRun[]>()) {
+    if (await hasLeftovers(earlier)) {
+      throw new HttpError(
+        409,
+        "An earlier run of this host waits for its confirmation: confirm it first",
+        "EMPTY_UNCONFIRMED",
+      );
+    }
   }
   const run = await HostEmptyRunModel.create({
     from: source,
@@ -188,19 +237,22 @@ function driveRun(runId: string): Promise<void> {
       if (index < 0) return endRun(run, "done");
       const item = run.items[index];
       await setItem(run, index, { state: "moving" });
-      let outcome: { state: EmptyItemState; reason?: string; moveId?: mongoose.Types.ObjectId };
+      let result: Outcome;
       try {
-        outcome =
+        result =
           item.kind === "server"
             ? await moveServerItem(run, item, (moveId) => setItem(run, index, { moveId }))
             : await moveBackupItem(run, index, item);
       } catch (err) {
-        outcome = { state: "failed", reason: publicErrorMessage(err, "The move failed") };
+        const failure = failureOf(err);
+        result = outcome("failed", failure.errorCode, failure.error, failure.errorParams);
       }
       await setItem(run, index, {
-        state: outcome.state,
-        ...(outcome.reason ? { reason: outcome.reason } : {}),
-        ...(outcome.moveId ? { moveId: outcome.moveId } : {}),
+        state: result.state,
+        ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+        ...(result.reasonParams ? { reasonParams: result.reasonParams } : {}),
+        ...(result.moveId ? { moveId: result.moveId } : {}),
       });
     }
   })()
@@ -214,39 +266,50 @@ function driveRun(runId: string): Promise<void> {
 
 /** Refusals that skip a server (it is moved by hand), rather than fail it. */
 const SKIPPING = new Set(["PORT_IN_USE", "IDENTIFIER_TAKEN", "NODE_NOT_OPEN", "MOVE_PENDING", "SERVER_BUSY", "BACKUP_RUNNING"]);
+/** Refusals of a move that the page tells by their code. */
+const REFUSALS = new Set([...SKIPPING, "HOST_UNREACHABLE"]);
 
 async function moveServerItem(
   run: IHostEmptyRun,
   item: IEmptyRunItem,
   started: (moveId: mongoose.Types.ObjectId) => Promise<void>,
-): Promise<{ state: EmptyItemState; reason?: string; moveId?: mongoose.Types.ObjectId }> {
+): Promise<Outcome> {
   const server = await ServerModel.findById(item.refId).lean<IServer>();
-  if (!server) return { state: "skipped", reason: "The server was deleted" };
-  if (hostIdOf(server) !== run.from) return { state: "skipped", reason: "The server is not on this host any more" };
+  if (!server) return outcome("skipped", "SERVER_DELETED", "The server was deleted");
+  if (hostIdOf(server) !== run.from) {
+    return outcome("skipped", "NOT_ON_HOST", "The server is not on this host any more");
+  }
   if (run.to !== LOCAL_HOST_ID) {
     const node = await NodeModel.findById(run.to).select("allowedProjects").lean<INode>();
     if (!node || !isOpenTo(node, server.projectKey)) {
-      return { state: "skipped", reason: "Its project may not use the target" };
+      return outcome("skipped", "NODE_NOT_OPEN", "Its project may not use the target");
     }
   }
-  if (!reachable(run.to)) return { state: "failed", reason: "The target cannot be reached" };
-  if (!reachable(run.from)) return { state: "failed", reason: "This host cannot be reached" };
+  if (!reachable(run.to)) return outcome("failed", "TARGET_UNREACHABLE", "The target cannot be reached");
+  if (!reachable(run.from)) return outcome("failed", "SOURCE_UNREACHABLE", "This host cannot be reached");
   const ports = [server.port, server.rconPort].filter((p): p is number => typeof p === "number");
   const use = await findPortUse({ ports, host: run.to, exceptServerId: server._id.toString() });
-  if (use) return { state: "skipped", reason: `Port ${use.port} is taken on the target` };
+  if (use) return outcome("skipped", "PORT_IN_USE", `Port ${use.port} is taken on the target`, { port: use.port });
 
   let begun;
   try {
     begun = await beginMove(server._id.toString(), run.to, run.startedBy.toString(), { runId: run._id });
   } catch (err) {
     const code = (err as { code?: string }).code;
-    return { state: code && SKIPPING.has(code) ? "skipped" : "failed", reason: publicErrorMessage(err, "The move failed") };
+    return outcome(
+      code && SKIPPING.has(code) ? "skipped" : "failed",
+      code && REFUSALS.has(code) ? code : "MOVE_FAILED",
+      publicErrorMessage(err, "The move failed"),
+    );
   }
   await started(begun.move._id);
   await begun.done;
   const move = await ServerMoveModel.findById(begun.move._id).lean<IServerMove>();
   if (move?.state === "moved") return { state: "moved", moveId: begun.move._id };
-  return { state: "failed", reason: move?.error ?? "The move failed", moveId: begun.move._id };
+  return {
+    ...outcome("failed", move?.errorCode ?? "MOVE_FAILED", move?.error ?? "The move failed", move?.errorParams ?? null),
+    moveId: begun.move._id,
+  };
 }
 
 /** A backup of a deleted server: copied, compared by checksum, its record switched. */
@@ -254,16 +317,19 @@ async function moveBackupItem(
   run: IHostEmptyRun,
   index: number,
   item: IEmptyRunItem,
-): Promise<{ state: EmptyItemState; reason?: string }> {
+): Promise<Outcome> {
   const backup = await BackupModel.findById(item.refId).lean();
-  if (!backup) return { state: "skipped", reason: "The backup was deleted" };
-  if (hostIdOf(backup) !== run.from) return { state: "skipped", reason: "The backup is not on this host any more" };
-  if (!reachable(run.to) || !reachable(run.from)) return { state: "failed", reason: "A host cannot be reached" };
+  if (!backup) return outcome("skipped", "BACKUP_DELETED", "The backup was deleted");
+  if (hostIdOf(backup) !== run.from) {
+    return outcome("skipped", "BACKUP_NOT_ON_HOST", "The backup is not on this host any more");
+  }
+  if (!reachable(run.to)) return outcome("failed", "TARGET_UNREACHABLE", "The target cannot be reached");
+  if (!reachable(run.from)) return outcome("failed", "SOURCE_UNREACHABLE", "This host cannot be reached");
   let from: string;
   try {
     from = placeLocation(run.from, backup.path);
   } catch {
-    return { state: "skipped", reason: "Its file is not in the backup folder" };
+    return outcome("skipped", "BACKUP_OUTSIDE", "Its file is not in the backup folder");
   }
   const to = `${backup.serverId.toString()}/${path.posix.basename(from)}`;
   const toPath = recordPath(run.to, to);
@@ -282,7 +348,9 @@ async function moveBackupItem(
   const got = await target.transfer.checksumArchive(to);
   if (got.sha256 !== sum.sha256 || got.size !== sum.size) {
     await target.backups.remove(to).catch(() => {});
-    return { state: "failed", reason: "The copy on the target is not the same as the source" };
+    return outcome("failed", "BACKUP_VERIFY_FAILED", "The copy on the target is not the same as the source", {
+      name: path.posix.basename(from),
+    });
   }
   await setItem(run, index, { copied: true });
   const switched = await BackupModel.updateOne(
@@ -292,7 +360,7 @@ async function moveBackupItem(
   if (switched.modifiedCount === 0) {
     // Deleted or changed meanwhile: the copy is the run's own and nobody's now.
     await target.backups.remove(to).catch(() => {});
-    return { state: "skipped", reason: "The backup changed while it was copied" };
+    return outcome("skipped", "BACKUP_CHANGED", "The backup changed while it was copied");
   }
   return { state: "moved" };
 }
@@ -320,23 +388,31 @@ async function endRun(run: IHostEmptyRun, state: "done" | "stopped" | "interrupt
 // ---------------------------------------------------------------------------
 
 /**
- * Removes what the run left on the host: the copy of each moved server
- * (server-move.service), and each moved archive of a deleted server that no
- * record refers to any more. `nodes.manage` (the caller checks).
+ * Removes what the run left: the copy of each moved server (server-move.service;
+ * on this host, or on the target for one that went back), and each moved
+ * archive of a deleted server that no record refers to any more.
+ * `nodes.manage` (the caller checks). What cannot be confirmed now (a cleanup
+ * that waits, a host away) is listed on its item, and the run can be
+ * confirmed again.
  */
 export async function confirmHostEmptying(from: unknown, userId: string): Promise<EmptyRunView> {
   await connectDB();
   const source = await knownHost(from, "The host");
   const run = await HostEmptyRunModel.findOne({ from: source }).sort({ createdAt: -1, _id: -1 });
-  if (!run || !["done", "stopped", "interrupted"].includes(run.state)) {
+  if (!run || !(ENDED as readonly string[]).includes(run.state)) {
     throw new HttpError(409, "There is no ended run of this host to confirm", "EMPTY_NOT_ENDED");
-  }
-  if (!reachable(run.from)) {
-    throw new HttpError(503, "The host cannot be reached right now", "HOST_UNREACHABLE");
   }
   const claimed = await HostEmptyRunModel.updateOne(
     { _id: run._id, state: run.state },
-    { $set: { state: "confirming", driver: runs().driver, confirmedBy: userId, confirmedAt: new Date() } },
+    {
+      $set: {
+        state: "confirming",
+        endedAs: run.state,
+        driver: runs().driver,
+        confirmedBy: userId,
+        confirmedAt: new Date(),
+      },
+    },
   );
   if (claimed.modifiedCount === 0) throw new HttpError(409, "The run changed meanwhile; try again", "EMPTY_NOT_ENDED");
   void driveRun(run._id.toString());
@@ -345,38 +421,70 @@ export async function confirmHostEmptying(from: unknown, userId: string): Promis
 
 async function confirmRun(run: IHostEmptyRun): Promise<void> {
   const actor = (run.confirmedBy ?? run.startedBy).toString();
-  for (const item of run.items) {
+  let blocked = 0;
+  const block = async (index: number, code: "CLEANUP_PENDING" | "HOST_UNREACHABLE" | "CONFIRM_FAILED", detail?: string) => {
+    blocked++;
+    await setItem(run, index, { confirmBlocked: { code, ...(detail ? { detail } : {}) } });
+  };
+  const unblock = async (index: number) => {
+    if (run.items[index].confirmBlocked) {
+      await HostEmptyRunModel.updateOne({ _id: run._id }, { $unset: { [`items.${index}.confirmBlocked`]: 1 } });
+    }
+  };
+
+  for (const [index, item] of run.items.entries()) {
     if (item.kind !== "server" || !item.moveId) continue;
     const move = await ServerMoveModel.findById(item.moveId);
     if (!move) continue;
-    if (move.state === "moved" || move.state === "reverted") {
+    if (awaitsConfirmation(move)) {
       try {
         await confirmOne(move, actor);
       } catch (err) {
-        console.warn(`[empty] The move ${move._id} could not be confirmed:`, publicErrorMessage(err));
+        const code = (err as { code?: string }).code;
+        await block(
+          index,
+          code === "HOST_UNREACHABLE" ? "HOST_UNREACHABLE" : move.pending.length ? "CLEANUP_PENDING" : "CONFIRM_FAILED",
+          publicErrorMessage(err, "The move could not be confirmed"),
+        );
         continue;
       }
+    } else if (move.state !== "confirming") {
+      await unblock(index);
+      continue;
     }
     // One after another: each removal ends before the next starts.
-    if (move.state !== "confirmed") await driveMove(move._id.toString());
+    await driveMove(move._id.toString());
+    const after = await ServerMoveModel.findById(move._id).select("state error").lean<Pick<IServerMove, "state" | "error">>();
+    if (after?.state === "confirmed") await unblock(index);
+    else await block(index, "CONFIRM_FAILED", after?.error);
   }
 
   const source = hostOf(run.from);
+  const revoked = await isRemovedNode(run.from).catch(() => false);
   let removed = 0;
   let bytes = 0;
   for (const [index, item] of run.items.entries()) {
     if (item.kind !== "backup" || item.state !== "moved" || item.removed || !item.fromPath) continue;
-    // Never an archive a record refers to.
-    if (await BackupModel.exists({ ...onHost(run.from), path: item.fromPath })) continue;
+    // Never an archive a record refers to: it is no longer the run's to remove.
+    if (revoked || (await archiveReferenced(run.from, item.fromPath))) {
+      await setItem(run, index, { removed: true });
+      await unblock(index);
+      continue;
+    }
+    if (!reachable(run.from)) {
+      await block(index, "HOST_UNREACHABLE");
+      continue;
+    }
     try {
       await source.backups.remove(placeLocation(run.from, item.fromPath));
     } catch (err) {
       if (!notThere(err)) {
-        console.warn(`[empty] An archive on ${run.from} could not be removed:`, publicErrorMessage(err));
+        await block(index, "CONFIRM_FAILED", publicErrorMessage(err));
         continue;
       }
     }
     await setItem(run, index, { removed: true });
+    await unblock(index);
     removed++;
     bytes += item.size ?? 0;
   }
@@ -389,7 +497,11 @@ async function confirmRun(run: IHostEmptyRun): Promise<void> {
       bytes,
     }).catch((err) => console.error("[empty] Could not write the audit log:", err));
   }
-  await HostEmptyRunModel.updateOne({ _id: run._id, state: "confirming" }, { $set: { state: "confirmed" } });
+  // What could not be confirmed now keeps the run open for another confirmation.
+  await HostEmptyRunModel.updateOne(
+    { _id: run._id, state: "confirming" },
+    { $set: { state: blocked ? (run.endedAs ?? "done") : "confirmed" } },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -421,10 +533,14 @@ export async function settleRuns(): Promise<void> {
     for (const [index, item] of mine.items.entries()) {
       if (item.state !== "moving") continue;
       if (item.kind === "backup") await settleBackupItem(mine, index, item);
-      else await setItem(mine, index, { state: "failed", reason: "The panel restarted during the move" });
+      else await setItem(mine, index, restarted());
     }
     await endRun(mine, "interrupted");
   }
+}
+
+function restarted(): Partial<IEmptyRunItem> {
+  return { state: "failed", reason: "The panel restarted during the move", reasonCode: "PANEL_RESTARTED" };
 }
 
 /** A backup a restart came between: moved if its record was switched, otherwise its copy is removed. */
@@ -434,7 +550,8 @@ async function settleBackupItem(run: IHostEmptyRun, index: number, item: IEmptyR
     await setItem(run, index, { state: "moved" });
     return;
   }
-  if (item.toPath && item.sha256 && reachable(run.to)) {
+  // Only the run's own copy goes: never an archive a record refers to.
+  if (item.toPath && item.sha256 && reachable(run.to) && !(await archiveReferenced(run.to, item.toPath))) {
     const target = hostOf(run.to);
     const location = placeLocation(run.to, item.toPath);
     const there = await target.transfer.checksumArchive(location).catch(() => null);
@@ -442,7 +559,7 @@ async function settleBackupItem(run: IHostEmptyRun, index: number, item: IEmptyR
       await target.backups.remove(location).catch(() => {});
     }
   }
-  await setItem(run, index, { state: "failed", reason: "The panel restarted during the move" });
+  await setItem(run, index, restarted());
 }
 
 // ---------------------------------------------------------------------------
@@ -480,9 +597,21 @@ export async function emptyRunView(from: unknown): Promise<EmptyRunView | null> 
   const run = await HostEmptyRunModel.findOne({ from: source }).sort({ createdAt: -1, _id: -1 }).lean<IHostEmptyRun>();
   if (!run) return null;
   const [fromView, toView, states] = await Promise.all([hostView(run.from), hostView(run.to), itemStates(run)]);
-  const leftovers =
-    states.some((s, i) => s === "moved" && run.items[i].kind === "server") ||
-    run.items.some((i) => i.kind === "backup" && i.state === "moved" && !i.removed);
+  const moveIds = run.items.filter((i) => i.moveId).map((i) => i.moveId!);
+  const moves = new Map(
+    (
+      await ServerMoveModel.find({ _id: { $in: moveIds } })
+        .select("state asideOnTarget from to")
+        .lean<IServerMove[]>()
+    ).map((m) => [m._id.toString(), m]),
+  );
+  const leftOf = (item: IEmptyRunItem): EmptyRunItemView["left"] => {
+    if (item.kind === "backup") return item.state === "moved" && !item.removed ? "source" : null;
+    const move = item.moveId ? moves.get(item.moveId.toString()) : undefined;
+    if (!move || !(awaitsConfirmation(move) || move.state === "confirming")) return null;
+    return leftOn(move) === move.from ? "source" : "target";
+  };
+  const lefts = run.items.map(leftOf);
   return {
     id: run._id.toString(),
     state: run.state,
@@ -495,10 +624,16 @@ export async function emptyRunView(from: unknown): Promise<EmptyRunView | null> 
       projectKey: item.projectKey ?? null,
       state: states[i],
       reason: item.reason ?? null,
+      reasonCode: item.reasonCode ?? (item.reason ? "MOVE_FAILED" : null),
+      reasonParams: item.reasonParams ?? null,
+      left: lefts[i],
+      confirmBlocked: item.confirmBlocked
+        ? { code: item.confirmBlocked.code, detail: item.confirmBlocked.detail ?? null }
+        : null,
     })),
     startedAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt?.toISOString() ?? null,
-    canConfirm: ["done", "stopped", "interrupted"].includes(run.state) && leftovers && fromView.online,
+    canConfirm: (ENDED as readonly string[]).includes(run.state) && lefts.some((l) => l !== null),
     canStop: run.state === "running",
   };
 }

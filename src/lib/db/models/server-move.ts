@@ -13,7 +13,11 @@ import mongoose, { Schema, type Document, type Model } from "mongoose";
 export const MOVE_STATES = [
   /** On its way: the steps run. */
   "moving",
-  /** Failed; the server is on its source. `pending` may still hold cleanups. */
+  /**
+   * Failed; the server is on its source. `pending` may still hold cleanups.
+   * One that went back once its folder was in place on the target set that
+   * folder aside there (`asideOnTarget`): it waits for a confirmation.
+   */
   "failed",
   /** On its target and running there if it ran; the source copy waits for a confirm. */
   "moved",
@@ -29,6 +33,8 @@ export const MOVE_STATES = [
 export type MoveState = (typeof MOVE_STATES)[number];
 
 export const MOVE_STEPS = [
+  /** Waits for its turn: at most MOVES_PER_NODE moves per node copy at a time. */
+  "queued",
   "marked",
   "stopping",
   "listing",
@@ -56,8 +62,8 @@ export type MoveStep = (typeof MOVE_STEPS)[number];
 export const MOVE_CLEANUPS = [
   /** Remove the move's folder on the target (what receiveServer wrote). */
   "discardStaging",
-  /** Take the server's folder the move put in place on the target back out. */
-  "withdrawPlaced",
+  /** Set the server's folder the move put in place on the target aside there (the move went back). */
+  "setAsideOnTarget",
   /** Remove the backup copies the move made on the target. */
   "removeCopies",
   /** Remove the server's container on the target: it was started there and the move went back. */
@@ -68,6 +74,20 @@ export const MOVE_CLEANUPS = [
   "setAside",
 ] as const;
 export type MoveCleanup = (typeof MOVE_CLEANUPS)[number];
+
+/** At most this many moves per node copy at a time (as source or target); the rest wait in order. */
+export const MOVES_PER_NODE = 2;
+
+/**
+ * Moves the self-update waits for: those whose work a restart of the panel
+ * would cut. One that waits for a host to come back, or a confirmation or
+ * going back that keeps failing and is tried again, goes on after a restart.
+ */
+export const MOVES_IN_FLIGHT = {
+  state: { $in: ["moving", "reverting", "confirming"] },
+  waitingFor: null,
+  error: null,
+} as const;
 
 /** One backup archive of the server, and where the move puts it. */
 export interface IMoveBackup {
@@ -136,6 +156,16 @@ export interface IServerMove extends Document {
   ranAtRevert?: boolean;
   pending: MoveCleanup[];
   error?: string;
+  /** Why it failed, as a code the page translates (MoveView.errorCode). */
+  errorCode?: string;
+  errorParams?: Record<string, string | number>;
+  /** After a failure the server could not be started again on its source. */
+  notRestarted?: boolean;
+  /** Past the switch, the move waits for this host (its id) to be reachable again. */
+  waitingFor?: string;
+  /** What a confirmation that was given up left on a host, for an admin to remove by hand. */
+  givenUp?: { host: string; folder: string | null; archives: string[] };
+  givenUpBy?: mongoose.Types.ObjectId;
   /** The last lines of a start that failed on the target. */
   logLines?: string[];
   confirmedBy?: mongoose.Types.ObjectId;
@@ -203,6 +233,18 @@ const ServerMoveSchema = new Schema<IServerMove>(
     ranAtRevert: { type: Boolean },
     pending: { type: [{ type: String, enum: MOVE_CLEANUPS }], default: [] },
     error: { type: String },
+    errorCode: { type: String },
+    errorParams: { type: Schema.Types.Mixed },
+    notRestarted: { type: Boolean },
+    waitingFor: { type: String },
+    givenUp: {
+      type: new Schema(
+        { host: { type: String, required: true }, folder: { type: String }, archives: { type: [String], default: [] } },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    givenUpBy: { type: Schema.Types.ObjectId },
     logLines: { type: [String], default: undefined },
     confirmedBy: { type: Schema.Types.ObjectId },
     confirmedAt: { type: Date },
