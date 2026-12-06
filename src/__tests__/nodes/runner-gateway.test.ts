@@ -23,6 +23,7 @@ let bulk: typeof import("@/lib/nodes/bulk");
 let limits: typeof import("@/lib/nodes/limits");
 let sessions: typeof import("@/lib/nodes/sessions");
 let identity: typeof import("@/lib/nodes/identity");
+let presence: typeof import("@/lib/nodes/presence");
 let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
 let InstallTokenModel: typeof import("@/lib/db/models/install-token").InstallTokenModel;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
@@ -49,6 +50,7 @@ beforeAll(async () => {
   limits = await import("@/lib/nodes/limits");
   sessions = await import("@/lib/nodes/sessions");
   identity = await import("@/lib/nodes/identity");
+  presence = await import("@/lib/nodes/presence");
   NodeModel = (await import("@/lib/db/models/node")).NodeModel;
   InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
   ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
@@ -81,6 +83,7 @@ beforeEach(async () => {
   limits.resetRateLimits();
   sessions.resetSessions();
   outbox.dropAll();
+  presence.forgetAll();
 });
 
 let ip = 0;
@@ -224,6 +227,22 @@ describe("enrollment", () => {
       statuses.push(res.status);
     }
     expect(statuses).toContain(429);
+  });
+});
+
+describe("when a node is online", () => {
+  it("not when it enrolled, nor when it opened a session, but when its runner called with the session", async () => {
+    const { key, nodeId } = await enrolled();
+    expect(await nodes.nodeState(nodeId)).toEqual({ state: "active", online: false });
+    expect((await NodeModel.findById(nodeId).lean())?.lastSeenAt).toBeUndefined();
+
+    const token = await session(nodeId, key);
+    expect(await nodes.nodeState(nodeId)).toEqual({ state: "active", online: false });
+    expect((await nodes.listNodes()).find((n) => n.id === nodeId)?.online).toBe(false);
+
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
+    expect(await nodes.nodeState(nodeId)).toEqual({ state: "active", online: true });
+    expect((await nodes.listNodes()).find((n) => n.id === nodeId)?.online).toBe(true);
   });
 });
 

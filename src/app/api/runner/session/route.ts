@@ -9,7 +9,6 @@ import {
 } from "@/host/protocol/messages";
 import { runnerJson, runnerRoute } from "@/lib/nodes/gateway";
 import { GatewayError, limitUnauthenticated, readJson } from "@/lib/nodes/limits";
-import { touch } from "@/lib/nodes/presence";
 import { openSession, takeChallenge } from "@/lib/nodes/sessions";
 
 export const dynamic = "force-dynamic";
@@ -32,10 +31,10 @@ export const POST = runnerRoute(async (req) => {
   if (!verifyBytes(node.publicKey, signed, request.signature)) throw new GatewayError(401, "Refused");
 
   const { token, expiresAt } = openSession(request.nodeId, node.publicKey);
+  // Online only once the runner calls with the session (heartbeat, channel).
   await NodeModel.updateOne(
     { _id: request.nodeId, state: "active" },
-    { $set: { runnerVersion: request.runnerVersion, lastSeenAt: new Date() } },
+    { $set: { runnerVersion: request.runnerVersion } },
   );
-  touch(request.nodeId);
   return runnerJson({ token, expiresAt, renewInMs: SESSION_RENEW_MS, heartbeatMs: HEARTBEAT_EVERY_MS });
 });

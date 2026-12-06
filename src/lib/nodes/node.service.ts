@@ -176,8 +176,8 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
           keyFingerprint,
           runnerVersion: request.runnerVersion,
           ...(request.hostname ? { hostname: request.hostname } : {}),
+          // Not seen yet: online comes with the runner's first call with a session.
           enrolledAt: now,
-          lastSeenAt: now,
         },
       },
       { new: true },
