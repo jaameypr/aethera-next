@@ -17,6 +17,8 @@ import {
   ServerCog,
   ServerOff,
   ShieldAlert,
+  Truck,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 
@@ -50,6 +52,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NODE_REVOKED: { Icon: ServerOff, className: "text-destructive" },
   NODE_CHANGED: { Icon: ServerCog, className: "text-warning" },
   NODE_ENROLL_REFUSED: { Icon: ShieldAlert, className: "text-destructive" },
+  PANEL_MOVE_PREPARED: { Icon: Truck, className: "text-warning" },
+  PANEL_MAINTENANCE_ENDED: { Icon: Wrench, className: "text-brand" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };

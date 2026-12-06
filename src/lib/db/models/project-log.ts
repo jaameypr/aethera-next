@@ -26,6 +26,10 @@ export const PROJECT_LOG_ACTIONS = [
   "NODE_REVOKED",
   "NODE_CHANGED",
   "NODE_ENROLL_REFUSED",
+  /** An admin prepared a move of the panel to another machine: maintenance began. */
+  "PANEL_MOVE_PREPARED",
+  /** An admin ended the panel's maintenance (a cancelled move, or after a restore). */
+  "PANEL_MAINTENANCE_ENDED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";
