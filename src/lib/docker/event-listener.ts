@@ -73,9 +73,9 @@ interface ListenerState {
   started: boolean;
   /** Events already handled. The stream replays the last second when it reconnects. */
   seen: Set<string>;
-  /** container id → when someone asked Docker to stop or kill it */
+  /** host and container id → when someone asked Docker to stop or kill it */
   signalled: Map<string, number>;
-  /** container id → when the kernel killed it for exceeding its memory limit */
+  /** host and container id → when the kernel killed it for exceeding its memory limit */
   outOfMemory: Map<string, number>;
   /** container id → tail of that container's event queue */
   queues: Map<string, Promise<void>>;
@@ -191,8 +191,10 @@ async function handleDie(event: ContainerEvent, hostId: string): Promise<void> {
   const containerId = event.actor.id;
   const now = Date.now();
 
-  const wasAskedToStop = takeRecent(listener.signalled, containerId, now);
-  const outOfMemory = takeRecent(listener.outOfMemory, containerId, now);
+  // Per host: a node's events never count for a container of another host.
+  const key = `${hostId}:${containerId}`;
+  const wasAskedToStop = takeRecent(listener.signalled, key, now);
+  const outOfMemory = takeRecent(listener.outOfMemory, key, now);
   const exitCode = Number.parseInt(event.actor.attributes["exitCode"] ?? "", 10);
 
   // Asked to stop (by the panel or from outside): not a crash.
@@ -354,10 +356,10 @@ export async function handleContainerEvent(event: ContainerEvent, hostId: string
 
   switch (event.action) {
     case "kill":
-      listener.signalled.set(event.actor.id, Date.now());
+      listener.signalled.set(`${hostId}:${event.actor.id}`, Date.now());
       return;
     case "oom":
-      listener.outOfMemory.set(event.actor.id, Date.now());
+      listener.outOfMemory.set(`${hostId}:${event.actor.id}`, Date.now());
       return;
     case "die":
     case "start":

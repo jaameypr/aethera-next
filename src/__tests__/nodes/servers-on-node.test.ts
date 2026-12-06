@@ -366,6 +366,23 @@ describe("a node's events", () => {
     expect((await ServerModel.findById(local._id).lean())?.status).toBe("running");
     expect((await ServerModel.findById(onA._id).lean())?.status).toBe("running");
   });
+
+  it("cannot make a crash of another host's server look like a stop that was asked for", async () => {
+    const b = await enrolledNode("node-b");
+    const cid = "c".repeat(64);
+    const local = await addServer({ status: "running", containerId: cid });
+    const attributes = { "aethera.type": "minecraft", "aethera.project": PROJECT, "aethera.identifier": local.identifier };
+    // A node says the local server's container was killed on purpose…
+    nodeEvents.deliverNodeEvents(b.nodeId, [{ action: "kill", containerId: cid, attributes, time: Date.now() }]);
+    await listener.eventsHandled();
+    // …and then it crashes on the local host: still a crash.
+    await listener.handleContainerEvent({
+      action: "die",
+      actor: { id: cid, attributes: { ...attributes, exitCode: "1" } },
+      timestamp: new Date(),
+    });
+    expect((await ServerModel.findById(local._id).lean())?.crash?.count).toBe(1);
+  });
 });
 
 describe("what a node did alone", () => {
