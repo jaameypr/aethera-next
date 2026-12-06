@@ -121,6 +121,8 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
     process.env.APP_PUBLIC_URL = harness.panelUrl;
     process.env.AETHERA_RUNNER_IMAGE = harness.runnerImage;
+    // The stand-in image is allowed on the panel and, by its own list, on node1.
+    process.env.AETHERA_ALLOWED_IMAGES = "nodes-test-mc";
     await (await import("@/lib/db/connection")).connectDB();
     nodes = await import("@/lib/nodes/node.service");
     setup = await import("@/lib/nodes/setup");
@@ -150,7 +152,7 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
 
     const added = await nodes.addNode("node1", OWNER);
     nodeId = added.nodeId;
-    const command = `${setup.installCommand(harness.panelUrl, added.token)} --ca-cert ${CA_FILE}`;
+    const command = `${setup.installCommand(harness.panelUrl, added.token)} --ca-cert ${CA_FILE} --allowed-images nodes-test-mc`;
     const run = await execAsync(NODE1.name, command, { timeoutMs: 300_000 });
     if (run.status !== 0) throw new Error(`install: ${run.out}`);
     await until("node1 online", online, 90_000);
@@ -158,6 +160,7 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
   }, 40 * 60_000);
 
   afterAll(async () => {
+    delete process.env.AETHERA_ALLOWED_IMAGES;
     await panel?.stop();
     presence?.forgetAll();
     outbox?.dropAll();
