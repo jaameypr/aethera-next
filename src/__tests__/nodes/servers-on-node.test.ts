@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
@@ -544,6 +544,96 @@ describe("what a node did alone", () => {
         return false;
       }
     });
+  });
+});
+
+describe("a report of what a node did alone, as the panel takes it", () => {
+  const ITEM = (n: number) => `${"R".repeat(21)}${n}`;
+  const containerId = "e".repeat(64);
+  const crash = (identifier: string, id: number, at: number) => ({
+    id: ITEM(id),
+    type: "crash-stopped" as const,
+    at,
+    server: { projectKey: PROJECT, identifier },
+    containerId,
+    count: 3,
+    exitCode: 1,
+    oom: false,
+    firstAt: at - 60_000,
+  });
+  const quiet = () => ({ compare: vi.fn(async () => {}), bootStart: vi.fn(async () => {}) });
+  let nodeId: string;
+  beforeEach(async () => {
+    nodeId = (await NodeModel.create({ name: "node-a", state: "active", createdBy: OWNER }))._id.toString();
+  });
+
+  it("compares first, and leaves a server alone that runs", async () => {
+    const server = await addServer({ host: nodeId, status: "running", containerId });
+    const order: string[] = [];
+    const after = {
+      compare: vi.fn(async () => void order.push("compare")),
+      bootStart: vi.fn(async () => {}),
+    };
+    const taken = await alone.takeReport(nodeId, [crash(server.identifier, 1, Date.now())], after, "session-1");
+    expect(taken).toEqual([ITEM(1)]);
+    expect(order).toEqual(["compare"]);
+    expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "running" });
+    expect((await ServerModel.findById(server._id).lean())?.crash).toBeUndefined();
+  });
+
+  it("marks a server the compare found stopped as halted, once, also when it comes again after a restart of the panel", async () => {
+    const server = await addServer({ host: nodeId, status: "running", containerId });
+    const after = {
+      compare: vi.fn(async () => {
+        await ServerModel.updateOne({ _id: server._id }, { $set: { status: "error", containerStatus: "exited (1)" } });
+      }),
+      bootStart: vi.fn(async () => {}),
+    };
+    const item = crash(server.identifier, 1, Date.now());
+    await alone.takeReport(nodeId, [item], after, "session-1");
+    expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "error", crash: { halted: true } });
+    expect(await ProjectLogModel.countDocuments({ action: "SERVER_HALTED_BY_NODE" })).toBe(1);
+
+    // A user started it and stopped it again; the panel restarted and forgot
+    // what it took; the runner never heard that it was taken.
+    await ServerModel.updateOne({ _id: server._id }, { $set: { status: "stopped" }, $unset: { crash: 1, containerStatus: 1 } });
+    alone.forgetTaken();
+    await alone.takeReport(nodeId, [item], quiet(), "session-2");
+    expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "stopped" });
+    expect((await ServerModel.findById(server._id).lean())?.crash).toBeUndefined();
+    expect(await ProjectLogModel.countDocuments({ action: "SERVER_HALTED_BY_NODE" })).toBe(1);
+  });
+
+  it("does not let an older crash take the place of a newer one", async () => {
+    const server = await addServer({ host: nodeId, status: "stopped", containerId });
+    const now = Date.now();
+    await alone.takeReport(nodeId, [crash(server.identifier, 2, now - 1_000)], quiet(), "session-1");
+    const newer = await ServerModel.findById(server._id).lean();
+    expect(newer?.crash?.lastAt.getTime()).toBe(now - 1_000);
+
+    await alone.takeReport(nodeId, [{ ...crash(server.identifier, 1, now - 120_000), count: 5 }], quiet(), "session-1");
+    const kept = await ServerModel.findById(server._id).lean();
+    expect(kept?.crash).toMatchObject({ count: 3, halted: true });
+    expect(kept?.crash?.lastAt.getTime()).toBe(now - 1_000);
+  });
+
+  it("takes a report about a server that was deleted, and touches nothing", async () => {
+    const taken = await alone.takeReport(nodeId, [crash("gone", 1, Date.now())], quiet(), "session-1");
+    expect(taken).toEqual([ITEM(1)]);
+    expect(await ProjectLogModel.countDocuments({})).toBe(0);
+  });
+
+  it("starts no compare for a report without items, and one boot start per session", async () => {
+    const after = quiet();
+    expect(await alone.takeReport(nodeId, [], after, "session-1")).toEqual([]);
+    expect(after.compare).not.toHaveBeenCalled();
+
+    const booted = (n: number) => ({ id: ITEM(n), type: "booted" as const, at: Date.now() });
+    await alone.takeReport(nodeId, [booted(1), booted(2)], after, "session-1");
+    await alone.takeReport(nodeId, [booted(3)], after, "session-1");
+    expect(after.bootStart).toHaveBeenCalledTimes(1);
+    await alone.takeReport(nodeId, [booted(4)], after, "session-2");
+    expect(after.bootStart).toHaveBeenCalledTimes(2);
   });
 });
 

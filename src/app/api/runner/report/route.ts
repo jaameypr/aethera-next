@@ -14,14 +14,19 @@ export const dynamic = "force-dynamic";
  * touched. Answers the ids it took, which the runner then forgets.
  */
 export const POST = runnerRoute(async (req) => {
-  const { nodeId } = await authenticateRunner(req);
+  const { nodeId, session } = await authenticateRunner(req);
   const items = parseReport(await readJson(req, 256 * 1024));
-  const taken = await takeReport(nodeId, items, {
-    compare: compareNode,
-    bootStart: async (id) => {
-      // Starting takes a while: the runner need not wait for it.
-      void startServersAfterNodeBoot(id).catch((err) => console.warn("[nodes] Starting a node's servers failed:", err));
+  const taken = await takeReport(
+    nodeId,
+    items,
+    {
+      compare: compareNode,
+      bootStart: async (id) => {
+        // Starting takes a while: the runner need not wait for it.
+        void startServersAfterNodeBoot(id).catch((err) => console.warn("[nodes] Starting a node's servers failed:", err));
+      },
     },
-  });
+    session.id,
+  );
   return runnerJson({ taken });
 });

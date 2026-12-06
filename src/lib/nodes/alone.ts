@@ -26,8 +26,10 @@ export interface NodeAutonomyList {
 interface State {
   /** Per node, the list it was last sent (as JSON). */
   sent: Map<string, string>;
-  /** Report items taken lately: one the runner sends again is not taken twice. */
+  /** Report items taken lately: one the runner sends again is not looked at twice. */
   taken: Set<string>;
+  /** Per node, the session whose report started its servers after a boot. */
+  bootedIn: Map<string, string>;
 }
 
 declare global {
@@ -35,10 +37,14 @@ declare global {
 }
 
 function state(): State {
-  return (globalThis.aetheraNodeAlone ??= { sent: new Map(), taken: new Set() });
+  const s = (globalThis.aetheraNodeAlone ??= { sent: new Map(), taken: new Set(), bootedIn: new Map() });
+  s.bootedIn ??= new Map();
+  return s;
 }
 
 const TAKEN_KEPT = 2000;
+/** Report ids kept on a server: far more than one node's crashes of it between two reports. */
+const REPORTS_KEPT_PER_SERVER = 20;
 
 /**
  * The servers on a node that start with the host (not those stopped for an
@@ -100,10 +106,19 @@ async function crashStopped(
   if (isLifecycleOpActive(server._id.toString())) return;
 
   const reason = describeExit(item.exitCode, item.oom);
-  // Also from "error": the comparison when the node connected may have seen
-  // the stopped container first, without knowing why it stopped.
+  const at = nodeTime(item.at);
+  // After the comparison: only a server whose container the node has
+  // stopped (stored stopped or error), never one that runs again. Once per
+  // report id, kept on the server, so a report sent again after the panel
+  // restarted is not taken twice; and never over the record of a crash at
+  // the same time or later.
   const changed = await ServerModel.findOneAndUpdate(
-    { _id: server._id, status: { $in: ["running", "starting", "stopping", "stopped", "error"] } },
+    {
+      _id: server._id,
+      status: { $in: ["stopped", "error"] },
+      nodeReports: { $ne: item.id },
+      $or: [{ crash: null }, { "crash.halted": { $ne: true } }, { "crash.lastAt": { $lt: at } }],
+    },
     {
       $set: {
         status: "error",
@@ -111,11 +126,12 @@ async function crashStopped(
         crash: {
           count: item.count,
           firstAt: nodeTime(item.firstAt),
-          lastAt: nodeTime(item.at),
+          lastAt: at,
           lastExitCode: item.exitCode,
           halted: true,
         },
       },
+      $push: { nodeReports: { $each: [item.id], $slice: -REPORTS_KEPT_PER_SERVER } },
     },
   );
   if (!changed) return;
@@ -159,20 +175,26 @@ async function bootStarted(
 /**
  * Takes what a node reports it did alone. Returns the ids it took: all of
  * them, also those about a server the panel does not have (any more) on that
- * node, which are let go. Only servers of that node are touched. Afterwards
- * every server of the node is compared, and after a boot the servers that
- * start with the host and are still stopped are started.
+ * node, which are let go. Only servers of that node are touched. First every
+ * server of the node is compared, so a crash report is applied to what the
+ * node has now; after a boot (one per session of the runner) the servers
+ * that start with the host and are still stopped are started. A report
+ * without items does nothing.
  */
 export async function takeReport(
   nodeId: string,
   items: AloneItem[],
   after: { compare(nodeId: string): Promise<void>; bootStart(nodeId: string): Promise<void> },
+  sessionId: string,
 ): Promise<string[]> {
+  if (items.length === 0) return [];
   await connectDB();
   const node = await NodeModel.findById(nodeId).select("name").lean();
   const nodeName = node?.name ?? nodeId;
   const s = state();
   let booted = false;
+
+  await after.compare(nodeId);
 
   for (const item of items) {
     if (s.taken.has(item.id)) continue;
@@ -188,11 +210,15 @@ export async function takeReport(
     }
   }
 
-  await after.compare(nodeId);
-  if (booted) await after.bootStart(nodeId);
+  // A runner boots once per session: more "booted" items start nothing more.
+  if (booted && s.bootedIn.get(nodeId) !== sessionId) {
+    s.bootedIn.set(nodeId, sessionId);
+    await after.bootStart(nodeId);
+  }
   return items.map((item) => item.id);
 }
 
 export function forgetTaken(): void {
   state().taken.clear();
+  state().bootedIn.clear();
 }

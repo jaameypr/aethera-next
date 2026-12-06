@@ -157,6 +157,11 @@ export interface IServer extends Document {
   containerStatus?: string;
   crash?: IServerCrash;
   /**
+   * The ids of the last reports of its node about it (what the node did
+   * alone) that were taken: one sent again is never taken twice.
+   */
+  nodeReports?: string[];
+  /**
    * Counts the changes that only a restart can apply (memory, version, port,
    * ...). `runningRevision` is the count the server was last started with:
    * while the two differ on a running server, a restart is pending.
@@ -312,6 +317,7 @@ const ServerSchema = new Schema<IServer>(
     containerId: { type: String },
     containerStatus: { type: String },
     crash: { type: ServerCrashSchema },
+    nodeReports: { type: [String], default: undefined },
     configRevision: { type: Number },
     runningRevision: { type: Number },
     pendingProperties: {
