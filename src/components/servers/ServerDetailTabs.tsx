@@ -245,6 +245,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
               serverId={server._id}
               projectKey={projectKey}
               serverStatus={live.status}
+              hostReachable={live.hostReachable}
             />
           </TabsContent>
         )}
@@ -301,7 +302,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
         )}
         {visibleValues.has("settings") && (
           <TabsContent value="settings" className="lg:mt-0">
-            <SettingsTab server={server} projectKey={projectKey} live={live} />
+            <SettingsTab server={server} projectKey={projectKey} live={live} hostRemoved={server.hostRemoved} />
           </TabsContent>
         )}
       </div>
