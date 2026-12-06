@@ -265,7 +265,7 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
 
     expect((await stored()).host).toBe(nodeId);
     expect(treeOnNode1(`${DATA}/proj-mover`)).toBe(before);
-    expect(inNode1(`find ${DATA}/proj-mover \\( ! -uid 1000 -o ! -gid 1000 \\) | wc -l`)).toBe("0");
+    expect(inNode1(`find ${DATA}/proj-mover \\( ! -user 1000 -o ! -group 1000 \\) | wc -l`)).toBe("0");
     expect(inNode1(`ls -a ${DATA}`)).not.toContain(".aethera-move-");
     const record = (await BackupModel.findById(backup._id).lean())!;
     expect(record.host).toBe(nodeId);
