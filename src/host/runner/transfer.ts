@@ -130,12 +130,21 @@ export interface Received {
 export class RunnerTransfers {
   private open = 0;
   private readonly timing: TransferTiming;
+  /** The runner's own: once it stops, every transfer does. */
+  private readonly stop: AbortSignal | undefined;
 
   constructor(
     private readonly client: PanelClient,
-    timing: Partial<TransferTiming> = {},
+    options: Partial<TransferTiming> & { signal?: AbortSignal } = {},
   ) {
+    const { signal, ...timing } = options;
     this.timing = { ...TIMING, ...timing };
+    this.stop = signal;
+  }
+
+  private signalOf(own: AbortSignal | undefined): AbortSignal | undefined {
+    if (own && this.stop) return AbortSignal.any([own, this.stop]);
+    return own ?? this.stop;
   }
 
   /** How many transfers are open now. */
@@ -152,9 +161,11 @@ export class RunnerTransfers {
   receive(
     id: string,
     options: { maxBytes: number; size?: number; signal?: AbortSignal },
-  ): { stream: ReadableStream<Uint8Array>; done: Promise<Received> } {
+  ): { stream: ReadableStream<Uint8Array>; done: Promise<Received>; abort: () => void } {
     const release = this.take(id);
-    const { maxBytes, size, signal } = options;
+    const { maxBytes, size } = options;
+    const signal = this.signalOf(options.signal);
+    let ended = false;
     let index = 0;
     let total = 0;
     const hash = createHash("sha256");
@@ -167,6 +178,7 @@ export class RunnerTransfers {
     // Its failure is the stream's too: nobody has to wait for it.
     done.catch(() => {});
     const end = (err: Error) => {
+      ended = true;
       release();
       reject(err);
     };
@@ -175,6 +187,7 @@ export class RunnerTransfers {
       {
         pull: async (controller) => {
           try {
+            if (ended) throw new Error("The transfer was ended");
             const piece = await this.tried(() => this.fetchPiece(id, index, signal), signal);
             total += piece.bytes.byteLength;
             if (total > maxBytes) {
@@ -194,6 +207,7 @@ export class RunnerTransfers {
             }
             if (piece.bytes.byteLength) controller.enqueue(piece.bytes);
             controller.close();
+            ended = true;
             release();
             resolve({ bytes: total, sha256: sum });
           } catch (err) {
@@ -206,7 +220,11 @@ export class RunnerTransfers {
       },
       new CountQueuingStrategy({ highWaterMark: 0 }),
     );
-    return { stream, done };
+    // Whoever had it is done with it: what was not fetched is not fetched.
+    const abort = () => {
+      if (!ended) end(new Error("The transfer was ended"));
+    };
+    return { stream, done, abort };
   }
 
   /**
@@ -220,7 +238,8 @@ export class RunnerTransfers {
     source: ReadableStream<Uint8Array>,
     options: { maxBytes: number; size?: number; signal?: AbortSignal },
   ): Promise<Received> {
-    const { maxBytes, size, signal } = options;
+    const { maxBytes, size } = options;
+    const signal = this.signalOf(options.signal);
     const pieces = new PieceReader(source);
     let release: (() => void) | null = null;
     try {

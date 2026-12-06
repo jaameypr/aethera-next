@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomBytes } from "node:crypto";
 import { b64url } from "@/host/protocol/codec";
+import { TRANSFER_MAX_PIECES } from "@/host/protocol/messages";
 
 /**
  * Bulk data between panel and runner, in pieces of at most PIECE_BYTES, each
@@ -71,8 +72,7 @@ function transfers(): Map<string, Transfer> {
 /** A transfer no piece has come for in this long is closed. */
 const TRANSFER_IDLE_MS = 10 * 60_000;
 export const TRANSFER_ID = /^[A-Za-z0-9_-]{22}$/;
-/** 8 MiB pieces: 100 000 of them are 800 GiB, more than a transfer will ever be. */
-export const MAX_PIECES = 100_000;
+export const MAX_PIECES = TRANSFER_MAX_PIECES;
 
 function open(transfer: Transfer): string {
   if (!Number.isSafeInteger(transfer.pieces) || transfer.pieces < 1 || transfer.pieces > MAX_PIECES) {

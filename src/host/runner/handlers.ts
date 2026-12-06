@@ -1,9 +1,10 @@
 import { HostError, errorCode } from "../errors";
-import { LOG_TAIL_MAX_LINES } from "../limits";
+import { UPLOAD_WHOLE_MAX_BYTES } from "../guard";
+import { LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
 import { withoutHostPaths } from "../paths";
-import { ANSWER_MAX_BYTES, isStreamId, type OrderType } from "../protocol/messages";
-import { AETHERA_LABEL } from "../protocol/results";
-import type { ContainerMetrics, Host, LogEntry, LogLine, StreamHandle } from "../types";
+import { ANSWER_MAX_BYTES, isStreamId, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
+import { ADDONS_MAX, AETHERA_LABEL, FILE_TREE_MAX_NODES } from "../protocol/results";
+import type { ContainerMetrics, FileNode, Host, LogEntry, LogLine, StreamHandle } from "../types";
 import { RUNNER_VERSION } from "./version";
 
 /**
@@ -33,6 +34,17 @@ export interface RunnerStreamsApi {
   stop(id: string): void;
 }
 
+/** Files to and from the panel, in pieces (transfer.ts). */
+export interface RunnerTransfersApi {
+  /** What the panel sends under `id`, fetched as the stream is read; `abort` lets go of it unread. */
+  receive(
+    id: string,
+    options: { maxBytes: number; size?: number },
+  ): { stream: ReadableStream<Uint8Array>; done: Promise<unknown>; abort?: () => void };
+  /** Sends `source` under `id`; resolves once the panel took all of it. */
+  send(id: string, source: ReadableStream<Uint8Array>, options: { maxBytes: number; size?: number }): Promise<unknown>;
+}
+
 export interface AutonomyApi {
   /** Takes the panel's list of what to do alone (checked there), and keeps it on disk. */
   setList(list: unknown): Promise<void>;
@@ -56,6 +68,102 @@ function args(value: unknown, required: string[], optional: string[] = []): Reco
 function stream(value: unknown): string {
   if (!isStreamId(value)) refuse("Not a stream id");
   return value;
+}
+
+const TRANSFER_ID = /^[A-Za-z0-9_-]{22}$/;
+
+function transfer(value: unknown): string {
+  if (typeof value !== "string" || !TRANSFER_ID.test(value)) refuse("Not a transfer");
+  return value;
+}
+
+/** A size an order names, if it names one. */
+function size(value: unknown): { size?: number } {
+  if (value === undefined) return {};
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) refuse("Not a size");
+  return { size: value };
+}
+
+/**
+ * The first `limit` bytes of a stream, then its end: a file that grows while
+ * it is sent (a log) is sent as long as it was when the download began.
+ */
+function atMost(source: ReadableStream<Uint8Array>, limit: number): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let left = limit;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (left <= 0) {
+        controller.close();
+        await reader.cancel().catch(() => {});
+        return;
+      }
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+        return;
+      }
+      const part = value.byteLength > left ? value.subarray(0, left) : value;
+      left -= part.byteLength;
+      controller.enqueue(part);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/** All of a stream, at most `max` bytes. */
+async function whole(source: ReadableStream<Uint8Array>, max: number): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  const reader = source.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      throw new HostError("TOO_LARGE", "More than may be taken at once");
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
+}
+
+/**
+ * A file tree as an answer may hold it: at most `maxNodes` entries and
+ * about `maxBytes` of JSON, the levels nearest the top first. Each path is
+ * its folder's path, a slash and its name, whatever the host's own notation.
+ */
+export function fitTree(nodes: FileNode[], limits: { maxNodes: number; maxBytes: number }): FileNode[] {
+  const kept = new Set<FileNode>();
+  let bytes = 2;
+  const queue: FileNode[] = [...nodes];
+  for (let i = 0; i < queue.length; i++) {
+    const node = queue[i];
+    // The entry, a comma, and the room its list of entries takes.
+    const cost = Buffer.byteLength(JSON.stringify({ ...node, children: undefined })) + 16;
+    if (kept.size >= limits.maxNodes || bytes + cost > limits.maxBytes) break;
+    kept.add(node);
+    bytes += cost;
+    if (node.children) queue.push(...node.children);
+  }
+  const level = (list: FileNode[], parent: string): FileNode[] =>
+    list
+      .filter((node) => kept.has(node))
+      .map((node) => {
+        const path = parent ? `${parent}/${node.name}` : node.name;
+        const { children, ...rest } = node;
+        return children ? { ...rest, path, children: level(children, path) } : { ...rest, path };
+      });
+  return level(nodes, "");
 }
 
 /** Of a log, the newest lines whose JSON fits in an answer (with room to spare). */
@@ -102,10 +210,28 @@ export function createHandlers(ctx: {
   host: Host;
   streams?: RunnerStreamsApi;
   autonomy?: AutonomyApi;
+  transfers?: RunnerTransfersApi;
 }): Handlers {
   const { host } = ctx;
   const c = host.containers;
   const streams = () => ctx.streams ?? refuse("This runner does not follow anything");
+  const transfers = () => ctx.transfers ?? refuse("This runner moves no files");
+
+  /** Something the panel sends, handed to `take`; let go of whatever `take` did with it. */
+  async function receiving<T>(
+    id: string,
+    options: { maxBytes: number; size?: number },
+    take: (stream: ReadableStream<Uint8Array>) => Promise<T>,
+  ): Promise<T> {
+    const incoming = transfers().receive(id, options);
+    try {
+      const result = await take(incoming.stream);
+      await incoming.done;
+      return result;
+    } finally {
+      incoming.abort?.();
+    }
+  }
 
   return {
     "node.version": async (a) => {
@@ -201,6 +327,9 @@ export function createHandlers(ctx: {
       await host.serverDir.ensure(args(a, ["server"]).server as never);
     },
     "serverDir.size": async (a) => host.serverDir.size(args(a, ["server"]).server as never),
+    "serverDir.remove": async (a) => {
+      await host.serverDir.remove(args(a, ["server"]).server as never);
+    },
 
     "textFiles.read": async (a) => {
       const o = args(a, ["server", "path"], ["options"]);
@@ -218,6 +347,69 @@ export function createHandlers(ctx: {
       const o = args(a, ["server", "query"]);
       return host.textFiles.find(o.server as never, o.query as never);
     },
+
+    "files.tree": async (a) =>
+      fitTree(await host.files.tree(args(a, ["server"]).server as never), {
+        maxNodes: FILE_TREE_MAX_NODES,
+        maxBytes: ANSWER_MAX_BYTES - 64 * 1024,
+      }),
+    "files.read": async (a) => {
+      const o = args(a, ["server", "path"]);
+      return host.files.read(o.server as never, o.path as string);
+    },
+    "files.write": async (a) => {
+      const o = args(a, ["server", "path", "content"]);
+      await host.files.write(o.server as never, o.path as string, o.content as string);
+    },
+    "files.remove": async (a) => {
+      const o = args(a, ["server", "path"]);
+      await host.files.remove(o.server as never, o.path as string);
+    },
+    "files.move": async (a) => {
+      const o = args(a, ["server", "from", "to"]);
+      await host.files.move(o.server as never, o.from as string, o.to as string);
+    },
+    "files.upload": async (a) => {
+      const o = args(a, ["server", "path", "transfer"], ["size"]);
+      const id = transfer(o.transfer);
+      // Written to a new file and put in place once all of it arrived whole.
+      await receiving(id, { maxBytes: uploadMaxBytes(), ...size(o.size) }, (stream) =>
+        host.files.uploadStream(o.server as never, o.path as string, stream),
+      );
+    },
+    "files.download": async (a) => {
+      const o = args(a, ["server", "path", "transfer"]);
+      const id = transfer(o.transfer);
+      const file = await host.files.download(o.server as never, o.path as string);
+      await transfers().send(id, atMost(file.stream, file.size), { maxBytes: TRANSFER_MAX_BYTES, size: file.size });
+    },
+    "files.downloadZip": async (a) => {
+      const o = args(a, ["server", "path", "transfer"]);
+      const id = transfer(o.transfer);
+      const zip = await host.files.downloadZip(o.server as never, o.path as string);
+      await transfers().send(id, zip.stream, { maxBytes: TRANSFER_MAX_BYTES });
+    },
+
+    "addons.list": async (a) => {
+      const o = args(a, ["server", "kind"]);
+      return (await host.addons.list(o.server as never, o.kind as never)).slice(0, ADDONS_MAX);
+    },
+    "addons.upload": async (a) => {
+      const o = args(a, ["server", "kind", "filename", "transfer"], ["size"]);
+      const id = transfer(o.transfer);
+      const bytes = await receiving(id, { maxBytes: UPLOAD_WHOLE_MAX_BYTES, ...size(o.size) }, (stream) =>
+        whole(stream, UPLOAD_WHOLE_MAX_BYTES),
+      );
+      return host.addons.upload(o.server as never, o.kind as never, o.filename as string, bytes);
+    },
+    "addons.remove": async (a) => {
+      const o = args(a, ["server", "kind", "filename"]);
+      await host.addons.remove(o.server as never, o.kind as never, o.filename as string);
+    },
+    "addons.setEnabled": async (a) => {
+      const o = args(a, ["server", "kind", "filename", "enabled"]);
+      await host.addons.setEnabled(o.server as never, o.kind as never, o.filename as string, o.enabled as boolean);
+    },
   };
 }
 
@@ -233,5 +425,20 @@ export function answerError(err: unknown): { code: string; message: string } {
   if (typeof code === "string" && CODE.test(code)) return { code, message };
   const status = (err as { statusCode?: unknown; cause?: { statusCode?: unknown } } | null) ?? {};
   if (status.statusCode === 404 || status.cause?.statusCode === 404) return { code: "CONTAINER_NOT_FOUND", message };
+  if (isUserMessage(err)) return { code: "HOST_MESSAGE", message };
   return { code: "FAILED", message };
+}
+
+/** Errors the host throws with a text meant for the user ("Cannot read a directory"). */
+const USER_MESSAGE_NAMES = new Set(["Error", "NotAPlainFileError"]);
+
+/**
+ * A message the host wrote for the user, as the panel shows one of its own
+ * host's (lib/api/errors.ts): a plain error that carries nothing of the
+ * system (no code, no errno, no system call, no status).
+ */
+function isUserMessage(err: unknown): boolean {
+  if (!(err instanceof Error) || !err.message || !USER_MESSAGE_NAMES.has(err.name)) return false;
+  const e = err as Error & Record<string, unknown>;
+  return e.code === undefined && e.errno === undefined && e.syscall === undefined && e.statusCode === undefined;
 }
