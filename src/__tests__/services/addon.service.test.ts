@@ -174,6 +174,25 @@ describe("the mods of a server", () => {
   });
 });
 
+describe("an add-on larger than the panel takes", () => {
+  it("is refused before it is read, and nothing is stored", async () => {
+    const { ADDON_MAX_BYTES } = await import("@/host/limits");
+    const s = await seedServer({});
+    let read = false;
+    const big = {
+      name: "big.jar",
+      size: ADDON_MAX_BYTES + 1,
+      arrayBuffer: async () => {
+        read = true;
+        return new ArrayBuffer(0);
+      },
+    } as unknown as File;
+    await expect(svc.uploadMod(s.id, big)).rejects.toMatchObject({ statusCode: 413 });
+    expect(read).toBe(false);
+    expect(await s.exists("mods/big.jar")).toBe(false);
+  });
+});
+
 describe("the plugins of a server", () => {
   it("are listed from, uploaded to and deleted from the plugins folder", async () => {
     const server = await seedServer({ "plugins/Essentials.jar": "e" });

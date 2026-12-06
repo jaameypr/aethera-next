@@ -1,5 +1,5 @@
 import { HostError } from "./errors";
-import { TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
+import { ADDON_MAX_BYTES, TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
 import { assertServerRef, isPlainName } from "./paths";
 import { IMAGE_MAX_LENGTH, isAllowedImage, isImageReference } from "./rules/images";
 import type {
@@ -337,6 +337,16 @@ function addonFilename(value: unknown): string {
   return value;
 }
 
+/**
+ * The kind and the name of an add-on that is to arrive, checked before
+ * anything of it does: a plain name that is not hidden (".disabled" is the
+ * folder of what is switched off), of a kind there is.
+ */
+export function checkAddonUpload(kind: unknown, filename: unknown): void {
+  addonKind(kind);
+  if (addonFilename(filename).startsWith(".")) refuse("Not the file name of an add-on");
+}
+
 function query(value: unknown): TextFileQuery {
   const q = plainObject(value, "A search");
   path(q.folder);
@@ -566,7 +576,7 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
           server(ref),
           addonKind(kind),
           addonFilename(filename),
-          data(bytes, UPLOAD_WHOLE_MAX_BYTES, "An add-on"),
+          data(bytes, ADDON_MAX_BYTES, "An add-on"),
         ),
       remove: async (ref, kind, filename) =>
         host.addons.remove(server(ref), addonKind(kind), addonFilename(filename)),

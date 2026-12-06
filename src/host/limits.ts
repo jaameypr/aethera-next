@@ -19,6 +19,12 @@ export const LOG_LINE_MAX_CHARS = 256 * 1024;
  */
 export const FILE_TREE_MAX_ENTRIES = 50_000;
 
+/**
+ * The largest add-on (a mod, a plugin, a datapack) the panel takes. It is
+ * held whole on its way to the server's folder, on the panel and on a node.
+ */
+export const ADDON_MAX_BYTES = 128 * 1024 * 1024;
+
 /** Add-ons one list holds at most, switched on and off together. */
 export const ADDONS_LIST_MAX = 10_000;
 

@@ -1,6 +1,6 @@
 import { HostError, errorCode } from "../errors";
-import { UPLOAD_WHOLE_MAX_BYTES } from "../guard";
-import { LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
+import { checkAddonUpload } from "../guard";
+import { ADDON_MAX_BYTES, LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
 import { withoutHostPaths } from "../paths";
 import { ANSWER_MAX_BYTES, isStreamId, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
 import { ADDONS_MAX, AETHERA_LABEL, FILE_TREE_MAX_NODES } from "../protocol/results";
@@ -397,8 +397,10 @@ export function createHandlers(ctx: {
     "addons.upload": async (a) => {
       const o = args(a, ["server", "kind", "filename", "transfer"], ["size"]);
       const id = transfer(o.transfer);
-      const bytes = await receiving(id, { maxBytes: UPLOAD_WHOLE_MAX_BYTES, ...size(o.size) }, (stream) =>
-        whole(stream, UPLOAD_WHOLE_MAX_BYTES),
+      // What it is to be, before anything of it arrives; and no more than the panel takes.
+      checkAddonUpload(o.kind, o.filename);
+      const bytes = await receiving(id, { maxBytes: ADDON_MAX_BYTES, ...size(o.size) }, (stream) =>
+        whole(stream, ADDON_MAX_BYTES),
       );
       return host.addons.upload(o.server as never, o.kind as never, o.filename as string, bytes);
     },

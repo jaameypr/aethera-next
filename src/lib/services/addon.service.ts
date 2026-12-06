@@ -4,6 +4,8 @@ import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { hostFor, serverRef } from "@/lib/hosts";
 import type { AddonFile, AddonKind } from "@/host/types";
+import { ADDON_MAX_BYTES } from "@/host/limits";
+import { HttpError } from "@/lib/api/errors";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -63,6 +65,9 @@ async function uploadAddon(
   file: File,
 ): Promise<AddonEntry> {
   const server = await requireStopped(serverId);
+  if (file.size > ADDON_MAX_BYTES) {
+    throw new HttpError(413, `An add-on may be at most ${ADDON_MAX_BYTES / 1024 / 1024} MB`);
+  }
   const data = new Uint8Array(await file.arrayBuffer());
   return toEntry(await hostFor(server).addons.upload(serverRef(server), kind, file.name, data));
 }

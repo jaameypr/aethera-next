@@ -6,6 +6,7 @@ import { createLocalHost } from "@/host/local";
 import { guardHost } from "@/host/guard";
 import { answerError, createHandlers, fitTree, type Handlers, type RunnerTransfersApi } from "@/host/runner/handlers";
 import type { FileNode, ServerRef } from "@/host/types";
+import { ADDON_MAX_BYTES } from "@/host/limits";
 
 // The file manager's, the add-ons' and the server folder's orders as the
 // runner carries them out, on a real folder behind the guard. The runner
@@ -280,12 +281,29 @@ describe("add-on orders", () => {
     expect((await readdir(path.join(s.dir, "mods"))).filter((n) => n !== ".disabled")).toEqual([]);
   });
 
-  it("take no add-on larger than one may be", async () => {
+  it("take no add-on larger than the panel takes", async () => {
     const s = await seed();
     const up = transferId();
     fromPanel.set(up, new Uint8Array([1]));
     await handlers["addons.upload"]({ server: s.server, kind: "mods", filename: "c.jar", transfer: up });
-    expect(received.at(-1)?.maxBytes).toBe(256 * 1024 * 1024);
+    expect(received.at(-1)?.maxBytes).toBe(ADDON_MAX_BYTES);
+    expect(ADDON_MAX_BYTES).toBeLessThan(256 * 1024 * 1024);
+  });
+
+  it.each([
+    ["a name that is not one", { kind: "mods", filename: "../x.jar" }],
+    ["a hidden name", { kind: "mods", filename: ".x.jar" }],
+    ["the folder of what is switched off", { kind: "mods", filename: ".disabled" }],
+    ["a kind that is not one", { kind: "../world", filename: "x.jar" }],
+  ])("refuse %s before anything of the add-on arrives", async (_what, upload) => {
+    const s = await seed();
+    const up = transferId();
+    fromPanel.set(up, new Uint8Array([1]));
+    const before = received.length;
+    expect(await refusal(handlers["addons.upload"]({ server: s.server, ...upload, transfer: up }))).toMatch(
+      /^(INVALID_NAME|REFUSED)$/,
+    );
+    expect(received.length).toBe(before);
   });
 
   it.each(["../x.jar", "mods/x.jar", "/x.jar", "..", ".hidden.jar"])("refuse the name %j", async (name) => {
