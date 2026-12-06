@@ -134,13 +134,23 @@ if ! command -v docker >/dev/null 2>&1; then
     0)
       say "Installing Docker..."
       curl -fsSL https://get.docker.com | sh || fail "Docker could not be installed."
-      if command -v systemctl >/dev/null 2>&1; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable --now docker >/dev/null 2>&1 || true
+      elif command -v service >/dev/null 2>&1; then
+        service docker start >/dev/null 2>&1 || true
+      fi
       ;;
     2) fail "Docker is not installed, and there is nobody to ask. Install Docker first, or add --yes to let this script install it." ;;
     *) fail "A node needs Docker. Install it, then run this command again." ;;
   esac
 fi
-docker info >/dev/null 2>&1 || fail "Docker does not answer. Is it running? (systemctl start docker)"
+# A Docker that was just started takes a moment before it answers.
+tries=0
+until docker info >/dev/null 2>&1; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || fail "Docker does not answer. Is it running? (systemctl start docker)"
+  sleep 1
+done
 
 if docker ps -a --format '{{.Names}} {{.Image}}' | grep -Eq '^aethera-app |ghcr\\.io/jaameypr/aethera-next'; then
   fail "This machine runs the Aethera panel. A node is a machine of its own: run this command on that machine."

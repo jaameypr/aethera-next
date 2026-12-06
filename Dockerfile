@@ -24,6 +24,13 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 
+# The runner image of this panel's version, pinned by digest
+# (registry/aethera-runner:<version>@sha256:<digest>). The workflows build the
+# runner image first and hand its digest in. Without it the panel cannot add
+# nodes, and says so.
+ARG AETHERA_RUNNER_IMAGE=
+ENV AETHERA_RUNNER_IMAGE=${AETHERA_RUNNER_IMAGE}
+
 RUN groupadd --system --gid 1001 nodejs && \
     useradd  --system --uid 1001 --gid nodejs nextjs
 

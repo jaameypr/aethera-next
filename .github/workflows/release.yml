@@ -43,6 +43,30 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
+      - name: Extract runner metadata
+        id: runner-meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/jaameypr/aethera-runner
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      # First the runner, of the same version: the panel is built with its
+      # digest, and its install script starts exactly that image on a node.
+      - name: Build and push multi-arch runner image
+        id: runner
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.runner
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.runner-meta.outputs.tags }}
+          labels: ${{ steps.runner-meta.outputs.labels }}
+
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v6
         with:
@@ -51,6 +75,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AETHERA_RUNNER_IMAGE=ghcr.io/jaameypr/aethera-runner:${{ steps.runner-meta.outputs.version }}@${{ steps.runner.outputs.digest }}
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

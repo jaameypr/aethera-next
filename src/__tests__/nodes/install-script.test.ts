@@ -43,7 +43,32 @@ describe.skipIf(!shell)("the install script, run", () => {
     stub("uname", 'case "$1" in -s) echo "${STUB_UNAME_S:-Linux}" ;; -m) echo "${STUB_UNAME_M:-x86_64}" ;; esac');
     stub("id", 'echo "${STUB_UID:-0}"');
     stub("sleep", "true");
-    stub("curl", 'echo "curl $*" >> "$STUB_DIR/docker.log"; exit 1');
+    // get.docker.com, when a test lets it: it "installs" a Docker that answers
+    // only after it was started, and only on the third question.
+    stub(
+      "curl",
+      [
+        'echo "curl $*" >> "$STUB_DIR/docker.log"',
+        'case "$*" in *get.docker.com*) [ -n "${STUB_GET_DOCKER:-}" ] || exit 1 ;; *) exit 1 ;; esac',
+        'echo "cp \\"$STUB_DIR/docker-late\\" \\"$STUB_DIR/bare/docker\\""',
+      ].join("\n"),
+    );
+    stub(
+      "docker-late",
+      [
+        'echo "docker $*" >> "$STUB_DIR/docker.log"',
+        'case "$1" in',
+        '  info) n=$(cat "$STUB_DIR/info-count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_DIR/info-count"',
+        '    [ -f "$STUB_DIR/started" ] && [ "$n" -ge 3 ] ;;',
+        '  volume) exit 1 ;;',
+        '  inspect) echo "running 0" ;;',
+        '  *) exit 0 ;;',
+        "esac",
+      ].join("\n"),
+      [dir],
+    );
+    // A machine without systemd: Docker's own init script starts it.
+    stub("service", 'echo "service $*" >> "$STUB_DIR/docker.log"; [ "$1 $2" = "docker start" ] && : > "$STUB_DIR/started"', [bare]);
     stub(
       "docker",
       [
@@ -59,7 +84,7 @@ describe.skipIf(!shell)("the install script, run", () => {
       [bin],
     );
     // A PATH without Docker, with what the script needs besides.
-    for (const tool of ["grep", "mkdir", "dirname", "basename"]) {
+    for (const tool of ["grep", "mkdir", "dirname", "basename", "sh", "cat", "cp"]) {
       const found = spawnSync("sh", ["-c", `command -v ${tool}`]).stdout.toString().trim();
       symlinkSync(found, path.join(bare, tool));
     }
@@ -123,6 +148,21 @@ describe.skipIf(!shell)("the install script, run", () => {
     expect(status).not.toBe(0);
     expect(out).toMatch(/nobody to ask/);
     expect(log()).not.toMatch(/curl/);
+  });
+
+  it("installs Docker when it may, starts it without systemd, and waits until it answers", () => {
+    try {
+      const { status, out } = run([...good(), "--yes"], { STUB_GET_DOCKER: "1" }, false);
+      expect(out).toMatch(/The runner runs/);
+      expect(status).toBe(0);
+      const lines = log().split("\n");
+      expect(lines).toContain("curl -fsSL https://get.docker.com");
+      expect(lines).toContain("service docker start");
+      expect(lines.filter((l) => l === "docker info").length).toBeGreaterThanOrEqual(3);
+      expect(lines.some((l) => l.startsWith("docker run -d"))).toBe(true);
+    } finally {
+      for (const f of ["bare/docker", "started", "info-count"]) rmSync(path.join(dir, f), { force: true });
+    }
   });
 
   it("enrolls with the token out of sight and starts the runner with no published port", () => {
