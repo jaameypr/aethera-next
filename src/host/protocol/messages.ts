@@ -13,15 +13,19 @@ import {
   parseBackupContents,
   parseBackupJobResult,
   parseBackupProgress,
+  parseChecksum,
   parseDeployed,
   parseFileRead,
   parseFileTree,
+  parseFolderListing,
   parseFoundTextFiles,
   parseInspection,
   parseLogEntries,
   parseLogLine,
   parseMetrics,
+  parsePlacedFolder,
   parsePortCheck,
+  parseReceivedFolder,
   parseRunningServers,
   parseSize,
   parseSummaries,
@@ -216,6 +220,24 @@ export const ORDER_TYPES = [
   "backups.receive",
   "backups.runJob",
   "backups.running",
+  /**
+   * A server's folder on its way to another node (a move): listed on both,
+   * sent from one and received on the other as a transfer each, put in place
+   * there, and set aside on the first. A move is named by its id, never by a
+   * path; what a move removes is only ever a folder of its own.
+   */
+  "transfer.listServer",
+  "transfer.sendServer",
+  "transfer.receiveServer",
+  "transfer.listReceived",
+  "transfer.placeReceived",
+  "transfer.withdrawPlaced",
+  "transfer.discardReceived",
+  "transfer.setAside",
+  "transfer.restoreAside",
+  "transfer.asideSize",
+  "transfer.removeAside",
+  "transfer.checksumArchive",
 ] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
 
@@ -234,6 +256,9 @@ export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
   "files.read": ANSWER_MAX_BYTES,
   "addons.list": 2 * 1024 * 1024,
   "backups.analyse": ANSWER_MAX_BYTES,
+  // A part for each of up to 512 entries at the top of a folder, a name of up to 255 characters each.
+  "transfer.listServer": 1024 * 1024,
+  "transfer.listReceived": 1024 * 1024,
 };
 
 export function answerMaxBytes(type: OrderType): number {
@@ -244,6 +269,7 @@ export function answerMaxBytes(type: OrderType): number {
 export const EVENT_TYPES: readonly string[] = ["container"];
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
 /**
  * How long the panel waits for the answer to an order: an image can take
@@ -279,6 +305,8 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "addons.upload":
     case "backups.send":
     case "backups.receive":
+    case "transfer.sendServer":
+    case "transfer.receiveServer":
       return TRANSFER_ORDER_TIMEOUT_MS;
     case "backups.runJob":
     case "backups.create":
@@ -289,6 +317,22 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "backups.remove":
     case "backups.size":
     case "backups.running":
+      return 2 * MINUTE;
+    // Every byte of a server's folder, or of an archive, is read.
+    case "transfer.listServer":
+    case "transfer.listReceived":
+    case "transfer.asideSize":
+    case "transfer.checksumArchive":
+      return 2 * HOUR;
+    // A folder of a move is removed, file by file.
+    case "transfer.withdrawPlaced":
+    case "transfer.discardReceived":
+    case "transfer.removeAside":
+      return 30 * MINUTE;
+    // A folder is renamed.
+    case "transfer.placeReceived":
+    case "transfer.setAside":
+    case "transfer.restoreAside":
       return 2 * MINUTE;
     default:
       return ORDER_TIMEOUT_MS;
@@ -667,6 +711,18 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.send": nothing,
   "backups.receive": parseBackupArchive,
   "backups.runJob": parseBackupJobResult,
+  "transfer.listServer": parseFolderListing,
+  "transfer.sendServer": nothing,
+  "transfer.receiveServer": parseReceivedFolder,
+  "transfer.listReceived": parseFolderListing,
+  "transfer.placeReceived": parsePlacedFolder,
+  "transfer.withdrawPlaced": nothing,
+  "transfer.discardReceived": nothing,
+  "transfer.setAside": nothing,
+  "transfer.restoreAside": nothing,
+  "transfer.asideSize": parseArchiveSize,
+  "transfer.removeAside": nothing,
+  "transfer.checksumArchive": parseChecksum,
 };
 
 // ---------------------------------------------------------------------------

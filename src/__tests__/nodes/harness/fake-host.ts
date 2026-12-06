@@ -213,6 +213,7 @@ export function fakeHost(name = "node") {
     },
     addons: {} as Host["addons"],
     backups: {} as Host["backups"],
+    transfer: {} as Host["transfer"],
     system: {
       ping: async () => {},
       uptimeSeconds: async () => uptime,

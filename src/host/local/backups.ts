@@ -83,6 +83,17 @@ async function assertRoomFor(dir: string, size: number): Promise<void> {
 const OUTSIDE_BACKUPS = "Access denied: path is outside the backup directory";
 const OUTSIDE_IMPORTS = "Import source is outside the import directory";
 
+/**
+ * Where the archive at `location` is on disk, in the backup directory
+ * `backupDir`. Refuses what is not a file inside it.
+ */
+export function locateArchive(backupDir: string, location: string): string {
+  const root = path.resolve(backupDir);
+  const resolved = resolveInside(root, location, OUTSIDE_BACKUPS);
+  if (resolved === root) throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_BACKUPS);
+  return resolved;
+}
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // The host's backups
@@ -94,10 +105,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
 
   /** Where an archive is on disk. Refuses what is not a file inside the backup directory. */
   function locate(location: string): string {
-    const root = backupDir();
-    const resolved = resolveInside(root, location, OUTSIDE_BACKUPS);
-    if (resolved === root) throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_BACKUPS);
-    return resolved;
+    return locateArchive(backupDir(), location);
   }
 
   /** A location has forward slashes, whatever the system's separator is. */

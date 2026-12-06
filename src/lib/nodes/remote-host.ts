@@ -15,6 +15,7 @@ import type {
   ContainerSummary,
   DeployedContainer,
   FileNode,
+  FolderListing,
   FoundTextFile,
   Host,
   HostCapacity,
@@ -166,6 +167,15 @@ export function archivePurpose(
     ...(serverId !== undefined ? { serverId } : {}),
     ...(by?.userId !== undefined ? { userId: by.userId } : {}),
   };
+}
+
+/**
+ * What a transfer of a server's folder to a node is (a move): the panel's
+ * own work, or a user's upload, counted for who started it.
+ */
+export function movePurpose(by: TransferFor | undefined): TransferPurpose {
+  if (by?.panelWork) return { kind: "panel" };
+  return { kind: "user-upload", ...(by?.userId !== undefined ? { userId: by.userId } : {}) };
 }
 
 /**
@@ -458,6 +468,33 @@ export function createRemoteHost(nodeId: string): Host {
           void over.then(() => clearTimeout(late));
         }
       },
+    },
+
+    transfer: {
+      listServer: (server) => call<FolderListing>("transfer.listServer", { server: ref(server) }),
+      // The node sends the folder as it reads it: its size is not known before.
+      sendServer: (server, by) => receiving("transfer.sendServer", server, {}, by),
+      receiveServer: async (moveId, stream, options) => {
+        if (!isOnline(nodeId)) {
+          await stream.cancel().catch(() => {});
+          throw unreachable();
+        }
+        const expect = { entries: options.expect.entries, bytes: options.expect.bytes };
+        // Only the transfer's id: the runner takes no size for a folder.
+        return sendForOrder(nodeId, stream, movePurpose(options.by), (t) =>
+          call<{ entries: number; bytes: number }>("transfer.receiveServer", { moveId, expect, transfer: t.transfer }),
+        );
+      },
+      listReceived: (moveId) => call<FolderListing>("transfer.listReceived", { moveId }),
+      placeReceived: (moveId, server) =>
+        call<{ movedAside: string | null }>("transfer.placeReceived", { moveId, server: ref(server) }),
+      withdrawPlaced: (moveId, server) => call<void>("transfer.withdrawPlaced", { moveId, server: ref(server) }),
+      discardReceived: (moveId) => call<void>("transfer.discardReceived", { moveId }),
+      setAside: (moveId, folder) => call<void>("transfer.setAside", { moveId, folder }),
+      restoreAside: (moveId, folder) => call<void>("transfer.restoreAside", { moveId, folder }),
+      asideSize: (moveId) => call<number | null>("transfer.asideSize", { moveId }),
+      removeAside: (moveId) => call<void>("transfer.removeAside", { moveId }),
+      checksumArchive: (location) => call<{ size: number; sha256: string }>("transfer.checksumArchive", { location }),
     },
 
     system: {
