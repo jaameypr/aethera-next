@@ -5,6 +5,7 @@ import {
   HEARTBEAT_EVERY_MS,
   parseSessionRequest,
   SESSION_RENEW_MS,
+  SESSION_TTL_MS,
   statement,
 } from "@/host/protocol/messages";
 import { activeNodeKey, renewingNode, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
@@ -37,12 +38,18 @@ export const POST = runnerRoute(async (req) => {
   if (!verifyBytes(key, signed, request.signature)) throw refused();
   if (!spendChallenge(request.challenge)) throw refused();
 
-  const { token, expiresAt } = openSession(request.nodeId, key);
+  const { token } = openSession(request.nodeId, key);
   // Online only once the runner calls with the session (heartbeat, channel).
   await connectDB();
   await NodeModel.updateOne(
     { _id: request.nodeId, state: "active" },
     { $set: { runnerVersion: request.runnerVersion } },
   );
-  return runnerJson({ token, expiresAt, renewInMs: SESSION_RENEW_MS, heartbeatMs: HEARTBEAT_EVERY_MS });
+  // How long, not until when: the runner's clock need not be the panel's.
+  return runnerJson({
+    token,
+    expiresInMs: SESSION_TTL_MS,
+    renewInMs: SESSION_RENEW_MS,
+    heartbeatMs: HEARTBEAT_EVERY_MS,
+  });
 });

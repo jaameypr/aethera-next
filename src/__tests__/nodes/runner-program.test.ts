@@ -272,6 +272,29 @@ describe("running", () => {
   });
 });
 
+describe("a runner whose clock is not the panel's", () => {
+  it.each([
+    ["10 minutes ahead", -10 * 60_000],
+    ["10 minutes behind", 10 * 60_000],
+  ])("connects and stays when its clock runs %s", async (_what, panelAhead) => {
+    // The panel's times as a runner sees them when the clocks differ:
+    // every point in time the panel names is off by the difference.
+    between = async (url, _init, pass) => {
+      const res = await pass();
+      if (url.pathname !== "/api/runner/session" || !res.ok) return res;
+      const body = (await res.json()) as Record<string, unknown>;
+      if (typeof body.expiresAt === "number") body.expiresAt += panelAhead;
+      return json(body, 200);
+    };
+    const nodeId = await enrolled();
+    start({ renewMs: 150 });
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 5_000)).resolves.toBeTruthy();
+    await new Promise((r) => setTimeout(r, 600));
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 5_000)).resolves.toBeTruthy();
+    expect(logs.filter((l) => /ran out|lost/i.test(l))).toEqual([]);
+  });
+});
+
 describe("renewing the session", () => {
   it("renews with the session it holds, and keeps it while renewals fail", async () => {
     const nodeId = await enrolled();

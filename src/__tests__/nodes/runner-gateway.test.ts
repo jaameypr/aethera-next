@@ -327,6 +327,20 @@ describe("sessions", () => {
     expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
   });
 
+  it("tells the runner how long its session lasts, not when by the panel's clock", async () => {
+    const { key, nodeId } = await enrolled();
+    const c = await (await call(routes.challenge, "/api/runner/session/challenge", { nodeId })).json();
+    const s = await call(routes.session, "/api/runner/session", {
+      nodeId,
+      challenge: c.challenge,
+      signature: signBytes(key.privateKeyPem, statement("session", nodeId, c.challenge, c.generation)),
+      runnerVersion: "1.0.0",
+    });
+    const body = await s.json();
+    expect(body).toMatchObject({ expiresInMs: 5 * 60_000, renewInMs: 2 * 60_000 });
+    expect(body).not.toHaveProperty("expiresAt");
+  });
+
   it("refuses a challenge signed by another key", async () => {
     const { nodeId } = await enrolled();
     const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });

@@ -110,9 +110,16 @@ export class Backoff {
   }
 }
 
+/**
+ * The runner's own clock for its sessions: monotonic, never compared with a
+ * time the panel names, since the two machines' clocks may differ.
+ */
+const monotonic = () => performance.now();
+
 interface OpenSession {
   token: string;
-  expiresAt: number;
+  /** When it runs out, on the runner's monotonic clock. */
+  deadline: number;
 }
 
 export async function runRunner(options: {
@@ -149,6 +156,7 @@ export async function runRunner(options: {
    * counts as this node's.
    */
   async function openSession(renew = false): Promise<OpenSession> {
+    const asked = monotonic();
     const c = (await client.json(RUNNER_ROUTES.challenge, { nodeId: state.nodeId }, { auth: renew, signal })) as {
       challenge?: unknown;
       generation?: unknown;
@@ -181,11 +189,13 @@ export async function runRunner(options: {
         runnerVersion: RUNNER_VERSION,
       },
       { auth: renew, signal },
-    )) as { token?: unknown; expiresAt?: unknown };
-    if (typeof s.token !== "string" || !Number.isSafeInteger(s.expiresAt)) {
+    )) as { token?: unknown; expiresInMs?: unknown };
+    const lasts = s.expiresInMs;
+    if (typeof s.token !== "string" || !Number.isSafeInteger(lasts) || (lasts as number) < 1 || (lasts as number) > 3600_000) {
       throw new Error("The panel's session is not well-formed");
     }
-    return { token: s.token, expiresAt: s.expiresAt as number };
+    // Counted from when the runner asked, so it never outlasts the panel's.
+    return { token: s.token, deadline: asked + (lasts as number) };
   }
 
   async function send(answer: Answer, conn: AbortSignal, lost: (err: unknown) => void): Promise<void> {
@@ -225,7 +235,7 @@ export async function runRunner(options: {
     let expiry: ReturnType<typeof setTimeout> | undefined;
     const runsOutAt = (s: OpenSession) => {
       clearTimeout(expiry);
-      expiry = setTimeout(() => lost(new Error("The session ran out")), Math.max(0, s.expiresAt - Date.now()));
+      expiry = setTimeout(() => lost(new Error("The session ran out")), Math.max(0, s.deadline - monotonic()));
     };
     runsOutAt(current);
 
@@ -266,7 +276,7 @@ export async function runRunner(options: {
     try {
       let after = 0;
       while (!conn.signal.aborted) {
-        if (Date.now() >= current.expiresAt) throw new Error("The session ran out");
+        if (monotonic() >= current.deadline) throw new Error("The session ran out");
         if (mode === "stream") {
           const headers = new AbortController();
           const headerTimer = setTimeout(() => headers.abort(), t.readTimeoutMs);
