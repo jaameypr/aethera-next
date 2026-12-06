@@ -233,6 +233,36 @@ describe("placing a server", () => {
   });
 });
 
+describe("a server whose node was revoked", () => {
+  it("is deleted from the panel, its container left on that machine, and the log says so", async () => {
+    const nodeId = await node("berlin");
+    const made = await servers.createServer("proj", input({ host: nodeId }), OWNER.toString());
+    const containerId = "c".repeat(64);
+    await ServerModel.updateOne({ _id: made._id }, { $set: { containerId } });
+    await NodeModel.updateOne({ _id: nodeId }, { $set: { state: "revoked" } });
+    presence.forgetAll();
+    channel.orders.length = 0;
+
+    await servers.deleteServer(made._id.toString(), OWNER.toString());
+
+    expect(await ServerModel.findById(made._id).lean()).toBeNull();
+    expect(channel.orders).toEqual([]);
+    const log = await ProjectLogModel.findOne({ action: "SERVER_DELETED" }).lean();
+    expect(log?.details).toMatchObject({ containerLeft: containerId, reason: "The node was removed" });
+  });
+
+  it("of a node that is only away now is not deleted, so its container is not left unseen", async () => {
+    const nodeId = await node("berlin");
+    const made = await servers.createServer("proj", input({ host: nodeId }), OWNER.toString());
+    await ServerModel.updateOne({ _id: made._id }, { $set: { containerId: "c".repeat(64) } });
+    presence.forgetAll();
+    await expect(servers.deleteServer(made._id.toString(), OWNER.toString())).rejects.toMatchObject({
+      code: "HOST_UNREACHABLE",
+    });
+    expect(await ServerModel.findById(made._id).lean()).not.toBeNull();
+  });
+});
+
 describe("the image of a server", () => {
   afterEach(() => {
     delete process.env.AETHERA_ALLOWED_IMAGES;

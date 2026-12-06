@@ -59,6 +59,8 @@ interface ServerPlain {
   /** The node the server is on; none for this machine. */
   node?: { name: string } | null;
   hostReachable?: boolean;
+  /** The node was revoked: the server can only be deleted. */
+  hostRemoved?: boolean;
 }
 
 interface Props {
@@ -200,7 +202,20 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
       </TabsList>
 
       <div className="min-w-0">
-        {live.hostReachable === false && (
+        {server.hostRemoved ? (
+          <div
+            role="alert"
+            className="mb-4 flex gap-3 rounded-lg border border-destructive/40 bg-destructive-muted p-3 text-sm"
+          >
+            <ServerOff className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
+            <div className="min-w-0">
+              <p className="font-medium text-foreground">
+                {t("servers.hosts.removedTitle", { name: server.node?.name ?? "" })}
+              </p>
+              <p className="text-muted-foreground">{t("servers.hosts.removedDesc")}</p>
+            </div>
+          </div>
+        ) : live.hostReachable === false && (
           <div
             role="alert"
             className="mb-4 flex gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"

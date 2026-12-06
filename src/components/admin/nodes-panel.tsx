@@ -539,6 +539,11 @@ export function NodesPanel({
             <DialogTitle>{t("admin.nodes.revokeTitle", { name: revoking?.name ?? "" })}</DialogTitle>
             <DialogDescription>{t("admin.nodes.revokeDesc")}</DialogDescription>
           </DialogHeader>
+          {(revoking?.serverCount ?? 0) > 0 && (
+            <p className="rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm text-foreground">
+              {t("admin.nodes.revokeServers", { count: String(revoking?.serverCount ?? 0) })}
+            </p>
+          )}
           {armed && (
             <div className="flex animate-shake items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-sm text-destructive">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

@@ -302,6 +302,8 @@ export const en = {
       revokeDesc:
         "Its runner is cut off at once and can never connect with its key again. To use the machine again, add it as a new node.",
       revokeArmed: "This cannot be undone.",
+      revokeServers:
+        "Servers on this node: {count}. They stay in the panel, marked as on a removed node, and can only be deleted; deleting one removes it from the panel only. Their containers stay on that machine as they are until they are removed there.",
       revokedToast: "Node {name} revoked",
       cancel: "Cancel",
       close: "Close",
@@ -567,6 +569,9 @@ export const en = {
       unreachableDesc:
         "The server keeps the state it last had. Its actions come back as soon as the node connects again.",
       unreachableBadge: "Node unreachable",
+      removedTitle: "Node {name} was removed",
+      removedDesc:
+        "The node was revoked: this server cannot be started or changed any more. Deleting it removes it from the panel only; its container stays on that machine until it is removed there.",
       noAction: "Not available while the node cannot be reached",
     },
     tabs: {

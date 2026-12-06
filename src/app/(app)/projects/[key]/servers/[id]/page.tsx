@@ -79,6 +79,7 @@ export default async function ServerDetailPage({ params }: Props) {
     access: resolvedAccess,
     node: node ? { name: node.name } : null,
     hostReachable: node ? node.reachable : true,
+    hostRemoved: node ? node.removed : false,
   };
 
   return (

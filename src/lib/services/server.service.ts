@@ -12,7 +12,7 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
-import { fingerprintDataDir, getLocalHost, hostFor, panelStore, serverRef } from "@/lib/hosts";
+import { fingerprintDataDir, getLocalHost, hostFor, isLocalHost, panelStore, serverRef } from "@/lib/hosts";
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
@@ -33,7 +33,7 @@ import {
 import { badRequest, HttpError, VersionUpdateAvailableError } from "@/lib/api/errors";
 import { DEFAULT_SERVER_IMAGE, isAllowedImage, parseAllowedImages } from "@/host/rules/images";
 import { assertBackupsHere, assertHostReachable, isHostReachable, NOT_ON_NODE_YET } from "@/lib/nodes/server-guards";
-import { placementFor } from "@/lib/nodes/node.service";
+import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
 import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-check.service";
@@ -438,7 +438,16 @@ export async function deleteServer(
 
   // Whatever the status says: a server that was stopped but not removed still
   // has a container, and it would be left behind holding the server's name.
-  if (server.containerId) {
+  // On a node that was revoked it is out of reach for good: the record goes,
+  // the container stays on that machine, and the log says so.
+  let containerLeft: string | null = null;
+  if (server.containerId && !isLocalHost(server) && (await isRemovedNode(String(server.host)))) {
+    containerLeft = server.containerId;
+    console.warn(
+      `[server] Deleting server ${serverId}: its node ${server.host} was removed; ` +
+        `its container ${containerLeft} stays on that machine`,
+    );
+  } else if (server.containerId) {
     const host = hostFor(server);
     // A host that cannot be asked stops the delete here: the container would
     // stay behind unseen, holding the server's name and port.
@@ -454,6 +463,7 @@ export async function deleteServer(
     serverId: server._id.toString(),
     name: server.name,
     identifier: server.identifier,
+    ...(containerLeft ? { containerLeft, reason: "The node was removed" } : {}),
   });
 
   await ServerModel.findByIdAndDelete(serverId);

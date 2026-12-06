@@ -60,6 +60,31 @@ describe("the tabs of a server", () => {
     expect(tabs()).toEqual(expect.arrayContaining(["Files", "Mods/Plugins", "Backups", "Players", "Console", "Logs"]));
   });
 
+  it("of a node that was revoked say the node was removed, not that it cannot be reached", () => {
+    render(
+      <ServerDetailTabs
+        server={{ ...SERVER, node: { name: "berlin" }, hostReachable: false, hostRemoved: true }}
+        projectKey="proj"
+        isOwner
+        userPermissions={[]}
+      />,
+    );
+    expect(screen.getByText("Node berlin was removed")).toBeTruthy();
+    expect(screen.queryByText(/cannot be reached/)).toBeNull();
+  });
+
+  it("of a node that is away say it cannot be reached", () => {
+    render(
+      <ServerDetailTabs
+        server={{ ...SERVER, node: { name: "berlin" }, hostReachable: false }}
+        projectKey="proj"
+        isOwner
+        userPermissions={[]}
+      />,
+    );
+    expect(screen.getByText("Node berlin cannot be reached")).toBeTruthy();
+  });
+
   it("on a node leave out files, add-ons, backups and players, and keep the rest", () => {
     render(
       <ServerDetailTabs

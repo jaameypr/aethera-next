@@ -510,6 +510,20 @@ export interface ServerHostView {
   name: string;
   address: string | null;
   reachable: boolean;
+  /** Revoked, or no longer known to the panel: it never comes back. */
+  removed: boolean;
+}
+
+/**
+ * Whether a node is gone for good: revoked, or the panel has no record of
+ * it. Its servers can only be deleted, and their containers stay on that
+ * machine, out of the panel's reach.
+ */
+export async function isRemovedNode(nodeId: string): Promise<boolean> {
+  if (!mongoose.Types.ObjectId.isValid(nodeId)) return true;
+  await connectDB();
+  const node = await NodeModel.findById(nodeId).select("state").lean<Pick<INode, "state">>();
+  return !node || node.state === "revoked";
 }
 
 /** The nodes among these hosts ("local", none, or a node's id), by id. */
@@ -521,9 +535,17 @@ export async function nodeViews(hostIds: (string | null | undefined)[]): Promise
   const docs = await NodeModel.find({ _id: { $in: ids } }).select("name address state").lean<INode[]>();
   for (const n of docs) {
     const id = n._id.toString();
-    views.set(id, { id, name: n.name, address: n.address ?? null, reachable: n.state === "active" && isOnline(id) });
+    views.set(id, {
+      id,
+      name: n.name,
+      address: n.address ?? null,
+      reachable: n.state === "active" && isOnline(id),
+      removed: n.state === "revoked",
+    });
   }
   // A node the panel no longer has a record of: shown, never reachable.
-  for (const id of ids) if (!views.has(id)) views.set(id, { id, name: id.slice(-6), address: null, reachable: false });
+  for (const id of ids) {
+    if (!views.has(id)) views.set(id, { id, name: id.slice(-6), address: null, reachable: false, removed: true });
+  }
   return views;
 }

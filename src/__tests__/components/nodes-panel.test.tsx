@@ -131,6 +131,15 @@ describe("adding a node", () => {
 });
 
 describe("revoking a node", () => {
+  it("says how many servers are on the node and what becomes of them, before it revokes", () => {
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[{ ...NODE, serverCount: 3 }]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: /Revoke berlin/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/Servers on this node: 3\./)).toBeTruthy();
+    expect(within(dialog).getByText(/can only be deleted/)).toBeTruthy();
+    expect(within(dialog).getByText(/containers stay on that machine/)).toBeTruthy();
+  });
+
   it("asks twice before it revokes", async () => {
     routes["POST /api/nodes/65f0000000000000000000a1/revoke"] = () => ({ status: 200, body: { ok: true } });
     render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);

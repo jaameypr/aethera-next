@@ -305,6 +305,8 @@ export const de = {
       revokeDesc:
         "Sein Runner wird sofort getrennt und kann sich mit seinem Schlüssel nie wieder verbinden. Um die Maschine wieder zu nutzen, füge sie als neuen Node hinzu.",
       revokeArmed: "Das lässt sich nicht rückgängig machen.",
+      revokeServers:
+        "Server auf diesem Node: {count}. Sie bleiben im Panel, als Server eines entfernten Nodes markiert, und können nur noch gelöscht werden; Löschen entfernt sie nur aus dem Panel. Ihre Container bleiben unverändert auf der Maschine, bis sie dort entfernt werden.",
       revokedToast: "Node {name} gesperrt",
       cancel: "Abbrechen",
       close: "Schließen",
@@ -571,6 +573,9 @@ export const de = {
       unreachableDesc:
         "Der Server behält den Zustand, den er zuletzt hatte. Seine Aktionen kommen zurück, sobald sich der Node wieder verbindet.",
       unreachableBadge: "Node nicht erreichbar",
+      removedTitle: "Node {name} wurde entfernt",
+      removedDesc:
+        "Der Node wurde gesperrt: Dieser Server kann nicht mehr gestartet oder geändert werden. Löschen entfernt ihn nur aus dem Panel; sein Container bleibt auf jener Maschine, bis er dort entfernt wird.",
       noAction: "Nicht möglich, solange der Node nicht erreichbar ist",
     },
     tabs: {
