@@ -1,0 +1,123 @@
+import https from "node:https";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { NextRequest } from "next/server";
+
+/**
+ * The panel's real route handlers for runners (and the install script),
+ * served over https by the test process, so a runner on a stand-in machine
+ * talks to them as it would to a panel. Stop and start again is a panel
+ * restart, as far as the network can tell.
+ */
+
+type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
+
+interface Route {
+  method: string;
+  pattern: RegExp;
+  keys: string[];
+  handler: Handler;
+}
+
+export async function runnerRoutes(): Promise<Route[]> {
+  const routes: Route[] = [];
+  const add = (method: string, pathname: string, handler: Handler) => {
+    const keys: string[] = [];
+    const pattern = new RegExp(
+      `^${pathname.replace(/\[(\w+)\]/g, (_m, key: string) => {
+        keys.push(key);
+        return "([^/]+)";
+      })}$`,
+    );
+    routes.push({ method, pattern, keys, handler });
+  };
+  for (const name of ["enroll", "session/challenge", "session", "channel", "orders", "heartbeat", "answer", "events"]) {
+    add("POST", `/api/runner/${name}`, (await import(`@/app/api/runner/${name}/route`)).POST as Handler);
+  }
+  const bulk = await import("@/app/api/runner/bulk/[transfer]/[index]/route");
+  add("PUT", "/api/runner/bulk/[transfer]/[index]", bulk.PUT as unknown as Handler);
+  add("GET", "/api/runner/bulk/[transfer]/[index]", bulk.GET as unknown as Handler);
+  const script = await import("@/app/api/nodes/install.sh/route");
+  add("GET", "/api/nodes/install.sh", script.GET as unknown as Handler);
+  return routes;
+}
+
+export class TestPanel {
+  private server: https.Server | null = null;
+  readonly requests: string[] = [];
+
+  constructor(
+    private readonly options: { host: string; port: number; cert: string; key: string; routes: Route[] },
+  ) {}
+
+  async start(): Promise<void> {
+    const server = https.createServer({ cert: this.options.cert, key: this.options.key }, (req, res) => {
+      void this.serve(req, res);
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(this.options.port, this.options.host, () => resolve());
+    });
+    this.server = server;
+  }
+
+  /** Every connection cut at once, as when the panel's process ends. */
+  async stop(): Promise<void> {
+    const server = this.server;
+    if (!server) return;
+    this.server = null;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", `https://${req.headers.host ?? "panel"}`);
+    this.requests.push(`${req.method} ${url.pathname}`);
+    const route = this.options.routes.find((r) => r.method === req.method && r.pattern.test(url.pathname));
+    if (!route) {
+      res.writeHead(404).end();
+      return;
+    }
+    const match = route.pattern.exec(url.pathname)!;
+    const params = Object.fromEntries(route.keys.map((key, i) => [key, decodeURIComponent(match[i + 1])]));
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(req.headers)) {
+      if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+    }
+    // What Next puts there: the caller's address.
+    headers.set("x-forwarded-for", req.socket.remoteAddress ?? "");
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    let response: Response;
+    try {
+      response = await route.handler(
+        new NextRequest(url, {
+          method: req.method,
+          headers,
+          ...(hasBody ? { body: Readable.toWeb(req) as ReadableStream, duplex: "half" } : {}),
+        } as never),
+        { params: Promise.resolve(params) },
+      );
+    } catch (err) {
+      res.writeHead(500).end(String(err));
+      return;
+    }
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    if (!response.body) {
+      res.end();
+      return;
+    }
+    res.flushHeaders();
+    const reader = response.body.getReader();
+    res.on("close", () => void reader.cancel().catch(() => {}));
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(value);
+      }
+    } catch {
+      // the connection went away
+    }
+    res.end();
+  }
+}

@@ -7,7 +7,7 @@ import { installScript } from "@/lib/nodes/install-script";
 
 // The install script, run by `sh` with uname, id and docker stood in for:
 // what it refuses, and what it asks Docker to do. The real thing on a fresh
-// Debian and Ubuntu is tried by the node harness (scripts/nodes-harness).
+// Debian and Ubuntu: install-distros.docker.test.ts, on the node harness.
 
 const IMAGE = `ghcr.io/jaameypr/aethera-runner:1.2.3@sha256:${"b".repeat(64)}`;
 const TOKEN = "A".repeat(43);
