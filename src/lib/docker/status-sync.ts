@@ -5,6 +5,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { isContainerNotFound } from "@/host/errors";
 import { getLocalHost, hostFor, LOCAL_HOST_ID, onHost, type Host } from "@/lib/hosts";
 import { isLifecycleOpActive } from "@/lib/docker/lifecycle-ops";
+import { isHostReachable } from "@/lib/nodes/server-guards";
 import {
   reconcileStatus,
   type ContainerObservation,
@@ -74,6 +75,10 @@ async function reconcileServer(server: IServer): Promise<ContainerObservation> {
 
   // The running operation owns the status; no need to ask Docker.
   if (isLifecycleOpActive(serverId)) return { kind: "unavailable" };
+
+  // A node that cannot be reached says nothing about its servers: they keep
+  // the status they had until it connects again (and is compared whole).
+  if (!isHostReachable(server)) return { kind: "unavailable" };
 
   let host: Host;
   try {

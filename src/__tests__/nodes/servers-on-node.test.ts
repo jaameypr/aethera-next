@@ -525,6 +525,21 @@ describe("a server whose node is offline", () => {
     expect(outbox.pendingCount(node.nodeId)).toBe(0);
   });
 
+  it("keeps its stored status through the panel's sync", async () => {
+    const node = await enrolledNode("node-a");
+    const withContainer = await addServer({ host: node.nodeId, status: "running", containerId: "a".repeat(64) });
+    const starting = await addServer({ host: node.nodeId, status: "starting" });
+    const sync = await import("@/lib/docker/status-sync");
+    await sync.syncAllServerStatuses();
+    await sync.syncServerStatus(withContainer._id.toString());
+    expect(await ServerModel.findById(withContainer._id).lean()).toMatchObject({
+      status: "running",
+      containerId: "a".repeat(64),
+    });
+    expect((await ServerModel.findById(starting._id).lean())?.status).toBe("starting");
+    expect(outbox.pendingCount(node.nodeId)).toBe(0);
+  });
+
   it("is not started by the panel's own boot start", async () => {
     const node = await enrolledNode("node-a");
     await addServer({ host: node.nodeId, startOnBoot: true, status: "stopped" });
