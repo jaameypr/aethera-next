@@ -103,7 +103,8 @@ function fromOrder(err: unknown): Error {
  */
 function downloadName(relative: string, server: ServerRef): string {
   const name = posix.basename(posix.normalize(relative.replace(/\\/g, "/")));
-  return name && name !== "." && name !== ".." && name !== "/" ? name : server.identifier;
+  // The whole folder is named after the server's folder, as on this machine.
+  return name && name !== "." && name !== ".." && name !== "/" ? name : `${server.projectKey}-${server.identifier}`;
 }
 
 export function createRemoteHost(nodeId: string): Host {

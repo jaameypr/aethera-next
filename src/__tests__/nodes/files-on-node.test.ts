@@ -367,8 +367,9 @@ describe("the file manager of a server on a node", () => {
     const bytes = await bytesOf(zip.stream);
     expect(bytes.subarray(0, 2).toString()).toBe("PK");
     expect(bytes.includes(Buffer.from("b.toml"))).toBe(true);
+    // The whole folder is named as on this machine: after the server's folder.
     const all = await host.files.downloadZip(ref, ".");
-    expect(all.filename).toBe(`${ref.identifier}.zip`);
+    expect(all.filename).toBe(`${ref.projectKey}-${ref.identifier}.zip`);
     await bytesOf(all.stream);
   });
 
