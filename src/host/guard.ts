@@ -1,6 +1,5 @@
 import { HostError } from "./errors";
-import { TEXT_FILE_MAX_BYTES } from "./limits";
-import { CONTAINER_PREFIX_MC } from "./container-spec";
+import { TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
 import { assertServerRef, isPlainName } from "./paths";
 import type {
   AddonKind,
@@ -120,6 +119,35 @@ function server(ref: unknown): ServerRef {
     if (part.length > 64) throw new HostError("INVALID_SERVER_REF", "Not a valid server reference");
   }
   return ref;
+}
+
+/** A server whose id names a folder of its own (its backups): 24 hex characters. */
+function serverWithId(ref: unknown): ServerRef {
+  const checked = server(ref);
+  if (!SERVER_ID.test(checked.id)) refuse("Not a server id");
+  return checked;
+}
+
+/**
+ * The stream, passed on until it has brought more than an upload may hold
+ * (AETHERA_MAX_UPLOAD_BYTES); then it fails with TOO_LARGE.
+ */
+function capped(stream: unknown): ReadableStream<Uint8Array> {
+  if (!(stream instanceof ReadableStream)) refuse("Not a stream");
+  const max = uploadMaxBytes();
+  let seen = 0;
+  return (stream as ReadableStream<Uint8Array>).pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        seen += chunk.byteLength;
+        if (seen > max) {
+          controller.error(new HostError("TOO_LARGE", `An upload holds at most ${max} bytes`));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
 }
 
 function path(value: unknown): string {
@@ -334,7 +362,7 @@ function textOptions(value: unknown): { maxBytes?: number } | undefined {
 function job(value: unknown): BackupJob {
   const j = plainObject(value, "A backup job");
   if (j.type === "backup:create") {
-    server(j.server);
+    serverWithId(j.server);
     archiveFilename(j.filename);
     components(j.components);
   } else if (j.type === "backup:restore") {
@@ -384,10 +412,13 @@ export function guardHost(host: Host): Host {
         const checked = removal(how);
         return c.remove(await serverContainer(id), checked);
       },
-      // Only the servers' containers: what else runs on the host is not the caller's to see.
+      // Only the servers' containers, by their labels as everywhere else: what
+      // else runs on the host is not the caller's to see.
       list: async (options) => {
         if (options !== undefined) optionalBoolean(plainObject(options, "The options").all, "All");
-        return (await c.list(options)).filter((one) => one.name.startsWith(CONTAINER_PREFIX_MC));
+        const all = await c.list(options);
+        const labels = await Promise.all(all.map((one) => c.inspect(one.id).catch(() => null)));
+        return all.filter((_one, i) => isServerContainer(labels[i]?.labels));
       },
       listRunningServers: async () =>
         (await c.listRunningServers()).filter((one) => isServerContainer(one.labels)),
@@ -459,12 +490,7 @@ export function guardHost(host: Host): Host {
       remove: async (ref, p) => host.files.remove(server(ref), path(p)),
       upload: async (ref, p, bytes) =>
         host.files.upload(server(ref), path(p), data(bytes, UPLOAD_WHOLE_MAX_BYTES, "A file")),
-      uploadStream: async (ref, p, stream) => {
-        server(ref);
-        path(p);
-        if (!(stream instanceof ReadableStream)) refuse("Not a stream");
-        return host.files.uploadStream(ref, p, stream);
-      },
+      uploadStream: async (ref, p, stream) => host.files.uploadStream(server(ref), path(p), capped(stream)),
       move: async (ref, from, to) => host.files.move(server(ref), path(from), path(to)),
       download: async (ref, p) => host.files.download(server(ref), path(p)),
       downloadZip: async (ref, p) => host.files.downloadZip(server(ref), path(p)),
@@ -514,7 +540,7 @@ export function guardHost(host: Host): Host {
         const o = plainObject(options, "The options");
         archiveFilename(o.filename);
         components(o.components);
-        return host.backups.create(server(ref), options);
+        return host.backups.create(serverWithId(ref), options);
       },
       restore: async (ref, location, wanted) => {
         server(ref);
@@ -547,10 +573,7 @@ export function guardHost(host: Host): Host {
         if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not an owner");
         return host.backups.stagedUpload(uploadId, owner);
       },
-      stageStream: async (stream) => {
-        if (!(stream instanceof ReadableStream)) refuse("Not a stream");
-        return host.backups.stageStream(stream);
-      },
+      stageStream: async (stream) => host.backups.stageStream(capped(stream)),
       sweepStaged: async (maxAgeMs) => {
         whole(maxAgeMs, 60_000, 365 * 24 * 3600 * 1000, "An age");
         return host.backups.sweepStaged(maxAgeMs);

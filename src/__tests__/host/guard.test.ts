@@ -180,6 +180,9 @@ describe("a guarded host's containers", () => {
       { id: CONTAINER, name: "aethera-mc-proj-smp", image: "i", state: "running", status: "", ports: [], created: 1 },
       { id: "b".repeat(64), name: "owner-database", image: "i", state: "running", status: "", ports: [], created: 1 },
     ]);
+    inner.containers.inspect = vi.fn(async (id: string) =>
+      id === CONTAINER ? { state: null, labels: SERVER_LABELS } : { state: null, labels: {} },
+    );
     inner.containers.listRunningServers = vi.fn(async () => [
       { id: CONTAINER, state: "running", labels: SERVER_LABELS },
       { id: "c".repeat(64), state: "running", labels: { "aethera.type": "module", "aethera.project": "m", "aethera.identifier": "n" } },
@@ -293,5 +296,65 @@ describe("a guarded host's files", () => {
     await expect(host.addons.list(SERVER, "../../x" as never)).rejects.toMatchObject(refused);
     await host.textFiles.find(SERVER, query);
     expect(inner.textFiles.find).toHaveBeenCalledWith(SERVER, query);
+  });
+});
+
+describe("what was left open (A15)", () => {
+  it("lists only containers that carry a server's labels, whatever their names", async () => {
+    inner.containers.list = vi.fn(async () => [
+      { id: CONTAINER, name: "renamed-by-hand", image: "i", state: "running", status: "", ports: [], created: 1 },
+      { id: "b".repeat(64), name: "aethera-mc-not-a-server", image: "i", state: "running", status: "", ports: [], created: 1 },
+      { id: "c".repeat(64), name: "aethera-mc-gone", image: "i", state: "exited", status: "", ports: [], created: 1 },
+    ]);
+    inner.containers.inspect = vi.fn(async (id: string) => {
+      if (id === CONTAINER) return { state: null, labels: SERVER_LABELS };
+      if (id === "b".repeat(64)) return { state: null, labels: { "com.example": "x" } };
+      return null;
+    });
+    expect((await guardHost(inner).containers.list({ all: true })).map((c) => c.id)).toEqual([CONTAINER]);
+  });
+
+  it("makes a backup only for a server whose id is a server id", async () => {
+    const host = guardHost(inner);
+    for (const id of ["../../etc", "65f0000000000000000000a", "65F0000000000000000000A1", "x".repeat(24)]) {
+      const ref = { ...SERVER, id };
+      await expect(host.backups.create(ref, { filename: "a.tar.gz", components: ["world"] }), id).rejects.toThrow();
+      await expect(
+        host.backups.runJob({ type: "backup:create", server: ref, filename: "a.tar.gz", components: ["world"] }, {} as never),
+        id,
+      ).rejects.toThrow();
+    }
+    expect(inner.backups.create).not.toHaveBeenCalled();
+    expect(inner.backups.runJob).not.toHaveBeenCalled();
+  });
+
+  it("stops a streamed upload at the most an upload may hold, counted as it arrives", async () => {
+    const previous = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
+    const drain = async (stream: ReadableStream<Uint8Array>) => {
+      let bytes = 0;
+      const reader = stream.getReader();
+      for (let next = await reader.read(); !next.done; next = await reader.read()) bytes += next.value.byteLength;
+      return bytes;
+    };
+    const pieces = (...sizes: number[]) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const size of sizes) controller.enqueue(new Uint8Array(size));
+          controller.close();
+        },
+      });
+    inner.files.uploadStream = vi.fn(async (_ref, _path, stream) => void (await drain(stream)));
+    inner.backups.stageStream = vi.fn(async (stream) => ({ staged: `imports/x-${await drain(stream)}` }));
+    try {
+      const host = guardHost(inner);
+      await expect(host.files.uploadStream(SERVER, "a.jar", pieces(6, 6))).rejects.toMatchObject({ code: "TOO_LARGE" });
+      await expect(host.backups.stageStream(pieces(4, 4, 4))).rejects.toMatchObject({ code: "TOO_LARGE" });
+      await host.files.uploadStream(SERVER, "a.jar", pieces(5, 5));
+      expect(await host.backups.stageStream(pieces(10))).toEqual({ staged: "imports/x-10" });
+    } finally {
+      if (previous === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = previous;
+    }
   });
 });
