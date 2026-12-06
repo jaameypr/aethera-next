@@ -417,6 +417,65 @@ describe("add-ons of a server on a node", () => {
   });
 });
 
+describe("the file manager and add-ons of a server on a node, through the panel's services", () => {
+  async function stored(r: Running, ref: ServerRef, status: "running" | "stopped") {
+    return ServerModel.create({
+      _id: ref.id,
+      name: "Files",
+      projectKey: ref.projectKey,
+      identifier: ref.identifier,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: 27000 + counter,
+      memory: 1024,
+      status,
+      host: r.nodeId,
+    });
+  }
+
+  it("works on a running server as on this machine: files read and written, add-ons listed, add-on changes wait for a stop", async () => {
+    const r = await nodeRunning();
+    const { ref, dir } = await serverOn(r, { "server.properties": "motd=hi", "mods/a.jar": "a", "plugins/p.jar": "p" });
+    const id = (await stored(r, ref, "running"))._id.toString();
+    const files = await import("@/lib/services/file.service");
+    const addons = await import("@/lib/services/addon.service");
+
+    expect((await files.getFileTree(id)).map((n) => n.name).sort()).toEqual(["mods", "plugins", "server.properties"]);
+    expect((await files.readFile(id, "server.properties")).content).toBe("motd=hi");
+    await files.writeFile(id, "server.properties", "motd=new");
+    expect(await readFile(path.join(dir, "server.properties"), "utf-8")).toBe("motd=new");
+    expect((await addons.listMods(id)).map((m) => m.filename)).toEqual(["a.jar"]);
+    expect((await addons.listPlugins(id)).map((m) => m.filename)).toEqual(["p.jar"]);
+    await expect(addons.uploadMod(id, new File(["b"], "b.jar"))).rejects.toThrow("Server must be stopped");
+    await expect(addons.deletePlugin(id, "p.jar")).rejects.toThrow("Server must be stopped");
+    expect(await readdir(path.join(dir, "mods"))).toEqual(["a.jar"]);
+  });
+
+  it("works on a stopped server as on this machine: mods, plugins and datapacks changed on the node", async () => {
+    const r = await nodeRunning();
+    const { ref, dir } = await serverOn(r, { "mods/a.jar": "a", "plugins/p.jar": "p", "world/datapacks/d.zip": "d" });
+    const id = (await stored(r, ref, "stopped"))._id.toString();
+    const addons = await import("@/lib/services/addon.service");
+
+    await addons.uploadMod(id, new File(["b"], "b.jar"));
+    await addons.excludeMod(id, "a.jar");
+    expect((await addons.listMods(id)).map((m) => [m.filename, m.enabled]).sort()).toEqual([
+      ["a.jar", false],
+      ["b.jar", true],
+    ]);
+    await addons.deletePlugin(id, "p.jar");
+    expect(await addons.listPlugins(id)).toEqual([]);
+    await addons.uploadDatapack(id, new File(["e"], "e.zip"));
+    await addons.deactivateDatapack(id, "d.zip");
+    expect((await addons.listDatapacks(id)).map((m) => [m.filename, m.enabled]).sort()).toEqual([
+      ["d.zip", false],
+      ["e.zip", true],
+    ]);
+    expect(await readFile(path.join(dir, "world", "datapacks", "e.zip"), "utf-8")).toBe("e");
+  });
+});
+
 describe("the players of a stopped server on a node", () => {
   it("are read from its files on the node, and changed there", async () => {
     const r = await nodeRunning();
