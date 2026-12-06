@@ -917,8 +917,11 @@ describe("a node's backups, through the routes", () => {
 
     const listed = (await (await rt.serverBackups.GET(get(`/api/servers/${id}/backups`), routeCtx({ id }))).json()) as {
       _id: string;
+      node: unknown;
     }[];
-    expect(listed.map((one) => one._id)).toEqual([b]);
+    expect(listed.map((one) => [one._id, one.node])).toEqual([[b, { name: "node-a", reachable: false, removed: false }]]);
+    const library = (await (await rt.list.GET(get("/api/backups/list"), routeCtx({}))).json()) as { _id: string; node: unknown }[];
+    expect(library.map((one) => [one._id, one.node])).toEqual([[b, { name: "node-a", reachable: false, removed: false }]]);
     for (const res of [
       await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b })),
       await rt.download.GET(get(`/api/backups/${b}/download?check=1`), routeCtx({ backupId: b })),
@@ -927,6 +930,31 @@ describe("a node's backups, through the routes", () => {
     ]) {
       expect(res.status).toBe(503);
     }
+  }, 60_000);
+
+  it("names the node each backup is on, and none for the panel's machine", async () => {
+    const r = await nodeRunning("node-b");
+    const remote = await serverRecord(r, { "world/level.dat": "x" });
+    const local = await serverRecord(null, { "world/level.dat": "y" });
+    const onNode = (await madeBackup(remote.id))._id.toString();
+    const here = (await madeBackup(local.id))._id.toString();
+    session.userId = OWNER;
+    const rt = await routes();
+
+    const nodeList = (await (
+      await rt.serverBackups.GET(get(`/api/servers/${remote.id}/backups`), routeCtx({ id: remote.id }))
+    ).json()) as { _id: string; node: unknown }[];
+    const localList = (await (
+      await rt.serverBackups.GET(get(`/api/servers/${local.id}/backups`), routeCtx({ id: local.id }))
+    ).json()) as { _id: string; node: unknown }[];
+    const library = (await (await rt.list.GET(get("/api/backups/list"), routeCtx({}))).json()) as { _id: string; node: unknown }[];
+
+    expect(nodeList.map((one) => [one._id, one.node])).toEqual([[onNode, { name: "node-b", reachable: true, removed: false }]]);
+    expect(localList.map((one) => [one._id, one.node])).toEqual([[here, null]]);
+    expect(Object.fromEntries(library.map((one) => [one._id, one.node]))).toEqual({
+      [onNode]: { name: "node-b", reachable: true, removed: false },
+      [here]: null,
+    });
   }, 60_000);
 
   it("gives a backup of the panel's machine as it is on disk", async () => {

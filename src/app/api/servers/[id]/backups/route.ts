@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { errorResponse, notFound } from "@/lib/api/errors";
 import { getServer } from "@/lib/services/server.service";
-import { listBackups } from "@/lib/services/backup.service";
+import { listBackups, withNodes } from "@/lib/services/backup.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { assertServerPermission } from "@/lib/services/server-access";
 
@@ -13,7 +13,7 @@ export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
     await assertServerPermission(server, session.userId, "server.backups");
 
     const backups = await listBackups(params.id);
-    return Response.json(backups);
+    return Response.json(await withNodes(backups));
   } catch (error) {
     return errorResponse(error);
   }
