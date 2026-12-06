@@ -245,6 +245,15 @@ export interface MoveOptions {
   warnSeconds?: number;
   /** The run of "empty this host" it is part of. */
   runId?: mongoose.Types.ObjectId;
+  /** Another game port on the target, for one whose own port is taken there. */
+  port?: number;
+}
+
+function assertGamePort(port: unknown): asserts port is number | undefined {
+  if (port === undefined) return;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
 }
 
 /** Whether the server has a move that is not over: under way, waiting for a confirmation, or owing a cleanup. */
@@ -280,8 +289,14 @@ export async function beginMove(
     throw badRequest(`The chat warning must be 0 to ${WARN_SECONDS_MAX} seconds`);
   }
   const target = normaliseHost(to);
+  assertGamePort(options.port);
   const server = await ServerModel.findById(serverId).lean<IServer>();
   if (!server) throw notFound("Server not found");
+  // Its own port is no other port.
+  const port = options.port !== undefined && options.port !== server.port ? options.port : undefined;
+  if (port !== undefined && port === server.rconPort) {
+    throw badRequest("The game port cannot be the server's RCON port");
+  }
   const from = hostIdOf(server);
   if (from === target) throw new HttpError(400, "The server is on that host already", MOVE_SAME_HOST);
   if (target !== LOCAL_HOST_ID && (await isRemovedNode(target))) throw badRequest("No such node");
@@ -305,7 +320,7 @@ export async function beginMove(
     // Its ports and folder name on the target: free now, and kept for it by
     // its mark until it is there (port-check, server-folders).
     await assertPortsFree({
-      ports: [server.port, server.rconPort].filter((p): p is number => typeof p === "number"),
+      ports: [port ?? server.port, server.rconPort].filter((p): p is number => typeof p === "number"),
       host: target,
       exceptServerId: serverId,
     });
@@ -320,6 +335,7 @@ export async function beginMove(
       to: target,
       startedBy: userId,
       ...(options.runId ? { runId: options.runId } : {}),
+      ...(port !== undefined ? { port, previousPort: server.port } : {}),
       state: "moving",
       step: "marked",
       driver: moves().driver,
@@ -333,7 +349,7 @@ export async function beginMove(
         status: { $in: ["running", "stopped", "error"] },
         ...onHost(from),
       },
-      { $set: { move: { id: created._id, to: target, since: new Date() } } },
+      { $set: { move: { id: created._id, to: target, since: new Date(), ...(port !== undefined ? { port } : {}) } } },
     );
     if (marked.modifiedCount === 0) {
       await ServerMoveModel.deleteOne({ _id: created._id });
@@ -360,7 +376,7 @@ export async function requestMove(
   serverId: string,
   to: unknown,
   userId: string,
-  options: { warnSeconds?: unknown } = {},
+  options: { warnSeconds?: unknown; port?: unknown } = {},
 ): Promise<MoveView> {
   await connectDB();
   const server = await ServerModel.findById(serverId).select("projectKey").lean<IServer>();
@@ -371,8 +387,9 @@ export async function requestMove(
   if (typeof warn !== "number" || !Number.isInteger(warn) || warn < 0 || warn > WARN_SECONDS_MAX) {
     throw badRequest(`The chat warning must be 0 to ${WARN_SECONDS_MAX} seconds`);
   }
+  assertGamePort(options.port);
   if (target !== LOCAL_HOST_ID) await placementFor(server.projectKey, target, { mustBeOnline: true });
-  const { move } = await beginMove(serverId, target, userId, { warnSeconds: warn });
+  const { move } = await beginMove(serverId, target, userId, { warnSeconds: warn, port: options.port });
   return (await viewOf(move._id, userId))!;
 }
 
@@ -725,7 +742,7 @@ async function stepSwitch(move: IServerMove): Promise<void> {
     // The one write everything else follows: from here on the server is on the target.
     await ServerModel.updateOne(
       { _id: move.serverId, "move.id": move._id, ...onHost(move.from) },
-      toHost(move.to, { unset: { nodeReports: 1 } }),
+      toHost(move.to, { ...(move.port ? { set: { port: move.port } } : {}), unset: { nodeReports: 1 } }),
     );
     if (!(await switched(move))) throw moveFailure("The server's record could not be switched");
   }
@@ -956,7 +973,10 @@ async function finishReturn(move: IServerMove): Promise<void> {
   // The record back: the server, then each archive.
   await ServerModel.updateOne(
     { _id: move.serverId, "move.id": move._id, ...onHost(move.to) },
-    toHost(move.from, { set: { status: "stopped" }, unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1 } }),
+    toHost(move.from, {
+      set: { status: "stopped", ...(move.previousPort ? { port: move.previousPort } : {}) },
+      unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1 },
+    }),
   );
   await switchBackups(move, "back");
 
@@ -1035,19 +1055,39 @@ export async function revertMove(serverId: string, userId: string, body: unknown
   if (await BackupModel.exists({ serverId: move.serverId, status: { $in: ["pending", "in_progress"] } })) {
     throw new HttpError(409, "A backup of the server is being made; try again when it has ended", "BACKUP_RUNNING");
   }
-  const marked = await ServerModel.updateOne(
-    {
-      _id: move.serverId,
-      move: null,
-      restoringSince: null,
-      status: { $in: ["running", "stopped", "error"] },
-      ...onHost(move.to),
-    },
-    { $set: { move: { id: move._id, to: move.from, since: new Date() } } },
-  );
-  if (marked.modifiedCount === 0) {
-    throw new HttpError(409, "The server cannot go back right now: it is starting, stopping or being restored", "SERVER_BUSY");
-  }
+  const server = await ServerModel.findById(move.serverId).lean<IServer>();
+  if (!server) throw notFound("Server not found");
+  const back = move.previousPort ?? server.port;
+  await withServerNamesLock(move.from, async () => {
+    // What it had there may have been given to another server since the move.
+    await assertPortsFree({
+      ports: [back, server.rconPort].filter((p): p is number => typeof p === "number"),
+      host: move.from,
+      exceptServerId: serverId,
+    });
+    await assertMoveNamesFree(server, move.from);
+    const marked = await ServerModel.updateOne(
+      {
+        _id: move.serverId,
+        move: null,
+        restoringSince: null,
+        status: { $in: ["running", "stopped", "error"] },
+        ...onHost(move.to),
+      },
+      {
+        $set: {
+          move: { id: move._id, to: move.from, since: new Date(), ...(back !== server.port ? { port: back } : {}) },
+        },
+      },
+    );
+    if (marked.modifiedCount === 0) {
+      throw new HttpError(
+        409,
+        "The server cannot go back right now: it is starting, stopping or being restored",
+        "SERVER_BUSY",
+      );
+    }
+  });
   await ServerMoveModel.updateOne(
     { _id: move._id, state: "moved" },
     { $set: { state: "reverting", step: "revertStopping", driver: moves().driver, revertedBy: userId }, $unset: { error: 1 } },
@@ -1073,7 +1113,10 @@ async function revertStep(move: IServerMove): Promise<void> {
     case "revertSwitching":
       await ServerModel.updateOne(
         { _id: move.serverId, "move.id": move._id, ...onHost(move.to) },
-        toHost(move.from, { unset: { nodeReports: 1 } }),
+        toHost(move.from, {
+          ...(move.previousPort ? { set: { port: move.previousPort } } : {}),
+          unset: { nodeReports: 1 },
+        }),
       );
       await switchBackups(move, "back");
       await save(move, { step: "revertRestoring" });
@@ -1389,6 +1432,7 @@ async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: string):
     from,
     to,
     wasRunning: move.wasRunning,
+    ...(move.port ? { port: move.port } : {}),
     startedAt: move.createdAt.toISOString(),
     finishedAt: move.finishedAt?.toISOString() ?? null,
     error: move.error ?? null,

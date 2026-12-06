@@ -107,6 +107,8 @@ export interface IServerMoveMark {
   id: mongoose.Types.ObjectId;
   to: string;
   since: Date;
+  /** The game port it gets there, when not its own (taken on that host). */
+  port?: number;
 }
 
 export interface IServer extends Document {
@@ -352,6 +354,7 @@ const ServerSchema = new Schema<IServer>(
           id: { type: Schema.Types.ObjectId, required: true },
           to: { type: String, required: true },
           since: { type: Date, required: true },
+          port: { type: Number },
         },
         { _id: false },
       ),

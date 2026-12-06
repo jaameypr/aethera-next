@@ -49,6 +49,8 @@ export interface MoveView {
   from: MoveHostView;
   to: MoveHostView;
   wasRunning: boolean;
+  /** The game port picked for the target, when it is not the server's own; absent otherwise. */
+  port?: number;
   startedAt: string;
   finishedAt: string | null;
   /** Why it failed (in English, as the host or the panel said it). */
@@ -76,6 +78,8 @@ export interface MoveRequest {
   to: string;
   /** Seconds of chat warning before the stop; 0 or absent: none. At most 300. */
   warnSeconds?: number;
+  /** Another game port on the target, when the server's own is taken there. */
+  port?: number;
 }
 
 /** POST /api/servers/<id>/move/revert */

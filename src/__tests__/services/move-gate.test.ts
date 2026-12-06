@@ -183,6 +183,19 @@ describe("a server that is being moved", () => {
     ).rejects.toMatchObject({ code: "IDENTIFIER_TAKEN" });
   });
 
+  it("takes the port picked for the host it moves to there, not its own", async () => {
+    const { server } = await seed();
+    await ServerModel.updateOne(
+      { _id: server._id },
+      { $set: { move: { id: new mongoose.Types.ObjectId(), to: NODE, since: new Date(), port: 40000 } } },
+    );
+    await expect(ports.findPortUse({ ports: [40000], host: NODE, quick: true })).resolves.toMatchObject({
+      port: 40000,
+      by: "server",
+    });
+    await expect(ports.findPortUse({ ports: [server.port], host: NODE, quick: true })).resolves.toBeNull();
+  });
+
   it("refuses a backup of a deleted server that a run copies now", async () => {
     const { backupId } = await seed();
     await HostEmptyRunModel.create({

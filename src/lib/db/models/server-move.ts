@@ -101,6 +101,10 @@ export interface IServerMove extends Document {
   driver?: string;
   /** Seconds of chat warning before the stop (0: none). */
   warnSeconds: number;
+  /** The game port the server gets on the target, when the user picked another one. */
+  port?: number;
+  /** Its game port before the move (set with `port`). */
+  previousPort?: number;
   wasRunning: boolean;
   /** The move stopped the server (so a failure starts it again on the source). */
   stoppedByMove: boolean;
@@ -170,6 +174,8 @@ const ServerMoveSchema = new Schema<IServerMove>(
     step: { type: String, enum: MOVE_STEPS, required: true },
     driver: { type: String },
     warnSeconds: { type: Number, default: 0 },
+    port: { type: Number },
+    previousPort: { type: Number },
     wasRunning: { type: Boolean, default: false },
     stoppedByMove: { type: Boolean, default: false },
     sourceFolder: { type: String },

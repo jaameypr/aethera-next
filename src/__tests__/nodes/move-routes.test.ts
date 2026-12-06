@@ -157,7 +157,7 @@ describe("moving a server", () => {
     expect(await res.json()).toEqual({ move: null });
   });
 
-  it("checks what it is asked: a host, a warning of at most five minutes, nothing else", async () => {
+  it("checks what it is asked: a host, a warning of at most five minutes, a port, nothing else", async () => {
     const { POST } = await move();
     const post = (body: unknown) =>
       POST(req(`/api/servers/${serverId}/move`, "POST", owner.headers, body), ctx({ id: serverId }));
@@ -169,6 +169,8 @@ describe("moving a server", () => {
     expect((await post({ to: nodeId, warnSeconds: "30" })).status).toBe(400);
     expect((await post({ to: nodeId, warnSeconds: 301 })).status).toBe(400);
     expect((await post({ to: nodeId, warnSeconds: -1 })).status).toBe(400);
+    expect((await post({ to: nodeId, port: 0 })).status).toBe(400);
+    expect((await post({ to: nodeId, port: "25566" })).status).toBe(400);
     expect(moves.beginMove).not.toHaveBeenCalled();
   });
 

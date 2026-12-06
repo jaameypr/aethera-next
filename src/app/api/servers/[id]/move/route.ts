@@ -23,17 +23,18 @@ export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
 });
 
 /**
- * POST /api/servers/<id>/move — `{ to, warnSeconds? }`: moves the server to
- * another host (the project's owner or an admin; only onto a host open to
- * the project). Answers once the move has started.
+ * POST /api/servers/<id>/move — `{ to, warnSeconds?, port? }`: moves the
+ * server to another host (the project's owner or an admin; only onto a host
+ * open to the project), with another game port there when its own is taken.
+ * Answers once the move has started.
  */
 export const POST = withAuth(async (req: NextRequest, { session, params }) => {
   try {
     const body = await req.json().catch(() => undefined);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("The request body must be an object");
-    const { to, warnSeconds, ...rest } = body as Record<string, unknown>;
+    const { to, warnSeconds, port, ...rest } = body as Record<string, unknown>;
     if (Object.keys(rest).length) throw badRequest(`Unknown fields: ${Object.keys(rest).join(", ")}`);
-    const move = await requestMove(params.id, to, session.userId, { warnSeconds });
+    const move = await requestMove(params.id, to, session.userId, { warnSeconds, port });
     return Response.json({ move }, { status: 202 });
   } catch (error) {
     return errorResponse(error);

@@ -893,6 +893,58 @@ describe("after a move", () => {
     expect(await moveOf(id)).toBeNull();
   }, 60_000);
 
+  it("gets another port on the target when its own is taken there, and its own back when it goes back", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a, { running: true });
+    const own = server.port;
+    b.fake.listen(own);
+    await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({ code: "PORT_IN_USE" });
+    expect(await moveOf(id)).toBeNull();
+    await expect(moves.requestMove(id, b.nodeId, OWNER, { port: "x" })).rejects.toMatchObject({ statusCode: 400 });
+
+    const view = await moves.requestMove(id, b.nodeId, OWNER, { port: 27999 });
+    expect(view.port).toBe(27999);
+    // Kept for it on the target while it moves.
+    const ports = await import("@/lib/services/port-check.service");
+    expect(await ports.findPortUse({ ports: [27999], host: b.nodeId, quick: true })).toMatchObject({ by: "server" });
+    expect((await finished(id)).state).toBe("moved");
+    const moved = (await ServerModel.findById(id).lean())!;
+    expect(moved.port).toBe(27999);
+    expect(b.fake.containers.get(moved.containerId!)?.ports).toContain(27999);
+
+    // Going back: the port it had on its source, if that is still free there.
+    a.fake.listen(own);
+    await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({ code: "PORT_IN_USE" });
+    expect((await moveOf(id))?.state).toBe("moved");
+    expect((await ServerModel.findById(id).lean())?.move).toBeFalsy();
+  }, 60_000);
+
+  it("goes back to its own port when it goes back from another one", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27997 });
+    expect((await finished(id)).state).toBe("moved");
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back).toMatchObject({ host: a.nodeId, port: server.port });
+  }, 60_000);
+
+  it("that fails to start on another port gets its own port back on the source", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    b.comesUp = false;
+    const { id, server } = await serverOn(a, { running: true });
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27998 });
+    expect((await finished(id)).state).toBe("failed");
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back.host).toBe(a.nodeId);
+    expect(back.port).toBe(server.port);
+    expect(back.move).toBeFalsy();
+  }, 60_000);
+
   it("a second move waits until the first is confirmed", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
