@@ -374,6 +374,38 @@ describe("renewing the session", () => {
   });
 });
 
+describe("a renewal that comes back late", () => {
+  it("is let go when its connection was lost meanwhile", async () => {
+    await enrolled();
+    let release: (() => void) | null = null;
+    let late: string | null = null;
+    let cut = false;
+    const usedAfter = new Set<string>();
+    between = async (url, init, pass) => {
+      const auth = new Headers(init?.headers).get("authorization");
+      if (late && auth) usedAfter.add(auth.replace(/^Bearer /, ""));
+      if (url.pathname === "/api/runner/session" && auth && !release) {
+        await new Promise<void>((r) => (release = r));
+        const res = await pass();
+        late = ((await res.clone().json()) as { token: string }).token;
+        return res;
+      }
+      if (url.pathname === "/api/runner/heartbeat" && release && !cut) {
+        cut = true;
+        return json({ error: "Bad gateway" }, 502);
+      }
+      return pass();
+    };
+    start({ renewMs: 100 });
+    await until(() => logs.filter((l) => /^Connected to/.test(l)).length >= 2);
+    release!();
+    await until(() => late !== null);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(usedAfter.size).toBeGreaterThan(0);
+    expect(usedAfter.has(late!)).toBe(false);
+  });
+});
+
 describe("an order as the runner sees it", () => {
   const panel = generateKeyPair();
   const NODE = "65f0000000000000000000a1";
