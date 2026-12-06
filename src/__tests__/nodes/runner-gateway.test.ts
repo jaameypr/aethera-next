@@ -516,4 +516,14 @@ describe("the middleware", () => {
     expect(matcher.test("/api/nodes")).toBe(true);
     expect(matcher.test("/admin/nodes")).toBe(true);
   });
+
+  it("leaves out the install script's exact path only", async () => {
+    const { config } = await import("@/middleware");
+    const matcher = new RegExp(`^${config.matcher[0]}$`);
+    for (const path of ["/api/nodes/installXsh", "/api/nodes/install.sh/revoke", "/api/nodes/install.shx"]) {
+      expect(matcher.test(path), path).toBe(true);
+    }
+    expect(matcher.test("/api/nodes/install.sh")).toBe(false);
+    expect(matcher.test("/api/runner/session/challenge")).toBe(false);
+  });
 });

@@ -186,8 +186,9 @@ export async function middleware(request: NextRequest) {
 
 // Runner routes are left out entirely: they authenticate themselves, and a
 // body through the middleware is cut at 10 MB without a word (spike "tunnel").
+// The install script is left out by its exact path, nothing below or beside it.
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|public/|api/runner/|api/nodes/install.sh).*)",
+    "/((?!_next/static|_next/image|favicon.ico|public/|api/runner/|api/nodes/install\\.sh$).*)",
   ],
 };
