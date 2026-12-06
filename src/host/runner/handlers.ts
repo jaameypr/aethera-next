@@ -4,7 +4,16 @@ import { ADDON_MAX_BYTES, LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
 import { withoutHostPaths } from "../paths";
 import { ANSWER_MAX_BYTES, isStreamId, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
 import { ADDONS_MAX, AETHERA_LABEL, FILE_TREE_MAX_NODES } from "../protocol/results";
-import type { ContainerMetrics, FileNode, Host, LogEntry, LogLine, StreamHandle } from "../types";
+import type {
+  BackupJob,
+  BackupProgress,
+  ContainerMetrics,
+  FileNode,
+  Host,
+  LogEntry,
+  LogLine,
+  StreamHandle,
+} from "../types";
 import { RUNNER_VERSION } from "./version";
 
 /**
@@ -25,6 +34,8 @@ export type Handlers = Record<OrderType, (args: unknown) => Promise<unknown>>;
 export interface StreamFeed {
   line(line: LogLine): void;
   sample(metrics: ContainerMetrics): void;
+  /** How far a backup job is; only the latest is kept until the next push. */
+  progress(progress: BackupProgress): void;
   end(reason: string): void;
 }
 
@@ -391,6 +402,62 @@ export function createHandlers(ctx: {
       const id = transfer(o.transfer);
       const zip = await host.files.downloadZip(o.server as never, o.path as string);
       await transfers().send(id, zip.stream, { maxBytes: TRANSFER_MAX_BYTES });
+    },
+
+    "backups.create": async (a) => {
+      const o = args(a, ["server", "filename", "components"]);
+      return host.backups.create(o.server as never, { filename: o.filename as string, components: o.components as never });
+    },
+    "backups.restore": async (a) => {
+      const o = args(a, ["server", "location"], ["components"]);
+      await host.backups.restore(o.server as never, o.location as string, o.components as never);
+    },
+    "backups.remove": async (a) => {
+      await host.backups.remove(args(a, ["location"]).location as string);
+    },
+    "backups.analyse": async (a) => host.backups.analyse(args(a, ["location"]).location as string),
+    "backups.size": async (a) => host.backups.size(args(a, ["location"]).location as string),
+    "backups.send": async (a) => {
+      const o = args(a, ["location", "transfer"]);
+      const id = transfer(o.transfer);
+      const archive = await host.backups.open(o.location as string);
+      // As long as it was when it was opened, and said so.
+      await transfers().send(id, atMost(archive.stream, archive.size), {
+        maxBytes: TRANSFER_MAX_BYTES,
+        size: archive.size,
+      });
+    },
+    "backups.receive": async (a) => {
+      const o = args(a, ["location", "transfer"], ["size"]);
+      const id = transfer(o.transfer);
+      const sized = size(o.size);
+      return receiving(id, { maxBytes: TRANSFER_MAX_BYTES, ...sized }, (stream) =>
+        host.backups.receive(o.location as string, stream, sized),
+      );
+    },
+    "backups.runJob": async (a) => {
+      const o = args(a, ["job", "stream"]);
+      const id = stream(o.stream);
+      const job = o.job as BackupJob | null;
+      // An imported archive is kept on the panel's machine: none is made here.
+      if (!job || typeof job !== "object" || (job.type !== "backup:create" && job.type !== "backup:restore")) {
+        refuse("A node makes and restores backups; it imports none");
+      }
+      // How far it is goes to the panel on a stream of its own. The job does
+      // not hang on it: when the panel stops following (its connection ended),
+      // the job goes on and its answer still comes.
+      let feed: StreamFeed | null = null;
+      await streams()
+        .open(id, async (f) => {
+          feed = f;
+          return { stop: () => (feed = null) };
+        })
+        .catch(() => {});
+      try {
+        return await host.backups.runJob(job, { onProgress: (p) => feed?.progress(p) });
+      } finally {
+        (feed as StreamFeed | null)?.end("The job ended");
+      }
     },
 
     "addons.list": async (a) => {

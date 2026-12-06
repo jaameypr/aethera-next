@@ -49,6 +49,8 @@ const READS = new Set<OrderType>([
   "files.tree",
   "files.read",
   "addons.list",
+  "backups.analyse",
+  "backups.size",
 ]);
 
 type Kept = { answer: Answer; bytes: number } | { gone: true; bytes: 0 };
