@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { z } from "zod";
 import { toast } from "sonner";
+import { restoreInToast } from "@/components/backups/follow-job";
 import {
   ChevronLeft,
   ChevronRight,
@@ -1348,25 +1349,14 @@ export function CreateServerWizard({
             });
 
         // Restore main backup
+        // A restore is a job: followed until it has ended.
         if (state.backupSelection && state.backupSelection.components.length > 0) {
-          try {
-            const res = await fetch(
-              `/api/backups/${state.backupSelection.backupId}/restore-to/${result.serverId}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ components: state.backupSelection.components }),
-              },
-            );
-            if (!res.ok) {
-              const data = await res.json().catch(() => ({}));
-              toast.error(`${t("servers.create.backupRestoreFailed")}: ${data.error || t("servers.create.unknownError")}`);
-            } else {
-              toast.success(t("servers.create.backupRestored"));
-            }
-          } catch {
-            toast.error(t("servers.create.backupRestoreFailed"));
-          }
+          await restoreInToast(state.backupSelection.backupId, result.serverId, state.backupSelection.components, {
+            restoring: (percent) => t("servers.create.backupRestoring", { percent }),
+            restored: t("servers.create.backupRestored"),
+            failed: t("servers.create.backupRestoreFailed"),
+            unknown: t("servers.create.unknownError"),
+          });
         }
 
         // World: import from uploaded ZIP
@@ -1391,23 +1381,12 @@ export function CreateServerWizard({
 
         // World: restore from world backup
         if (needsPostWorldSetup && state.worldSource === "backup" && state.worldBackupSelection) {
-          try {
-            const res = await fetch(
-              `/api/backups/${state.worldBackupSelection.backupId}/restore-to/${result.serverId}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ components: ["world"] }),
-              },
-            );
-            if (!res.ok) {
-              toast.error(t("servers.create.worldBackupRestoreFailed"));
-            } else {
-              toast.success(t("servers.create.worldBackupRestored"));
-            }
-          } catch {
-            toast.error(t("servers.create.worldBackupRestoreFailed"));
-          }
+          await restoreInToast(state.worldBackupSelection.backupId, result.serverId, ["world"], {
+            restoring: (percent) => t("servers.create.worldBackupRestoring", { percent }),
+            restored: t("servers.create.worldBackupRestored"),
+            failed: t("servers.create.worldBackupRestoreFailed"),
+            unknown: t("servers.create.unknownError"),
+          });
         }
 
         toast.success(t("servers.create.serverCreated"));

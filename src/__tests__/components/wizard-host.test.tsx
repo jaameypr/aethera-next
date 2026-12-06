@@ -272,3 +272,72 @@ describe("a world uploaded with the new server", () => {
     expect(toast.success).not.toHaveBeenCalledWith("World uploaded!");
   });
 });
+
+describe("a backup restored into the new server", () => {
+  let states: Record<string, unknown>[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/backups/b1/restore-to/s1" && init?.method === "POST") {
+      return Response.json({ jobId: "j1", status: "pending" }, { status: 202 });
+    }
+    if (url === "/api/jobs/j1") return Response.json(states.length > 1 ? states.shift() : states[0]);
+    return Response.json({});
+  });
+  beforeEach(async () => {
+    (await import("@/components/backups/follow-job")).jobPolling.everyMs = 5;
+    states = [];
+    fetchMock.mockClear();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function createWithBackup(wizard: () => ReactNode) {
+    render(wizard());
+    let picked = false;
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) {
+        fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+      }
+      if (!picked && screen.queryByTestId("backup-selector")) {
+        fireEvent.click(screen.getByTestId("backup-selector"));
+        picked = true;
+      }
+      next();
+    }
+    expect(picked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+  }
+
+  const wizards = [
+    ["the page's wizard", () => <CreateServerWizard projectKey="proj" />],
+    ["the dialog's wizard", () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} />],
+  ] as const;
+
+  it.each(wizards)("in %s is said to be restored only when its job is done, with how far it is until then", async (_where, wizard) => {
+    states = [
+      { status: "running", progress: 40, message: "Unpacking…" },
+      { status: "running", progress: 40, message: "Unpacking…" },
+      { status: "done", progress: 100, message: "Done" },
+    ];
+    await createWithBackup(wizard);
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Backup restored!", expect.anything()));
+    const progress = toast.message.mock.calls.findIndex(([text]) => /40\s?%/.test(String(text)));
+    expect(progress).toBeGreaterThanOrEqual(0);
+    const restored = toast.success.mock.calls.findIndex(([text]) => text === "Backup restored!");
+    expect(toast.message.mock.invocationCallOrder[progress]).toBeLessThan(toast.success.mock.invocationCallOrder[restored]);
+  });
+
+  it.each(wizards)("in %s says why the restore failed, as its job says", async (_where, wizard) => {
+    states = [{ status: "error", progress: 50, error: "The node could not be reached during the restore." }];
+    await createWithBackup(wizard);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Backup restore failed: The node could not be reached during the restore.",
+        expect.anything(),
+      ),
+    );
+    expect(toast.success).not.toHaveBeenCalledWith("Backup restored!", expect.anything());
+  });
+});

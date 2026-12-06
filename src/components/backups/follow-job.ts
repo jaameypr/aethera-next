@@ -1,0 +1,96 @@
+import { toast } from "sonner";
+
+/**
+ * A restore is a job: the panel answers when it is queued, and the job says
+ * how far it is and how it ended (GET /api/jobs/<id>). The pages follow it
+ * until it has ended before they say what came of it.
+ */
+
+export interface FollowedJob {
+  status: "pending" | "running" | "done" | "error";
+  progress?: number;
+  message?: string;
+  error?: string | null;
+}
+
+/** How often a job is asked, and how many failed asks in a row end the following. */
+export const jobPolling = { everyMs: 1000, failuresAllowed: 5 };
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Asks the job until it has ended; `onUpdate` hears every state. Resolves with its last one. */
+export async function followJob(jobId: string, onUpdate?: (job: FollowedJob) => void): Promise<FollowedJob> {
+  let failures = 0;
+  for (;;) {
+    await sleep(jobPolling.everyMs);
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`).catch(() => null);
+    if (!res || !res.ok) {
+      if (++failures > jobPolling.failuresAllowed) throw new Error("The restore's progress could not be followed");
+      continue;
+    }
+    failures = 0;
+    const job = (await res.json()) as FollowedJob;
+    onUpdate?.(job);
+    if (job.status === "done" || job.status === "error") return job;
+  }
+}
+
+/**
+ * Restores `components` of a backup into a server and follows the job until
+ * it has ended. Throws with the panel's reason when the restore is refused
+ * (an empty message when it gave none).
+ */
+export async function restoreAndFollow(
+  backupId: string,
+  serverId: string,
+  components: string[],
+  onUpdate?: (job: FollowedJob) => void,
+): Promise<FollowedJob> {
+  const res = await fetch(`/api/backups/${backupId}/restore-to/${serverId}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ components }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { jobId?: unknown; error?: unknown };
+  if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "");
+  // An answer without a job was restored at once.
+  if (typeof data.jobId !== "string") return { status: "done" };
+  return followJob(data.jobId, onUpdate);
+}
+
+/** What the toast of a followed restore says. */
+export interface RestoreToastText {
+  restoring: (percent: number) => string;
+  restored: string;
+  failed: string;
+  unknown: string;
+}
+
+/**
+ * Restores into a server with one toast that follows the job: how far it is,
+ * then that it is restored, or why not. Says whether it is restored.
+ */
+export async function restoreInToast(
+  backupId: string,
+  serverId: string,
+  components: string[],
+  text: RestoreToastText,
+): Promise<boolean> {
+  const id = `restore-${backupId}-${serverId}`;
+  try {
+    const ended = await restoreAndFollow(backupId, serverId, components, (job) => {
+      if (job.status === "pending" || job.status === "running") {
+        toast.message(text.restoring(Math.round(job.progress ?? 0)), { id, description: job.message });
+      }
+    });
+    if (ended.status === "error") {
+      toast.error(`${text.failed}: ${ended.error || text.unknown}`, { id });
+      return false;
+    }
+    toast.success(text.restored, { id });
+    return true;
+  } catch (err) {
+    toast.error(`${text.failed}: ${err instanceof Error && err.message ? err.message : text.unknown}`, { id });
+    return false;
+  }
+}
