@@ -136,12 +136,44 @@ describe.skipIf(!shell)("the install script, run", () => {
     ["a directory with a space", ["--token", TOKEN, "--data-dir", "/srv/my run"]],
     ["a directory that climbs", ["--token", TOKEN, "--data-dir", "/srv/../etc/x"]],
     ["the same directory twice", ["--token", TOKEN, "--data-dir", "/srv/a", "--backup-dir", "/srv/a"]],
+    ["backups inside the data directory", ["--token", TOKEN, "--data-dir", "/srv/a", "--backup-dir", "/srv/a/backup"]],
+    ["data inside the backup directory", ["--token", TOKEN, "--data-dir", "/srv/b/run", "--backup-dir", "/srv/b"]],
+    ...[
+      "/usr/local/aethera",
+      "/opt",
+      "/opt/aethera",
+      "/root/aethera",
+      "/home",
+      "/var",
+      "/var/lib",
+      "/var/lib/docker",
+      "/var/lib/docker/volumes/x",
+      "/var/lib/aethera-runner",
+      "/var/lib/containerd/x",
+      "/bin/x",
+      "/lib",
+    ].map((folder) => [`the system's folder ${folder}`, ["--token", TOKEN, "--data-dir", folder]] as [string, string[]]),
+    ...["/var/lib/docker", "/home", "/var"].map(
+      (folder) => [`the backups in ${folder}`, ["--token", TOKEN, "--backup-dir", folder]] as [string, string[]],
+    ),
     ["an option it does not know", ["--token", TOKEN, "--privileged"]],
   ])("refuses %s", (_what, args) => {
     const { status } = run(args);
     expect(status).not.toBe(0);
     expect(log()).not.toMatch(/docker (pull|run)/);
   });
+
+  it.each([["/home/aethera/run", "/home/aethera/backup"], ["/srv/aethera", "/mnt/backup/aethera"], ["/var/aethera/run", "/data/backup"]])(
+    "takes %s and %s as the data and the backup directory",
+    (data, backup) => {
+      // It gets past the folder checks to the next one, and makes no folder
+      // outside the test's own.
+      const parsed = run(["--token", TOKEN, "--data-dir", data, "--backup-dir", backup], {
+        STUB_PS: "aethera-app ghcr.io/jaameypr/aethera-next:1\n",
+      });
+      expect(parsed.out).toMatch(/runs the Aethera panel/);
+    },
+  );
 
   it("does not install Docker unasked when there is nobody to ask", () => {
     const { status, out } = run(good(), {}, false);

@@ -54,7 +54,7 @@ need_value() {
   [ $# -ge 2 ] && [ -n "$2" ] || fail "Option $1 needs a value"
 }
 
-check_dir() {
+check_path() {
   case "$2" in
     /*) ;;
     *) fail "$1 must be an absolute path: $2" ;;
@@ -68,6 +68,23 @@ check_dir() {
     / | /proc | /proc/* | /sys | /sys/* | /dev | /dev/* | /etc | /etc/* | /run | /run/* | /var/run | /var/run/* | /boot | /boot/*)
       fail "$1 cannot be $2" ;;
   esac
+}
+
+# Folders of the system, of Docker and of the runner itself. A data or backup
+# directory is never in one of them, nor one of their parents.
+SYSTEM_DIRS="/bin /boot /dev /etc /lib /lib32 /lib64 /libx32 /opt /proc /root /run /sbin /snap /sys /usr /var/lib/aethera-runner /var/lib/containerd /var/lib/docker /var/run"
+
+check_dir() {
+  check_path "$1" "$2"
+  [ "$2" != /home ] || fail "$1 cannot be /home itself. Choose a folder in it, such as /home/.aethera."
+  for system in $SYSTEM_DIRS; do
+    case "$2/" in
+      "$system"/*) fail "$1 cannot be in $system: $2" ;;
+    esac
+    case "$system/" in
+      "$2"/*) fail "$1 cannot be $2, which holds $system" ;;
+    esac
+  done
 }
 
 # 0: yes; 1: no; 2: nobody to ask.
@@ -114,11 +131,17 @@ BACKUP_DIR=\${BACKUP_DIR%/}
 check_dir "The data directory" "$DATA_DIR"
 check_dir "The backup directory" "$BACKUP_DIR"
 [ "$DATA_DIR" != "$BACKUP_DIR" ] || fail "The data and the backup directory must differ."
+case "$BACKUP_DIR/" in
+  "$DATA_DIR"/*) fail "The backup directory cannot be inside the data directory." ;;
+esac
+case "$DATA_DIR/" in
+  "$BACKUP_DIR"/*) fail "The data directory cannot be inside the backup directory." ;;
+esac
 
 if [ -n "$CA_CERT" ]; then
   [ -f "$CA_CERT" ] && [ -r "$CA_CERT" ] || fail "Cannot read the CA certificate $CA_CERT"
   CA_CERT=$(cd "$(dirname "$CA_CERT")" && pwd)/$(basename "$CA_CERT")
-  check_dir "The CA certificate" "$CA_CERT"
+  check_path "The CA certificate" "$CA_CERT"
 fi
 
 # ── Docker ──────────────────────────────────────────────────────────────────
