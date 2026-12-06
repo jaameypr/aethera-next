@@ -1,0 +1,545 @@
+import { HostError } from "./errors";
+import { TEXT_FILE_MAX_BYTES } from "./limits";
+import { assertServerRef, isPlainName } from "./paths";
+import type {
+  AddonKind,
+  BackupComponent,
+  BackupJob,
+  ContainerRemoval,
+  ContainerSpec,
+  Host,
+  ServerRef,
+  TextFileQuery,
+} from "./types";
+
+/**
+ * A host that checks every argument before it acts.
+ *
+ * The panel's own local host trusts its caller: the caller is the panel. A
+ * runner takes its orders over the network, and the panel that sends them is
+ * all it trusts; even so, what reaches the node's Docker and disk is checked
+ * here, on the node, again:
+ *
+ *   - a container call only acts on a container that carries the labels of
+ *     an Aethera server (a server's container on this host);
+ *   - a container is made only from the panel's preset, with the fields a
+ *     spec may have, each within its range;
+ *   - a backup location is an archive of a server or an imported archive, a
+ *     staged name an upload or a download in the import folder;
+ *   - every length and count is capped, so nothing is allocated because it
+ *     was asked for.
+ *
+ * Anything else is refused (HostError REFUSED) before the host is asked.
+ */
+
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+/** The most one read of an archive hands out (a piece of a transfer). */
+export const READ_MAX_BYTES = 8 * 1024 * 1024;
+/** The most one staged piece of an upload holds. */
+export const PIECE_MAX_BYTES = 8 * 1024 * 1024;
+/** A file uploaded whole (an add-on, a file in the file manager). */
+export const UPLOAD_WHOLE_MAX_BYTES = 256 * 1024 * 1024;
+export const PATH_MAX_CHARS = 4096;
+export const CONSOLE_LINE_MAX_CHARS = 4096;
+export const STOP_TIMEOUT_MAX_SECONDS = 600;
+
+/** The presets a container may be made from. */
+export const PRESETS = ["minecraft"] as const;
+const RESTART_POLICIES = new Set(["no", "always", "unless-stopped", "on-failure"]);
+const SPEC_FIELDS = new Set([
+  "preset",
+  "image",
+  "tag",
+  "env",
+  "ports",
+  "labels",
+  "restartPolicy",
+  "resources",
+  "stopTimeout",
+  "interactive",
+]);
+const ADDON_KINDS = new Set<AddonKind>(["mods", "plugins", "datapacks"]);
+const COMPONENTS = new Set<BackupComponent>(["world", "config", "mods", "plugins", "datapacks"]);
+
+const CONTAINER_ID = /^[a-f0-9]{12,64}$/;
+/** An image reference: registry, path and nothing a shell or a flag could make use of. */
+const IMAGE = /^[a-z0-9]+(?:[._/:-][a-z0-9]+)*(?:@sha256:[a-f0-9]{64})?$/;
+const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const LABEL_NAME = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+const SERVER_ID = /^[a-f0-9]{24}$/;
+const UPLOAD_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const OWNER = /^[a-z0-9]{1,64}$/i;
+const ARCHIVE_FILE = /\.(tar\.gz|tgz)$/i;
+/** What the import folder holds before it is imported. */
+const STAGED_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+)$/i;
+/** Not an archive yet: on its way in. */
+const NOT_YET_ARCHIVE = /(^upload-.*\.tmp$|^download-|\.part$)/i;
+
+function refuse(message: string): never {
+  throw new HostError("REFUSED", message);
+}
+
+// ---------------------------------------------------------------------------
+// Single values
+// ---------------------------------------------------------------------------
+
+function text(value: unknown, max: number, what: string): string {
+  if (typeof value !== "string" || value.length > max || value.includes("\0")) {
+    refuse(`${what} is not a text of at most ${max} characters`);
+  }
+  return value;
+}
+
+function whole(value: unknown, min: number, max: number, what: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    refuse(`${what} is not a whole number from ${min} to ${max}`);
+  }
+  return value;
+}
+
+function optionalBoolean(value: unknown, what: string): void {
+  if (value !== undefined && typeof value !== "boolean") refuse(`${what} is not true or false`);
+}
+
+function plainObject(value: unknown, what: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) refuse(`${what} is not an object`);
+  return value as Record<string, unknown>;
+}
+
+function server(ref: unknown): ServerRef {
+  assertServerRef(ref);
+  for (const part of [ref.id, ref.projectKey, ref.identifier]) {
+    if (part.length > 64) throw new HostError("INVALID_SERVER_REF", "Not a valid server reference");
+  }
+  return ref;
+}
+
+function path(value: unknown): string {
+  return text(value, PATH_MAX_CHARS, "A path");
+}
+
+function containerId(value: unknown): string {
+  if (typeof value !== "string" || !CONTAINER_ID.test(value)) refuse("Not a container id");
+  return value;
+}
+
+function components(value: unknown): BackupComponent[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > COMPONENTS.size ||
+    value.some((c) => !COMPONENTS.has(c as BackupComponent))
+  ) {
+    refuse("Not a list of backup components");
+  }
+  return value as BackupComponent[];
+}
+
+function data(value: unknown, max: number, what: string): Uint8Array {
+  if (!(value instanceof Uint8Array)) refuse(`${what} is not bytes`);
+  if (value.byteLength > max) throw new HostError("TOO_LARGE", `${what} is larger than ${max} bytes`);
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Names in the backup directory
+// ---------------------------------------------------------------------------
+
+/** "<server id>/<archive>" or "imports/<archive>": an archive that is there to be used. */
+function archiveLocation(value: unknown): string {
+  const location = text(value, 512, "A backup location");
+  const parts = location.split("/");
+  if (
+    parts.length !== 2 ||
+    !(SERVER_ID.test(parts[0]) || parts[0] === "imports") ||
+    !isPlainName(parts[1]) ||
+    parts[1].startsWith(".") ||
+    NOT_YET_ARCHIVE.test(parts[1])
+  ) {
+    refuse("Not the location of a backup archive");
+  }
+  return location;
+}
+
+/** "imports/upload-…" or "imports/download-…": what an import takes in. */
+function stagedLocation(value: unknown): string {
+  const location = text(value, 512, "A staged upload");
+  const parts = location.split("/");
+  if (parts.length !== 2 || parts[0] !== "imports" || !STAGED_FILE.test(parts[1])) {
+    refuse("Not an upload in the import folder");
+  }
+  return location;
+}
+
+function archiveFilename(value: unknown): string {
+  if (!isPlainName(value) || value.length > 200 || value.startsWith(".") || !ARCHIVE_FILE.test(value)) {
+    refuse("Not the file name of a backup archive");
+  }
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// A container spec
+// ---------------------------------------------------------------------------
+
+function memoryLimit(value: unknown): void {
+  const memory = plainObject(value, "The memory setting");
+  for (const key of Object.keys(memory)) {
+    if (key !== "limit" && key !== "reservation") refuse(`Memory setting "${key}" is not taken`);
+    const v = memory[key];
+    if (typeof v === "number") whole(v, 0, 2 ** 50, "A memory limit");
+    else if (typeof v !== "string" || !/^\d{1,12}[bkmg]?$/i.test(v)) refuse("Not a memory limit");
+  }
+}
+
+function cpuLimit(value: unknown): void {
+  const cpu = plainObject(value, "The CPU setting");
+  for (const key of Object.keys(cpu)) {
+    if (key !== "nanoCpus" && key !== "shares") refuse(`CPU setting "${key}" is not taken`);
+    whole(cpu[key], 0, 1024 * 1_000_000_000, "A CPU limit");
+  }
+}
+
+function spec(value: unknown): ContainerSpec {
+  const s = plainObject(value, "A container spec");
+  for (const key of Object.keys(s)) {
+    if (!SPEC_FIELDS.has(key)) refuse(`A container spec does not take "${key}"`);
+  }
+  if (s.preset !== undefined && !(PRESETS as readonly unknown[]).includes(s.preset)) {
+    refuse("Not a preset a container is made from");
+  }
+  if (s.image !== undefined && (typeof s.image !== "string" || s.image.length > 256 || !IMAGE.test(s.image))) {
+    refuse("Not an image name");
+  }
+  if (s.tag !== undefined && (typeof s.tag !== "string" || !TAG.test(s.tag))) refuse("Not an image tag");
+
+  if (s.env !== undefined) {
+    const env = plainObject(s.env, "The environment");
+    const entries = Object.entries(env);
+    if (entries.length > 256) refuse("Too many environment variables");
+    let total = 0;
+    for (const [name, v] of entries) {
+      if (!ENV_NAME.test(name)) refuse("Not the name of an environment variable");
+      total += text(v, 32 * 1024, "An environment variable").length;
+    }
+    if (total > 256 * 1024) refuse("The environment is too large");
+  }
+
+  if (s.ports !== undefined) {
+    if (!Array.isArray(s.ports) || s.ports.length > 16) refuse("Not a list of at most 16 ports");
+    for (const port of s.ports) {
+      const p = plainObject(port, "A port");
+      for (const key of Object.keys(p)) {
+        if (key !== "container" && key !== "host" && key !== "protocol") refuse(`A port does not take "${key}"`);
+      }
+      whole(p.container, 1, 65535, "A port");
+      if (p.host !== undefined) whole(p.host, 1, 65535, "A port");
+      if (p.protocol !== undefined && p.protocol !== "tcp" && p.protocol !== "udp") refuse("Not a protocol");
+    }
+  }
+
+  if (s.labels !== undefined) {
+    const labels = Object.entries(plainObject(s.labels, "The labels"));
+    if (labels.length > 64) refuse("Too many labels");
+    for (const [name, v] of labels) {
+      if (!LABEL_NAME.test(name)) refuse("Not the name of a label");
+      text(v, 1024, "A label");
+    }
+  }
+
+  if (s.restartPolicy !== undefined && !RESTART_POLICIES.has(s.restartPolicy as string)) {
+    refuse("Not a restart policy");
+  }
+
+  if (s.resources !== undefined) {
+    const resources = plainObject(s.resources, "The resources");
+    for (const key of Object.keys(resources)) {
+      if (key === "memory") memoryLimit(resources.memory);
+      else if (key === "cpu") cpuLimit(resources.cpu);
+      else refuse(`A resource "${key}" is not taken`);
+    }
+  }
+
+  if (s.stopTimeout !== undefined) whole(s.stopTimeout, 0, STOP_TIMEOUT_MAX_SECONDS, "A stop timeout");
+  optionalBoolean(s.interactive, "Interactive");
+  return s as ContainerSpec;
+}
+
+function removal(value: unknown): ContainerRemoval {
+  const how = plainObject(value, "How a container is removed");
+  if (how.mode === "force") return { mode: "force" };
+  if (how.mode === "graceful" || how.mode === "replace") {
+    return {
+      mode: how.mode,
+      stopTimeoutSeconds: whole(how.stopTimeoutSeconds, 0, STOP_TIMEOUT_MAX_SECONDS, "A stop timeout"),
+    };
+  }
+  refuse("Not a way to remove a container");
+}
+
+/** The labels a server's container carries, naming a server. */
+function isServerContainer(labels: Record<string, string> | undefined): boolean {
+  return (
+    !!labels &&
+    labels["aethera.type"] === "minecraft" &&
+    isPlainName(labels["aethera.project"]) &&
+    isPlainName(labels["aethera.identifier"]) &&
+    !labels["aethera.project"].startsWith(".") &&
+    !labels["aethera.identifier"].startsWith(".")
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Other arguments
+// ---------------------------------------------------------------------------
+
+function addonKind(value: unknown): AddonKind {
+  if (!ADDON_KINDS.has(value as AddonKind)) refuse("Not a kind of add-on");
+  return value as AddonKind;
+}
+
+function addonFilename(value: unknown): string {
+  if (!isPlainName(value) || value.length > 255) refuse("Not the file name of an add-on");
+  return value;
+}
+
+function query(value: unknown): TextFileQuery {
+  const q = plainObject(value, "A search");
+  path(q.folder);
+  whole(q.depth, 0, 8, "A depth");
+  if (!Array.isArray(q.extensions) || q.extensions.length > 32) refuse("Not a list of extensions");
+  for (const e of q.extensions) {
+    if (typeof e !== "string" || !/^[a-z0-9]{1,16}$/.test(e)) refuse("Not an extension");
+  }
+  optionalBoolean(q.skipTopLevel, "Skip top level");
+  whole(q.maxBytes, 0, TEXT_FILE_MAX_BYTES, "A size");
+  whole(q.limit, 1, 1000, "A number of files");
+  return q as unknown as TextFileQuery;
+}
+
+function textOptions(value: unknown): { maxBytes?: number } | undefined {
+  if (value === undefined) return undefined;
+  const o = plainObject(value, "The options");
+  if (o.maxBytes !== undefined) whole(o.maxBytes, 0, TEXT_FILE_MAX_BYTES, "A size");
+  return o as { maxBytes?: number };
+}
+
+function job(value: unknown): BackupJob {
+  const j = plainObject(value, "A backup job");
+  if (j.type === "backup:create") {
+    server(j.server);
+    archiveFilename(j.filename);
+    components(j.components);
+  } else if (j.type === "backup:restore") {
+    server(j.server);
+    archiveLocation(j.location);
+    components(j.components);
+  } else if (j.type === "backup:import") {
+    stagedLocation(j.staged);
+    text(j.filename, 512, "A file name");
+  } else {
+    refuse("Not a kind of backup job");
+  }
+  return j as unknown as BackupJob;
+}
+
+// ---------------------------------------------------------------------------
+// The guarded host
+// ---------------------------------------------------------------------------
+
+export function guardHost(host: Host): Host {
+  const c = host.containers;
+
+  /** The container, if it is a server's container on this host; refused otherwise. */
+  async function serverContainer(id: unknown): Promise<string> {
+    const checked = containerId(id);
+    const seen = await c.inspect(checked);
+    if (!seen || !isServerContainer(seen.labels)) refuse("Not the container of a server");
+    return checked;
+  }
+
+  return {
+    id: host.id,
+
+    containers: {
+      deploy: async (ref, s) => c.deploy(server(ref), spec(s)),
+      async inspect(id) {
+        const seen = await c.inspect(containerId(id));
+        // Another container is no business of the panel's: as if there were none.
+        return seen && isServerContainer(seen.labels) ? seen : null;
+      },
+      start: async (id) => c.start(await serverContainer(id)),
+      stop: async (id, timeout) => {
+        whole(timeout, 0, STOP_TIMEOUT_MAX_SECONDS, "A stop timeout");
+        return c.stop(await serverContainer(id), timeout);
+      },
+      remove: async (id, how) => {
+        const checked = removal(how);
+        return c.remove(await serverContainer(id), checked);
+      },
+      list: async (options) => {
+        if (options !== undefined) optionalBoolean(plainObject(options, "The options").all, "All");
+        return c.list(options);
+      },
+      listRunningServers: () => c.listRunningServers(),
+      pullImage: async (image) => {
+        if (typeof image !== "string" || image.length > 300 || !IMAGE.test(image)) refuse("Not an image name");
+        return c.pullImage(image);
+      },
+      sendLine: async (id, line) => {
+        const checked = text(line, CONSOLE_LINE_MAX_CHARS, "A console line");
+        if (/[\r\n]/.test(checked)) refuse("A console line is one line");
+        return c.sendLine(await serverContainer(id), checked);
+      },
+      tailLogs: async (id, lines) => {
+        whole(lines, 1, 5000, "A number of lines");
+        return c.tailLogs(await serverContainer(id), lines);
+      },
+      followLogs: async (id, options, sink) => {
+        whole(plainObject(options, "The options").tail, 0, 5000, "A number of lines");
+        return c.followLogs(await serverContainer(id), options, sink);
+      },
+      metrics: async (id) => c.metrics(await serverContainer(id)),
+      followMetrics: async (id, sink) => c.followMetrics(await serverContainer(id), sink),
+      watchEvents: (sink) => c.watchEvents(sink),
+    },
+
+    ports: {
+      check: async (port, options) => {
+        whole(port, 1, 65535, "A port");
+        if (options !== undefined) {
+          const o = plainObject(options, "The options");
+          if (o.ignoreContainerId !== undefined) containerId(o.ignoreContainerId);
+          optionalBoolean(o.quick, "Quick");
+        }
+        return host.ports.check(port, options);
+      },
+    },
+
+    serverDir: {
+      ensure: async (ref) => host.serverDir.ensure(server(ref)),
+      size: async (ref) => host.serverDir.size(server(ref)),
+      remove: async (ref) => host.serverDir.remove(server(ref)),
+      locate: async (ref) => host.serverDir.locate(server(ref)),
+    },
+
+    files: {
+      tree: async (ref) => host.files.tree(server(ref)),
+      read: async (ref, p) => host.files.read(server(ref), path(p)),
+      write: async (ref, p, content) => {
+        server(ref);
+        path(p);
+        if (typeof content !== "string") refuse("The content is not text");
+        if (Buffer.byteLength(content) > TEXT_FILE_MAX_BYTES) {
+          throw new HostError("TOO_LARGE", `A text file holds at most ${TEXT_FILE_MAX_BYTES} bytes`);
+        }
+        return host.files.write(ref, p, content);
+      },
+      remove: async (ref, p) => host.files.remove(server(ref), path(p)),
+      upload: async (ref, p, bytes) =>
+        host.files.upload(server(ref), path(p), data(bytes, UPLOAD_WHOLE_MAX_BYTES, "A file")),
+      uploadStream: async (ref, p, stream) => {
+        server(ref);
+        path(p);
+        if (!(stream instanceof ReadableStream)) refuse("Not a stream");
+        return host.files.uploadStream(ref, p, stream);
+      },
+      move: async (ref, from, to) => host.files.move(server(ref), path(from), path(to)),
+      download: async (ref, p) => host.files.download(server(ref), path(p)),
+      downloadZip: async (ref, p) => host.files.downloadZip(server(ref), path(p)),
+    },
+
+    textFiles: {
+      read: async (ref, p, options) => host.textFiles.read(server(ref), path(p), textOptions(options)),
+      write: async (ref, p, content, options) => {
+        server(ref);
+        path(p);
+        text(content, TEXT_FILE_MAX_BYTES, "A text file");
+        return host.textFiles.write(ref, p, content, textOptions(options));
+      },
+      create: async (ref, name, content, owner) => {
+        server(ref);
+        if (!isPlainName(name) || name.length > 255) refuse("Not a file name");
+        text(content, TEXT_FILE_MAX_BYTES, "A text file");
+        if (owner !== undefined) {
+          const o = plainObject(owner, "An owner");
+          whole(o.uid, 0, 2 ** 31 - 1, "A user id");
+          whole(o.gid, 0, 2 ** 31 - 1, "A group id");
+        }
+        return host.textFiles.create(ref, name, content, owner);
+      },
+      find: async (ref, q) => host.textFiles.find(server(ref), query(q)),
+    },
+
+    addons: {
+      list: async (ref, kind) => host.addons.list(server(ref), addonKind(kind)),
+      upload: async (ref, kind, filename, bytes) =>
+        host.addons.upload(
+          server(ref),
+          addonKind(kind),
+          addonFilename(filename),
+          data(bytes, UPLOAD_WHOLE_MAX_BYTES, "An add-on"),
+        ),
+      remove: async (ref, kind, filename) =>
+        host.addons.remove(server(ref), addonKind(kind), addonFilename(filename)),
+      setEnabled: async (ref, kind, filename, enabled) => {
+        if (typeof enabled !== "boolean") refuse("Enabled is not true or false");
+        return host.addons.setEnabled(server(ref), addonKind(kind), addonFilename(filename), enabled);
+      },
+    },
+
+    backups: {
+      create: async (ref, options) => {
+        const o = plainObject(options, "The options");
+        archiveFilename(o.filename);
+        components(o.components);
+        return host.backups.create(server(ref), options);
+      },
+      restore: async (ref, location, wanted) => {
+        server(ref);
+        archiveLocation(location);
+        if (wanted !== undefined) components(wanted);
+        return host.backups.restore(ref, location, wanted);
+      },
+      remove: async (location) => host.backups.remove(archiveLocation(location)),
+      analyse: async (location) => host.backups.analyse(archiveLocation(location)),
+      size: async (location) => host.backups.size(archiveLocation(location)),
+      read: async (location, offset, length) => {
+        archiveLocation(location);
+        whole(offset, 0, Number.MAX_SAFE_INTEGER, "An offset");
+        whole(length, 1, READ_MAX_BYTES, "A length");
+        return host.backups.read(location, offset, length);
+      },
+      importArchive: async (staged, filename) => {
+        stagedLocation(staged);
+        text(filename, 512, "A file name");
+        return host.backups.importArchive(staged, filename);
+      },
+      stageChunk: async (uploadId, index, bytes, owner) => {
+        if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) refuse("Not an upload id");
+        whole(index, 0, 1_000_000, "A piece number");
+        if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not an owner");
+        return host.backups.stageChunk(uploadId, index, data(bytes, PIECE_MAX_BYTES, "A piece"), owner);
+      },
+      stagedUpload: async (uploadId, owner) => {
+        if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) refuse("Not an upload id");
+        if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not an owner");
+        return host.backups.stagedUpload(uploadId, owner);
+      },
+      stageStream: async (stream) => {
+        if (!(stream instanceof ReadableStream)) refuse("Not a stream");
+        return host.backups.stageStream(stream);
+      },
+      sweepStaged: async (maxAgeMs) => {
+        whole(maxAgeMs, 60_000, 365 * 24 * 3600 * 1000, "An age");
+        return host.backups.sweepStaged(maxAgeMs);
+      },
+      runJob: async (j, sink) => host.backups.runJob(job(j), sink),
+    },
+
+    system: host.system,
+  };
+}

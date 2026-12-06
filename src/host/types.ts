@@ -459,6 +459,20 @@ export interface HostHealth {
   pendingOperations: number;
 }
 
+/** Total and free bytes of the file system a directory is on. */
+export interface DiskSpace {
+  total: number;
+  free: number;
+}
+
+/** What a host has room for, as it says right now. */
+export interface HostCapacity {
+  memory: { total: number; free: number };
+  cores: number;
+  /** null for a directory that is not there (or cannot be asked). */
+  disk: { data: DiskSpace | null; backup: DiskSpace | null };
+}
+
 export interface HostSystem {
   /** Resolves if Docker answers. */
   ping(): Promise<void>;
@@ -471,6 +485,8 @@ export interface HostSystem {
     dataDir: { path: string; size: number };
     backupDir: { path: string; size: number };
   }>;
+  /** Memory, cores and the free space of the data and backup directory. */
+  capacity(): Promise<HostCapacity>;
 }
 
 export interface Host {

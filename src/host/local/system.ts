@@ -1,10 +1,20 @@
 import os from "node:os";
 import path from "node:path";
-import { stat } from "node:fs/promises";
+import { stat, statfs } from "node:fs/promises";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { sizeInside } from "./contained-file";
 import { assertServerRef } from "../paths";
-import type { HostServerDir, HostSystem } from "../types";
+import type { DiskSpace, HostServerDir, HostSystem } from "../types";
+
+/** The size and free space of the file system `dir` is on; null if it is not there. */
+async function diskSpace(dir: string): Promise<DiskSpace | null> {
+  try {
+    const fs = await statfs(dir);
+    return { total: fs.blocks * fs.bsize, free: fs.bavail * fs.bsize };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Bytes of the plain files below `dir`. A link counts as nothing, and
@@ -39,6 +49,18 @@ export function createLocalSystem(deps: LocalHostDeps): HostSystem {
 
     async memory() {
       return { total: os.totalmem(), free: os.freemem() };
+    },
+
+    async capacity() {
+      const [data, backup] = await Promise.all([
+        diskSpace(deps.storage.getDataDir()),
+        diskSpace(deps.storage.getBackupDir()),
+      ]);
+      return {
+        memory: { total: os.totalmem(), free: os.freemem() },
+        cores: os.availableParallelism(),
+        disk: { data, backup },
+      };
     },
 
     async diskUsage() {
