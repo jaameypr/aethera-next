@@ -202,6 +202,13 @@ On first run, the setup wizard will guide you through creating the admin account
 
 See `.env.example` for the full list.
 
+### Moving the panel to another machine
+
+1. **Admin → System → Move this panel**: choose whether the address stays (a Cloudflare tunnel) or changes, and how the servers of this machine travel (on nodes already, or packed with `--include-local-servers`). Preparing puts the panel in maintenance: nothing can be changed, nodes stay connected and learn a new address, servers on nodes keep running.
+2. On the old machine, run the export command that page shows (`sudo bash aethera-migrate.sh export`). It stops the panel, its database, modules and tunnel, and writes one bundle encrypted with a passphrase it asks for (never an argument). Nothing is deleted.
+3. Copy the bundle to the new machine yourself, then run the restore command the page showed (`sudo bash install.sh --restore <bundle>`). It refuses a changed bundle, a wrong passphrase and a bundle it cannot run, proves the database is the bundle's before the panel starts, and starts the panel in maintenance. The report on the same page compares everything with the bundle; an admin ends maintenance there.
+4. Nodes move over by themselves once the old panel stops answering, and refuse the old panel from then on. To go back while the new panel is stopped: `sudo bash aethera-migrate.sh resume` on the old machine.
+
 ---
 
 ## Development
