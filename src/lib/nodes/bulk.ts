@@ -7,25 +7,47 @@ import { b64url } from "@/host/protocol/codec";
  * Bulk data between panel and runner, in pieces of at most PIECE_BYTES, each
  * its own request with its length and SHA-256 (design 5.4, spike "tunnel").
  *
- * The panel opens a transfer for one node and says how many pieces it has;
- * only that node's runner can send or fetch its pieces, and only while it is
- * open. What the pieces are for is the opener's business (stage 3 on).
+ * The panel opens a transfer for one node and says how many pieces it may
+ * have; only that node's runner can send or fetch its pieces, and only while
+ * it is open. What the pieces are for is the opener's business (see
+ * transfer.ts for files).
  */
+
+/** What a piece says of itself besides its bytes (headers of the request). */
+export interface PieceMeta {
+  /** The last piece of the transfer. */
+  last: boolean;
+  /** On the last piece: the whole, as its sender counted it. */
+  totalBytes?: number;
+  totalSha256?: string;
+  /** On the first piece, where the sender knows it: how many bytes will come. */
+  size?: number;
+}
+
+/** A piece the panel hands out, with what it says of itself. */
+export interface ServedPiece {
+  bytes: Uint8Array;
+  last?: boolean;
+  totalBytes?: number;
+  totalSha256?: string;
+}
 
 interface Upload {
   kind: "upload";
   nodeId: string;
   pieces: number;
-  onPiece(index: number, bytes: Uint8Array): Promise<void>;
+  onPiece(index: number, bytes: Uint8Array, meta: PieceMeta): Promise<void>;
   expiresAt: number;
+  onClose?: () => void;
 }
 
 interface Download {
   kind: "download";
   nodeId: string;
   pieces: number;
-  piece(index: number): Promise<Uint8Array>;
+  piece(index: number): Promise<Uint8Array | ServedPiece>;
   expiresAt: number;
+  onClose?: () => void;
 }
 
 type Transfer = Upload | Download;
@@ -55,25 +77,52 @@ function open(transfer: Transfer): string {
 
 export function openUpload(
   nodeId: string,
-  options: { pieces: number; onPiece(index: number, bytes: Uint8Array): Promise<void> },
+  options: {
+    pieces: number;
+    onPiece(index: number, bytes: Uint8Array, meta: PieceMeta): Promise<void>;
+    onClose?: () => void;
+  },
 ): string {
   return open({ kind: "upload", nodeId, ...options, expiresAt: Date.now() + TRANSFER_IDLE_MS });
 }
 
 export function openDownload(
   nodeId: string,
-  options: { pieces: number; piece(index: number): Promise<Uint8Array> },
+  options: { pieces: number; piece(index: number): Promise<Uint8Array | ServedPiece>; onClose?: () => void },
 ): string {
   return open({ kind: "download", nodeId, ...options, expiresAt: Date.now() + TRANSFER_IDLE_MS });
 }
 
-export function closeTransfer(id: string): void {
+/** Ends a transfer; its opener is told once (onClose). */
+function end(id: string, t: Transfer): void {
+  if (transfers().get(id) !== t) return;
   transfers().delete(id);
+  try {
+    t.onClose?.();
+  } catch (err) {
+    console.warn("[nodes] Ending a transfer failed:", err);
+  }
+}
+
+export function closeTransfer(id: string): void {
+  const t = transfers().get(id);
+  if (t) end(id, t);
 }
 
 /** Closes every transfer of a node (revoked). */
 export function closeTransfersOf(nodeId: string): void {
-  for (const [id, t] of transfers()) if (t.nodeId === nodeId) transfers().delete(id);
+  for (const [id, t] of [...transfers()]) if (t.nodeId === nodeId) end(id, t);
+}
+
+/** How many transfers of a node are open; those whose time ran out are closed first. */
+export function transferCount(nodeId: string, now = Date.now()): number {
+  let count = 0;
+  for (const [id, t] of [...transfers()]) {
+    if (t.nodeId !== nodeId) continue;
+    if (t.expiresAt <= now) end(id, t);
+    else count++;
+  }
+  return count;
 }
 
 /**
@@ -91,7 +140,7 @@ export function findTransfer<K extends Transfer["kind"]>(
   const now = Date.now();
   if (!t) return null;
   if (t.expiresAt <= now) {
-    transfers().delete(id);
+    end(id, t);
     return null;
   }
   if (t.nodeId !== nodeId || t.kind !== kind || !Number.isSafeInteger(index) || index < 0 || index >= t.pieces) {
@@ -99,4 +148,9 @@ export function findTransfer<K extends Transfer["kind"]>(
   }
   t.expiresAt = now + TRANSFER_IDLE_MS;
   return t as Extract<Transfer, { kind: K }>;
+}
+
+/** Every transfer gone, as after a restart of the panel (tests). */
+export function forgetBulk(): void {
+  for (const [id, t] of [...transfers()]) end(id, t);
 }

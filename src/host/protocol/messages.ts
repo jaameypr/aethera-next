@@ -106,6 +106,19 @@ export const RUNNER_ROUTES = {
 export const NODE_HEADER = "x-aethera-node";
 /** SHA-256 of a piece of bulk data, base64url. */
 export const PIECE_HASH_HEADER = "x-aethera-sha256";
+/** "1" on the last piece of a transfer. */
+export const PIECE_LAST_HEADER = "x-aethera-last";
+/** On the last piece: how many bytes the whole has, and its SHA-256 (base64url). */
+export const TOTAL_BYTES_HEADER = "x-aethera-total-bytes";
+export const TOTAL_HASH_HEADER = "x-aethera-total-sha256";
+/** On the first piece a node sends, where it knows: how many bytes will come. */
+export const DECLARED_SIZE_HEADER = "x-aethera-size";
+/**
+ * How long an order that moves a file may take at most. A transfer ends long
+ * before that when either side stops: a piece that is not asked for or a
+ * node that goes away ends it (see the transfer parts of panel and runner).
+ */
+export const TRANSFER_ORDER_TIMEOUT_MS = 6 * 60 * 60_000;
 /**
  * The order an answer is for, next to the answer's body: the panel knows
  * from it how large the body may be before it reads any of it.

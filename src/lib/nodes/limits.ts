@@ -79,11 +79,15 @@ function largeBodies(): Map<string, number> {
 }
 
 /**
- * A place for one large body of this node and kind (answers, stream data),
+ * A place for one large body of this node and kind (answers, stream data,
+ * pieces of a transfer),
  * or null when it already has LARGE_BODIES_PER_NODE of that kind being
  * read. Call the returned function once read.
  */
-export function takeLargeBodySlot(nodeId: string, kind: "answer" | "stream" = "answer"): (() => void) | null {
+export function takeLargeBodySlot(
+  nodeId: string,
+  kind: "answer" | "stream" | "bulk" = "answer",
+): (() => void) | null {
   const table = largeBodies();
   const key = `${kind}:${nodeId}`;
   const now = table.get(key) ?? 0;

@@ -1,0 +1,376 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import { randomBytes } from "node:crypto";
+import { NextRequest } from "next/server";
+import { generateKeyPair, signBytes, type KeyPair } from "@/host/protocol/keys";
+import { b64url, sha256, sha256Hex } from "@/host/protocol/codec";
+import {
+  DECLARED_SIZE_HEADER,
+  PIECE_BYTES,
+  PIECE_HASH_HEADER,
+  PIECE_LAST_HEADER,
+  statement,
+  TOTAL_BYTES_HEADER,
+  TOTAL_HASH_HEADER,
+} from "@/host/protocol/messages";
+
+// Bulk data between panel and node, the panel's side: pieces of at most
+// 8 MiB, each checked, taken in order; one sent again after a cut is
+// answered without being used twice; the whole is checked at the end.
+
+vi.mock("@/lib/nodes/presence", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/nodes/presence")>()),
+  connected: vi.fn(),
+}));
+
+let mongo: MongoMemoryServer;
+let nodes: typeof import("@/lib/nodes/node.service");
+let transfer: typeof import("@/lib/nodes/transfer");
+let limits: typeof import("@/lib/nodes/limits");
+let sessions: typeof import("@/lib/nodes/sessions");
+let presence: typeof import("@/lib/nodes/presence");
+let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+
+type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
+const routes = {} as Record<"enroll" | "challenge" | "session" | "put" | "get", Handler>;
+const admin = new mongoose.Types.ObjectId();
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
+  await (await import("@/lib/db/connection")).connectDB();
+  nodes = await import("@/lib/nodes/node.service");
+  transfer = await import("@/lib/nodes/transfer");
+  limits = await import("@/lib/nodes/limits");
+  sessions = await import("@/lib/nodes/sessions");
+  presence = await import("@/lib/nodes/presence");
+  NodeModel = (await import("@/lib/db/models/node")).NodeModel;
+  routes.enroll = (await import("@/app/api/runner/enroll/route")).POST as Handler;
+  routes.challenge = (await import("@/app/api/runner/session/challenge/route")).POST as Handler;
+  routes.session = (await import("@/app/api/runner/session/route")).POST as Handler;
+  const bulk = await import("@/app/api/runner/bulk/[transfer]/[index]/route");
+  routes.put = bulk.PUT as unknown as Handler;
+  routes.get = bulk.GET as unknown as Handler;
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+beforeEach(async () => {
+  await NodeModel.deleteMany({});
+  limits.resetRateLimits();
+  sessions.resetSessions();
+  presence.forgetAll();
+  transfer.forgetTransfers();
+});
+
+const NONCE = b64url(sha256("the runner's nonce"));
+
+function call(
+  handler: Handler,
+  path: string,
+  body: unknown,
+  headers: Record<string, string>,
+  init: { method?: string; raw?: Buffer; params?: Record<string, string> } = {},
+): Promise<Response> {
+  const req = new NextRequest(`https://panel.example.com${path}`, {
+    method: init.method ?? "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": "10.0.0.9", ...headers },
+    body: (init.raw as BodyInit | undefined) ?? (body === undefined ? undefined : JSON.stringify(body)),
+  });
+  return handler(req, { params: Promise.resolve(init.params ?? {}) });
+}
+
+interface Runner {
+  nodeId: string;
+  headers: Record<string, string>;
+}
+
+async function runner(name = "node-a"): Promise<Runner> {
+  const key: KeyPair = generateKeyPair();
+  const { token } = await nodes.addNode(name, admin.toString());
+  const proof = signBytes(key.privateKeyPem, statement("enroll", sha256Hex(token), key.publicKey));
+  const e = await call(routes.enroll, "/api/runner/enroll", { token, publicKey: key.publicKey, proof, runnerVersion: "1.0.0" }, {});
+  const { nodeId } = await e.json();
+  const c = await (await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE }, {})).json();
+  const signature = signBytes(key.privateKeyPem, statement("session", nodeId, NONCE, c.challenge, c.generation));
+  const s = await call(routes.session, "/api/runner/session", {
+    nodeId,
+    nonce: NONCE,
+    challenge: c.challenge,
+    signature,
+    runnerVersion: "1.0.0",
+  }, {});
+  const { token: session } = await s.json();
+  return { nodeId, headers: { authorization: `Bearer ${session}`, "x-aethera-node": nodeId } };
+}
+
+/** A piece as a runner sends it, with whatever headers a test wants on top. */
+function put(r: Runner, id: string, index: number, bytes: Uint8Array, extra: Record<string, string> = {}) {
+  return call(routes.put, `/api/runner/bulk/${id}/${index}`, undefined, {
+    ...r.headers,
+    "content-type": "application/octet-stream",
+    "content-length": String(bytes.byteLength),
+    [PIECE_HASH_HEADER]: b64url(sha256(bytes)),
+    ...extra,
+  }, { method: "PUT", raw: Buffer.from(bytes), params: { transfer: id, index: String(index) } });
+}
+
+function get(r: Runner, id: string, index: number) {
+  return call(routes.get, `/api/runner/bulk/${id}/${index}`, undefined, r.headers, {
+    method: "GET",
+    params: { transfer: id, index: String(index) },
+  });
+}
+
+/** `bytes` cut into pieces, the last with the totals, as a runner pushes them. */
+function pieces(bytes: Uint8Array): { piece: Uint8Array; headers: Record<string, string> }[] {
+  const out: { piece: Uint8Array; headers: Record<string, string> }[] = [];
+  for (let at = 0; at < bytes.byteLength || out.length === 0; at += PIECE_BYTES) {
+    const piece = bytes.subarray(at, Math.min(at + PIECE_BYTES, bytes.byteLength));
+    const last = at + PIECE_BYTES >= bytes.byteLength;
+    out.push({
+      piece,
+      headers: last
+        ? {
+            [PIECE_LAST_HEADER]: "1",
+            [TOTAL_BYTES_HEADER]: String(bytes.byteLength),
+            [TOTAL_HASH_HEADER]: b64url(sha256(bytes)),
+          }
+        : {},
+    });
+  }
+  return out;
+}
+
+async function readAll(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
+  const parts: Uint8Array[] = [];
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+  }
+  return Buffer.concat(parts);
+}
+
+const MiB = 1024 * 1024;
+
+describe("a file a node sends to the panel", () => {
+  it("arrives whole in pieces, checked against the totals of its last piece", async () => {
+    const r = await runner();
+    const data = randomBytes(20 * MiB + 123);
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    const read = readAll(incoming.stream);
+    const parts = pieces(data);
+    for (const [i, p] of parts.entries()) {
+      const extra = i === 0 ? { [DECLARED_SIZE_HEADER]: String(data.byteLength), ...p.headers } : p.headers;
+      expect((await put(r, incoming.id, i, p.piece, extra)).status).toBe(200);
+    }
+    expect(await incoming.started).toEqual({ size: data.byteLength });
+    const got = await read;
+    expect(sha256Hex(got)).toBe(sha256Hex(data));
+    expect(await incoming.complete).toEqual({ bytes: data.byteLength, sha256: b64url(sha256(data)) });
+  });
+
+  it("acknowledges a piece sent again after a cut, and uses it once", async () => {
+    const r = await runner();
+    const data = randomBytes(3 * MiB);
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    const read = readAll(incoming.stream);
+    const first = data.subarray(0, 2 * MiB);
+    const rest = data.subarray(2 * MiB);
+    expect((await put(r, incoming.id, 0, first)).status).toBe(200);
+    // The answer was lost: the runner sends the same piece again.
+    expect((await put(r, incoming.id, 0, first)).status).toBe(200);
+    const last = {
+      [PIECE_LAST_HEADER]: "1",
+      [TOTAL_BYTES_HEADER]: String(data.byteLength),
+      [TOTAL_HASH_HEADER]: b64url(sha256(data)),
+    };
+    expect((await put(r, incoming.id, 1, rest, last)).status).toBe(200);
+    // And again for the last one, whose answer was lost too.
+    expect((await put(r, incoming.id, 1, rest, last)).status).toBe(200);
+    expect(sha256Hex(await read)).toBe(sha256Hex(data));
+  });
+
+  it("takes no piece out of order, and no other piece under the number of one it took", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: MiB });
+    void readAll(incoming.stream).catch(() => {});
+    expect((await put(r, incoming.id, 1, new Uint8Array([1]))).status).toBe(409);
+    expect((await put(r, incoming.id, 0, new Uint8Array([1]))).status).toBe(200);
+    expect((await put(r, incoming.id, 0, new Uint8Array([2]))).status).toBe(409);
+  });
+
+  it("refuses more than it may hold, and the reader is told", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 3 * MiB });
+    const read = readAll(incoming.stream).catch((err: unknown) => err);
+    expect((await put(r, incoming.id, 0, randomBytes(2 * MiB))).status).toBe(200);
+    expect((await put(r, incoming.id, 1, randomBytes(2 * MiB))).status).toBe(413);
+    expect(await read).toMatchObject({ code: "TOO_LARGE" });
+    expect((await put(r, incoming.id, 2, new Uint8Array([1]))).status).toBe(404);
+  });
+
+  it("refuses a size it says beyond what it may hold, before a byte is used", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: MiB });
+    const started = incoming.started.catch((err) => err);
+    const res = await put(r, incoming.id, 0, new Uint8Array([1]), { [DECLARED_SIZE_HEADER]: String(2 * MiB) });
+    expect(res.status).toBe(413);
+    expect(await started).toMatchObject({ code: "TOO_LARGE" });
+  });
+
+  it("fails the reader when the totals of the last piece do not match", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: MiB });
+    const read = readAll(incoming.stream).catch((err: unknown) => err);
+    const data = new Uint8Array([1, 2, 3]);
+    const res = await put(r, incoming.id, 0, data, {
+      [PIECE_LAST_HEADER]: "1",
+      [TOTAL_BYTES_HEADER]: "3",
+      [TOTAL_HASH_HEADER]: b64url(sha256("something else")),
+    });
+    expect(res.status).toBe(400);
+    expect(String(await read)).toMatch(/does not match/);
+  });
+
+  it("takes an empty file as one empty last piece", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: MiB });
+    const read = readAll(incoming.stream);
+    const [only] = pieces(new Uint8Array(0));
+    expect((await put(r, incoming.id, 0, only.piece, only.headers)).status).toBe(200);
+    expect((await read).byteLength).toBe(0);
+  });
+
+  it("is closed when its reader goes away: the node's next piece finds nothing", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    expect((await put(r, incoming.id, 0, randomBytes(MiB))).status).toBe(200);
+    await incoming.stream.cancel();
+    expect((await put(r, incoming.id, 1, randomBytes(MiB))).status).toBe(404);
+  });
+
+  it("waits for a slow reader and then asks for the piece again", async () => {
+    const before = transfer.transferTiming.roomWaitMs;
+    transfer.transferTiming.roomWaitMs = 200;
+    try {
+      const r = await runner();
+      const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+      // Nobody reads: the first piece fills the queue.
+      expect((await put(r, incoming.id, 0, randomBytes(PIECE_BYTES))).status).toBe(200);
+      const second = randomBytes(MiB);
+      expect((await put(r, incoming.id, 1, second)).status).toBe(429);
+      // The reader takes the first; the same piece again is taken now, once.
+      const reader = incoming.stream.getReader();
+      expect((await reader.read()).value?.byteLength).toBe(PIECE_BYTES);
+      expect((await put(r, incoming.id, 1, second)).status).toBe(200);
+      expect((await reader.read()).value?.byteLength).toBe(MiB);
+    } finally {
+      transfer.transferTiming.roomWaitMs = before;
+    }
+  });
+
+  it("is no business of another node", async () => {
+    const a = await runner("node-a");
+    const b = await runner("node-b");
+    const incoming = transfer.receiveFromNode(a.nodeId, { maxBytes: MiB });
+    expect((await put(b, incoming.id, 0, new Uint8Array([1]))).status).toBe(404);
+  });
+});
+
+describe("a file the panel sends to a node", () => {
+  async function fetchAll(r: Runner, id: string): Promise<{ data: Buffer; last: Response }> {
+    const parts: Buffer[] = [];
+    for (let i = 0; ; i++) {
+      const res = await get(r, id, i);
+      expect(res.status).toBe(200);
+      const piece = Buffer.from(await res.arrayBuffer());
+      expect(res.headers.get(PIECE_HASH_HEADER)).toBe(b64url(sha256(piece)));
+      parts.push(piece);
+      if (res.headers.get(PIECE_LAST_HEADER) === "1") return { data: Buffer.concat(parts), last: res };
+    }
+  }
+
+  it("goes out in pieces from bytes, the last with the totals", async () => {
+    const r = await runner();
+    const data = randomBytes(17 * MiB);
+    const outgoing = transfer.sendToNode(r.nodeId, data);
+    expect(outgoing.size).toBe(data.byteLength);
+    const { data: got, last } = await fetchAll(r, outgoing.id);
+    expect(sha256Hex(got)).toBe(sha256Hex(data));
+    expect(last.headers.get(TOTAL_BYTES_HEADER)).toBe(String(data.byteLength));
+    expect(last.headers.get(TOTAL_HASH_HEADER)).toBe(b64url(sha256(data)));
+  });
+
+  it("goes out in pieces from a stream whose length nobody said", async () => {
+    const r = await runner();
+    const data = randomBytes(9 * MiB + 7);
+    // Small chunks, as a file stream gives them.
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < data.byteLength; at += 64 * 1024) controller.enqueue(data.subarray(at, at + 64 * 1024));
+        controller.close();
+      },
+    });
+    const outgoing = transfer.sendToNode(r.nodeId, stream);
+    expect(outgoing.size).toBeNull();
+    const { data: got, last } = await fetchAll(r, outgoing.id);
+    expect(sha256Hex(got)).toBe(sha256Hex(data));
+    expect(last.headers.get(TOTAL_HASH_HEADER)).toBe(b64url(sha256(data)));
+  });
+
+  it("gives the same piece again when it is asked for again after a cut, and no piece out of order", async () => {
+    const r = await runner();
+    const data = randomBytes(10 * MiB);
+    const outgoing = transfer.sendToNode(r.nodeId, data);
+    const once = Buffer.from(await (await get(r, outgoing.id, 0)).arrayBuffer());
+    const again = Buffer.from(await (await get(r, outgoing.id, 0)).arrayBuffer());
+    expect(again.equals(once)).toBe(true);
+    expect((await get(r, outgoing.id, 2)).status).toBe(409);
+    const second = await get(r, outgoing.id, 1);
+    expect(second.headers.get(PIECE_LAST_HEADER)).toBe("1");
+    expect((await get(r, outgoing.id, 0)).status).toBe(409);
+  });
+
+  it("sends an empty file as one empty last piece", async () => {
+    const r = await runner();
+    const outgoing = transfer.sendToNode(r.nodeId, new Uint8Array(0));
+    const res = await get(r, outgoing.id, 0);
+    expect(res.headers.get(PIECE_LAST_HEADER)).toBe("1");
+    expect((await res.arrayBuffer()).byteLength).toBe(0);
+  });
+
+  it("is no business of another node, and gone once closed", async () => {
+    const a = await runner("node-a");
+    const b = await runner("node-b");
+    const outgoing = transfer.sendToNode(a.nodeId, new Uint8Array([1, 2]));
+    expect((await get(b, outgoing.id, 0)).status).toBe(404);
+    outgoing.close();
+    expect((await get(a, outgoing.id, 0)).status).toBe(404);
+  });
+});
+
+describe("transfers of one node", () => {
+  it("are at most eight at a time", async () => {
+    const r = await runner();
+    for (let i = 0; i < transfer.TRANSFERS_PER_NODE; i++) transfer.sendToNode(r.nodeId, new Uint8Array([i]));
+    expect(() => transfer.receiveFromNode(r.nodeId, { maxBytes: MiB })).toThrow(/too many transfers/i);
+  });
+
+  it("all end when the node is revoked", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: MiB });
+    const read = readAll(incoming.stream).catch((err: unknown) => err);
+    await nodes.revokeNode(r.nodeId, admin.toString());
+    expect(await read).toBeInstanceOf(Error);
+  });
+});
