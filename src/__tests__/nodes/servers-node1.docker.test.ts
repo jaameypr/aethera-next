@@ -14,10 +14,16 @@ import type { LogLine } from "@/host/types";
 //   npx tsx src/__tests__/nodes/harness/cli.ts image   (after a change to the runner)
 //   NODES_TEST_NODE1=1 npx vitest run src/__tests__/nodes/servers-node1.docker.test.ts
 //
+// One server of the real image itzg/minecraft-server as well, on request: it
+// downloads the image and Minecraft and needs about 1.5 GB of free memory.
+//
+//   NODES_TEST_NODE1=1 NODES_TEST_ITZG=1 npx vitest run src/__tests__/nodes/servers-node1.docker.test.ts -t "real Minecraft"
+//
 // Not here: a reboot of the node. The stand-in shares the kernel (and its
 // boot id) with this machine; see the handoff for the steps on a real VM.
 
 const ENABLED = process.env.NODES_TEST_NODE1 === "1";
+const ITZG = process.env.NODES_TEST_ITZG === "1";
 
 let harness: Harness;
 let mongo: MongoMemoryServer;
@@ -70,6 +76,16 @@ const crash = (id: string) => inNode1(`docker exec ${id} kill -USR1 1; echo sent
 /** Whether something on the harness network gets the stand-in's answer on node1's port. */
 const reachable = (port: number) =>
   exec(REGISTRY.name, `nc -w 3 ${NODE1.ip} ${port} </dev/null 2>/dev/null`).out.includes("stand-in");
+/**
+ * What a Minecraft client sees in the server list: a status request
+ * (handshake with next state 1, then the empty request), from another
+ * machine on the network, to node1's address.
+ */
+const pingMinecraft = (port: number) =>
+  exec(
+    REGISTRY.name,
+    String.raw`printf '\007\000\000\001x\143\335\001\001\000' | nc -w 5 ${NODE1.ip} ${port} 2>/dev/null`,
+  ).out;
 
 /** What a new panel process does not have. */
 function forgetPanelMemory() {
@@ -282,4 +298,34 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     await servers.stopServer(serverId, OWNER);
     expect((await stored()).status).toBe("stopped");
   }, 400_000);
+
+  it.skipIf(!ITZG)("runs the real Minecraft image on the node, answering a client at the node's address", async () => {
+    const real = await servers.createServer(
+      PROJECT,
+      {
+        name: "Real",
+        identifier: "real",
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "java21",
+        port: 25570,
+        memory: 1024,
+        version: "1.21.4",
+        host: nodeId,
+      },
+      OWNER,
+    );
+    const id = real._id.toString();
+    await servers.startServer(id, OWNER);
+    await until(
+      "Minecraft is up",
+      async () => JSON.stringify(await servers.fetchLogs(id, 200)).includes("Done ("),
+      12 * 60_000,
+    );
+    expect(pingMinecraft(25570)).toContain('"name":"1.21.4"');
+    // The server wrote its files into its own folder on node1.
+    expect(inNode1("ls /home/.aethera/run/*real*/")).toContain("server.properties");
+    await servers.stopServer(id, OWNER);
+    expect((await ServerModel.findById(id).lean())!.status).toBe("stopped");
+  }, 15 * 60_000);
 });
