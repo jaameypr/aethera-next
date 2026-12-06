@@ -1,3 +1,4 @@
+import type { RunningJobs } from "./jobs";
 import { HostError, errorCode } from "../errors";
 import { checkAddonUpload } from "../guard";
 import { ADDON_MAX_BYTES, LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
@@ -225,6 +226,8 @@ export function createHandlers(ctx: {
   streams?: RunnerStreamsApi;
   autonomy?: AutonomyApi;
   transfers?: RunnerTransfersApi;
+  /** The backup jobs under way (see jobs.ts): `host` counts them, the panel asks for them. */
+  jobs?: RunningJobs;
 }): Handlers {
   const { host } = ctx;
   const c = host.containers;
@@ -434,6 +437,10 @@ export function createHandlers(ctx: {
       return receiving(id, { maxBytes: TRANSFER_MAX_BYTES, ...sized }, (stream) =>
         host.backups.receive(o.location as string, stream, sized),
       );
+    },
+    "backups.running": async (a) => {
+      args(a, []);
+      return ctx.jobs?.list() ?? { restores: [], creates: [] };
     },
     "backups.runJob": async (a) => {
       const o = args(a, ["job", "stream"]);

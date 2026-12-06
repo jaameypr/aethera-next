@@ -8,6 +8,7 @@ import {
   parseAddonFile,
   parseAddonList,
   parseArchiveSize,
+  parseRunningJobs,
   parseBackupArchive,
   parseBackupContents,
   parseBackupJobResult,
@@ -214,6 +215,7 @@ export const ORDER_TYPES = [
   "backups.send",
   "backups.receive",
   "backups.runJob",
+  "backups.running",
 ] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
 
@@ -286,6 +288,7 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
       return 30 * MINUTE;
     case "backups.remove":
     case "backups.size":
+    case "backups.running":
       return 2 * MINUTE;
     default:
       return ORDER_TIMEOUT_MS;
@@ -660,6 +663,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.remove": nothing,
   "backups.analyse": parseBackupContents,
   "backups.size": parseArchiveSize,
+  "backups.running": parseRunningJobs,
   "backups.send": nothing,
   "backups.receive": parseBackupArchive,
   "backups.runJob": parseBackupJobResult,

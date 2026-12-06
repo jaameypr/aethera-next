@@ -333,6 +333,21 @@ export function parseArchiveSize(value: unknown): number | null {
   return value === null ? null : whole(value, 0, Number.MAX_SAFE_INTEGER, "a size");
 }
 
+/** The most servers a runner names as having a backup job under way, per kind. */
+export const RUNNING_JOBS_MAX = 1000;
+const SERVER_ID = /^[0-9a-f]{24}$/;
+
+/** The servers a runner has a backup job under way for: their ids, per kind. */
+export function parseRunningJobs(value: unknown): { restores: string[]; creates: string[] } {
+  const o = object(value, ["restores", "creates"]);
+  const ids = (v: unknown) =>
+    list(v, RUNNING_JOBS_MAX, "server ids").map((id) => {
+      if (typeof id !== "string" || !SERVER_ID.test(id)) fail("Not a server id");
+      return id;
+    });
+  return { restores: ids(o.restores), creates: ids(o.creates) };
+}
+
 /** What a runner found in an archive: at most ANALYSE_MAX_NAMES names in all. */
 export function parseBackupContents(value: unknown): BackupContents {
   const o = object(value, ["components", "truncated", "totalFiles", "totalSize"]);

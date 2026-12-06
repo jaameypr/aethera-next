@@ -14,6 +14,8 @@ import {
   parseBackupArchive,
   parseBackupContents,
   parseBackupJobResult,
+  parseRunningJobs,
+  RUNNING_JOBS_MAX,
 } from "@/host/protocol/results";
 import { ANALYSE_MAX_NAMES } from "@/host/limits";
 
@@ -42,6 +44,7 @@ describe("the backup orders", () => {
       "backups.send",
       "backups.receive",
       "backups.runJob",
+      "backups.running",
     ] as const) {
       expect(ORDER_TYPES).toContain(type);
       expect(typeof ORDER_RESULTS[type]).toBe("function");
@@ -139,6 +142,20 @@ describe("the result of a backup job on a runner", () => {
     ["no type", { location: `${SERVER}/a.tar.gz`, size: 1 }],
   ])("is refused when it is %s", (_what, value) => {
     expect(() => parseBackupJobResult(value)).toThrow();
+  });
+});
+
+describe("the backup jobs a runner says it has under way", () => {
+  it("are server ids, per kind", () => {
+    expect(parseRunningJobs({ restores: [SERVER], creates: [] })).toEqual({ restores: [SERVER], creates: [] });
+  });
+
+  it("are refused when anything else is in them", () => {
+    expect(() => parseRunningJobs({ restores: ["../x"], creates: [] })).toThrow();
+    expect(() => parseRunningJobs({ restores: [7], creates: [] })).toThrow();
+    expect(() => parseRunningJobs({ restores: [], creates: [], more: [] })).toThrow();
+    expect(() => parseRunningJobs({ restores: [] })).toThrow();
+    expect(() => parseRunningJobs({ restores: Array(RUNNING_JOBS_MAX + 1).fill(SERVER), creates: [] })).toThrow();
   });
 });
 

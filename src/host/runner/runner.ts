@@ -1,3 +1,4 @@
+import { RunningJobs, trackJobs } from "./jobs";
 import { randomBytes } from "node:crypto";
 import { b64url } from "../protocol/codec";
 import { signBytes, verifyBytes } from "../protocol/keys";
@@ -203,12 +204,16 @@ export async function runRunner(options: {
   }
   const store = new StateStore(options.stateDir, loaded);
   const client = new PanelClient(store.state.panelUrl, options.fetch);
+  // Every use of the host counts its backup jobs and holds back the
+  // container of a server a backup is being restored into (jobs.ts).
+  const jobs = new RunningJobs();
+  const host = trackJobs(options.host, jobs);
 
   // What the runner does alone, its events and the streams the panel follows.
-  const autonomy = new Autonomy({ dir: options.stateDir, host: options.host, bootId: options.bootId, log });
+  const autonomy = new Autonomy({ dir: options.stateDir, host, bootId: options.bootId, log });
   await autonomy.load();
   const streams = new RunnerStreams();
-  const reporter = new EventReporter({ host: options.host, autonomy, log });
+  const reporter = new EventReporter({ host, autonomy, log });
   void reporter.start();
   signal.addEventListener("abort", () => {
     reporter.stop();
@@ -224,9 +229,10 @@ export async function runRunner(options: {
     panelPublicKey: store.state.panelPublicKey,
     store,
     ownSession: (id) => held.includes(id),
-    host: options.host,
+    host,
     streams,
     autonomy,
+    jobs,
     transfers: new RunnerTransfers(client, { ...options.transferTiming, signal }),
     log,
   });
