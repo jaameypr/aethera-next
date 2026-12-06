@@ -202,8 +202,14 @@ export class Autonomy {
     };
     const asked = recent(this.signalled);
     const oom = recent(this.outOfMemory);
+    // A stop that was asked for (by the panel halting it, a user, or this
+    // runner) ends the row: the container's next run starts a new one.
+    if (asked) {
+      this.streaks.delete(id);
+      return;
+    }
     const exitCode = Number.parseInt(event.attributes.exitCode ?? "", 10);
-    if (asked || !Number.isFinite(exitCode)) return;
+    if (!Number.isFinite(exitCode)) return;
     if (exitCode === 0 && !oom) return;
 
     const projectKey = event.attributes["aethera.project"];

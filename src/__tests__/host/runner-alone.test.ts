@@ -177,6 +177,21 @@ describe("a server that keeps crashing", () => {
     expect(host.containers.stop).not.toHaveBeenCalled();
   });
 
+  it("starts a new row after the panel stopped it and started it again", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    // Three crashes the panel got; the panel stops the container (asked) and starts it later.
+    for (let i = 0; i < 3; i++) a.observe(die(A, now + i * 1000));
+    a.observe({ action: "kill", containerId: A, attributes: labels("one"), time: now + 3000 });
+    a.observe(die(A, now + 3001, 0));
+    // Now the panel cannot be reached: one crash is not a row of three.
+    const event = die(A, now + 10_000);
+    a.observe(event);
+    await a.alone(event);
+    expect(host.containers.stop).not.toHaveBeenCalled();
+  });
+
   it("is acted on when handing its crash to the panel failed", async () => {
     const host = fakeHost();
     const a = new Autonomy({ dir, host, now: () => now });
