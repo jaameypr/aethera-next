@@ -4,7 +4,7 @@ import { errorResponse } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { BackupModel } from "@/lib/db/models/backup";
 import { accessibleBackupFilter } from "@/lib/services/backup-access";
-import { withNodes } from "@/lib/services/backup.service";
+import { withNodes } from "@/lib/services/backup-nodes";
 
 export const GET = withAuth(async (_req: NextRequest, { session }) => {
   try {

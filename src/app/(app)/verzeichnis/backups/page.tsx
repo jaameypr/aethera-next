@@ -9,7 +9,7 @@ import { AllBackupsList } from "@/components/backups/all-backups-list";
 import { requireSession } from "@/lib/auth/guards";
 import { getServerT } from "@/lib/i18n/server";
 import { accessibleBackupFilter } from "@/lib/services/backup-access";
-import { withNodes } from "@/lib/services/backup.service";
+import { withNodes } from "@/lib/services/backup-nodes";
 
 export default async function BackupsPage() {
   const session = await requireSession();

@@ -2,7 +2,8 @@ import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { errorResponse, notFound } from "@/lib/api/errors";
 import { getServer } from "@/lib/services/server.service";
-import { listBackups, withNodes } from "@/lib/services/backup.service";
+import { listBackups } from "@/lib/services/backup.service";
+import { withNodes } from "@/lib/services/backup-nodes";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { assertServerPermission } from "@/lib/services/server-access";
 

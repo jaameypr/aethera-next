@@ -629,9 +629,10 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     inNode1("docker stop aethera-runner >/dev/null; echo stopped");
     try {
       await until("node1 offline", () => !presence.isOnline(nodeId), 120_000);
-      const [listed] = await backupService.withNodes(await backupService.listBackups(serverId).then((all) =>
-        all.filter((b) => b._id.toString() === backup._id.toString()),
-      ));
+      const { withNodes } = await import("@/lib/services/backup-nodes");
+      const [listed] = await withNodes(
+        (await backupService.listBackups(serverId)).filter((b) => b._id.toString() === backup._id.toString()),
+      );
       expect(listed.node).toEqual({ name: "node1", reachable: false, removed: false });
       for (const call of [
         () => backupService.openBackupDownload(backup._id.toString(), OWNER),

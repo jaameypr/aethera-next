@@ -67,7 +67,20 @@ let pieces: string[] = [];
 /** Called as a piece request comes, before it is answered. */
 let onPiece: ((method: "GET" | "PUT", index: number) => Promise<void> | void) | null = null;
 
-const routedFetch: typeof fetch = async (input, init) => {
+/** As a real fetch: given up when its signal is aborted, whatever the other side still does. */
+function abortable(answer: Promise<Response>, signal: AbortSignal | null | undefined): Promise<Response> {
+  if (!signal) return answer;
+  return new Promise((resolve, reject) => {
+    const aborted = () => reject(new DOMException("This operation was aborted", "AbortError"));
+    if (signal.aborted) return aborted();
+    signal.addEventListener("abort", aborted, { once: true });
+    answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", aborted));
+  });
+}
+
+const routedFetch: typeof fetch = (input, init) => abortable(route(input, init), init?.signal);
+
+const route: typeof fetch = async (input, init) => {
   const url = new URL(String(input));
   if (url.origin !== PANEL) throw new TypeError(`fetch failed: ${url.origin}`);
   const bulkPath = /^\/api\/runner\/bulk\/([^/]+)\/([^/]+)$/.exec(url.pathname);
@@ -178,6 +191,26 @@ interface Running {
   backups: string;
   stop: AbortController;
   logs: string[];
+  /** Ends when the runner's loop has ended. */
+  done?: Promise<unknown>;
+}
+
+/**
+ * The node goes away: its runner stops, and what it still had on the way
+ * has arrived before the panel forgets it, so nothing makes it online again.
+ */
+async function away(r: Running) {
+  r.stop.abort();
+  await Promise.race([r.done?.catch(() => {}), new Promise((res) => setTimeout(res, 5_000))]);
+  // A request the runner made before it stopped may still be in the panel's
+  // hands and mark the node seen: forgotten until it stays so.
+  const end = Date.now() + 10_000;
+  for (let quiet = 0; quiet < 3; ) {
+    if (Date.now() > end) throw new Error("The node kept being seen after its runner stopped");
+    presence.forget(r.nodeId);
+    await new Promise((res) => setTimeout(res, 100));
+    quiet = presence.isOnline(r.nodeId) ? 0 : quiet + 1;
+  }
 }
 
 const running: Running[] = [];
@@ -215,7 +248,7 @@ async function nodeRunning(name = "node-a", tamper: (host: Host) => Host = (h) =
   await mkdir(data, { recursive: true });
   const r: Running = { nodeId, stateDir, data, backups: path.join(data, "backups"), stop: new AbortController(), logs: [] };
   running.push(r);
-  void runner.runRunner({
+  r.done = runner.runRunner({
     stateDir,
     host: tamper(nodeHost(data)),
     fetch: routedFetch,
@@ -550,8 +583,7 @@ describe("a backup of a node server, as the panel makes it", () => {
   it("is refused at once while the node is away, and no record is made", async () => {
     const r = await nodeRunning();
     const { id } = await serverRecord(r, { "world/level.dat": "level" });
-    r.stop.abort();
-    presence.forget(r.nodeId);
+    await away(r);
 
     await expect(strategy.createBackupWithStrategy(id, ["world"], OWNER)).rejects.toMatchObject({
       code: "HOST_UNREACHABLE",
@@ -598,8 +630,7 @@ describe("a backup of a node server, as the panel makes it", () => {
     const r = await nodeRunning();
     const { id } = await serverRecord(r, { "world/level.dat": "level" });
     const backup = await madeBackup(id);
-    r.stop.abort();
-    presence.forget(r.nodeId);
+    await away(r);
 
     expect((await backupService.listBackups(id)).map((b) => b._id.toString())).toEqual([backup._id.toString()]);
     await expect(backupService.deleteBackup(backup._id.toString())).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
@@ -714,8 +745,7 @@ describe("a restore with a node", () => {
     const onNode = await serverRecord(r, { "world/level.dat": "x" });
     const local = await serverRecord(null);
     const backup = await madeBackup(onNode.id);
-    r.stop.abort();
-    presence.forget(r.nodeId);
+    await away(r);
 
     await expect(strategy.restoreBackupViaWorker(backup._id.toString(), local.id, ["world"], OWNER)).rejects.toMatchObject({
       code: "HOST_UNREACHABLE",
@@ -910,8 +940,7 @@ describe("a node's backups, through the routes", () => {
     const { id } = await serverRecord(r, { "world/level.dat": "x" });
     const backup = await madeBackup(id);
     const b = backup._id.toString();
-    r.stop.abort();
-    presence.forget(r.nodeId);
+    await away(r);
     session.userId = OWNER;
     const rt = await routes();
 
