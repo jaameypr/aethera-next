@@ -38,6 +38,8 @@ import { InstalledModuleModel } from "@/lib/db/models/installed-module";
 import { getUpdateStatus } from "@/lib/services/app-version.service";
 import { getDockerClient } from "@/lib/docker/orchestrator";
 import { HttpError } from "@/lib/api/errors";
+import { HostEmptyRunModel } from "@/lib/db/models/host-empty-run";
+import { ServerMoveModel } from "@/lib/db/models/server-move";
 
 const IMAGE_NAME = "ghcr.io/jaameypr/aethera-next";
 const APP_CONTAINER = "aethera-app";
@@ -65,16 +67,20 @@ export class JobsInFlightError extends HttpError {
 
 /**
  * Number of operations currently in flight: pending/running async jobs plus
- * modules in a transitional (installing/updating/uninstalling) state.
+ * modules in a transitional (installing/updating/uninstalling) state, plus
+ * moves of servers between hosts and runs of "empty this host".
  */
 export async function countInFlight(): Promise<number> {
-  const [jobs, modules] = await Promise.all([
+  const [jobs, modules, moves, emptyRuns] = await Promise.all([
     AsyncJobModel.countDocuments({ status: { $in: ["pending", "running"] } }),
     InstalledModuleModel.countDocuments({
       status: { $in: ["installing", "updating", "uninstalling"] },
     }),
+    // A server on its way to another host, and runs of "empty this host".
+    ServerMoveModel.countDocuments({ state: { $in: ["moving", "reverting", "confirming"] } }),
+    HostEmptyRunModel.countDocuments({ state: { $in: ["running", "stopping", "confirming"] } }),
   ]);
-  return jobs + modules;
+  return jobs + modules + moves + emptyRuns;
 }
 
 /**

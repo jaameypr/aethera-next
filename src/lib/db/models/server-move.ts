@@ -60,8 +60,12 @@ export const MOVE_CLEANUPS = [
   "withdrawPlaced",
   /** Remove the backup copies the move made on the target. */
   "removeCopies",
+  /** Remove the server's container on the target: it was started there and the move went back. */
+  "removeTargetContainer",
   /** Start the server on its source again: the move had stopped it. */
   "restartOnSource",
+  /** Set the source's folder aside (the move ended while the source was away). */
+  "setAside",
 ] as const;
 export type MoveCleanup = (typeof MOVE_CLEANUPS)[number];
 
@@ -103,14 +107,27 @@ export interface IServerMove extends Document {
   /** The server's folder on the source, by its name there (as locate says). */
   sourceFolder?: string;
   /** What the source listed. */
-  listing?: { digest: string; files: number; folders: number; links: number; bytes: number };
+  listing?: {
+    digest: string;
+    files: number;
+    folders: number;
+    links: number;
+    bytes: number;
+    parts: { name: string; digest: string }[];
+  };
   backups: IMoveBackup[];
   /** The move's folder was put in place as the server's on the target. */
   placed: boolean;
+  /** The server was started on the target (a container of it may be there). */
+  startedOnTarget?: boolean;
+  /** Its container on the target, when the move went back to the source. */
+  targetContainerId?: string;
   /** The source's folder was set aside (as the copy left behind). */
   asideOnSource: boolean;
   /** After a revert: the target's folder was set aside. */
   asideOnTarget: boolean;
+  /** Bytes of the copy left behind (folder and backup archives), as counted when it was left. */
+  leftBytes?: number;
   /** Ran on the target when it was reverted. */
   ranAtRevert?: boolean;
   pending: MoveCleanup[];
@@ -164,6 +181,7 @@ const ServerMoveSchema = new Schema<IServerMove>(
           folders: { type: Number, required: true },
           links: { type: Number, required: true },
           bytes: { type: Number, required: true },
+          parts: { type: [{ _id: false, name: String, digest: String }], default: [] },
         },
         { _id: false },
       ),
@@ -171,8 +189,11 @@ const ServerMoveSchema = new Schema<IServerMove>(
     },
     backups: { type: [MoveBackupSchema], default: [] },
     placed: { type: Boolean, default: false },
+    startedOnTarget: { type: Boolean },
+    targetContainerId: { type: String },
     asideOnSource: { type: Boolean, default: false },
     asideOnTarget: { type: Boolean, default: false },
+    leftBytes: { type: Number },
     ranAtRevert: { type: Boolean },
     pending: { type: [{ type: String, enum: MOVE_CLEANUPS }], default: [] },
     error: { type: String },

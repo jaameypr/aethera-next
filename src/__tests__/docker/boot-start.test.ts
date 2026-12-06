@@ -109,6 +109,17 @@ describe("starting servers after the host has booted", () => {
     expect(mockStartServer).toHaveBeenCalledWith(serverId, OWNER_ID);
   });
 
+  it("leaves a server alone that is on its way to another host: the move starts it", async () => {
+    await addServer("moving", {
+      startOnBoot: true,
+      move: { id: new mongoose.Types.ObjectId(), to: new mongoose.Types.ObjectId().toString(), since: new Date() },
+    });
+
+    await startServersAfterHostBoot(JUST_BOOTED);
+
+    expect(mockStartServer).not.toHaveBeenCalled();
+  });
+
   it("leaves a server alone that is not set to start with the host", async () => {
     await addServer("survival");
 

@@ -1,0 +1,41 @@
+import type { NextRequest } from "next/server";
+import { withAuth } from "@/lib/auth/guards";
+import { badRequest, errorResponse, forbidden, notFound } from "@/lib/api/errors";
+import { getServer } from "@/lib/services/server.service";
+import { canAccessServer } from "@/lib/services/server-access";
+import { moveView, requestMove } from "@/lib/services/server-move.service";
+
+export const dynamic = "force-dynamic";
+
+/** GET /api/servers/<id>/move — the server's latest move, for whoever may see the server. */
+export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
+  try {
+    const server = await getServer(params.id);
+    if (!server) throw notFound("Server not found");
+    if (!(await canAccessServer(server, session.userId))) throw forbidden();
+    return Response.json(
+      { move: await moveView(params.id, session.userId) },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    return errorResponse(error);
+  }
+});
+
+/**
+ * POST /api/servers/<id>/move — `{ to, warnSeconds? }`: moves the server to
+ * another host (the project's owner or an admin; only onto a host open to
+ * the project). Answers once the move has started.
+ */
+export const POST = withAuth(async (req: NextRequest, { session, params }) => {
+  try {
+    const body = await req.json().catch(() => undefined);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("The request body must be an object");
+    const { to, warnSeconds, ...rest } = body as Record<string, unknown>;
+    if (Object.keys(rest).length) throw badRequest(`Unknown fields: ${Object.keys(rest).join(", ")}`);
+    const move = await requestMove(params.id, to, session.userId, { warnSeconds });
+    return Response.json({ move }, { status: 202 });
+  } catch (error) {
+    return errorResponse(error);
+  }
+});
