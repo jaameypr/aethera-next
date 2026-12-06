@@ -68,9 +68,15 @@ const online = () => presence.isOnline(nodeId) && !presence.isFresh(nodeId);
 const stored = async () => (await ServerModel.findById(serverId).lean())!;
 const piece = (method: string) => (m: string, p: string) => m === method && /^\/api\/runner\/bulk\/[^/]+\/2$/.test(p);
 
-/** Every file of a folder on node1 with its SHA-256, by its path in the folder. */
+/**
+ * Every file of a folder on node1 with its SHA-256, by its path in the
+ * folder. The move's mark at the top (`.aethera-move`) is left out: it is
+ * the move's, written before the listing and copied with the folder.
+ */
 function treeOnNode1(dir: string): string {
-  return inNode1(`cd '${dir}' && find . -type f -exec sha256sum {} + | sed 's#  \\./#  #' | sort -k2`);
+  return inNode1(
+    `cd '${dir}' && find . -type f ! -path ./.aethera-move -exec sha256sum {} + | sed 's#  \\./#  #' | sort -k2`,
+  );
 }
 
 /** The same for a folder on this machine, in the same form. */
@@ -78,6 +84,7 @@ async function treeHere(dir: string): Promise<string> {
   const lines: string[] = [];
   const walk = async (at: string, rel: string) => {
     for (const entry of await readdir(at, { withFileTypes: true })) {
+      if (!rel && entry.name === ".aethera-move") continue;
       const r = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) await walk(path.join(at, entry.name), r);
       else lines.push(`${createHash("sha256").update(await readFile(path.join(at, entry.name))).digest("hex")}  ${r}`);
