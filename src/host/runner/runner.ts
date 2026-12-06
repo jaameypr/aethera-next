@@ -35,6 +35,8 @@ export interface Timing {
   backoffMaxMs: number;
   refusedWaitMs: number;
   pollTimeoutMs: number;
+  /** An order stream that ends sooner than this, or a long poll that answers nothing sooner, counts as a failure. */
+  steadyMs: number;
 }
 
 const DEFAULT_TIMING: Timing = {
@@ -46,6 +48,7 @@ const DEFAULT_TIMING: Timing = {
   backoffMaxMs: 60_000,
   refusedWaitMs: 5 * 60_000,
   pollTimeoutMs: LONG_POLL_HOLD_MS + 15_000,
+  steadyMs: 5_000,
 };
 
 /** The panel is not one this runner talks to (another key, a lower generation). */
@@ -211,8 +214,12 @@ export async function runRunner(options: {
     }
   }
 
-  /** One connection: lasts until the session is lost or the panel cannot be reached. */
-  async function connection(first: OpenSession): Promise<void> {
+  /**
+   * One connection: lasts until the session is lost or the panel cannot be
+   * reached. `healthy` is called when the way to the panel works (a line of
+   * the order stream, a heartbeat or a long poll that came back).
+   */
+  async function connection(first: OpenSession, healthy: () => void): Promise<void> {
     const conn = new AbortController();
     const stop = () => conn.abort();
     signal.addEventListener("abort", stop);
@@ -228,8 +235,20 @@ export async function runRunner(options: {
     const heartbeat = setInterval(() => {
       client
         .request(RUNNER_ROUTES.heartbeat, {}, { signal: conn.signal, timeoutMs: 15_000 })
+        .then(() => healthy())
         .catch((err) => lost(err));
     }, t.heartbeatMs);
+
+    // A stream that ends at once, or a long poll that answers nothing at
+    // once (a proxy that cuts it), is opened again only after a pause that
+    // grows; one that stayed is opened again at once.
+    const reopening = new Backoff(t.backoffMinMs, t.backoffMaxMs);
+    const steady = async (since: number, what: string) => {
+      if (monotonic() - since >= t.steadyMs) return reopening.reset();
+      const pause = reopening.next();
+      log(`The ${what} ended at once. Opening it again in ${(pause / 1000).toFixed(1)} s.`);
+      await sleep(pause, conn.signal);
+    };
 
     // The session ends when it runs out, unless a renewal came in time.
     let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -277,6 +296,7 @@ export async function runRunner(options: {
       let after = 0;
       while (!conn.signal.aborted) {
         if (monotonic() >= current.deadline) throw new Error("The session ran out");
+        const since = monotonic();
         if (mode === "stream") {
           const headers = new AbortController();
           const headerTimer = setTimeout(() => headers.abort(), t.readTimeoutMs);
@@ -294,6 +314,7 @@ export async function runRunner(options: {
               firstLineMs: t.firstLineMs,
               readTimeoutMs: t.readTimeoutMs,
               signal: conn.signal,
+              onFirstLine: healthy,
               onEvent: (name, data) => {
                 if (name !== "order") return;
                 let envelope: unknown;
@@ -306,6 +327,7 @@ export async function runRunner(options: {
                 void take(envelope);
               },
             });
+            await steady(since, "order stream");
           } catch (err) {
             if (!(err instanceof StreamHeldBack)) throw err;
             mode = "poll";
@@ -317,10 +339,12 @@ export async function runRunner(options: {
             timeoutMs: t.pollTimeoutMs,
           })) as { orders?: unknown };
           if (!Array.isArray(body.orders)) throw new Error("The panel's orders are not well-formed");
+          healthy();
           for (const envelope of body.orders.slice(0, 256)) {
             const answer = await take(envelope);
             if (answer && answer.orderId > after) after = answer.orderId;
           }
+          if (body.orders.length === 0) await steady(since, "long poll");
         }
       }
     } catch (err) {
@@ -336,13 +360,14 @@ export async function runRunner(options: {
     if (failure && !signal.aborted) throw failure;
   }
 
-  let delay = t.backoffMinMs;
+  // The pause before connecting again grows with every connection that
+  // failed, and starts small again only once a connection worked.
+  const reconnecting = new Backoff(t.backoffMinMs, t.backoffMaxMs);
   while (!signal.aborted) {
     try {
       const session = await openSession();
       log(`Connected to ${state.panelUrl} as node "${state.nodeName}".`);
-      delay = t.backoffMinMs;
-      await connection(session);
+      await connection(session, () => reconnecting.reset());
     } catch (err) {
       if (signal.aborted) break;
       if (err instanceof PanelRefused) {
@@ -355,10 +380,9 @@ export async function runRunner(options: {
         await sleep(t.refusedWaitMs, signal);
         continue;
       }
-      const pause = Math.round(delay * (0.75 + Math.random() * 0.5));
+      const pause = reconnecting.next();
       log(`Connection to the panel lost: ${message(err)}. Trying again in ${(pause / 1000).toFixed(1)} s.`);
       await sleep(pause, signal);
-      delay = Math.min(delay * 2, t.backoffMaxMs);
     }
   }
 }

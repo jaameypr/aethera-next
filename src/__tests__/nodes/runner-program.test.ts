@@ -272,6 +272,35 @@ describe("running", () => {
   });
 });
 
+describe("a way to the panel that keeps failing", () => {
+  const count = async (answer: () => Response) => {
+    let channels = 0;
+    between = async (url, _init, pass) => {
+      if (url.pathname !== "/api/runner/channel") return pass();
+      channels++;
+      return answer();
+    };
+    await enrolled();
+    start({ backoffMaxMs: 400 });
+    await new Promise((r) => setTimeout(r, 1_200));
+    return channels;
+  };
+
+  it("waits, and longer each time, when the order stream ends at once", async () => {
+    const channels = await count(
+      () => new Response(": connected\n\n", { status: 200, headers: { "content-type": "text/event-stream" } }),
+    );
+    expect(channels).toBeGreaterThan(1);
+    expect(channels).toBeLessThanOrEqual(12);
+  });
+
+  it("waits, and longer each time, when the order stream is refused", async () => {
+    const channels = await count(() => json({ error: "Bad gateway" }, 502));
+    expect(channels).toBeGreaterThan(1);
+    expect(channels).toBeLessThanOrEqual(12);
+  });
+});
+
 describe("a runner whose clock is not the panel's", () => {
   it.each([
     ["10 minutes ahead", -10 * 60_000],

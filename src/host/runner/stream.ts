@@ -28,6 +28,8 @@ export async function readEvents(
     readTimeoutMs: number;
     signal: AbortSignal;
     onEvent(name: string, data: string): void | Promise<void>;
+    /** The first line came through. */
+    onFirstLine?(): void;
   },
 ): Promise<void> {
   if (!res.body) throw new StreamSilent();
@@ -61,6 +63,7 @@ export async function readEvents(
       while ((nl = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, nl).replace(/\r$/, "");
         buffer = buffer.slice(nl + 1);
+        if (!sawLine) options.onFirstLine?.();
         sawLine = true;
         if (line === "") {
           if (data.length) await options.onEvent(event, data.join("\n"));
