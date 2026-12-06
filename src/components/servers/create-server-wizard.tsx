@@ -334,7 +334,16 @@ function buildStepSchemas(t: (key: string) => string) {
 // Step Components
 // ---------------------------------------------------------------------------
 
-function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Dispatch<WizardAction> }) {
+function StepTyp({
+  state,
+  dispatch,
+  nodeOnly = false,
+}: {
+  state: WizardState;
+  dispatch: React.Dispatch<WizardAction>;
+  /** The server goes to a node it cannot leave (a blueprint's): no uploaded modpack file. */
+  nodeOnly?: boolean;
+}) {
   const { t } = useLocale();
   const typeConfig = SERVER_TYPE_MAP[state.serverType];
   const groups = [
@@ -462,7 +471,7 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
                 <input
                   type="file"
                   accept=".mrpack"
-                  disabled={state.packResolving}
+                  disabled={state.packResolving || nodeOnly}
                   className="block w-full text-sm text-muted-foreground file:mr-3 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-sm disabled:opacity-50"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
@@ -503,6 +512,7 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
                     }
                   }}
                 />
+                {nodeOnly && <p className="text-xs text-muted-foreground">{t("servers.hosts.onlyLocal")}</p>}
                 {state.uploadProgress && (
                   <div className="space-y-1">
                     <div className="h-2 overflow-hidden rounded-full bg-secondary">
@@ -541,7 +551,16 @@ function StepTyp({ state, dispatch }: { state: WizardState; dispatch: React.Disp
   );
 }
 
-function StepBasis({ state, dispatch }: { state: WizardState; dispatch: React.Dispatch<WizardAction> }) {
+function StepBasis({
+  state,
+  dispatch,
+  nodeOnly = false,
+}: {
+  state: WizardState;
+  dispatch: React.Dispatch<WizardAction>;
+  /** The server goes to a node it cannot leave (a blueprint's): no backup. */
+  nodeOnly?: boolean;
+}) {
   const { t } = useLocale();
   return (
     <div className="space-y-4">
@@ -557,7 +576,11 @@ function StepBasis({ state, dispatch }: { state: WizardState; dispatch: React.Di
         {state.errors.identifier && <p className="text-xs text-destructive">{state.errors.identifier}</p>}
       </div>
       <div className="border-t border-border pt-4">
-        <BackupSelector selection={state.backupSelection} onSelectionChange={(sel) => dispatch({ type: "SET_BACKUP", selection: sel })} />
+        {nodeOnly ? (
+          <p className="text-xs text-muted-foreground">{t("servers.hosts.onlyLocal")}</p>
+        ) : (
+          <BackupSelector selection={state.backupSelection} onSelectionChange={(sel) => dispatch({ type: "SET_BACKUP", selection: sel })} />
+        )}
       </div>
     </div>
   );
@@ -1171,6 +1194,9 @@ interface CreateServerWizardProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   blueprintId?: string;
+  /** The host the blueprint names (a node's id), and its name; none for this machine. */
+  blueprintHost?: string | null;
+  blueprintHostName?: string | null;
   maxRam?: number;
   maxCpus?: number;
 }
@@ -1180,6 +1206,8 @@ export function CreateServerWizard({
   open,
   onOpenChange,
   blueprintId,
+  blueprintHost,
+  blueprintHostName,
   maxRam,
   maxCpus,
 }: CreateServerWizardProps) {
@@ -1196,11 +1224,20 @@ export function CreateServerWizard({
   // Where the server may run: only who creates servers chooses (a blueprint names its host).
   const hosts = useProjectHosts(projectKey, open && !blueprintId);
   const chosenHost = hosts?.find((h) => h.id === state.host);
+  // A blueprint names where its server runs: that host, with the same limits
+  // as a node chosen here.
+  const fixedHost = blueprintId ? (blueprintHost ?? LOCAL_HOST) : null;
+  const nodeOnly = fixedHost !== null && fixedHost !== LOCAL_HOST;
+  useEffect(() => {
+    if (fixedHost !== null && state.host !== fixedHost) dispatch({ type: "SET_FIELD", field: "host", value: fixedHost });
+  }, [fixedHost, state.host]);
   // A backup or an uploaded modpack file goes to this machine only, for now.
   const localOnly = !!state.backupSelection || !!state.packReference.mrpackUploadId;
   useEffect(() => {
-    if (localOnly && state.host !== LOCAL_HOST) dispatch({ type: "SET_FIELD", field: "host", value: LOCAL_HOST });
-  }, [localOnly, state.host]);
+    if (localOnly && fixedHost === null && state.host !== LOCAL_HOST) {
+      dispatch({ type: "SET_FIELD", field: "host", value: LOCAL_HOST });
+    }
+  }, [localOnly, fixedHost, state.host]);
   useEffect(() => {
     if (state.host !== LOCAL_HOST && state.worldSource !== "generate") {
       dispatch({ type: "SET_FIELD", field: "worldSource", value: "generate" });
@@ -1372,11 +1409,16 @@ export function CreateServerWizard({
           try {
             const fd = new FormData();
             fd.append("file", state.worldImportFile);
-            await fetch(`/api/servers/${result.serverId}/files/world.zip`, {
+            const res = await fetch(`/api/servers/${result.serverId}/files/world.zip`, {
               method: "POST",
               body: fd,
             });
-            toast.success(t("servers.create.worldUploaded"));
+            if (!res.ok) {
+              const data = await res.json().catch(() => ({}));
+              toast.error(`${t("servers.create.worldUploadFailed")}: ${data.error || t("servers.create.unknownError")}`);
+            } else {
+              toast.success(t("servers.create.worldUploaded"));
+            }
           } catch {
             toast.error(t("servers.create.worldUploadFailed"));
           }
@@ -1505,8 +1547,8 @@ export function CreateServerWizard({
                 exit="exit"
                 transition={{ duration: 0.2, ease: "easeInOut" }}
               >
-                {state.step === 0 && <StepTyp state={state} dispatch={dispatch} />}
-                {state.step === 1 && <StepBasis state={state} dispatch={dispatch} />}
+                {state.step === 0 && <StepTyp state={state} dispatch={dispatch} nodeOnly={nodeOnly} />}
+                {state.step === 1 && <StepBasis state={state} dispatch={dispatch} nodeOnly={nodeOnly} />}
                 {state.step === 2 && <StepVersion state={state} dispatch={dispatch} />}
                 {state.step === 3 && (
                   <StepResources state={state} dispatch={dispatch} hosts={hosts} localOnly={localOnly} />
@@ -1516,7 +1558,11 @@ export function CreateServerWizard({
                   <StepConfirmation
                     state={state}
                     hostLabel={
-                      hosts && hosts.length > 1 ? chosenHost?.name ?? t("servers.hosts.local") : undefined
+                      nodeOnly
+                        ? blueprintHostName ?? undefined
+                        : hosts && hosts.length > 1
+                          ? chosenHost?.name ?? t("servers.hosts.local")
+                          : undefined
                     }
                   />
                 )}

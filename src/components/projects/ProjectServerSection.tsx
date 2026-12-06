@@ -340,6 +340,8 @@ export function ProjectServerSection({
           open={!!initTarget}
           onOpenChange={(o) => { if (!o) setInitTarget(null); }}
           blueprintId={initTarget._id}
+          blueprintHost={initTarget.host ?? null}
+          blueprintHostName={initTarget.hostName ?? null}
           maxRam={initTarget.maxRam}
           maxCpus={initTarget.maxCpus}
         />

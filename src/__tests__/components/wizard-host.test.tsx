@@ -12,12 +12,13 @@ vi.mock("@/context/locale-context", async () => {
   return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
 });
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
 vi.mock("framer-motion", () => ({
   AnimatePresence: ({ children }: { children: ReactNode }) => <>{children}</>,
   motion: new Proxy({}, { get: () => ({ children }: { children: ReactNode }) => <div>{children}</div> }),
 }));
-vi.mock("@/components/backups/backup-selector", () => ({ BackupSelector: () => null }));
+vi.mock("@/components/backups/backup-selector", () => ({ BackupSelector: () => <div data-testid="backup-selector" /> }));
 vi.mock("@/components/ui/dialog", () => ({
   Dialog: ({ open, children }: { open?: boolean; children: ReactNode }) => (open ? <>{children}</> : null),
   DialogContent: ({ children }: { children: ReactNode }) => <div role="dialog">{children}</div>,
@@ -50,6 +51,7 @@ beforeEach(() => {
     disconnect() {}
   } as unknown as typeof ResizeObserver;
   for (const fn of Object.values(actions)) fn.mockReset();
+  for (const fn of Object.values(toast)) fn.mockReset();
   actions.listHostsAction.mockResolvedValue([
     { id: "local", name: null, online: true, address: null, capacity: CAP, capacityAt: null },
     { id: NODE, name: "berlin", online: true, address: "mc.example.com", capacity: CAP, capacityAt: null },
@@ -113,5 +115,80 @@ describe("the server wizard", () => {
     expect(actions.initializeBlueprintAction.mock.calls[0][0].input).not.toHaveProperty("host");
     expect(actions.listHostsAction).not.toHaveBeenCalled();
     expect(actions.createServerAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("claiming a blueprint that names a node", () => {
+  it("offers no backup and no world but a new one, and shows the node it goes to", async () => {
+    render(
+      <BlueprintWizard
+        projectKey="proj"
+        open
+        onOpenChange={vi.fn()}
+        blueprintId="65f000000000000000000b01"
+        blueprintHost={NODE}
+        blueprintHostName="berlin"
+      />,
+    );
+    let sawWorld = false;
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) {
+        fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+        expect(screen.getByText(/can go only to this machine/)).toBeTruthy();
+      }
+      expect(screen.queryByTestId("backup-selector")).toBeNull();
+      const importWorld = screen.queryByRole("button", { name: "Import" });
+      if (importWorld) {
+        sawWorld = true;
+        expect((importWorld as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole("button", { name: "Backup" }) as HTMLButtonElement).disabled).toBe(true);
+      }
+      next();
+    }
+    expect(sawWorld).toBe(true);
+    expect(within(document.body).getByText("berlin")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    await waitFor(() => expect(actions.initializeBlueprintAction).toHaveBeenCalledTimes(1));
+    expect(actions.initializeBlueprintAction.mock.calls[0][0].input).not.toHaveProperty("host");
+  });
+
+  it("of this machine offers the backup as before", () => {
+    render(<BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} blueprintId="65f000000000000000000b01" />);
+    next();
+    expect(screen.getByTestId("backup-selector")).toBeTruthy();
+  });
+});
+
+describe("a world uploaded with the new server", () => {
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    fetchMock.mockReset().mockResolvedValue(
+      new Response(JSON.stringify({ error: "The upload is too large" }), { status: 413, headers: { "content-type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["the page's wizard", () => <CreateServerWizard projectKey="proj" />],
+    ["the dialog's wizard", () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} />],
+  ])("in %s says so when the panel refused it, not that it was uploaded", async (_where, wizard) => {
+    render(wizard());
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) {
+        fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+      }
+      const importWorld = screen.queryByRole("button", { name: "Import" });
+      if (importWorld) {
+        fireEvent.click(importWorld);
+        const input = document.querySelector('input[type="file"][accept=".zip"]') as HTMLInputElement;
+        fireEvent.change(input, { target: { files: [new File(["zip"], "world.zip", { type: "application/zip" })] } });
+      }
+      next();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/servers/s1/files/world.zip", expect.anything()));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("World upload failed: The upload is too large"));
+    expect(toast.success).not.toHaveBeenCalledWith("World uploaded!");
   });
 });
