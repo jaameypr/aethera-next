@@ -46,6 +46,21 @@ const mockCreateBackup = vi.fn();
 vi.mock("@/lib/services/backup-strategy.service", () => ({
   createBackupWithStrategy: mockCreateBackup,
 }));
+// A node that is online, whose runner answers nothing but a refusal.
+const NODE_ID = "65f0000000000000000000ee";
+vi.mock("@/lib/nodes/presence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/nodes/presence")>();
+  return { ...actual, isOnline: (id: string) => id === NODE_ID };
+});
+vi.mock("@/lib/nodes/remote-host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/nodes/remote-host")>();
+  const refuse = (): unknown =>
+    new Proxy(() => {}, {
+      get: (_t, key) => (key === "then" ? undefined : key === "id" ? NODE_ID : refuse()),
+      apply: () => Promise.reject(new Error("not in this test")),
+    });
+  return { ...actual, createRemoteHost: () => refuse() };
+});
 
 let svc: typeof import("@/lib/services/server.service");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
@@ -162,6 +177,20 @@ describe("_executeVersionUpdateAndStart via beginStartServer", () => {
     expect(mockApplyProperties.mock.invocationCallOrder[0]).toBeLessThan(
       mockDeploy.mock.invocationCallOrder[0],
     );
+  });
+});
+
+describe("a version update of a server on a node", () => {
+  it("makes its backup first, as on this machine", async () => {
+    const s = await makeLatestServer({ resolvedMinecraftVersion: "1.21.3", host: NODE_ID, identifier: "n" });
+    mockCreateBackup.mockImplementation(async () => {
+      throw new Error("stop here");
+    });
+
+    await svc.beginStartServer(String(s._id), ACTOR, { versionAction: "update" });
+
+    await vi.waitFor(() => expect(mockCreateBackup).toHaveBeenCalled());
+    expect(mockCreateBackup).toHaveBeenCalledWith(String(s._id), expect.any(Array), ACTOR, { bypassStateGuard: true });
   });
 });
 

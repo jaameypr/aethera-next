@@ -4,7 +4,6 @@ import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { badRequest, HttpError } from "@/lib/api/errors";
 import { hostFor } from "@/lib/hosts";
-import { assertBackupsHere } from "@/lib/nodes/server-guards";
 
 /**
  * A backup is restored only into a server that is stopped and stays stopped.
@@ -48,9 +47,6 @@ export async function assertContainerStopped(
  */
 export async function claimRestore(serverId: string): Promise<IServer> {
   await connectDB();
-
-  const where = await ServerModel.findById(serverId).select("host").lean();
-  if (where) assertBackupsHere(where, "Restores");
 
   const server = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "stopped", restoringSince: null },
