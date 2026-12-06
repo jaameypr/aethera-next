@@ -29,7 +29,8 @@ import { guardHost } from "@/host/guard";
 import { generateKeyPair } from "@/host/protocol/keys";
 import { signOrder } from "@/host/protocol/messages";
 import { OrderHandler } from "@/host/runner/orders";
-import { fitLog } from "@/host/runner/handlers";
+import { finiteMetrics, fitLog } from "@/host/runner/handlers";
+import { parseInspection, parseMetrics } from "@/host/protocol/results";
 import { StateStore, saveState, type RunnerState } from "@/host/runner/state";
 
 const NODE = "65f0000000000000000000a1";
@@ -182,6 +183,42 @@ describe("a container order", () => {
     expect(config).not.toHaveProperty("privileged");
     expect(config).not.toHaveProperty("networkMode");
     expect(config.env).toEqual({ EULA: "TRUE", CF_API_KEY: "k" });
+  });
+
+  it("answers an inspect with Aethera's labels only, as the panel takes it", async () => {
+    const { host, container } = setup();
+    container.inspect.mockResolvedValue({
+      State: { Running: true, ExitCode: 0, OOMKilled: false, Status: "running" },
+      Config: {
+        Labels: {
+          "aethera.type": "minecraft",
+          "aethera.project": "proj",
+          "aethera.identifier": "mc",
+          maintainer: "someone",
+          "org.opencontainers.image.version": "3.20",
+        },
+      },
+    } as never);
+    const answer = await (await handler(host)).handle(order("containers.inspect", { containerId: CID }));
+    expect(answer).toMatchObject({ ok: true });
+    const result = (answer as { result: unknown }).result;
+    expect(parseInspection(result)?.labels).toEqual({
+      "aethera.type": "minecraft",
+      "aethera.project": "proj",
+      "aethera.identifier": "mc",
+    });
+  });
+
+  it("sends Docker's first metrics sample, which has no CPU figure yet, as one the panel takes", () => {
+    const first = {
+      time: Date.now(),
+      cpu: { percent: Number.NaN, cores: 12 },
+      memory: { usedBytes: 356352, limitBytes: Number.POSITIVE_INFINITY, percent: Number.NaN },
+    };
+    // As it goes over the wire.
+    const sent = JSON.parse(JSON.stringify(finiteMetrics(first)));
+    expect(parseMetrics(sent)).toMatchObject({ cpu: { percent: 0, cores: 12 }, memory: { usedBytes: 356352, percent: 0 } });
+    expect(() => parseMetrics(JSON.parse(JSON.stringify(first)))).toThrow();
   });
 
   it("with an argument more or one missing is refused", async () => {

@@ -2,6 +2,7 @@ import { HostError, errorCode } from "../errors";
 import { LOG_TAIL_MAX_LINES } from "../limits";
 import { withoutHostPaths } from "../paths";
 import { ANSWER_MAX_BYTES, isStreamId, type OrderType } from "../protocol/messages";
+import { AETHERA_LABEL } from "../protocol/results";
 import type { ContainerMetrics, Host, LogEntry, LogLine, StreamHandle } from "../types";
 import { RUNNER_VERSION } from "./version";
 
@@ -58,6 +59,33 @@ function stream(value: unknown): string {
 }
 
 /** Of a log, the newest lines whose JSON fits in an answer (with room to spare). */
+/**
+ * A sample as the panel takes it: numbers only. Docker's first sample of a
+ * container has nothing before it to compare with, and its CPU use comes out
+ * as no number at all; that is 0 here.
+ */
+export function finiteMetrics(m: ContainerMetrics): ContainerMetrics {
+  const num = (v: number, max: number) => (Number.isFinite(v) ? Math.min(Math.max(v, 0), max) : 0);
+  const whole = (v: number, max: number) => Math.round(num(v, max));
+  return {
+    time: whole(m.time, Number.MAX_SAFE_INTEGER) || Date.now(),
+    cpu: { percent: num(m.cpu.percent, 409_600), cores: whole(m.cpu.cores, 4096) },
+    memory: {
+      usedBytes: whole(m.memory.usedBytes, Number.MAX_SAFE_INTEGER),
+      limitBytes: whole(m.memory.limitBytes, Number.MAX_SAFE_INTEGER),
+      percent: num(m.memory.percent, 100_000),
+    },
+  };
+}
+
+/**
+ * Only Aethera's own labels go to the panel: what an image or Docker adds
+ * besides them (a maintainer, a build date) is none of its business.
+ */
+export function ownLabels(labels: Record<string, string> | undefined): Record<string, string> {
+  return Object.fromEntries(Object.entries(labels ?? {}).filter(([name]) => AETHERA_LABEL.test(name)));
+}
+
 export function fitLog(entries: LogEntry[], maxBytes = ANSWER_MAX_BYTES - 64 * 1024): LogEntry[] {
   let total = 2;
   let from = entries.length;
@@ -102,7 +130,10 @@ export function createHandlers(ctx: {
       const o = args(a, ["server", "spec"]);
       return c.deploy(o.server as never, o.spec as never);
     },
-    "containers.inspect": async (a) => c.inspect(args(a, ["containerId"]).containerId as string),
+    "containers.inspect": async (a) => {
+      const found = await c.inspect(args(a, ["containerId"]).containerId as string);
+      return found && { ...found, labels: ownLabels(found.labels) };
+    },
     "containers.start": async (a) => {
       await c.start(args(a, ["containerId"]).containerId as string);
     },
@@ -120,7 +151,7 @@ export function createHandlers(ctx: {
     },
     "containers.listRunningServers": async (a) => {
       args(a, []);
-      return c.listRunningServers();
+      return (await c.listRunningServers()).map((one) => ({ ...one, labels: ownLabels(one.labels) }));
     },
     "containers.pullImage": async (a) => {
       await c.pullImage(args(a, ["image"]).image as string);
@@ -134,7 +165,7 @@ export function createHandlers(ctx: {
       if (typeof o.lines !== "number" || o.lines > LOG_TAIL_MAX_LINES) refuse("Not a number of lines");
       return fitLog(await c.tailLogs(o.containerId as string, o.lines));
     },
-    "containers.metrics": async (a) => c.metrics(args(a, ["containerId"]).containerId as string),
+    "containers.metrics": async (a) => finiteMetrics(await c.metrics(args(a, ["containerId"]).containerId as string)),
     "containers.followLogs": async (a) => {
       const o = args(a, ["stream", "containerId", "tail"]);
       await streams().open(stream(o.stream), (feed) =>
@@ -148,7 +179,7 @@ export function createHandlers(ctx: {
       const o = args(a, ["stream", "containerId"]);
       await streams().open(stream(o.stream), (feed) =>
         c.followMetrics(o.containerId as string, {
-          onMetrics: (metrics) => feed.sample(metrics),
+          onMetrics: (metrics) => feed.sample(finiteMetrics(metrics)),
           onError: (err) => feed.end(withoutHostPaths(err instanceof Error ? err.message : String(err)).slice(0, 400)),
           onEnd: () => feed.end("The metrics ended"),
         }),
