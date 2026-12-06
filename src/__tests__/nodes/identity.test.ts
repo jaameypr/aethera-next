@@ -68,6 +68,19 @@ describe("the panel's identity", () => {
     expect(publicKeyOf(made.privateKey.export({ format: "pem", type: "pkcs8" }).toString())).toBe(made.publicKey);
   });
 
+  it("refuses a sealed key whose tag or IV is not of the full length", async () => {
+    await identity.getPanelIdentity();
+    const doc = (await PanelIdentityModel.findOne().lean())!;
+    const [iv, tag, body] = doc.sealedPrivateKey.split(".");
+    const cut = (part: string, bytes: number) => Buffer.from(part, "base64url").subarray(0, bytes).toString("base64url");
+
+    for (const sealed of [`${iv}.${cut(tag, 4)}.${body}`, `${iv}.${cut(tag, 12)}.${body}`, `${cut(iv, 8)}.${tag}.${body}`]) {
+      await PanelIdentityModel.updateOne({}, { sealedPrivateKey: sealed });
+      identity.forgetPanelIdentity();
+      await expect(identity.getPanelIdentity(), sealed.slice(0, 40)).rejects.toThrow(/cannot be read/);
+    }
+  });
+
   it("cannot be read with another JWT_SECRET", async () => {
     await identity.getPanelIdentity();
     identity.forgetPanelIdentity();

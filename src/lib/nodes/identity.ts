@@ -33,9 +33,13 @@ function sealingKey(): Buffer {
   return Buffer.from(hkdfSync("sha256", secret, SALT, INFO, 32));
 }
 
+/** AES-256-GCM with a 12-byte IV and a full 16-byte tag, nothing shorter. */
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+
 function seal(privateKeyPem: string): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", sealingKey(), iv);
+  const iv = randomBytes(IV_BYTES);
+  const cipher = createCipheriv("aes-256-gcm", sealingKey(), iv, { authTagLength: TAG_BYTES });
   const body = Buffer.concat([cipher.update(privateKeyPem, "utf-8"), cipher.final()]);
   return [iv, cipher.getAuthTag(), body].map((part) => b64url(part)).join(".");
 }
@@ -43,7 +47,8 @@ function seal(privateKeyPem: string): string {
 function unseal(sealed: string): string {
   try {
     const [iv, tag, body] = sealed.split(".").map(fromB64url);
-    const decipher = createDecipheriv("aes-256-gcm", sealingKey(), iv);
+    if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES || !body) throw new Error("Not a sealed key");
+    const decipher = createDecipheriv("aes-256-gcm", sealingKey(), iv, { authTagLength: TAG_BYTES });
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(body), decipher.final()]).toString("utf-8");
   } catch {
