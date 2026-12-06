@@ -496,6 +496,28 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+/**
+ * Whether an order to the server's node failed because the node could not be
+ * asked (gone before it answered, or not there): what it did is not known.
+ * The server keeps its "starting" or "stopping", and the compare when the
+ * node connects again settles it by what the node has.
+ */
+function nodeWentAway(server: { host?: string | null }, err: unknown): boolean {
+  return !isLocalHost(server) && errorCode(err) === "HOST_UNREACHABLE";
+}
+
+/** A stop that failed: an error, unless the node went away meanwhile (see nodeWentAway). */
+async function storeStopFailure(serverId: string, server: IServer, err: unknown): Promise<void> {
+  if (nodeWentAway(server, err)) {
+    console.warn(`[server] The node of ${serverId} went away during a stop; it stays stopping until the node is back`);
+    return;
+  }
+  await ServerModel.updateOne(
+    { _id: serverId, status: "stopping" },
+    { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
+  );
+}
+
 function notifyDiscord(
   server: IServer,
   event: "SERVER_STARTED" | "SERVER_STOPPED",
@@ -657,6 +679,10 @@ async function _executeStartServer(
       containerStatus = result.status;
     }
   } catch (err) {
+    if (nodeWentAway(server, err)) {
+      console.warn(`[server] The node of ${serverId} went away during a start; it stays starting until the node is back`);
+      throw err;
+    }
     // Docker could not publish the port: something took it since the server
     // was given it. Said as the page says it, not in Docker's words.
     const portInUse = saysPortInUse(errorText(err, ""));
@@ -717,10 +743,7 @@ async function _executeStopServer(
   try {
     if (server.containerId) await destroyContainer(server, server.containerId);
   } catch (err) {
-    await ServerModel.updateOne(
-      { _id: serverId, status: "stopping" },
-      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
-    );
+    await storeStopFailure(serverId, server, err);
     throw err;
   }
 
@@ -759,10 +782,7 @@ async function _executeSoftStopServer(
   try {
     containerGone = !(await stopAndKeepContainer(server, server.containerId!));
   } catch (err) {
-    await ServerModel.updateOne(
-      { _id: serverId, status: "stopping" },
-      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
-    );
+    await storeStopFailure(serverId, server, err);
     throw err;
   }
 
@@ -804,10 +824,7 @@ async function _executeRestartServer(
       containerGone = !(await stopAndKeepContainer(server, server.containerId));
     }
   } catch (err) {
-    await ServerModel.updateOne(
-      { _id: serverId, status: "stopping" },
-      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
-    );
+    await storeStopFailure(serverId, server, err);
     throw err;
   }
 

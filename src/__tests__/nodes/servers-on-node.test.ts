@@ -564,6 +564,64 @@ describe("a node that connects again", () => {
   });
 });
 
+describe("a node that goes away while it starts or stops a server", () => {
+  /** The node did it, then went away before its answer came: the order fails as unreachable. */
+  async function goneAfter(node: Running, done: () => boolean) {
+    await until(done);
+    node.stop.abort();
+    presence.checkOffline(Date.now() + 61_000);
+  }
+
+  it("leaves a stop in stopping, and the compare on its return makes it stopped, not error", async () => {
+    const node = await enrolledNode("node-a");
+    const server = await addServer({ host: node.nodeId });
+    const { containerId } = await node.fake.host.containers.deploy(hosts.serverRef(server), {});
+    await ServerModel.updateOne({ _id: server._id }, { $set: { status: "running", containerId } });
+    let removed = false;
+    const remove = node.fake.host.containers.remove;
+    node.fake.host.containers.remove = async (...args) => {
+      await remove(...args);
+      removed = true;
+      return new Promise<never>(() => {});
+    };
+    startRunner(node);
+    await online(node);
+
+    const stopping = servers.stopServer(server._id.toString(), OWNER);
+    await goneAfter(node, () => removed);
+    await expect(stopping).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    expect((await ServerModel.findById(server._id).lean())?.status).toBe("stopping");
+
+    node.fake.host.containers.remove = remove;
+    startRunner(node);
+    await until(async () => (await ServerModel.findById(server._id).lean())?.status === "stopped");
+    expect((await ServerModel.findById(server._id).lean())?.containerStatus).toBeUndefined();
+  });
+
+  it("leaves a start in starting, and the compare on its return makes it running", async () => {
+    const node = await enrolledNode("node-a");
+    const server = await addServer({ host: node.nodeId });
+    let deployed = false;
+    const deploy = node.fake.host.containers.deploy;
+    node.fake.host.containers.deploy = async (...args) => {
+      await deploy(...args);
+      deployed = true;
+      return new Promise<never>(() => {});
+    };
+    startRunner(node);
+    await online(node);
+
+    const starting = servers.startServer(server._id.toString(), OWNER);
+    await goneAfter(node, () => deployed);
+    await expect(starting).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    expect((await ServerModel.findById(server._id).lean())?.status).toBe("starting");
+
+    node.fake.host.containers.deploy = deploy;
+    startRunner(node);
+    await until(async () => (await ServerModel.findById(server._id).lean())?.status === "running");
+  });
+});
+
 describe("a server whose node is offline", () => {
   it("keeps its stored status, offers no action, and every action is refused before anything changes", async () => {
     const node = await enrolledNode("node-a");
