@@ -81,6 +81,24 @@ describe("a node that is there", () => {
   });
 });
 
+describe("a node that called but never connected", () => {
+  it("goes offline like one that did, and the orders waiting for it fail", async () => {
+    const node = await NodeModel.create({ name: "n1", state: "active", createdBy: new mongoose.Types.ObjectId() });
+    const nodeId = node._id.toString();
+    // It opened a session (it called) and was gone before its stream opened.
+    presence.touch(nodeId);
+    const waiting = outbox.sendOrder(nodeId, "containers.pullImage", { image: "itzg/minecraft-server" }, 20 * 60_000);
+    waiting.catch(() => {});
+
+    presence.checkOffline(Date.now() + 61_000);
+    await expect(Promise.race([waiting, new Promise((r) => setTimeout(() => r("still waiting"), 500))])).rejects.toMatchObject({
+      code: "UNREACHABLE",
+    });
+    expect(outbox.pendingCount(nodeId)).toBe(0);
+    expect(presence.isOnline(nodeId)).toBe(false);
+  });
+});
+
 describe("an installation without nodes", () => {
   it("makes no panel key when a runner route is called", async () => {
     await PanelIdentityModel.deleteMany({});

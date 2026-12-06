@@ -74,9 +74,16 @@ function wentOffline(nodeId: string): void {
   forget(nodeId);
 }
 
-/** Every node the panel asks that is no longer there goes offline. */
+/**
+ * Every node the panel asks, or that called it, and is no longer there goes
+ * offline: also one that opened a session and was gone before its stream
+ * opened, whose orders would otherwise wait out their own time.
+ */
 export function checkOffline(now = Date.now()): void {
-  for (const nodeId of [...state().pollers.keys()]) if (!isOnline(nodeId, undefined, now)) wentOffline(nodeId);
+  const s = state();
+  for (const nodeId of new Set([...s.pollers.keys(), ...s.seen.keys()])) {
+    if (!isOnline(nodeId, undefined, now)) wentOffline(nodeId);
+  }
 }
 
 /** Checks every few seconds whether the nodes the panel asks are still there. */
@@ -91,6 +98,7 @@ export function touch(nodeId: string): void {
   const s = state();
   const now = Date.now();
   s.seen.set(nodeId, now);
+  watch();
   reachable(nodeId);
   if (now - (s.written.get(nodeId) ?? 0) < WRITE_EVERY_MS) return;
   s.written.set(nodeId, now);
