@@ -23,6 +23,8 @@ import { badRequest } from "@/lib/api/errors";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
 import { isOnline } from "@/lib/nodes/presence";
 import { isRemovedNode } from "@/lib/nodes/node.service";
+import { archivePurpose } from "@/lib/nodes/remote-host";
+import { assertTransferRoom } from "@/lib/nodes/transfer";
 import { copyForRestore, needsCopy, restoreSource } from "@/lib/services/backup-copy";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 
@@ -341,6 +343,39 @@ export async function describeBackupComponents(
 
   const place = readablePlace(backup);
   return hostFor(place).backups.analyse(place.location);
+}
+
+// ---------------------------------------------------------------------------
+// Download
+// ---------------------------------------------------------------------------
+
+async function downloadable(backupId: string) {
+  await connectDB();
+  const backup = await BackupModel.findById(backupId);
+  if (!backup) throw new Error("Backup not found");
+  if (backup.status !== "completed") throw badRequest("The backup is not finished");
+  return { backup, place: readablePlace(backup) };
+}
+
+/**
+ * Whether the user may start a download of the backup now: refused while its
+ * node is away, or when the user (or the server) has as many downloads open
+ * on that node as it may. Reserves nothing: the page asks before it starts a
+ * download, since the browser shows nothing of a refusal.
+ */
+export async function checkBackupDownload(backupId: string, userId: string): Promise<void> {
+  const { place } = await downloadable(backupId);
+  if (place.host) assertTransferRoom(place.host, archivePurpose(place.location, { userId }, "download"));
+}
+
+/** A backup's archive to download, from the first place the panel can read it. */
+export async function openBackupDownload(
+  backupId: string,
+  userId: string,
+): Promise<{ stream: ReadableStream<Uint8Array>; size: number; filename: string }> {
+  const { backup, place } = await downloadable(backupId);
+  const opened = await hostFor(place).backups.open(place.location, { userId });
+  return { ...opened, filename: backup.filename };
 }
 
 export async function publishBackup(

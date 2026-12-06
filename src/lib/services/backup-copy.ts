@@ -34,6 +34,41 @@ export function needsCopy(place: BackupPlace, server: { host?: string | null }):
 }
 
 /**
+ * A stream read in order, piece by piece, as a reader of `read(offset,
+ * length)` asks for it (Paperview's upload does): an archive on a node comes
+ * as one stream, never read twice or out of order.
+ */
+export function readInOrder(stream: ReadableStream<Uint8Array>): {
+  read(offset: number, length: number): Promise<Uint8Array>;
+  cancel(): Promise<void>;
+} {
+  const reader = stream.getReader();
+  let at = 0;
+  let held: Uint8Array = new Uint8Array(0);
+  return {
+    async read(offset, length) {
+      if (offset !== at) throw new Error("An archive on a node is read from its start to its end");
+      const parts: Uint8Array[] = [];
+      let have = 0;
+      while (have < length) {
+        if (!held.byteLength) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          held = value;
+        }
+        const take = held.subarray(0, length - have);
+        parts.push(take);
+        have += take.byteLength;
+        held = held.subarray(take.byteLength);
+      }
+      at += have;
+      return Buffer.concat(parts);
+    },
+    cancel: () => reader.cancel().catch(() => {}),
+  };
+}
+
+/**
  * Copies the archive at `from` to the host `to` (none: the panel's machine),
  * saying how much of it is there in percent. Resolves with where the copy is
  * and how to remove it; nothing is left behind when it fails.

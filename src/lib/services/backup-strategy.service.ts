@@ -11,11 +11,11 @@ import { ServerModel } from "@/lib/db/models/server";
 import { createBackup as createSyncBackup, assertBackupQuota } from "@/lib/services/backup.service";
 import { uploadBackupToShare, isPaperviewReady } from "@/lib/services/paperview.service";
 import {
-  backupLocation,
   hostFor,
   isLocalHost,
   localBackupDir,
   localBackupPath,
+  readablePlace,
   recordPath,
   serverRef,
 } from "@/lib/hosts";
@@ -24,7 +24,7 @@ import { dispatchBackupJob } from "@/lib/workers/backup-runner";
 import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
-import { needsCopy, restoreSource } from "@/lib/services/backup-copy";
+import { needsCopy, readInOrder, restoreSource } from "@/lib/services/backup-copy";
 import { isInsideDir } from "@/lib/utils/backup-paths";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
@@ -392,6 +392,8 @@ export async function completeAsyncBackup(
 export async function shareBackup(
   backupId: string,
   force = false,
+  /** Who shares it: a node's archive comes to the panel as that user's download. */
+  userId?: string,
 ): Promise<IBackup> {
   await connectDB();
 
@@ -403,19 +405,37 @@ export async function shareBackup(
   const ready = await isPaperviewReady();
   if (!ready) throw new Error("Paperview is not available");
 
-  // The archive is on the backup's host and is read from there piece by piece.
-  const host = hostFor(backup);
-  const location = backupLocation(backup);
-  const size = await host.backups.size(location);
+  // The archive is read from the first place the panel can reach: on this
+  // machine piece by piece, from a node as one stream, in order.
+  const place = readablePlace(backup);
+  const host = hostFor(place);
+  let size: number | null;
+  let read: (offset: number, length: number) => Promise<Uint8Array>;
+  let done = async () => {};
+  if (isLocalHost(place)) {
+    size = await host.backups.size(place.location);
+    read = (offset, length) => host.backups.read(place.location, offset, length);
+  } else {
+    const opened = await host.backups.open(place.location, userId !== undefined ? { userId } : undefined);
+    const reader = readInOrder(opened.stream);
+    size = opened.size;
+    read = reader.read;
+    done = reader.cancel;
+  }
   if (size === null) throw new Error("Backup file not found");
 
-  const result = await uploadBackupToShare({
-    size,
-    read: (offset, length) => host.backups.read(location, offset, length),
-    filename: backup.filename,
-    title: `Backup: ${backup.name} — ${new Date(backup.createdAt).toLocaleString("de-DE")}`,
-    description: `Server backup (${backup.components.join(", ")})`,
-  });
+  let result;
+  try {
+    result = await uploadBackupToShare({
+      size,
+      read,
+      filename: backup.filename,
+      title: `Backup: ${backup.name} — ${new Date(backup.createdAt).toLocaleString("de-DE")}`,
+      description: `Server backup (${backup.components.join(", ")})`,
+    });
+  } finally {
+    await done();
+  }
 
   backup.shareUrl = result.shareUrl;
   backup.shareId = result.shareId;

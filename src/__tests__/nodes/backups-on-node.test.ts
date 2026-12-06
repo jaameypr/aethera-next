@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
@@ -23,6 +23,15 @@ import type { BackupProgress, Host, ServerRef } from "@/host/types";
 // host) comes as a transfer.
 
 const SCRIPT = path.resolve(__dirname, "../../../scripts/backup-worker.js");
+
+// The user a page's request comes from; everything after the session is real.
+const session = vi.hoisted(() => ({ userId: "" }));
+vi.mock("@/lib/auth/guards", () => ({
+  withAuth:
+    (handler: (req: unknown, ctx: { session: { userId: string }; params: unknown }) => Promise<Response>) =>
+    async (req: unknown, ctx: { params: Promise<unknown> | unknown }) =>
+      handler(req, { session: { userId: session.userId }, params: await ctx.params }),
+}));
 
 let mongo: MongoMemoryServer;
 let nodes: typeof import("@/lib/nodes/node.service");
@@ -731,5 +740,274 @@ describe("a restore with a node", () => {
     expect(job.status).toBe("error");
     expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("node");
     expect((await ServerModel.findById(onNode.id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// What a user may do with a node's backups, through the routes the pages call
+// ---------------------------------------------------------------------------
+
+type RouteCtx = { params: Promise<Record<string, string>> };
+const routeCtx = (params: Record<string, string>) => ({ params: Promise.resolve(params) }) as RouteCtx;
+const STRANGER = new mongoose.Types.ObjectId().toString();
+const KEEPER = new mongoose.Types.ObjectId().toString();
+
+/** Every backup call the node's host was asked, as "method". */
+let asked: string[] = [];
+function recording(host: Host): Host {
+  const backups = Object.fromEntries(
+    Object.entries(host.backups).map(([name, fn]) => [
+      name,
+      (...args: unknown[]) => {
+        asked.push(name);
+        return (fn as (...a: unknown[]) => unknown)(...args);
+      },
+    ]),
+  ) as unknown as Host["backups"];
+  return { ...host, backups };
+}
+
+async function routes() {
+  return {
+    download: await import("@/app/api/backups/[backupId]/download/route"),
+    analyze: await import("@/app/api/backups/[backupId]/analyze/route"),
+    share: await import("@/app/api/backups/[backupId]/share/route"),
+    restoreTo: await import("@/app/api/backups/[backupId]/restore-to/[serverId]/route"),
+    list: await import("@/app/api/backups/list/route"),
+    serverBackups: await import("@/app/api/servers/[id]/backups/route"),
+    serverBackup: await import("@/app/api/servers/[id]/backups/[backupId]/route"),
+  };
+}
+
+const get = (url: string) => new NextRequest(`http://localhost${url}`);
+const post = (url: string, body?: unknown) =>
+  new NextRequest(`http://localhost${url}`, {
+    method: "POST",
+    ...(body !== undefined ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}),
+  });
+const del = (url: string) => new NextRequest(`http://localhost${url}`, { method: "DELETE" });
+
+describe("a node's backups, through the routes", () => {
+  beforeAll(async () => {
+    const { UserModel } = await import("@/lib/db/models/user");
+    const { RoleModel } = await import("@/lib/db/models/role");
+    await RoleModel.create({ name: "keepers", permissions: [{ name: "files.manage", allow: true }] } as never);
+    for (const [id, name, roles] of [
+      [OWNER, "owner", []],
+      [STRANGER, "stranger", []],
+      [KEEPER, "keeper", ["keepers"]],
+    ] as const) {
+      await UserModel.create({
+        _id: id,
+        username: name,
+        email: `${name}@example.test`,
+        passwordHash: "x",
+        roles,
+        permissions: [],
+      } as never);
+    }
+  });
+
+  afterEach(async () => {
+    session.userId = "";
+    asked = [];
+    await BackupModel.deleteMany({});
+    await ServerModel.deleteMany({});
+    await AsyncJobModel.deleteMany({});
+    await InstalledModuleModel.deleteMany({});
+  });
+
+  it("refuses everything to a user without the backup permission on the server, and asks the node nothing", async () => {
+    const r = await nodeRunning("node-a", recording);
+    const { id, server } = await serverRecord(r, { "world/level.dat": "level" });
+    const own = await serverRecord(null);
+    await ServerModel.updateOne(
+      { _id: own.id },
+      { $set: { access: [{ userId: STRANGER, permissions: ["server.backups"] }] } },
+    );
+    // Other rights on the server do not count.
+    await ServerModel.updateOne({ _id: id }, { $set: { access: [{ userId: STRANGER, permissions: ["server.files", "server.console"] }] } });
+    const backup = await madeBackup(id);
+    const b = backup._id.toString();
+    asked = [];
+    pieces = [];
+    session.userId = STRANGER;
+    const rt = await routes();
+
+    const answers = [
+      await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b })),
+      await rt.download.GET(get(`/api/backups/${b}/download?check=1`), routeCtx({ backupId: b })),
+      await rt.analyze.GET(get(`/api/backups/${b}/analyze`), routeCtx({ backupId: b })),
+      await rt.share.POST(post(`/api/backups/${b}/share`), routeCtx({ backupId: b })),
+      await rt.restoreTo.POST(post(`/api/backups/${b}/restore-to/${own.id}`, { components: ["world"] }), routeCtx({ backupId: b, serverId: own.id })),
+      await rt.serverBackups.GET(get(`/api/servers/${id}/backups`), routeCtx({ id })),
+      await rt.serverBackups.POST(post(`/api/servers/${id}/backups`, { components: ["world"] }), routeCtx({ id })),
+      await rt.serverBackup.GET(get(`/api/servers/${id}/backups/${b}`), routeCtx({ id, backupId: b })),
+      await rt.serverBackup.DELETE(del(`/api/servers/${id}/backups/${b}`), routeCtx({ id, backupId: b })),
+      await rt.serverBackup.POST(post(`/api/servers/${id}/backups/${b}`, {}), routeCtx({ id, backupId: b })),
+    ];
+
+    expect(answers.map((res) => res.status)).toEqual(Array(answers.length).fill(403));
+    const listed = (await (await rt.list.GET(get("/api/backups/list"), routeCtx({}))).json()) as { _id: string }[];
+    expect(listed.map((one) => one._id)).not.toContain(b);
+    expect(asked).toEqual([]);
+    expect(pieces).toEqual([]);
+    expect(await BackupModel.countDocuments({ serverId: server._id })).toBe(1);
+    await stat(path.join(r.backups, id, backup.filename));
+  }, 60_000);
+
+  it("gives the owner a node's backup with the checksum of the file on the node", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": randomBytes(3 * MiB).toString("base64") });
+    const backup = await madeBackup(id);
+    const b = backup._id.toString();
+    session.userId = OWNER;
+    const rt = await routes();
+
+    const check = await rt.download.GET(get(`/api/backups/${b}/download?check=1`), routeCtx({ backupId: b }));
+    expect(check.status).toBe(200);
+    expect(await check.json()).toEqual({ ok: true });
+
+    const res = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+    expect(res.status).toBe(200);
+    const onNode = await readFile(path.join(r.backups, id, backup.filename));
+    expect(res.headers.get("content-length")).toBe(String(onNode.byteLength));
+    expect(res.headers.get("content-type")).toBe("application/gzip");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("content-disposition")).toBe(
+      `attachment; filename="${backup.filename}"; filename*=UTF-8''${encodeURIComponent(backup.filename)}`,
+    );
+    expect(sha(Buffer.from(await res.arrayBuffer()))).toBe(sha(onNode));
+  }, 60_000);
+
+  it("refuses a third download of the same user at once, before anything is opened", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": randomBytes(20 * MiB).toString("base64") });
+    const backup = await madeBackup(id);
+    const b = backup._id.toString();
+    session.userId = OWNER;
+    const rt = await routes();
+
+    const first = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+    const second = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+    expect([first.status, second.status]).toEqual([200, 200]);
+    const open = bulk.transferCount(r.nodeId);
+
+    const check = await rt.download.GET(get(`/api/backups/${b}/download?check=1`), routeCtx({ backupId: b }));
+    const third = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+
+    for (const res of [check, third]) {
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toMatch(/downloads open already/);
+    }
+    expect(bulk.transferCount(r.nodeId)).toBe(open);
+    await first.body?.cancel();
+    await second.body?.cancel();
+  }, 60_000);
+
+  it("says the node is away, and keeps the backup listed", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": "x" });
+    const backup = await madeBackup(id);
+    const b = backup._id.toString();
+    r.stop.abort();
+    presence.forget(r.nodeId);
+    session.userId = OWNER;
+    const rt = await routes();
+
+    const listed = (await (await rt.serverBackups.GET(get(`/api/servers/${id}/backups`), routeCtx({ id }))).json()) as {
+      _id: string;
+    }[];
+    expect(listed.map((one) => one._id)).toEqual([b]);
+    for (const res of [
+      await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b })),
+      await rt.download.GET(get(`/api/backups/${b}/download?check=1`), routeCtx({ backupId: b })),
+      await rt.analyze.GET(get(`/api/backups/${b}/analyze`), routeCtx({ backupId: b })),
+      await rt.serverBackup.DELETE(del(`/api/servers/${id}/backups/${b}`), routeCtx({ id, backupId: b })),
+    ]) {
+      expect(res.status).toBe(503);
+    }
+  }, 60_000);
+
+  it("gives a backup of the panel's machine as it is on disk", async () => {
+    const local = await serverRecord(null, { "world/level.dat": "local" });
+    const backup = await madeBackup(local.id);
+    const b = backup._id.toString();
+    session.userId = OWNER;
+    const rt = await routes();
+
+    const res = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+
+    expect(res.status).toBe(200);
+    expect(sha(Buffer.from(await res.arrayBuffer()))).toBe(sha(await readFile(backup.path)));
+  }, 60_000);
+
+  it("gives an imported archive to its creator and to a keeper of files, not to others", async () => {
+    const file = path.join(panelBackups, "imports", "mine.tar.gz");
+    await writeTarGz(file, { "world/level.dat": "imported" });
+    const imported = await BackupModel.create({
+      serverId: ZERO,
+      name: "mine",
+      filename: "mine.tar.gz",
+      path: file,
+      size: (await stat(file)).size,
+      components: ["world"],
+      status: "completed",
+      strategy: "import",
+      createdBy: OWNER,
+    });
+    const b = imported._id.toString();
+    const rt = await routes();
+
+    const statusFor = async (user: string) => {
+      session.userId = user;
+      const res = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+      await res.body?.cancel();
+      return res.status;
+    };
+    expect(await statusFor(OWNER)).toBe(200);
+    expect(await statusFor(KEEPER)).toBe(200);
+    expect(await statusFor(STRANGER)).toBe(403);
+  });
+
+  it("shares a node's backup through Paperview with the bytes of the file on the node", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": randomBytes(8 * MiB).toString("base64") });
+    const backup = await madeBackup(id);
+    const b = backup._id.toString();
+    await InstalledModuleModel.create({
+      moduleId: "paperview",
+      name: "Paperview",
+      version: "1.0.0",
+      type: "docker",
+      status: "running",
+      internalUrl: "http://paperview.test",
+      config: [{ key: "__API_KEY", value: "k" }],
+      installedBy: OWNER,
+    } as never);
+    const chunks: Buffer[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://paperview.test/api/upload/chunk") {
+        chunks[Number((init!.headers as Record<string, string>)["X-Chunk-Index"])] = Buffer.from(init!.body as ArrayBuffer);
+        return new Response("{}", { status: 200 });
+      }
+      if (url === "http://paperview.test/api/shares") {
+        return Response.json({ share: { _id: "share-1", title: "t" } });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    session.userId = OWNER;
+    const rt = await routes();
+    try {
+      const res = await rt.share.POST(post(`/api/backups/${b}/share`), routeCtx({ backupId: b }));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ shareUrl: "http://paperview.test/shares/share-1", shareId: "share-1" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(sha(Buffer.concat(chunks))).toBe(sha(await readFile(path.join(r.backups, id, backup.filename))));
+    expect(chunks.length).toBeGreaterThan(1);
   }, 60_000);
 });

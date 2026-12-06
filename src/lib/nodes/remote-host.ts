@@ -149,6 +149,24 @@ function downloadName(relative: string, server: ServerRef): string {
   return name && name !== "." && name !== ".." && name !== "/" ? name : `${server.projectKey}-${server.identifier}`;
 }
 
+/**
+ * What a transfer of an archive is: the panel's own work (a copy for a
+ * restore), or a user's, counted for the server whose folder it is in.
+ */
+export function archivePurpose(
+  location: string,
+  by: TransferFor | undefined,
+  direction: "upload" | "download",
+): TransferPurpose {
+  if (by?.panelWork) return { kind: "panel" };
+  const serverId = SERVER_ARCHIVE.exec(location)?.[1];
+  return {
+    kind: direction === "upload" ? "user-upload" : "user-download",
+    ...(serverId !== undefined ? { serverId } : {}),
+    ...(by?.userId !== undefined ? { userId: by.userId } : {}),
+  };
+}
+
 export function createRemoteHost(nodeId: string): Host {
   async function call<T>(type: OrderType, args: Record<string, unknown> = {}): Promise<T> {
     if (!isOnline(nodeId)) throw unreachable();
@@ -167,20 +185,6 @@ export function createRemoteHost(nodeId: string): Host {
     return {
       kind: direction === "upload" ? "user-upload" : "user-download",
       serverId: server.id,
-      ...(by?.userId !== undefined ? { userId: by.userId } : {}),
-    };
-  }
-
-  /**
-   * What a transfer of an archive is: the panel's own work (a copy for a
-   * restore), or a user's, counted for the server whose folder it is in.
-   */
-  function archivePurpose(location: string, by: TransferFor | undefined, direction: "upload" | "download"): TransferPurpose {
-    if (by?.panelWork) return { kind: "panel" };
-    const serverId = SERVER_ARCHIVE.exec(location)?.[1];
-    return {
-      kind: direction === "upload" ? "user-upload" : "user-download",
-      ...(serverId !== undefined ? { serverId } : {}),
       ...(by?.userId !== undefined ? { userId: by.userId } : {}),
     };
   }
