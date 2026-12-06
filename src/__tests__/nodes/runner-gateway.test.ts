@@ -964,7 +964,7 @@ describe("orders", () => {
     expect(() => outbox.sendOrder("65f0000000000000000000a1", "docker.exec" as never, {})).toThrow();
   });
 
-  it("refuses every event, since none is on the list yet", async () => {
+  it("refuses a body that is not a list of container events", async () => {
     const { key, nodeId } = await enrolled();
     const token = await session(nodeId, key);
     const res = await call(routes.events, "/api/runner/events", { type: "server.started" }, as(token, nodeId));

@@ -223,16 +223,16 @@ export async function createServer(
   data = { ...data, identifier: normaliseIdentifier(data.identifier) };
   const named = data;
 
-  // No other server of the host may have the ports, and the host itself must
-  // have nothing on them. The same port on another host is fine.
-  await assertPortsFree({
-    ports: [data.port, ...(data.rconPort != null ? [data.rconPort] : [])],
-    host,
-  });
-
-  // The check of the names, the record and the folder as one step among the
-  // creates on this host: two creates whose names meet cannot both pass.
+  // The check of the ports and the names, the record and the folder as one
+  // step among the creates on this host: two creates whose ports or names
+  // meet cannot both pass.
   const server = await withServerNamesLock(host, async () => {
+    // No other server of the host may have the ports, and the host itself must
+    // have nothing on them. The same port on another host is fine.
+    await assertPortsFree({
+      ports: [named.port, ...(named.rconPort != null ? [named.rconPort] : [])],
+      host,
+    });
     await assertServerNamesFree({ projectKey, identifier: named.identifier, host });
 
     let created;

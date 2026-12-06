@@ -344,6 +344,19 @@ describe("ports per host", () => {
     expect(await res.json()).toMatchObject({ code: "PORT_IN_USE" });
   });
 
+  it("gives one port of a host to one of two creates that ask for it at once", async () => {
+    const nodeId = await node("berlin");
+    const { POST } = await import("@/app/api/projects/[key]/servers/route");
+    const headers = await headersFor(OWNER);
+    const results = await Promise.all(
+      [0, 1].map(() =>
+        POST(req("/api/projects/proj/servers", "POST", headers, input({ host: nodeId, port: 25585 })), ctx({ key: "proj" })),
+      ),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await ServerModel.countDocuments({ host: nodeId, port: 25585 })).toBe(1);
+  });
+
   it("checks a changed port against the servers of the same node", async () => {
     const nodeId = await node("berlin");
     await servers.createServer("proj", input({ host: nodeId, port: 25590 }), OWNER.toString());

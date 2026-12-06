@@ -29,6 +29,7 @@ vi.mock("@/lib/docker/orchestrator", () => ({
 }));
 
 import { subscribeMetrics, toFrame, type MetricsFrame } from "@/lib/docker/metrics-hub";
+import type { Host } from "@/host/types";
 
 /** A Docker sample: CPU as percent of one core, memory in MB. */
 function sample(second: number, cpuPercent = 50, usedMb = 1024, limitMb = 4096) {
@@ -182,6 +183,42 @@ describe("subscribeMetrics", () => {
     await opened();
 
     expect(a.ended).toEqual(["no such container"]);
+  });
+});
+
+describe("subscribeMetrics on more than one host", () => {
+  /** A host whose followMetrics hands each follower to the test. */
+  function hostNamed(id: string) {
+    const sinks: { onMetrics(m: unknown): void }[] = [];
+    const followMetrics = vi.fn(async (_container: string, sink: { onMetrics(m: unknown): void }) => {
+      sinks.push(sink);
+      return { stop() {} };
+    });
+    return { host: { id, containers: { followMetrics } } as unknown as Host, sinks, followMetrics };
+  }
+  const metrics = (percent: number) => ({
+    time: Date.UTC(2026, 0, 1),
+    cpu: { percent, cores: 2 },
+    memory: { usedBytes: 1, limitBytes: 2, percent: 50 },
+  });
+
+  it("keeps the same container id on two hosts apart", async () => {
+    const id = nextContainer();
+    const one = hostNamed("65f0000000000000000000a1");
+    const two = hostNamed("65f0000000000000000000a2");
+    const a = viewer();
+    const b = viewer();
+
+    subscribeMetrics(id, a.subscriber, undefined, one.host);
+    subscribeMetrics(id, b.subscriber, undefined, two.host);
+    await opened();
+
+    expect(one.followMetrics).toHaveBeenCalledTimes(1);
+    expect(two.followMetrics).toHaveBeenCalledTimes(1);
+    one.sinks[0].onMetrics(metrics(20));
+    two.sinks[0].onMetrics(metrics(80));
+    expect(a.frames.map((f) => f.cpu)).toEqual([10]);
+    expect(b.frames.map((f) => f.cpu)).toEqual([40]);
   });
 });
 

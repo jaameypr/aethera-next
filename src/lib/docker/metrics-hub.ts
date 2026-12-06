@@ -47,9 +47,9 @@ interface Hub {
 }
 
 const registry = globalThis as typeof globalThis & {
-  __aetheraMetricsHubs?: Map<string, Hub>;
+  __aetheraMetricsHubsV2?: Map<string, Hub>;
 };
-const hubs = (registry.__aetheraMetricsHubs ??= new Map<string, Hub>());
+const hubs = (registry.__aetheraMetricsHubsV2 ??= new Map<string, Hub>());
 
 /**
  * Turns a Docker sample into a frame, or null for a sample that carries no
@@ -77,11 +77,17 @@ export function toFrame(metrics: MetricsSample, cpuLimit?: number): MetricsFrame
   };
 }
 
-function end(containerId: string, hub: Hub, reason: string): void {
+/**
+ * A hub per host and container: a container id is Docker's, unique on its
+ * machine only, and two nodes may well have the same one.
+ */
+const hubKey = (host: Host, containerId: string) => `${host.id}:${containerId}`;
+
+function end(key: string, hub: Hub, reason: string): void {
   if (hub.ended) return;
   hub.ended = true;
   if (hub.linger) clearTimeout(hub.linger);
-  if (hubs.get(containerId) === hub) hubs.delete(containerId);
+  if (hubs.get(key) === hub) hubs.delete(key);
 
   hub.stop?.();
   for (const subscriber of [...hub.subscribers]) subscriber.onEnd(reason);
@@ -96,7 +102,8 @@ function open(containerId: string, cpuLimit: number | undefined, host: Host): Hu
     linger: null,
     ended: false,
   };
-  hubs.set(containerId, hub);
+  const key = hubKey(host, containerId);
+  hubs.set(key, hub);
 
   void (async () => {
     try {
@@ -114,11 +121,11 @@ function open(containerId: string, cpuLimit: number | undefined, host: Host): Hu
         },
         onError: (err) => {
           hub.stop = null; // the stream is already broken; nothing to stop
-          end(containerId, hub, err instanceof Error ? err.message : "metrics stream failed");
+          end(key, hub, err instanceof Error ? err.message : "metrics stream failed");
         },
         onEnd: () => {
           hub.stop = null;
-          end(containerId, hub, "container is gone");
+          end(key, hub, "container is gone");
         },
       });
       if (hub.ended) {
@@ -127,7 +134,7 @@ function open(containerId: string, cpuLimit: number | undefined, host: Host): Hu
       }
       hub.stop = () => stream.stop();
     } catch (err) {
-      end(containerId, hub, err instanceof Error ? err.message : "metrics unavailable");
+      end(key, hub, err instanceof Error ? err.message : "metrics unavailable");
     }
   })();
 
@@ -147,7 +154,8 @@ export function subscribeMetrics(
   cpuLimit?: number,
   host: Host = getLocalHost(),
 ): { history: MetricsFrame[]; unsubscribe: () => void } {
-  const hub = hubs.get(containerId) ?? open(containerId, cpuLimit, host);
+  const key = hubKey(host, containerId);
+  const hub = hubs.get(key) ?? open(containerId, cpuLimit, host);
 
   if (hub.linger) {
     clearTimeout(hub.linger);
@@ -163,7 +171,7 @@ export function subscribeMetrics(
 
       hub.linger = setTimeout(() => {
         hub.subscribers.clear(); // nobody to tell
-        end(containerId, hub, "no viewers");
+        end(key, hub, "no viewers");
       }, LINGER_MS);
       hub.linger.unref?.();
     },
