@@ -496,7 +496,11 @@ describe("moving a stopped server", () => {
 
     const view = await moves.requestMove(id, b.nodeId, OWNER);
     expect(view.state).toBe("moving");
+    expect(await moves.activeMoveCount()).toBe(1);
     const move = await finished(id);
+    expect(await moves.activeMoveCount()).toBe(0);
+    // What a move of the panel waits for: the copy left behind, until confirmed.
+    expect(await moves.movesAwaitingConfirmation()).toBe(1);
     expect(move.state).toBe("moved");
     expect(move.error).toBeUndefined();
 
@@ -536,6 +540,7 @@ describe("moving a stopped server", () => {
 
     await moves.confirmMove(id, OWNER);
     expect((await finished(id)).state).toBe("confirmed");
+    expect(await moves.movesAwaitingConfirmation()).toBe(0);
     expect(await exists(leftDir(a, move._id.toString()))).toBe(false);
     for (const archive of archives) {
       expect(await exists(path.join(backupsDir(a), archive.location))).toBe(false);
@@ -1018,13 +1023,15 @@ describe("emptying a host", () => {
       details: { moved: 3, skipped: 2, failed: 0 },
     });
 
-    // Nothing on the source is gone yet.
+    // Nothing on the source is gone yet: three moves and the run's archive wait.
+    expect(await moves.movesAwaitingConfirmation()).toBe(3);
     expect(await exists(path.join(backupsDir(a), gone.archives[0].location))).toBe(true);
     expect(a.calls.filter((c) => /remove/i.test(c))).toEqual([]);
 
     await empty.confirmHostEmptying(a.nodeId, OWNER);
     const confirmed = await runOf(a.nodeId);
     expect(confirmed.state).toBe("confirmed");
+    expect(await moves.movesAwaitingConfirmation()).toBe(0);
     expect(await exists(path.join(backupsDir(a), gone.archives[0].location))).toBe(false);
     expect(await exists(path.join(backupsDir(a), first.archives[0].location))).toBe(false);
     // What stays: the servers that were not moved, and the folder the deleted server left (no run's business).
