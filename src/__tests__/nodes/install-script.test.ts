@@ -40,7 +40,7 @@ describe.skipIf(!shell)("the install script, run", () => {
         chmodSync(path.join(d, name), 0o755);
       }
     };
-    stub("uname", 'case "$1" in -s) echo "${STUB_UNAME_S:-Linux}" ;; -m) echo "${STUB_UNAME_M:-x86_64}" ;; esac');
+    stub("uname", 'case "$1" in -s) echo "${STUB_UNAME_S:-Linux}" ;; -m) echo "${STUB_UNAME_M:-x86_64}" ;; -n) echo "${STUB_UNAME_N-node-one.example}" ;; esac');
     stub("id", 'echo "${STUB_UID:-0}"');
     stub("sleep", "true");
     // get.docker.com, when a test lets it: it "installs" a Docker that answers
@@ -78,6 +78,7 @@ describe.skipIf(!shell)("the install script, run", () => {
         '  ps) printf "%b" "${STUB_PS:-}" ;;',
         '  volume) [ -n "${STUB_VOLUME:-}" ] ;;',
         '  inspect) echo "running 0" ;;',
+        '  run) case "$*" in *" enroll "*) echo "[aethera] Enrolled as node x."; echo "[aethera] Key fingerprint: SHA256:${STUB_FP:-AbC_d-9}" ;; esac ;;',
         '  *) exit 0 ;;',
         "esac",
       ].join("\n"),
@@ -175,6 +176,20 @@ describe.skipIf(!shell)("the install script, run", () => {
     },
   );
 
+  it("ends with the node key's fingerprint, as the panel shows it", () => {
+    const { status, out } = run(good());
+    expect(status).toBe(0);
+    const last = out.trim().split("\n").slice(-2).join("\n");
+    expect(last).toMatch(/fingerprint SHA256:AbC_d-9\b/);
+  });
+
+  it.each([["my_host"], [""], ["-x"], ["a".repeat(64)]])("enrolls without a host name when the machine's (%j) is not one", (name) => {
+    const { status } = run(good(), { STUB_UNAME_N: name });
+    expect(status).toBe(0);
+    const enroll = log().split("\n").find((l) => l.includes(" enroll "))!;
+    expect(enroll).not.toContain("--hostname");
+  });
+
   it("does not install Docker unasked when there is nobody to ask", () => {
     const { status, out } = run(good(), {}, false);
     expect(status).not.toBe(0);
@@ -208,7 +223,7 @@ describe.skipIf(!shell)("the install script, run", () => {
     expect(lines).toContain(`docker pull ${IMAGE} TOKEN_ENV=`);
     const enroll = lines.find((l) => l.includes(" enroll "))!;
     expect(enroll).toBe(
-      `docker run --rm -v aethera-runner:/var/lib/aethera-runner -e AETHERA_INSTALL_TOKEN ${IMAGE} enroll --panel https://panel.example.com TOKEN_ENV=set`,
+      `docker run --rm --hostname=node-one.example -v aethera-runner:/var/lib/aethera-runner -e AETHERA_INSTALL_TOKEN ${IMAGE} enroll --panel https://panel.example.com TOKEN_ENV=set`,
     );
     expect(log()).not.toContain(TOKEN);
 

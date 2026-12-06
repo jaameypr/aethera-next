@@ -286,6 +286,7 @@ export const en = {
       pending: "Waiting for enrollment",
       revoked: "Revoked",
       runnerVersion: "Runner {version}",
+      key: "Key {fingerprint}",
       panelVersion: "Panel {version}",
       memory: "Memory",
       disk: "Disk",

@@ -289,6 +289,7 @@ export const de = {
       pending: "Wartet auf Anmeldung",
       revoked: "Gesperrt",
       runnerVersion: "Runner {version}",
+      key: "Schlüssel {fingerprint}",
       panelVersion: "Panel {version}",
       memory: "Arbeitsspeicher",
       disk: "Speicher",

@@ -107,6 +107,9 @@ describe.skipIf(!ENABLED)("a node: one command on a stand-in VM, against the pan
     const node = await NodeModel.findById(nodeId).lean();
     expect(node?.state).toBe("active");
     expect(node?.runnerVersion).toBe(VERSION);
+    // The machine's own name, and the key the install printed at its end.
+    expect(node?.hostname).toBe(exec(NODE1.name, "uname -n").out.trim());
+    expect(run.out.trim().split("\n").at(-1)).toContain(`fingerprint ${node?.keyFingerprint}.`);
     // The panel asked for its capacity as it came online: the data folder's disk too.
     await until(
       "capacity reported",

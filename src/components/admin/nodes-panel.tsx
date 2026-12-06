@@ -461,6 +461,11 @@ export function NodesPanel({
                     {t("admin.nodes.runnerVersion", { version: node.runnerVersion })}
                   </p>
                 )}
+                {node.keyFingerprint && (
+                  <p className="break-all font-mono text-xs text-muted-foreground">
+                    {t("admin.nodes.key", { fingerprint: node.keyFingerprint })}
+                  </p>
+                )}
                 {node.state !== "pending" && <Figures capacity={node.capacity} t={t} />}
               </div>
               {node.state !== "revoked" && (

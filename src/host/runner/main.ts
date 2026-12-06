@@ -1,9 +1,10 @@
 import os from "node:os";
+import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { guardHost } from "../guard";
 import { createLocalHost } from "../local";
 import { enroll } from "./enroll";
 import { runRunner } from "./runner";
-import { stateDir } from "./state";
+import { loadKey, stateDir } from "./state";
 import { RUNNER_VERSION } from "./version";
 
 /**
@@ -35,6 +36,9 @@ export async function main(args: string[]): Promise<number> {
     if (!token) throw new Error("enroll needs the install token in AETHERA_INSTALL_TOKEN");
     const state = await enroll({ panelUrl, token, stateDir: stateDir(), hostname: os.hostname() });
     console.log(`[aethera] Enrolled as node "${state.nodeName}" with the panel at ${state.panelUrl}.`);
+    // The install script repeats this line at its end; Admin → Nodes shows the same.
+    const key = await loadKey(stateDir());
+    if (key) console.log(`[aethera] Key fingerprint: ${fingerprint(publicKeyOf(key))}`);
     return 0;
   }
   if (command === "run") {

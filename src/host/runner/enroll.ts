@@ -1,6 +1,6 @@
 import { sha256Hex } from "../protocol/codec";
 import { generateKeyPair, isPublicKey, publicKeyOf, signBytes, verifyBytes } from "../protocol/keys";
-import { isNodeId, isPanelUrl, RUNNER_ROUTES, statement } from "../protocol/messages";
+import { isHostname, isNodeId, isPanelUrl, RUNNER_ROUTES, statement } from "../protocol/messages";
 import { PanelClient } from "./client";
 import { loadKey, loadState, saveState, storeKey, type RunnerState } from "./state";
 import { RUNNER_VERSION } from "./version";
@@ -44,7 +44,8 @@ export async function enroll(options: {
       publicKey,
       proof: signBytes(privateKeyPem, statement("enroll", sha256Hex(options.token), publicKey)),
       runnerVersion: RUNNER_VERSION,
-      ...(options.hostname ? { hostname: options.hostname } : {}),
+      // A name the panel would refuse is left out rather than fail the enrollment.
+      ...(isHostname(options.hostname) ? { hostname: options.hostname } : {}),
     },
     { auth: false },
   )) as Record<string, unknown>;

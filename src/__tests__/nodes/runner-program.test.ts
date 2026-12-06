@@ -167,6 +167,23 @@ describe("enrolling", () => {
     expect(node?.publicKey).toBe(runnerState.publicKeyOfState(await runnerState.loadKey(stateDir)));
   });
 
+  it("names the machine it runs on, and leaves out a name the panel would not take", async () => {
+    const a = await nodes.addNode("node-a", admin);
+    await enrollment.enroll({ panelUrl: PANEL, token: a.token, stateDir, fetch: routedFetch, hostname: "vm-1.example" });
+    expect((await NodeModel.findById(a.nodeId).lean())?.hostname).toBe("vm-1.example");
+
+    const b = await nodes.addNode("node-b", admin);
+    const other = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-"));
+    try {
+      await enrollment.enroll({ panelUrl: PANEL, token: b.token, stateDir: other, fetch: routedFetch, hostname: "my_host" });
+      const node = await NodeModel.findById(b.nodeId).lean();
+      expect(node?.state).toBe("active");
+      expect(node?.hostname).toBeUndefined();
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to enroll twice, and to enroll with a panel that is not https", async () => {
     await enrolled();
     const { token } = await nodes.addNode("node-b", admin);

@@ -79,6 +79,11 @@ describe("the node list", () => {
     expect(within(rows[1]).getByText(/2 GB free of 4 GB/)).toBeTruthy();
   });
 
+  it("shows each node's key fingerprint, to compare with the one the install printed", () => {
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);
+    expect(within(screen.getAllByTestId("node-row")[1]).getByText("Key SHA256:abc")).toBeTruthy();
+  });
+
   it("says why no node can be added while the panel is not on https, and points to the tunnel", () => {
     render(<NodesPanel initialLocal={LOCAL} initialNodes={[]} setup={{ ready: false, reason: "not-https" }} />);
     expect(screen.getByText("The panel's address is not https.")).toBeTruthy();

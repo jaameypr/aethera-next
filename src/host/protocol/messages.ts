@@ -282,6 +282,11 @@ function version(value: unknown): string {
   return value;
 }
 
+/** A machine's host name as the panel shows it. */
+export function isHostname(value: unknown): value is string {
+  return typeof value === "string" && HOSTNAME.test(value);
+}
+
 export function isNodeId(value: unknown): value is string {
   return typeof value === "string" && NODE_ID.test(value);
 }
@@ -303,7 +308,7 @@ export interface EnrollRequest {
 export function parseEnrollRequest(body: unknown): EnrollRequest {
   const o = object(body, ["token", "publicKey", "proof", "runnerVersion"], ["hostname"]);
   if (!isPublicKey(o.publicKey)) fail("Not a public key");
-  if (o.hostname !== undefined && (typeof o.hostname !== "string" || !HOSTNAME.test(o.hostname))) {
+  if (o.hostname !== undefined && !isHostname(o.hostname)) {
     fail("Not a host name");
   }
   return {

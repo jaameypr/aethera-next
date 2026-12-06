@@ -195,12 +195,25 @@ if [ -n "$CA_CERT" ]; then
   set -- "$@" -v "$CA_CERT:/etc/aethera/panel-ca.pem:ro" -e NODE_EXTRA_CA_CERTS=/etc/aethera/panel-ca.pem
 fi
 
+# The machine's name, for the panel's list; left out when it is not a plain one.
+HOST_NAME=$(uname -n 2>/dev/null || true)
+printf '%s' "$HOST_NAME" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$' || HOST_NAME=
+
 say "Enrolling with the panel at $PANEL_URL..."
-if ! AETHERA_INSTALL_TOKEN=$TOKEN docker run --rm "$@" -e AETHERA_INSTALL_TOKEN \\
-  "$RUNNER_IMAGE" enroll --panel "$PANEL_URL"; then
+if ! enrolled=$(AETHERA_INSTALL_TOKEN=$TOKEN docker run --rm \${HOST_NAME:+"--hostname=$HOST_NAME"} "$@" \\
+  -e AETHERA_INSTALL_TOKEN "$RUNNER_IMAGE" enroll --panel "$PANEL_URL"); then
+  [ -z "$enrolled" ] || printf '%s\\n' "$enrolled"
   docker volume rm "$STATE_VOLUME" >/dev/null 2>&1 || true
   fail "The node could not enroll (see above). Make a new command in the panel and run it again."
 fi
+printf '%s\\n' "$enrolled"
+# "Key fingerprint: SHA256:<43 characters>", from the runner's enroll.
+FINGERPRINT=\${enrolled##*Key fingerprint: }
+FINGERPRINT=\${FINGERPRINT%%[!A-Za-z0-9:_-]*}
+case "$FINGERPRINT" in
+  SHA256:?*) ;;
+  *) FINGERPRINT= ;;
+esac
 
 say "Starting the runner..."
 docker run -d --name "$RUNNER_NAME" --restart unless-stopped \\
@@ -221,6 +234,9 @@ fi
 
 say "The runner runs. The panel shows this node as online within a few seconds."
 say "Server files: $DATA_DIR   Backups: $BACKUP_DIR"
+if [ -n "$FINGERPRINT" ]; then
+  say "This node's key has the fingerprint $FINGERPRINT. Admin > Nodes in the panel shows the same for this node."
+fi
 }
 
 main "$@"
