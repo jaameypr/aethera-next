@@ -428,6 +428,15 @@ const ident = db.panelidentities.findOne({}, { generation: 1 });
 print("GENERATION " + (ident ? ident.generation : 0));
 print("JOBS " + (db.asyncjobs.countDocuments({ status: { $in: ["pending", "running"] } }) +
   db.installedmodules.countDocuments({ status: { $in: ["installing", "updating", "uninstalling"] } })));
+// Server moves (server-move.service activeMoveCount, movesAwaitingConfirmation).
+const revoked = db.nodes.find({ state: "revoked" }, { _id: 1 }).toArray().map((n) => n._id.toString());
+print("MOVES " +
+  (db.servermoves.countDocuments({ state: { $in: ["moving", "reverting", "confirming"] }, waitingFor: null, error: null }) +
+   db.hostemptyruns.countDocuments({ state: { $in: ["running", "stopping", "confirming"] } })) + " " +
+  (db.servermoves.countDocuments({ $or: [{ state: "confirming" }, { state: { $in: ["moved", "reverted"] } },
+    { state: "failed", asideOnTarget: true }, { pending: { $ne: [] } }] }) +
+   db.hostemptyruns.countDocuments({ from: { $nin: revoked }, state: { $in: ["stopped", "done", "interrupted", "confirming"] },
+     items: { $elemMatch: { kind: "backup", state: "moved", removed: { $ne: true } } } })));
 const now = new Date();
 const expiries = db.userfiles.find({ expiresAt: { $gt: now } }, { expiresAt: 1 }).toArray().map((f) => f.expiresAt.getTime());
 print("UPLOADS " + expiries.length);
@@ -456,6 +465,7 @@ json_text() {
 
 # Survey results
 PREPARED_SERVERS=""; PREPARED_ADDRESS=""; PANEL_VERSION=""; LOCAL_SERVERS=0; GENERATION=0; JOBS=0; UPLOADS=0; COUNTS_JSON=""
+MOVES_ACTIVE=0; MOVES_WAITING=0
 LEFTOVERS=(); SERVER_CONTAINERS=(); SERVER_FOLDERS=(); BACKUP_PATHS=(); MODULES=(); MODULE_REFS=(); MODULE_VOLUMES=()
 SURVEY_PROBLEMS=()
 
@@ -497,11 +507,23 @@ survey() {
         MODULE_VOLUMES+=("$rest") ;;
       GENERATION) [[ "$rest" =~ ^[0-9]+$ ]] && GENERATION="$rest" ;;
       JOBS) [[ "$rest" =~ ^[0-9]+$ ]] && JOBS="$rest" ;;
+      MOVES)
+        read -r a b <<< "$rest"
+        [[ "$a" =~ ^[0-9]+$ ]] && [[ "$b" =~ ^[0-9]+$ ]] || die "Could not read the server moves"
+        MOVES_ACTIVE="$a"; MOVES_WAITING="$b" ;;
       UPLOADS) [[ "$rest" =~ ^[0-9]+$ ]] && UPLOADS="$rest" ;;
       COUNTS) COUNTS_JSON="$rest" ;;
     esac
   done <<< "$out"
   [ -n "$COUNTS_JSON" ] || die "Could not count what is in the panel's database"
+}
+
+# Server moves between hosts: none under way, none waiting for a confirmation.
+check_moves() {
+  [ "$MOVES_ACTIVE" = 0 ] ||
+    die "Servers are moving between hosts, or a host is being emptied: wait until that has finished (Admin → Nodes)"
+  [ "$MOVES_WAITING" = 0 ] ||
+    die "$MOVES_WAITING server move(s) wait for their confirmation: confirm or cancel them first (Admin → Nodes)"
 }
 
 # What travels, decided from the survey: the volumes, the list of places
@@ -615,6 +637,7 @@ cmd_export() {
     die "The move was prepared to take this machine's servers along: run with --include-local-servers"
   fi
   [ "$JOBS" = 0 ] || die "$JOBS job(s) are running: wait until they have finished"
+  check_moves
 
   [ -n "$out" ] || out="${start_dir}/aethera-bundle-$(date -u +%Y%m%d-%H%M%S).aeb"
   case "$out" in /*) : ;; *) out="${start_dir}/${out}" ;; esac
@@ -680,6 +703,7 @@ cmd_export() {
   # Again, now that nothing changes any more.
   survey
   [ "$JOBS" = 0 ] || die "$JOBS job(s) are running: they started after the check. Go back (below), wait until they have finished, then export again."
+  check_moves
   plan "$select" "$include_local" "$mongo_volume"
   if [ "${#PROBLEMS[@]}" -gt 0 ]; then
     for p in "${PROBLEMS[@]}"; do err "  • $p"; done

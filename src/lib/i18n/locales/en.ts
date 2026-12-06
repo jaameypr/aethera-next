@@ -461,7 +461,7 @@ export const en = {
         title: "Checks",
         description: "The move can be prepared once these are in order.",
         jobs: "Jobs running",
-        jobsNone: "No backup job and no module change is running.",
+        jobsNone: "No backup job, module change or server move is running.",
         jobsSome: "{count} running. Wait until they are done.",
         localServers: "Servers on this machine",
         localServersNone: "No server runs on this machine.",

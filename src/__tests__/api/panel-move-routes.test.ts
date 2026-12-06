@@ -120,6 +120,8 @@ beforeEach(async () => {
   refusing.clear();
   online.clear();
   maintenance.forgetMaintenance();
+  // Stage 6's server moves and runs of "empty this host".
+  for (const c of ["servermoves", "hostemptyruns"]) await mongoose.connection.db!.collection(c).deleteMany({});
   for (const m of [models.Server, models.Backup, models.UserFile, models.Module, models.Node, models.Job, models.Move, models.Log]) {
     await (m as unknown as mongoose.Model<unknown>).deleteMany({});
   }
@@ -223,7 +225,7 @@ describe("the checks and what travels", () => {
     expect(view.prepare.checks).toEqual({
       jobsRunning: 1,
       localServers: [{ id: local._id.toString(), name: "survival", projectKey: "alpha" }],
-      serverMovesPending: null,
+      serverMovesPending: 0,
     });
     expect(view.prepare.modules).toEqual([
       { moduleId: "stats", name: "Stats", version: "1.4.0", status: "running", builtLocally: true, volumes: ["aethera-mod-stats-data"], database: "aethera_stats" },
@@ -269,6 +271,33 @@ describe("preparing a move", () => {
     expect((await call(routes.prepare, "POST", admin, { ...SAME, servers: "include-local", leftovers: [{ name: "../etc", travels: true }] })).status).toBe(400);
     expect(maintenance.maintenanceNow()).toBeNull();
     expect(await models.Move.countDocuments()).toBe(0);
+  });
+
+  it("is refused while a server move waits for its confirmation, while servers move between hosts, and while a host is emptied", async () => {
+    const db = mongoose.connection.db!;
+    // Moved: its copy on the old host waits for the user's confirmation.
+    await db.collection("servermoves").insertOne({ state: "moved", pending: [], waitingFor: null, error: null });
+    const view = await (await call(routes.view, "GET", admin)).json();
+    expect(view.prepare.checks.serverMovesPending).toBe(1);
+    const waiting = await call(routes.prepare, "POST", admin, SAME);
+    expect(waiting.status).toBe(409);
+    expect((await waiting.json()).error).toMatch(/confirmation/);
+    await db.collection("servermoves").deleteMany({});
+
+    await db.collection("servermoves").insertOne({ state: "moving", pending: [], waitingFor: null, error: null });
+    const moving = await call(routes.prepare, "POST", admin, SAME);
+    expect(moving.status).toBe(409);
+    expect((await moving.json()).error).toMatch(/moving between hosts/);
+    await db.collection("servermoves").deleteMany({});
+
+    await db.collection("hostemptyruns").insertOne({ state: "running", from: "x", items: [] });
+    const emptying = await call(routes.prepare, "POST", admin, SAME);
+    expect(emptying.status).toBe(409);
+    expect((await emptying.json()).error).toMatch(/moving between hosts/);
+    await db.collection("hostemptyruns").deleteMany({});
+
+    expect(maintenance.maintenanceNow()).toBeNull();
+    expect((await call(routes.prepare, "POST", admin, SAME)).status).toBe(200);
   });
 
   it("puts the panel into maintenance, keeps the choices, and writes the audit entry", async () => {

@@ -309,6 +309,21 @@ describe.skipIf(!ENABLED)("moving the panel: the scripts, on two stand-in machin
     expect(running(VM_OLD, "aethera-app")).toBe(true);
   });
 
+  it("refuses while servers move between hosts, or a move waits for its confirmation, and stops nothing", () => {
+    for (const [doc, says] of [
+      [`{ state: "moving", pending: [], waitingFor: null, error: null }`, /moving between hosts/],
+      [`{ state: "moved", pending: [], waitingFor: null, error: null }`, /waits? for (its|their) confirmation/],
+    ] as const) {
+      mongo(VM_OLD, `db.servermoves.insertOne(${doc})`);
+      const run = withPassphrase(VM_OLD, `cd /root && bash ${MIGRATE} export --yes --out /root/never.aeb`);
+      mongo(VM_OLD, "db.servermoves.deleteMany({})");
+      expect(run.status, run.out).not.toBe(0);
+      expect(run.out).toMatch(says);
+      expect(running(VM_OLD, "aethera-app")).toBe(true);
+      expect(bash(VM_OLD, "test -e /root/never.aeb").status).not.toBe(0);
+    }
+  });
+
   it("refuses before it stops anything when a recorded backup or a chosen folder cannot travel, and lists them", () => {
     mongo(
       VM_OLD,

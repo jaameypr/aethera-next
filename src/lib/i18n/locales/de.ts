@@ -465,7 +465,7 @@ export const de = {
         title: "Prüfungen",
         description: "Der Umzug lässt sich vorbereiten, sobald diese Punkte in Ordnung sind.",
         jobs: "Laufende Jobs",
-        jobsNone: "Kein Backup-Job und keine Moduländerung läuft.",
+        jobsNone: "Kein Backup-Job, keine Moduländerung und kein Server-Umzug läuft.",
         jobsSome: "{count} laufen. Warte, bis sie fertig sind.",
         localServers: "Server auf dieser Maschine",
         localServersNone: "Auf dieser Maschine läuft kein Server.",

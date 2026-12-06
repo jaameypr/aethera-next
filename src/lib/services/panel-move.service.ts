@@ -36,6 +36,7 @@ import { getPanelIdentity } from "@/lib/nodes/identity";
 import { isOnline, onNodeConnected } from "@/lib/nodes/presence";
 import { sendOrder } from "@/lib/nodes/outbox";
 import { countInFlight } from "@/lib/services/app-update.service";
+import { activeMoveCount, movesAwaitingConfirmation } from "@/lib/services/server-move.service";
 import {
   checkModuleHealth,
   reinstallModule,
@@ -84,15 +85,15 @@ const REPO_RAW = "https://raw.githubusercontent.com/jaameypr/aethera-next";
 // ---------------------------------------------------------------------------
 
 /**
- * Server moves whose source copy waits for a confirmation, or null where
- * this panel cannot move servers between hosts. Wired to the server moves
- * once they exist; until then not known.
+ * Leftovers of server moves that wait for a confirmation or a cleanup:
+ * copies left behind on a host, and archives a run of "empty this host"
+ * moved. A move of the panel waits until there are none.
  */
-export async function serverMovesAwaitingConfirmation(): Promise<number | null> {
-  return null;
+export async function serverMovesAwaitingConfirmation(): Promise<number> {
+  return movesAwaitingConfirmation();
 }
 
-/** Where "move every server of this machine to a node" is done. */
+/** Where "Empty this host" is: Admin → Nodes. */
 export const EMPTY_HOST_PAGE = "/admin/nodes";
 
 // ---------------------------------------------------------------------------
@@ -568,14 +569,17 @@ export async function prepareMove(actorId: string, body: unknown): Promise<Panel
   const servers = parseServersWay(req.servers);
 
   // The checks, made now and not taken from the page.
+  if ((await activeMoveCount()) > 0) {
+    throw conflict("Servers are moving between hosts, or a host is being emptied: wait until that has finished");
+  }
   if ((await countInFlight()) > 0) {
     throw conflict("Jobs are running: wait until every backup and module job has finished");
   }
   if (servers === "nodes" && (await localServers()).length > 0) {
     throw conflict("Servers are still on this machine: move them to a node, or export them with the panel");
   }
-  if (((await serverMovesAwaitingConfirmation()) ?? 0) > 0) {
-    throw conflict("A server move waits for its confirmation: confirm or cancel it first");
+  if ((await serverMovesAwaitingConfirmation()) > 0) {
+    throw conflict("A server move waits for its confirmation: confirm or cancel it first (Admin → Nodes)");
   }
   const leftovers = parseLeftovers(req.leftovers, await leftoverFolders());
 
