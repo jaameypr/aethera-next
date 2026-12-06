@@ -3,6 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel } from "@/lib/db/models/server";
 import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
+import { assertNotMoving } from "@/lib/services/server-move-gate";
 import type { FileNode } from "@/host/types";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import { badRequest } from "@/lib/api/errors";
@@ -39,6 +40,8 @@ async function filesOf(serverId: string): Promise<{ host: Host; ref: ServerRef }
   await connectDB();
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
+  // A server on its way to another host: its folder is being copied.
+  assertNotMoving(server);
 
   return { host: hostFor(server), ref: serverRef(server) };
 }

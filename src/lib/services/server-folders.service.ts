@@ -51,6 +51,14 @@ function onHost(host: string | null | undefined) {
   return !host || host === LOCAL_HOST_ID ? { $in: [null, LOCAL_HOST_ID] } : host;
 }
 
+/**
+ * The servers whose names count on a host: those on it, and those on their
+ * way to it (a move puts the server's folder there under its name).
+ */
+function namesOnHost(host: string | null | undefined) {
+  return { $or: [{ host: onHost(host) }, { "move.to": host || LOCAL_HOST_ID }] };
+}
+
 const lockState = globalThis as typeof globalThis & {
   __aetheraServerNameLocks?: Map<string, Promise<unknown>>;
 };
@@ -93,14 +101,19 @@ export async function assertServerNamesFree(server: {
   const folder = folderOf(server);
 
   const other = await ServerModel.exists({
-    host: onHost(server.host),
-    $or: [
-      // The same folder and container name.
-      { $expr: { $eq: [STORED_FOLDER, folder] } },
-      // A server of the older naming (made before the change) whose folder
-      // is named like this one. A new server itself never uses such a
-      // folder, so its own identifier being another's folder name is fine.
-      { identifier: folder, ...CREATED_BEFORE_THE_CHANGE },
+    $and: [
+      namesOnHost(server.host),
+      {
+        $or: [
+          // The same folder and container name.
+          { $expr: { $eq: [STORED_FOLDER, folder] } },
+          // A server of the older naming (made before the change) whose
+          // folder is named like this one. A new server itself never uses
+          // such a folder, so its own identifier being another's folder name
+          // is fine.
+          { identifier: folder, ...CREATED_BEFORE_THE_CHANGE },
+        ],
+      },
     ],
   });
   if (other) {
@@ -208,6 +221,45 @@ export async function reportSharedServerFolders(): Promise<void> {
     console.warn(
       `[server-folders] Servers ${who.join(", ")} share the folder and container name ` +
         `"${name.slice(name.indexOf(":") + 1)}". Nothing was changed.`,
+    );
+  }
+}
+
+/**
+ * Refuses (409, IDENTIFIER_TAKEN) moving a server to `host` when another
+ * server there has, or may have, a folder of its name, as for a new server.
+ * On the panel's own machine also when another server made before the
+ * naming changed has the same identifier: that one's folder of the older
+ * naming could then belong to either, and neither would use it.
+ */
+export async function assertMoveNamesFree(
+  server: { _id: { toString(): string }; projectKey: string; identifier: string; createdAt?: Date | null },
+  host: string | null | undefined,
+): Promise<void> {
+  await connectDB();
+  const folder = folderOf(server);
+  const local = !host || host === LOCAL_HOST_ID;
+  const olderSelf = !server.createdAt || new Date(server.createdAt) < OLDER_NAMING_UNTIL;
+
+  const other = await ServerModel.exists({
+    _id: { $ne: new mongoose.Types.ObjectId(server._id.toString()) },
+    $and: [
+      namesOnHost(host),
+      {
+        $or: [
+          { $expr: { $eq: [STORED_FOLDER, folder] } },
+          { identifier: folder, ...CREATED_BEFORE_THE_CHANGE },
+          ...(local && olderSelf ? [{ identifier: server.identifier, ...CREATED_BEFORE_THE_CHANGE }] : []),
+        ],
+      },
+    ],
+  });
+  if (other) {
+    throw new HttpError(
+      409,
+      `The server "${server.identifier}" cannot be moved there: ` +
+        "another server of that host has, or may have, a folder of its name",
+      IDENTIFIER_TAKEN,
     );
   }
 }

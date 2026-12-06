@@ -51,6 +51,7 @@ import {
   withServerNamesLock,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
+import { assertNotMoving } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
@@ -439,6 +440,8 @@ export async function updateServer(
 
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
+  // Its ports and settings go with it to the other host as they are now.
+  assertNotMoving(server);
 
   // A new image must be an allowed one; a server keeps the one it has.
   if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
@@ -508,6 +511,8 @@ export async function deleteServer(
 
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
+  // Its record is what the move switches, and its copies are on two hosts.
+  assertNotMoving(server);
 
   // Whatever the status says: a server that was stopped but not removed still
   // has a container, and it would be left behind holding the server's name.
@@ -623,18 +628,28 @@ async function assertReachable(serverId: string): Promise<void> {
   if (where) assertHostReachable(where);
 }
 
-async function claimStart(serverId: string): Promise<IServer> {
+/**
+ * What a claim asks of the server's move mark: none (the user's actions), or
+ * the move's own (the move stops and starts the server it moves).
+ */
+function moveFilter(moveId?: string): Record<string, unknown> {
+  return moveId ? { "move.id": moveId } : { move: null };
+}
+
+async function claimStart(serverId: string, moveId?: string): Promise<IServer> {
   const server = await ServerModel.findOneAndUpdate(
-    // Never while a backup is restored into it (see server-restore).
-    { _id: serverId, status: { $in: ["stopped", "error"] }, restoringSince: null },
+    // Never while a backup is restored into it (see server-restore), nor
+    // while it moves to another host (server-move-gate).
+    { _id: serverId, status: { $in: ["stopped", "error"] }, restoringSince: null, ...moveFilter(moveId) },
     // A start the user asked for begins with a clean slate: the reason for the
     // previous failure and the crash record no longer apply.
     { $set: { status: "starting" }, $unset: { containerStatus: 1, crash: 1 } },
     { returnDocument: "before" },
   );
   if (!server) {
-    const current = await ServerModel.findById(serverId).select("status restoringSince").lean();
+    const current = await ServerModel.findById(serverId).select("status restoringSince move").lean();
     if (!current) throw new Error("Server not found");
+    if (!moveId) assertNotMoving(current);
     assertNotRestoring(current);
     throw new Error(`Server cannot be started from state: ${current.status}`);
   }
@@ -645,21 +660,24 @@ async function claimStop(
   serverId: string,
   from: IServer["status"][],
   action = "stopped",
+  moveId?: string,
 ): Promise<IServer> {
   const server = await ServerModel.findOneAndUpdate(
     {
       _id: serverId,
       status: { $in: from },
       containerId: { $exists: true, $ne: null },
+      ...moveFilter(moveId),
     },
     { $set: { status: "stopping" } },
     { returnDocument: "before" },
   );
   if (!server) {
     const current = await ServerModel.findById(serverId)
-      .select("status containerId")
+      .select("status containerId move")
       .lean();
     if (!current) throw new Error("Server not found");
+    if (!moveId) assertNotMoving(current);
     if (!current.containerId && from.includes(current.status)) {
       throw new Error("Server has no container");
     }
@@ -1265,6 +1283,69 @@ export async function beginStopServer(
   runInBackground("stop", serverId, release, () =>
     _executeStopServer(serverId, server, actorId),
   );
+}
+
+// ---------------------------------------------------------------------------
+// For a move (server-move.service)
+//
+// The server carries the move's mark, which refuses the user's own starts and
+// stops; the move claims with its own id instead and waits for the outcome.
+// ---------------------------------------------------------------------------
+
+/**
+ * Stops the server the normal way (it saves, and its container is removed)
+ * and waits until it is down. A container kept by a soft stop is removed too.
+ * Says whether the server ran.
+ */
+export async function stopForMove(
+  serverId: string,
+  moveId: string,
+  actorId: string,
+): Promise<{ wasRunning: boolean }> {
+  await connectDB();
+  const current = await ServerModel.findOne({ _id: serverId, "move.id": moveId }).lean<IServer>();
+  if (!current) throw new Error("The server is not being moved by this move");
+
+  if (current.status === "stopped") {
+    if (current.containerId) {
+      await destroyContainer(current, current.containerId);
+      await ServerModel.updateOne(
+        { _id: serverId, status: "stopped", containerId: current.containerId },
+        { $unset: { containerId: 1, containerStatus: 1 } },
+      );
+    }
+    return { wasRunning: false };
+  }
+
+  const release = holdLifecycleOp(serverId);
+  try {
+    if (!current.containerId) {
+      // An error without a container: nothing runs.
+      await ServerModel.updateOne({ _id: serverId, status: "error", containerId: null }, { $set: { status: "stopped" } });
+      return { wasRunning: false };
+    }
+    const server = await claimStop(serverId, ["running", "starting", "error"], "stopped", moveId);
+    await _executeStopServer(serverId, server, actorId);
+    return { wasRunning: server.status === "running" || server.status === "starting" };
+  } finally {
+    release();
+  }
+}
+
+/** Starts the server where its record says it is now, and waits for the container to be up. */
+export async function startForMove(
+  serverId: string,
+  moveId: string,
+  actorId: string,
+): Promise<{ containerId: string }> {
+  await connectDB();
+  const release = holdLifecycleOp(serverId);
+  try {
+    const server = await claimStart(serverId, moveId);
+    return await _executeStartServer(serverId, server, actorId);
+  } finally {
+    release();
+  }
 }
 
 /**

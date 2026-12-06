@@ -3,6 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { hostFor, serverRef } from "@/lib/hosts";
+import { assertNotMoving } from "@/lib/services/server-move-gate";
 import type { AddonFile, AddonKind } from "@/host/types";
 import { ADDON_MAX_BYTES } from "@/host/limits";
 import { HttpError } from "@/lib/api/errors";
@@ -27,6 +28,8 @@ async function requireStopped(serverId: string): Promise<IServer> {
   await connectDB();
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
+  // Stopped, but on its way to another host: its folder is being copied.
+  assertNotMoving(server);
   if (server.status !== "stopped") {
     throw new Error("Server must be stopped for this operation");
   }

@@ -26,6 +26,12 @@ export const PROJECT_LOG_ACTIONS = [
   "NODE_REVOKED",
   "NODE_CHANGED",
   "NODE_ENROLL_REFUSED",
+  /** A server moved to another host, or failed to, or went back (who, from, to, result). */
+  "SERVER_MOVED",
+  /** The copy a move left on a host was deleted after a user confirmed the move. */
+  "SERVER_MOVE_SOURCE_DELETED",
+  /** A run of "empty this host" ended (in the nodes log). */
+  "HOST_EMPTIED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

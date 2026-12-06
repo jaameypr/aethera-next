@@ -28,6 +28,7 @@ import { holdRestoreCopy, needsCopy, readInOrder, restoreSource } from "@/lib/se
 import { isInsideDir } from "@/lib/utils/backup-paths";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
+import { assertNotMoving } from "@/lib/services/server-move-gate";
 
 /* ------------------------------------------------------------------ */
 /*  Capabilities — what the system can do based on installed modules   */
@@ -66,7 +67,9 @@ export async function createBackupWithStrategy(
   opts: { bypassStateGuard?: boolean } = {},
 ): Promise<IBackup> {
   await connectDB();
-  const where = await ServerModel.findById(serverId).select("host").lean();
+  const where = await ServerModel.findById(serverId).select("host move").lean();
+  // A server on its way to another host: its folder and backups are being copied.
+  assertNotMoving(where);
   // A node's runner makes its backups, whatever modules the panel has: the
   // async-backups module works on the panel's machine only.
   const onNode = !!where && !isLocalHost(where);

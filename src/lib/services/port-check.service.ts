@@ -68,9 +68,17 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
 
   const other = await ServerModel.findOne({
     ...(exceptServerId ? { _id: { $ne: new mongoose.Types.ObjectId(exceptServerId) } } : {}),
-    // A server without a host is on the local one (null also matches "not set").
-    host: isLocal(host) ? { $in: [null, LOCAL_HOST_ID] } : host,
-    $or: [{ port: { $in: ports } }, { rconPort: { $in: ports } }],
+    $and: [
+      {
+        $or: [
+          // A server without a host is on the local one (null also matches "not set").
+          { host: isLocal(host) ? { $in: [null, LOCAL_HOST_ID] } : host },
+          // One on its way to the host takes its ports there already.
+          { "move.to": isLocal(host) ? LOCAL_HOST_ID : host },
+        ],
+      },
+      { $or: [{ port: { $in: ports } }, { rconPort: { $in: ports } }] },
+    ],
   })
     .select("port rconPort")
     .lean();
