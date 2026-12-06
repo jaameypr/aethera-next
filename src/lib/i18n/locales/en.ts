@@ -880,6 +880,8 @@ export const en = {
       createError: "Error creating",
       selectMinOne: "Select at least one component",
       deleted: "Backup deleted",
+      deletedFileOnRemovedNode: "Backup deleted. Its file is on a node that was removed from the panel and was left there.",
+      deletedFileOutside: "Backup deleted. Its file lies outside the backup folder and was left in place.",
       deleteFailed: "Failed to delete",
       reshared: "Re-shared",
       shareCreated: "Share link created",

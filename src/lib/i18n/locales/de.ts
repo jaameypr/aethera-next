@@ -885,6 +885,8 @@ export const de = {
       createError: "Fehler beim Erstellen",
       selectMinOne: "Wähle mindestens eine Komponente aus",
       deleted: "Backup gelöscht",
+      deletedFileOnRemovedNode: "Backup gelöscht. Seine Datei liegt auf einem Node, der aus dem Panel entfernt wurde, und bleibt dort.",
+      deletedFileOutside: "Backup gelöscht. Seine Datei liegt außerhalb des Backup-Ordners und bleibt dort.",
       deleteFailed: "Fehler beim Löschen",
       reshared: "Erneut geteilt",
       shareCreated: "Share-Link erstellt",

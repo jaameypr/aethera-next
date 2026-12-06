@@ -12,7 +12,7 @@ vi.mock("@/context/locale-context", async () => {
   const t = i18n.buildT(i18n.getTranslations("en"));
   return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
 });
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -51,8 +51,10 @@ function backup(id: string, node: typeof BERLIN | null, more: Record<string, unk
 
 let listed: unknown[] = [];
 let checkAnswer: Response | null = null;
-const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+let deleteAnswer: Response | null = null;
+const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  if (init?.method === "DELETE") return deleteAnswer ?? new Response(null, { status: 204 });
   if (url === "/api/backups/capabilities") return Response.json({ async: true, sharing: true });
   if (url.endsWith("/backups")) return Response.json(listed);
   if (url.endsWith("/download?check=1")) return checkAnswer ?? Response.json({ ok: true });
@@ -63,6 +65,7 @@ let clicked: string[] = [];
 beforeEach(() => {
   listed = [];
   checkAnswer = null;
+  deleteAnswer = null;
   clicked = [];
   fetchMock.mockClear();
   for (const fn of Object.values(toast)) fn.mockReset();
@@ -127,6 +130,30 @@ describe("the backups tab of a server on a node", () => {
     fireEvent.click(button(row, "Download"));
     await waitFor(() => expect(clicked).toEqual(["/api/backups/b1/download"]));
     expect(fetchMock).toHaveBeenCalledWith("/api/backups/b1/download?check=1");
+  });
+});
+
+describe("deleting a backup", () => {
+  it("says why it was refused, as the panel answers", async () => {
+    const [row] = await tabWith([backup("b1", BERLIN)], { node: { name: "berlin" }, hostReachable: true });
+
+    deleteAnswer = Response.json({ error: "The node the backup is on cannot be reached" }, { status: 503 });
+    fireEvent.click(button(row, "Delete"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The node the backup is on cannot be reached"));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("says where a file was left: on a removed node, or outside the backup folder", async () => {
+    const [row] = await tabWith([backup("b1", GONE)], { node: { name: "berlin" }, hostReachable: false });
+
+    deleteAnswer = Response.json({ fileLeftInPlace: true, where: "removed-node", message: "x" });
+    fireEvent.click(button(row, "Delete"));
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringMatching(/node that was removed/)));
+
+    deleteAnswer = Response.json({ fileLeftInPlace: true, where: "outside", message: "x" });
+    fireEvent.click(button(row, "Delete"));
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringMatching(/outside the backup folder/)));
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });
 

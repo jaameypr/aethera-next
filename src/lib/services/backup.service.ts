@@ -205,15 +205,18 @@ export async function listBackups(serverId: string): Promise<IBackup[]> {
  * node it is on is away, nothing is removed (HOST_UNREACHABLE): the record
  * stays, to be deleted when the node is back.
  */
-export async function deleteBackup(backupId: string): Promise<{ fileLeftInPlace: boolean }> {
+/** Where the file of a deleted backup was left: outside the backup folder, or on a node that was removed. */
+export type FileLeft = { fileLeftInPlace: false } | { fileLeftInPlace: true; where: "outside" | "removed-node" };
+
+export async function deleteBackup(backupId: string): Promise<FileLeft> {
   await connectDB();
 
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
 
   const places = backupPlaces(backup);
-  let fileLeftInPlace = places.length === 0;
-  if (fileLeftInPlace) {
+  let left: FileLeft = places.length === 0 ? { fileLeftInPlace: true, where: "outside" } : { fileLeftInPlace: false };
+  if (left.fileLeftInPlace) {
     console.warn(
       `[backups] Backup ${backupId}: its file ${backup.path} lies outside the backup folder; ` +
         "the record is removed, the file is left in place",
@@ -226,7 +229,7 @@ export async function deleteBackup(backupId: string): Promise<{ fileLeftInPlace:
     if (!place.host || isOnline(place.host)) {
       toRemove.push(place);
     } else if (await isRemovedNode(place.host)) {
-      fileLeftInPlace = true;
+      left = { fileLeftInPlace: true, where: "removed-node" };
       console.warn(
         `[backups] Backup ${backupId}: its file is on node ${place.host}, which was removed from the panel; ` +
           "the record is removed, the file is left there",
@@ -254,7 +257,7 @@ export async function deleteBackup(backupId: string): Promise<{ fileLeftInPlace:
       filename: backup.filename,
     });
   }
-  return { fileLeftInPlace };
+  return left;
 }
 
 /**

@@ -283,11 +283,24 @@ export function ServerBackupsTab({
           `/api/servers/${serverId}/backups/${backupId}`,
           { method: "DELETE" },
         );
-        if (!res.ok) throw new Error();
-        toast.success(t("servers.backups.deleted"));
+        const body = (await res.json().catch(() => null)) as {
+          error?: string;
+          fileLeftInPlace?: boolean;
+          where?: string;
+        } | null;
+        if (!res.ok) throw new Error(body?.error || t("servers.backups.deleteFailed"));
+        if (body?.fileLeftInPlace) {
+          toast.warning(
+            body.where === "removed-node"
+              ? t("servers.backups.deletedFileOnRemovedNode")
+              : t("servers.backups.deletedFileOutside"),
+          );
+        } else {
+          toast.success(t("servers.backups.deleted"));
+        }
         fetchBackups();
-      } catch {
-        toast.error(t("servers.backups.deleteFailed"));
+      } catch (err) {
+        toast.error(err instanceof Error && err.message ? err.message : t("servers.backups.deleteFailed"));
       }
     });
   }

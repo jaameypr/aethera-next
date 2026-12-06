@@ -725,7 +725,7 @@ describe("a backup of a node server, as the panel makes it", () => {
     const backup = await madeBackup(id);
     await nodes.revokeNode(r.nodeId, OWNER);
 
-    expect(await backupService.deleteBackup(backup._id.toString())).toEqual({ fileLeftInPlace: true });
+    expect(await backupService.deleteBackup(backup._id.toString())).toEqual({ fileLeftInPlace: true, where: "removed-node" });
     expect(await BackupModel.findById(backup._id)).toBeNull();
     await stat(path.join(r.backups, id, backup.filename));
   }, 60_000);
@@ -1037,6 +1037,23 @@ describe("a node's backups, through the routes", () => {
     ]) {
       expect(res.status).toBe(503);
     }
+  }, 60_000);
+
+  it("says on delete that the file stays on a removed node, not that it lies outside the backup folder", async () => {
+    const r = await nodeRunning("node-c");
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    const b = (await madeBackup(id))._id.toString();
+    await nodes.revokeNode(r.nodeId, OWNER);
+    session.userId = OWNER;
+    const rt = await routes();
+
+    const res = await rt.serverBackup.DELETE(del(`/api/servers/${id}/backups/${b}`), routeCtx({ id, backupId: b }));
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { fileLeftInPlace: boolean; where: string; message: string };
+    expect(body).toMatchObject({ fileLeftInPlace: true, where: "removed-node" });
+    expect(body.message).toMatch(/removed from the panel/);
+    expect(body.message).not.toMatch(/outside the backup folder/);
   }, 60_000);
 
   it("names the node each backup is on, and none for the panel's machine", async () => {
