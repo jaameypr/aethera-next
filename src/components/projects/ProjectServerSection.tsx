@@ -5,7 +5,7 @@ import Link from "next/link";
 import { toast } from "sonner";
 import {
   Plus, ChevronDown, Zap, Trash2, MemoryStick,
-  Layers, Pencil, Server as ServerIcon,
+  Layers, Pencil, Server as ServerIcon, ServerCog,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,6 +33,7 @@ import { CreateServerWizard } from "@/components/servers/create-server-wizard";
 import { deleteBlueprintAction, updateBlueprintAction } from "@/app/(app)/actions/servers";
 import { useLocale } from "@/context/locale-context";
 import { useServerStatuses } from "@/lib/hooks/use-server-statuses";
+import { HostPicker, LOCAL_HOST, useProjectHosts } from "@/components/hosts/host-picker";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -46,6 +47,8 @@ interface Server {
   version?: string;
   port: number;
   memory: number;
+  /** The node it runs on; none for this machine. */
+  node?: { name: string; reachable: boolean } | null;
 }
 
 interface Blueprint {
@@ -56,6 +59,9 @@ interface Blueprint {
   maxBackupStorageGb?: number;
   status: "available" | "claimed";
   serverId?: string;
+  /** The node a server made from it goes to; none for this machine. */
+  host?: string | null;
+  hostName?: string | null;
 }
 
 interface ProjectServerSectionProps {
@@ -96,6 +102,8 @@ export function ProjectServerSection({
   const [editMaxRam, setEditMaxRam] = useState(2048);
   const [editMaxCpus, setEditMaxCpus] = useState("");
   const [editMaxBackupStorageGb, setEditMaxBackupStorageGb] = useState("");
+  const [editHost, setEditHost] = useState(LOCAL_HOST);
+  const hosts = useProjectHosts(projectKey, isAdmin && editTarget !== null);
   const [isDeleting, startDelete] = useTransition();
   const [isEditing, startEdit] = useTransition();
   const { t } = useLocale();
@@ -128,6 +136,7 @@ export function ProjectServerSection({
     setEditMaxRam(bp.maxRam);
     setEditMaxCpus(bp.maxCpus != null ? String(bp.maxCpus) : "");
     setEditMaxBackupStorageGb(bp.maxBackupStorageGb != null ? String(bp.maxBackupStorageGb) : "");
+    setEditHost(bp.host ?? LOCAL_HOST);
   }
 
   function handleEdit() {
@@ -141,6 +150,10 @@ export function ProjectServerSection({
           maxRam: editMaxRam,
           maxCpus: editMaxCpus ? Number(editMaxCpus) : undefined,
           maxBackupStorageGb: editMaxBackupStorageGb ? Number(editMaxBackupStorageGb) : undefined,
+          // Only a changed host: the one it has may have been closed to the project since.
+          ...(editHost !== (editTarget.host ?? LOCAL_HOST)
+            ? { host: editHost === LOCAL_HOST ? null : editHost }
+            : {}),
         });
         toast.success(t("projects.servers.blueprintUpdated"));
       } catch (err) {
@@ -220,6 +233,17 @@ export function ProjectServerSection({
                   <div className="space-y-1 text-sm text-muted-foreground">
                     <p>{server.runtime} · {server.version ?? "latest"}</p>
                     <p>Port {server.port} · {server.memory} MB RAM</p>
+                    {server.node && (
+                      <p className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1">
+                          <ServerCog className="h-3.5 w-3.5" aria-hidden />
+                          {t("servers.hosts.onNode", { name: server.node.name })}
+                        </span>
+                        {!server.node.reachable && (
+                          <StatusBadge variant="disabled">{t("servers.hosts.unreachableBadge")}</StatusBadge>
+                        )}
+                      </p>
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -256,6 +280,12 @@ export function ProjectServerSection({
                     <MemoryStick className="h-3.5 w-3.5" />
                     {t("projects.blueprints.maxRam")} {ramLabel(bp.maxRam)}
                   </p>
+                  {bp.hostName && (
+                    <p className="flex items-center gap-1">
+                      <ServerCog className="h-3.5 w-3.5" aria-hidden />
+                      {t("servers.hosts.blueprintHost", { name: bp.hostName })}
+                    </p>
+                  )}
                   <p className="text-xs text-muted-foreground">{t("projects.servers.blueprintNotInit")}</p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -310,6 +340,8 @@ export function ProjectServerSection({
           open={!!initTarget}
           onOpenChange={(o) => { if (!o) setInitTarget(null); }}
           blueprintId={initTarget._id}
+          blueprintHost={initTarget.host ?? null}
+          blueprintHostName={initTarget.hostName ?? null}
           maxRam={initTarget.maxRam}
           maxCpus={initTarget.maxCpus}
         />
@@ -392,6 +424,14 @@ export function ProjectServerSection({
                 min={1}
               />
             </div>
+
+            {hosts && hosts.length > 1 && (
+              <div className="space-y-1.5">
+                <Label>{t("servers.hosts.title")}</Label>
+                <p className="text-xs text-muted-foreground">{t("servers.hosts.fromBlueprint")}</p>
+                <HostPicker hosts={hosts} value={editHost} onChange={setEditHost} allowOffline />
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditTarget(null)} disabled={isEditing}>

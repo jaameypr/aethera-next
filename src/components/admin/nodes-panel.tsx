@@ -7,13 +7,12 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  HardDrive,
   Loader2,
-  MemoryStick,
   Plus,
   RefreshCw,
   Server,
   ServerCog,
+  Settings2,
   ShieldAlert,
   ShieldOff,
 } from "lucide-react";
@@ -33,9 +32,10 @@ import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useLocale } from "@/context/locale-context";
-import { formatBytes } from "@/lib/formatters";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
+import { HostFigures } from "@/components/hosts/host-figures";
+import { NodeSettingsDialog, type ProjectOption } from "./node-settings-dialog";
 
 type Space = { total: number; free: number } | null;
 
@@ -50,6 +50,7 @@ export interface LocalHostView {
   online: true;
   version: string;
   capacity: NodeCapacityView | null;
+  serverCount?: number;
 }
 
 export interface NodeView {
@@ -65,6 +66,10 @@ export interface NodeView {
   lastSeenAt: string | null;
   enrolledAt: string | null;
   createdAt: string;
+  address?: string | null;
+  seenAddress?: string | null;
+  allowedProjects?: string[] | null;
+  serverCount?: number;
 }
 
 export type SetupView = { ready: true } | { ready: false; reason: "missing" | "not-https" | "no-runner-image" };
@@ -78,26 +83,12 @@ const SETUP_TEXT: Record<Extract<SetupView, { ready: false }>["reason"], [string
   "no-runner-image": ["admin.nodes.setup.noRunnerImage", "admin.nodes.setup.noRunnerImageHint"],
 };
 
-function space(t: TFunction, s: Space | undefined): string {
-  if (!s) return t("admin.nodes.unknown");
-  return t("admin.nodes.free", { free: formatBytes(s.free, 1), total: formatBytes(s.total, 1) });
-}
-
-function Figures({ capacity, t }: { capacity: NodeCapacityView | null; t: TFunction }) {
-  return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-      <span className="inline-flex items-center gap-1.5" title={t("admin.nodes.memory")}>
-        <MemoryStick className="h-3.5 w-3.5" />
-        <span className="sr-only">{t("admin.nodes.memory")}: </span>
-        {space(t, capacity?.memory)}
-      </span>
-      <span className="inline-flex items-center gap-1.5" title={t("admin.nodes.disk")}>
-        <HardDrive className="h-3.5 w-3.5" />
-        <span className="sr-only">{t("admin.nodes.disk")}: </span>
-        {space(t, capacity?.disk.data)}
-      </span>
-    </div>
-  );
+/** Which projects may place servers on a node, in a line. */
+function openTo(node: NodeView, projects: ProjectOption[], t: TFunction): string {
+  if (node.allowedProjects == null) return t("admin.nodes.openToAll");
+  if (node.allowedProjects.length === 0) return t("admin.nodes.openToNone");
+  const names = node.allowedProjects.map((key) => projects.find((p) => p.key === key)?.name ?? key);
+  return t("admin.nodes.openToSome", { projects: names.join(", ") });
 }
 
 function stateBadge(node: NodeView, t: TFunction) {
@@ -310,11 +301,14 @@ export function NodesPanel({
   initialLocal,
   initialNodes,
   setup,
+  projects = [],
   pollMs = 2_000,
 }: {
   initialLocal: LocalHostView;
   initialNodes: NodeView[];
   setup: SetupView;
+  /** The projects a node can be limited to. */
+  projects?: ProjectOption[];
   /** How often the add dialog asks whether the node came online. */
   pollMs?: number;
 }) {
@@ -324,6 +318,7 @@ export function NodesPanel({
   const [loading, setLoading] = useState(false);
   const [adding, setAdding] = useState(false);
   const [revoking, setRevoking] = useState<NodeView | null>(null);
+  const [editing, setEditing] = useState<NodeView | null>(null);
   const [armed, setArmed] = useState(false);
   const [revokeBusy, setRevokeBusy] = useState(false);
   const mounted = useRef(true);
@@ -418,7 +413,7 @@ export function NodesPanel({
                 <span className="text-xs text-muted-foreground">{t("admin.nodes.localHint")}</span>
               </div>
               <p className="text-sm text-muted-foreground">{t("admin.nodes.panelVersion", { version: local.version })}</p>
-              <Figures capacity={local.capacity} t={t} />
+              <HostFigures capacity={local.capacity} serverCount={local.serverCount} className="mt-1" />
             </div>
           </CardContent>
         </Card>
@@ -466,8 +461,32 @@ export function NodesPanel({
                     {t("admin.nodes.key", { fingerprint: node.keyFingerprint })}
                   </p>
                 )}
-                {node.state !== "pending" && <Figures capacity={node.capacity} t={t} />}
+                {node.state === "active" && (
+                  <p className="text-xs text-muted-foreground">
+                    {node.address ? (
+                      <span className="font-mono">{t("admin.nodes.address", { address: node.address })}</span>
+                    ) : (
+                      t("admin.nodes.noAddress")
+                    )}
+                    {" · "}
+                    {openTo(node, projects, t)}
+                  </p>
+                )}
+                {node.state !== "pending" && (
+                  <HostFigures capacity={node.capacity} serverCount={node.serverCount} className="mt-1" />
+                )}
               </div>
+              {node.state !== "revoked" && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`${t("admin.nodes.settings")} ${node.name}`}
+                  onClick={() => setEditing(node)}
+                >
+                  <Settings2 className="mr-1 h-4 w-4" />
+                  {t("admin.nodes.settings")}
+                </Button>
+              )}
               {node.state !== "revoked" && (
                 <Button
                   variant="ghost"
@@ -487,6 +506,15 @@ export function NodesPanel({
           </Card>
         ))}
       </div>
+
+      <NodeSettingsDialog
+        node={editing}
+        projects={projects}
+        onClose={(changed) => {
+          setEditing(null);
+          if (changed) void load(true);
+        }}
+      />
 
       <AddNodeDialog
         open={adding}
@@ -511,6 +539,11 @@ export function NodesPanel({
             <DialogTitle>{t("admin.nodes.revokeTitle", { name: revoking?.name ?? "" })}</DialogTitle>
             <DialogDescription>{t("admin.nodes.revokeDesc")}</DialogDescription>
           </DialogHeader>
+          {(revoking?.serverCount ?? 0) > 0 && (
+            <p className="rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm text-foreground">
+              {t("admin.nodes.revokeServers", { count: String(revoking?.serverCount ?? 0) })}
+            </p>
+          )}
           {armed && (
             <div className="flex animate-shake items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-sm text-destructive">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

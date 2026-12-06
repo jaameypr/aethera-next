@@ -83,10 +83,12 @@ interface SettingsTabProps {
   server: ServerPlain;
   projectKey: string;
   /** The server's status, kept current by the page (see useServerStatus). */
-  live: Pick<LiveServerStatus, "status" | "restartPending" | "refresh">;
+  live: Pick<LiveServerStatus, "status" | "restartPending" | "refresh" | "hostReachable">;
+  /** Its node was revoked: nothing is changed any more, but it can be deleted. */
+  hostRemoved?: boolean;
 }
 
-export function SettingsTab({ server, projectKey, live }: SettingsTabProps) {
+export function SettingsTab({ server, projectKey, live, hostRemoved = false }: SettingsTabProps) {
   const router = useRouter();
   const { t } = useLocale();
   const [saving, setSaving] = useState(false);
@@ -95,6 +97,7 @@ export function SettingsTab({ server, projectKey, live }: SettingsTabProps) {
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [javaVersion, setJavaVersion] = useState(server.javaVersion ?? "21");
   const [savedFlash, setSavedFlash] = useState(false);
+  const away = live.hostReachable === false;
 
   const {
     register,
@@ -197,9 +200,17 @@ export function SettingsTab({ server, projectKey, live }: SettingsTabProps) {
         </div>
       )}
 
+      {away && (
+        <div role="status" className="rounded-md border border-warning/40 bg-warning-muted p-3 text-sm text-foreground">
+          {t("servers.hosts.noAction")}
+        </div>
+      )}
+
       {/* Einstellungen */}
       <Card>
         <form onSubmit={handleSubmit(onSave)}>
+          {/* While the node cannot be reached nothing here is changed: port, memory, start with the host. */}
+          <fieldset disabled={away} className="contents">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               {t("servers.settings.cardTitle")}
@@ -385,6 +396,7 @@ export function SettingsTab({ server, projectKey, live }: SettingsTabProps) {
                   : t("servers.settings.save")}
             </Button>
           </CardFooter>
+          </fieldset>
         </form>
       </Card>
 
@@ -408,7 +420,8 @@ export function SettingsTab({ server, projectKey, live }: SettingsTabProps) {
             }}
           >
             <DialogTrigger asChild>
-              <Button variant="destructive">
+              {/* A server of a revoked node can still be deleted; one of a node that is only away cannot. */}
+              <Button variant="destructive" disabled={away && !hostRemoved}>
                 <Trash2 className="mr-1.5 h-4 w-4" />
                 {t("servers.settings.deleteServer")}
               </Button>

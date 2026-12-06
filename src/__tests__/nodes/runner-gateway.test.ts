@@ -30,7 +30,7 @@ let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogMode
 
 type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
 const routes = {} as Record<
-  "enroll" | "challenge" | "session" | "channel" | "orders" | "heartbeat" | "answer" | "events",
+  "enroll" | "challenge" | "session" | "channel" | "orders" | "heartbeat" | "answer" | "events" | "stream",
   Handler
 > & { bulkPut: Handler; bulkGet: Handler };
 
@@ -65,6 +65,7 @@ beforeAll(async () => {
   routes.heartbeat = (await import("@/app/api/runner/heartbeat/route")).POST as Handler;
   routes.answer = (await import("@/app/api/runner/answer/route")).POST as Handler;
   routes.events = (await import("@/app/api/runner/events/route")).POST as Handler;
+  routes.stream = (await import("@/app/api/runner/stream/route")).POST as Handler;
   const bulkRoute = await import("@/app/api/runner/bulk/[transfer]/[index]/route");
   routes.bulkPut = bulkRoute.PUT as unknown as Handler;
   routes.bulkGet = bulkRoute.GET as unknown as Handler;
@@ -838,11 +839,132 @@ describe("orders", () => {
     outbox.dropNode(a.nodeId, "test");
   });
 
+  describe("a large answer", () => {
+    /** A body of `size` bytes whose reading the test sees, held open until `release`. */
+    function watchedBody(size: number) {
+      const seen = { pulled: 0 };
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          seen.pulled++;
+          if (seen.pulled === 1) await held;
+          controller.enqueue(new Uint8Array(Math.min(size, 64 * 1024)).fill(32));
+          size -= 64 * 1024;
+          if (size <= 0) controller.close();
+        },
+      }, { highWaterMark: 0 });
+      return { stream, seen, release };
+    }
+
+    function answerWith(token: string, nodeId: string, orderId: number, body: ReadableStream<Uint8Array>, size: number) {
+      const req = new NextRequest("https://panel.example.com/api/runner/answer", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(size),
+          "x-aethera-order": String(orderId),
+          ...as(token, nodeId),
+        },
+        body,
+        duplex: "half",
+      } as never);
+      return routes.answer(req, { params: Promise.resolve({}) });
+    }
+
+    async function waitingOrder(nodeId: string, token: string, type: "node.version" | "containers.tailLogs") {
+      const answer = outbox.sendOrder(nodeId, type, type === "node.version" ? {} : { containerId: "a".repeat(64), lines: 10 });
+      void answer.catch(() => {});
+      const poll = await (await call(routes.orders, "/api/runner/orders", { after: 0 }, as(token, nodeId))).json();
+      return JSON.parse(Buffer.from(poll.orders.at(-1).order, "base64url").toString()).id as number;
+    }
+
+    it("for an order that is not waiting is refused before its body is read", async () => {
+      const { key, nodeId } = await enrolled();
+      const token = await session(nodeId, key);
+      const body = watchedBody(4 * 1024 * 1024);
+      const res = await answerWith(token, nodeId, 424242, body.stream, 4 * 1024 * 1024);
+      expect(res.status).toBe(404);
+      expect(body.seen.pulled).toBe(0);
+      body.release();
+    });
+
+    it("for an order whose answer is small is refused before its body is read", async () => {
+      const { key, nodeId } = await enrolled();
+      const token = await session(nodeId, key);
+      const orderId = await waitingOrder(nodeId, token, "node.version");
+      const body = watchedBody(1024 * 1024);
+      const res = await answerWith(token, nodeId, orderId, body.stream, 1024 * 1024);
+      expect(res.status).toBe(413);
+      expect(body.seen.pulled).toBe(0);
+      body.release();
+      outbox.dropNode(nodeId, "test");
+    });
+
+    it("is read at most two at a time per node; a third is asked to come again", async () => {
+      const { key, nodeId } = await enrolled();
+      const token = await session(nodeId, key);
+      const ids = [];
+      for (let i = 0; i < 3; i++) ids.push(await waitingOrder(nodeId, token, "containers.tailLogs"));
+      const bodies = ids.map(() => watchedBody(1024 * 1024));
+      const first = answerWith(token, nodeId, ids[0], bodies[0].stream, 1024 * 1024);
+      const second = answerWith(token, nodeId, ids[1], bodies[1].stream, 1024 * 1024);
+      await new Promise((r) => setTimeout(r, 50));
+      const third = await answerWith(token, nodeId, ids[2], bodies[2].stream, 1024 * 1024);
+      expect(third.status).toBe(429);
+      expect(bodies[2].seen.pulled).toBe(0);
+      for (const b of bodies) b.release();
+      // Not JSON, so refused; what matters is that they were read.
+      expect((await first).status).toBe(400);
+      expect((await second).status).toBe(400);
+      outbox.dropNode(nodeId, "test");
+    });
+
+    it("of stream data is read at most two at a time per node", async () => {
+      const { key, nodeId } = await enrolled();
+      const token = await session(nodeId, key);
+      const push = (body: ReadableStream<Uint8Array>) =>
+        routes.stream(
+          new NextRequest("https://panel.example.com/api/runner/stream", {
+            method: "POST",
+            headers: { "content-type": "application/json", "content-length": String(1024 * 1024), ...as(token, nodeId) },
+            body,
+            duplex: "half",
+          } as never),
+          { params: Promise.resolve({}) },
+        );
+      const bodies = [0, 1, 2].map(() => watchedBody(1024 * 1024));
+      const first = push(bodies[0].stream);
+      const second = push(bodies[1].stream);
+      await new Promise((r) => setTimeout(r, 50));
+      const third = await push(bodies[2].stream);
+      expect(third.status).toBe(429);
+      expect(bodies[2].seen.pulled).toBe(0);
+      for (const b of bodies) b.release();
+      await first;
+      await second;
+    });
+
+    it("whose body names another order than its header is refused", async () => {
+      const { key, nodeId } = await enrolled();
+      const token = await session(nodeId, key);
+      const orderId = await waitingOrder(nodeId, token, "node.version");
+      const res = await call(
+        routes.answer,
+        "/api/runner/answer",
+        { orderId: orderId + 1, ok: true, result: { version: "1.0.1" } },
+        { ...as(token, nodeId), "x-aethera-order": String(orderId) },
+      );
+      expect(res.status).toBe(400);
+      outbox.dropNode(nodeId, "test");
+    });
+  });
+
   it("gives no order that is not on the list", () => {
     expect(() => outbox.sendOrder("65f0000000000000000000a1", "docker.exec" as never, {})).toThrow();
   });
 
-  it("refuses every event, since none is on the list yet", async () => {
+  it("refuses a body that is not a list of container events", async () => {
     const { key, nodeId } = await enrolled();
     const token = await session(nodeId, key);
     const res = await call(routes.events, "/api/runner/events", { type: "server.started" }, as(token, nodeId));

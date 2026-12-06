@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Puzzle,
   ScrollText,
+  ServerOff,
   Settings,
   SlidersHorizontal,
   SquareTerminal,
@@ -55,6 +56,11 @@ interface ServerPlain {
   startOnBoot: boolean;
   access: { userId: string; username: string; permissions: string[] }[];
   createdAt: string;
+  /** The node the server is on; none for this machine. */
+  node?: { name: string } | null;
+  hostReachable?: boolean;
+  /** The node was revoked: the server can only be deleted. */
+  hostRemoved?: boolean;
 }
 
 interface Props {
@@ -91,14 +97,17 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
 
   // Eleven destinations, sorted into four plain-language groups so the
   // list can be scanned instead of read.
+  // Files, add-ons, backups and the player lists of a server on a node are
+  // not there yet: they read and write its folder directly.
+  const here = !server.node;
   const tabs: TabDef[] = [
     { value: "overview", label: t("servers.tabs.overview"), icon: Gauge, group: "server", show: true },
     { value: "console", label: t("servers.tabs.console"), icon: SquareTerminal, group: "server", show: can("server.console") },
     { value: "logs", label: t("servers.tabs.logs"), icon: ScrollText, group: "server", show: true },
-    { value: "files", label: t("servers.tabs.files"), icon: FolderOpen, group: "content", show: can("server.files") },
-    { value: "addons", label: t("servers.tabs.addons"), icon: Puzzle, group: "content", show: can("server.files") },
-    { value: "backups", label: t("servers.tabs.backups"), icon: Archive, group: "content", show: can("server.backups") },
-    { value: "players", label: t("servers.tabs.players"), icon: Users, group: "game", show: can("server.settings") },
+    { value: "files", label: t("servers.tabs.files"), icon: FolderOpen, group: "content", show: here && can("server.files") },
+    { value: "addons", label: t("servers.tabs.addons"), icon: Puzzle, group: "content", show: here && can("server.files") },
+    { value: "backups", label: t("servers.tabs.backups"), icon: Archive, group: "content", show: here && can("server.backups") },
+    { value: "players", label: t("servers.tabs.players"), icon: Users, group: "game", show: here && can("server.settings") },
     { value: "config", label: t("servers.tabs.config"), icon: SlidersHorizontal, group: "game", show: can("server.settings") },
     { value: "discord", label: t("servers.tabs.discord"), icon: MessageCircle, group: "game", show: can("server.settings") },
     { value: "access", label: t("servers.tabs.access"), icon: KeyRound, group: "manage", show: can("server.settings") },
@@ -193,6 +202,33 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
       </TabsList>
 
       <div className="min-w-0">
+        {server.hostRemoved ? (
+          <div
+            role="alert"
+            className="mb-4 flex gap-3 rounded-lg border border-destructive/40 bg-destructive-muted p-3 text-sm"
+          >
+            <ServerOff className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
+            <div className="min-w-0">
+              <p className="font-medium text-foreground">
+                {t("servers.hosts.removedTitle", { name: server.node?.name ?? "" })}
+              </p>
+              <p className="text-muted-foreground">{t("servers.hosts.removedDesc")}</p>
+            </div>
+          </div>
+        ) : live.hostReachable === false && (
+          <div
+            role="alert"
+            className="mb-4 flex gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"
+          >
+            <ServerOff className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+            <div className="min-w-0">
+              <p className="font-medium text-foreground">
+                {t("servers.hosts.unreachableTitle", { name: server.node?.name ?? "" })}
+              </p>
+              <p className="text-muted-foreground">{t("servers.hosts.unreachableDesc")}</p>
+            </div>
+          </div>
+        )}
         {visibleValues.has("overview") && (
           <TabsContent value="overview" className="lg:mt-0">
             <OverviewTab
@@ -209,6 +245,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
               serverId={server._id}
               projectKey={projectKey}
               serverStatus={live.status}
+              hostReachable={live.hostReachable}
             />
           </TabsContent>
         )}
@@ -265,7 +302,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
         )}
         {visibleValues.has("settings") && (
           <TabsContent value="settings" className="lg:mt-0">
-            <SettingsTab server={server} projectKey={projectKey} live={live} />
+            <SettingsTab server={server} projectKey={projectKey} live={live} hostRemoved={server.hostRemoved} />
           </TabsContent>
         )}
       </div>

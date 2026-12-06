@@ -194,7 +194,8 @@ On first run, the setup wizard will guide you through creating the admin account
 | `AETHERA_DATA_DIR` | Host path for server data volumes |
 | `AETHERA_BACKUP_DIR` | Host path for backup storage |
 | `AETHERA_MAX_UPLOAD_BYTES` | *(Optional)* Most one chunked upload (backup import, modpack) may hold, in bytes (default: 20 GiB). Uploads not finished within a day are removed. |
-| `AETHERA_MINECRAFT_IMAGE` | Docker image for Minecraft servers (default: `itzg/minecraft-server`) |
+| `AETHERA_MINECRAFT_IMAGE` | Docker image for Minecraft servers (default: `itzg/minecraft-server`). A claimed blueprint gets it too, if it is allowed |
+| `AETHERA_ALLOWED_IMAGES` | *(Optional)* Images a new server, or a server's new image, may use besides `itzg/minecraft-server`: comma-separated repositories in lowercase, any tag or digest (e.g. `ghcr.io/me/mc`). Any other image is refused; existing servers keep theirs. A node checks its own list, given at install with `--allowed-images` |
 | `DISCORD_BOT_TOKEN` | *(Optional)* Enable Discord integration |
 | `CURSEFORGE_API_KEY` | *(Optional)* Enable CurseForge pack support |
 | `MODULE_REGISTRY_URL` | *(Optional)* Hub base URL for the module registry (panel appends `/{version}`). Legacy Paperview `/shares/{id}` URLs still work. |

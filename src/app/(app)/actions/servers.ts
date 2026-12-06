@@ -29,6 +29,7 @@ import {
 } from "@/lib/services/blueprint.service";
 import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
 import { assertProjectAdmin } from "@/lib/services/project-access";
+import { hostsOpenTo, placementFor, type HostChoice } from "@/lib/nodes/node.service";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -455,25 +456,44 @@ export async function lookupPackModAction(data: {
 // System Info
 // ---------------------------------------------------------------------------
 
+/**
+ * The hosts a server of the project may be placed on (the wizard's host
+ * step). For the project's owner and admins, who place servers.
+ */
+export async function listHostsAction(data: { projectKey: string }): Promise<HostChoice[]> {
+  const session = await requireSession();
+  await assertProjectAdmin(data.projectKey, session.userId);
+  return hostsOpenTo(data.projectKey);
+}
+
 export async function checkPortAction(data: {
   projectKey: string;
   port: number;
   /** On a blueprint's page: the blueprint that is to be claimed. */
   blueprintId?: string;
+  /** The host the server is to go to ("local" or a node's id). A blueprint's own host wins. */
+  host?: string | null;
 }): Promise<boolean> {
   const session = await requireSession();
   // Answered only for someone who may create a server in the project, or
   // claim the blueprint of it that the page is for. Either way it is the
   // quick check, which starts nothing on the host.
+  let host: string | undefined;
   if (data.blueprintId !== undefined) {
     const blueprint = await assertMayClaimBlueprint(data.blueprintId, session.userId);
     if (blueprint.projectKey !== data.projectKey) throw new Error("Permission denied");
+    host = blueprint.host ?? undefined;
   } else {
     await assertProjectAdmin(data.projectKey, session.userId);
+    try {
+      host = await placementFor(data.projectKey, data.host, { mustBeOnline: false });
+    } catch (err) {
+      throw new Error(publicErrorMessage(err, "Not a host of this project"));
+    }
   }
 
   try {
-    return await isPortAvailable(data.port);
+    return await isPortAvailable(data.port, host);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to check port"),
@@ -498,13 +518,20 @@ export async function createBlueprintAction(data: {
   maxRam: number;
   maxCpus?: number;
   maxBackupStorageGb?: number;
+  host?: string | null;
 }): Promise<IBlueprint> {
   const session = await requireSession();
 
   try {
     const blueprint = await createBlueprint(
       data.projectKey,
-      { name: data.name, maxRam: data.maxRam, maxCpus: data.maxCpus, maxBackupStorageGb: data.maxBackupStorageGb },
+      {
+        name: data.name,
+        maxRam: data.maxRam,
+        maxCpus: data.maxCpus,
+        maxBackupStorageGb: data.maxBackupStorageGb,
+        host: data.host,
+      },
       session.userId,
     );
     revalidatePath(`/projects/${data.projectKey}`);
@@ -539,13 +566,20 @@ export async function updateBlueprintAction(data: {
   maxRam?: number;
   maxCpus?: number;
   maxBackupStorageGb?: number;
+  host?: string | null;
 }): Promise<void> {
   const session = await requireSession();
 
   try {
     await updateBlueprint(
       data.blueprintId,
-      { name: data.name, maxRam: data.maxRam, maxCpus: data.maxCpus, maxBackupStorageGb: data.maxBackupStorageGb },
+      {
+        name: data.name,
+        maxRam: data.maxRam,
+        maxCpus: data.maxCpus,
+        maxBackupStorageGb: data.maxBackupStorageGb,
+        host: data.host,
+      },
       session.userId,
     );
     revalidatePath(`/projects/${data.projectKey}`);

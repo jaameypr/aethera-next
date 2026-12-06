@@ -3,7 +3,9 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer, type IServerCrash } from "@/lib/db/models/server";
 import { nextCrash } from "@/host/rules/crash";
-import { getLocalHost, hostFor } from "@/lib/hosts";
+import { getLocalHost, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
+import type { HostContainerEvent } from "@/host/types";
+import { RecentSignals } from "@/lib/docker/recent-signals";
 import {
   sendServerEventToDiscordModule,
   type DiscordServerEventType,
@@ -16,6 +18,7 @@ import {
 import {
   isContainerNotFound,
   syncAllServerStatuses,
+  syncHostServerStatuses,
   syncServerStatus,
 } from "@/lib/docker/status-sync";
 import {
@@ -44,6 +47,10 @@ import {
  * Server containers run with a restart policy, so Docker brings a server back
  * up whenever its process exits on its own. A single exit is therefore not a
  * state the panel shows: the server is running again a moment later.
+ *
+ * The events of a node come from its runner (POST /api/runner/events), with
+ * the same rules; an event is only ever about a server of the host it came
+ * from, so a node cannot touch the servers of another host.
  */
 
 export { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS };
@@ -53,6 +60,9 @@ const SYNC_INTERVAL_MS = 60_000;
 
 /** How long a stop request or an out-of-memory kill is remembered for the exit that follows it. */
 const SIGNAL_MEMORY_MS = 2 * 60_000;
+/** At most this many containers' signals are remembered per host. */
+const SIGNALS_PER_HOST = 1_000;
+/** Events remembered per host for the replay check. */
 const DEDUPE_LIMIT = 2_000;
 
 /** The parts of a Docker event this listener reads. */
@@ -65,50 +75,58 @@ export interface ContainerEvent {
 
 interface ListenerState {
   started: boolean;
-  /** Events already handled. The stream replays the last second when it reconnects. */
-  seen: Set<string>;
-  /** container id → when someone asked Docker to stop or kill it */
-  signalled: Map<string, number>;
-  /** container id → when the kernel killed it for exceeding its memory limit */
-  outOfMemory: Map<string, number>;
+  /**
+   * Events already handled, per host. The stream replays the last second
+   * when it reconnects. One set per host: a node's events never push the
+   * local host's (or another node's) out.
+   */
+  seen: Map<string, Set<string>>;
+  /** host and container → when someone asked Docker to stop or kill it */
+  signalled: RecentSignals;
+  /** host and container → when the kernel killed it for exceeding its memory limit */
+  outOfMemory: RecentSignals;
   /** container id → tail of that container's event queue */
   queues: Map<string, Promise<void>>;
 }
 
 // On globalThis so a dev-server module reload does not subscribe a second time.
 const state = globalThis as typeof globalThis & {
-  __aetheraEventListener?: ListenerState;
+  __aetheraEventListenerV2?: ListenerState;
 };
-const listener: ListenerState = (state.__aetheraEventListener ??= {
+const listener: ListenerState = (state.__aetheraEventListenerV2 ??= {
   started: false,
-  seen: new Set<string>(),
-  signalled: new Map<string, number>(),
-  outOfMemory: new Map<string, number>(),
+  seen: new Map<string, Set<string>>(),
+  signalled: new RecentSignals({ ttlMs: SIGNAL_MEMORY_MS, perHost: SIGNALS_PER_HOST }),
+  outOfMemory: new RecentSignals({ ttlMs: SIGNAL_MEMORY_MS, perHost: SIGNALS_PER_HOST }),
   queues: new Map<string, Promise<void>>(),
 });
+
+/** For tests: how much the listener remembers. */
+export function listenerSizes(): { seen: Record<string, number>; signalled: number; outOfMemory: number } {
+  return {
+    seen: Object.fromEntries([...listener.seen].map(([host, set]) => [host, set.size])),
+    signalled: listener.signalled.size(),
+    outOfMemory: listener.outOfMemory.size(),
+  };
+}
 
 function isAetheraContainer(attributes: Record<string, string>): boolean {
   return attributes["aethera.type"] !== undefined;
 }
 
-function isDuplicate(event: ContainerEvent): boolean {
+function isDuplicate(event: ContainerEvent, hostId: string): boolean {
   const timeNano = (event.raw as { timeNano?: number } | undefined)?.timeNano;
   const key = `${event.actor.id}:${event.action}:${timeNano ?? event.timestamp.getTime()}`;
-  if (listener.seen.has(key)) return true;
+  let seen = listener.seen.get(hostId);
+  if (!seen) listener.seen.set(hostId, (seen = new Set()));
+  if (seen.has(key)) return true;
 
-  listener.seen.add(key);
-  if (listener.seen.size > DEDUPE_LIMIT) {
-    const oldest = listener.seen.values().next().value;
-    if (oldest !== undefined) listener.seen.delete(oldest);
+  seen.add(key);
+  if (seen.size > DEDUPE_LIMIT) {
+    const oldest = seen.values().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
   }
   return false;
-}
-
-/** Reads and clears a remembered moment; true if it was recent. */
-function takeRecent(map: Map<string, number>, containerId: string, now: number): boolean {
-  const at = map.get(containerId);
-  map.delete(containerId);
-  return at !== undefined && now - at <= SIGNAL_MEMORY_MS;
 }
 
 function notify(
@@ -124,9 +142,10 @@ function notify(
  * The server an event is about, or null if it is not about a server's
  * current container.
  */
-async function findServer(event: ContainerEvent): Promise<IServer | null> {
+async function findServer(event: ContainerEvent, hostId: string): Promise<IServer | null> {
   const byContainer = await ServerModel.findOne({
     containerId: event.actor.id,
+    ...onHost(hostId),
   }).lean<IServer>();
   if (byContainer) return byContainer;
 
@@ -136,13 +155,13 @@ async function findServer(event: ContainerEvent): Promise<IServer | null> {
   const identifier = event.actor.attributes["aethera.identifier"];
   if (!projectKey || !identifier) return null;
 
-  const byLabels = await ServerModel.findOne({ projectKey, identifier }).lean<IServer>();
+  const byLabels = await ServerModel.findOne({ projectKey, identifier, ...onHost(hostId) }).lean<IServer>();
   // Pointing at another container: this event is about one that was replaced.
   return byLabels && !byLabels.containerId ? byLabels : null;
 }
 
-async function handleStart(event: ContainerEvent): Promise<void> {
-  const server = await findServer(event);
+async function handleStart(event: ContainerEvent, hostId: string): Promise<void> {
+  const server = await findServer(event, hostId);
   if (!server) return;
 
   const serverId = server._id.toString();
@@ -159,8 +178,8 @@ async function handleStart(event: ContainerEvent): Promise<void> {
 }
 
 /** Docker reports "stop" only for a stop that was requested, never for a crash. */
-async function handleStop(event: ContainerEvent): Promise<void> {
-  const server = await findServer(event);
+async function handleStop(event: ContainerEvent, hostId: string): Promise<void> {
+  const server = await findServer(event, hostId);
   if (!server || isLifecycleOpActive(server._id.toString())) return;
 
   const changed = await ServerModel.findOneAndUpdate(
@@ -170,8 +189,8 @@ async function handleStop(event: ContainerEvent): Promise<void> {
   if (changed) notify(server, "SERVER_STOPPED", "Server has been stopped.");
 }
 
-async function handleDestroy(event: ContainerEvent): Promise<void> {
-  const server = await ServerModel.findOne({ containerId: event.actor.id }).lean<IServer>();
+async function handleDestroy(event: ContainerEvent, hostId: string): Promise<void> {
+  const server = await ServerModel.findOne({ containerId: event.actor.id, ...onHost(hostId) }).lean<IServer>();
   if (!server) return;
 
   const serverId = server._id.toString();
@@ -180,19 +199,20 @@ async function handleDestroy(event: ContainerEvent): Promise<void> {
   await syncServerStatus(serverId);
 }
 
-async function handleDie(event: ContainerEvent): Promise<void> {
+async function handleDie(event: ContainerEvent, hostId: string): Promise<void> {
   const containerId = event.actor.id;
   const now = Date.now();
 
-  const wasAskedToStop = takeRecent(listener.signalled, containerId, now);
-  const outOfMemory = takeRecent(listener.outOfMemory, containerId, now);
+  // Per host: a node's events never count for a container of another host.
+  const wasAskedToStop = listener.signalled.take(hostId, containerId, now);
+  const outOfMemory = listener.outOfMemory.take(hostId, containerId, now);
   const exitCode = Number.parseInt(event.actor.attributes["exitCode"] ?? "", 10);
 
   // Asked to stop (by the panel or from outside): not a crash.
   if (wasAskedToStop) return;
   if (!Number.isFinite(exitCode)) return;
 
-  const server = await findServer(event);
+  const server = await findServer(event, hostId);
   if (!server) return;
   if (server.status !== "running" && server.status !== "starting") return;
 
@@ -337,17 +357,32 @@ async function handleCleanExit(server: IServer, containerId: string): Promise<vo
   });
 }
 
-/** Handles one Docker container event. Exported for tests. */
-export async function handleContainerEvent(event: ContainerEvent): Promise<void> {
+/**
+ * A stop request or an out-of-memory kill, kept for the exit that follows.
+ * A node's is kept only for a container of one of its servers: what it
+ * reports of anything else is no business of the panel's.
+ */
+async function rememberSignal(event: ContainerEvent, hostId: string): Promise<void> {
+  if (hostId !== LOCAL_HOST_ID) {
+    await connectDB();
+    if (!(await findServer(event, hostId))) return;
+  }
+  const memory = event.action === "kill" ? listener.signalled : listener.outOfMemory;
+  memory.note(hostId, event.actor.id, Date.now());
+}
+
+/**
+ * Handles one Docker container event of a host (the local one unless said
+ * otherwise). Exported for tests.
+ */
+export async function handleContainerEvent(event: ContainerEvent, hostId: string = LOCAL_HOST_ID): Promise<void> {
   if (!isAetheraContainer(event.actor.attributes)) return;
-  if (isDuplicate(event)) return;
+  if (isDuplicate(event, hostId)) return;
 
   switch (event.action) {
     case "kill":
-      listener.signalled.set(event.actor.id, Date.now());
-      return;
     case "oom":
-      listener.outOfMemory.set(event.actor.id, Date.now());
+      await rememberSignal(event, hostId);
       return;
     case "die":
     case "start":
@@ -360,17 +395,26 @@ export async function handleContainerEvent(event: ContainerEvent): Promise<void>
 
   await connectDB();
 
-  if (event.action === "die") await handleDie(event);
-  else if (event.action === "start") await handleStart(event);
-  else if (event.action === "stop") await handleStop(event);
-  else await handleDestroy(event);
+  if (event.action === "die") await handleDie(event, hostId);
+  else if (event.action === "start") await handleStart(event, hostId);
+  else if (event.action === "stop") await handleStop(event, hostId);
+  else await handleDestroy(event, hostId);
+}
+
+function fromHost(event: HostContainerEvent): ContainerEvent {
+  return {
+    action: event.action,
+    actor: { id: event.containerId, attributes: event.attributes },
+    timestamp: new Date(event.time),
+    ...(event.timeNano !== undefined ? { raw: { timeNano: event.timeNano } } : {}),
+  };
 }
 
 /** Events of one container are handled in the order Docker sent them. */
-function enqueue(event: ContainerEvent): void {
-  const id = event.actor.id;
+function enqueue(event: ContainerEvent, hostId: string = LOCAL_HOST_ID): void {
+  const id = `${hostId}:${event.actor.id}`;
   const tail = (listener.queues.get(id) ?? Promise.resolve())
-    .then(() => handleContainerEvent(event))
+    .then(() => handleContainerEvent(event, hostId))
     .catch((err) =>
       console.warn(`[event-listener] Handling "${event.action}" for ${id} failed:`, err),
     );
@@ -393,6 +437,52 @@ async function syncAll(): Promise<void> {
   } finally {
     syncRunning = false;
   }
+  // Each node that is there gets its list of what to do alone, if it changed.
+  try {
+    const { listNodeIdsOnline } = await import("@/lib/nodes/node.service");
+    const { syncAutonomy } = await import("@/lib/nodes/alone");
+    for (const nodeId of await listNodeIdsOnline()) {
+      await syncAutonomy(nodeId).catch((err) => console.warn(`[event-listener] Sending node ${nodeId} its list failed:`, err));
+    }
+  } catch (err) {
+    console.warn("[event-listener] Sending nodes their lists failed:", err);
+  }
+}
+
+/**
+ * Takes the nodes' events, by the same rules, each for the servers of its
+ * node, and compares a node whose runner connected anew. Safe to call more
+ * than once.
+ */
+export async function listenToNodes(): Promise<void> {
+  const flag = globalThis as typeof globalThis & { __aetheraNodeListening?: boolean };
+  if (flag.__aetheraNodeListening) return;
+  flag.__aetheraNodeListening = true;
+  const { onNodeEvent, onNodeNeedsCompare } = await import("@/lib/nodes/node-events");
+  onNodeEvent((nodeId, event) => enqueue(fromHost(event), nodeId));
+  // Events dropped past a node's budget: what they would have changed is
+  // settled by comparing the node.
+  onNodeNeedsCompare((nodeId) =>
+    void compareNode(nodeId).catch((err) => console.warn(`[event-listener] Comparing node ${nodeId} failed:`, err)),
+  );
+  const { onNodeConnected } = await import("@/lib/nodes/presence");
+  onNodeConnected((nodeId) => compareNode(nodeId));
+}
+
+/** For tests: lets every queued event be handled. */
+export async function eventsHandled(): Promise<void> {
+  while (listener.queues.size) await Promise.all([...listener.queues.values()]);
+}
+
+/**
+ * A node whose runner connected anew: every server of it compared with what
+ * the node has (whatever happened while it was away), and its list sent.
+ */
+export async function compareNode(nodeId: string): Promise<void> {
+  const { forgetAutonomy, syncAutonomy } = await import("@/lib/nodes/alone");
+  await syncHostServerStatuses(nodeId);
+  forgetAutonomy(nodeId);
+  await syncAutonomy(nodeId);
 }
 
 /**
@@ -409,6 +499,8 @@ export async function startEventListener(): Promise<void> {
   const timer = setInterval(() => void syncAll(), SYNC_INTERVAL_MS);
   timer.unref?.();
 
+  await listenToNodes();
+
   // Said once, not on every retry: a Docker daemon that is down for an hour
   // would otherwise fill the log with the same stack trace every few seconds.
   let reportedDown = false;
@@ -419,13 +511,7 @@ export async function startEventListener(): Promise<void> {
       // itself when the stream drops. Subscribing again on an error would add
       // a second stream, and every event would be handled twice.
       await getLocalHost().containers.watchEvents({
-        onEvent: (event) =>
-          enqueue({
-            action: event.action,
-            actor: { id: event.containerId, attributes: event.attributes },
-            timestamp: new Date(event.time),
-            ...(event.timeNano !== undefined ? { raw: { timeNano: event.timeNano } } : {}),
-          }),
+        onEvent: (event) => enqueue(fromHost(event)),
         onError: (err) => {
           console.warn("[event-listener] Docker event stream error (reconnecting):", err);
         },

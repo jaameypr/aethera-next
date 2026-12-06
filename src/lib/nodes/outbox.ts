@@ -59,6 +59,8 @@ interface State {
   giving: Map<string, Promise<void>>;
   /** Nodes revoked since the panel started: no order is given to them. */
   revoked: Set<string>;
+  /** Nodes that went offline and have not called since: an order fails at once. */
+  offline: Set<string>;
 }
 
 declare global {
@@ -72,6 +74,7 @@ function state(): State {
     reserving: null,
     giving: new Map(),
     revoked: new Set(),
+    offline: new Set(),
   });
 }
 
@@ -92,6 +95,8 @@ export class OrderError extends Error {
   constructor(
     message: string,
     readonly code: string,
+    /** For a failure the runner reported: its own message, as it gave it. */
+    readonly detail?: string,
   ) {
     super(message);
     this.name = "OrderError";
@@ -132,7 +137,7 @@ async function isActive(nodeId: string): Promise<boolean> {
 export function sendOrder(
   nodeId: string,
   type: OrderType,
-  args: Record<string, never>,
+  args: Record<string, unknown>,
   timeoutMs = ORDER_TIMEOUT_MS,
 ): Promise<unknown> {
   if (!isOrderType(type)) throw new OrderError(`Not an order a node takes: ${String(type)}`, "UNKNOWN_ORDER");
@@ -147,6 +152,7 @@ export function sendOrder(
       // Checked last, with nothing awaited after it: a revoke that came in
       // between has marked the node by now.
       if (!active || s.revoked.has(nodeId)) throw new OrderError("The node is not active", "NOT_ACTIVE");
+      if (s.offline?.has(nodeId)) throw new OrderError("The node cannot be reached", "UNREACHABLE");
       const b = box(nodeId);
       if (b.pending.size >= MAX_PENDING) throw new OrderError("Too many orders wait for this node", "BUSY");
       const order: Omit<Order, "session"> = {
@@ -256,6 +262,11 @@ export type AnswerOutcome = "taken" | "unknown" | "malformed";
  * order this node was not given is "unknown"; a result that does not fit the
  * order is "malformed", and the order fails.
  */
+/** The type of an order waiting for this node's answer; undefined for any other id. */
+export function waitingOrderType(nodeId: string, orderId: number): OrderType | undefined {
+  return state().boxes.get(nodeId)?.pending.get(orderId)?.type;
+}
+
 export function answerOrder(nodeId: string, answer: Answer): AnswerOutcome {
   const b = state().boxes.get(nodeId);
   const pending = b?.pending.get(answer.orderId);
@@ -264,7 +275,13 @@ export function answerOrder(nodeId: string, answer: Answer): AnswerOutcome {
   clearTimeout(pending.timer);
 
   if (!answer.ok) {
-    pending.reject(new OrderError(`The node could not carry out the order: ${answer.error!.message}`, answer.error!.code));
+    pending.reject(
+      new OrderError(
+        `The node could not carry out the order: ${answer.error!.message}`,
+        answer.error!.code,
+        answer.error!.message,
+      ),
+    );
     return "taken";
   }
   try {
@@ -304,9 +321,36 @@ export function dropNode(nodeId: string, reason: string, revoked = false): void 
   }
 }
 
+/**
+ * Fails every order waiting for a node that cannot be reached (it went
+ * offline), at once instead of when each one's time runs out. Its
+ * connections stay: the runner may be back in a moment.
+ */
+export function failOrders(nodeId: string, reason: string): void {
+  (state().offline ??= new Set()).add(nodeId);
+  const b = state().boxes.get(nodeId);
+  if (!b) return;
+  for (const pending of [...b.pending.values()]) {
+    b.pending.delete(pending.id);
+    clearTimeout(pending.timer);
+    pending.reject(new OrderError(reason, "UNREACHABLE"));
+  }
+}
+
+/** The node called again: orders wait for it again. */
+export function reachable(nodeId: string): void {
+  state().offline?.delete(nodeId);
+}
+
+/** How many orders wait for a node. */
+export function pendingCount(nodeId: string): number {
+  return state().boxes.get(nodeId)?.pending.size ?? 0;
+}
+
 /** Everything the panel held in memory, as after a restart. */
 export function dropAll(): void {
   for (const nodeId of [...state().boxes.keys()]) dropNode(nodeId, "The panel let go of the node");
   state().revoked.clear();
+  state().offline?.clear();
   state().ids = null;
 }

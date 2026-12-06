@@ -11,6 +11,7 @@ import { DeleteProjectSection } from "@/components/projects/DeleteProjectSection
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
 import { getServerT } from "@/lib/i18n/server";
+import { nodeViews } from "@/lib/nodes/node.service";
 
 interface Props {
   params: Promise<{ key: string }>;
@@ -38,6 +39,7 @@ export default async function ProjectDetailPage({ params }: Props) {
   ]);
 
   await connectDB();
+  const nodes = await nodeViews([...servers.map((s) => s.host), ...blueprints.map((b) => b.host)]);
   const ownerUser = await UserModel.findById(project.owner).select("username").lean();
   const ownerUsername = (ownerUser as { username?: string } | null)?.username ?? t("common.unknown");
   const running = servers.filter((s) => s.status === "running");
@@ -69,6 +71,7 @@ export default async function ProjectDetailPage({ params }: Props) {
             version: s.version ?? undefined,
             port: s.port,
             memory: s.memory,
+            node: (s.host && nodes.get(s.host)) || null,
           }))}
           blueprints={blueprints.map((b) => ({
             _id: b._id.toString(),
@@ -76,6 +79,8 @@ export default async function ProjectDetailPage({ params }: Props) {
             maxRam: b.maxRam,
             status: b.status,
             serverId: b.serverId?.toString(),
+            host: b.host ?? null,
+            hostName: (b.host && nodes.get(b.host)?.name) || null,
           }))}
           isAdmin={!!isAdmin}
           canInitialize={!!canInitialize}

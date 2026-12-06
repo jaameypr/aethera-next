@@ -32,6 +32,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   SERVER_STARTED: { Icon: Play, className: "text-brand" },
   SERVER_STOPPED: { Icon: Square, className: "text-muted-foreground" },
   SERVER_VERSION_UPDATED: { Icon: ArrowUpCircle, className: "text-info" },
+  SERVER_STARTED_BY_NODE: { Icon: Play, className: "text-brand" },
+  SERVER_HALTED_BY_NODE: { Icon: AlertTriangle, className: "text-destructive" },
   BACKUP_CREATED: { Icon: Database, className: "text-info" },
   BACKUP_STARTED: { Icon: Database, className: "text-info" },
   BACKUP_COMPLETED: { Icon: Database, className: "text-info" },
@@ -46,6 +48,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   PROJECT_UPDATED: { Icon: FolderCog, className: "text-warning" },
   NODE_ADDED: { Icon: ServerCog, className: "text-brand" },
   NODE_REVOKED: { Icon: ServerOff, className: "text-destructive" },
+  NODE_CHANGED: { Icon: ServerCog, className: "text-warning" },
   NODE_ENROLL_REFUSED: { Icon: ShieldAlert, className: "text-destructive" },
 };
 

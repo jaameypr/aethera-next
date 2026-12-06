@@ -1,6 +1,7 @@
 import { HostError } from "./errors";
 import { TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
 import { assertServerRef, isPlainName } from "./paths";
+import { IMAGE_MAX_LENGTH, isAllowedImage, isImageReference } from "./rules/images";
 import type {
   AddonKind,
   BackupComponent,
@@ -65,8 +66,6 @@ const ADDON_KINDS = new Set<AddonKind>(["mods", "plugins", "datapacks"]);
 const COMPONENTS = new Set<BackupComponent>(["world", "config", "mods", "plugins", "datapacks"]);
 
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/;
-/** An image reference: registry, path and nothing a shell or a flag could make use of. */
-const IMAGE = /^[a-z0-9]+(?:[._/:-][a-z0-9]+)*(?:@sha256:[a-f0-9]{64})?$/;
 const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Labels a server's container may carry: the Aethera namespace and nothing a proxy or orchestrator reads. */
@@ -243,7 +242,7 @@ function spec(value: unknown): ContainerSpec {
   if (s.preset !== undefined && !(PRESETS as readonly unknown[]).includes(s.preset)) {
     refuse("Not a preset a container is made from");
   }
-  if (s.image !== undefined && (typeof s.image !== "string" || s.image.length > 256 || !IMAGE.test(s.image))) {
+  if (s.image !== undefined && !isImageReference(s.image, IMAGE_MAX_LENGTH)) {
     refuse("Not an image name");
   }
   if (s.tag !== undefined && (typeof s.tag !== "string" || !TAG.test(s.tag))) refuse("Not an image tag");
@@ -399,14 +398,33 @@ async function inTurns<T, R>(items: T[], atOnce: number, work: (item: T) => Prom
   return results;
 }
 
-export function guardHost(host: Host): Host {
+export interface GuardOptions {
+  /**
+   * Repositories a server's container may run besides itzg/minecraft-server
+   * (the node's own AETHERA_ALLOWED_IMAGES). Nothing else is deployed or
+   * pulled, whoever orders it.
+   */
+  allowedImages?: readonly string[];
+}
+
+export function guardHost(host: Host, options: GuardOptions = {}): Host {
   const c = host.containers;
+  const allowed = options.allowedImages ?? [];
+
+  function allowedImage(image: string): void {
+    if (!isAllowedImage(image, allowed)) {
+      refuse("This image is not allowed on this node (AETHERA_ALLOWED_IMAGES of its runner)");
+    }
+  }
 
   /** The container, if it is a server's container on this host; refused otherwise. */
   async function serverContainer(id: unknown): Promise<string> {
     const checked = containerId(id);
     const seen = await c.inspect(checked);
-    if (!seen || !isServerContainer(seen.labels)) refuse("Not the container of a server");
+    // Gone, as Docker would say: the panel's rules for a container that is
+    // gone (build a new one, take the server as stopped) read this code.
+    if (!seen) throw new HostError("CONTAINER_NOT_FOUND", "There is no such container");
+    if (!isServerContainer(seen.labels)) refuse("Not the container of a server");
     return checked;
   }
 
@@ -414,7 +432,11 @@ export function guardHost(host: Host): Host {
     id: host.id,
 
     containers: {
-      deploy: async (ref, s) => c.deploy(server(ref), spec(s)),
+      deploy: async (ref, s) => {
+        const checked = spec(s);
+        if (checked.image !== undefined) allowedImage(checked.image);
+        return c.deploy(server(ref), checked);
+      },
       async inspect(id) {
         const seen = await c.inspect(containerId(id));
         // Another container is no business of the panel's: as if there were none.
@@ -441,7 +463,8 @@ export function guardHost(host: Host): Host {
       listRunningServers: async () =>
         (await c.listRunningServers()).filter((one) => isServerContainer(one.labels)),
       pullImage: async (image) => {
-        if (typeof image !== "string" || image.length > 300 || !IMAGE.test(image)) refuse("Not an image name");
+        if (!isImageReference(image)) refuse("Not an image name");
+        allowedImage(image);
         return c.pullImage(image);
       },
       sendLine: async (id, line) => {

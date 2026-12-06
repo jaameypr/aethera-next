@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components/servers/MetricsCharts";
 import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
+import { PORT_IN_USE_STATUS } from "@/host/rules/ports";
 
 const STATUS_STYLES: Record<string, string> = {
   running:
@@ -157,6 +158,8 @@ export interface ServerPlain {
   javaArgs?: string;
   access: { userId: string; permissions: string[] }[];
   createdAt: string;
+  /** The node the server is on; none for this machine. */
+  node?: { name: string } | null;
 }
 
 /**
@@ -326,7 +329,9 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
   const metrics = useMetricsStream(server._id, { enabled: isRunning });
 
   const crash = live.crash;
-  const containerStatus = live.containerStatus ?? server.containerStatus;
+  const storedStatus = live.containerStatus ?? server.containerStatus;
+  // A container that could not have its port: said as the create page says it.
+  const containerStatus = storedStatus === PORT_IN_USE_STATUS ? t("servers.create.portTaken") : storedStatus;
 
   const spinnerOrIcon = (
     Icon: React.ComponentType<{ className?: string }>,
@@ -354,17 +359,23 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
   ];
 
   const busy = pendingAction !== null || isTransitional;
+  // The node the server is on cannot be reached: nothing can be done to it now.
+  const unreachable = live.hostReachable === false;
   // Reason a control is unavailable — surfaced in a tooltip on the disabled button.
-  const startReason = isTransitional
-    ? t(`servers.status.${liveStatus}`)
-    : !isStopped
-      ? t("servers.overview.alreadyRunning")
-      : null;
-  const runningReason = isTransitional
-    ? t(`servers.status.${liveStatus}`)
-    : !isRunning
-      ? t("servers.overview.mustBeRunning")
-      : null;
+  const startReason = unreachable
+    ? t("servers.hosts.noAction")
+    : isTransitional
+      ? t(`servers.status.${liveStatus}`)
+      : !isStopped
+        ? t("servers.overview.alreadyRunning")
+        : null;
+  const runningReason = unreachable
+    ? t("servers.hosts.noAction")
+    : isTransitional
+      ? t(`servers.status.${liveStatus}`)
+      : !isRunning
+        ? t("servers.overview.mustBeRunning")
+        : null;
 
   // Wrap a disabled button so the reason is explained on hover/focus.
   const withReason = (node: React.ReactNode, reason: string | null) =>
@@ -397,7 +408,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                 size="sm"
                 variant="brand"
                 onClick={() => void request("start")}
-                disabled={isTransitional || !isStopped}
+                disabled={unreachable || isTransitional || !isStopped}
               >
                 {spinnerOrIcon(Play, "start")}
                 {t("servers.overview.start")}
@@ -410,7 +421,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                 size="sm"
                 variant="destructive"
                 onClick={() => setAsking("stop")}
-                disabled={isTransitional || !isRunning}
+                disabled={unreachable || isTransitional || !isRunning}
               >
                 {spinnerOrIcon(Square, "soft-stop", "stop")}
                 {t("servers.overview.stop")}
@@ -425,7 +436,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                   variant="outline"
                   className="rounded-r-none"
                   onClick={() => setAsking("restart")}
-                  disabled={isTransitional || !isRunning}
+                  disabled={unreachable || isTransitional || !isRunning}
                 >
                   {spinnerOrIcon(RotateCcw, "restart", "recreate")}
                   {t("servers.overview.restart")}
@@ -437,7 +448,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                       variant="outline"
                       className="-ml-px rounded-l-none px-2"
                       aria-label={t("servers.schedule.more")}
-                      disabled={isTransitional || !isRunning}
+                      disabled={unreachable || isTransitional || !isRunning}
                     >
                       <ChevronDown className="h-4 w-4" aria-hidden />
                     </Button>
@@ -646,6 +657,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
               })}
             </DialogDescription>
           </DialogHeader>
+          {/* A version update makes a backup first: not on a node yet. */}
+          {server.node && <p className="text-sm text-muted-foreground">{t("servers.hosts.updateNotOnNode")}</p>}
           <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-end">
             <Button variant="outline" onClick={() => setUpdatePrompt(null)}>
               {t("servers.overview.updateCancel")}
@@ -653,9 +666,11 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
             <Button variant="secondary" onClick={() => answerUpdatePrompt("keep")}>
               {t("servers.overview.updateKeep")}
             </Button>
-            <Button variant="brand" onClick={() => answerUpdatePrompt("update")}>
-              {t("servers.overview.updateConfirm")}
-            </Button>
+            {!server.node && (
+              <Button variant="brand" onClick={() => answerUpdatePrompt("update")}>
+                {t("servers.overview.updateConfirm")}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

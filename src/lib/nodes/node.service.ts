@@ -14,7 +14,10 @@ import {
 } from "@/lib/db/models/node";
 import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
-import { badRequest, conflict, notFound } from "@/lib/api/errors";
+import { badRequest, conflict, HttpError, notFound } from "@/lib/api/errors";
+import { HostError } from "@/host/errors";
+import { ProjectModel } from "@/lib/db/models/project";
+import { ServerModel } from "@/lib/db/models/server";
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement } from "@/host/protocol/messages";
@@ -271,11 +274,21 @@ export interface NodeRow {
   lastSeenAt: string | null;
   enrolledAt: string | null;
   createdAt: string;
+  /** Where players connect; null until it is set. */
+  address: string | null;
+  /** The address the runner last connected from, offered for `address`. */
+  seenAddress: string | null;
+  /** The projects that may place servers on it; null for all. */
+  allowedProjects: string[] | null;
+  serverCount: number;
 }
 
 export async function listNodes(): Promise<NodeRow[]> {
   await connectDB();
-  const docs = await NodeModel.find().sort({ state: 1, name: 1 }).lean<INode[]>();
+  const [docs, counts] = await Promise.all([
+    NodeModel.find().sort({ state: 1, name: 1 }).lean<INode[]>(),
+    serverCountsByHost(),
+  ]);
   const order: Record<NodeState, number> = { active: 0, pending: 1, revoked: 2 };
   return docs
     .map((n) => {
@@ -293,6 +306,10 @@ export async function listNodes(): Promise<NodeRow[]> {
         lastSeenAt: n.lastSeenAt?.toISOString() ?? null,
         enrolledAt: n.enrolledAt?.toISOString() ?? null,
         createdAt: n.createdAt.toISOString(),
+        address: n.address ?? null,
+        seenAddress: n.seenAddress ?? null,
+        allowedProjects: n.allowedProjects ?? null,
+        serverCount: counts[id] ?? 0,
       };
     })
     .sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name));
@@ -304,11 +321,15 @@ export async function localHostRow(): Promise<{
   online: true;
   version: string;
   capacity: NodeCapacity | null;
+  serverCount: number;
 }> {
-  const capacity = await getLocalHost()
-    .system.capacity()
-    .catch(() => null);
-  return { id: LOCAL_HOST_ID, online: true, version: APP_VERSION, capacity };
+  const [capacity, counts] = await Promise.all([
+    getLocalHost()
+      .system.capacity()
+      .catch(() => null),
+    serverCountsByHost(),
+  ]);
+  return { id: LOCAL_HOST_ID, online: true, version: APP_VERSION, capacity, serverCount: counts[LOCAL_HOST_ID] ?? 0 };
 }
 
 /** The state of one node, for the dialog that waits for it to come online. */
@@ -318,4 +339,213 @@ export async function nodeState(nodeId: string): Promise<{ state: NodeState; onl
   const n = await NodeModel.findById(nodeId).select("state lastSeenAt").lean<INode>();
   if (!n) return null;
   return { state: n.state, online: n.state === "active" && isOnline(nodeId, n.lastSeenAt) };
+}
+
+/** The active nodes the panel hears from now. */
+export async function listNodeIdsOnline(): Promise<string[]> {
+  await connectDB();
+  const nodes = await NodeModel.find({ state: "active" }).select("_id").lean();
+  return nodes.map((n) => n._id.toString()).filter((id) => isOnline(id));
+}
+
+// ---------------------------------------------------------------------------
+// Placing servers
+// ---------------------------------------------------------------------------
+
+export const NODE_NOT_OPEN = "NODE_NOT_OPEN";
+
+/** Whether a node is open to a project: every project unless it was limited. */
+export function isOpenTo(node: Pick<INode, "allowedProjects">, projectKey: string): boolean {
+  return node.allowedProjects == null || node.allowedProjects.includes(projectKey);
+}
+
+/** A host a server of a project may be placed on, as the wizard shows it. */
+export interface HostChoice {
+  /** "local", or the node's id. */
+  id: string;
+  /** The node's name; null for the panel's own machine. */
+  name: string | null;
+  online: boolean;
+  /** Where players connect: the node's address; null where none is set (and for the local host). */
+  address: string | null;
+  /** As last reported (a node) or asked now (the local host). */
+  capacity: NodeCapacity | null;
+  capacityAt: string | null;
+}
+
+/** The panel's own machine and every active node open to the project. */
+export async function hostsOpenTo(projectKey: string): Promise<HostChoice[]> {
+  await connectDB();
+  const local = await getLocalHost()
+    .system.capacity()
+    .catch(() => null);
+  const docs = await NodeModel.find({ state: "active" }).sort({ name: 1 }).lean<INode[]>();
+  return [
+    { id: LOCAL_HOST_ID, name: null, online: true, address: null, capacity: local, capacityAt: null },
+    ...docs
+      .filter((n) => isOpenTo(n, projectKey))
+      .map((n) => {
+        const id = n._id.toString();
+        return {
+          id,
+          name: n.name,
+          online: isOnline(id),
+          address: n.address ?? null,
+          capacity: n.capacity ?? null,
+          capacityAt: n.capacityAt?.toISOString() ?? null,
+        };
+      }),
+  ];
+}
+
+/**
+ * The host a new server of the project goes to: the local one (no value),
+ * or an active node open to the project. Refused for a node that is not
+ * one (400), not open to the project (403), or not there now (503: the new
+ * server's folder is made on it).
+ */
+export async function placementFor(
+  projectKey: string,
+  host: unknown,
+  options: { mustBeOnline?: boolean } = {},
+): Promise<string | undefined> {
+  if (host === undefined || host === null || host === "" || host === LOCAL_HOST_ID) return undefined;
+  if (typeof host !== "string" || !/^[a-f0-9]{24}$/.test(host)) throw badRequest("Not a host");
+  await connectDB();
+  const node = await NodeModel.findOne({ _id: host, state: "active" }).select("allowedProjects").lean<INode>();
+  if (!node) throw badRequest("No such node");
+  if (!isOpenTo(node, projectKey)) {
+    throw new HttpError(403, "This node is not open to the project", NODE_NOT_OPEN);
+  }
+  if (options.mustBeOnline !== false && !isOnline(host)) {
+    throw new HostError("HOST_UNREACHABLE", "The node cannot be reached right now");
+  }
+  return host;
+}
+
+// ---------------------------------------------------------------------------
+// A node's settings
+// ---------------------------------------------------------------------------
+
+/** A host name or an IP address players can type. */
+const ADDRESS = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$|^[0-9a-f:]{2,45}$/i;
+
+/**
+ * Sets what players connect to (`address`, "" to clear it) and which
+ * projects may place servers on the node (`allowedProjects`, null for all).
+ * Only for an active or pending node; a project must exist.
+ */
+export async function updateNode(
+  nodeId: string,
+  patch: unknown,
+  actorId: string,
+): Promise<void> {
+  if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw badRequest("Not a change");
+  const p = patch as Record<string, unknown>;
+  for (const key of Object.keys(p)) {
+    if (key !== "address" && key !== "allowedProjects") throw badRequest(`A node has no setting "${key.slice(0, 40)}"`);
+  }
+  const $set: Record<string, unknown> = {};
+  const $unset: Record<string, 1> = {};
+
+  if (p.address !== undefined) {
+    if (typeof p.address !== "string") throw badRequest("Not an address");
+    const address = p.address.trim();
+    if (address === "") $unset.address = 1;
+    else if (!ADDRESS.test(address)) throw badRequest("Not a host name or IP address");
+    else $set.address = address.toLowerCase();
+  }
+
+  if (p.allowedProjects !== undefined) {
+    if (p.allowedProjects === null) {
+      $set.allowedProjects = null;
+    } else {
+      if (!Array.isArray(p.allowedProjects) || p.allowedProjects.length > 500) throw badRequest("Not a list of projects");
+      const keys = [...new Set(p.allowedProjects)];
+      if (keys.some((k) => typeof k !== "string" || k.length > 64)) throw badRequest("Not a list of projects");
+      await connectDB();
+      const known = await ProjectModel.countDocuments({ key: { $in: keys } });
+      if (known !== keys.length) throw badRequest("No such project");
+      $set.allowedProjects = keys;
+    }
+  }
+
+  await connectDB();
+  const update: Record<string, unknown> = {};
+  if (Object.keys($set).length) update.$set = $set;
+  if (Object.keys($unset).length) update.$unset = $unset;
+  if (!Object.keys(update).length) return;
+  const changed = await NodeModel.findOneAndUpdate({ _id: nodeId, state: { $in: ["pending", "active"] } }, update);
+  if (!changed) throw notFound("Node not found");
+  await audit("NODE_CHANGED", actorId, {
+    nodeId,
+    nodeName: changed.name,
+    ...(p.address !== undefined ? { address: $set.address ?? null } : {}),
+    ...(p.allowedProjects !== undefined ? { allowedProjects: $set.allowedProjects } : {}),
+  });
+}
+
+/** How many servers each host has: "local" and node ids. */
+export async function serverCountsByHost(): Promise<Record<string, number>> {
+  await connectDB();
+  const rows = await ServerModel.aggregate<{ _id: string | null; n: number }>([
+    { $group: { _id: "$host", n: { $sum: 1 } } },
+  ]);
+  const counts: Record<string, number> = {};
+  for (const row of rows) {
+    const key = !row._id || row._id === LOCAL_HOST_ID ? LOCAL_HOST_ID : row._id;
+    counts[key] = (counts[key] ?? 0) + row.n;
+  }
+  return counts;
+}
+
+// ---------------------------------------------------------------------------
+// A server's host, as pages show it
+// ---------------------------------------------------------------------------
+
+/** The node a server is on: its name, where players connect, whether it can be reached now. */
+export interface ServerHostView {
+  id: string;
+  name: string;
+  address: string | null;
+  reachable: boolean;
+  /** Revoked, or no longer known to the panel: it never comes back. */
+  removed: boolean;
+}
+
+/**
+ * Whether a node is gone for good: revoked, or the panel has no record of
+ * it. Its servers can only be deleted, and their containers stay on that
+ * machine, out of the panel's reach.
+ */
+export async function isRemovedNode(nodeId: string): Promise<boolean> {
+  if (!mongoose.Types.ObjectId.isValid(nodeId)) return true;
+  await connectDB();
+  const node = await NodeModel.findById(nodeId).select("state").lean<Pick<INode, "state">>();
+  return !node || node.state === "revoked";
+}
+
+/** The nodes among these hosts ("local", none, or a node's id), by id. */
+export async function nodeViews(hostIds: (string | null | undefined)[]): Promise<Map<string, ServerHostView>> {
+  const ids = [...new Set(hostIds.filter((h): h is string => typeof h === "string" && /^[a-f0-9]{24}$/.test(h)))];
+  const views = new Map<string, ServerHostView>();
+  if (ids.length === 0) return views;
+  await connectDB();
+  const docs = await NodeModel.find({ _id: { $in: ids } }).select("name address state").lean<INode[]>();
+  for (const n of docs) {
+    const id = n._id.toString();
+    views.set(id, {
+      id,
+      name: n.name,
+      address: n.address ?? null,
+      reachable: n.state === "active" && isOnline(id),
+      removed: n.state === "revoked",
+    });
+  }
+  // A node the panel no longer has a record of: shown, never reachable.
+  for (const id of ids) {
+    if (!views.has(id)) views.set(id, { id, name: id.slice(-6), address: null, reachable: false, removed: true });
+  }
+  return views;
 }

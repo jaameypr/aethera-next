@@ -16,6 +16,7 @@ import {
 } from "@/lib/hosts";
 import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest } from "@/lib/api/errors";
+import { assertBackupsHere } from "@/lib/nodes/server-guards";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 
 // The archives are on a host: in its backup directory, made from and unpacked
@@ -106,6 +107,7 @@ export async function createBackup(
 
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
+  assertBackupsHere(server);
   if (server.status !== "stopped") {
     throw badRequest("Server must be stopped to create a backup");
   }

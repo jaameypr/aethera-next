@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { guardHost } from "@/host/guard";
+import { isContainerNotFound } from "@/host/errors";
 import type { Host } from "@/host/types";
 
 // Once a runner takes orders over the network, the host checks every
@@ -107,6 +108,21 @@ describe("a guarded host's containers", () => {
     expect(inner.containers.start).not.toHaveBeenCalled();
     expect(inner.containers.remove).not.toHaveBeenCalled();
     expect(inner.containers.sendLine).not.toHaveBeenCalled();
+  });
+
+  it("says a container that is not there is not there, in the code the panel's rules read", async () => {
+    labels = null;
+    const host = guardHost(inner);
+    for (const call of [
+      () => host.containers.start(CONTAINER),
+      () => host.containers.stop(CONTAINER, 10),
+      () => host.containers.remove(CONTAINER, { mode: "force" }),
+    ]) {
+      const err = await call().catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: "CONTAINER_NOT_FOUND" });
+      expect(isContainerNotFound(err)).toBe(true);
+    }
+    expect(inner.containers.start).not.toHaveBeenCalled();
   });
 
   it("answers an inspect of another container as if there were none", async () => {

@@ -1,7 +1,27 @@
 import type { KeyObject } from "node:crypto";
 import { b64url, fromB64url } from "./codec";
 import { isPublicKey, signBytes, verifyBytes } from "./keys";
-import type { HostCapacity } from "../types";
+import { amount, fail, list, object, ProtocolError, stringRecord, text, whole } from "./check";
+import {
+  AETHERA_LABEL,
+  nothing,
+  parseDeployed,
+  parseFoundTextFiles,
+  parseInspection,
+  parseLogEntries,
+  parseLogLine,
+  parseMetrics,
+  parsePortCheck,
+  parseRunningServers,
+  parseSize,
+  parseSummaries,
+  parseTextFileRead,
+  parseTextFileWrite,
+  parseUptime,
+} from "./results";
+import type { ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
+
+export { ProtocolError };
 
 /**
  * What a runner and the panel say to each other.
@@ -46,8 +66,27 @@ export const FIRST_LINE_TIMEOUT_MS = 10_000;
 export const LONG_POLL_HOLD_MS = 25_000;
 /** One piece of bulk data per request (Next.js cuts bodies above 10 MB behind the middleware). */
 export const PIECE_BYTES = 8 * 1024 * 1024;
-/** How long an answer to an order may take before the panel gives up on it. */
+/** How long an answer to an order may take before the panel gives up on it, unless the order says otherwise. */
 export const ORDER_TIMEOUT_MS = 30_000;
+/**
+ * An order as it travels (base64 of its JSON): enough for a text file of the
+ * editor's size (5 MB). The event stream carries one per line.
+ */
+export const ORDER_MAX_CHARS = 8 * 1024 * 1024;
+/** An answer to an order, as the runner posts it: the largest any order may have. */
+export const ANSWER_MAX_BYTES = 8 * 1024 * 1024;
+/** The answer of an order whose type is not one of LARGE_ANSWERS. */
+export const ANSWER_SMALL_MAX_BYTES = 64 * 1024;
+/** Events in one report, and the body that carries them. */
+export const EVENTS_MAX = 500;
+export const EVENTS_BODY_MAX_BYTES = 512 * 1024;
+/** Stream data in one push, and the body that carries it. */
+export const STREAM_PUSH_MAX_BYTES = 2 * 1024 * 1024;
+export const STREAMS_MAX = 64;
+/** A stream that says nothing (not even that it is open) for this long is over. */
+export const STREAM_SILENT_MS = 45_000;
+/** The runner says which streams are open at least this often. */
+export const STREAM_ALIVE_EVERY_MS = 15_000;
 
 export const RUNNER_ROUTES = {
   enroll: "/api/runner/enroll",
@@ -58,6 +97,8 @@ export const RUNNER_ROUTES = {
   heartbeat: "/api/runner/heartbeat",
   answer: "/api/runner/answer",
   events: "/api/runner/events",
+  stream: "/api/runner/stream",
+  report: "/api/runner/report",
   bulk: "/api/runner/bulk",
 } as const;
 
@@ -65,17 +106,99 @@ export const RUNNER_ROUTES = {
 export const NODE_HEADER = "x-aethera-node";
 /** SHA-256 of a piece of bulk data, base64url. */
 export const PIECE_HASH_HEADER = "x-aethera-sha256";
+/**
+ * The order an answer is for, next to the answer's body: the panel knows
+ * from it how large the body may be before it reads any of it.
+ */
+export const ORDER_HEADER = "x-aethera-order";
 
 // ---------------------------------------------------------------------------
 // Orders
 // ---------------------------------------------------------------------------
 
-/** The orders a panel may give. There is no order to run a command. */
-export const ORDER_TYPES = ["node.version", "node.capacity"] as const;
+/**
+ * The orders a panel may give. There is no order to run a command: each one
+ * is a call of the host interface (types.ts) or about the node itself.
+ */
+export const ORDER_TYPES = [
+  "node.version",
+  "node.capacity",
+  "node.uptime",
+  /** The list the runner acts on alone: servers that start with the host, the crash rule. */
+  "node.autonomy",
+  "containers.deploy",
+  "containers.inspect",
+  "containers.start",
+  "containers.stop",
+  "containers.remove",
+  "containers.list",
+  "containers.listRunningServers",
+  "containers.pullImage",
+  "containers.sendLine",
+  "containers.tailLogs",
+  "containers.metrics",
+  /** Opens a stream the runner pushes (POST stream) until `stream.stop`. */
+  "containers.followLogs",
+  "containers.followMetrics",
+  "stream.stop",
+  "ports.check",
+  "serverDir.ensure",
+  "serverDir.size",
+  "textFiles.read",
+  "textFiles.write",
+  "textFiles.create",
+  "textFiles.find",
+] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
 
-/** Events a runner may report. None yet (servers on a node come with stage 3). */
-export const EVENT_TYPES: readonly string[] = [];
+/**
+ * The orders whose answer may be larger than ANSWER_SMALL_MAX_BYTES, and how
+ * large: a text file of the editor's size, a log tail, a list of files or
+ * containers. Every other answer is small.
+ */
+export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
+  "textFiles.read": ANSWER_MAX_BYTES,
+  "containers.tailLogs": ANSWER_MAX_BYTES,
+  "textFiles.find": 2 * 1024 * 1024,
+  "containers.list": 2 * 1024 * 1024,
+  "containers.listRunningServers": 2 * 1024 * 1024,
+};
+
+export function answerMaxBytes(type: OrderType): number {
+  return LARGE_ANSWERS[type] ?? ANSWER_SMALL_MAX_BYTES;
+}
+
+/** Events a runner reports: its host's container events. */
+export const EVENT_TYPES: readonly string[] = ["container"];
+
+const MINUTE = 60_000;
+
+/**
+ * How long the panel waits for the answer to an order: an image can take
+ * many minutes to pull, a stop takes its own timeout and the wait for a
+ * restarting container (local/containers.ts) on top.
+ */
+export function orderTimeoutMs(type: OrderType, args: unknown): number {
+  const a = (args ?? {}) as { timeoutSeconds?: unknown; how?: { mode?: unknown; stopTimeoutSeconds?: unknown } };
+  const seconds = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.min(value, 600) : 70;
+  switch (type) {
+    case "containers.deploy":
+    case "containers.pullImage":
+      return 20 * MINUTE;
+    case "containers.stop":
+      return (seconds(a.timeoutSeconds) + 60) * 1000;
+    case "containers.remove":
+      return a.how?.mode === "force" ? 2 * MINUTE : (seconds(a.how?.stopTimeoutSeconds) + 60) * 1000;
+    case "containers.start":
+    case "serverDir.ensure":
+      return 2 * MINUTE;
+    case "serverDir.size":
+      return 5 * MINUTE;
+    default:
+      return ORDER_TIMEOUT_MS;
+  }
+}
 
 export interface Order {
   /** Grows per node, also across panel restarts; a runner may see one twice after a reconnect. */
@@ -96,17 +219,6 @@ export interface Order {
 export interface OrderEnvelope {
   order: string;
   sig: string;
-}
-
-export class ProtocolError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ProtocolError";
-  }
-}
-
-function fail(message: string): never {
-  throw new ProtocolError(message);
 }
 
 const encoder = new TextEncoder();
@@ -150,7 +262,7 @@ export function openOrder(envelope: unknown, panelKey: string, nodeId: string): 
   if (!e || typeof e !== "object" || typeof e.order !== "string" || typeof e.sig !== "string") {
     fail("Not an order");
   }
-  if (e.order.length > 64 * 1024) fail("An order of excessive size");
+  if (e.order.length > ORDER_MAX_CHARS) fail("An order of excessive size");
   let json: string;
   try {
     json = fromB64url(e.order).toString("utf-8");
@@ -260,16 +372,6 @@ const VERSION = /^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-[0-9A-Za-z.-]{1,40})?$/;
 const NODE_ID = /^[a-f0-9]{24}$/;
 const HOSTNAME = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
 const ERROR_CODE = /^[A-Z][A-Z_]{0,63}$/;
-
-function object(value: unknown, required: string[], optional: string[] = []): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail("Not an object");
-  const o = value as Record<string, unknown>;
-  for (const key of Object.keys(o)) {
-    if (!required.includes(key) && !optional.includes(key)) fail(`Unexpected field "${key}"`);
-  }
-  for (const key of required) if (!(key in o)) fail(`Missing field "${key}"`);
-  return o;
-}
 
 function bytesOf(value: unknown, length: number, what: string): string {
   try {
@@ -392,15 +494,6 @@ export function printable(text: string): string {
   return text.replace(/[\t\n\r\v\f\u2028\u2029]/g, " ").replace(/[\p{C}]/gu, "?");
 }
 
-const BYTES_MAX = 2 ** 53;
-
-function amount(value: unknown, what: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > BYTES_MAX) {
-    fail(`Not ${what}`);
-  }
-  return Math.floor(value);
-}
-
 function space(value: unknown): { total: number; free: number } | null {
   if (value === null) return null;
   const o = object(value, ["total", "free"]);
@@ -434,7 +527,113 @@ export function parseVersion(value: unknown): { version: string } {
 export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "node.version": parseVersion,
   "node.capacity": parseCapacity,
+  "node.uptime": parseUptime,
+  "node.autonomy": nothing,
+  "containers.deploy": parseDeployed,
+  "containers.inspect": parseInspection,
+  "containers.start": nothing,
+  "containers.stop": nothing,
+  "containers.remove": nothing,
+  "containers.list": parseSummaries,
+  "containers.listRunningServers": parseRunningServers,
+  "containers.pullImage": nothing,
+  "containers.sendLine": nothing,
+  "containers.tailLogs": parseLogEntries,
+  "containers.metrics": parseMetrics,
+  "containers.followLogs": nothing,
+  "containers.followMetrics": nothing,
+  "stream.stop": nothing,
+  "ports.check": parsePortCheck,
+  "serverDir.ensure": nothing,
+  "serverDir.size": parseSize,
+  "textFiles.read": parseTextFileRead,
+  "textFiles.write": parseTextFileWrite,
+  "textFiles.create": nothing,
+  "textFiles.find": parseFoundTextFiles,
 };
+
+// ---------------------------------------------------------------------------
+// Events, and stream data
+// ---------------------------------------------------------------------------
+
+/** The container events the panel acts on (see the event listener). */
+export const EVENT_ACTIONS: readonly string[] = ["kill", "oom", "die", "start", "stop", "destroy"];
+/** Of an event's attributes, what reaches the panel besides the Aethera labels. */
+const EVENT_ATTRIBUTES = /^(?:aethera\.[a-z0-9][a-z0-9._-]{0,119}|exitCode|name|image|signal)$/;
+
+function event(value: unknown): HostContainerEvent | null {
+  const o = object(value, ["action", "containerId", "attributes", "time"], ["timeNano"]);
+  const action = text(o.action, 64, "an event");
+  if (typeof o.containerId !== "string" || !/^[a-f0-9]{64}$/.test(o.containerId)) fail("Not a container id");
+  if (!o.attributes || typeof o.attributes !== "object" || Array.isArray(o.attributes)) fail("Not attributes");
+  const kept = Object.fromEntries(
+    Object.entries(o.attributes as Record<string, unknown>).filter(([key]) => EVENT_ATTRIBUTES.test(key)),
+  );
+  const attributes = stringRecord(kept, { max: 64, name: EVENT_ATTRIBUTES, valueMax: 1024, what: "attributes" });
+  const time = whole(o.time, 0, Number.MAX_SAFE_INTEGER, "a time");
+  if (o.timeNano !== undefined && (typeof o.timeNano !== "number" || !Number.isFinite(o.timeNano) || o.timeNano < 0)) {
+    fail("Not a time");
+  }
+  if (!EVENT_ACTIONS.includes(action)) return null;
+  return {
+    action,
+    containerId: o.containerId,
+    attributes,
+    time,
+    ...(o.timeNano !== undefined ? { timeNano: o.timeNano as number } : {}),
+  };
+}
+
+/** A runner's report of its host's container events: each checked, those the panel does not act on left out. */
+export function parseEventBatch(body: unknown): HostContainerEvent[] {
+  const o = object(body, ["type", "events"]);
+  if (typeof o.type !== "string" || !EVENT_TYPES.includes(o.type)) fail("Not an event a node reports");
+  return list(o.events, EVENTS_MAX, "events")
+    .map(event)
+    .filter((e): e is HostContainerEvent => e !== null);
+}
+
+export const STREAM_ID = /^[A-Za-z0-9_-]{22}$/;
+
+export function isStreamId(value: unknown): value is string {
+  return typeof value === "string" && STREAM_ID.test(value);
+}
+
+export interface StreamItem {
+  stream: string;
+  lines?: LogLine[];
+  metrics?: ContainerMetrics[];
+  /** The stream is over, and why. */
+  end?: string;
+}
+
+export interface StreamPush {
+  items: StreamItem[];
+  /** The streams the runner still has open. */
+  alive: string[];
+}
+
+function streamId(value: unknown): string {
+  if (!isStreamId(value)) fail("Not a stream id");
+  return value;
+}
+
+/** What a runner pushes of the streams the panel opened. */
+export function parseStreamPush(body: unknown): StreamPush {
+  const o = object(body, ["items", "alive"]);
+  const items = list(o.items, 1024, "stream items").map((one): StreamItem => {
+    const i = object(one, ["stream"], ["lines", "metrics", "end"]);
+    return {
+      stream: streamId(i.stream),
+      ...(i.lines !== undefined ? { lines: list(i.lines, 10_000, "log lines").map(parseLogLine) } : {}),
+      ...(i.metrics !== undefined ? { metrics: list(i.metrics, 600, "samples").map(parseMetrics) } : {}),
+      ...(i.end !== undefined ? { end: text(i.end, 500, "a reason") } : {}),
+    };
+  });
+  return { items, alive: list(o.alive, STREAMS_MAX, "streams").map(streamId) };
+}
+
+export { AETHERA_LABEL };
 
 export function isOrderType(type: unknown): type is OrderType {
   return (ORDER_TYPES as readonly unknown[]).includes(type);

@@ -13,6 +13,8 @@ interface ConsoleTabProps {
   serverId: string;
   projectKey: string;
   serverStatus: string;
+  /** False while the server's node cannot be reached: no command is offered. */
+  hostReachable?: boolean;
 }
 
 /** Distance from the bottom (px) within which the view keeps following new output. */
@@ -57,7 +59,7 @@ const ConsoleLine = memo(function ConsoleLine({ line }: { line: LogEntry }) {
   );
 });
 
-export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
+export function ConsoleTab({ serverId, serverStatus, hostReachable }: ConsoleTabProps) {
   const { t } = useLocale();
   const [command, setCommand] = useState("");
   const [history, setHistory] = useState<string[]>([]);
@@ -68,7 +70,9 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
   // Follow new output only while the view is at the bottom, so scrolling up
   // to read something is not undone by the next line.
   const following = useRef(true);
+  const away = hostReachable === false;
   const isRunning = serverStatus === "running";
+  const canSend = isRunning && !away;
   const historyKey = `${HISTORY_KEY_PREFIX}${serverId}`;
 
   // The log arrives as a stream, line by line as the server writes it. It
@@ -145,7 +149,7 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
 
   async function handleSend() {
     const cmd = command.trim();
-    if (!cmd || !isRunning) return;
+    if (!cmd || !canSend) return;
     setCommand("");
     setHistoryIdx(-1);
     pushHistory(cmd);
@@ -232,18 +236,22 @@ export function ConsoleTab({ serverId, serverStatus }: ConsoleTabProps) {
           }}
           onKeyDown={handleKeyDown}
           placeholder={
-            isRunning ? t("servers.console.placeholder") : t("servers.console.serverMustRun")
+            away
+              ? t("servers.hosts.noAction")
+              : isRunning
+                ? t("servers.console.placeholder")
+                : t("servers.console.serverMustRun")
           }
           className={cn(
             "font-mono transition-colors duration-300",
             sentFlash && "border-brand ring-1 ring-brand",
           )}
-          disabled={!isRunning}
+          disabled={!canSend}
         />
         <Button
           type="submit"
           size="icon"
-          disabled={!isRunning || !command.trim()}
+          disabled={!canSend || !command.trim()}
         >
           <Send className="h-4 w-4" />
         </Button>

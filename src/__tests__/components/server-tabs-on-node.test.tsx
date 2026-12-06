@@ -1,0 +1,101 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, screen, cleanup } from "@testing-library/react";
+
+// The tabs of a server on a node: what reads or writes its folder directly
+// (files, add-ons, backups, player lists) is not there yet, and is not offered.
+
+vi.mock("@/context/locale-context", async () => {
+  const i18n = await vi.importActual<typeof import("@/lib/i18n/index")>("@/lib/i18n/index");
+  const t = i18n.buildT(i18n.getTranslations("en"));
+  return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
+});
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+vi.mock("@/lib/hooks/use-client-store", () => ({ useMediaQuery: () => true }));
+vi.mock("@/lib/hooks/use-server-status", () => ({
+  useServerStatus: (_id: string, initial: { status: string; hostReachable?: boolean }) => ({
+    ...initial,
+    begin: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+const none = vi.hoisted(() => () => null);
+vi.mock("@/components/servers/tabs/OverviewTab", () => ({ OverviewTab: none }));
+vi.mock("@/components/servers/tabs/ConsoleTab", () => ({ ConsoleTab: none }));
+vi.mock("@/components/servers/ServerLogsTab", () => ({ ServerLogsTab: none }));
+vi.mock("@/components/servers/ServerFilesTab", () => ({ ServerFilesTab: none }));
+vi.mock("@/components/servers/ServerAddonsTab", () => ({ ServerAddonsTab: none }));
+vi.mock("@/components/servers/PackModsTab", () => ({ PackModsTab: none }));
+vi.mock("@/components/servers/ServerBackupsTab", () => ({ ServerBackupsTab: none }));
+vi.mock("@/components/servers/ServerAccessTab", () => ({ ServerAccessTab: none }));
+vi.mock("@/components/servers/tabs/SettingsTab", () => ({ SettingsTab: none }));
+vi.mock("@/components/servers/tabs/ConfigurationTab", () => ({ ConfigurationTab: none }));
+vi.mock("@/components/servers/tabs/PlayersTab", () => ({ PlayersTab: none }));
+vi.mock("@/components/servers/tabs/DiscordTab", () => ({ DiscordTab: none }));
+
+import { ServerDetailTabs } from "@/components/servers/ServerDetailTabs";
+
+const SERVER = {
+  _id: "s1",
+  name: "Survival",
+  identifier: "survival",
+  status: "running",
+  runtime: "minecraft",
+  port: 25565,
+  memory: 4096,
+  image: "itzg/minecraft-server",
+  tag: "java21",
+  startOnBoot: false,
+  access: [],
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+
+const tabs = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
+
+afterEach(() => cleanup());
+
+describe("the tabs of a server", () => {
+  it("on this machine are all there", () => {
+    render(<ServerDetailTabs server={SERVER} projectKey="proj" isOwner userPermissions={[]} />);
+    expect(tabs()).toEqual(expect.arrayContaining(["Files", "Mods/Plugins", "Backups", "Players", "Console", "Logs"]));
+  });
+
+  it("of a node that was revoked say the node was removed, not that it cannot be reached", () => {
+    render(
+      <ServerDetailTabs
+        server={{ ...SERVER, node: { name: "berlin" }, hostReachable: false, hostRemoved: true }}
+        projectKey="proj"
+        isOwner
+        userPermissions={[]}
+      />,
+    );
+    expect(screen.getByText("Node berlin was removed")).toBeTruthy();
+    expect(screen.queryByText(/cannot be reached/)).toBeNull();
+  });
+
+  it("of a node that is away say it cannot be reached", () => {
+    render(
+      <ServerDetailTabs
+        server={{ ...SERVER, node: { name: "berlin" }, hostReachable: false }}
+        projectKey="proj"
+        isOwner
+        userPermissions={[]}
+      />,
+    );
+    expect(screen.getByText("Node berlin cannot be reached")).toBeTruthy();
+  });
+
+  it("on a node leave out files, add-ons, backups and players, and keep the rest", () => {
+    render(
+      <ServerDetailTabs
+        server={{ ...SERVER, node: { name: "berlin" }, hostReachable: true }}
+        projectKey="proj"
+        isOwner
+        userPermissions={[]}
+      />,
+    );
+    const shown = tabs();
+    for (const name of ["Files", "Mods/Plugins", "Backups", "Players"]) expect(shown).not.toContain(name);
+    expect(shown).toEqual(expect.arrayContaining(["Overview", "Console", "Logs", "Configuration", "Settings"]));
+  });
+});

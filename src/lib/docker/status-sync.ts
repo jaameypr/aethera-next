@@ -3,8 +3,9 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { isContainerNotFound } from "@/host/errors";
-import { getLocalHost, hostFor, type Host } from "@/lib/hosts";
+import { getLocalHost, hostFor, LOCAL_HOST_ID, onHost, type Host } from "@/lib/hosts";
 import { isLifecycleOpActive } from "@/lib/docker/lifecycle-ops";
+import { isHostReachable } from "@/lib/nodes/server-guards";
 import {
   reconcileStatus,
   type ContainerObservation,
@@ -75,6 +76,10 @@ async function reconcileServer(server: IServer): Promise<ContainerObservation> {
   // The running operation owns the status; no need to ask Docker.
   if (isLifecycleOpActive(serverId)) return { kind: "unavailable" };
 
+  // A node that cannot be reached says nothing about its servers: they keep
+  // the status they had until it connects again (and is compared whole).
+  if (!isHostReachable(server)) return { kind: "unavailable" };
+
   let host: Host;
   try {
     host = hostFor(server);
@@ -136,14 +141,36 @@ export async function syncAllServerStatuses(): Promise<void> {
 }
 
 /**
+ * The same for the servers of one host: a node whose runner connected anew
+ * is compared whole (design 6.10), whatever happened while it was away.
+ */
+export async function syncHostServerStatuses(hostId: string): Promise<void> {
+  await connectDB();
+  const servers = await ServerModel.find({
+    ...onHost(hostId),
+    $or: [{ status: { $ne: "stopped" } }, { containerId: { $exists: true, $ne: null } }],
+  }).lean<IServer[]>();
+  for (const server of servers) {
+    try {
+      await reconcileServer(server);
+    } catch (err) {
+      console.warn(`[status-sync] Could not sync server ${server._id}:`, err);
+    }
+  }
+  await adoptOrphanedContainers(hostId);
+}
+
+/**
  * A running server container whose server has lost its container id (the
  * panel exited between starting the container and storing the id) is linked
- * up again, matched by the labels it was deployed with.
+ * up again, matched by the labels it was deployed with, among the servers of
+ * the host it runs on.
  */
-async function adoptOrphanedContainers(): Promise<void> {
+async function adoptOrphanedContainers(hostId: string = LOCAL_HOST_ID): Promise<void> {
   let containers: Awaited<ReturnType<Host["containers"]["listRunningServers"]>>;
   try {
-    containers = await getLocalHost().containers.listRunningServers();
+    const host = hostId === LOCAL_HOST_ID ? getLocalHost() : hostFor({ host: hostId });
+    containers = await host.containers.listRunningServers();
   } catch {
     return; // Docker unavailable — nothing to adopt right now
   }
@@ -153,7 +180,7 @@ async function adoptOrphanedContainers(): Promise<void> {
     const identifier = container.labels["aethera.identifier"];
     if (!projectKey || !identifier) continue;
 
-    const server = await ServerModel.findOne({ projectKey, identifier }).lean<IServer>();
+    const server = await ServerModel.findOne({ projectKey, identifier, ...onHost(hostId) }).lean<IServer>();
     if (!server || server.containerId) continue;
     if (server.status !== "stopped" && server.status !== "error") continue;
     if (isLifecycleOpActive(server._id.toString())) continue;

@@ -1,12 +1,7 @@
-import {
-  isOrderType,
-  openOrder,
-  type Answer,
-  type OrderType,
-} from "../protocol/messages";
+import { answerMaxBytes, isOrderType, openOrder, type Answer, type OrderType } from "../protocol/messages";
 import type { Host } from "../types";
+import { answerError, createHandlers, type AutonomyApi, type Handlers, type RunnerStreamsApi } from "./handlers";
 import type { StateStore } from "./state";
-import { RUNNER_VERSION } from "./version";
 
 /**
  * What the runner does with an order: only one the pinned panel key signed
@@ -15,15 +10,43 @@ import { RUNNER_VERSION } from "./version";
  * from the fixed list. Anything else is not carried out. The highest id is
  * noted on disk before an order is carried out, so an order is carried out
  * once at most, also across restarts; one that comes again is answered
- * again (or refused), not carried out again.
+ * again (or refused), not carried out again. One that comes again while it
+ * is still being carried out (the connection dropped and the panel handed it
+ * over once more) gets the same answer when it is done.
  */
 
-type Handlers = Record<OrderType, (args: unknown) => Promise<unknown>>;
-
 const REMEMBERED = 1000;
+/** All answers kept for orders that come again, together. */
+const REMEMBERED_BYTES = 16 * 1024 * 1024;
+/** A larger answer is not kept whole: only that it was given. */
+const REMEMBER_WHOLE_MAX_BYTES = 256 * 1024;
+
+/**
+ * Orders that only read: carried out again when one comes again whose
+ * answer was not kept (a log tail, a text file). Every large answer is one
+ * of these.
+ */
+const READS = new Set<OrderType>([
+  "node.version",
+  "node.capacity",
+  "node.uptime",
+  "containers.inspect",
+  "containers.list",
+  "containers.listRunningServers",
+  "containers.tailLogs",
+  "containers.metrics",
+  "ports.check",
+  "serverDir.size",
+  "textFiles.read",
+  "textFiles.find",
+]);
+
+type Kept = { answer: Answer; bytes: number } | { gone: true; bytes: 0 };
 
 export class OrderHandler {
-  private readonly answered = new Map<number, Answer>();
+  private readonly answered = new Map<number, Kept>();
+  private answeredBytes = 0;
+  private readonly running = new Map<number, Promise<Answer>>();
   private readonly handlers: Handlers;
 
   constructor(
@@ -35,13 +58,12 @@ export class OrderHandler {
       /** Whether an order's session is one of the sessions the runner holds now. */
       ownSession: (id: string) => boolean;
       host: Host;
+      streams?: RunnerStreamsApi;
+      autonomy?: AutonomyApi;
       log?: (line: string) => void;
     },
   ) {
-    this.handlers = {
-      "node.version": async () => ({ version: RUNNER_VERSION }),
-      "node.capacity": async () => ctx.host.system.capacity(),
-    };
+    this.handlers = createHandlers({ host: ctx.host, streams: ctx.streams, autonomy: ctx.autonomy });
   }
 
   /** The answer to send, or null for an order that is not carried out. */
@@ -63,13 +85,24 @@ export class OrderHandler {
       return null;
     }
     if (lastOrder && order.generation === lastOrder.generation && order.id <= lastOrder.id) {
-      return (
-        this.answered.get(order.id) ?? {
+      const running = this.running.get(order.id);
+      if (running) return running;
+      const kept = this.answered.get(order.id);
+      if (kept && "answer" in kept) return kept.answer;
+      if (kept) {
+        // Given, but too large to keep: a read is carried out again.
+        if (isOrderType(order.type) && READS.has(order.type)) return (await this.carryOut(order, Promise.resolve())).answer;
+        return {
           orderId: order.id,
           ok: false,
-          error: { code: "ALREADY_TAKEN", message: "This runner took this order before" },
-        }
-      );
+          error: { code: "ANSWER_GONE", message: "The answer to this order is no longer kept; give the order again" },
+        };
+      }
+      return {
+        orderId: order.id,
+        ok: false,
+        error: { code: "ALREADY_TAKEN", message: "This runner took this order before" },
+      };
     }
 
     // Noted before it is carried out (and with nothing awaited between the
@@ -79,40 +112,73 @@ export class OrderHandler {
       highestGeneration: Math.max(s.highestGeneration, order.generation),
       lastOrder: { generation: order.generation, id: order.id },
     }));
-    let answer: Answer;
+    const carried = this.carryOut(order, noted);
+    this.running.set(order.id, carried.then((done) => done.answer));
+    try {
+      const { answer, bytes } = await carried;
+      this.remember(order.id, answer, bytes);
+      return answer;
+    } finally {
+      this.running.delete(order.id);
+    }
+  }
+
+  /** For tests: what the kept answers take. */
+  rememberedBytes(): number {
+    return this.answeredBytes;
+  }
+
+  private remember(id: number, answer: Answer, bytes: number): void {
+    const kept: Kept = bytes > REMEMBER_WHOLE_MAX_BYTES ? { gone: true, bytes: 0 } : { answer, bytes };
+    this.answered.set(id, kept);
+    this.answeredBytes += kept.bytes;
+    while (this.answered.size > REMEMBERED || this.answeredBytes > REMEMBERED_BYTES) {
+      const [oldest, entry] = this.answered.entries().next().value!;
+      this.answered.delete(oldest);
+      this.answeredBytes -= entry.bytes;
+    }
+  }
+
+  private async carryOut(
+    order: { id: number; type: string; args: unknown },
+    noted: Promise<void>,
+  ): Promise<{ answer: Answer; bytes: number }> {
+    const sized = (answer: Answer) => ({ answer, bytes: Buffer.byteLength(JSON.stringify(answer)) });
     try {
       await noted;
     } catch (err) {
-      answer = {
+      return sized({
         orderId: order.id,
         ok: false,
         error: {
           code: "FAILED",
           message: `The runner could not note the order: ${err instanceof Error ? err.message : String(err)}`.slice(0, 400),
         },
-      };
-      return answer;
+      });
     }
 
     if (!isOrderType(order.type)) {
-      answer = {
+      return sized({
         orderId: order.id,
         ok: false,
         error: { code: "UNKNOWN_ORDER", message: `This runner does not take the order "${order.type.slice(0, 64)}"` },
-      };
-    } else {
-      try {
-        answer = { orderId: order.id, ok: true, result: await this.handlers[order.type](order.args) };
-      } catch (err) {
-        answer = {
-          orderId: order.id,
-          ok: false,
-          error: { code: "FAILED", message: (err instanceof Error ? err.message : String(err)).slice(0, 400) },
-        };
-      }
+      });
     }
-    this.answered.set(order.id, answer);
-    if (this.answered.size > REMEMBERED) this.answered.delete(this.answered.keys().next().value!);
-    return answer;
+    let answer: Answer;
+    try {
+      answer = { orderId: order.id, ok: true, result: await this.handlers[order.type](order.args) };
+    } catch (err) {
+      return sized({ orderId: order.id, ok: false, error: answerError(err) });
+    }
+    // The panel takes no larger answer for this order: say so instead of sending it.
+    const done = sized(answer);
+    if (done.bytes > answerMaxBytes(order.type)) {
+      return sized({
+        orderId: order.id,
+        ok: false,
+        error: { code: "TOO_LARGE", message: "The answer to this order is larger than the panel takes" },
+      });
+    }
+    return done;
   }
 }

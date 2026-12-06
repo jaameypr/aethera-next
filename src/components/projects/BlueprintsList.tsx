@@ -32,6 +32,8 @@ interface Blueprint {
   maxCpus?: number;
   status: "available" | "claimed";
   serverId?: string;
+  host?: string | null;
+  hostName?: string | null;
 }
 
 interface BlueprintsListProps {
@@ -162,6 +164,8 @@ export function BlueprintsList({
           open={!!initTarget}
           onOpenChange={(o) => { if (!o) setInitTarget(null); }}
           blueprintId={initTarget._id}
+          blueprintHost={initTarget.host ?? null}
+          blueprintHostName={initTarget.hostName ?? null}
           maxRam={initTarget.maxRam}
           maxCpus={initTarget.maxCpus}
         />

@@ -9,6 +9,8 @@ import { ServerDetailTabs } from "@/components/servers/ServerDetailTabs";
 import { PageHeader } from "@/components/layout/page-header";
 import { CrumbLabel } from "@/components/layout/crumbs";
 import { Badge } from "@/components/ui/badge";
+import { ServerCog } from "lucide-react";
+import { nodeViews } from "@/lib/nodes/node.service";
 
 interface Props {
   params: Promise<{ key: string; id: string }>;
@@ -49,6 +51,9 @@ export default async function ServerDetailPage({ params }: Props) {
     }));
   }
 
+  // The node it runs on, if it is not on this machine.
+  const node = server.host ? ((await nodeViews([server.host])).get(server.host) ?? null) : null;
+
   // Sanitized DTO — never serialize env or properties (may contain secrets).
   const plain = {
     _id: server._id.toString(),
@@ -72,6 +77,9 @@ export default async function ServerDetailPage({ params }: Props) {
     startOnBoot: server.startOnBoot ?? false,
     createdAt: server.createdAt.toISOString(),
     access: resolvedAccess,
+    node: node ? { name: node.name } : null,
+    hostReachable: node ? node.reachable : true,
+    hostRemoved: node ? node.removed : false,
   };
 
   return (
@@ -91,8 +99,14 @@ export default async function ServerDetailPage({ params }: Props) {
                 {plain.version}
               </Badge>
             )}
+            {node && (
+              <Badge variant="outline" className="gap-1 font-medium">
+                <ServerCog className="h-3 w-3" aria-hidden />
+                {node.name}
+              </Badge>
+            )}
             <Badge variant="outline" className="font-mono font-medium">
-              :{plain.port}
+              {node?.address ? `${node.address}:${plain.port}` : `:${plain.port}`}
             </Badge>
             <span className="font-mono text-xs">{plain.identifier}</span>
           </span>

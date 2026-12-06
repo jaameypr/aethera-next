@@ -12,7 +12,7 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
-import { fingerprintDataDir, getLocalHost, hostFor, panelStore, serverRef } from "@/lib/hosts";
+import { fingerprintDataDir, getLocalHost, hostFor, isLocalHost, panelStore, serverRef } from "@/lib/hosts";
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
@@ -31,9 +31,19 @@ import {
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
 import { badRequest, HttpError, VersionUpdateAvailableError } from "@/lib/api/errors";
+import {
+  DEFAULT_SERVER_IMAGE,
+  IMAGE_MAX_LENGTH,
+  isAllowedImage,
+  isImageReference,
+  parseAllowedImages,
+} from "@/host/rules/images";
+import { assertBackupsHere, assertHostReachable, isHostReachable, NOT_ON_NODE_YET } from "@/lib/nodes/server-guards";
+import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
-import { assertPortsFree, findPortUse } from "@/lib/services/port-check.service";
+import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-check.service";
+import { PORT_IN_USE_STATUS, saysPortInUse } from "@/host/rules/ports";
 import {
   assertServerNamesFree,
   IDENTIFIER_TAKEN,
@@ -91,6 +101,11 @@ export interface ServerCreateInput {
   javaVersion?: string;
   env?: Record<string, string>;
   properties?: Record<string, string>;
+  /**
+   * The host the server goes to: "local" (or none) for the panel's machine, a
+   * node's id for a node open to the project.
+   */
+  host?: string;
 }
 
 /**
@@ -123,6 +138,7 @@ const CREATE_FIELDS = [
   "javaVersion",
   "env",
   "properties",
+  "host",
 ] as const satisfies readonly (keyof ServerCreateInput)[];
 
 // ---------------------------------------------------------------------------
@@ -152,6 +168,52 @@ export async function getServer(serverId: string): Promise<IServer | null> {
   return ServerModel.findById(serverId).lean<IServer>();
 }
 
+export const IMAGE_NOT_ALLOWED = "IMAGE_NOT_ALLOWED";
+
+/**
+ * A new server, or a server's new image: itzg/minecraft-server, or a
+ * repository AETHERA_ALLOWED_IMAGES adds (comma-separated), written as Docker
+ * reads it (lowercase, nothing around it). A node checks the same with its
+ * own list.
+ */
+export function assertAllowedImage(image: unknown): void {
+  if (!isImageReference(image, IMAGE_MAX_LENGTH)) {
+    throw new HttpError(
+      400,
+      `"${String(image).slice(0, 100)}" is not an image name as Docker reads it: lowercase, without spaces, a digest only as @sha256:…`,
+      IMAGE_NOT_ALLOWED,
+    );
+  }
+  if (!isAllowedImage(image, parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES))) {
+    throw new HttpError(
+      400,
+      `The image "${String(image).slice(0, 100)}" is not allowed. Allowed: ${DEFAULT_SERVER_IMAGE}, and the repositories in AETHERA_ALLOWED_IMAGES`,
+      IMAGE_NOT_ALLOWED,
+    );
+  }
+}
+
+/**
+ * The image of a server whose creator does not choose one (a claimed
+ * blueprint): the configured default, as an admin's create sends it
+ * (NEXT_PUBLIC_MINECRAFT_IMAGE) or this machine's preset uses it
+ * (AETHERA_MINECRAFT_IMAGE), when it is allowed; else itzg/minecraft-server.
+ */
+export function defaultServerImage(): string {
+  const allowed = parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES);
+  // Named one by one, so a build sees the same value as the wizard does.
+  const configured: [string, string | undefined][] = [
+    ["NEXT_PUBLIC_MINECRAFT_IMAGE", process.env.NEXT_PUBLIC_MINECRAFT_IMAGE],
+    ["AETHERA_MINECRAFT_IMAGE", process.env.AETHERA_MINECRAFT_IMAGE],
+  ];
+  for (const [name, image] of configured) {
+    if (!image) continue;
+    if (isImageReference(image, IMAGE_MAX_LENGTH) && isAllowedImage(image, allowed)) return image;
+    console.warn(`[server] ${name} is not an allowed image, so it is not used as the default of a claimed blueprint`);
+  }
+  return DEFAULT_SERVER_IMAGE;
+}
+
 export async function createServer(
   projectKey: string,
   dataInput: ServerCreateInput,
@@ -178,22 +240,35 @@ export async function createServer(
     };
   }
 
+  assertAllowedImage(data.image);
+
+  // The host: the panel's machine, or a node open to the project that is
+  // there now (the server's folder is made on it).
+  const host = await placementFor(projectKey, data.host);
+  const { host: _asked, ...rest } = data;
+  data = host ? { ...rest, host } : rest;
+  // A modpack file uploaded to the panel goes to a node with stage 4.
+  if (host && data.packReference?.mrpackUploadId) {
+    throw new HttpError(409, "An uploaded modpack file cannot go to a server on a node yet", NOT_ON_NODE_YET);
+  }
+
   // Whatever the page checked before: the identifier is one the wizard
   // allows, and no other server of the host has, or may have, the folder and
   // container name it gives.
   data = { ...data, identifier: normaliseIdentifier(data.identifier) };
   const named = data;
 
-  // No other server of the host may have the ports, and the host itself must
-  // have nothing on them. A new server is on the local host.
-  await assertPortsFree({
-    ports: [data.port, ...(data.rconPort != null ? [data.rconPort] : [])],
-  });
-
-  // The check of the names, the record and the folder as one step among the
-  // creates on this host: two creates whose names meet cannot both pass.
-  const server = await withServerNamesLock(undefined, async () => {
-    await assertServerNamesFree({ projectKey, identifier: named.identifier });
+  // The check of the ports and the names, the record and the folder as one
+  // step among the creates on this host: two creates whose ports or names
+  // meet cannot both pass.
+  const server = await withServerNamesLock(host, async () => {
+    // No other server of the host may have the ports, and the host itself must
+    // have nothing on them. The same port on another host is fine.
+    await assertPortsFree({
+      ports: [named.port, ...(named.rconPort != null ? [named.rconPort] : [])],
+      host,
+    });
+    await assertServerNamesFree({ projectKey, identifier: named.identifier, host });
 
     let created;
     try {
@@ -336,6 +411,9 @@ export async function updateServer(
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
 
+  // A new image must be an allowed one; a server keeps the one it has.
+  if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
+
   if (patch.memory != null && server.maxRamMb != null && patch.memory > server.maxRamMb) {
     throw new Error(
       `RAM exceeds blueprint limit: ${patch.memory} MB requested, ${server.maxRamMb} MB allowed`,
@@ -353,14 +431,6 @@ export async function updateServer(
   const newPorts = [patch.port, patch.rconPort].filter(
     (port): port is number => port != null && port !== server.port && port !== server.rconPort,
   );
-  if (newPorts.length > 0) {
-    await assertPortsFree({
-      ports: newPorts,
-      host: server.host,
-      exceptServerId: serverId,
-      ignoreContainerId: server.containerId ?? undefined,
-    });
-  }
 
   // A container runs with the configuration it was created from, whatever is
   // stored afterwards. A change to it is counted, so that a running server
@@ -374,11 +444,28 @@ export async function updateServer(
       !isDeepStrictEqual(stored[field], value),
   );
 
-  const updated = await ServerModel.findByIdAndUpdate(
-    serverId,
-    { $set: patch, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
-    { returnDocument: "after" },
-  ).lean<IServer>();
+  const write = () =>
+    ServerModel.findByIdAndUpdate(
+      serverId,
+      { $set: patch, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
+      { returnDocument: "after" },
+    ).lean<IServer>();
+
+  // A new port: its check and the write as one step among the creates and
+  // changes on this host (the lock of createServer), so two that ask for the
+  // same port cannot both pass.
+  const updated =
+    newPorts.length > 0
+      ? await withServerNamesLock(server.host, async () => {
+          await assertPortsFree({
+            ports: newPorts,
+            host: server.host,
+            exceptServerId: serverId,
+            ignoreContainerId: server.containerId ?? undefined,
+          });
+          return write();
+        })
+      : await write();
   if (!updated) throw new Error("Server not found");
 
   return updated;
@@ -395,7 +482,16 @@ export async function deleteServer(
 
   // Whatever the status says: a server that was stopped but not removed still
   // has a container, and it would be left behind holding the server's name.
-  if (server.containerId) {
+  // On a node that was revoked it is out of reach for good: the record goes,
+  // the container stays on that machine, and the log says so.
+  let containerLeft: string | null = null;
+  if (server.containerId && !isLocalHost(server) && (await isRemovedNode(String(server.host)))) {
+    containerLeft = server.containerId;
+    console.warn(
+      `[server] Deleting server ${serverId}: its node ${server.host} was removed; ` +
+        `its container ${containerLeft} stays on that machine`,
+    );
+  } else if (server.containerId) {
     const host = hostFor(server);
     // A host that cannot be asked stops the delete here: the container would
     // stay behind unseen, holding the server's name and port.
@@ -411,6 +507,7 @@ export async function deleteServer(
     serverId: server._id.toString(),
     name: server.name,
     identifier: server.identifier,
+    ...(containerLeft ? { containerLeft, reason: "The node was removed" } : {}),
   });
 
   await ServerModel.findByIdAndDelete(serverId);
@@ -443,6 +540,28 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+/**
+ * Whether an order to the server's node failed because the node could not be
+ * asked (gone before it answered, or not there): what it did is not known.
+ * The server keeps its "starting" or "stopping", and the compare when the
+ * node connects again settles it by what the node has.
+ */
+function nodeWentAway(server: { host?: string | null }, err: unknown): boolean {
+  return !isLocalHost(server) && errorCode(err) === "HOST_UNREACHABLE";
+}
+
+/** A stop that failed: an error, unless the node went away meanwhile (see nodeWentAway). */
+async function storeStopFailure(serverId: string, server: IServer, err: unknown): Promise<void> {
+  if (nodeWentAway(server, err)) {
+    console.warn(`[server] The node of ${serverId} went away during a stop; it stays stopping until the node is back`);
+    return;
+  }
+  await ServerModel.updateOne(
+    { _id: serverId, status: "stopping" },
+    { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
+  );
+}
+
 function notifyDiscord(
   server: IServer,
   event: "SERVER_STARTED" | "SERVER_STOPPED",
@@ -464,6 +583,15 @@ function runInBackground(
       console.error(`[server] Background ${label} failed for ${serverId}:`, err),
     )
     .finally(release);
+}
+
+/**
+ * Refuses (503) before anything is claimed when the server's host cannot be
+ * asked: a node that is offline. Its stored status stays as it is.
+ */
+async function assertReachable(serverId: string): Promise<void> {
+  const where = await ServerModel.findById(serverId).select("host").lean();
+  if (where) assertHostReachable(where);
 }
 
 async function claimStart(serverId: string): Promise<IServer> {
@@ -595,10 +723,25 @@ async function _executeStartServer(
       containerStatus = result.status;
     }
   } catch (err) {
+    if (nodeWentAway(server, err)) {
+      console.warn(`[server] The node of ${serverId} went away during a start; it stays starting until the node is back`);
+      throw err;
+    }
+    // Docker could not publish the port: something took it since the server
+    // was given it. Said as the page says it, not in Docker's words.
+    const portInUse = saysPortInUse(errorText(err, ""));
     await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
-      { $set: { status: "error", containerStatus: errorText(err, "deploy failed") } },
+      {
+        $set: {
+          status: "error",
+          containerStatus: portInUse ? PORT_IN_USE_STATUS : errorText(err, "deploy failed"),
+        },
+      },
     );
+    if (portInUse) {
+      throw new HttpError(409, `Port ${server.port} is already in use on the host`, PORT_IN_USE);
+    }
     throw err;
   }
 
@@ -644,10 +787,7 @@ async function _executeStopServer(
   try {
     if (server.containerId) await destroyContainer(server, server.containerId);
   } catch (err) {
-    await ServerModel.updateOne(
-      { _id: serverId, status: "stopping" },
-      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
-    );
+    await storeStopFailure(serverId, server, err);
     throw err;
   }
 
@@ -686,10 +826,7 @@ async function _executeSoftStopServer(
   try {
     containerGone = !(await stopAndKeepContainer(server, server.containerId!));
   } catch (err) {
-    await ServerModel.updateOne(
-      { _id: serverId, status: "stopping" },
-      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
-    );
+    await storeStopFailure(serverId, server, err);
     throw err;
   }
 
@@ -731,10 +868,7 @@ async function _executeRestartServer(
       containerGone = !(await stopAndKeepContainer(server, server.containerId));
     }
   } catch (err) {
-    await ServerModel.updateOne(
-      { _id: serverId, status: "stopping" },
-      { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
-    );
+    await storeStopFailure(serverId, server, err);
     throw err;
   }
 
@@ -792,6 +926,7 @@ export async function startServer(
   actorId: string,
 ): Promise<{ containerId: string }> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   try {
@@ -810,6 +945,7 @@ export async function softStopServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   try {
@@ -828,6 +964,7 @@ export async function stopServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   try {
@@ -844,6 +981,7 @@ export async function recreateServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const existing = await ServerModel.findById(serverId).select("containerId").lean();
   if (!existing) throw new Error("Server not found");
@@ -1016,6 +1154,8 @@ async function resolveVersionUpdate(
   if (!isUpdateAvailable(current, latest)) return null;
 
   if (!opts?.versionAction) throw new VersionUpdateAvailableError(current, latest);
+  // The update makes a backup first, which a node cannot make yet.
+  if (opts.versionAction === "update") assertBackupsHere(server, "Version updates");
   return opts.versionAction === "update" ? latest : null;
 }
 
@@ -1030,6 +1170,7 @@ export async function beginStartServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
 
@@ -1083,6 +1224,7 @@ export async function beginStopServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   let server: IServer;
@@ -1106,6 +1248,7 @@ export async function beginSoftStopServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
   let server: IServer;
@@ -1130,6 +1273,7 @@ export async function beginRestartServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   // A restart starts the server again, which a running backup must not see.
   await assertNoActiveBackupForServer(serverId);
@@ -1159,6 +1303,7 @@ export async function beginRecreateServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
 
@@ -1205,6 +1350,11 @@ export interface ServerStatusInfo {
   restartPending: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
   scheduledRestart?: RestartPlanInfo;
+  /**
+   * False while the server's node cannot be reached: `status` is then what
+   * was stored last, and no action is offered.
+   */
+  hostReachable: boolean;
 }
 
 /**
@@ -1231,7 +1381,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   const observed = await syncServerStatus(serverId);
   const server = await ServerModel.findById(serverId)
     .select(
-      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart",
+      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host",
     )
     .lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
@@ -1263,6 +1413,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
         : undefined,
     restartPending: isRestartPending(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
+    hostReachable: isHostReachable(server),
   };
 }
 
@@ -1310,8 +1461,8 @@ export async function sendConsoleCommand(
  * types. It starts nothing on the host; creating the server asks in full
  * (see port-check.service).
  */
-export async function isPortAvailable(port: number): Promise<boolean> {
-  return (await findPortUse({ ports: [port], quick: true })) === null;
+export async function isPortAvailable(port: number, host?: string): Promise<boolean> {
+  return (await findPortUse({ ports: [port], quick: true, host })) === null;
 }
 
 export async function getRamRemaining(): Promise<{

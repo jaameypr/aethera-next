@@ -15,6 +15,8 @@ export type HostErrorCode =
   /** A server reference whose parts cannot name a folder. */
   | "INVALID_SERVER_REF"
   | "NOT_FOUND"
+  /** The container a call names is not there (any more). */
+  | "CONTAINER_NOT_FOUND"
   /** More than may be taken in one piece, or in one upload. */
   | "TOO_LARGE"
   /**

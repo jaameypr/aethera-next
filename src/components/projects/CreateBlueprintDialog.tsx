@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { createBlueprintAction } from "@/app/(app)/actions/servers";
 import { useLocale } from "@/context/locale-context";
+import { HostPicker, LOCAL_HOST, useProjectHosts } from "@/components/hosts/host-picker";
 
 interface CreateBlueprintDialogProps {
   projectKey: string;
@@ -33,6 +34,8 @@ export function CreateBlueprintDialog({
   const [maxRam, setMaxRam] = useState(2048);
   const [maxCpus, setMaxCpus] = useState("");
   const [maxBackupStorageGb, setMaxBackupStorageGb] = useState("");
+  const [host, setHost] = useState(LOCAL_HOST);
+  const hosts = useProjectHosts(projectKey, open);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isPending, startTransition] = useTransition();
   const { t } = useLocale();
@@ -47,6 +50,7 @@ export function CreateBlueprintDialog({
     setMaxRam(2048);
     setMaxCpus("");
     setMaxBackupStorageGb("");
+    setHost(LOCAL_HOST);
     setErrors({});
   }
 
@@ -75,6 +79,7 @@ export function CreateBlueprintDialog({
           maxRam,
           maxCpus: maxCpus ? Number(maxCpus) : undefined,
           maxBackupStorageGb: maxBackupStorageGb ? Number(maxBackupStorageGb) : undefined,
+          host: host === LOCAL_HOST ? undefined : host,
         });
         toast.success(t("projects.blueprints.blueprintCreated"));
         handleClose(false);
@@ -155,6 +160,14 @@ export function CreateBlueprintDialog({
               min={1}
             />
           </div>
+
+          {hosts && hosts.length > 1 && (
+            <div className="space-y-1.5">
+              <Label>{t("servers.hosts.title")}</Label>
+              <p className="text-xs text-muted-foreground">{t("servers.hosts.fromBlueprint")}</p>
+              <HostPicker hosts={hosts} value={host} onChange={setHost} allowOffline />
+            </div>
+          )}
         </div>
 
         <DialogFooter>
