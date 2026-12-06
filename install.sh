@@ -25,13 +25,20 @@ set -euo pipefail
 #                      local reverse proxy like Caddy) instead of publishing it.
 #                      Honoured non-interactively; ignored when a tunnel is set.
 #                      With loopback, set APP_PUBLIC_URL too for correct links.
+#   AETHERA_RAW_BASE   Where the companion files come from, in place of the
+#                      GitHub ref (a mirror, or a local copy in tests).
+#
+# Restore a panel moved from another machine (Admin → System → Move this
+# panel), with the bundle `aethera-migrate.sh export` wrote there:
+#
+#   sudo bash install.sh --restore <bundle-file>
 # ─────────────────────────────────────────────
 
 # Companion files (compose, env template, cloudflared script) are pulled from
 # the SAME ref this installer was fetched from — otherwise a new installer can
 # drag in stale siblings from master. Override with AETHERA_REF.
 AETHERA_REF="${AETHERA_REF:-master}"
-RAW_BASE="https://raw.githubusercontent.com/jaameypr/aethera-next/${AETHERA_REF}"
+RAW_BASE="${AETHERA_RAW_BASE:-https://raw.githubusercontent.com/jaameypr/aethera-next/${AETHERA_REF}}"
 COMPOSE_FILE="docker-compose.prod.yml"
 CF_SETUP="cloudflared-setup.sh"
 
@@ -166,6 +173,18 @@ fi
 if ! command -v curl &>/dev/null; then
   err "❌  curl is required to download the deployment files."
   exit 1
+fi
+
+# ── Restore a moved panel ────────────────────
+# Same version, same paths, the bundle's settings and data: done by
+# aethera-migrate.sh of this installer's ref.
+
+if [ "${1:-}" = "--restore" ]; then
+  shift
+  [ $# -ge 1 ] || { err "Usage: sudo bash install.sh --restore <bundle-file>"; exit 1; }
+  MIGRATE_SCRIPT="$(mktemp)"
+  curl -fsSL "${RAW_BASE}/aethera-migrate.sh" -o "$MIGRATE_SCRIPT"
+  exec bash "$MIGRATE_SCRIPT" restore "$@"
 fi
 
 # ── Target directory ─────────────────────────
