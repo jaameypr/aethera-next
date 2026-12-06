@@ -135,6 +135,66 @@ export function isRestoreCopyLocation(location: unknown): boolean {
   return typeof location === "string" && RESTORE_COPY.test(location);
 }
 
+// ---------------------------------------------------------------------------
+// A server's folder on its way from one host to another (a move)
+// ---------------------------------------------------------------------------
+
+/** The id of a move: the panel's id of its record, 24 hex characters. */
+export const MOVE_ID = /^[0-9a-f]{24}$/;
+/**
+ * The folder a move writes what arrives into, in the data directory:
+ * `.aethera-move-<move id>`. No server's folder starts with a dot.
+ */
+export const STAGING_PREFIX = ".aethera-move-";
+/** The folder a move sets the source's folder aside as: `.aethera-left-<move id>`. */
+export const ASIDE_PREFIX = ".aethera-left-";
+/**
+ * The file in a server's folder that says which move the folder is on its
+ * way in: `{"move":"<move id>","project":"<project>","identifier":"<identifier>"}`.
+ * Written on the source before the folder is listed, it is copied with the
+ * folder; a host sets aside or takes out only a folder that carries the
+ * move's own.
+ */
+export const MOVE_MARKER = ".aethera-move";
+/** The most a move's mark may hold: it is read from a server's folder, which is not trusted. */
+export const MOVE_MARKER_MAX_BYTES = 4 * 1024;
+/** Parts a folder's listing names at most: one for each entry at its top. */
+export const LISTING_PARTS_MAX = 512;
+
+/** Returns `id` if it is the id of a move, refuses it otherwise. */
+export function assertMoveId(id: unknown): string {
+  if (typeof id !== "string" || !MOVE_ID.test(id)) throw new HostError("REFUSED", "Not the id of a move");
+  return id;
+}
+
+/**
+ * Returns `name` if it is the name of a server's folder in the data
+ * directory: one path segment, not hidden (the host's own folders there,
+ * a move's and those moved aside, start with a dot). Refuses it otherwise.
+ */
+export function assertFolderName(name: unknown): string {
+  if (!isPlainName(name) || name.startsWith(".")) throw new HostError("REFUSED", "Not the name of a server's folder");
+  return name;
+}
+
+/**
+ * The most a long header of a move's tar (the names of one entry) holds: two
+ * names of 4096 characters, as UTF-8, with room to spare. The tar reader
+ * holds a long header whole in memory, so a larger one is refused unread.
+ */
+export const TAR_LONG_HEADER_MAX_BYTES = 64 * 1024;
+
+/**
+ * The most bytes a move's tar of `expect.entries` entries, with
+ * `expect.bytes` in their files, can take: for each entry a long header, a
+ * header and the padding of both and of its data; then the end. More than
+ * that is not the folder the source listed.
+ */
+export function tarBytesAtMost(expect: { entries: number; bytes: number }): number {
+  const block = 512;
+  return expect.bytes + expect.entries * (4 * block + TAR_LONG_HEADER_MAX_BYTES) + 4 * block;
+}
+
 /** An absolute path (or file: URL) in quotes: everything up to the closing quote, blanks included. */
 const QUOTED_PATH = /(['"`])(?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])[^'"`]*\1/g;
 /** A file: URL outside quotes. */

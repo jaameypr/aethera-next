@@ -68,14 +68,28 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
 
   const other = await ServerModel.findOne({
     ...(exceptServerId ? { _id: { $ne: new mongoose.Types.ObjectId(exceptServerId) } } : {}),
-    // A server without a host is on the local one (null also matches "not set").
-    host: isLocal(host) ? { $in: [null, LOCAL_HOST_ID] } : host,
-    $or: [{ port: { $in: ports } }, { rconPort: { $in: ports } }],
+    $or: [
+      {
+        // A server without a host is on the local one (null also matches "not set").
+        host: isLocal(host) ? { $in: [null, LOCAL_HOST_ID] } : host,
+        $or: [{ port: { $in: ports } }, { rconPort: { $in: ports } }],
+      },
+      {
+        // One on its way to the host takes its ports there already: the game
+        // port it gets there (its own, or the one picked for the move).
+        "move.to": isLocal(host) ? LOCAL_HOST_ID : host,
+        $or: [
+          { "move.port": { $in: ports } },
+          { "move.port": null, port: { $in: ports } },
+          { rconPort: { $in: ports } },
+        ],
+      },
+    ],
   })
-    .select("port rconPort")
+    .select("port rconPort move")
     .lean();
   if (other) {
-    const port = ports.find((p) => p === other.port || p === other.rconPort) ?? ports[0];
+    const port = ports.find((p) => p === other.port || p === other.rconPort || p === other.move?.port) ?? ports[0];
     return { port, by: "server" };
   }
 

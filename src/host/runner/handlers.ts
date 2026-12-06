@@ -467,6 +467,54 @@ export function createHandlers(ctx: {
       }
     },
 
+    "transfer.markServer": async (a) => {
+      const o = args(a, ["moveId", "server"]);
+      await host.transfer.markServer(o.moveId as string, o.server as never);
+    },
+    "transfer.listServer": async (a) => host.transfer.listServer(args(a, ["server"]).server as never),
+    "transfer.sendServer": async (a) => {
+      const o = args(a, ["server", "transfer"]);
+      const id = transfer(o.transfer);
+      const send = transfers();
+      const folder = await host.transfer.sendServer(o.server as never);
+      // Its size is known only once all of it is sent.
+      await send.send(id, folder.stream, { maxBytes: TRANSFER_MAX_BYTES });
+    },
+    "transfer.receiveServer": async (a) => {
+      const o = args(a, ["moveId", "expect", "transfer"]);
+      const id = transfer(o.transfer);
+      // The guard lets no more through than a tar of what is expected can be.
+      return receiving(id, { maxBytes: TRANSFER_MAX_BYTES }, (stream) =>
+        host.transfer.receiveServer(o.moveId as string, stream, { expect: o.expect as never }),
+      );
+    },
+    "transfer.listReceived": async (a) => host.transfer.listReceived(args(a, ["moveId"]).moveId as string),
+    "transfer.placeReceived": async (a) => {
+      const o = args(a, ["moveId", "server"]);
+      return host.transfer.placeReceived(o.moveId as string, o.server as never);
+    },
+    "transfer.withdrawPlaced": async (a) => {
+      const o = args(a, ["moveId", "server"]);
+      await host.transfer.withdrawPlaced(o.moveId as string, o.server as never);
+    },
+    "transfer.discardReceived": async (a) => {
+      await host.transfer.discardReceived(args(a, ["moveId"]).moveId as string);
+    },
+    "transfer.setAside": async (a) => {
+      const o = args(a, ["moveId", "folder"]);
+      await host.transfer.setAside(o.moveId as string, o.folder as string);
+    },
+    "transfer.restoreAside": async (a) => {
+      const o = args(a, ["moveId", "folder"]);
+      await host.transfer.restoreAside(o.moveId as string, o.folder as string);
+    },
+    "transfer.asideSize": async (a) => host.transfer.asideSize(args(a, ["moveId"]).moveId as string),
+    "transfer.removeAside": async (a) => {
+      await host.transfer.removeAside(args(a, ["moveId"]).moveId as string);
+    },
+    "transfer.checksumArchive": async (a) =>
+      host.transfer.checksumArchive(args(a, ["location"]).location as string),
+
     "addons.list": async (a) => {
       const o = args(a, ["server", "kind"]);
       return (await host.addons.list(o.server as never, o.kind as never)).slice(0, ADDONS_MAX);

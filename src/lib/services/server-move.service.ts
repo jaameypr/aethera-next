@@ -1,0 +1,1990 @@
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import mongoose from "mongoose";
+import { connectDB } from "@/lib/db/connection";
+import { BackupModel } from "@/lib/db/models/backup";
+import { HostEmptyRunModel } from "@/lib/db/models/host-empty-run";
+import { NodeModel } from "@/lib/db/models/node";
+import { ServerModel, type IServer } from "@/lib/db/models/server";
+import {
+  MOVES_IN_FLIGHT,
+  MOVES_PER_NODE,
+  ServerMoveModel,
+  type IMoveBackup,
+  type IServerMove,
+  type MoveCleanup,
+  type MoveStep,
+} from "@/lib/db/models/server-move";
+import { HttpError, badRequest, notFound, publicErrorMessage } from "@/lib/api/errors";
+import { HostError, isHostError } from "@/host/errors";
+import type { FolderListing, Host, ServerRef, TransferFor } from "@/host/types";
+import {
+  getLocalHost,
+  hostFor,
+  isLocalHost,
+  LOCAL_HOST_ID,
+  onHost,
+  placeLocation,
+  recordPath,
+} from "@/lib/hosts";
+import { isOnline, onNodeConnected } from "@/lib/nodes/presence";
+import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
+import { syncAutonomy } from "@/lib/nodes/alone";
+import { assertPortsFree } from "@/lib/services/port-check.service";
+import { assertMoveNamesFree, withServerNamesLock } from "@/lib/services/server-folders.service";
+import { resolveProjectRole, assertProjectAdmin } from "@/lib/services/project-access";
+import { checkPermission } from "@/lib/services/permission-check";
+import { logAction } from "@/lib/services/project.service";
+import { startForMove, stopForMove } from "@/lib/services/server.service";
+import { writesSettled } from "@/lib/services/server-move-gate";
+import { syncServerStatus } from "@/lib/docker/status-sync";
+import type { MoveHostView, MoveView } from "@/lib/moves/types";
+
+/**
+ * Moving a server to another host (design 6.7).
+ *
+ * The ten steps run from a record (ServerMove) that is written before each
+ * step, so a restart of the panel finds where a move was:
+ *
+ *   1. the server is marked (server-move-gate refuses the user's actions)
+ *   2. a running server is stopped the normal way, and that it ran is kept
+ *   3. the source lists the folder with sizes and checksums
+ *   4. it is sent through the panel into a folder of the move on the target
+ *   5. the target lists what it got; any difference fails the move
+ *   6. the same for each backup archive on the source
+ *   7. the record is switched: the server's host (the one write the rest
+ *      depends on), then each backup's host and path, rolled forward from
+ *      the move's record if the panel stops in between (no transactions on
+ *      a single MongoDB)
+ *   8. the folder is put in place on the target; the source's container went
+ *      with the stop; the source's folder and archives stay
+ *   9. a server that ran is started on the target and must report running;
+ *      if it does not, it goes back to the source and is started there
+ *  10. only a user's confirmation removes what is left on the source
+ *
+ * Nothing on the source is removed before step 10. The source's folder is
+ * set aside (".aethera-left-<move id>") once the server runs on the target,
+ * and only that folder, and archives no record refers to, are removed on a
+ * confirmation. Before it is listed, the folder gets the move's marker
+ * (".aethera-move"), which goes with the copy: a host sets a folder aside
+ * only when it carries the marker of that move, so a cleanup that waited
+ * for a host never acts on a folder that became another server's.
+ *
+ * A move waits for its turn first (at most MOVES_PER_NODE per node copy at
+ * a time), with the server still running. Past the switch it never goes
+ * back for a host that is away: it waits until the host is back. Going back
+ * after the folder was put in place sets the target's folder aside too, for
+ * the same confirmation.
+ */
+
+// ---------------------------------------------------------------------------
+// Timing and state of this process
+// ---------------------------------------------------------------------------
+
+export const moveTiming = {
+  /** How long a server may take to report running on the target. */
+  startTimeoutMs: Number(process.env.AETHERA_MOVE_START_TIMEOUT_MS) || 10 * 60_000,
+  startPollMs: 2_000,
+  /** How often what waits for a host is tried again while one is away. */
+  retryMs: 60_000,
+  /** How often a move that waits for its turn looks again. */
+  queuePollMs: 1_000,
+  /** How long a move waits for changes to the server's files that began before its mark. */
+  writesWaitMs: 10 * 60_000,
+};
+
+/** What a Minecraft server logs once it is up. */
+const READY_LINE = /\bDone \(\d+(?:[.,]\d+)?s\)!/;
+const LOG_LINES_KEPT = 30;
+export const WARN_SECONDS_MAX = 300;
+
+const ACTIVE = ["moving", "reverting", "confirming"] as const;
+/** Before the switch: a failure leaves the server where it was. */
+const PRE_SWITCH: readonly MoveStep[] = ["queued", "marked", "stopping", "listing", "copying", "verifying", "backups"];
+/** Steps in which a move holds a slot on its nodes (MOVES_PER_NODE). */
+const HOLDS_SLOT: readonly MoveStep[] = ["marked", "stopping", "listing", "copying", "verifying", "backups"];
+/** Cleanups that keep the server marked: it must not be started meanwhile. */
+const HOLDS_MARK: readonly MoveCleanup[] = ["restartOnSource", "removeTargetContainer"];
+
+const PANEL_WORK: TransferFor = { panelWork: true };
+
+declare global {
+  var aetheraMoves:
+    | {
+        driver: string;
+        driving: Map<string, Promise<void>>;
+        watching: boolean;
+        timer: ReturnType<typeof setTimeout> | null;
+        settling: Promise<boolean> | null;
+        /** Who takes a slot next is decided one move at a time. */
+        slots: Promise<unknown>;
+      }
+    | undefined;
+}
+
+function moves() {
+  return (globalThis.aetheraMoves ??= {
+    driver: randomUUID(),
+    driving: new Map(),
+    watching: false,
+    timer: null,
+    settling: null,
+    slots: Promise.resolve(),
+  });
+}
+
+/** For tests: until the move this process drives now has stopped (at once if none). */
+export function movesDriven(moveId: string): Promise<void> {
+  return moves().driving.get(moveId) ?? Promise.resolve();
+}
+
+/** For tests: as after a restart of the panel, the moves this process drove are another's. */
+export function forgetMoveDriver(): void {
+  const s = moves();
+  s.driver = randomUUID();
+  s.driving.clear();
+}
+
+/** Another process took the move over: this one stops driving it, silently. */
+class Abandoned extends Error {}
+
+/** Why a move failed, in words for its page (not a fault of the panel's code). */
+export const MOVE_FAILED = "MOVE_FAILED";
+
+/** Why a move failed: a code the page translates, with what it needs. */
+class MoveError extends HttpError {
+  constructor(
+    statusCode: number,
+    message: string,
+    code: string,
+    readonly params?: Record<string, string | number>,
+  ) {
+    super(statusCode, message, code);
+  }
+}
+
+function moveFailure(message: string, code = MOVE_FAILED, params?: Record<string, string | number>): MoveError {
+  return new MoveError(409, message, code, params);
+}
+
+/** A start on the target that did not come up, with what it logged. */
+class StartFailed extends MoveError {
+  constructor(
+    message: string,
+    readonly lines: string[] = [],
+    code: "MOVE_START_FAILED" | "MOVE_NOT_READY" = "MOVE_START_FAILED",
+  ) {
+    super(409, message, code);
+  }
+}
+
+/** How a host says a folder does not carry the move's marker (host/local/transfer). */
+export const NOT_THE_MOVES_FOLDER_TEXT = "The folder is not this move's";
+
+/** The codes a move's failure is told by (MoveView.errorCode). */
+const MOVE_CODES = new Set([
+  "PANEL_RESTARTED",
+  "SERVER_GONE",
+  "MOVE_UNCOPYABLE",
+  "NOT_ENOUGH_DISK",
+  "MOVE_VERIFY_FAILED",
+  "MOVE_FOREIGN_OWNER",
+  "BACKUP_VERIFY_FAILED",
+  "BACKUP_RUNNING",
+  "MOVE_START_FAILED",
+  "MOVE_NOT_READY",
+  "MOVE_MARK_LOST",
+  "MOVE_SWITCH_FAILED",
+  "HOST_UNREACHABLE",
+  "TARGET_REVOKED",
+  "NOT_THE_MOVES_FOLDER",
+  "MOVE_GIVEN_UP",
+  "REVERT_NOT_STARTED",
+  "MOVE_HOST_ERROR",
+  MOVE_FAILED,
+]);
+
+export interface MoveFailure {
+  /** In English, as the host or the panel said it. */
+  error: string;
+  errorCode: string;
+  errorParams: Record<string, string | number> | null;
+}
+
+/** What a failure is called on the move's page. */
+export function failureOf(err: unknown): MoveFailure {
+  const error = messageOf(err);
+  if (err instanceof MoveError) return { error, errorCode: err.code ?? MOVE_FAILED, errorParams: err.params ?? null };
+  if (err instanceof HttpError && err.code && MOVE_CODES.has(err.code)) {
+    return { error, errorCode: err.code, errorParams: null };
+  }
+  if (isHostError(err)) {
+    if (err.code === "HOST_UNREACHABLE") return { error, errorCode: "HOST_UNREACHABLE", errorParams: null };
+    if (err.code === "REFUSED" && err.message.startsWith(NOT_THE_MOVES_FOLDER_TEXT)) {
+      return { error, errorCode: "NOT_THE_MOVES_FOLDER", errorParams: null };
+    }
+    return { error, errorCode: "MOVE_HOST_ERROR", errorParams: null };
+  }
+  return { error, errorCode: MOVE_FAILED, errorParams: null };
+}
+
+// ---------------------------------------------------------------------------
+// Hosts
+// ---------------------------------------------------------------------------
+
+function hostOf(id: string): Host {
+  return hostFor(id === LOCAL_HOST_ID ? null : { host: id });
+}
+
+function reachable(id: string): boolean {
+  return id === LOCAL_HOST_ID || isOnline(id);
+}
+
+function hostIdOf(record: { host?: string | null }): string {
+  return isLocalHost(record) ? LOCAL_HOST_ID : (record.host as string);
+}
+
+/** A node that was revoked: it holds nothing of the panel's any more. */
+async function hostRevoked(id: string): Promise<boolean> {
+  return id !== LOCAL_HOST_ID && (await isRemovedNode(id));
+}
+
+function assertReachable(id: string): void {
+  if (!reachable(id)) throw new HostError("HOST_UNREACHABLE", "The host cannot be reached right now");
+}
+
+/** The server's folder on the target: always named the new way. */
+function targetFolder(move: Pick<IServerMove, "projectKey" | "identifier">): string {
+  return `${move.projectKey}-${move.identifier}`;
+}
+
+/**
+ * Whether a backup record refers to an archive on a host, as its place or
+ * as one of its copies: such an archive is never removed.
+ */
+export async function archiveReferenced(hostId: string, recordPath: string): Promise<boolean> {
+  const local = hostId === LOCAL_HOST_ID;
+  return !!(await BackupModel.exists({
+    $or: [
+      { ...onHost(hostId), path: recordPath },
+      { copies: { $elemMatch: { host: local ? { $in: [null, LOCAL_HOST_ID] } : hostId, path: recordPath } } },
+    ],
+  }));
+}
+
+/** The update that puts a record (server or backup) on a host. */
+function toHost(id: string, more: { set?: Record<string, unknown>; unset?: Record<string, 1> } = {}) {
+  const set = { ...(id === LOCAL_HOST_ID ? {} : { host: id }), ...more.set };
+  const unset = { ...(id === LOCAL_HOST_ID ? { host: 1 as const } : {}), ...more.unset };
+  return {
+    ...(Object.keys(set).length ? { $set: set } : {}),
+    ...(Object.keys(unset).length ? { $unset: unset } : {}),
+  };
+}
+
+function unreachable(err: unknown): boolean {
+  return isHostError(err) && err.code === "HOST_UNREACHABLE";
+}
+
+function notThere(err: unknown): boolean {
+  return isHostError(err) && err.code === "NOT_FOUND";
+}
+
+function messageOf(err: unknown): string {
+  return publicErrorMessage(err, "The move failed");
+}
+
+function refOf(move: IServerMove): ServerRef {
+  return { id: move.serverId.toString(), projectKey: move.projectKey, identifier: move.identifier };
+}
+
+function normaliseHost(value: unknown): string {
+  if (value === LOCAL_HOST_ID) return LOCAL_HOST_ID;
+  if (typeof value === "string" && /^[a-f0-9]{24}$/.test(value)) return value;
+  throw badRequest("Not a host");
+}
+
+async function hostName(id: string): Promise<string> {
+  if (id === LOCAL_HOST_ID) return LOCAL_HOST_ID;
+  const node = await NodeModel.findById(id).select("name").lean<{ name?: string }>();
+  return node?.name ?? id;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------------------
+// The record
+// ---------------------------------------------------------------------------
+
+/** Writes to the move, as long as the driver it was read under still drives it. */
+async function save(move: IServerMove, set: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<void> {
+  const result = await ServerMoveModel.updateOne(
+    { _id: move._id, driver: move.driver ?? moves().driver },
+    { $set: set, ...extra },
+  );
+  if (result.matchedCount === 0) throw new Abandoned();
+}
+
+async function clearMark(move: IServerMove): Promise<void> {
+  await ServerModel.updateOne({ _id: move.serverId, "move.id": move._id }, { $unset: { move: 1 } });
+}
+
+async function audit(
+  move: IServerMove,
+  result: "moved" | "failed" | "reverted" | "givenUp",
+  actor: string,
+  error?: string,
+) {
+  const [from, to] = await Promise.all([hostName(move.from), hostName(move.to)]);
+  await logAction(move.projectKey, "SERVER_MOVED", actor, {
+    serverId: move.serverId.toString(),
+    name: move.serverName,
+    // A revert goes the other way.
+    ...(result === "reverted" ? { from: to, to: from, fromId: move.to, toId: move.from } : { from, to, fromId: move.from, toId: move.to }),
+    result,
+    ...(error ? { error } : {}),
+    ...(move.runId ? { runId: move.runId.toString() } : {}),
+  }).catch((err) => console.error("[move] Could not write the audit log:", err));
+}
+
+function syncLater(hostId: string): void {
+  if (hostId === LOCAL_HOST_ID) return;
+  void syncAutonomy(hostId).catch((err) => console.warn(`[move] Sending node ${hostId} its list failed:`, err));
+}
+
+// ---------------------------------------------------------------------------
+// Starting a move
+// ---------------------------------------------------------------------------
+
+export interface MoveOptions {
+  /** Seconds of chat warning before the stop; 0: none. */
+  warnSeconds?: number;
+  /** The run of "empty this host" it is part of. */
+  runId?: mongoose.Types.ObjectId;
+  /** Another game port on the target, for one whose own port is taken there. */
+  port?: number;
+}
+
+function assertGamePort(port: unknown): asserts port is number | undefined {
+  if (port === undefined) return;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+}
+
+/** Moves whose copy left behind waits for a confirmation. */
+const AWAITING = { $or: [{ state: { $in: ["moved", "reverted"] } }, { state: "failed", asideOnTarget: true }] };
+
+/** Whether a move's copy left behind waits for a confirmation. */
+export function awaitsConfirmation(move: Pick<IServerMove, "state" | "asideOnTarget">): boolean {
+  return move.state === "moved" || move.state === "reverted" || (move.state === "failed" && move.asideOnTarget);
+}
+
+/** Whether the server has a move that is not over: under way, waiting for a confirmation, or owing a cleanup. */
+async function openMoveOf(serverId: mongoose.Types.ObjectId): Promise<IServerMove | null> {
+  return ServerMoveModel.findOne({
+    serverId,
+    $or: [{ state: { $in: [...ACTIVE] } }, ...AWAITING.$or, { pending: { $ne: [] } }],
+  }).lean<IServerMove>();
+}
+
+export const MOVE_PENDING = "MOVE_PENDING";
+export const MOVE_SAME_HOST = "MOVE_SAME_HOST";
+export const NOT_ENOUGH_DISK = "NOT_ENOUGH_DISK";
+export const MOVE_VERIFY_FAILED = "MOVE_VERIFY_FAILED";
+
+/**
+ * Checks what a move needs, marks the server and starts the move in the
+ * background. `done` ends when the move did (moved or failed). Permissions
+ * are the caller's business (requestMove, host-empty.service).
+ */
+export async function beginMove(
+  serverId: string,
+  to: string,
+  userId: string,
+  options: MoveOptions = {},
+): Promise<{ move: IServerMove; done: Promise<void> }> {
+  await connectDB();
+  const warnSeconds = options.warnSeconds ?? 0;
+  if (!Number.isInteger(warnSeconds) || warnSeconds < 0 || warnSeconds > WARN_SECONDS_MAX) {
+    throw badRequest(`The chat warning must be 0 to ${WARN_SECONDS_MAX} seconds`);
+  }
+  const target = normaliseHost(to);
+  assertGamePort(options.port);
+  const server = await ServerModel.findById(serverId).lean<IServer>();
+  if (!server) throw notFound("Server not found");
+  // Its own port is no other port.
+  const port = options.port !== undefined && options.port !== server.port ? options.port : undefined;
+  if (port !== undefined && port === server.rconPort) {
+    throw badRequest("The game port cannot be the server's RCON port");
+  }
+  const from = hostIdOf(server);
+  if (from === target) throw new HttpError(400, "The server is on that host already", MOVE_SAME_HOST);
+  if (target !== LOCAL_HOST_ID && (await isRemovedNode(target))) throw badRequest("No such node");
+  for (const id of [from, target]) {
+    if (!reachable(id)) {
+      throw new HttpError(503, "Both hosts must be reachable to move a server", "HOST_UNREACHABLE");
+    }
+  }
+  if (await openMoveOf(server._id)) {
+    throw new HttpError(
+      409,
+      "An earlier move of this server is not over: confirm it, go back, or wait for its cleanup",
+      MOVE_PENDING,
+    );
+  }
+  if (await BackupModel.exists({ serverId: server._id, status: { $in: ["pending", "in_progress"] } })) {
+    throw new HttpError(409, "A backup of the server is being made; try again when it has ended", "BACKUP_RUNNING");
+  }
+
+  const move = await withServerNamesLock(target, async () => {
+    // Its ports and folder name on the target: free now, and kept for it by
+    // its mark until it is there (port-check, server-folders).
+    await assertPortsFree({
+      ports: [port ?? server.port, server.rconPort].filter((p): p is number => typeof p === "number"),
+      host: target,
+      exceptServerId: serverId,
+    });
+    await assertMoveNamesFree(server, target);
+
+    const created = await ServerMoveModel.create({
+      serverId: server._id,
+      projectKey: server.projectKey,
+      identifier: server.identifier,
+      serverName: server.name,
+      from,
+      to: target,
+      startedBy: userId,
+      ...(options.runId ? { runId: options.runId } : {}),
+      ...(port !== undefined ? { port, previousPort: server.port } : {}),
+      state: "moving",
+      // It waits for its turn first, the server still running (MOVES_PER_NODE).
+      step: "queued",
+      driver: moves().driver,
+      warnSeconds,
+    });
+    const marked = await ServerModel.updateOne(
+      {
+        _id: server._id,
+        move: null,
+        restoringSince: null,
+        status: { $in: ["running", "stopped", "error"] },
+        ...onHost(from),
+      },
+      { $set: { move: { id: created._id, to: target, since: new Date(), ...(port !== undefined ? { port } : {}) } } },
+    );
+    if (marked.modifiedCount === 0) {
+      await ServerMoveModel.deleteOne({ _id: created._id });
+      throw new HttpError(
+        409,
+        "The server cannot be moved right now: it is starting, stopping, being restored or moved",
+        "SERVER_BUSY",
+      );
+    }
+    return created;
+  });
+
+  // Its node must not start it on its own any more (alone.ts).
+  syncLater(from);
+  const done = drive(move._id.toString());
+  return { move, done };
+}
+
+/**
+ * A user's move of one server (design 6.10): the project's owner or an
+ * admin, onto a host open to the project and online.
+ */
+export async function requestMove(
+  serverId: string,
+  to: unknown,
+  userId: string,
+  options: { warnSeconds?: unknown; port?: unknown } = {},
+): Promise<MoveView> {
+  await connectDB();
+  const server = await ServerModel.findById(serverId).select("projectKey").lean<IServer>();
+  if (!server) throw notFound("Server not found");
+  await assertProjectAdmin(server.projectKey, userId);
+  const target = normaliseHost(to);
+  const warn = options.warnSeconds ?? 0;
+  if (typeof warn !== "number" || !Number.isInteger(warn) || warn < 0 || warn > WARN_SECONDS_MAX) {
+    throw badRequest(`The chat warning must be 0 to ${WARN_SECONDS_MAX} seconds`);
+  }
+  assertGamePort(options.port);
+  if (target !== LOCAL_HOST_ID) await placementFor(server.projectKey, target, { mustBeOnline: true });
+  const { move } = await beginMove(serverId, target, userId, { warnSeconds: warn, port: options.port });
+  return (await viewOf(move._id, userId))!;
+}
+
+// ---------------------------------------------------------------------------
+// Driving a move
+// ---------------------------------------------------------------------------
+
+/** Runs a move's steps in this process until it ends, waits, or another process takes it. */
+export function driveMove(moveId: string): Promise<void> {
+  return drive(moveId);
+}
+
+function drive(moveId: string): Promise<void> {
+  const s = moves();
+  const running = s.driving.get(moveId);
+  if (running) return running;
+  // Who drives: a process that took the move over (a restart) has another id.
+  const me = s.driver;
+  const work = (async () => {
+    for (;;) {
+      const move = await ServerMoveModel.findById(moveId);
+      if (!move || move.driver !== me || s.driver !== me) return;
+      if (!(ACTIVE as readonly string[]).includes(move.state)) return;
+      try {
+        await stepOnce(move);
+        // A host it waited for was there again.
+        if (move.waitingFor) await ServerMoveModel.updateOne({ _id: move._id, driver: me }, { $unset: { waitingFor: 1 } });
+        // A step of going back that failed before worked now: its reason is gone.
+        if (move.error && move.state === "reverting") {
+          await ServerMoveModel.updateOne(
+            { _id: move._id, driver: me, state: "reverting" },
+            { $unset: { error: 1, errorCode: 1, errorParams: 1 } },
+          );
+        }
+      } catch (err) {
+        if (err instanceof Abandoned) return;
+        const stop = await onFailure(moveId, err, me).catch((failure) => {
+          if (!(failure instanceof Abandoned)) console.error(`[move] ${moveId}: handling a failure failed:`, failure);
+          return true;
+        });
+        if (stop) return;
+      }
+    }
+  })().finally(() => {
+    if (s.driving.get(moveId) === work) s.driving.delete(moveId);
+  });
+  s.driving.set(moveId, work);
+  return work;
+}
+
+async function stepOnce(move: IServerMove): Promise<void> {
+  if (move.state === "confirming") return removeLeftCopy(move);
+  if (move.state === "reverting") return revertStep(move);
+  switch (move.step) {
+    case "queued":
+      return stepQueue(move);
+    case "marked":
+    case "stopping":
+      return stepStop(move);
+    case "listing":
+      return stepList(move);
+    case "copying":
+      return stepCopy(move);
+    case "verifying":
+      return stepVerify(move);
+    case "backups":
+      return stepBackups(move);
+    case "switching":
+      return stepSwitch(move);
+    case "switched":
+      return stepPlace(move);
+    case "placed":
+      return stepStart(move);
+    case "starting":
+      return stepStarted(move);
+    case "settingAside":
+      return stepSetAside(move);
+    case "returning":
+      return finishReturn(move);
+    default:
+      throw moveFailure(`A move cannot go on from step ${move.step}`);
+  }
+}
+
+function failureFields(failure: MoveFailure): Record<string, unknown> {
+  return { error: failure.error, errorCode: failure.errorCode, errorParams: failure.errorParams };
+}
+
+/** What a failure ends in; true when the move is not to be driven on now. */
+async function onFailure(moveId: string, err: unknown, me: string): Promise<boolean> {
+  const move = await ServerMoveModel.findById(moveId);
+  // Taken over meanwhile: the new driver ends it.
+  if (!move || move.driver !== me) return true;
+  console.warn(`[move] ${moveId} (${move.serverName}, step ${move.step}):`, messageOf(err));
+  if (move.state === "reverting" || move.state === "confirming") {
+    // Half of a revert or a confirmation is no state to stop in: it is tried
+    // again when the hosts can be reached (settleMoves), or given up by an admin.
+    await save(move, failureFields(failureOf(err)));
+    scheduleSettle();
+    return true;
+  }
+  if (move.state !== "moving") return true;
+  if (PRE_SWITCH.includes(move.step) || (move.step === "switching" && !(await switched(move)))) {
+    await failBeforeSwitch(move, err);
+    return true;
+  }
+  if (move.step === "returning") {
+    await save(move, failureFields(failureOf(err)));
+    scheduleSettle();
+    return true;
+  }
+  // Past the switch the server's record is on the target. A target that was
+  // revoked is no place to wait for: everything goes back to the source.
+  if (await hostRevoked(move.to)) {
+    await returnToSource(move, moveFailure("The target node was revoked; the move went back to the source", "TARGET_REVOKED"));
+    return true;
+  }
+  if (move.step === "settingAside" || move.step === "done") {
+    // The server runs on the target: the last step is tried again, never
+    // undone (it sets the source's folder aside, which is idempotent).
+    scheduleSettle();
+    return true;
+  }
+  if (unreachable(err) || !reachable(move.to)) {
+    // A target that is away is waited for: the move goes on when it is back.
+    await save(move, { waitingFor: move.to });
+    scheduleSettle();
+    return true;
+  }
+  await returnToSource(move, err);
+  return true;
+}
+
+async function switched(move: IServerMove): Promise<boolean> {
+  const server = await ServerModel.findById(move.serverId).select("host").lean();
+  return !!server && hostIdOf(server) === move.to;
+}
+
+// --- its turn ----------------------------------------------------------------
+
+function withSlotLock<T>(work: () => Promise<T>): Promise<T> {
+  const s = moves();
+  const result = s.slots.then(work, work);
+  s.slots = result.catch(() => {});
+  return result;
+}
+
+/**
+ * Whether a move may copy now: fewer than MOVES_PER_NODE moves copy on each
+ * of its nodes, and no move that waits longer on one of them is before it.
+ * The panel's own machine takes no slot.
+ */
+async function mayCopyNow(move: IServerMove): Promise<boolean> {
+  const nodes = [...new Set([move.from, move.to])].filter((h) => h !== LOCAL_HOST_ID);
+  if (!nodes.length) return true;
+  const onNodes = { $or: [{ from: { $in: nodes } }, { to: { $in: nodes } }] };
+  const copying = await ServerMoveModel.find({
+    _id: { $ne: move._id },
+    state: "moving",
+    step: { $in: HOLDS_SLOT },
+    ...onNodes,
+  })
+    .select("from to")
+    .lean<Pick<IServerMove, "from" | "to">[]>();
+  if (nodes.some((n) => copying.filter((m) => m.from === n || m.to === n).length >= MOVES_PER_NODE)) return false;
+  const before = await ServerMoveModel.exists({
+    _id: { $ne: move._id },
+    state: "moving",
+    step: "queued",
+    $and: [
+      onNodes,
+      { $or: [{ createdAt: { $lt: move.createdAt } }, { createdAt: move.createdAt, _id: { $lt: move._id } }] },
+    ],
+  });
+  return !before;
+}
+
+async function stepQueue(move: IServerMove): Promise<void> {
+  const go = await withSlotLock(async () => {
+    if (!(await mayCopyNow(move))) return false;
+    await save(move, { step: "marked" });
+    return true;
+  });
+  if (!go) await sleep(moveTiming.queuePollMs);
+}
+
+// --- 1, 2: stop ------------------------------------------------------------
+
+function warnLine(seconds: number): string {
+  return (
+    `say [Aethera] This server moves to another machine in ${seconds} s and is back shortly. ` +
+    `/ Dieser Server zieht in ${seconds} s auf einen anderen Rechner um und ist gleich wieder da.`
+  );
+}
+
+async function stepStop(move: IServerMove): Promise<void> {
+  const server = await ServerModel.findById(move.serverId).lean<IServer>();
+  if (!server) throw moveFailure("The server is gone", "SERVER_GONE");
+  const running =
+    move.step === "marked" ? server.status === "running" || server.status === "starting" : move.wasRunning;
+  // Kept before the stop: a panel that stops in the middle of it still
+  // knows to start the server again.
+  if (move.step === "marked") await save(move, { step: "stopping", wasRunning: running, stoppedByMove: running });
+  if (running && move.warnSeconds > 0 && server.containerId) {
+    await hostOf(move.from)
+      .containers.sendLine(server.containerId, warnLine(move.warnSeconds))
+      .catch((err) => console.warn(`[move] The chat warning did not get through:`, messageOf(err)));
+    await sleep(move.warnSeconds * 1000);
+  }
+  await stopForMove(move.serverId.toString(), move._id.toString(), move.startedBy.toString());
+  await save(move, { step: "listing" });
+}
+
+// --- 3: list ---------------------------------------------------------------
+
+function receiveMargin(bytes: number): number {
+  return Math.max(256 * 1024 * 1024, Math.ceil(bytes * 0.05));
+}
+
+const GIB = 1024 * 1024 * 1024;
+
+async function assertRoom(move: IServerMove, folderBytes: number, archiveBytes: number): Promise<void> {
+  const capacity = await hostOf(move.to)
+    .system.capacity()
+    .catch(() => null);
+  const data = capacity?.disk.data;
+  const backup = capacity?.disk.backup;
+  // A backup folder whose disk could not be measured counts on the data disk.
+  const sameDisk = !!data && (!backup || (data.total === backup.total && data.free === backup.free));
+  const short = (free: number, needed: number) => needed > free;
+  const folderNeeds = folderBytes + receiveMargin(folderBytes);
+  const archivesNeed = archiveBytes ? archiveBytes + receiveMargin(archiveBytes) : 0;
+  if (
+    (data && short(data.free, sameDisk ? folderNeeds + archivesNeed : folderNeeds)) ||
+    (backup && !sameDisk && archivesNeed && short(backup.free, archivesNeed))
+  ) {
+    const needed = (folderNeeds + archivesNeed) / GIB;
+    throw new MoveError(
+      409,
+      `Not enough free disk on the target: about ${needed.toFixed(1)} GiB are needed for the server and its backups`,
+      NOT_ENOUGH_DISK,
+      { gib: Number(needed.toFixed(1)) },
+    );
+  }
+}
+
+/** A file name not given to another archive of the same move: "-2", "-3", … before its extension. */
+function uniqueName(name: string, taken: Set<string>): string {
+  let candidate = name;
+  const dot = name.indexOf(".", 1);
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  for (let n = 2; taken.has(candidate); n++) candidate = `${stem}-${n}${ext}`;
+  taken.add(candidate);
+  return candidate;
+}
+
+/** The server's archives on the source, and where each goes on the target. */
+async function planBackups(move: IServerMove): Promise<IMoveBackup[]> {
+  const records = await BackupModel.find({ serverId: move.serverId }).sort({ createdAt: 1 }).lean();
+  if (records.some((b) => b.status === "pending" || b.status === "in_progress")) {
+    throw new HttpError(409, "A backup of the server is being made; try again when it has ended", "BACKUP_RUNNING");
+  }
+  const taken = new Set<string>();
+  const planned: IMoveBackup[] = [];
+  for (const backup of records) {
+    if (backup.status !== "completed" || hostIdOf(backup) !== move.from) continue;
+    let location: string;
+    try {
+      location = placeLocation(move.from, backup.path);
+    } catch {
+      // A record whose file is not in the backup folder: nothing reads it
+      // (backup.service reports those once); it stays as it is.
+      continue;
+    }
+    const name = uniqueName(path.posix.basename(location), taken);
+    planned.push({
+      backupId: backup._id,
+      fromHost: move.from,
+      fromPath: backup.path,
+      toHost: move.to,
+      toPath: recordPath(move.to, `${move.serverId.toString()}/${name}`),
+      size: backup.size,
+      copied: false,
+    });
+  }
+  return planned;
+}
+
+async function stepList(move: IServerMove): Promise<void> {
+  const ref = refOf(move);
+  // A change to its files that began before the mark ends first, and is in the copy.
+  if (!(await writesSettled(move.serverId.toString(), moveTiming.writesWaitMs))) {
+    throw moveFailure("A change to the server's files did not end; try again later");
+  }
+  // The node's folder is always named the new way; the panel's machine may
+  // still have one of the older naming, which it says itself.
+  const sourceFolder =
+    move.from === LOCAL_HOST_ID
+      ? (await getLocalHost().serverDir.locate(ref)).folder
+      : `${move.projectKey}-${move.identifier}`;
+  const source = hostOf(move.from);
+  // From here on the folder is the move's: a host sets it aside, or takes it
+  // out on the target, only while it carries this marker.
+  await source.transfer.markServer(move._id.toString(), ref);
+  const listing = await source.transfer.listServer(ref);
+  if (listing.others > 0) {
+    throw new MoveError(
+      409,
+      `The server's folder holds ${listing.others} entries that are neither files, folders nor links ` +
+        "(sockets, pipes or devices); they cannot be copied. Remove them and try again.",
+      "MOVE_UNCOPYABLE",
+      { count: listing.others },
+    );
+  }
+  const backups = await planBackups(move);
+  await assertRoom(
+    move,
+    listing.bytes,
+    backups.reduce((sum, b) => sum + (b.size ?? 0), 0),
+  );
+  await save(move, {
+    step: "copying",
+    sourceFolder,
+    listing: {
+      digest: listing.digest,
+      files: listing.files,
+      folders: listing.folders,
+      links: listing.links,
+      bytes: listing.bytes,
+      parts: listing.parts,
+    },
+    backups,
+  });
+}
+
+// --- 4, 5: copy and compare ------------------------------------------------
+
+async function stepCopy(move: IServerMove): Promise<void> {
+  const listing = move.listing!;
+  const sent = await hostOf(move.from).transfer.sendServer(refOf(move), PANEL_WORK);
+  try {
+    await hostOf(move.to).transfer.receiveServer(move._id.toString(), sent.stream, {
+      expect: { entries: listing.files + listing.folders + listing.links, bytes: listing.bytes },
+      by: PANEL_WORK,
+    });
+  } catch (err) {
+    await sent.stream.cancel().catch(() => {});
+    throw err;
+  }
+  await save(move, { step: "verifying" });
+}
+
+/** What differs between the source's listing and the target's, in words; null when nothing does. */
+export function listingDifference(
+  want: Pick<FolderListing, "digest" | "files" | "folders" | "links" | "bytes" | "parts">,
+  got: FolderListing,
+): string | null {
+  if (
+    want.digest === got.digest &&
+    want.files === got.files &&
+    want.folders === got.folders &&
+    want.links === got.links &&
+    want.bytes === got.bytes
+  ) {
+    return null;
+  }
+  const theirs = new Map(got.parts.map((p) => [p.name, p.digest]));
+  const ours = new Map(want.parts.map((p) => [p.name, p.digest]));
+  const differing = [
+    ...want.parts.filter((p) => theirs.get(p.name) !== p.digest).map((p) => p.name),
+    ...got.parts.filter((p) => !ours.has(p.name)).map((p) => p.name),
+  ];
+  const counts =
+    `${want.files} files, ${want.folders} folders, ${want.links} links, ${want.bytes} bytes on the source; ` +
+    `${got.files}, ${got.folders}, ${got.links}, ${got.bytes} on the target`;
+  return differing.length
+    ? `${counts}; differing: ${differing.slice(0, 10).join(", ")}${differing.length > 10 ? ", …" : ""}`
+    : counts;
+}
+
+async function stepVerify(move: IServerMove): Promise<void> {
+  const got = await hostOf(move.to).transfer.listReceived(move._id.toString());
+  const difference = listingDifference(move.listing!, got);
+  if (difference) {
+    throw new HttpError(409, `The copy on the target is not the same as the source: ${difference}`, MOVE_VERIFY_FAILED);
+  }
+  if (got.foreign) {
+    throw new MoveError(
+      409,
+      `${got.foreign} entries of the copy on the target do not belong to the game's user (1000:1000)`,
+      "MOVE_FOREIGN_OWNER",
+      { count: got.foreign },
+    );
+  }
+  await save(move, { step: "backups" });
+}
+
+// --- 6: backups --------------------------------------------------------------
+
+async function stepBackups(move: IServerMove): Promise<void> {
+  const source = hostOf(move.from);
+  const target = hostOf(move.to);
+  for (const [i, backup] of move.backups.entries()) {
+    if (backup.copied) continue;
+    const from = placeLocation(backup.fromHost, backup.fromPath);
+    const to = placeLocation(backup.toHost, backup.toPath);
+    const sum = await source.transfer.checksumArchive(from);
+    // Kept before the copy: a copy that arrived but was not marked can be
+    // known by it later, and removed (removeCopies).
+    await save(move, { [`backups.${i}.size`]: sum.size, [`backups.${i}.sha256`]: sum.sha256 });
+    const opened = await source.backups.open(from, PANEL_WORK);
+    try {
+      await target.backups.receive(to, opened.stream, { size: opened.size, by: PANEL_WORK });
+    } catch (err) {
+      await opened.stream.cancel().catch(() => {});
+      throw err;
+    }
+    const got = await target.transfer.checksumArchive(to);
+    if (got.sha256 !== sum.sha256 || got.size !== sum.size) {
+      // What just arrived is the move's own: receive never writes over an archive.
+      await target.backups.remove(to).catch(() => {});
+      throw new MoveError(
+        409,
+        `The copy of the backup ${path.posix.basename(from)} on the target is not the same as the source`,
+        "BACKUP_VERIFY_FAILED",
+        { name: path.posix.basename(from) },
+      );
+    }
+    await save(move, { [`backups.${i}.copied`]: true });
+  }
+  await save(move, { step: "switching" });
+}
+
+// --- 7: switch ---------------------------------------------------------------
+
+async function stepSwitch(move: IServerMove): Promise<void> {
+  const server = await ServerModel.findById(move.serverId).select("host move").lean<IServer>();
+  if (!server?.move || !server.move.id.equals(move._id)) {
+    throw moveFailure("The server is no longer marked for this move", "MOVE_MARK_LOST");
+  }
+  if (hostIdOf(server) === move.from) {
+    // The one write everything else follows: from here on the server is on the target.
+    await ServerModel.updateOne(
+      { _id: move.serverId, "move.id": move._id, ...onHost(move.from) },
+      toHost(move.to, { ...(move.port ? { set: { port: move.port } } : {}), unset: { nodeReports: 1 } }),
+    );
+    if (!(await switched(move))) throw moveFailure("The server's record could not be switched", "MOVE_SWITCH_FAILED");
+  }
+  await switchBackups(move, "forward");
+  await save(move, { step: "switched" });
+}
+
+/** Each copied archive's record to the target (or back), as far as it is not there yet. */
+async function switchBackups(move: IServerMove, way: "forward" | "back"): Promise<void> {
+  for (const backup of move.backups) {
+    if (!backup.copied) continue;
+    const [fromHost, fromPath, toHostId, toPath] =
+      way === "forward"
+        ? [backup.fromHost, backup.fromPath, backup.toHost, backup.toPath]
+        : [backup.toHost, backup.toPath, backup.fromHost, backup.fromPath];
+    await BackupModel.updateOne(
+      { _id: backup.backupId, ...onHost(fromHost), path: fromPath },
+      toHost(toHostId, { set: { path: toPath } }),
+    );
+  }
+}
+
+// --- 8: place ----------------------------------------------------------------
+
+async function stepPlace(move: IServerMove): Promise<void> {
+  syncLater(move.from);
+  assertReachable(move.to);
+  const target = hostOf(move.to);
+  try {
+    await target.transfer.placeReceived(move._id.toString(), refOf(move));
+  } catch (err) {
+    // Put in place already, by a panel that stopped before it wrote so down:
+    // the folder there is the move's when it is the same as the source's.
+    if (!notThere(err)) throw err;
+    const there = await target.transfer.listServer(refOf(move)).catch(() => null);
+    if (!there || listingDifference(move.listing!, there)) throw err;
+  }
+  await save(move, { step: "placed", placed: true });
+}
+
+// --- 9: start on the target ------------------------------------------------
+
+async function lastLines(host: Host, containerId: string): Promise<string[]> {
+  try {
+    return (await host.containers.tailLogs(containerId, LOG_LINES_KEPT)).map((l) => l.message);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Waits until the server logs that it is up, as long as its container runs.
+ * A host that goes away meanwhile is no failed start: that is waited for.
+ */
+async function waitUntilReady(hostId: string, containerId: string): Promise<{ ok: boolean; lines: string[] }> {
+  const host = hostOf(hostId);
+  const end = Date.now() + moveTiming.startTimeoutMs;
+  for (;;) {
+    assertReachable(hostId);
+    let seen: Awaited<ReturnType<Host["containers"]["inspect"]>>;
+    try {
+      seen = await host.containers.inspect(containerId);
+    } catch (err) {
+      if (unreachable(err)) throw err;
+      seen = null;
+    }
+    const lines = await host.containers.tailLogs(containerId, 200).catch(() => []);
+    if (lines.some((l) => READY_LINE.test(l.message))) return { ok: true, lines: [] };
+    if (!seen?.state?.running || seen.state.status === "restarting" || Date.now() > end) {
+      return { ok: false, lines: lines.slice(-LOG_LINES_KEPT).map((l) => l.message) };
+    }
+    await sleep(moveTiming.startPollMs);
+  }
+}
+
+async function stepStart(move: IServerMove): Promise<void> {
+  if (!move.wasRunning) {
+    await save(move, { step: "settingAside" });
+    return;
+  }
+  assertReachable(move.to);
+  await save(move, { step: "starting", startedOnTarget: true });
+  await startOnTarget(move);
+}
+
+async function startOnTarget(move: IServerMove): Promise<void> {
+  let containerId: string;
+  try {
+    ({ containerId } = await startForMove(move.serverId.toString(), move._id.toString(), move.startedBy.toString()));
+  } catch (err) {
+    if (unreachable(err)) throw err;
+    const server = await ServerModel.findById(move.serverId).select("containerId").lean();
+    throw new StartFailed(
+      `The server could not be started on the target: ${messageOf(err)}`,
+      server?.containerId ? await lastLines(hostOf(move.to), server.containerId) : [],
+    );
+  }
+  const ready = await waitUntilReady(move.to, containerId);
+  if (!ready.ok) throw new StartFailed("The server did not report running on the target", ready.lines, "MOVE_NOT_READY");
+  await save(move, { step: "settingAside" });
+}
+
+/**
+ * A start on the target that a panel restart came between: up, or started
+ * now when the start was not through. The target is waited for when away.
+ */
+async function stepStarted(move: IServerMove): Promise<void> {
+  assertReachable(move.to);
+  await syncServerStatus(move.serverId.toString()).catch(() => null);
+  const server = await ServerModel.findById(move.serverId).select("status containerId").lean();
+  if (server?.status === "running" && server.containerId) {
+    const ready = await waitUntilReady(move.to, server.containerId);
+    if (ready.ok) {
+      await save(move, { step: "settingAside" });
+      return;
+    }
+    throw new StartFailed("The server did not report running on the target", ready.lines, "MOVE_NOT_READY");
+  }
+  await startOnTarget(move);
+}
+
+// --- the end: the source's folder stays, set aside ---------------------------
+
+async function stepSetAside(move: IServerMove): Promise<void> {
+  let aside = false;
+  if (reachable(move.from)) {
+    try {
+      await hostOf(move.from).transfer.setAside(move._id.toString(), move.sourceFolder!);
+      aside = true;
+    } catch (err) {
+      console.warn(`[move] ${move._id}: the source's folder could not be set aside yet:`, messageOf(err));
+    }
+  }
+  const archives = move.backups.filter((b) => b.copied).reduce((sum, b) => sum + (b.size ?? 0), 0);
+  await save(move, {
+    state: "moved",
+    step: "done",
+    asideOnSource: aside,
+    leftBytes: (move.listing?.bytes ?? 0) + archives,
+    pending: aside ? [] : ["setAside"],
+    finishedAt: new Date(),
+  });
+  await clearMark(move);
+  syncLater(move.to);
+  await audit(move, "moved", move.startedBy.toString());
+  if (!aside) scheduleSettle();
+}
+
+// ---------------------------------------------------------------------------
+// Failures
+// ---------------------------------------------------------------------------
+
+/**
+ * Removes the archives a move copied onto the target, where no record refers
+ * to them and they are what the source has (by checksum): an archive that is
+ * not the move's own is never touched.
+ */
+async function removeCopies(move: IServerMove): Promise<void> {
+  const target = hostOf(move.to);
+  for (const backup of move.backups) {
+    if (!backup.copied && !backup.sha256) continue;
+    if (await archiveReferenced(backup.toHost, backup.toPath)) continue;
+    const location = placeLocation(backup.toHost, backup.toPath);
+    let there;
+    try {
+      there = await target.transfer.checksumArchive(location);
+    } catch (err) {
+      if (notThere(err)) continue;
+      throw err;
+    }
+    if (there.sha256 === backup.sha256 && there.size === backup.size) await target.backups.remove(location);
+  }
+}
+
+/**
+ * Puts the source's folder back where it was if the move set it aside:
+ * never is a server started over an empty folder while its own is aside.
+ */
+async function putBackAside(move: IServerMove): Promise<void> {
+  if (!move.sourceFolder) return;
+  try {
+    // Done already, or never set aside (only the folder is there): no error.
+    await hostOf(move.from).transfer.restoreAside(move._id.toString(), move.sourceFolder);
+  } catch (err) {
+    if (notThere(err)) throw moveFailure("The server's folder is not on its source any more");
+    throw err;
+  }
+  if (move.asideOnSource) await ServerMoveModel.updateOne({ _id: move._id }, { $set: { asideOnSource: false } });
+}
+
+/**
+ * Starts the server on its source again; says whether that is still owed.
+ * What the server does there is looked at first: one that still runs (a
+ * restart came during the chat warning) is left running, and a stop that a
+ * restart cut is finished before the start.
+ */
+async function restartOnSource(move: IServerMove): Promise<{ owed: boolean; error?: string }> {
+  if (!reachable(move.from)) return { owed: true };
+  const serverId = move.serverId.toString();
+  const id = move._id.toString();
+  const actor = move.startedBy.toString();
+  try {
+    await putBackAside(move);
+    const before = await ServerModel.findById(move.serverId).select("status").lean<Pick<IServer, "status">>();
+    await syncServerStatus(serverId);
+    const now = await ServerModel.findById(move.serverId).select("status").lean<Pick<IServer, "status">>();
+    if (now?.status === "running" || now?.status === "starting") {
+      if (before?.status !== "stopping") return { owed: false };
+      await stopForMove(serverId, id, actor);
+    }
+    await startForMove(serverId, id, actor);
+    return { owed: false };
+  } catch (err) {
+    if (unreachable(err)) return { owed: true };
+    return { owed: false, error: messageOf(err) };
+  }
+}
+
+/** A failure before the switch: the server is where it was, and runs again if it ran. */
+async function failBeforeSwitch(move: IServerMove, err: unknown): Promise<void> {
+  const pending = new Set<MoveCleanup>(move.pending);
+  const failure = failureOf(err);
+  let error = failure.error;
+  let notRestarted = false;
+  if (reachable(move.to)) {
+    await hostOf(move.to)
+      .transfer.discardReceived(move._id.toString())
+      .catch(() => pending.add("discardStaging"));
+    await removeCopies(move).catch(() => pending.add("removeCopies"));
+  } else if (!(await hostRevoked(move.to))) {
+    pending.add("discardStaging");
+    if (move.backups.some((b) => b.copied || b.sha256)) pending.add("removeCopies");
+  }
+  if (move.stoppedByMove) {
+    const restarted = await restartOnSource(move);
+    if (restarted.owed) pending.add("restartOnSource");
+    if (restarted.error) {
+      notRestarted = true;
+      error += ` (it could not be started again: ${restarted.error})`;
+    }
+  }
+  await save(
+    move,
+    { state: "failed", ...failureFields(failure), error, notRestarted, pending: [...pending], finishedAt: new Date() },
+    { $unset: { waitingFor: 1 } },
+  );
+  if (!HOLDS_MARK.some((p) => pending.has(p))) await clearMark(move);
+  syncLater(move.from);
+  await audit(move, "failed", move.startedBy.toString(), error);
+  if (pending.size) scheduleSettle();
+}
+
+/** Removes the server's containers on a host: the one it knows, and any running one with its names. */
+async function removeServerContainers(host: Host, ref: ServerRef, known?: string | null): Promise<void> {
+  const ids = new Set<string>(known ? [known] : []);
+  for (const c of await host.containers.listRunningServers()) {
+    if (c.labels["aethera.project"] === ref.projectKey && c.labels["aethera.identifier"] === ref.identifier) ids.add(c.id);
+  }
+  for (const id of ids) {
+    try {
+      await host.containers.remove(id, { mode: "force" });
+    } catch (err) {
+      if (!(isHostError(err) && err.code === "CONTAINER_NOT_FOUND")) throw err;
+    }
+  }
+}
+
+/** A failure after the switch: everything goes back to the source, which was never touched. */
+async function returnToSource(move: IServerMove, err: unknown): Promise<void> {
+  const lines = err instanceof StartFailed ? err.lines : undefined;
+  await save(
+    move,
+    { step: "returning", ...failureFields(failureOf(err)), ...(lines ? { logLines: lines } : {}) },
+    { $unset: { waitingFor: 1 } },
+  );
+  const fresh = await ServerModel.findById(move.serverId).select("containerId host").lean();
+  if (fresh?.containerId && hostIdOf(fresh) === move.to) await save(move, { targetContainerId: fresh.containerId });
+  const again = await ServerMoveModel.findById(move._id);
+  if (!again || again.driver !== move.driver) throw new Abandoned();
+  await finishReturn(again);
+}
+
+/** Bytes a move left on the target once its folder was set aside there: the folder and the archive copies. */
+async function leftOnTarget(move: IServerMove): Promise<number> {
+  const folder = (await hostOf(move.to).transfer.asideSize(move._id.toString()).catch(() => null)) ?? 0;
+  return folder + move.backups.filter((b) => b.copied).reduce((sum, b) => sum + (b.size ?? 0), 0);
+}
+
+/**
+ * Sets the target's folder of a move that goes back aside there, as going
+ * back by hand does: it may hold what was played on the target. One that is
+ * not there (any more) leaves only the archive copies for the confirmation.
+ */
+async function setAsideOnTarget(move: IServerMove): Promise<void> {
+  try {
+    await hostOf(move.to).transfer.setAside(move._id.toString(), targetFolder(move));
+  } catch (err) {
+    if (!notThere(err)) throw err;
+  }
+}
+
+async function finishReturn(move: IServerMove): Promise<void> {
+  const pending = new Set<MoveCleanup>(move.pending);
+  const ref = refOf(move);
+  const target = hostOf(move.to);
+  const targetGone = await hostRevoked(move.to);
+
+  if (move.startedOnTarget && !targetGone) {
+    if (reachable(move.to)) {
+      await removeServerContainers(target, ref, move.targetContainerId).catch(() => pending.add("removeTargetContainer"));
+    } else {
+      pending.add("removeTargetContainer");
+    }
+  }
+
+  // The record back: the server, then each archive.
+  await ServerModel.updateOne(
+    { _id: move.serverId, "move.id": move._id, ...onHost(move.to) },
+    toHost(move.from, {
+      set: { status: "stopped", ...(move.previousPort ? { port: move.previousPort } : {}) },
+      unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1 },
+    }),
+  );
+  await switchBackups(move, "back");
+
+  // The target's folder: once in place it is set aside there for the
+  // confirmation, with the archive copies; before, only the move's own copy
+  // is there, and goes.
+  let asideOnTarget = move.asideOnTarget;
+  let leftBytes = move.leftBytes;
+  if (!targetGone) {
+    if (move.placed) {
+      if (reachable(move.to)) {
+        try {
+          await setAsideOnTarget(move);
+          asideOnTarget = true;
+          leftBytes = await leftOnTarget(move);
+        } catch {
+          pending.add("setAsideOnTarget");
+        }
+      } else {
+        pending.add("setAsideOnTarget");
+      }
+    } else if (reachable(move.to)) {
+      await target.transfer.discardReceived(move._id.toString()).catch(() => pending.add("discardStaging"));
+      await removeCopies(move).catch(() => pending.add("removeCopies"));
+    } else {
+      pending.add("discardStaging");
+      if (move.backups.some((b) => b.copied || b.sha256)) pending.add("removeCopies");
+    }
+  }
+
+  let error = move.error ?? "The move failed";
+  let notRestarted = false;
+  // Never two of it running: it starts on the source only once it is gone from the target.
+  if (move.stoppedByMove) {
+    if (pending.has("removeTargetContainer")) {
+      pending.add("restartOnSource");
+    } else {
+      const restarted = await restartOnSource(move);
+      if (restarted.owed) pending.add("restartOnSource");
+      if (restarted.error) {
+        notRestarted = true;
+        error += ` (it could not be started again: ${restarted.error})`;
+      }
+    }
+  } else if (reachable(move.from)) {
+    // Not started again, but its folder back in any case.
+    await putBackAside(move).catch((err) =>
+      console.warn(`[move] ${move._id}: the source's folder could not be put back:`, messageOf(err)),
+    );
+  }
+
+  await save(move, {
+    state: "failed",
+    error,
+    notRestarted,
+    asideOnTarget,
+    ...(leftBytes !== undefined ? { leftBytes } : {}),
+    pending: [...pending],
+    finishedAt: new Date(),
+  });
+  if (!HOLDS_MARK.some((p) => pending.has(p))) await clearMark(move);
+  syncLater(move.from);
+  syncLater(move.to);
+  await audit(move, "failed", move.startedBy.toString(), error);
+  if (pending.size) scheduleSettle();
+}
+
+// ---------------------------------------------------------------------------
+// Back to the state before the move
+// ---------------------------------------------------------------------------
+
+/**
+ * Who may confirm a move or go back, by the rights they hold now (not when
+ * the move started): the project's owner or an admin, and for a move of a
+ * run of "empty this host" whoever may empty a host (nodes.manage). Who
+ * started a move and lost those rights since may not.
+ */
+async function mayDecide(move: Pick<IServerMove, "projectKey" | "runId">, userId: string): Promise<boolean> {
+  const role = await resolveProjectRole(move.projectKey, userId);
+  if (role === "owner" || role === "admin") return true;
+  return !!move.runId && (await checkPermission(userId, "nodes.manage"));
+}
+
+async function latestMove(serverId: string): Promise<IServerMove | null> {
+  if (!mongoose.isValidObjectId(serverId)) return null;
+  return ServerMoveModel.findOne({ serverId }).sort({ createdAt: -1, _id: -1 });
+}
+
+/**
+ * "Back to the state before the move" (design 6.7, until confirmed): the
+ * server goes back to its source folder; what it has on the target is set
+ * aside there and waits for a confirmation. Who may: as for a confirmation
+ * (mayDecide).
+ */
+export async function revertMove(serverId: string, userId: string, body: unknown): Promise<MoveView> {
+  await connectDB();
+  if (!body || typeof body !== "object" || (body as { understood?: unknown }).understood !== true) {
+    throw badRequest("Going back loses everything since the move: say that you understood");
+  }
+  const move = await latestMove(serverId);
+  if (!move || move.state !== "moved") throw new HttpError(409, "There is no move to go back from", MOVE_PENDING);
+  if (!(await mayDecide(move, userId))) throw new HttpError(403, "Forbidden");
+  if (move.pending.length || !move.asideOnSource) {
+    throw new HttpError(409, "The move's cleanup on the source has not ended yet; try again later", MOVE_PENDING);
+  }
+  if (!reachable(move.from) || !reachable(move.to)) {
+    throw new HttpError(503, "Both hosts must be reachable to go back", "HOST_UNREACHABLE");
+  }
+  if (await BackupModel.exists({ serverId: move.serverId, status: { $in: ["pending", "in_progress"] } })) {
+    throw new HttpError(409, "A backup of the server is being made; try again when it has ended", "BACKUP_RUNNING");
+  }
+  const server = await ServerModel.findById(move.serverId).lean<IServer>();
+  if (!server) throw notFound("Server not found");
+  const back = move.previousPort ?? server.port;
+  await withServerNamesLock(move.from, async () => {
+    // What it had there may have been given to another server since the move.
+    await assertPortsFree({
+      ports: [back, server.rconPort].filter((p): p is number => typeof p === "number"),
+      host: move.from,
+      exceptServerId: serverId,
+    });
+    await assertMoveNamesFree(server, move.from);
+    // The move first: a confirmation at the same moment finds it taken (and
+    // a revert finds a confirmation's claim), so no mark is ever left behind.
+    const claimed = await ServerMoveModel.updateOne(
+      { _id: move._id, state: "moved", pending: [] },
+      {
+        $set: { state: "reverting", step: "revertStopping", driver: moves().driver, revertedBy: userId },
+        $unset: { error: 1, errorCode: 1, errorParams: 1 },
+      },
+    );
+    if (claimed.modifiedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", MOVE_PENDING);
+    const marked = await ServerModel.updateOne(
+      {
+        _id: move.serverId,
+        move: null,
+        restoringSince: null,
+        status: { $in: ["running", "stopped", "error"] },
+        ...onHost(move.to),
+      },
+      {
+        $set: {
+          move: { id: move._id, to: move.from, since: new Date(), ...(back !== server.port ? { port: back } : {}) },
+        },
+      },
+    );
+    if (marked.modifiedCount === 0) {
+      await ServerMoveModel.updateOne(
+        { _id: move._id, state: "reverting", step: "revertStopping" },
+        { $set: { state: "moved", step: "done" }, $unset: { revertedBy: 1 } },
+      );
+      throw new HttpError(
+        409,
+        "The server cannot go back right now: it is starting, stopping or being restored",
+        "SERVER_BUSY",
+      );
+    }
+  });
+  syncLater(move.to);
+  void drive(move._id.toString());
+  return (await viewOf(move._id, userId))!;
+}
+
+async function revertStep(move: IServerMove): Promise<void> {
+  const id = move._id.toString();
+  const actor = (move.revertedBy ?? move.startedBy).toString();
+  switch (move.step) {
+    case "revertStopping": {
+      const server = await ServerModel.findById(move.serverId).select("status").lean();
+      if (move.ranAtRevert === undefined) {
+        await save(move, { ranAtRevert: server?.status === "running" || server?.status === "starting" });
+      }
+      await stopForMove(move.serverId.toString(), id, actor);
+      await save(move, { step: "revertSwitching" });
+      return;
+    }
+    case "revertSwitching":
+      await ServerModel.updateOne(
+        { _id: move.serverId, "move.id": move._id, ...onHost(move.to) },
+        toHost(move.from, {
+          ...(move.previousPort ? { set: { port: move.previousPort } } : {}),
+          unset: { nodeReports: 1 },
+        }),
+      );
+      await switchBackups(move, "back");
+      await save(move, { step: "revertRestoring" });
+      return;
+    case "revertRestoring":
+      await hostOf(move.from).transfer.restoreAside(id, move.sourceFolder!);
+      await save(move, { step: "revertSettingAside", asideOnSource: false });
+      return;
+    case "revertSettingAside": {
+      const target = hostOf(move.to);
+      await target.transfer.setAside(id, targetFolder(move));
+      const folder = (await target.transfer.asideSize(id).catch(() => null)) ?? 0;
+      const archives = move.backups.filter((b) => b.copied).reduce((sum, b) => sum + (b.size ?? 0), 0);
+      await save(move, { step: "revertStarting", asideOnTarget: true, leftBytes: folder + archives });
+      return;
+    }
+    case "revertStarting": {
+      let error: string | undefined;
+      if (move.ranAtRevert) {
+        try {
+          await startForMove(move.serverId.toString(), id, actor);
+        } catch (err) {
+          if (unreachable(err)) throw err;
+          error = `Back on the source, but it could not be started there: ${messageOf(err)}`;
+        }
+      }
+      await save(
+        move,
+        {
+          state: "reverted",
+          step: "done",
+          finishedAt: new Date(),
+          ...(error ? { error, errorCode: "REVERT_NOT_STARTED", errorParams: null } : {}),
+        },
+        error ? {} : { $unset: { error: 1, errorCode: 1, errorParams: 1 } },
+      );
+      await clearMark(move);
+      syncLater(move.from);
+      await audit(move, "reverted", actor, error);
+      return;
+    }
+    default:
+      throw moveFailure(`A revert cannot go on from step ${move.step}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Confirming: the copy left behind is removed
+// ---------------------------------------------------------------------------
+
+/** Where the copy a move left behind is: the source after a move, the target after going back. */
+export function leftOn(move: Pick<IServerMove, "asideOnTarget" | "from" | "to">): string {
+  return move.asideOnTarget ? move.to : move.from;
+}
+
+/**
+ * Removes what a move left behind, after a user confirmed it (design 6.7
+ * step 10): the owner or an admin of the project, or for a move of a run
+ * whoever holds nodes.manage (mayDecide).
+ */
+export async function confirmMove(serverId: string, userId: string): Promise<MoveView> {
+  await connectDB();
+  const move = await latestMove(serverId);
+  if (!move || !awaitsConfirmation(move)) {
+    throw new HttpError(409, "There is nothing to confirm: the move is not over or failed", MOVE_PENDING);
+  }
+  if (!(await mayDecide(move, userId))) throw new HttpError(403, "Forbidden");
+  await confirmOne(move, userId);
+  void drive(move._id.toString());
+  return (await viewOf(move._id, userId))!;
+}
+
+/** Starts the removal of one move's copy left behind (the caller checked who may). */
+export async function confirmOne(move: IServerMove, userId: string): Promise<void> {
+  if (move.pending.length) {
+    throw new HttpError(409, "The move's cleanup has not ended yet; try again once the host can be reached", MOVE_PENDING);
+  }
+  // A revoked host holds nothing left to remove: that is confirmed without it.
+  if (!reachable(leftOn(move)) && !(await hostRevoked(leftOn(move)))) {
+    throw new HttpError(503, "The host the copy is on cannot be reached right now", "HOST_UNREACHABLE");
+  }
+  const claimed = await ServerMoveModel.updateOne(
+    { _id: move._id, state: move.state, pending: [] },
+    {
+      $set: { state: "confirming", driver: moves().driver, confirmedBy: userId, confirmedAt: new Date() },
+      $unset: { error: 1 },
+    },
+  );
+  if (claimed.modifiedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", MOVE_PENDING);
+}
+
+/** The archives of a move on the host its copy was left on that no record refers to: what a confirmation removes. */
+async function leftArchives(move: IServerMove, hostId: string): Promise<{ host: string; path: string }[]> {
+  const out: { host: string; path: string }[] = [];
+  for (const backup of move.backups) {
+    if (!backup.copied) continue;
+    const [placeHost, placePath] =
+      hostId === move.from ? [backup.fromHost, backup.fromPath] : [backup.toHost, backup.toPath];
+    // Never an archive a record refers to.
+    if (await archiveReferenced(placeHost, placePath)) continue;
+    out.push({ host: placeHost, path: placePath });
+  }
+  return out;
+}
+
+async function removeLeftCopy(move: IServerMove): Promise<void> {
+  const hostId = leftOn(move);
+  if (await hostRevoked(hostId)) {
+    // Nothing of the panel's is on a revoked node: nothing to remove.
+    await save(move, { state: "confirmed", step: "done" }, { $unset: { error: 1, errorCode: 1, errorParams: 1 } });
+    return;
+  }
+  const host = hostOf(hostId);
+  try {
+    await host.transfer.removeAside(move._id.toString());
+  } catch (err) {
+    if (!notThere(err)) throw err;
+  }
+  for (const archive of await leftArchives(move, hostId)) {
+    try {
+      await host.backups.remove(placeLocation(archive.host, archive.path));
+    } catch (err) {
+      // Removed by a confirmation a restart came between.
+      if (!notThere(err)) throw err;
+    }
+  }
+  await save(move, { state: "confirmed", step: "done" }, { $unset: { error: 1, errorCode: 1, errorParams: 1 } });
+  await logAction(move.projectKey, "SERVER_MOVE_SOURCE_DELETED", (move.confirmedBy ?? move.startedBy).toString(), {
+    serverId: move.serverId.toString(),
+    name: move.serverName,
+    host: await hostName(hostId),
+    hostId,
+    bytes: move.leftBytes ?? null,
+  }).catch((err) => console.error("[move] Could not write the audit log:", err));
+}
+
+// ---------------------------------------------------------------------------
+// Giving up a confirmation or a going back that keeps failing
+// ---------------------------------------------------------------------------
+
+export const NOTHING_TO_GIVE_UP = "NOTHING_TO_GIVE_UP";
+
+const NO_REASON = { error: 1, errorCode: 1, errorParams: 1 } as const;
+
+/**
+ * An admin's way out (nodes.manage) for a confirmation or a going back that
+ * keeps failing: the move stops being tried, and stops counting as under
+ * way. A confirmation ends as confirmed with what is left listed for the
+ * admin to remove by hand; a going back ends where it stood: before the
+ * switch back the server stays on the target (as moved), after it on the
+ * source (as reverted). Nothing is removed.
+ */
+export async function giveUpMove(serverId: string, userId: string): Promise<MoveView> {
+  await connectDB();
+  if (!(await checkPermission(userId, "nodes.manage"))) throw new HttpError(403, "Forbidden");
+  const move = await latestMove(serverId);
+  if (!move || (move.state !== "reverting" && move.state !== "confirming") || !move.error) {
+    throw new HttpError(409, "There is no confirmation or going back that keeps failing", NOTHING_TO_GIVE_UP);
+  }
+  // Taken from whoever drives it: a loop that wakes up meanwhile writes nothing (save).
+  const token = `given-up-${randomUUID()}`;
+  const taken = await ServerMoveModel.findOneAndUpdate(
+    { _id: move._id, state: move.state, step: move.step, error: { $exists: true } },
+    { $set: { driver: token } },
+    { new: true },
+  );
+  if (!taken) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+  moves().driving.delete(taken._id.toString());
+
+  const id = taken._id.toString();
+  const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
+  if (taken.state === "confirming") {
+    const hostId = leftOn(taken);
+    let folder: string | null = `.aethera-left-${id}`;
+    if (reachable(hostId)) {
+      const size = await hostOf(hostId).transfer.asideSize(id).catch(() => undefined);
+      if (size === null) folder = null;
+    }
+    const archives = (await leftArchives(taken, hostId)).map((a) => a.path);
+    await ServerMoveModel.updateOne(
+      { _id: taken._id, driver: token },
+      { $set: { ...end, state: "confirmed", step: "done", givenUp: { host: hostId, folder, archives } }, $unset: NO_REASON },
+    );
+  } else if (["revertStopping", "revertSwitching", "revertRestoring"].includes(taken.step)) {
+    // Not back on the source yet: it stays on the target, as after the move.
+    if (taken.step === "revertRestoring" && taken.sourceFolder && reachable(taken.from)) {
+      await hostOf(taken.from)
+        .transfer.setAside(id, taken.sourceFolder)
+        .catch((err) => console.warn(`[move] ${id}: the source's folder could not be set aside again:`, messageOf(err)));
+    }
+    await ServerModel.updateOne(
+      { _id: taken.serverId, "move.id": taken._id, ...onHost(taken.from) },
+      toHost(taken.to, { ...(taken.port ? { set: { port: taken.port } } : {}), unset: { nodeReports: 1 } }),
+    );
+    await switchBackups(taken, "forward");
+    // The move stands: why going back failed is no reason shown for it (the audit keeps it).
+    await ServerMoveModel.updateOne(
+      { _id: taken._id, driver: token },
+      { $set: { ...end, state: "moved", step: "done" }, $unset: NO_REASON },
+    );
+  } else {
+    // On its source again: it stays there; what the target has is left where it is.
+    const aside = taken.asideOnTarget;
+    await ServerMoveModel.updateOne(
+      { _id: taken._id, driver: token },
+      {
+        $set: {
+          ...end,
+          state: "reverted",
+          step: "done",
+          asideOnTarget: true,
+          error: "An admin gave the move up before going back ended",
+          errorCode: "MOVE_GIVEN_UP",
+          errorParams: null,
+          ...(aside ? {} : { givenUp: { host: taken.to, folder: targetFolder(taken), archives: [] } }),
+        },
+      },
+    );
+  }
+  await clearMark(taken);
+  syncLater(taken.from);
+  syncLater(taken.to);
+  await audit(taken, "givenUp", userId, taken.error);
+  return (await viewOf(taken._id, userId))!;
+}
+
+// ---------------------------------------------------------------------------
+// After a restart, and when a host is back
+// ---------------------------------------------------------------------------
+
+async function runPending(move: IServerMove): Promise<void> {
+  const pending = new Set<MoveCleanup>(move.pending);
+  const ref = refOf(move);
+  const id = move._id.toString();
+  const tryOn = async (cleanup: MoveCleanup, hostId: string, work: () => Promise<unknown>) => {
+    if (!pending.has(cleanup) || !reachable(hostId)) return;
+    try {
+      await work();
+      pending.delete(cleanup);
+    } catch (err) {
+      console.warn(`[move] ${id}: ${cleanup} on ${hostId} failed:`, messageOf(err));
+    }
+  };
+  // A node that was revoked holds nothing of the panel's any more, and
+  // starts nothing: what is owed to it is dropped.
+  if (await hostRevoked(move.to)) {
+    for (const cleanup of ["discardStaging", "setAsideOnTarget", "removeCopies", "removeTargetContainer"] as const) {
+      pending.delete(cleanup);
+    }
+  }
+  if (await hostRevoked(move.from)) {
+    for (const cleanup of ["setAside", "restartOnSource"] as const) pending.delete(cleanup);
+  }
+  await tryOn("removeTargetContainer", move.to, () =>
+    removeServerContainers(hostOf(move.to), ref, move.targetContainerId),
+  );
+  await tryOn("discardStaging", move.to, () => hostOf(move.to).transfer.discardReceived(id));
+  let asideOnTarget = move.asideOnTarget;
+  let leftBytes = move.leftBytes;
+  await tryOn("setAsideOnTarget", move.to, async () => {
+    await setAsideOnTarget(move);
+    asideOnTarget = true;
+    leftBytes = await leftOnTarget(move);
+  });
+  await tryOn("removeCopies", move.to, () => removeCopies(move));
+  let notRestarted = move.notRestarted ?? false;
+  if (pending.has("restartOnSource") && !pending.has("removeTargetContainer") && reachable(move.from)) {
+    const restarted = await restartOnSource(move);
+    if (!restarted.owed) pending.delete("restartOnSource");
+    if (restarted.error) {
+      notRestarted = true;
+      console.warn(`[move] ${id}: the server could not be started again: ${restarted.error}`);
+    }
+  }
+  let aside = move.asideOnSource;
+  await tryOn("setAside", move.from, async () => {
+    await hostOf(move.from).transfer.setAside(id, move.sourceFolder!);
+    aside = true;
+  });
+
+  await ServerMoveModel.updateOne(
+    { _id: move._id },
+    {
+      $set: {
+        pending: [...pending],
+        asideOnSource: aside,
+        asideOnTarget,
+        notRestarted,
+        ...(leftBytes !== undefined ? { leftBytes } : {}),
+      },
+    },
+  );
+  if (!HOLDS_MARK.some((p) => pending.has(p))) await clearMark(move);
+}
+
+/**
+ * Brings every move to a known state: one a restarted panel finds under way
+ * fails (before the switch) or is carried on (after it); cleanups that wait
+ * for a host are done once it can be reached. Says whether anything still
+ * waits.
+ */
+export function settleMoves(): Promise<boolean> {
+  const s = moves();
+  s.settling ??= settleAll().finally(() => {
+    s.settling = null;
+  });
+  return s.settling;
+}
+
+async function settleAll(): Promise<boolean> {
+  await connectDB();
+  const s = moves();
+  const work: Promise<unknown>[] = [];
+
+  const active = await ServerMoveModel.find({ state: { $in: ACTIVE } });
+  for (const move of active) {
+    const id = move._id.toString();
+    if (move.driver === s.driver && s.driving.has(id)) continue;
+    const taken = await ServerMoveModel.updateOne(
+      { _id: move._id, driver: move.driver ?? null, state: move.state },
+      { $set: { driver: s.driver } },
+    );
+    // Matched, not modified: one this process drove and stopped driving
+    // (waiting for a host, a failed confirmation) is driven again too.
+    if (taken.matchedCount === 0) continue;
+    const mine = (await ServerMoveModel.findById(move._id))!;
+    const interrupted = move.driver !== s.driver;
+    if (
+      interrupted &&
+      mine.state === "moving" &&
+      (PRE_SWITCH.includes(mine.step) || (mine.step === "switching" && !(await switched(mine))))
+    ) {
+      work.push(
+        failBeforeSwitch(mine, moveFailure("The panel restarted during the move", "PANEL_RESTARTED")).catch((err) =>
+          console.error(`[move] ${id}: ending an interrupted move failed:`, err),
+        ),
+      );
+    } else {
+      work.push(drive(id));
+    }
+  }
+  await Promise.all(work);
+
+  for (const move of await ServerMoveModel.find({ pending: { $ne: [] }, state: { $nin: ACTIVE } })) {
+    await runPending(move).catch((err) => console.error(`[move] ${move._id}: a cleanup failed:`, err));
+  }
+
+  // A copy left on a node that was revoked since: nothing is left to remove,
+  // nor to go back to.
+  for (const move of await ServerMoveModel.find({ ...AWAITING, pending: [] })) {
+    if (!(await hostRevoked(leftOn(move)))) continue;
+    const confirmed = await ServerMoveModel.updateOne(
+      { _id: move._id, state: move.state, pending: [] },
+      { $set: { state: "confirmed", step: "done", confirmedAt: new Date() } },
+    );
+    if (confirmed.modifiedCount) {
+      console.log(`[move] ${move._id}: its copy was on a revoked node; nothing is left to remove`);
+    }
+  }
+
+  // A mark whose move is over (a panel that stopped between the two writes).
+  const marked = await ServerModel.find({ move: { $ne: null } }).select("move").lean<IServer[]>();
+  for (const server of marked) {
+    const move = await ServerMoveModel.findById(server.move!.id).select("state pending").lean<IServerMove>();
+    const over = !move || !(ACTIVE as readonly string[]).includes(move.state);
+    if (over && !HOLDS_MARK.some((p) => move?.pending.includes(p))) {
+      await ServerModel.updateOne({ _id: server._id, "move.id": server.move!.id }, { $unset: { move: 1 } });
+    }
+  }
+
+  return (
+    (await ServerMoveModel.exists({ pending: { $ne: [] } })) !== null ||
+    (await ServerMoveModel.exists({ state: { $in: ["reverting", "confirming"] }, error: { $exists: true } })) !== null ||
+    (await ServerMoveModel.find({ state: "moving" }).select("_id").lean()).some(
+      (m) => !s.driving.has(m._id.toString()),
+    )
+  );
+}
+
+function scheduleSettle(): void {
+  const s = moves();
+  if (s.timer) return;
+  s.timer = setTimeout(() => {
+    s.timer = null;
+    void settleMoves()
+      .then((open) => {
+        if (open) scheduleSettle();
+      })
+      .catch((err) => console.error("[move] Settling moves failed:", err));
+  }, moveTiming.retryMs);
+  s.timer.unref?.();
+}
+
+/** At the panel's start: moves are settled now, whenever a node connects, and while anything waits. */
+export function watchMoves(): void {
+  const s = moves();
+  if (!s.watching) {
+    s.watching = true;
+    onNodeConnected(() =>
+      settleMoves()
+        .then((open) => {
+          if (open) scheduleSettle();
+        })
+        .catch((err) => console.error("[move] Settling moves failed:", err)),
+    );
+  }
+  void settleMoves()
+    .then((open) => {
+      if (open) scheduleSettle();
+    })
+    .catch((err) => console.error("[move] Settling moves failed:", err));
+}
+
+// ---------------------------------------------------------------------------
+// What others ask
+// ---------------------------------------------------------------------------
+
+/** Moves (and runs of "empty this host") under way: the self-update waits for them. */
+export async function activeMoveCount(): Promise<number> {
+  await connectDB();
+  const [moving, runs] = await Promise.all([
+    ServerMoveModel.countDocuments(MOVES_IN_FLIGHT),
+    HostEmptyRunModel.countDocuments({ state: { $in: ["running", "stopping", "confirming"] } }),
+  ]);
+  return moving + runs;
+}
+
+/**
+ * Leftovers of moves that wait for a confirmation or a cleanup: copies left
+ * behind on a host, and archives of deleted servers a run moved (for the
+ * panel move's checks).
+ */
+export async function movesAwaitingConfirmation(): Promise<number> {
+  await connectDB();
+  // A run of a node that was revoked since has nothing left there to remove.
+  const revoked = (await NodeModel.find({ state: "revoked" }).select("_id").lean()).map((n) => n._id.toString());
+  const [moves, runs] = await Promise.all([
+    ServerMoveModel.countDocuments({
+      $or: [{ state: "confirming" }, ...AWAITING.$or, { pending: { $ne: [] } }],
+    }),
+    HostEmptyRunModel.countDocuments({
+      from: { $nin: revoked },
+      state: { $in: ["stopped", "done", "interrupted", "confirming"] },
+      items: { $elemMatch: { kind: "backup", state: "moved", removed: { $ne: true } } },
+    }),
+  ]);
+  return moves + runs;
+}
+
+async function hostView(id: string): Promise<MoveHostView> {
+  if (id === LOCAL_HOST_ID) return { id, name: null, online: true };
+  const node = await NodeModel.findById(id).select("name").lean<{ name?: string }>();
+  return { id, name: node?.name ?? null, online: isOnline(id) };
+}
+
+const FAILED_SHOWN_MS = 24 * 60 * 60_000;
+
+async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: string): Promise<MoveView | null> {
+  const move = await ServerMoveModel.findById(moveId).lean<IServerMove>();
+  if (!move) return null;
+  const [from, to] = await Promise.all([hostView(move.from), hostView(move.to)]);
+  const waiting = awaitsConfirmation(move);
+  const may = await mayDecide(move, userId);
+  const stuck = (move.state === "reverting" || move.state === "confirming") && !!move.error;
+  const left =
+    waiting || move.state === "confirming"
+      ? {
+          host: leftOn(move) === move.from ? from : to,
+          bytes: move.leftBytes ?? null,
+          backups: move.backups.filter((b) => b.copied).length,
+        }
+      : null;
+  return {
+    id: move._id.toString(),
+    state: move.state,
+    step: move.step,
+    from,
+    to,
+    wasRunning: move.wasRunning,
+    ...(move.port ? { port: move.port } : {}),
+    startedAt: move.createdAt.toISOString(),
+    finishedAt: move.finishedAt?.toISOString() ?? null,
+    error: move.error ?? null,
+    errorCode: move.errorCode ?? (move.error ? MOVE_FAILED : null),
+    errorParams: move.errorParams ?? null,
+    notRestarted: move.notRestarted ?? false,
+    waitingFor: move.state === "moving" && move.waitingFor ? await hostView(move.waitingFor) : null,
+    logLines: move.logLines ?? [],
+    left,
+    pending: move.pending,
+    canConfirm: waiting && may && move.pending.length === 0 && (leftOn(move) === move.from ? from : to).online,
+    canRevert: move.state === "moved" && may && move.pending.length === 0 && move.asideOnSource && from.online && to.online,
+    canGiveUp: stuck && (await checkPermission(userId, "nodes.manage")),
+    givenUp: move.givenUp
+      ? { host: await hostView(move.givenUp.host), folder: move.givenUp.folder ?? null, archives: move.givenUp.archives }
+      : null,
+    runId: move.runId?.toString() ?? null,
+  };
+}
+
+const GIVEN_UP_SHOWN_MS = 7 * 24 * 60 * 60_000;
+
+/** The server's latest move as its page shows it; null when there is none worth showing. */
+export async function moveView(serverId: string, userId: string): Promise<MoveView | null> {
+  await connectDB();
+  const move = await latestMove(serverId);
+  if (!move) return null;
+  if (move.state === "confirmed") {
+    // A given-up confirmation shows what it left, for a while.
+    const at = move.finishedAt ?? move.updatedAt;
+    if (!move.givenUp || !at || Date.now() - at.getTime() > GIVEN_UP_SHOWN_MS) return null;
+  }
+  if (
+    move.state === "failed" &&
+    !move.pending.length &&
+    !move.asideOnTarget &&
+    move.finishedAt &&
+    Date.now() - move.finishedAt.getTime() > FAILED_SHOWN_MS
+  ) {
+    return null;
+  }
+  return viewOf(move._id, userId);
+}

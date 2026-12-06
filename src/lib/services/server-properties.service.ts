@@ -3,6 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { hostFor, serverRef } from "@/lib/hosts";
+import { assertNotMoving, whileWriting } from "@/lib/services/server-move-gate";
 import { parseProperties, patchProperties } from "@/lib/minecraft/properties-file";
 import { badRequest, conflict, notFound } from "@/lib/api/errors";
 
@@ -191,7 +192,16 @@ export async function writeServerProperties(
   changes: unknown,
 ): Promise<PropertiesWriteResult> {
   const clean = validate(changes);
+  // A move marked meanwhile waits for it to end (whileWriting).
+  return whileWriting(serverId, () => writeProperties(serverId, clean));
+}
+
+async function writeProperties(
+  serverId: string,
+  clean: ReturnType<typeof validate>,
+): Promise<PropertiesWriteResult> {
   const server = await requireServer(serverId);
+  assertNotMoving(server);
   const waiting = new Map((server.pendingProperties ?? []).map((p) => [p.key, p.value]));
 
   if (isUp(server.status)) {

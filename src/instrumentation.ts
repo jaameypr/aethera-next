@@ -56,6 +56,17 @@ export async function register() {
       console.error("[instrumentation] armScheduledRestarts failed:", error);
     }
 
+    // Moves of servers between hosts that the last process left under way:
+    // ended in a known state, and their cleanups done once a host is back.
+    // Not awaited: a server a move had stopped is started again on its
+    // source, which takes a while; the boot start leaves a moved server alone.
+    void (async () => {
+      const { settleRuns } = await import("@/lib/services/host-empty.service");
+      await settleRuns();
+      const { watchMoves } = await import("@/lib/services/server-move.service");
+      watchMoves();
+    })().catch((error) => console.error("[instrumentation] watchMoves failed:", error));
+
     // Not awaited: starting servers takes a while, and the panel is not
     // ready to serve requests until this function has returned.
     void import("@/lib/docker/boot-start")
