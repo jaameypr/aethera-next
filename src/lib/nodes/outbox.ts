@@ -262,6 +262,11 @@ export type AnswerOutcome = "taken" | "unknown" | "malformed";
  * order this node was not given is "unknown"; a result that does not fit the
  * order is "malformed", and the order fails.
  */
+/** The type of an order waiting for this node's answer; undefined for any other id. */
+export function waitingOrderType(nodeId: string, orderId: number): OrderType | undefined {
+  return state().boxes.get(nodeId)?.pending.get(orderId)?.type;
+}
+
 export function answerOrder(nodeId: string, answer: Answer): AnswerOutcome {
   const b = state().boxes.get(nodeId);
   const pending = b?.pending.get(answer.orderId);

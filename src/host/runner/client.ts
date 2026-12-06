@@ -54,7 +54,7 @@ export class PanelClient {
   async request(
     route: string,
     body: unknown,
-    options: { auth?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { auth?: boolean; signal?: AbortSignal; timeoutMs?: number; headers?: Record<string, string> } = {},
   ): Promise<Response> {
     const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
@@ -62,7 +62,7 @@ export class PanelClient {
     try {
       res = await this.fetcher(`${this.panelUrl}${route}`, {
         method: "POST",
-        headers: this.headers(options.auth ?? true),
+        headers: { ...this.headers(options.auth ?? true), ...options.headers },
         body: JSON.stringify(body),
         redirect: "error",
         signal,

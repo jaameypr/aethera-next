@@ -7,6 +7,7 @@ import {
   HEARTBEAT_EVERY_MS,
   LONG_POLL_HOLD_MS,
   openAnnouncement,
+  ORDER_HEADER,
   READ_TIMEOUT_MS,
   RUNNER_ROUTES,
   SESSION_RENEW_MS,
@@ -49,6 +50,8 @@ export interface Timing {
   aliveEveryMs: number;
   /** How often what it did alone is reported again, while the panel has not taken it. */
   reportEveryMs: number;
+  /** The wait before an answer the panel had no room for (429) is sent again. */
+  answerBusyMs: number;
 }
 
 const DEFAULT_TIMING: Timing = {
@@ -64,7 +67,11 @@ const DEFAULT_TIMING: Timing = {
   pushEveryMs: 250,
   aliveEveryMs: STREAM_ALIVE_EVERY_MS,
   reportEveryMs: 60_000,
+  answerBusyMs: 1_000,
 };
+
+/** How often an answer is sent again while the panel has no room for it: about half a minute. */
+const ANSWER_BUSY_TRIES = 30;
 
 /** The id of an order in an envelope, for the long poll's "after". Not trusted for anything else. */
 function orderIdOf(envelope: unknown): number | null {
@@ -278,14 +285,25 @@ export async function runRunner(options: {
   }
 
   async function send(answer: Answer, conn: AbortSignal, lost: (err: unknown) => void): Promise<void> {
-    for (let attempt = 0; attempt < 3 && !conn.aborted; attempt++) {
+    // The order named in a header: the panel reads no byte of a large answer
+    // before it knows the order. It reads two large answers of a node at a
+    // time and asks for a third again (429): that is waited out, for as long
+    // as an order's answer is of use.
+    const headers = { [ORDER_HEADER]: String(answer.orderId) };
+    for (let attempt = 0, busy = 0; attempt < 3 && busy < ANSWER_BUSY_TRIES && !conn.aborted; ) {
       try {
-        await client.request(RUNNER_ROUTES.answer, answer, { signal: conn, timeoutMs: 15_000 });
+        await client.request(RUNNER_ROUTES.answer, answer, { signal: conn, timeoutMs: 60_000, headers });
         return;
       } catch (err) {
         if (err instanceof PanelError && err.status === 404) return; // answered already, or given up on
         if (err instanceof PanelError && err.status === 401) return lost(err);
-        await sleep(500 * (attempt + 1), conn);
+        if (err instanceof PanelError && err.status === 429) {
+          busy++;
+          await sleep(t.answerBusyMs, conn);
+          continue;
+        }
+        attempt++;
+        await sleep(500 * attempt, conn);
       }
     }
   }

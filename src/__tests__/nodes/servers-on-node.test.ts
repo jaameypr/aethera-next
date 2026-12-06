@@ -108,6 +108,7 @@ const TIMING = {
   pushEveryMs: 40,
   aliveEveryMs: 200,
   reportEveryMs: 200,
+  answerBusyMs: 50,
 };
 
 interface Running {
@@ -326,6 +327,23 @@ describe("a node as a host", () => {
     await online(node);
     const tail = await hosts.hostFor({ host: node.nodeId }).containers.tailLogs("a".repeat(64), 20);
     expect(tail).toHaveLength(20);
+  });
+
+  it("gets three large answers at once: two are read at a time, the third is sent again", async () => {
+    const node = await enrolledNode("node-a");
+    const big = fakeHost("node-a");
+    const lines = Array.from({ length: 20 }, (_, i) => ({ stream: "stdout" as const, message: `${i}${"x".repeat(100_000)}`, timestamp: null }));
+    big.host.containers.tailLogs = async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      return lines;
+    };
+    big.host.containers.inspect = async () => ({ state: null, labels: { "aethera.type": "minecraft", "aethera.project": "p", "aethera.identifier": "s" } });
+    node.fake = big;
+    startRunner(node);
+    await online(node);
+    const host = hosts.hostFor({ host: node.nodeId });
+    const tails = await Promise.all([0, 1, 2, 3].map(() => host.containers.tailLogs("a".repeat(64), 20)));
+    for (const tail of tails) expect(tail).toHaveLength(20);
   });
 });
 

@@ -1,6 +1,6 @@
 import { parseStreamPush, STREAM_PUSH_MAX_BYTES } from "@/host/protocol/messages";
 import { authenticateRunner, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
-import { readJson } from "@/lib/nodes/limits";
+import { mayBeLarge, readJson, takeLargeBodySlot } from "@/lib/nodes/limits";
 import { deliverStream } from "@/lib/nodes/streams";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +12,14 @@ export const dynamic = "force-dynamic";
  */
 export const POST = runnerRoute(async (req) => {
   const { nodeId } = await authenticateRunner(req);
-  const push = parseStreamPush(await readJson(req, STREAM_PUSH_MAX_BYTES));
-  return runnerJson({ unknown: deliverStream(nodeId, push) });
+  // The runner pushes one at a time; at most two large pushes of a node are read at once.
+  const release = mayBeLarge(req) ? takeLargeBodySlot(nodeId, "stream") : () => {};
+  if (!release) return runnerJson({ error: "Too many pushes at once" }, 429);
+  let body: unknown;
+  try {
+    body = await readJson(req, STREAM_PUSH_MAX_BYTES);
+  } finally {
+    release();
+  }
+  return runnerJson({ unknown: deliverStream(nodeId, parseStreamPush(body)) });
 });

@@ -73,8 +73,10 @@ export const ORDER_TIMEOUT_MS = 30_000;
  * editor's size (5 MB). The event stream carries one per line.
  */
 export const ORDER_MAX_CHARS = 8 * 1024 * 1024;
-/** An answer to an order, as the runner posts it. */
+/** An answer to an order, as the runner posts it: the largest any order may have. */
 export const ANSWER_MAX_BYTES = 8 * 1024 * 1024;
+/** The answer of an order whose type is not one of LARGE_ANSWERS. */
+export const ANSWER_SMALL_MAX_BYTES = 64 * 1024;
 /** Events in one report, and the body that carries them. */
 export const EVENTS_MAX = 500;
 export const EVENTS_BODY_MAX_BYTES = 512 * 1024;
@@ -104,6 +106,11 @@ export const RUNNER_ROUTES = {
 export const NODE_HEADER = "x-aethera-node";
 /** SHA-256 of a piece of bulk data, base64url. */
 export const PIECE_HASH_HEADER = "x-aethera-sha256";
+/**
+ * The order an answer is for, next to the answer's body: the panel knows
+ * from it how large the body may be before it reads any of it.
+ */
+export const ORDER_HEADER = "x-aethera-order";
 
 // ---------------------------------------------------------------------------
 // Orders
@@ -143,6 +150,23 @@ export const ORDER_TYPES = [
   "textFiles.find",
 ] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
+
+/**
+ * The orders whose answer may be larger than ANSWER_SMALL_MAX_BYTES, and how
+ * large: a text file of the editor's size, a log tail, a list of files or
+ * containers. Every other answer is small.
+ */
+export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
+  "textFiles.read": ANSWER_MAX_BYTES,
+  "containers.tailLogs": ANSWER_MAX_BYTES,
+  "textFiles.find": 2 * 1024 * 1024,
+  "containers.list": 2 * 1024 * 1024,
+  "containers.listRunningServers": 2 * 1024 * 1024,
+};
+
+export function answerMaxBytes(type: OrderType): number {
+  return LARGE_ANSWERS[type] ?? ANSWER_SMALL_MAX_BYTES;
+}
 
 /** Events a runner reports: its host's container events. */
 export const EVENT_TYPES: readonly string[] = ["container"];
