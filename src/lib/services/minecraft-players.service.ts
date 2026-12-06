@@ -4,6 +4,7 @@ import { getServer, sendConsoleCommand } from "@/lib/services/server.service";
 import { readFile, writeFile } from "@/lib/services/file.service";
 import { resolveProfile, offlineUuid } from "@/lib/services/mojang.service";
 import { badRequest, notFound } from "@/lib/api/errors";
+import { isHostError } from "@/host/errors";
 
 /**
  * Whitelist + ops (operators) manager.
@@ -60,12 +61,17 @@ function isRunning(status: string): boolean {
   return status === "running";
 }
 
-/** Read + JSON-parse a server file; missing file or parse error → []. */
+/**
+ * Read + JSON-parse a server file; missing file or parse error → []. A host
+ * that cannot be reached is not an empty list: the list would be written
+ * over with one that lacks everyone in it.
+ */
 async function readJsonArray<T>(serverId: string, file: string): Promise<T[]> {
   let content: string;
   try {
     ({ content } = await readFile(serverId, file));
-  } catch {
+  } catch (err) {
+    if (isHostError(err) && err.code === "HOST_UNREACHABLE") throw err;
     return [];
   }
   try {

@@ -114,6 +114,19 @@ describe("listPlayers", () => {
     expect(result.ops).toEqual([]);
   });
 
+  it("does not take a host that cannot be reached for an empty list, nor write over the file", async () => {
+    const { HostError } = await import("@/host/errors");
+    const id = await seedServer("stopped");
+    mockReadFile.mockRejectedValue(new HostError("HOST_UNREACHABLE", "The node cannot be reached right now"));
+
+    await expect(svc.listPlayers(id)).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(svc.addWhitelist(id, "Alice")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(svc.removeWhitelist(id, "Alice")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(svc.addOp(id, "Alice")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(svc.removeOp(id, "Alice")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    expect(mockWriteFile).not.toHaveBeenCalled();
+  });
+
   it("returns empty arrays when the JSON is corrupt", async () => {
     const id = await seedServer("stopped");
     mockReadFile.mockResolvedValue({ content: "{ not json", size: 1 });
