@@ -651,6 +651,99 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     expect(inNode1(`ls ${BACKUPS}/${serverId}`)).toContain(backup.filename);
   }, 400_000);
 
+  // The backup worker on node1, by its command line (the runner's child). A
+  // frozen worker keeps its job under way there for as long as the test needs.
+  const WORKER_PIDS = "grep -l 'backup-[w]orker' /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3 | tr '\n' ' '";
+  async function freezeWorker() {
+    await until("the backup worker on node1", () => inNode1(WORKER_PIDS) !== "", 60_000);
+    inNode1(`kill -STOP ${inNode1(WORKER_PIDS)}; echo frozen`);
+  }
+  const thawWorker = () => inNode1(`pids=$(${WORKER_PIDS}); [ -n "$pids" ] && kill -CONT $pids; echo thawed`);
+  /** node1 goes away: its runner is frozen, and the panel sees it offline. */
+  async function node1Away() {
+    inNode1("docker pause aethera-runner >/dev/null; echo paused");
+    await until("node1 offline", () => !presence.isOnline(nodeId), 120_000);
+  }
+  const node1Back = () => inNode1("docker unpause aethera-runner >/dev/null 2>&1; echo unpaused");
+
+  it("keeps a server whose restore goes on while its node is away held back on both sides, and gives it free after", async () => {
+    const restores = await import("@/lib/services/server-restore");
+    const jobs = await import("@/lib/workers/backup-runner");
+    (await import("@/lib/services/backup-settle")).settleTiming.retryMs = 2_000;
+    if ((await stored()).status !== "stopped") await servers.stopServer(serverId, OWNER);
+    inNode1(`mkdir -p ${DATA}/proj-survival/world && echo level-1 > ${DATA}/proj-survival/world/level.dat && echo ok`);
+    const backup = await madeBackup(serverId);
+    inNode1(`echo level-2 > ${DATA}/proj-survival/world/level.dat && echo ok`);
+
+    const job = await strategy.restoreBackupViaWorker(backup._id.toString(), serverId, ["world"], OWNER);
+    try {
+      await freezeWorker();
+      await node1Away();
+      const failed = await jobEnded(job._id.toString());
+      expect(failed.status).toBe("error");
+      expect(failed.error).toMatch(/may be partly restored/);
+      expect((await stored()).restoringSince).toBeTruthy();
+
+      // The panel restarts meanwhile: what it held in memory is gone.
+      await panel.stop();
+      forgetPanelMemory();
+      restores.forgetHeldRestores();
+      await jobs.resetStuckJobs();
+      await panel.start();
+      expect((await stored()).restoringSince).toBeTruthy();
+
+      // node1 is back, its restore still under way: held back by the panel and by the runner.
+      node1Back();
+      await until("node1 back", online, 120_000);
+      await new Promise((r) => setTimeout(r, 5_000));
+      expect((await stored()).restoringSince).toBeTruthy();
+      await expect(servers.startServer(serverId, OWNER)).rejects.toThrow(restores.RESTORE_IN_PROGRESS);
+      const containerId = await containerOf();
+      await expect(hosts.hostFor({ host: nodeId }).containers.start(containerId)).rejects.toMatchObject({
+        message: expect.stringMatching(/being restored/),
+      });
+      expect(runningOnNode1(containerId)).toBe(false);
+    } finally {
+      thawWorker();
+      node1Back();
+    }
+
+    // The restore ends there: the server is given free, and its world is the backup's.
+    await until("the server given free", async () => !(await stored()).restoringSince, 120_000);
+    expect(onNode1("world/level.dat")).toBe("level-1");
+    await servers.startServer(serverId, OWNER);
+    await until("running", async () => (await stored()).status === "running", 60_000);
+    await servers.stopServer(serverId, OWNER);
+  }, 15 * 60_000);
+
+  it("turns autosave back on and removes what a backup left once its node is back from being away during the backup", async () => {
+    (await import("@/lib/services/backup-settle")).settleTiming.retryMs = 2_000;
+    await servers.startServer(serverId, OWNER);
+    await until("running", async () => (await stored()).status === "running", 60_000);
+
+    const started = await strategy.createBackupWithStrategy(serverId, ["world"], OWNER);
+    let filename = "";
+    try {
+      await freezeWorker();
+      await node1Away();
+      const failed = await backupEnded(started._id.toString());
+      filename = failed.filename;
+      expect(failed.status).toBe("failed");
+      expect(failed.archiveLeft).toBe(true);
+      await until("save-on tried", async () => (await BackupModel.findById(started._id).lean())?.saveOffIssued === true, 30_000);
+    } finally {
+      thawWorker();
+      node1Back();
+    }
+
+    await until("node1 back", online, 120_000);
+    await until("autosave on again", async () => (await BackupModel.findById(started._id).lean())?.saveOffIssued === false, 120_000);
+    await until("what it left removed", async () => !(await BackupModel.findById(started._id).lean())?.archiveLeft, 120_000);
+    expect(inNode1(`ls ${BACKUPS}/${serverId}`)).not.toContain(filename);
+    expect(JSON.stringify(await servers.fetchLogs(serverId, 200))).toContain("save-on");
+    await servers.stopServer(serverId, OWNER);
+  }, 15 * 60_000);
+
   it.skipIf(!ITZG)("runs the real Minecraft image on the node, answering a client at the node's address", async () => {
     const real = await servers.createServer(
       PROJECT,
