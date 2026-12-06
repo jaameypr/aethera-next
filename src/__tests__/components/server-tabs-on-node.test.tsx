@@ -2,8 +2,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 
-// The tabs of a server on a node: what reads or writes its folder directly
-// (files, add-ons, backups, player lists) is not there yet, and is not offered.
+// The tabs of a server on a node: files, add-ons and player lists work there
+// as on this machine; backups are not there yet, and are not offered.
 
 vi.mock("@/context/locale-context", async () => {
   const i18n = await vi.importActual<typeof import("@/lib/i18n/index")>("@/lib/i18n/index");
@@ -85,7 +85,7 @@ describe("the tabs of a server", () => {
     expect(screen.getByText("Node berlin cannot be reached")).toBeTruthy();
   });
 
-  it("on a node leave out files, add-ons, backups and players, and keep the rest", () => {
+  it("on a node offer files, add-ons and players, leave out backups, and keep the rest", () => {
     render(
       <ServerDetailTabs
         server={{ ...SERVER, node: { name: "berlin" }, hostReachable: true }}
@@ -95,7 +95,23 @@ describe("the tabs of a server", () => {
       />,
     );
     const shown = tabs();
-    for (const name of ["Files", "Mods/Plugins", "Backups", "Players"]) expect(shown).not.toContain(name);
-    expect(shown).toEqual(expect.arrayContaining(["Overview", "Console", "Logs", "Configuration", "Settings"]));
+    expect(shown).not.toContain("Backups");
+    expect(shown).toEqual(
+      expect.arrayContaining(["Overview", "Console", "Logs", "Files", "Mods/Plugins", "Players", "Configuration", "Settings"]),
+    );
+  });
+
+  it("on a node offer files and add-ons only to who may handle files", () => {
+    render(
+      <ServerDetailTabs
+        server={{ ...SERVER, node: { name: "berlin" }, hostReachable: true }}
+        projectKey="proj"
+        isOwner={false}
+        userPermissions={["server.settings"]}
+      />,
+    );
+    const shown = tabs();
+    for (const name of ["Files", "Mods/Plugins", "Backups"]) expect(shown).not.toContain(name);
+    expect(shown).toContain("Players");
   });
 });
