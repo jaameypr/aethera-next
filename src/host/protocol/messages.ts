@@ -7,6 +7,11 @@ import {
   nothing,
   parseAddonFile,
   parseAddonList,
+  parseArchiveSize,
+  parseBackupArchive,
+  parseBackupContents,
+  parseBackupJobResult,
+  parseBackupProgress,
   parseDeployed,
   parseFileRead,
   parseFileTree,
@@ -23,7 +28,7 @@ import {
   parseTextFileWrite,
   parseUptime,
 } from "./results";
-import type { ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
+import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 
 export { ProtocolError };
 
@@ -123,6 +128,13 @@ export const DECLARED_SIZE_HEADER = "x-aethera-size";
  * node that goes away ends it (see the transfer parts of panel and runner).
  */
 export const TRANSFER_ORDER_TIMEOUT_MS = 6 * 60 * 60_000;
+/**
+ * How long a backup job (or a backup made or restored in the runner's own
+ * process) may take at most. A worker that says nothing for 30 minutes is
+ * ended on the node long before (local/backup-jobs.ts), and a node that
+ * goes away fails it at once.
+ */
+export const BACKUP_JOB_ORDER_TIMEOUT_MS = 24 * 60 * 60_000;
 /** Pieces of one transfer at most: 100 000 of 8 MiB are 781 GiB, more than a transfer will ever be. */
 export const TRANSFER_MAX_PIECES = 100_000;
 /** Bytes of one transfer at most, when nothing smaller is said. */
@@ -187,6 +199,21 @@ export const ORDER_TYPES = [
   "addons.remove",
   "addons.setEnabled",
   "serverDir.remove",
+  /**
+   * Backups of the node's servers, kept in its backup folder. An order names
+   * an archive by where it is in that folder ("<server id>/<file>"), never by
+   * a path. A job runs in the backup worker and pushes how far it is on a
+   * stream (POST stream) until it ends; an archive moves to and from the
+   * panel as a transfer.
+   */
+  "backups.create",
+  "backups.restore",
+  "backups.remove",
+  "backups.analyse",
+  "backups.size",
+  "backups.send",
+  "backups.receive",
+  "backups.runJob",
 ] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
 
@@ -204,6 +231,7 @@ export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
   "files.tree": ANSWER_MAX_BYTES,
   "files.read": ANSWER_MAX_BYTES,
   "addons.list": 2 * 1024 * 1024,
+  "backups.analyse": ANSWER_MAX_BYTES,
 };
 
 export function answerMaxBytes(type: OrderType): number {
@@ -247,7 +275,18 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "files.download":
     case "files.downloadZip":
     case "addons.upload":
+    case "backups.send":
+    case "backups.receive":
       return TRANSFER_ORDER_TIMEOUT_MS;
+    case "backups.runJob":
+    case "backups.create":
+    case "backups.restore":
+      return BACKUP_JOB_ORDER_TIMEOUT_MS;
+    case "backups.analyse":
+      return 30 * MINUTE;
+    case "backups.remove":
+    case "backups.size":
+      return 2 * MINUTE;
     default:
       return ORDER_TIMEOUT_MS;
   }
@@ -616,6 +655,14 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "addons.remove": nothing,
   "addons.setEnabled": nothing,
   "serverDir.remove": nothing,
+  "backups.create": parseBackupArchive,
+  "backups.restore": nothing,
+  "backups.remove": nothing,
+  "backups.analyse": parseBackupContents,
+  "backups.size": parseArchiveSize,
+  "backups.send": nothing,
+  "backups.receive": parseBackupArchive,
+  "backups.runJob": parseBackupJobResult,
 };
 
 // ---------------------------------------------------------------------------
@@ -669,6 +716,8 @@ export interface StreamItem {
   stream: string;
   lines?: LogLine[];
   metrics?: ContainerMetrics[];
+  /** How far a backup job is, oldest first. */
+  progress?: BackupProgress[];
   /** The stream is over, and why. */
   end?: string;
 }
@@ -688,11 +737,14 @@ function streamId(value: unknown): string {
 export function parseStreamPush(body: unknown): StreamPush {
   const o = object(body, ["items", "alive"]);
   const items = list(o.items, 1024, "stream items").map((one): StreamItem => {
-    const i = object(one, ["stream"], ["lines", "metrics", "end"]);
+    const i = object(one, ["stream"], ["lines", "metrics", "progress", "end"]);
     return {
       stream: streamId(i.stream),
       ...(i.lines !== undefined ? { lines: list(i.lines, 10_000, "log lines").map(parseLogLine) } : {}),
       ...(i.metrics !== undefined ? { metrics: list(i.metrics, 600, "samples").map(parseMetrics) } : {}),
+      ...(i.progress !== undefined
+        ? { progress: list(i.progress, 64, "progress lines").map((p) => parseBackupProgress(p, printable)) }
+        : {}),
       ...(i.end !== undefined ? { end: text(i.end, 500, "a reason") } : {}),
     };
   });
