@@ -4,6 +4,14 @@ export type BackupComponent = "world" | "config" | "mods" | "plugins" | "datapac
 export type BackupStatus = "pending" | "in_progress" | "completed" | "failed";
 export type BackupStrategy = "sync" | "async" | "import";
 
+/** A place an archive is kept besides its own: as `host` and `path` of a backup. */
+export interface BackupCopy {
+  host?: string;
+  path: string;
+  size: number;
+  createdAt: Date;
+}
+
 export interface IBackup extends Document {
   _id: mongoose.Types.ObjectId;
   serverId: mongoose.Types.ObjectId;
@@ -19,6 +27,12 @@ export interface IBackup extends Document {
    * its host when its server is deleted.
    */
   host?: string;
+  /**
+   * More places the same archive is kept, besides `host` and `path`: a copy
+   * on another host. Readers take the first place they can reach, a delete
+   * removes every one (lib/hosts, backupPlaces). Nothing writes it yet.
+   */
+  copies?: BackupCopy[];
   jobId?: string;
   shareUrl?: string;
   shareId?: string;
@@ -49,6 +63,21 @@ const BackupSchema = new Schema<IBackup>({
   status: { type: String, enum: ["pending", "in_progress", "completed", "failed"], default: "completed" },
   strategy: { type: String, enum: ["sync", "async", "import"], default: "sync" },
   host: { type: String },
+  copies: {
+    type: [
+      new Schema<BackupCopy>(
+        {
+          host: { type: String },
+          path: { type: String, required: true },
+          size: { type: Number, default: 0 },
+          createdAt: { type: Date, default: Date.now },
+        },
+        { _id: false },
+      ),
+    ],
+    // A record without copies has no field at all, as before.
+    default: undefined,
+  },
   jobId: { type: String },
   shareUrl: { type: String },
   shareId: { type: String },
