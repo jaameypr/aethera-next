@@ -136,6 +136,54 @@ describe("the maintenance state", () => {
     expect((await PanelMoveModel.findOne({ key: "panel" }).lean())?.maintenance).toBeNull();
   });
 
+  it("refuses changes while it could not be read yet, until a read succeeds", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const findOne = vi.spyOn(PanelMoveModel, "findOne").mockImplementationOnce(() => {
+      throw new Error("The database is not reachable");
+    });
+    try {
+      await maintenance.loadMaintenance();
+      expect(findOne).toHaveBeenCalledOnce();
+
+      const handler = vi.fn(async () => Response.json({ ok: true }));
+      const refused = await guards.withAuth(handler)(await request("POST"), ctx);
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ code: "MAINTENANCE", error: expect.stringMatching(/could not read whether it is in maintenance/) });
+      expect(handler).not.toHaveBeenCalled();
+      expect(() => maintenance.assertNotInMaintenance()).toThrow(/could not read whether it is in maintenance/);
+      expect(maintenance.maintenanceResponse()?.status).toBe(503);
+      // Reading goes on.
+      expect((await guards.withAuth(handler)(await request("GET"), ctx)).status).toBe(200);
+
+      // The retry reads it: changes go on.
+      await maintenance.loadMaintenance();
+      expect((await guards.withAuth(handler)(await request("POST"), ctx)).status).toBe(200);
+      expect(maintenance.maintenanceResponse()).toBeNull();
+    } finally {
+      findOne.mockRestore();
+      quiet.mockRestore();
+      maintenance.forgetMaintenance();
+    }
+  });
+
+  it("goes on once maintenance is set or ended here, even before a read succeeded", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const findOne = vi.spyOn(PanelMoveModel, "findOne").mockImplementationOnce(() => {
+      throw new Error("The database is not reachable");
+    });
+    try {
+      await maintenance.loadMaintenance();
+      expect(maintenance.maintenanceResponse()?.status).toBe(503);
+      await maintenance.setMaintenance(null);
+      expect(maintenance.maintenanceResponse()).toBeNull();
+      expect(() => maintenance.assertNotInMaintenance()).not.toThrow();
+    } finally {
+      findOne.mockRestore();
+      quiet.mockRestore();
+      maintenance.forgetMaintenance();
+    }
+  });
+
   it("throws a 503 with the reason's text", async () => {
     await maintenance.setMaintenance({ reason: "move", by: userId });
     expect(() => maintenance.assertNotInMaintenance()).toThrow(/maintenance/);

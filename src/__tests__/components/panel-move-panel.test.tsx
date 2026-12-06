@@ -392,6 +392,33 @@ describe("a prepared move", () => {
     expect(await screen.findByRole("button", { name: "Prepare the move" })).toBeTruthy();
     expect(toast.success).toHaveBeenCalledWith("The move is cancelled. Maintenance has ended.");
   });
+
+  it("offers no cancel once the export wrote a bundle, and says to resume on this machine", async () => {
+    serve(
+      view(
+        { maintenance: { since: "2026-12-06T10:00:00.000Z", reason: "move" } },
+        { prepared: preparedView({ exportedAt: "2026-12-06T11:00:00.000Z" }) },
+      ),
+    );
+    render(<PanelMovePanel />);
+    const note = await screen.findByTestId("exported-no-cancel");
+    expect(within(note).getByText(/The bundle is written, so the move cannot be cancelled/)).toBeTruthy();
+    expect(within(note).getByTestId("resume-command").textContent).toBe("sudo bash aethera-migrate.sh resume");
+    expect(screen.queryByRole("button", { name: "Cancel the move and end maintenance" })).toBeNull();
+  });
+
+  it("lets maintenance end after a resume", async () => {
+    serve(
+      view(
+        { maintenance: { since: "2026-12-06T10:00:00.000Z", reason: "resumed" } },
+        { prepared: preparedView({ exportedAt: "2026-12-06T11:00:00.000Z" }) },
+      ),
+    );
+    render(<PanelMovePanel />);
+    expect(await screen.findByRole("button", { name: "Cancel the move and end maintenance" })).toBeTruthy();
+    expect(screen.getByText(/started again after the export/)).toBeTruthy();
+    expect(screen.queryByTestId("exported-no-cancel")).toBeNull();
+  });
 });
 
 describe("the report of a restore", () => {
@@ -453,6 +480,40 @@ describe("the report of a restore", () => {
     expect(within(none).getByText("No differences")).toBeTruthy();
     expect(screen.queryAllByTestId("difference")).toHaveLength(0);
     expect(screen.getByText("Volume aethera-mod-wiki-data")).toBeTruthy();
+  });
+
+  it("says a module's image was not in the bundle when it was pulled again, and shows a module without a container plainly", async () => {
+    serve(
+      view({
+        report: report({
+          modules: [
+            { moduleId: "discord", name: "Discord", repair: "pulled", healthy: true, message: null },
+            { moduleId: "pages", name: "Pages", repair: "none", healthy: true, message: null },
+            { moduleId: "wiki", name: "Wiki", repair: "image", healthy: false, stopped: true, message: null },
+          ],
+          differences: [{ kind: "module", moduleId: "discord", name: "Discord", repair: "pulled", healthy: true }],
+        }),
+      }),
+    );
+    render(<PanelMovePanel />);
+    const modules = await screen.findAllByTestId("report-module");
+    expect(
+      within(modules[0]).getByText("Its image was not in the bundle. It was pulled again from its registry; its version may have changed."),
+    ).toBeTruthy();
+    expect(within(modules[1]).getByText("No container to make again")).toBeTruthy();
+    expect(within(modules[2]).getByText("Stopped")).toBeTruthy();
+    expect(within(modules[2]).queryByText("Not healthy")).toBeNull();
+    expect(screen.getAllByTestId("difference").map((d) => d.textContent)).toEqual([
+      "Module Discord: Pulled again from its registry · Healthy",
+    ]);
+  });
+
+  it("tells the owner what to do with the old machine and the tunnel token", async () => {
+    serve(view({ maintenance: { since: "2026-12-06T12:00:00.000Z", reason: "restored" }, report: report() }));
+    render(<PanelMovePanel />);
+    const note = await screen.findByTestId("after-move");
+    expect(within(note).getByText(/Wipe the old machine's data, or keep it switched off/)).toBeTruthy();
+    expect(within(note).getByText(/Cloudflare tunnel.*the bundle holds its token/)).toBeTruthy();
   });
 
   it("notes that the panel's own host is off when a node runs on this machine", async () => {

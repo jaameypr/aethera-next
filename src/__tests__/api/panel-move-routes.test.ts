@@ -240,6 +240,19 @@ describe("the checks and what travels", () => {
     expect(view.prepare.restoreCommand).toMatch(/install\.sh --restore <bundle-file>$/);
     expect(view.prepare.pointCommand).toBeNull();
   });
+
+  it("never offers the folders of a node's servers as leftovers (a runner on this machine shares the folder)", async () => {
+    const nodeId = await seedNode("here");
+    await seedServer("alpha", "creative", nodeId);
+    await seedServer("beta", "lobby", nodeId);
+    await mkdir(path.join(dirs.data, "alpha-creative"));
+    await mkdir(path.join(dirs.data, "lobby"));
+    await mkdir(path.join(dirs.data, "beta-gone"));
+
+    const view = await (await call(routes.view, "GET", admin)).json();
+    expect(view.prepare.leftovers.map((l: { name: string }) => l.name)).toEqual(["beta-gone"]);
+    expect((await call(routes.prepare, "POST", admin, { ...SAME, leftovers: [{ name: "alpha-creative", travels: true }] })).status).toBe(400);
+  });
 });
 
 describe("preparing a move", () => {
@@ -345,6 +358,29 @@ describe("cancelling a prepared move", () => {
     expect(await models.Log.findOne({ action: "PANEL_MAINTENANCE_ENDED" }).lean()).toMatchObject({ details: { reason: "cancelled" } });
     expect((await call(routes.end, "POST", admin, {})).status).toBe(409);
   });
+
+  it("is refused once the export wrote a bundle, and points to resume", async () => {
+    await call(routes.prepare, "POST", admin, SAME);
+    await models.Move.updateOne({ key: "panel" }, { $set: { exported: { bundleId: "b1", at: new Date() } } });
+
+    const res = await call(routes.end, "POST", admin, {});
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toMatch(/bundle/);
+    expect(body.error).toContain("sudo bash aethera-migrate.sh resume");
+    expect(maintenance.maintenanceNow()).toMatchObject({ reason: "move" });
+    const doc = await models.Move.findOne({ key: "panel" }).lean();
+    expect(doc?.prepared).toBeTruthy();
+    expect(doc?.exported).toMatchObject({ bundleId: "b1" });
+    expect(await models.Log.countDocuments({ action: "PANEL_MAINTENANCE_ENDED" })).toBe(0);
+
+    // After resume (which raised the generation), maintenance ends as before.
+    await maintenance.setMaintenance({ reason: "resumed", by: null });
+    const ended = await call(routes.end, "POST", admin, {});
+    expect(ended.status).toBe(200);
+    expect((await ended.json()).prepare.prepared).toBeNull();
+    expect(maintenance.maintenanceNow()).toBeNull();
+  });
 });
 
 describe("the report after a restore", () => {
@@ -418,5 +454,123 @@ describe("the report after a restore", () => {
       ]),
     );
     expect(kinds).not.toContain("userFile");
+  });
+
+  it("does not count a module without a container, and lists one pulled again", async () => {
+    await restored(
+      { ...zero, modules: 3 },
+      {
+        repairs: {
+          startedAt: new Date(),
+          at: new Date(),
+          containerIdsCleared: 0,
+          modules: [
+            { moduleId: "discord", result: "image" },
+            { moduleId: "stats", result: "pulled" },
+          ],
+        },
+      },
+    );
+    const mod = (moduleId: string, type: "docker" | "code") =>
+      models.Module.create({ moduleId, name: moduleId, version: "1.0.0", type, status: "running", manifest: { id: moduleId }, config: [], sidebar: [], permissions: [], installedBy: admin });
+    await mod("pages", "code");
+    await mod("discord", "docker");
+    await mod("stats", "docker");
+
+    const view = await (await call(routes.view, "GET", admin)).json();
+    expect(view.report.modules).toEqual([
+      expect.objectContaining({ moduleId: "discord", repair: "image" }),
+      expect.objectContaining({ moduleId: "pages", repair: "none" }),
+      expect.objectContaining({ moduleId: "stats", repair: "pulled" }),
+    ]);
+    expect(view.report.differences).toEqual([
+      { kind: "module", moduleId: "stats", name: "stats", repair: "pulled", healthy: true },
+    ]);
+  });
+
+  it("does not take a module stopped on purpose as a difference", async () => {
+    await restored(
+      { ...zero, modules: 1 },
+      { repairs: { startedAt: new Date(), at: new Date(), containerIdsCleared: 0, modules: [{ moduleId: "stats", result: "image" }] } },
+    );
+    await models.Module.create({ moduleId: "stats", name: "Stats", version: "1.0.0", type: "docker", status: "stopped", manifest: { id: "stats" }, config: [], sidebar: [], permissions: [], installedBy: admin, internalUrl: "http://aethera-mod-stats.invalid:3000" });
+
+    const view = await (await call(routes.view, "GET", admin)).json();
+    expect(view.report.modules).toEqual([expect.objectContaining({ moduleId: "stats", repair: "image", stopped: true })]);
+    expect(view.report.differences).toEqual([]);
+  });
+});
+
+describe("the old move that came along in the bundle", () => {
+  /** A restored panel whose database still holds the old panel's prepared move and export. */
+  async function restoredWithOldMove() {
+    const identity = await (await import("@/lib/nodes/identity")).getPanelIdentity();
+    const at = new Date(Date.now() - 3600_000);
+    await models.Move.create({
+      key: "panel",
+      maintenance: { since: new Date(), reason: "restored", by: null },
+      prepared: {
+        at,
+        by: new mongoose.Types.ObjectId(admin),
+        address: { mode: "new", url: "https://old-move.example", issuedAt: at.getTime() },
+        announcement: { announcement: "e30", sig: "old" },
+        servers: "nodes",
+        leftovers: [],
+        announcedTo: [],
+        panelVersion: "1.2.0",
+      },
+      exported: { bundleId: "b1", at: new Date(Date.now() - 1800_000) },
+      restore: {
+        at: new Date(),
+        bundleId: "b1",
+        bundleCreatedAt: new Date(Date.now() - 1800_000),
+        panelVersion: "1.2.0",
+        fromGeneration: identity.generation,
+        generation: identity.generation + 1,
+        includeLocalServers: false,
+        localHostOff: false,
+        counts: {},
+        pieces: [],
+        images: [],
+        repairs: { startedAt: new Date(), at: new Date(), containerIdsCleared: 0, modules: [] },
+      },
+    });
+    await maintenance.loadMaintenance();
+  }
+
+  it("is never announced, neither again nor to a node that connects", async () => {
+    await restoredWithOldMove();
+    const berlin = await seedNode("berlin");
+
+    const again = await call(routes.announce, "POST", admin, {});
+    expect(again.status).toBe(409);
+    service.startPanelMoveAnnouncer();
+    for (const hook of hooks) await hook(berlin);
+    expect(sent).toEqual([]);
+    expect((await models.Move.findOne().lean())?.prepared?.announcedTo).toEqual([]);
+  });
+
+  it("is forgotten when maintenance ends after the restore", async () => {
+    await restoredWithOldMove();
+    const res = await call(routes.end, "POST", admin, {});
+    expect(res.status).toBe(200);
+    const view = await res.json();
+    expect(view.maintenance).toBeNull();
+    expect(view.prepare.prepared).toBeNull();
+    expect(view.report.ended).toMatchObject({ byName: "root" });
+    const doc = await models.Move.findOne({ key: "panel" }).lean();
+    expect(doc?.prepared).toBeNull();
+    expect(doc?.exported).toBeNull();
+    expect(doc?.restore?.endedAt).toBeTruthy();
+  });
+
+  it("does not hold back a move prepared on this panel after the restore", async () => {
+    await restoredWithOldMove();
+    await call(routes.end, "POST", admin, {});
+    const berlin = await seedNode("berlin");
+    const res = await call(routes.prepare, "POST", admin, { ...SAME, address: { mode: "new", url: "https://next.example" } });
+    expect(res.status).toBe(200);
+    expect(sent.map((s) => [s.nodeId, s.type])).toEqual([[berlin, "node.announce"]]);
+    expect((await res.json()).prepare.prepared.announced).toEqual({ taken: ["berlin"], notReached: [] });
   });
 });

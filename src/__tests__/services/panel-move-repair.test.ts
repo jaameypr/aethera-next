@@ -8,8 +8,10 @@ import mongoose from "mongoose";
 // the image that came in the bundle. Once.
 
 const reinstallModule = vi.fn();
+const stopModule = vi.fn();
 vi.mock("@/lib/services/module-manager.service", () => ({
   reinstallModule: (...a: unknown[]) => reinstallModule(...a),
+  stopModule: (...a: unknown[]) => stopModule(...a),
   checkModuleHealth: vi.fn(async () => ({ healthy: true, status: "running" })),
 }));
 
@@ -39,6 +41,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   reinstallModule.mockReset();
+  stopModule.mockReset();
   await Move.deleteMany({});
   await Server.deleteMany({});
   await Module.deleteMany({});
@@ -139,5 +142,45 @@ describe("the first start after a restore", () => {
     reinstallModule.mockClear();
     await service.repairAfterRestore();
     expect(reinstallModule).not.toHaveBeenCalled();
+  });
+
+  it("keeps a module that was stopped on purpose stopped", async () => {
+    await restoreRecord();
+    await mod("stats");
+    await Module.create({
+      moduleId: "wiki",
+      name: "wiki",
+      version: "1.0.0",
+      type: "docker",
+      status: "stopped",
+      manifest: { id: "wiki" },
+      config: [],
+      sidebar: [],
+      permissions: [],
+      installedBy: admin,
+      containerId: "old-container",
+    });
+    const order: string[] = [];
+    reinstallModule.mockImplementation(async (id: string, options: { onImage?: (how: string) => void }) => {
+      order.push(`remade ${id}`);
+      await Module.updateOne({ moduleId: id }, { status: "running" });
+      options.onImage?.("image");
+      return {};
+    });
+    stopModule.mockImplementation(async (id: string) => {
+      order.push(`stopped ${id}`);
+      await Module.updateOne({ moduleId: id }, { status: "stopped" });
+      return {};
+    });
+
+    await service.repairAfterRestore();
+
+    expect(order).toEqual(["remade stats", "remade wiki", "stopped wiki"]);
+    expect((await Module.findOne({ moduleId: "wiki" }).lean())?.status).toBe("stopped");
+    expect((await Module.findOne({ moduleId: "stats" }).lean())?.status).toBe("running");
+    expect((await Move.findOne().lean())?.restore?.repairs?.modules).toEqual([
+      { moduleId: "stats", result: "image", message: null },
+      { moduleId: "wiki", result: "image", message: null },
+    ]);
   });
 });

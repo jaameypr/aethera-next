@@ -342,6 +342,73 @@ describe("a runner that switched", () => {
   });
 });
 
+describe("generations in unix seconds (two restores of one bundle)", () => {
+  // A restore sets the generation to at least the time in unix seconds, so
+  // the restore made later always shows the higher one.
+  const EARLIER = 1_800_000_000;
+  const LATER = 1_900_000_000;
+
+  async function enrolledAt(generation: number) {
+    await identity.getPanelIdentity();
+    await setGeneration(generation);
+    const nodeId = await enrolled();
+    expect((await saved())?.highestGeneration).toBe(generation);
+    return nodeId;
+  }
+
+  it("at the same address: the later restore is taken, and the earlier one refused there afterwards", async () => {
+    const nodeId = await enrolledAt(EARLIER);
+    start();
+    await until(() => connectedTo(PANEL));
+
+    // The second restore answers at the same address (a tunnel), with a higher generation.
+    down.add(PANEL);
+    await setGeneration(LATER);
+    down.delete(PANEL);
+    await until(async () => (await saved())?.highestGeneration === LATER);
+    await expect(version(nodeId)).resolves.toBeTruthy();
+
+    // The first restore answers there again: it is not served.
+    standIns.set(PANEL, standIn(EARLIER));
+    const refused = await until(() =>
+      logs.find((l) => l.includes(`generation ${EARLIER} is lower than ${LATER}`)),
+    );
+    expect(refused).toMatch(/It is not served/);
+    expect(await saved()).toMatchObject({ panelUrl: PANEL, highestGeneration: LATER });
+
+    // The later one comes back, and the runner with it.
+    standIns.delete(PANEL);
+    await expect(version(nodeId)).resolves.toBeTruthy();
+    expect((await saved())?.highestGeneration).toBe(LATER);
+  });
+
+  it("at another address: switched to the later restore, and the earlier one refused afterwards", async () => {
+    const nodeId = await enrolledAt(EARLIER);
+    start();
+    await until(() => connectedTo(PANEL));
+    await announce(nodeId, SECOND, EARLIER);
+    expect(await saved()).toMatchObject({ otherUrls: [SECOND], lastAnnouncement: { generation: EARLIER } });
+
+    down.add(PANEL).add(SECOND);
+    await setGeneration(LATER);
+    down.delete(SECOND);
+    await until(async () => (await saved())?.panelUrl === SECOND);
+    expect(logs).toContain(`Switched to ${SECOND}: it shows the panel's key and generation ${LATER}, higher than ${EARLIER}.`);
+    expect(await saved()).toMatchObject({ panelUrl: SECOND, otherUrls: [PANEL], highestGeneration: LATER });
+    await expect(version(nodeId)).resolves.toBeTruthy();
+
+    // The later one is gone; the earlier one answers at the old address.
+    down.add(SECOND);
+    standIns.set(PANEL, standIn(EARLIER));
+    down.delete(PANEL);
+    const from = asked.length;
+    const refused = await until(() => logs.find((l) => l.startsWith(`Did not switch to ${PANEL}`)));
+    expect(refused).toMatch(new RegExp(`generation ${EARLIER} is not higher than ${LATER}`));
+    expect(asked.slice(from).filter((a) => a.origin === PANEL && a.path === "/api/runner/session")).toEqual([]);
+    expect(await saved()).toMatchObject({ panelUrl: SECOND, otherUrls: [PANEL], highestGeneration: LATER });
+  });
+});
+
 describe("an address the node was pointed to (point.json)", () => {
   it("is tried first, and taken when its generation is not lower", async () => {
     const nodeId = await enrolled();

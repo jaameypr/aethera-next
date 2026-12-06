@@ -15,6 +15,10 @@ import type { MaintenanceNotice } from "@/lib/panel-move/types";
  * kept here; every change goes through setMaintenance, which writes both.
  * Asking costs no database call, so every request that would change
  * something can ask.
+ *
+ * When the read at start fails, nothing can be changed until a read (or a
+ * change made here) succeeds: the panel does not know whether it is in
+ * maintenance, so it does as if it were.
  */
 
 export interface MaintenanceState {
@@ -27,6 +31,8 @@ interface Cache {
   /** The database was read (or written) by this process. */
   loaded: boolean;
   value: MaintenanceState | null;
+  /** A read was tried and failed, and none has succeeded since: changes are refused. */
+  unknown?: boolean;
 }
 
 declare global {
@@ -60,32 +66,41 @@ export function getMaintenanceNotice(): MaintenanceNotice | null {
 
 export const MAINTENANCE = "MAINTENANCE";
 
-const TEXT: Record<MaintenanceReason, string> = {
+const TEXT: Record<MaintenanceReason | "unknown", string> = {
   move: "The panel is in maintenance while it moves to another machine. Nothing can be changed until an admin ends it.",
   restored:
     "The panel was moved to this machine and is in maintenance until an admin has checked the report. Nothing can be changed until then.",
   resumed:
     "The panel was started again after a move and is in maintenance until an admin ends it. Nothing can be changed until then.",
+  unknown:
+    "The panel could not read whether it is in maintenance. Nothing can be changed until it can; try again in a moment.",
 };
 
 export class MaintenanceError extends HttpError {
-  constructor(reason: MaintenanceReason) {
+  constructor(reason: MaintenanceReason | "unknown") {
     super(503, TEXT[reason], MAINTENANCE);
     this.name = "MaintenanceError";
   }
 }
 
-/** Throws a 503 while the panel is in maintenance. */
-export function assertNotInMaintenance(): void {
-  const m = maintenanceNow();
-  if (m) throw new MaintenanceError(m.reason);
+/** Why changes are refused now: the maintenance in force, "unknown" while it could not be read; or null. */
+function refusedFor(): MaintenanceReason | "unknown" | null {
+  const c = cache();
+  if (c.value) return c.value.reason;
+  return c.unknown ? "unknown" : null;
 }
 
-/** The answer a route gives while in maintenance, or null to go on. */
+/** Throws a 503 while the panel is in maintenance, or does not know whether it is. */
+export function assertNotInMaintenance(): void {
+  const reason = refusedFor();
+  if (reason) throw new MaintenanceError(reason);
+}
+
+/** The answer a route gives while in maintenance (or while that is not known), or null to go on. */
 export function maintenanceResponse(): Response | null {
-  const m = maintenanceNow();
-  if (!m) return null;
-  return Response.json({ error: TEXT[m.reason], code: MAINTENANCE }, { status: 503 });
+  const reason = refusedFor();
+  if (!reason) return null;
+  return Response.json({ error: TEXT[reason], code: MAINTENANCE }, { status: 503 });
 }
 
 const RETRY_MS = 5_000;
@@ -93,7 +108,8 @@ const RETRY_MS = 5_000;
 /**
  * Reads the state from the database. Called at start, before the panel
  * serves requests. If the database cannot be read, it tries again in the
- * background until it can.
+ * background until it can; until then nothing can be changed (unless it was
+ * read or written before).
  */
 export async function loadMaintenance(): Promise<void> {
   try {
@@ -102,7 +118,10 @@ export async function loadMaintenance(): Promise<void> {
     const c = cache();
     c.value = fromRecord(doc?.maintenance);
     c.loaded = true;
+    c.unknown = false;
   } catch (err) {
+    const c = cache();
+    if (!c.loaded) c.unknown = true;
     console.error("[maintenance] Could not read whether the panel is in maintenance; trying again:", err);
     clearTimeout(globalThis.aetheraMaintenanceRetry);
     globalThis.aetheraMaintenanceRetry = setTimeout(() => void loadMaintenance(), RETRY_MS);
@@ -122,6 +141,7 @@ export async function setMaintenance(
   const c = cache();
   c.value = fromRecord(record);
   c.loaded = true;
+  c.unknown = false;
   return c.value;
 }
 

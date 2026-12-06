@@ -36,9 +36,15 @@ import { getPanelIdentity } from "@/lib/nodes/identity";
 import { isOnline, onNodeConnected } from "@/lib/nodes/presence";
 import { sendOrder } from "@/lib/nodes/outbox";
 import { countInFlight } from "@/lib/services/app-update.service";
-import { checkModuleHealth, reinstallModule, type ModuleImageWay } from "@/lib/services/module-manager.service";
+import {
+  checkModuleHealth,
+  reinstallModule,
+  stopModule,
+  type ModuleImageWay,
+} from "@/lib/services/module-manager.service";
 import { setMaintenance } from "@/lib/services/maintenance";
 import { APP_VERSION } from "@/lib/version";
+import { RESUME_COMMAND } from "@/lib/panel-move/types";
 import type {
   MaintenanceView,
   MoveAddress,
@@ -120,8 +126,13 @@ export function exportCommand(): string {
   return `curl -fsSL ${REPO_RAW}/${scriptRef()}/aethera-migrate.sh -o aethera-migrate.sh && sudo bash aethera-migrate.sh export`;
 }
 
+/**
+ * install.sh of this panel's version, run with the same ref: it fetches
+ * aethera-migrate.sh from there too, not from master.
+ */
 export function restoreCommand(): string {
-  return `curl -fsSL ${REPO_RAW}/${scriptRef()}/install.sh -o install.sh && sudo bash install.sh --restore <bundle-file>`;
+  const ref = scriptRef();
+  return `curl -fsSL ${REPO_RAW}/${ref}/install.sh -o install.sh && sudo AETHERA_REF=${ref} bash install.sh --restore <bundle-file>`;
 }
 
 /** The one command for a node that missed the new address. */
@@ -171,10 +182,17 @@ async function localServers(): Promise<{ id: string; name: string; projectKey: s
   return docs.map((s) => ({ id: s._id.toString(), name: s.name, projectKey: s.projectKey, identifier: s.identifier }));
 }
 
-/** The folders of the data folder that no server of this machine claims. */
+/**
+ * The folders of the data folder that no server claims. A server on a node
+ * claims its folder name too: a runner on this machine uses the panel's
+ * folders by default, and its servers' folders are not leftovers.
+ */
 async function leftoverFolders(): Promise<{ name: string; bytes: number | null }[]> {
   const claimed = new Set<string>();
-  for (const s of await localServers()) {
+  const servers = await ServerModel.find()
+    .select("projectKey identifier")
+    .lean<{ projectKey: string; identifier: string }[]>();
+  for (const s of servers) {
     claimed.add(`${s.projectKey}-${s.identifier}`);
     // A folder of the older naming (see server-folders.service).
     claimed.add(s.identifier);
@@ -369,23 +387,40 @@ async function missingUserFiles(now: Date): Promise<{ id: string; name: string }
 
 async function reportModules(record: IRestoreRecord): Promise<ReportModule[]> {
   const docs = await InstalledModuleModel.find()
-    .select("moduleId name status errorMessage")
+    .select("moduleId name type status errorMessage")
     .sort({ moduleId: 1 })
-    .lean<{ moduleId: string; name: string; status: string; errorMessage?: string }[]>();
+    .lean<{ moduleId: string; name: string; type: string; status: string; errorMessage?: string }[]>();
   const repairs = new Map((record.repairs?.modules ?? []).map((m) => [m.moduleId, m]));
   const out: ReportModule[] = [];
   for (const m of docs) {
     const repair = repairs.get(m.moduleId);
-    const health = await checkModuleHealth(m.moduleId).catch(() => ({ healthy: false, status: m.status }));
+    // A module stopped on purpose stays stopped (remakeModules): nothing answers to ask.
+    const stopped = m.status === "stopped";
+    const health = stopped
+      ? { healthy: false }
+      : await checkModuleHealth(m.moduleId).catch(() => ({ healthy: false, status: m.status }));
     out.push({
       moduleId: m.moduleId,
       name: m.name,
-      repair: repair?.result ?? "pending",
+      // Only docker modules have a container to make again.
+      repair: m.type !== "docker" ? "none" : (repair?.result ?? "pending"),
       healthy: health.healthy,
+      ...(stopped ? { stopped: true } : {}),
       message: repair?.message ?? (m.status === "error" ? (m.errorMessage ?? null) : null),
     });
   }
   return out;
+}
+
+/**
+ * A module is a difference when it was not made again from the image in the
+ * bundle (rebuilt, pulled, failed, still pending), or when it was and does
+ * not answer though it runs. A module without a container never is.
+ */
+function moduleDiffers(m: ReportModule): boolean {
+  if (m.repair === "none") return false;
+  if (m.repair !== "image") return true;
+  return !m.healthy && !m.stopped;
 }
 
 async function restoreReport(doc: MoveDoc): Promise<RestoreReport | null> {
@@ -406,9 +441,14 @@ async function restoreReport(doc: MoveDoc): Promise<RestoreReport | null> {
     ...backupFiles.map((b) => ({ kind: "backupFile" as const, ...b })),
     ...userFiles.map((f) => ({ kind: "userFile" as const, ...f })),
     ...runners.filter((n) => !n.online).map((n) => ({ kind: "runner" as const, id: n.id, name: n.name })),
-    ...modules
-      .filter((m) => !m.healthy || m.repair !== "image")
-      .map((m) => ({ kind: "module" as const, moduleId: m.moduleId, name: m.name, repair: m.repair, healthy: m.healthy })),
+    ...modules.filter(moduleDiffers).map((m) => ({
+      kind: "module" as const,
+      moduleId: m.moduleId,
+      name: m.name,
+      repair: m.repair,
+      healthy: m.healthy,
+      ...(m.stopped ? { stopped: true } : {}),
+    })),
   ];
   return {
     restoredAt: iso(r.at),
@@ -482,11 +522,26 @@ async function announceTo(nodeId: string, signed: SignedAnnouncement): Promise<b
   }
 }
 
+/**
+ * The move prepared on this panel, with a new address to announce, or null.
+ * On a restored panel, a move prepared before the restore is the old
+ * panel's: it came along in the bundle, is over, and is never announced
+ * from here (its generation is lower than this panel's). A move prepared
+ * here comes after the maintenance of the restore ended.
+ */
+function moveToAnnounce(doc: MoveDoc): IPreparedMove | null {
+  const p = doc.prepared;
+  if (!p || p.address.mode !== "new" || !p.announcement) return null;
+  const r = doc.restore;
+  if (r && !(r.endedAt && new Date(p.at).getTime() > new Date(r.endedAt).getTime())) return null;
+  return p;
+}
+
 /** The new address to every active node that has not taken it yet. */
 async function announceToNodes(): Promise<void> {
   const doc = await readDoc();
-  const p = doc.prepared;
-  if (!p || p.address.mode !== "new" || !p.announcement) return;
+  const p = moveToAnnounce(doc);
+  if (!p) return;
   const done = new Set(p.announcedTo ?? []);
   const nodes = (await activeNodes()).filter((n) => !done.has(n.id) && n.online);
   const results = await Promise.all(nodes.map(async (n) => ((await announceTo(n.id, p.announcement!)) ? n.id : null)));
@@ -568,8 +623,12 @@ export async function prepareMove(actorId: string, body: unknown): Promise<Panel
 /** The new address again, to the nodes that did not take it yet. */
 export async function announceAgain(): Promise<PanelMoveView> {
   const doc = await readDoc();
-  if (!doc.prepared || doc.prepared.address.mode !== "new") {
-    throw conflict("No move with a new address is prepared");
+  if (!moveToAnnounce(doc)) {
+    throw conflict(
+      doc.prepared && doc.restore
+        ? "The move in this panel's database is the one this panel was restored from: it is over, and not announced again"
+        : "No move with a new address is prepared",
+    );
   }
   await announceToNodes();
   return getPanelMoveView();
@@ -579,19 +638,29 @@ export async function announceAgain(): Promise<PanelMoveView> {
 // Ending maintenance
 // ---------------------------------------------------------------------------
 
+/**
+ * Once the export wrote a bundle, a panel restored from it may run already
+ * and take the nodes. Cancelling would leave two panels that both take
+ * changes. Only resume takes this panel back: it raises the generation.
+ */
+const EXPORTED_NO_CANCEL =
+  "The export wrote a bundle already, so the move cannot be cancelled here. " +
+  `To use this panel again, run \`${RESUME_COMMAND}\` on this machine, in the install folder: ` +
+  "it raises the panel's generation, so the nodes follow this panel again. Then end maintenance here.";
+
 export async function endMaintenance(actorId: string): Promise<PanelMoveView> {
   const doc = await readDoc();
   const reason: MaintenanceReason | undefined = doc.maintenance?.reason;
   if (!reason) throw conflict("The panel is not in maintenance");
+  if (reason === "move" && doc.exported) throw conflict(EXPORTED_NO_CANCEL);
 
-  const set: Record<string, unknown> = {};
+  // The move is over: a cancelled one, the old panel that took over again
+  // (resumed), or the one this panel was restored from (it came along in
+  // the bundle).
+  const set: Record<string, unknown> = { prepared: null, exported: null };
   if (reason === "restored") {
     set["restore.endedAt"] = new Date();
     set["restore.endedBy"] = new mongoose.Types.ObjectId(actorId);
-  } else {
-    // A cancelled move, or the old panel that took over again: the move is over.
-    set.prepared = null;
-    set.exported = null;
   }
   await PanelMoveModel.updateOne({ key: KEY }, { $set: set });
   await setMaintenance(null);
@@ -618,8 +687,8 @@ export function startPanelMoveAnnouncer(): void {
   globalThis.aetheraPanelMoveAnnouncer = onNodeConnected(async (nodeId) => {
     try {
       const doc = await readDoc();
-      const p = doc.prepared;
-      if (!p || p.address.mode !== "new" || !p.announcement || (p.announcedTo ?? []).includes(nodeId)) return;
+      const p = moveToAnnounce(doc);
+      if (!p?.announcement || (p.announcedTo ?? []).includes(nodeId)) return;
       if (await announceTo(nodeId, p.announcement)) {
         await PanelMoveModel.updateOne(
           { key: KEY, "prepared.at": p.at },
@@ -641,8 +710,9 @@ export function startPanelMoveAnnouncer(): void {
  * old machine are not here. The servers of this machine forget theirs (they
  * are made again when started), and every module's container is made again
  * from its stored settings, from the image that came in the bundle; a module
- * whose image is missing is rebuilt from its repository. Done once; a start
- * that died half way does it again.
+ * whose image is missing is rebuilt from its repository, or pulled again
+ * when it names its image. Done once; a start that died half way does it
+ * again.
  */
 export async function repairAfterRestore(): Promise<void> {
   if (await forgetOldContainers()) await remakeModules();
@@ -679,18 +749,23 @@ export async function forgetOldContainers(): Promise<boolean> {
   return true;
 }
 
-/** The second half: every module's container made again. Takes a while; not awaited at start. */
+/**
+ * The second half: every module's container made again. A module that was
+ * stopped on purpose is stopped again once its container is made (making
+ * one starts it). Takes a while; not awaited at start.
+ */
 export async function remakeModules(): Promise<void> {
   if (!(await repairsDue())) return;
   const modules = await InstalledModuleModel.find({ type: "docker" })
-    .select("moduleId")
+    .select("moduleId status")
     .sort({ moduleId: 1 })
-    .lean<{ moduleId: string }[]>();
+    .lean<{ moduleId: string; status: string }[]>();
   const results: { moduleId: string; result: ModuleImageWay | "failed"; message: string | null }[] = [];
-  for (const { moduleId } of modules) {
+  for (const { moduleId, status } of modules) {
     let how: ModuleImageWay | null = null;
     try {
       await reinstallModule(moduleId, { reuseLocalImage: true, onImage: (way) => (how = way) });
+      if (status === "stopped") await stopModule(moduleId);
       results.push({ moduleId, result: how ?? "image", message: null });
     } catch (err) {
       results.push({ moduleId, result: "failed", message: err instanceof Error ? err.message : String(err) });
@@ -698,6 +773,8 @@ export async function remakeModules(): Promise<void> {
     const last = results[results.length - 1];
     if (last.result === "rebuilt") {
       console.warn(`[panel-move] Module ${moduleId}: its image was not in the bundle; rebuilt from its repository, its version may have changed`);
+    } else if (last.result === "pulled") {
+      console.warn(`[panel-move] Module ${moduleId}: its image was not in the bundle; pulled again from its registry, its version may have changed`);
     } else if (last.result === "failed") {
       console.warn(`[panel-move] Module ${moduleId} could not be made again: ${last.message}`);
     }

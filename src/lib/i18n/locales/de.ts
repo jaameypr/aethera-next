@@ -484,6 +484,10 @@ export const de = {
         exportedAt: "Der Export hat am {time} ein Bundle geschrieben.",
         resumed:
           "Dieses Panel wurde nach dem Export wieder gestartet. Beende die Wartung, um es wie vorher zu nutzen.",
+        exportedNoCancel:
+          "Das Bundle ist geschrieben, deshalb lässt sich der Umzug hier nicht mehr abbrechen: Ein daraus wiederhergestelltes Panel würde ebenfalls Änderungen annehmen.",
+        exportedResume:
+          "Um dieses Panel wieder zu nutzen, führe dies auf dieser Maschine im Installationsordner aus. Es erhöht die Generation des Panels, sodass die Nodes wieder diesem Panel folgen. Beende danach hier die Wartung.",
         announced: "Die neue Adresse",
         taken: "Übernommen: {names}",
         notReached: "Nicht erreicht: {names}",
@@ -516,6 +520,11 @@ export const de = {
         includeLocal: "Die Server der alten Maschine sind im Bundle mitgekommen.",
         localHostOff:
           "Auf dieser Maschine läuft ein Node, deshalb ist der eigene Host des Panels abgeschaltet. Server laufen nur auf Nodes.",
+        afterMove: "Wenn der Umzug abgeschlossen ist",
+        afterMoveOld:
+          "Lösche die Daten der alten Maschine oder lass sie ausgeschaltet. Sie enthält noch alles, was das Panel hatte, auch die Geheimnisse.",
+        afterMoveTunnel:
+          "Falls ein Cloudflare-Tunnel genutzt wird: Das Bundle enthält sein Token. Erneuere das Token in Cloudflare und trage das neue in die .env auf dieser Maschine ein (TUNNEL_TOKEN).",
         differences: "Abweichungen",
         differencesSome: "Nicht so, wie das Bundle sagt: {count}",
         noDifferences: "Keine Abweichungen",
@@ -568,10 +577,14 @@ export const de = {
           pulled: "Erneut aus seiner Registry geladen",
           failed: "Reparatur fehlgeschlagen",
           pending: "Wird repariert",
+          none: "Kein Container, der neu zu erstellen ist",
         },
         rebuiltWarning: "Sein Image war nicht im Bundle. Seine Version kann sich geändert haben.",
+        pulledWarning:
+          "Sein Image war nicht im Bundle. Es wurde erneut aus seiner Registry geladen; seine Version kann sich geändert haben.",
         healthy: "Gesund",
         unhealthy: "Nicht gesund",
+        stopped: "Gestoppt",
         end: "Wartung beenden",
         endTitle: "Wartung beenden?",
         endDesc: "Danach lässt sich wieder etwas ändern. Prüfe zuerst den Bericht.",

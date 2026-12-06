@@ -78,9 +78,20 @@ export interface PreparedView {
   leftovers: { name: string; travels: boolean }[];
   /** Names of the nodes that took the new address, and of those not reached (offline). Empty for "same". */
   announced: { taken: string[]; notReached: string[] };
-  /** Set by `aethera-migrate export` once it wrote a bundle (seen only after a resume). */
+  /**
+   * Set by `aethera-migrate export` once it wrote a bundle (seen only after a
+   * resume, or when the panel was started again by hand). From then on the
+   * move cannot be cancelled: only RESUME_COMMAND takes this panel back.
+   */
   exportedAt: string | null;
 }
+
+/**
+ * Takes the old panel back after an export, on its own machine in the
+ * install folder: it raises the generation, so nodes that saw a restored
+ * panel follow this one again.
+ */
+export const RESUME_COMMAND = "sudo bash aethera-migrate.sh resume";
 
 export interface PrepareView {
   checks: {
@@ -152,17 +163,21 @@ export type ReportModuleRepair =
   | "image"
   /** The image was not in the bundle: rebuilt from its repository, its version may have changed. */
   | "rebuilt"
-  /** Pulled again from its registry (an image the module did not build here). */
+  /** The image was not in the bundle: pulled again from its registry, its version may have changed. */
   | "pulled"
   | "failed"
   /** Still being repaired. */
-  | "pending";
+  | "pending"
+  /** Not a docker module: it has no container to make again. */
+  | "none";
 
 export interface ReportModule {
   moduleId: string;
   name: string;
   repair: ReportModuleRepair;
   healthy: boolean;
+  /** Stopped on purpose: kept stopped, and not checked for health. */
+  stopped?: boolean;
   message: string | null;
 }
 
@@ -172,7 +187,7 @@ export type ReportDifference =
   | { kind: "backupFile"; id: string; file: string }
   | { kind: "userFile"; id: string; name: string }
   | { kind: "runner"; id: string; name: string }
-  | { kind: "module"; moduleId: string; name: string; repair: ReportModuleRepair; healthy: boolean };
+  | { kind: "module"; moduleId: string; name: string; repair: ReportModuleRepair; healthy: boolean; stopped?: boolean };
 
 export interface RestoreReport {
   restoredAt: string;

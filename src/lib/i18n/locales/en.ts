@@ -477,6 +477,10 @@ export const en = {
         leftoversBehind: "Stay behind: {names}",
         exportedAt: "The export wrote a bundle on {time}.",
         resumed: "This panel was started again after the export. End maintenance to use it as before.",
+        exportedNoCancel:
+          "The bundle is written, so the move cannot be cancelled here any more: a panel restored from it would take changes too.",
+        exportedResume:
+          "To use this panel again, run this on this machine, in the install folder. It raises the panel's generation, so the nodes follow this panel again. Then end maintenance here.",
         announced: "The new address",
         taken: "Took it: {names}",
         notReached: "Not reached: {names}",
@@ -508,6 +512,11 @@ export const en = {
         includeLocal: "The servers of the old machine came along in the bundle.",
         localHostOff:
           "A node runs on this machine, so the panel's own host is switched off. Servers run on nodes only.",
+        afterMove: "Once the move is done",
+        afterMoveOld:
+          "Wipe the old machine's data, or keep it switched off. It still holds everything the panel held, secrets included.",
+        afterMoveTunnel:
+          "If a Cloudflare tunnel is used: the bundle holds its token. Rotate the token in Cloudflare and put the new one into .env on this machine (TUNNEL_TOKEN).",
         differences: "Differences",
         differencesSome: "Not as the bundle says: {count}",
         noDifferences: "No differences",
@@ -560,10 +569,14 @@ export const en = {
           pulled: "Pulled again from its registry",
           failed: "Repair failed",
           pending: "Being repaired",
+          none: "No container to make again",
         },
         rebuiltWarning: "Its image was not in the bundle. Its version may have changed.",
+        pulledWarning:
+          "Its image was not in the bundle. It was pulled again from its registry; its version may have changed.",
         healthy: "Healthy",
         unhealthy: "Not healthy",
+        stopped: "Stopped",
         end: "End maintenance",
         endTitle: "End maintenance?",
         endDesc: "Things can be changed again. Check the report first.",

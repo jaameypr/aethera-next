@@ -574,18 +574,29 @@ export type ModuleImageWay = "image" | "rebuilt" | "pulled";
 
 export interface ModuleImageOptions {
   /**
-   * After a move of the panel: a module built here takes the image that came
-   * in the bundle (`aethera-mod-<id>:<version>`) when it is on this machine,
-   * and is rebuilt from its repository only when it is not.
+   * After a move of the panel: a module takes the image that came in the
+   * bundle when it is on this machine. A module built here
+   * (`aethera-mod-<id>:<version>`) is rebuilt from its repository only when
+   * it is not; a module that names its image is pulled only then.
    */
   reuseLocalImage?: boolean;
 }
 
 /**
+ * The ref the container of a module that names its image is made from: the
+ * one the orchestrator makes of name and tag (its buildContainerConfig takes
+ * the name up to the first colon). Its deploy pulls the image only when this
+ * ref is not here.
+ */
+export function pulledImageRef(image: string, tag: string): string {
+  return `${image.includes(":") ? image.split(":")[0] : image}:${tag}`;
+}
+
+/**
  * The image a module's container is made from: the one the manifest names
- * (pulled when the container is made), or one built here from the module's
- * repository. With `reuseLocalImage` a built image that is here already is
- * taken as it is.
+ * (pulled when the container is made, if it is not here), or one built here
+ * from the module's repository. With `reuseLocalImage` an image that is here
+ * already is taken as it is.
  */
 export async function resolveModuleImage(
   manifest: ModuleManifest,
@@ -596,7 +607,15 @@ export async function resolveModuleImage(
   },
 ): Promise<{ imageName: string; imageTag: string; builtLocally: boolean; how: ModuleImageWay }> {
   const config = manifest.docker;
-  if (config?.image) return { imageName: config.image, imageTag: "latest", builtLocally: false, how: "pulled" };
+  if (config?.image) {
+    const imageTag = "latest";
+    const ref = pulledImageRef(config.image, imageTag);
+    if (options.reuseLocalImage && (await docker.has(ref))) {
+      console.log(`[module-manager] Using the image ${ref} that is here for ${manifest.id}`);
+      return { imageName: config.image, imageTag, builtLocally: false, how: "image" };
+    }
+    return { imageName: config.image, imageTag, builtLocally: false, how: "pulled" };
+  }
   if (config?.build) {
     const imageName = `aethera-mod-${manifest.id}`;
     const imageTag = manifest.version;

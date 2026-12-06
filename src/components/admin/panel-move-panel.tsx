@@ -36,6 +36,7 @@ import { useLocale } from "@/context/locale-context";
 import { formatBytes } from "@/lib/formatters";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
+import { RESUME_COMMAND } from "@/lib/panel-move/types";
 import type {
   MoveServersWay,
   PanelMoveView,
@@ -661,6 +662,8 @@ function PreparedSection({
   const [confirming, setConfirming] = useState(false);
   const behind = prepared.leftovers.filter((l) => !l.travels).map((l) => l.name);
   const { taken, notReached } = prepared.announced;
+  // Once a bundle is written, a panel restored from it may run: only resume takes this one back.
+  const cancellable = !prepared.exportedAt || resumed;
 
   return (
     <div className="space-y-6" data-testid="prepared">
@@ -697,6 +700,13 @@ function PreparedSection({
             <Note tone="info">
               <p>{t(`${K}.prepared.exportedAt`, { time: when(prepared.exportedAt, locale) })}</p>
               {resumed && <p>{t(`${K}.prepared.resumed`)}</p>}
+            </Note>
+          )}
+          {!cancellable && (
+            <Note tone="warning" testId="exported-no-cancel">
+              <p className="font-medium">{t(`${K}.prepared.exportedNoCancel`)}</p>
+              <p>{t(`${K}.prepared.exportedResume`)}</p>
+              <CommandBox command={RESUME_COMMAND} testId="resume-command" />
             </Note>
           )}
         </CardContent>
@@ -763,14 +773,16 @@ function PreparedSection({
         </CardContent>
       </Card>
 
-      <div className="flex justify-end">
-        <Button variant="outline" onClick={() => setConfirming(true)} disabled={busy !== null}>
-          {t(`${K}.prepared.cancel`)}
-        </Button>
-      </div>
+      {cancellable && (
+        <div className="flex justify-end">
+          <Button variant="outline" onClick={() => setConfirming(true)} disabled={busy !== null}>
+            {t(`${K}.prepared.cancel`)}
+          </Button>
+        </div>
+      )}
 
       <ConfirmDialog
-        open={confirming}
+        open={confirming && cancellable}
         title={t(`${K}.prepared.cancelTitle`)}
         description={t(`${K}.prepared.cancelDesc`)}
         confirmLabel={t(`${K}.prepared.cancelConfirm`)}
@@ -830,7 +842,11 @@ function differenceText(d: ReportDifference, report: RestoreReport, t: TFunction
       return t(`${K}.report.diff.module`, {
         name: d.name,
         repair: repairLabel(d.repair, t),
-        health: d.healthy ? t(`${K}.report.healthy`) : t(`${K}.report.unhealthy`),
+        health: d.stopped
+          ? t(`${K}.report.stopped`)
+          : d.healthy
+            ? t(`${K}.report.healthy`)
+            : t(`${K}.report.unhealthy`),
       });
     default:
       // A kind this page does not know yet: show what it is rather than nothing.
@@ -855,10 +871,17 @@ function differenceKey(d: ReportDifference, i: number): string {
   }
 }
 
+/** What a module was made again from, when that was not the image in the bundle: its version may have changed. */
+function imageWarning(repair: ReportModuleRepair, t: TFunction): string | null {
+  if (repair === "rebuilt") return t(`${K}.report.rebuiltWarning`);
+  if (repair === "pulled") return t(`${K}.report.pulledWarning`);
+  return null;
+}
+
 function repairBadge(repair: ReportModuleRepair, t: TFunction) {
   const label = repairLabel(repair, t);
-  if (repair === "image" || repair === "pulled") return <StatusBadge variant="enabled">{label}</StatusBadge>;
-  if (repair === "rebuilt")
+  if (repair === "image") return <StatusBadge variant="enabled">{label}</StatusBadge>;
+  if (repair === "rebuilt" || repair === "pulled")
     return (
       <StatusBadge variant="default" className={MAINTENANCE_BADGE}>
         {label}
@@ -911,6 +934,11 @@ function ReportSection({
               <p>{t(`${K}.report.localHostOff`)}</p>
             </Note>
           )}
+          <Note tone="warning" testId="after-move">
+            <p className="font-medium">{t(`${K}.report.afterMove`)}</p>
+            <p>{t(`${K}.report.afterMoveOld`)}</p>
+            <p>{t(`${K}.report.afterMoveTunnel`)}</p>
+          </Note>
         </CardContent>
       </Card>
 
@@ -1063,24 +1091,31 @@ function ReportSection({
             {report.modules.length === 0 && (
               <p className="text-sm text-muted-foreground">{t(`${K}.report.modulesNone`)}</p>
             )}
-            {report.modules.map((m) => (
-              <div key={m.moduleId} data-testid="report-module" className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium">{m.name}</span>
-                  {repairBadge(m.repair, t)}
-                  <StatusBadge variant={m.healthy ? "running" : "stopped"}>
-                    {m.healthy ? t(`${K}.report.healthy`) : t(`${K}.report.unhealthy`)}
-                  </StatusBadge>
+            {report.modules.map((m) => {
+              const warning = imageWarning(m.repair, t);
+              return (
+                <div key={m.moduleId} data-testid="report-module" className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">{m.name}</span>
+                    {repairBadge(m.repair, t)}
+                    {m.stopped ? (
+                      <StatusBadge variant="disabled">{t(`${K}.report.stopped`)}</StatusBadge>
+                    ) : (
+                      <StatusBadge variant={m.healthy ? "running" : "stopped"}>
+                        {m.healthy ? t(`${K}.report.healthy`) : t(`${K}.report.unhealthy`)}
+                      </StatusBadge>
+                    )}
+                  </div>
+                  {warning && (
+                    <p className="flex items-start gap-1.5 text-xs text-warning">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                      {warning}
+                    </p>
+                  )}
+                  {m.message && <p className="break-words text-xs text-muted-foreground">{m.message}</p>}
                 </div>
-                {m.repair === "rebuilt" && (
-                  <p className="flex items-start gap-1.5 text-xs text-warning">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-                    {t(`${K}.report.rebuiltWarning`)}
-                  </p>
-                )}
-                {m.message && <p className="break-words text-xs text-muted-foreground">{m.message}</p>}
-              </div>
-            ))}
+              );
+            })}
           </CardContent>
         </Card>
       </div>
