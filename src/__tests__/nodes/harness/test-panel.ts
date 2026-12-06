@@ -1,5 +1,5 @@
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { NextRequest } from "next/server";
 
@@ -54,18 +54,19 @@ export async function runnerRoutes(): Promise<Route[]> {
 }
 
 export class TestPanel {
-  private server: https.Server | null = null;
+  private server: http.Server | null = null;
   readonly requests: string[] = [];
   private readonly toCut: { match: (method: string, path: string) => boolean; when: "before" | "after" }[] = [];
 
   constructor(
-    private readonly options: { host: string; port: number; cert: string; key: string; routes: Route[] },
+    /** Without a certificate, plain http: behind a tunnel that ends TLS itself. */
+    private readonly options: { host: string; port: number; cert?: string; key?: string; routes: Route[] },
   ) {}
 
   async start(): Promise<void> {
-    const server = https.createServer({ cert: this.options.cert, key: this.options.key }, (req, res) => {
-      void this.serve(req, res);
-    });
+    const { cert, key } = this.options;
+    const serve = (req: IncomingMessage, res: ServerResponse) => void this.serve(req, res);
+    const server = cert && key ? https.createServer({ cert, key }, serve) : http.createServer(serve);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(this.options.port, this.options.host, () => resolve());
