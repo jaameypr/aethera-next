@@ -10,6 +10,8 @@ import {
   type OrderEnvelope,
   type OrderType,
 } from "@/host/protocol/messages";
+import { connectDB } from "@/lib/db/connection";
+import { NodeModel } from "@/lib/db/models/node";
 import { getPanelIdentity } from "./identity";
 
 /**
@@ -48,6 +50,10 @@ export type ConnectionKind = "stream" | "poll";
 interface State {
   boxes: Map<string, Box>;
   nextId: number;
+  /** Per node, the order being given: orders reach a node one after another, in the order of their ids. */
+  giving: Map<string, Promise<void>>;
+  /** Nodes revoked since the panel started: no order is given to them. */
+  revoked: Set<string>;
 }
 
 declare global {
@@ -55,7 +61,12 @@ declare global {
 }
 
 function state(): State {
-  return (globalThis.aetheraRunnerOutbox ??= { boxes: new Map(), nextId: Date.now() * 1000 });
+  return (globalThis.aetheraRunnerOutbox ??= {
+    boxes: new Map(),
+    nextId: Date.now() * 1000,
+    giving: new Map(),
+    revoked: new Set(),
+  });
 }
 
 function box(nodeId: string): Box {
@@ -81,9 +92,17 @@ export class OrderError extends Error {
   }
 }
 
+async function isActive(nodeId: string): Promise<boolean> {
+  await connectDB();
+  return !!(await NodeModel.exists({ _id: nodeId, state: "active" }));
+}
+
 /**
  * Gives a node an order from the fixed list and waits for its answer, which
- * comes back checked. Throws at once for an order that is not on the list.
+ * comes back checked. Throws at once for an order that is not on the list;
+ * fails with NOT_ACTIVE for a node that is not active (pending, revoked or
+ * gone). A node's orders are given one after another, so they reach it in
+ * the order of their ids.
  */
 export function sendOrder(
   nodeId: string,
@@ -93,21 +112,26 @@ export function sendOrder(
 ): Promise<unknown> {
   if (!isOrderType(type)) throw new OrderError(`Not an order a node takes: ${String(type)}`, "UNKNOWN_ORDER");
   if (!isNodeId(nodeId)) throw new OrderError("Not a node id", "INVALID_NODE");
-  const id = ++state().nextId;
+  const s = state();
 
-  return (async () => {
-    const panel = await getPanelIdentity();
-    const b = box(nodeId);
-    if (b.pending.size >= MAX_PENDING) throw new OrderError("Too many orders wait for this node", "BUSY");
-    const envelope = signOrder(panel.privateKey, {
-      id,
-      type,
-      args,
-      nodeId,
-      generation: panel.generation,
-      issuedAt: Date.now(),
-    });
-    return new Promise<unknown>((resolve, reject) => {
+  return new Promise<unknown>((resolve, reject) => {
+    const give = async () => {
+      const panel = await getPanelIdentity();
+      const active = await isActive(nodeId);
+      // Checked last, with nothing awaited after it: a revoke that came in
+      // between has marked the node by now.
+      if (!active || s.revoked.has(nodeId)) throw new OrderError("The node is not active", "NOT_ACTIVE");
+      const b = box(nodeId);
+      if (b.pending.size >= MAX_PENDING) throw new OrderError("Too many orders wait for this node", "BUSY");
+      const id = ++s.nextId;
+      const envelope = signOrder(panel.privateKey, {
+        id,
+        type,
+        args,
+        nodeId,
+        generation: panel.generation,
+        issuedAt: Date.now(),
+      });
       const timer = setTimeout(() => {
         b.pending.delete(id);
         reject(new OrderError("The node did not answer in time", "TIMEOUT"));
@@ -115,8 +139,14 @@ export function sendOrder(
       timer.unref?.();
       b.pending.set(id, { id, envelope, type, resolve, reject, timer });
       for (const listener of [...b.listeners]) listener({ id, envelope });
+    };
+    const before = s.giving.get(nodeId) ?? Promise.resolve();
+    const turn = before.then(give).catch(reject);
+    s.giving.set(nodeId, turn);
+    void turn.finally(() => {
+      if (s.giving.get(nodeId) === turn) s.giving.delete(nodeId);
     });
-  })();
+  });
 }
 
 /** Every unanswered order of a node with an id above `after`, oldest first. */
@@ -225,9 +255,13 @@ export function answerOrder(nodeId: string, answer: Answer): AnswerOutcome {
   }
 }
 
-/** Fails every order of a node and closes its connections (the node was revoked). */
-export function dropNode(nodeId: string, reason: string): void {
+/**
+ * Fails every order of a node and closes its connections. With `revoked`, no
+ * order is given to it again.
+ */
+export function dropNode(nodeId: string, reason: string, revoked = false): void {
   const { boxes } = state();
+  if (revoked) state().revoked.add(nodeId);
   const b = boxes.get(nodeId);
   if (!b) return;
   boxes.delete(nodeId);
@@ -244,6 +278,8 @@ export function dropNode(nodeId: string, reason: string): void {
   }
 }
 
+/** Everything the panel held in memory, as after a restart. */
 export function dropAll(): void {
   for (const nodeId of [...state().boxes.keys()]) dropNode(nodeId, "The panel let go of the node");
+  state().revoked.clear();
 }

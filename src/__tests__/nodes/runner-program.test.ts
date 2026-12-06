@@ -238,7 +238,7 @@ describe("running", () => {
 
     await nodes.revokeNode(nodeId, admin);
     await until(() => logs.some((l) => /refuses this node/i.test(l)));
-    await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/in time/);
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/not active/);
   });
 
   it("refuses a panel whose generation is lower than one it has seen", async () => {

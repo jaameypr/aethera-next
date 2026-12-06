@@ -398,6 +398,58 @@ describe("revoking a node", () => {
   });
 });
 
+describe("a revoke while a runner connects", () => {
+  /** A request whose body arrives only when the test says so: the route has authenticated by then. */
+  function held(path: string, headers: Record<string, string>) {
+    let release!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        release = () => {
+          controller.enqueue(new TextEncoder().encode("{}"));
+          controller.close();
+        };
+      },
+    });
+    const req = new NextRequest(`https://panel.example.com${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body,
+      duplex: "half",
+    } as never);
+    return { req, release: () => release() };
+  }
+
+  it.each([
+    ["the order stream", "channel", "/api/runner/channel"],
+    ["a long poll", "orders", "/api/runner/orders"],
+  ] as const)("does not open %s for a node revoked after its session was checked", async (_what, route, path) => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    vi.mocked(presence.connected).mockClear();
+
+    const { req, release } = held(path, as(token, nodeId));
+    const pending = routes[route](req, { params: Promise.resolve({}) });
+    await new Promise((r) => setTimeout(r, 100));
+    await nodes.revokeNode(nodeId, admin.toString());
+    release();
+
+    const res = await pending;
+    expect(res.status).toBe(401);
+    expect(presence.connected).not.toHaveBeenCalled();
+    expect(outbox.pendingOrders(nodeId)).toEqual([]);
+  });
+
+  it("gives no order to a node that is not active", async () => {
+    const { nodeId } = await enrolled();
+    const pendingNode = await nodes.addNode("node-p", admin.toString());
+    await nodes.revokeNode(nodeId, admin.toString());
+    for (const id of [nodeId, pendingNode.nodeId, new mongoose.Types.ObjectId().toString()]) {
+      await expect(outbox.sendOrder(id, "node.version", {}, 2_000)).rejects.toMatchObject({ code: "NOT_ACTIVE" });
+      expect(outbox.pendingOrders(id)).toEqual([]);
+    }
+  });
+});
+
 describe("orders", () => {
   it("hands out signed orders by long poll and takes the answer", async () => {
     const { key, nodeId, enrollment } = await enrolled();

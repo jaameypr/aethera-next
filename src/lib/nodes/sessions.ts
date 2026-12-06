@@ -14,6 +14,8 @@ import { CHALLENGE_TTL_MS, SESSION_TTL_MS } from "@/host/protocol/messages";
  */
 
 export interface RunnerSession {
+  /** The hash of its token: where it is kept. */
+  key: string;
   nodeId: string;
   /** The node's key when the session was opened; a session outlives no change of key. */
   publicKey: string;
@@ -83,8 +85,18 @@ export function openSession(nodeId: string, publicKey: string): { token: string;
   keepPerNode(sessions, nodeId);
   const token = b64url(randomBytes(32));
   const expiresAt = now + SESSION_TTL_MS;
-  sessions.set(sha256Hex(token), { nodeId, publicKey, expiresAt });
+  const key = sha256Hex(token);
+  sessions.set(key, { key, nodeId, publicKey, expiresAt });
   return { token, expiresAt };
+}
+
+/**
+ * Whether a session found before is still open: not ended since (revoked)
+ * and not run out. A route that awaited something after it checked the
+ * session asks again before it hands the node anything.
+ */
+export function isOpen(session: RunnerSession): boolean {
+  return state().sessions.get(session.key) === session && session.expiresAt > Date.now();
 }
 
 /** The session a token opens, if it is still good. */

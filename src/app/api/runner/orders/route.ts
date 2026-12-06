@@ -3,6 +3,7 @@ import { authenticateRunner, runnerJson, runnerRoute } from "@/lib/nodes/gateway
 import { GatewayError, readJson } from "@/lib/nodes/limits";
 import { claimConnection, waitForOrders } from "@/lib/nodes/outbox";
 import { connected } from "@/lib/nodes/presence";
+import { isOpen } from "@/lib/nodes/sessions";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,8 @@ export const POST = runnerRoute(async (req) => {
   if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) {
     throw new GatewayError(400, "Not an order id");
   }
+  // Revoked while the body came: nothing is handed to it.
+  if (!isOpen(session)) throw new GatewayError(401, "No session");
   connected(nodeId);
   const hold = Math.max(0, Math.min(LONG_POLL_HOLD_MS, session.expiresAt - Date.now()));
   const replaced = new AbortController();

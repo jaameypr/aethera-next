@@ -231,7 +231,7 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
     { $set: { expiresAt: now } },
   );
   endSessions(nodeId);
-  dropNode(nodeId, "The node was revoked");
+  dropNode(nodeId, "The node was revoked", true);
   closeTransfersOf(nodeId);
   forget(nodeId);
   await audit("NODE_REVOKED", actorId, {

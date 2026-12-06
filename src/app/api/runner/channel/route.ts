@@ -1,8 +1,9 @@
 import { sseResponse } from "@/lib/api/sse";
 import { authenticateRunner, runnerRoute } from "@/lib/nodes/gateway";
-import { readJson } from "@/lib/nodes/limits";
+import { GatewayError, readJson } from "@/lib/nodes/limits";
 import { claimConnection, onDrop, pendingOrders, subscribe } from "@/lib/nodes/outbox";
 import { connected } from "@/lib/nodes/presence";
+import { isOpen } from "@/lib/nodes/sessions";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +17,11 @@ export const dynamic = "force-dynamic";
 export const POST = runnerRoute(async (req) => {
   const { nodeId, session } = await authenticateRunner(req);
   await readJson(req, 1024);
+  // Revoked while the body came: nothing is handed to it.
+  if (!isOpen(session)) throw new GatewayError(401, "No session");
 
   return sseResponse(req.signal, (channel) => {
+    if (!isOpen(session)) return channel.close();
     for (const order of pendingOrders(nodeId)) channel.send("order", order.envelope);
     const stopOrders = subscribe(nodeId, (order) => channel.send("order", order.envelope));
     const stopDrop = onDrop(nodeId, () => channel.close());
