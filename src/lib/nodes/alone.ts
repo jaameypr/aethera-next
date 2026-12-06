@@ -52,7 +52,8 @@ const REPORTS_KEPT_PER_SERVER = 20;
  */
 export async function autonomyList(nodeId: string): Promise<NodeAutonomyList> {
   await connectDB();
-  const servers = await ServerModel.find({ host: nodeId, startOnBoot: true, status: { $ne: "error" } })
+  // Not one that is on its way to another host: the move starts it where it lands.
+  const servers = await ServerModel.find({ host: nodeId, startOnBoot: true, status: { $ne: "error" }, move: null })
     .sort({ createdAt: 1 })
     .select("projectKey identifier")
     .lean<Pick<IServer, "projectKey" | "identifier">[]>();

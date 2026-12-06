@@ -490,6 +490,118 @@ export interface HostBackups {
 // The host itself
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// A server's folder from one host to another (a move, design 6.7)
+//
+// The data goes source → panel → target: the source sends its folder as one
+// stream, the panel hands it on, the target writes it into a folder of the
+// move's own (".aethera-move-<move id>") and lists what it has. Only after
+// the panel switched the record is it put in place as the server's folder.
+// The source's folder is then set aside (".aethera-left-<move id>") and only
+// removed once a user confirmed the move. Nothing here removes anything but
+// those two folders of a move.
+// ---------------------------------------------------------------------------
+
+/**
+ * What a folder holds, as two hosts compare it: every entry in one order
+ * (names sorted in each folder, a folder before what is in it), links as
+ * links, never followed.
+ */
+export interface FolderListing {
+  files: number;
+  folders: number;
+  links: number;
+  /** Entries that are none of the above (a socket, a pipe, a device): never sent. */
+  others: number;
+  /** Bytes in the files. */
+  bytes: number;
+  /**
+   * SHA-256 (hex) over one line per entry, in order:
+   * `JSON.stringify([path, "f", size, sha256])`, `[path, "d"]` or
+   * `[path, "l", target]`, each followed by "\n". Paths relative, with "/".
+   */
+  digest: string;
+  /**
+   * The same digest for each entry at the top of the folder (with what is
+   * below it), so a difference can be named. At most LISTING_PARTS_MAX; none
+   * for a folder with more entries at its top.
+   */
+  parts: { name: string; digest: string }[];
+  /**
+   * Entries that do not belong to the game's user (1000:1000); null where
+   * the host cannot tell (it does not run as root).
+   */
+  foreign: number | null;
+}
+
+export interface HostTransfer {
+  /**
+   * Marks the server's folder (as listServer finds it) for move `moveId`:
+   * writes `.aethera-move` (paths.ts, MOVE_MARKER) in it, in one step, in
+   * place of a mark that is there. The mark is listed and copied with the
+   * folder; setAside and withdrawPlaced act only on a folder that carries the
+   * move's own, and a start does not make an empty folder for a server whose
+   * marked files a move set aside. NOT_FOUND if the server has no folder (none
+   * is made); REFUSED if something that is not a plain file has the mark's name.
+   */
+  markServer(moveId: string, server: ServerRef): Promise<void>;
+  /** Lists the server's folder (move step 3). NOT_FOUND if there is none. */
+  listServer(server: ServerRef): Promise<FolderListing>;
+  /**
+   * The server's folder as one stream (an uncompressed tar in the order of
+   * the listing), for the panel to hand on to receiveServer of another host.
+   * A file that changes while it is sent fails the stream.
+   */
+  sendServer(server: ServerRef, by?: TransferFor): Promise<{ stream: ReadableStream<Uint8Array>; size: number | null }>;
+  /**
+   * Writes a stream of sendServer into the folder of move `moveId`, which
+   * must not be there yet. `expect` is what the source's listing said: more
+   * entries or bytes are refused, and so is a receive (REFUSED, "Not enough
+   * free space…") before anything is written when the disk has not room for
+   * the bytes. On any failure the folder is
+   * removed again.
+   */
+  receiveServer(
+    moveId: string,
+    stream: ReadableStream<Uint8Array>,
+    options: { expect: { entries: number; bytes: number }; by?: TransferFor },
+  ): Promise<{ entries: number; bytes: number }>;
+  /** Lists what receiveServer wrote for the move (step 5). NOT_FOUND if there is none. */
+  listReceived(moveId: string): Promise<FolderListing>;
+  /**
+   * Puts the move's folder in place as the server's folder. A folder there
+   * already is moved aside under a name no server can have and named in the
+   * answer; nothing is removed. NOT_FOUND when the move's folder is not there.
+   */
+  placeReceived(moveId: string, server: ServerRef): Promise<{ movedAside: string | null }>;
+  /**
+   * Takes the server's folder that placeReceived put in place back out and
+   * removes it: the panel asks only for a move whose record says it placed
+   * it. Not there: not an error. A folder there without the move's mark (by
+   * now another server's) is left as it is: REFUSED, "The folder is not this
+   * move's: …".
+   */
+  withdrawPlaced(moveId: string, server: ServerRef): Promise<void>;
+  /** Removes what receiveServer wrote for the move. Not there: not an error. */
+  discardReceived(moveId: string): Promise<void>;
+  /**
+   * Sets the folder `folder` (its name in the data directory, as locate says
+   * it) aside as the move's: what stays on the source until the move is
+   * confirmed. Done already: not an error. REFUSED when both are there, and
+   * when the folder does not carry the move's mark (by now another server's):
+   * "The folder is not this move's: …".
+   */
+  setAside(moveId: string, folder: string): Promise<void>;
+  /** Puts what setAside set aside back as `folder`. Done already: not an error. REFUSED when both are there. */
+  restoreAside(moveId: string, folder: string): Promise<void>;
+  /** Bytes in what was set aside for the move, or null if nothing is. */
+  asideSize(moveId: string): Promise<number | null>;
+  /** Removes what was set aside for the move, after a user confirmed it. Not there: not an error. */
+  removeAside(moveId: string): Promise<void>;
+  /** Size and SHA-256 (hex) of a backup archive. NOT_FOUND if there is none. */
+  checksumArchive(location: string): Promise<{ size: number; sha256: string }>;
+}
+
 export interface HostHealth {
   daemon: "connected" | "disconnected" | "reconnecting";
   circuit: "closed" | "open" | "half-open";
@@ -538,6 +650,7 @@ export interface Host {
   addons: HostAddons;
   backups: HostBackups;
   system: HostSystem;
+  transfer: HostTransfer;
 }
 
 // ---------------------------------------------------------------------------

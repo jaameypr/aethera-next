@@ -30,6 +30,12 @@ export const PROJECT_LOG_ACTIONS = [
   "PANEL_MOVE_PREPARED",
   /** An admin ended the panel's maintenance (a cancelled move, or after a restore). */
   "PANEL_MAINTENANCE_ENDED",
+  /** A server moved to another host, or failed to, or went back (who, from, to, result). */
+  "SERVER_MOVED",
+  /** The copy a move left on a host was deleted after a user confirmed the move. */
+  "SERVER_MOVE_SOURCE_DELETED",
+  /** A run of "empty this host" ended (in the nodes log). */
+  "HOST_EMPTIED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

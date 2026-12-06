@@ -39,6 +39,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { MoveServerCard } from "@/components/servers/move/move-server-card";
 
 const MOD_LOADERS = [
   "vanilla",
@@ -77,6 +78,8 @@ export interface ServerPlain {
   javaArgs?: string;
   javaVersion?: string;
   startOnBoot: boolean;
+  /** "local" or the id of the node the server is on. */
+  hostId?: string;
 }
 
 interface SettingsTabProps {
@@ -86,9 +89,11 @@ interface SettingsTabProps {
   live: Pick<LiveServerStatus, "status" | "restartPending" | "refresh" | "hostReachable">;
   /** Its node was revoked: nothing is changed any more, but it can be deleted. */
   hostRemoved?: boolean;
+  /** May move the server to another host (the project's owner and admins). */
+  canMove?: boolean;
 }
 
-export function SettingsTab({ server, projectKey, live, hostRemoved = false }: SettingsTabProps) {
+export function SettingsTab({ server, projectKey, live, hostRemoved = false, canMove = false }: SettingsTabProps) {
   const router = useRouter();
   const { t } = useLocale();
   const [saving, setSaving] = useState(false);
@@ -399,6 +404,18 @@ export function SettingsTab({ server, projectKey, live, hostRemoved = false }: S
           </fieldset>
         </form>
       </Card>
+
+      {/* Move to another host: for who places servers; not for a server whose node was revoked. */}
+      {canMove && !hostRemoved && (
+        <MoveServerCard
+          serverId={server._id}
+          serverName={server.name}
+          serverPort={server.port}
+          projectKey={projectKey}
+          currentHost={server.hostId ?? "local"}
+          disabled={away}
+        />
+      )}
 
       {/* Gefahrenzone */}
       <Card className="border-destructive/30">

@@ -1,6 +1,14 @@
 import { HostError } from "./errors";
 import { ADDON_MAX_BYTES, TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
-import { assertServerRef, isPlainName, isRestoreCopyLocation } from "./paths";
+import {
+  assertFolderName,
+  assertMoveId,
+  assertServerRef,
+  isPlainName,
+  isRestoreCopyLocation,
+  tarBytesAtMost,
+} from "./paths";
+import { TRANSFER_MAX_BYTES } from "./protocol/messages";
 import { IMAGE_MAX_LENGTH, isAllowedImage, isImageReference } from "./rules/images";
 import type {
   AddonKind,
@@ -9,6 +17,7 @@ import type {
   ContainerRemoval,
   ContainerSpec,
   Host,
+  HostTransfer,
   ServerRef,
   TextFileQuery,
 } from "./types";
@@ -46,6 +55,8 @@ export const UPLOAD_WHOLE_MAX_BYTES = 256 * 1024 * 1024;
 export const PATH_MAX_CHARS = 4096;
 export const CONSOLE_LINE_MAX_CHARS = 4096;
 export const STOP_TIMEOUT_MAX_SECONDS = 600;
+/** Entries a server's folder that is moved may hold. */
+export const MOVE_MAX_ENTRIES = 10_000_000;
 
 /** The presets a container may be made from. */
 export const PRESETS = ["minecraft"] as const;
@@ -173,6 +184,61 @@ function data(value: unknown, max: number, what: string): Uint8Array {
   if (!(value instanceof Uint8Array)) refuse(`${what} is not bytes`);
   if (value.byteLength > max) throw new HostError("TOO_LARGE", `${what} is larger than ${max} bytes`);
   return value;
+}
+
+// ---------------------------------------------------------------------------
+// A server's folder on its way between hosts
+// ---------------------------------------------------------------------------
+
+/** What a move's source listed: how many entries, how many bytes in its files. */
+function moveExpect(value: unknown): { entries: number; bytes: number } {
+  const o = plainObject(value, "What is expected");
+  if (Object.keys(o).some((key) => key !== "entries" && key !== "bytes")) refuse("What is expected says more than two counts");
+  return {
+    entries: whole(o.entries, 0, MOVE_MAX_ENTRIES, "A number of entries"),
+    bytes: whole(o.bytes, 0, TRANSFER_MAX_BYTES, "A number of bytes"),
+  };
+}
+
+/**
+ * The stream, passed on until it has brought more than a tar of the folder
+ * the source listed can be (tarBytesAtMost); then it fails with TOO_LARGE.
+ */
+function cappedTo(stream: ReadableStream<Uint8Array>, max: number): ReadableStream<Uint8Array> {
+  let seen = 0;
+  return stream.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        seen += chunk.byteLength;
+        if (seen > max) {
+          controller.error(new HostError("TOO_LARGE", `The server's folder takes at most ${max} bytes`));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+}
+
+/**
+ * A receive of a move, checked: its id, what is expected, and the options
+ * (nothing but those two). A stream that is refused is let go of unread.
+ */
+function guardedReceive(host: Host): HostTransfer["receiveServer"] {
+  return async (moveId, stream, options) => {
+    if (!(stream instanceof ReadableStream)) refuse("Not a stream");
+    let expected: { entries: number; bytes: number };
+    try {
+      assertMoveId(moveId);
+      const o = plainObject(options, "The options");
+      if (Object.keys(o).some((key) => key !== "expect" && key !== "by")) refuse("Options a receive does not take");
+      expected = moveExpect(o.expect);
+    } catch (err) {
+      await stream.cancel().catch(() => {});
+      throw err;
+    }
+    return host.transfer.receiveServer(moveId, cappedTo(stream, tarBytesAtMost(expected)), options);
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -658,6 +724,32 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         return host.backups.sweepStaged(maxAgeMs);
       },
       runJob: async (j, sink) => host.backups.runJob(job(j), sink),
+    },
+
+    transfer: {
+      markServer: async (moveId, ref) => {
+        assertMoveId(moveId);
+        return host.transfer.markServer(moveId, server(ref));
+      },
+      listServer: async (ref) => host.transfer.listServer(server(ref)),
+      sendServer: async (ref, by) => host.transfer.sendServer(server(ref), by),
+      receiveServer: guardedReceive(host),
+      listReceived: async (moveId) => host.transfer.listReceived(assertMoveId(moveId)),
+      placeReceived: async (moveId, ref) => {
+        assertMoveId(moveId);
+        return host.transfer.placeReceived(moveId, server(ref));
+      },
+      withdrawPlaced: async (moveId, ref) => {
+        assertMoveId(moveId);
+        return host.transfer.withdrawPlaced(moveId, server(ref));
+      },
+      discardReceived: async (moveId) => host.transfer.discardReceived(assertMoveId(moveId)),
+      setAside: async (moveId, folder) => host.transfer.setAside(assertMoveId(moveId), assertFolderName(folder)),
+      restoreAside: async (moveId, folder) =>
+        host.transfer.restoreAside(assertMoveId(moveId), assertFolderName(folder)),
+      asideSize: async (moveId) => host.transfer.asideSize(assertMoveId(moveId)),
+      removeAside: async (moveId) => host.transfer.removeAside(assertMoveId(moveId)),
+      checksumArchive: async (location) => host.transfer.checksumArchive(archiveLocation(location)),
     },
 
     system: host.system,

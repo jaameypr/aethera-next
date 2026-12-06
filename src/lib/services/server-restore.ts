@@ -3,6 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { badRequest, HttpError } from "@/lib/api/errors";
+import { assertNotMoving } from "@/lib/services/server-move-gate";
 import { hostFor, LOCAL_HOST_ID } from "@/lib/hosts";
 
 /**
@@ -87,13 +88,15 @@ export async function claimRestore(serverId: string): Promise<IServer> {
   await connectDB();
 
   const server = await ServerModel.findOneAndUpdate(
-    { _id: serverId, status: "stopped", restoringSince: null },
+    // Never while the server moves to another host (server-move-gate).
+    { _id: serverId, status: "stopped", restoringSince: null, move: null },
     { $set: { restoringSince: new Date() } },
     { returnDocument: "after" },
   ).lean<IServer>();
   if (!server) {
-    const current = await ServerModel.findById(serverId).select("status restoringSince").lean();
+    const current = await ServerModel.findById(serverId).select("status restoringSince move").lean();
     if (!current) throw new Error("Server not found");
+    assertNotMoving(current);
     if (current.restoringSince) throw new HttpError(409, `${RESTORE_IN_PROGRESS} already`);
     throw badRequest("Server must be stopped to restore a backup");
   }

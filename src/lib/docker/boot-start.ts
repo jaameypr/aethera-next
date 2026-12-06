@@ -55,7 +55,8 @@ export async function startServersAfterNodeBoot(nodeId: string): Promise<void> {
 }
 
 async function startStopped(hostId: string, what: string): Promise<void> {
-  const servers = await ServerModel.find({ startOnBoot: true, status: "stopped", ...onHost(hostId) })
+  // A server on its way to another host is the move's to start (server-move.service).
+  const servers = await ServerModel.find({ startOnBoot: true, status: "stopped", move: null, ...onHost(hostId) })
     .sort({ createdAt: 1 })
     .select("name projectKey")
     .lean<Pick<IServer, "_id" | "name" | "projectKey">[]>();

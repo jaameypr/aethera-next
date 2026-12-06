@@ -24,6 +24,9 @@ vi.mock("@/lib/docker/helpers", () => ({
 vi.mock("@/lib/docker/storage", () => ({
   ensureServerDir: vi.fn().mockResolvedValue(undefined),
   getServerDataPath: vi.fn(() => "/data/run/x"),
+  // A start looks whether the folder is there (a move may have set it aside).
+  resolveServerDataPath: vi.fn(async () => "/data/run/x"),
+  getDataDir: vi.fn(() => "/data/run"),
 }));
 // What a start does to server.properties is covered in server-properties.test.ts.
 const mockApplyProperties = vi.fn(async (_server: unknown) => {});

@@ -7,6 +7,7 @@ import { createLocalFiles } from "./files";
 import { createLocalPorts } from "./ports";
 import { createLocalServerDir, createLocalSystem } from "./system";
 import { createLocalTextFiles } from "./text-files";
+import { createLocalTransfer } from "./transfer";
 
 export type { LocalHostDeps };
 export { createPanelStore, type PanelStoreDeps } from "./panel-store";
@@ -30,5 +31,6 @@ export function createLocalHost(deps: LocalHostDeps = defaultLocalHostDeps): Hos
     addons: createLocalAddons(deps),
     backups: createLocalBackups(deps),
     system: createLocalSystem(deps),
+    transfer: createLocalTransfer(deps),
   };
 }

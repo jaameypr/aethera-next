@@ -33,6 +33,7 @@ import { archivePurpose } from "@/lib/nodes/remote-host";
 import { assertTransferRoom } from "@/lib/nodes/transfer";
 import { copyForRestore, holdRestoreCopy, needsCopy, restoreSource } from "@/lib/services/backup-copy";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
+import { assertBackupNotMoving } from "@/lib/services/server-move-gate";
 
 // The archives are on a host: in its backup directory, made from and unpacked
 // into the folder of a server on that host. This service keeps the records
@@ -228,6 +229,7 @@ export async function deleteBackup(backupId: string): Promise<FileLeft> {
 
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
+  await assertBackupNotMoving(backup);
 
   const places = backupPlaces(backup);
   let left: FileLeft = places.length === 0 ? { fileLeftInPlace: true, where: "outside" } : { fileLeftInPlace: false };

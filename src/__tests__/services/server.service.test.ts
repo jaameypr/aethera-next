@@ -127,6 +127,8 @@ vi.mock("@/lib/docker/storage", () => ({
   ensureServerDir: vi.fn().mockResolvedValue(undefined),
   deleteServerDir: vi.fn().mockResolvedValue(undefined),
   getServerDataPath: vi.fn((id: string) => `/data/run/${id}`),
+  // A start looks whether the folder is there (a move may have set it aside).
+  resolveServerDataPath: vi.fn(async (projectKey: string, identifier: string) => `/data/run/${projectKey}-${identifier}`),
   getDataDir: vi.fn(() => "/data/run"),
   getBackupDir: vi.fn(() => "/data/backup"),
   getUploadDir: vi.fn(() => "/data/upload"),

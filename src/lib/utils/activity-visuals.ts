@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowRightLeft,
   Play,
   Square,
   PlusCircle,
@@ -36,6 +37,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   SERVER_VERSION_UPDATED: { Icon: ArrowUpCircle, className: "text-info" },
   SERVER_STARTED_BY_NODE: { Icon: Play, className: "text-brand" },
   SERVER_HALTED_BY_NODE: { Icon: AlertTriangle, className: "text-destructive" },
+  SERVER_MOVED: { Icon: ArrowRightLeft, className: "text-info" },
+  SERVER_MOVE_SOURCE_DELETED: { Icon: Trash2, className: "text-muted-foreground" },
   BACKUP_CREATED: { Icon: Database, className: "text-info" },
   BACKUP_STARTED: { Icon: Database, className: "text-info" },
   BACKUP_COMPLETED: { Icon: Database, className: "text-info" },
@@ -54,6 +57,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NODE_ENROLL_REFUSED: { Icon: ShieldAlert, className: "text-destructive" },
   PANEL_MOVE_PREPARED: { Icon: Truck, className: "text-warning" },
   PANEL_MAINTENANCE_ENDED: { Icon: Wrench, className: "text-brand" },
+  HOST_EMPTIED: { Icon: ArrowRightLeft, className: "text-info" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };

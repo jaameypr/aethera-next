@@ -3,6 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel } from "@/lib/db/models/server";
 import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
+import { assertNotMoving, whileWriting } from "@/lib/services/server-move-gate";
 import type { FileNode } from "@/host/types";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import { badRequest } from "@/lib/api/errors";
@@ -39,6 +40,8 @@ async function filesOf(serverId: string): Promise<{ host: Host; ref: ServerRef }
   await connectDB();
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
+  // A server on its way to another host: its folder is being copied.
+  assertNotMoving(server);
 
   return { host: hostFor(server), ref: serverRef(server) };
 }
@@ -88,16 +91,21 @@ export async function writeFile(
       `The file is larger than ${TEXT_FILE_MAX_BYTES / 1024 / 1024} MB and cannot be saved in the editor`,
     );
   }
-  const { host, ref } = await filesOf(serverId);
-  await host.files.write(ref, filepath, content);
+  // A move marked meanwhile waits for it to end (whileWriting).
+  await whileWriting(serverId, async () => {
+    const { host, ref } = await filesOf(serverId);
+    await host.files.write(ref, filepath, content);
+  });
 }
 
 export async function deleteFile(
   serverId: string,
   filepath: string,
 ): Promise<void> {
-  const { host, ref } = await filesOf(serverId);
-  await host.files.remove(ref, filepath);
+  await whileWriting(serverId, async () => {
+    const { host, ref } = await filesOf(serverId);
+    await host.files.remove(ref, filepath);
+  });
 }
 
 export async function uploadFile(
@@ -106,8 +114,10 @@ export async function uploadFile(
   file: File,
   userId?: string,
 ): Promise<void> {
-  const { host, ref } = await filesOf(serverId);
-  await host.files.upload(ref, filepath, new Uint8Array(await file.arrayBuffer()), { userId });
+  await whileWriting(serverId, async () => {
+    const { host, ref } = await filesOf(serverId);
+    await host.files.upload(ref, filepath, new Uint8Array(await file.arrayBuffer()), { userId });
+  });
 }
 
 export async function moveFile(
@@ -115,8 +125,10 @@ export async function moveFile(
   fromPath: string,
   toPath: string,
 ): Promise<void> {
-  const { host, ref } = await filesOf(serverId);
-  await host.files.move(ref, fromPath, toPath);
+  await whileWriting(serverId, async () => {
+    const { host, ref } = await filesOf(serverId);
+    await host.files.move(ref, fromPath, toPath);
+  });
 }
 
 // ---------------------------------------------------------------------------

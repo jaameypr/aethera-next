@@ -19,6 +19,7 @@ import {
   LOG_TAIL_MAX_LINES,
   TEXT_FILE_MAX_BYTES,
 } from "../limits";
+import { LISTING_PARTS_MAX } from "../paths";
 import type {
   AddonFile,
   BackupArchive,
@@ -31,6 +32,7 @@ import type {
   ContainerSummary,
   DeployedContainer,
   FileNode,
+  FolderListing,
   FoundTextFile,
   LogEntry,
   LogLine,
@@ -399,3 +401,75 @@ export function parseBackupProgress(value: unknown, printable: (text: string) =>
 
 /** The text of one progress line from a runner, at most. */
 export const BACKUP_PROGRESS_MESSAGE_MAX = 200;
+
+// ---------------------------------------------------------------------------
+// A server's folder on its way between hosts
+// ---------------------------------------------------------------------------
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+function sha256Hex(value: unknown, what: string): string {
+  if (typeof value !== "string" || !SHA256_HEX.test(value)) fail(`Not ${what}`);
+  return value;
+}
+
+function count(value: unknown, what: string): number {
+  return whole(value, 0, Number.MAX_SAFE_INTEGER, what);
+}
+
+/**
+ * What a server's folder holds, as a runner lists it (types.ts,
+ * FolderListing): the counts, the digest, a part for each entry at the top
+ * of the folder (at most LISTING_PARTS_MAX, each named once), and how many
+ * entries belong to another user, which cannot be more than there are.
+ */
+export function parseFolderListing(value: unknown): FolderListing {
+  const o = object(value, ["files", "folders", "links", "others", "bytes", "digest", "parts", "foreign"]);
+  const files = count(o.files, "a number of files");
+  const folders = count(o.folders, "a number of folders");
+  const links = count(o.links, "a number of links");
+  const others = count(o.others, "a number of other entries");
+  const names = new Set<string>();
+  const parts = list(o.parts, LISTING_PARTS_MAX, "parts").map((value) => {
+    const part = object(value, ["name", "digest"]);
+    const name = entryName(part.name);
+    if (names.has(name)) fail("A part named twice");
+    names.add(name);
+    return { name, digest: sha256Hex(part.digest, "the digest of a part") };
+  });
+  const entries = files + folders + links + others;
+  return {
+    files,
+    folders,
+    links,
+    others,
+    bytes: count(o.bytes, "a number of bytes"),
+    digest: sha256Hex(o.digest, "the digest of a folder"),
+    parts,
+    foreign: o.foreign === null ? null : whole(o.foreign, 0, Math.min(entries, Number.MAX_SAFE_INTEGER), "a number of entries"),
+  };
+}
+
+/** How many entries and bytes of a server's folder arrived on a runner. */
+export function parseReceivedFolder(value: unknown): { entries: number; bytes: number } {
+  const o = object(value, ["entries", "bytes"]);
+  return { entries: count(o.entries, "a number of entries"), bytes: count(o.bytes, "a number of bytes") };
+}
+
+/** A folder a runner moved out of the way of a server's folder: hidden, one name, kept as it was. */
+const MOVED_ASIDE = /^\.orphaned-[^/\\\u0000]+$/;
+
+/** Where the folder that was in the way of a placed server's folder went, if one was. */
+export function parsePlacedFolder(value: unknown): { movedAside: string | null } {
+  const o = object(value, ["movedAside"]);
+  if (o.movedAside === null) return { movedAside: null };
+  const name = entryName(o.movedAside);
+  if (!MOVED_ASIDE.test(name)) fail("Not a folder moved aside");
+  return { movedAside: name };
+}
+
+/** The size and SHA-256 (hex) of a backup archive on a runner. */
+export function parseChecksum(value: unknown): { size: number; sha256: string } {
+  const o = object(value, ["size", "sha256"]);
+  return { size: count(o.size, "a size"), sha256: sha256Hex(o.sha256, "a SHA-256") };
+}

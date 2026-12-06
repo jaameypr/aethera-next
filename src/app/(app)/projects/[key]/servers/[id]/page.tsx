@@ -11,6 +11,8 @@ import { CrumbLabel } from "@/components/layout/crumbs";
 import { Badge } from "@/components/ui/badge";
 import { ServerCog } from "lucide-react";
 import { nodeViews } from "@/lib/nodes/node.service";
+import { resolveProjectRole } from "@/lib/services/project-access";
+import { ServerMoveProvider } from "@/components/servers/move/server-move-context";
 
 interface Props {
   params: Promise<{ key: string; id: string }>;
@@ -34,6 +36,9 @@ export default async function ServerDetailPage({ params }: Props) {
   );
 
   const canSettings = isOwner || userPermissions.includes("server.settings");
+  // Moving the server to another host: its project's owner and admins, who place servers.
+  const role = isOwner ? "owner" : await resolveProjectRole(key, session.userId);
+  const canMove = role === "owner" || role === "admin";
 
   // Resolve usernames for access entries — only expose to users with settings permission.
   let resolvedAccess: { userId: string; username: string; permissions: string[] }[] = [];
@@ -78,6 +83,8 @@ export default async function ServerDetailPage({ params }: Props) {
     createdAt: server.createdAt.toISOString(),
     access: resolvedAccess,
     node: node ? { name: node.name } : null,
+    /** "local" or the node's id. */
+    hostId: server.host ?? "local",
     hostReachable: node ? node.reachable : true,
     hostRemoved: node ? node.removed : false,
   };
@@ -113,12 +120,15 @@ export default async function ServerDetailPage({ params }: Props) {
         }
       />
 
-      <ServerDetailTabs
-        server={plain}
-        projectKey={key}
-        isOwner={isOwner}
-        userPermissions={userPermissions}
-      />
+      <ServerMoveProvider serverId={plain._id}>
+        <ServerDetailTabs
+          server={plain}
+          projectKey={key}
+          isOwner={isOwner}
+          userPermissions={userPermissions}
+          canMove={canMove}
+        />
+      </ServerMoveProvider>
     </div>
   );
 }

@@ -4,15 +4,22 @@ import { Readable } from "node:stream";
 import { HostError } from "../errors";
 import { constants, existsSync, type Stats } from "node:fs";
 import {
+  chmod,
+  chown,
+  lchown,
   lstat,
+  lutimes,
   mkdir,
   open,
   opendir,
   readdir,
+  readlink,
   realpath,
   rename,
   rmdir,
+  symlink,
   unlink,
+  utimes,
   type FileHandle,
 } from "node:fs/promises";
 
@@ -165,6 +172,8 @@ async function realRoot(root: string): Promise<string | null> {
 interface Folder {
   /** A path that names this very folder. */
   readonly self: string;
+  /** The folder's open handle, where it is named through one. */
+  readonly handle?: FileHandle;
   /** A path that names `name` in this very folder. */
   at(name: string): string;
   close(): Promise<void>;
@@ -175,6 +184,7 @@ function anchoredFolder(handle: FileHandle): Folder {
   const self = `${PROC_FD}/${handle.fd}`;
   return {
     self,
+    handle,
     at: (name) => `${self}/${plain(name)}`,
     close: () => handle.close(),
   };
@@ -963,7 +973,7 @@ export async function sizeInside(
  * deeper than this (none a game makes) would otherwise run the host out of
  * open files.
  */
-const MAX_OPEN_DEPTH = 100;
+export const MAX_OPEN_DEPTH = 100;
 
 async function sizeOf(folder: Folder, depth: number, strict: boolean): Promise<number> {
   let names: string[];
@@ -1125,4 +1135,116 @@ export async function moveInside(
   } finally {
     await fromFolder?.close();
   }
+}
+
+// ---------------------------------------------------------------------------
+// A folder held open: a whole tree gone through, or built, one folder at a time
+// ---------------------------------------------------------------------------
+
+/** Who owns something, by number. */
+export interface Owner {
+  uid: number;
+  gid: number;
+}
+
+/**
+ * A folder that was reached without following a link and is held open, so a
+ * whole tree can be gone through (or built) one folder at a time, without the
+ * way down being looked up again for every name in it. Everything is done
+ * through it: a name in it is never followed, and on Linux the folder is
+ * named through its handle (see the top of this file). The caller closes it.
+ */
+export interface HeldFolder {
+  /** The names in it, each with what it is by itself. */
+  names(): Promise<ListedEntry[]>;
+  /** What `name` is by itself, a link as a link; null if nothing has that name. */
+  look(name: string): Promise<Stats | null>;
+  /**
+   * The plain file `name`, opened to read and checked to be the file that
+   * was looked at. Null if nothing has that name.
+   *
+   * @throws NotAPlainFileError for anything else: a link, a folder, a pipe
+   */
+  openFile(name: string): Promise<OpenedFile | null>;
+  /** What the link `name` points to, as it is written. Nothing behind it is looked at. */
+  readLink(name: string): Promise<string>;
+  /**
+   * The folder `name` in it, entered without following a link. Null if
+   * nothing has that name, or a file does.
+   *
+   * @throws NotAPlainFileError if it is a link
+   */
+  enter(name: string): Promise<HeldFolder | null>;
+  /** Creates the file `name`, open to write. EEXIST if anything has the name, a link to nowhere included. */
+  createFile(name: string): Promise<FileHandle>;
+  /** Creates the folder `name`. EEXIST if anything has the name. */
+  createFolder(name: string): Promise<void>;
+  /** Creates the link `name` to `target`, which is not looked at. EEXIST if anything has the name. */
+  createLink(name: string, target: string): Promise<void>;
+  /** Gives the link `name` itself (never what it points to) an owner and a time. */
+  setLink(name: string, set: { owner?: Owner; mtime?: Date }): Promise<void>;
+  /** Gives the folder itself a mode, a time and an owner, through its handle where it has one. */
+  setOwn(set: { mode?: number; mtime?: Date; owner?: Owner }): Promise<void>;
+  close(): Promise<void>;
+}
+
+function held(folder: Folder): HeldFolder {
+  return {
+    names: () => namesIn(folder),
+    look: (name) => lstatOrNull(folder.at(name)),
+    openFile: (name) => openFileIn(folder, name, "read"),
+    // readlink never follows the last part of a path: the link is read.
+    readLink: (name) => readlink(folder.at(name)),
+
+    async enter(name) {
+      const child = ANCHORED ? await enterAnchored(folder, name, {}) : await enterNamed(folder, name, {});
+      if (!child) return null;
+      // By path, a folder on the way may have been pointed elsewhere meanwhile.
+      if (!ANCHORED && (await realpath(child.self)) !== child.self) {
+        await child.close();
+        throw new NotAPlainFileError();
+      }
+      return held(child);
+    },
+
+    createFile: (name) => createFileIn(folder, name),
+    // Neither follows a link in the name's place: both fail with EEXIST.
+    createFolder: async (name) => {
+      await mkdir(folder.at(name));
+    },
+    createLink: (name, target) => symlink(target, folder.at(name)),
+
+    async setLink(name, set) {
+      const link = folder.at(name);
+      if (set.owner) await lchown(link, set.owner.uid, set.owner.gid);
+      if (set.mtime) await lutimes(link, set.mtime, set.mtime);
+    },
+
+    async setOwn(set) {
+      // The owner first: a change of owner may take bits of the mode away.
+      if (folder.handle) {
+        if (set.owner) await folder.handle.chown(set.owner.uid, set.owner.gid);
+        if (set.mode !== undefined) await folder.handle.chmod(set.mode);
+        if (set.mtime) await folder.handle.utimes(set.mtime, set.mtime);
+        return;
+      }
+      if ((await realpath(folder.self)) !== folder.self) throw new NotAPlainFileError();
+      if (set.owner) await chown(folder.self, set.owner.uid, set.owner.gid);
+      if (set.mode !== undefined) await chmod(folder.self, set.mode);
+      if (set.mtime) await utimes(folder.self, set.mtime, set.mtime);
+    },
+
+    close: () => folder.close(),
+  };
+}
+
+/**
+ * The folder `segments` lead to in `root`, held open; null if there is none.
+ * The caller closes it.
+ *
+ * @throws NotAPlainFileError if the way there leads through a link
+ */
+export async function holdFolderInside(root: string, segments: readonly string[]): Promise<HeldFolder | null> {
+  const folder = await enterFolder(root, segments);
+  return folder && held(folder);
 }

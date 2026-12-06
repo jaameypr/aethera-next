@@ -102,6 +102,15 @@ export interface IScheduledRestart {
   createdBy: mongoose.Types.ObjectId;
 }
 
+/** A server on its way to another host: which move, where to, since when. */
+export interface IServerMoveMark {
+  id: mongoose.Types.ObjectId;
+  to: string;
+  since: Date;
+  /** The game port it gets there, when not its own (taken on that host). */
+  port?: number;
+}
+
 export interface IServer extends Document {
   _id: mongoose.Types.ObjectId;
   name: string;
@@ -196,6 +205,12 @@ export interface IServer extends Document {
    * there before the first start. Cleared once they are written.
    */
   seedProperties?: boolean;
+  /**
+   * Set while the server moves to another host, or back (see
+   * server-move.service): start, stop, backup and file actions are refused
+   * meanwhile, and its ports and folder name count on `to` as well.
+   */
+  move?: IServerMoveMark | null;
   access: IServerAccess[];
   createdAt: Date;
   updatedAt: Date;
@@ -333,6 +348,18 @@ const ServerSchema = new Schema<IServer>(
     startOnBoot: { type: Boolean, default: false },
     restoringSince: { type: Date },
     seedProperties: { type: Boolean },
+    move: {
+      type: new Schema(
+        {
+          id: { type: Schema.Types.ObjectId, required: true },
+          to: { type: String, required: true },
+          since: { type: Date, required: true },
+          port: { type: Number },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     access: [ServerAccessSchema],
   },
   { timestamps: true },
