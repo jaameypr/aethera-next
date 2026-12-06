@@ -11,7 +11,13 @@ import {
   text,
   whole,
 } from "./check";
-import { LOG_LINE_MAX_CHARS, LOG_TAIL_MAX_LINES, TEXT_FILE_MAX_BYTES } from "../limits";
+import {
+  ADDONS_LIST_MAX,
+  FILE_TREE_MAX_ENTRIES,
+  LOG_LINE_MAX_CHARS,
+  LOG_TAIL_MAX_LINES,
+  TEXT_FILE_MAX_BYTES,
+} from "../limits";
 import type {
   AddonFile,
   ContainerInspection,
@@ -219,12 +225,12 @@ export function parseUptime(value: unknown): { uptimeSeconds: number } {
 // Files and add-ons of a server on a node
 // ---------------------------------------------------------------------------
 
-/** Entries of a file tree a runner sends at most; it cuts a larger tree (handlers.ts). */
-export const FILE_TREE_MAX_NODES = 50_000;
+/** Entries of a file tree a runner sends at most: the host reads no more (limits.ts). */
+export const FILE_TREE_MAX_NODES = FILE_TREE_MAX_ENTRIES;
 /** Levels of a file tree: the host lists five below the folder's own. */
 const FILE_TREE_MAX_DEPTH = 7;
-/** Add-ons of one kind a runner lists at most. */
-export const ADDONS_MAX = 10_000;
+/** Add-ons of one kind a runner lists at most: the host reads no more (limits.ts). */
+export const ADDONS_MAX = ADDONS_LIST_MAX;
 const NAME_MAX = 255;
 
 /** One name of a folder's entry: not empty, not "." or "..", no slash, no NUL. */

@@ -12,6 +12,23 @@ export const TEXT_FILE_MAX_BYTES = 5 * 1024 * 1024;
  */
 export const LOG_LINE_MAX_CHARS = 256 * 1024;
 
+/**
+ * Entries a file tree holds at most, the levels nearest the top first. What
+ * is further is not read at all: a folder may hold more names than fit in
+ * memory.
+ */
+export const FILE_TREE_MAX_ENTRIES = 50_000;
+
+/** Add-ons one list holds at most, switched on and off together. */
+export const ADDONS_LIST_MAX = 10_000;
+
+/**
+ * About the most JSON a file tree or an add-on list takes: what a node's
+ * answer may hold (8 MiB), with room to spare.
+ */
+export const LISTING_MAX_BYTES = 8 * 1024 * 1024 - 64 * 1024;
+export const FILE_TREE_MAX_BYTES = LISTING_MAX_BYTES;
+
 /** File names a description of an archive lists at most. */
 export const ANALYSE_MAX_NAMES = 10_000;
 

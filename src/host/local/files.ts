@@ -16,7 +16,7 @@ import {
   walkInside,
 } from "./contained-file";
 import { assertServerRef, resolveInside } from "../paths";
-import { TEXT_FILE_MAX_BYTES } from "../limits";
+import { FILE_TREE_MAX_BYTES, FILE_TREE_MAX_ENTRIES, TEXT_FILE_MAX_BYTES } from "../limits";
 import { HostError } from "../errors";
 import type { FileNode, HostFiles, ServerRef } from "../types";
 
@@ -33,48 +33,70 @@ import type { FileNode, HostFiles, ServerRef } from "../types";
 
 const MAX_DEPTH = 5;
 
-async function buildTree(
-  root: string,
-  segments: readonly string[],
-  depth: number,
-): Promise<FileNode[]> {
-  if (depth > MAX_DEPTH) return [];
-
-  let entries;
-  try {
-    // Each name as what it is by itself: a link is not looked through.
-    entries = await listDetailedInside(root, segments);
-  } catch {
-    return [];
-  }
-  if (!entries) return [];
-
-  const nodes: FileNode[] = [];
-
-  for (const entry of entries) {
-    if (entry.name.startsWith(".")) continue;
-
-    const child = [...segments, entry.name];
-    const isDirectory = entry.kind === "folder";
-    const node: FileNode = {
-      name: entry.name,
-      path: path.join(...child),
-      isDirectory,
-      size: entry.size,
-      modifiedAt: entry.modifiedAt,
-    };
-
-    if (isDirectory) {
-      node.children = await buildTree(root, child, depth + 1);
-    }
-
-    nodes.push(node);
-  }
-
+/** As the page lists them: folders first, then by name. */
+function sortTree(nodes: FileNode[]): FileNode[] {
+  for (const node of nodes) if (node.children) sortTree(node.children);
   return nodes.sort((a, b) => {
     if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
+}
+
+/**
+ * The tree of a folder, five levels below it at most, and no more than the
+ * budget: entries, and bytes of the JSON they make. It is read level by
+ * level, the levels nearest the top first, and reading stops once the budget
+ * is used up: what is further is never read. A folder that was not read has
+ * no children listed.
+ */
+export async function treeWithin(
+  root: string,
+  budget: { entries: number; bytes: number },
+): Promise<FileNode[]> {
+  let entriesLeft = budget.entries;
+  // The brackets of the list itself.
+  let bytesLeft = budget.bytes - 2;
+  const top: FileNode[] = [];
+  const queue: { segments: string[]; into: FileNode[]; depth: number }[] = [{ segments: [], into: top, depth: 0 }];
+
+  for (let i = 0; i < queue.length && entriesLeft > 0; i++) {
+    const { segments, into, depth } = queue[i];
+    let entries;
+    try {
+      // Each name as what it is by itself: a link is not looked through.
+      entries = await listDetailedInside(root, segments, (entry) => !entry.name.startsWith("."), entriesLeft);
+    } catch {
+      continue;
+    }
+    if (!entries) continue;
+
+    for (const entry of entries) {
+      const child = [...segments, entry.name];
+      const isDirectory = entry.kind === "folder";
+      const node: FileNode = {
+        name: entry.name,
+        path: path.join(...child),
+        isDirectory,
+        size: entry.size,
+        modifiedAt: entry.modifiedAt,
+      };
+      // The entry, a comma, and the room its list of children takes.
+      const cost = Buffer.byteLength(JSON.stringify(node)) + 16;
+      if (entriesLeft <= 0 || cost > bytesLeft) {
+        entriesLeft = 0;
+        break;
+      }
+      entriesLeft--;
+      bytesLeft -= cost;
+      if (isDirectory) {
+        node.children = [];
+        if (depth < MAX_DEPTH) queue.push({ segments: child, into: node.children, depth: depth + 1 });
+      }
+      into.push(node);
+    }
+  }
+
+  return sortTree(top);
 }
 
 /** How far a download is read ahead of the client that takes it. */
@@ -191,7 +213,7 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
   return {
     async tree(server) {
       const dir = await serverDir(server);
-      return buildTree(dir, [], 0);
+      return treeWithin(dir, { entries: FILE_TREE_MAX_ENTRIES, bytes: FILE_TREE_MAX_BYTES });
     },
 
     async read(server, filePath) {

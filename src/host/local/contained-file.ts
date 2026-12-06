@@ -7,6 +7,7 @@ import {
   lstat,
   mkdir,
   open,
+  opendir,
   readdir,
   realpath,
   rename,
@@ -795,13 +796,41 @@ export interface DetailedEntry extends ListedEntry {
   modifiedAt: number;
 }
 
-async function namesIn(folder: Folder): Promise<ListedEntry[]> {
-  const entries = await readdir(folder.self, { withFileTypes: true });
+/**
+ * The names in a folder that are `wanted`, at most `max` of them. With a
+ * limit, the folder is read one name at a time and no further than that,
+ * in the order the file system keeps: never all of its names first.
+ */
+async function namesIn(
+  folder: Folder,
+  wanted?: (entry: ListedEntry) => boolean,
+  max = Infinity,
+): Promise<ListedEntry[]> {
+  let names: ListedEntry[] = [];
+  if (max === Infinity) {
+    names = (await readdir(folder.self, { withFileTypes: true })).map((entry) => ({
+      name: entry.name,
+      kind: kindOf(entry),
+    }));
+    if (wanted) names = names.filter(wanted);
+  } else if (max > 0) {
+    const dir = await opendir(folder.self);
+    try {
+      for (let entry = await dir.read(); entry; entry = await dir.read()) {
+        const named: ListedEntry = { name: entry.name, kind: kindOf(entry) };
+        if (wanted && !wanted(named)) continue;
+        names.push(named);
+        if (names.length >= max) break;
+      }
+    } finally {
+      await dir.close();
+    }
+  }
   // By path, it was read through its name: make sure the name still is that folder.
   if (!ANCHORED && (await realpath(folder.self)) !== folder.self) {
     throw new NotAPlainFileError();
   }
-  return entries.map((entry) => ({ name: entry.name, kind: kindOf(entry) }));
+  return names;
 }
 
 /**
@@ -833,13 +862,14 @@ export async function listDetailedInside(
   root: string,
   segments: readonly string[],
   wanted?: (entry: ListedEntry) => boolean,
+  /** The most names read; the rest of the folder is not read at all. */
+  max = Infinity,
 ): Promise<DetailedEntry[] | null> {
   const folder = await enterFolder(root, segments);
   if (!folder) return null;
   try {
     const detailed: DetailedEntry[] = [];
-    for (const entry of await namesIn(folder)) {
-      if (wanted && !wanted(entry)) continue;
+    for (const entry of await namesIn(folder, wanted, max)) {
       const stats = await lstatOrNull(folder.at(entry.name)).catch(() => null);
       if (!stats) continue;
       const kind = kindOf(stats);
