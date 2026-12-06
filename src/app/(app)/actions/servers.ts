@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireSession } from "@/lib/auth/guards";
+import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel } from "@/lib/db/models/server";
 import {
@@ -54,6 +55,7 @@ export async function createServerAction(data: {
   autoStartNow?: boolean;
 }): Promise<{ serverId: string }> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     // Everyone else in the project gets a server by claiming a blueprint,
@@ -88,6 +90,7 @@ export async function startServerAction(data: {
   serverId: string;
 }): Promise<{ containerId: string }> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const server = await getServer(data.serverId);
@@ -108,6 +111,7 @@ export async function stopServerAction(data: {
   serverId: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const server = await getServer(data.serverId);
@@ -126,6 +130,7 @@ export async function recreateServerAction(data: {
   serverId: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const server = await getServer(data.serverId);
@@ -148,6 +153,7 @@ export async function deleteServerAction(data: {
   serverId: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const server = await getServer(data.serverId);
@@ -167,6 +173,7 @@ export async function updateServerAction(data: {
   patch: Record<string, unknown>;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const server = await getServer(data.serverId);
@@ -190,6 +197,7 @@ export async function sendConsoleCommandAction(data: {
   command: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const server = await getServer(data.serverId);
@@ -234,6 +242,7 @@ export async function grantServerAccessAction(data: {
   permissions: string[];
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
   await connectDB();
 
   try {
@@ -268,6 +277,7 @@ export async function removeServerMemberAction(data: {
   userId: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
   await connectDB();
 
   try {
@@ -294,6 +304,7 @@ export async function updateServerAccessAction(data: {
   permissions: string[];
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
   await connectDB();
 
   try {
@@ -521,6 +532,7 @@ export async function createBlueprintAction(data: {
   host?: string | null;
 }): Promise<IBlueprint> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const blueprint = await createBlueprint(
@@ -548,6 +560,7 @@ export async function deleteBlueprintAction(data: {
   projectKey: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     await deleteBlueprint(data.blueprintId, session.userId);
@@ -569,6 +582,7 @@ export async function updateBlueprintAction(data: {
   host?: string | null;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     await updateBlueprint(
@@ -597,6 +611,7 @@ export async function initializeBlueprintAction(data: {
   autoStartNow?: boolean;
 }): Promise<{ serverId: string }> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const { serverId } = await initializeBlueprint(

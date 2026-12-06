@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requirePermission } from "@/lib/auth/guards";
+import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import * as moduleManager from "@/lib/services/module-manager.service";
 import * as moduleRegistry from "@/lib/services/module-registry.service";
 
@@ -23,6 +24,7 @@ export async function installModuleAction(payload: {
   config?: Record<string, string>;
 }) {
   const session = await requirePermission("module.manage");
+  assertNotInMaintenance();
   const result = await moduleManager.installModule(
     payload.moduleId,
     payload.version,
@@ -35,12 +37,14 @@ export async function installModuleAction(payload: {
 
 export async function uninstallModuleAction(moduleId: string) {
   await requirePermission("module.manage");
+  assertNotInMaintenance();
   await moduleManager.uninstallModule(moduleId);
   revalidatePath("/admin/modules");
 }
 
 export async function startModuleAction(moduleId: string) {
   await requirePermission("module.manage");
+  assertNotInMaintenance();
   const result = await moduleManager.startModule(moduleId);
   revalidatePath("/admin/modules");
   return JSON.parse(JSON.stringify(result));
@@ -48,6 +52,7 @@ export async function startModuleAction(moduleId: string) {
 
 export async function stopModuleAction(moduleId: string) {
   await requirePermission("module.manage");
+  assertNotInMaintenance();
   const result = await moduleManager.stopModule(moduleId);
   revalidatePath("/admin/modules");
   return JSON.parse(JSON.stringify(result));
@@ -55,6 +60,7 @@ export async function stopModuleAction(moduleId: string) {
 
 export async function reinstallModuleAction(moduleId: string) {
   await requirePermission("module.manage");
+  assertNotInMaintenance();
   const result = await moduleManager.reinstallModule(moduleId);
   revalidatePath("/admin/modules");
   revalidatePath(`/admin/modules/${moduleId}`);
@@ -66,6 +72,7 @@ export async function updateModuleAction(payload: {
   version: string;
 }) {
   await requirePermission("module.manage");
+  assertNotInMaintenance();
   const result = await moduleManager.updateModule(
     payload.moduleId,
     payload.version,
@@ -79,6 +86,7 @@ export async function updateModuleConfigAction(
   config: Record<string, string>,
 ) {
   await requirePermission("module.manage");
+  assertNotInMaintenance();
   const result = await moduleManager.updateModuleConfig(moduleId, config);
   revalidatePath("/admin/modules");
   return JSON.parse(JSON.stringify(result));
@@ -89,6 +97,7 @@ export async function updateModulePublicUrlAction(
   publicUrl?: string,
 ) {
   await requirePermission("module.manage");
+  assertNotInMaintenance();
   const result = await moduleManager.updateModulePublicUrl(moduleId, publicUrl);
   revalidatePath("/admin/modules");
   return JSON.parse(JSON.stringify(result));
@@ -101,6 +110,7 @@ export async function checkModuleHealthAction(moduleId: string) {
 
 export async function provisionModuleApiKeyAction(moduleId: string) {
   await requirePermission("module.manage");
+  assertNotInMaintenance();
   const { provisionApiKey } = await import(
     "@/lib/services/module-auth.service"
   );
