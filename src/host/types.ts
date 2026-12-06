@@ -435,6 +435,24 @@ export interface HostBackups {
   /** `length` bytes of the archive from `offset`; fewer at its end. */
   read(location: string, offset: number, length: number): Promise<Uint8Array>;
   /**
+   * The archive as a stream, with its size: what a download, a share and a
+   * copy to another host read. NOT_FOUND if there is none. `by` says whose
+   * transfer it is, where the archive comes over a connection.
+   */
+  open(location: string, by?: TransferFor): Promise<{ stream: ReadableStream<Uint8Array>; size: number }>;
+  /**
+   * Stores an archive that arrives as a stream at `location`: a server's
+   * archive ("<server id>/<file>") or a copy on its way into a restore
+   * (paths.ts, restoreCopyLocation). It is put in place only once all of it
+   * arrived (and, with `size`, exactly that many bytes), and never over an
+   * archive that is there (REFUSED).
+   */
+  receive(
+    location: string,
+    stream: ReadableStream<Uint8Array>,
+    options?: { size?: number; by?: TransferFor },
+  ): Promise<BackupArchive>;
+  /**
    * Takes an uploaded archive (`staged`, relative to the backup directory)
    * into the import folder. A .zip is converted to .tar.gz.
    */
@@ -457,7 +475,8 @@ export interface HostBackups {
   stageStream(stream: ReadableStream<Uint8Array>): Promise<{ staged: string }>;
   /**
    * Removes uploads and downloads in the import folder that were not imported
-   * within `maxAgeMs`. Says how many.
+   * within `maxAgeMs`, and copies on their way into a restore that are older.
+   * Says how many.
    */
   sweepStaged(maxAgeMs: number): Promise<number>;
   /**

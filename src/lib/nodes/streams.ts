@@ -3,7 +3,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { b64url } from "@/host/protocol/codec";
 import { STREAM_SILENT_MS, type StreamPush } from "@/host/protocol/messages";
-import type { ContainerMetrics, LogLine } from "@/host/types";
+import type { BackupProgress, ContainerMetrics, LogLine } from "@/host/types";
 
 /**
  * The logs and metrics the panel follows on nodes. The panel opens one with
@@ -20,6 +20,8 @@ import type { ContainerMetrics, LogLine } from "@/host/types";
 export interface StreamSink {
   line?(line: LogLine): void;
   sample?(metrics: ContainerMetrics): void;
+  /** How far a backup job on the node is. */
+  progress?(progress: BackupProgress): void;
   end(reason: string): void;
 }
 
@@ -102,6 +104,7 @@ export function deliverStream(nodeId: string, push: StreamPush, now = Date.now()
     try {
       for (const line of item.lines ?? []) open.sink.line?.(line);
       for (const metrics of item.metrics ?? []) open.sink.sample?.(metrics);
+      for (const progress of item.progress ?? []) open.sink.progress?.(progress);
     } catch (err) {
       console.warn("[nodes] Handing on stream data failed:", err);
     }

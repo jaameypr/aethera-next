@@ -133,7 +133,11 @@ describe("a backup whose file lies outside the backup folder", () => {
     }
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ fileLeftInPlace: true });
+    expect(await res.json()).toMatchObject({
+      fileLeftInPlace: true,
+      where: "outside",
+      message: expect.stringMatching(/outside the backup folder/),
+    });
     const { BackupModel } = await import("@/lib/db/models/backup");
     expect(await BackupModel.findById(backupId)).toBeNull();
     expect((await stat(outsideFile)).isFile()).toBe(true);

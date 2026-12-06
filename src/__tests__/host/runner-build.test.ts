@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -10,13 +10,16 @@ import path from "node:path";
 
 let root: string;
 let runner: string;
+let worker: string;
 
 beforeAll(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-build-"));
   const { buildRuntime } = (await import(
     /* @vite-ignore */ path.resolve("scripts/build-runtime.mjs")
   )) as { buildRuntime(options: { outdir: string; only?: string[] }): Promise<Record<string, string>> };
-  runner = (await buildRuntime({ outdir: path.join(root, "dist"), only: ["runner"] })).runner;
+  const built = await buildRuntime({ outdir: path.join(root, "dist"), only: ["runner", "backup-worker"] });
+  runner = built.runner;
+  worker = built["backup-worker"];
 }, 120_000);
 
 afterAll(async () => {
@@ -64,4 +67,48 @@ describe("the runner as built", () => {
     const code = await readFile(runner, "utf-8");
     expect(code).not.toMatch(/from "next|require\("next|mongoose/);
   });
+});
+
+describe("the runner image", () => {
+  it("holds the backup worker beside the runner, and tells the runner where it is", async () => {
+    const dockerfile = await readFile("Dockerfile.runner", "utf-8");
+    expect(dockerfile).toMatch(/build-runtime\.mjs dist\/runtime runner backup-worker/);
+    expect(dockerfile).toContain("COPY --from=build /app/dist/runtime/backup-worker.cjs ./backup-worker.cjs");
+    expect(dockerfile).toContain("ENV AETHERA_WORKER_SCRIPT=/opt/aethera-runner/backup-worker.cjs");
+  });
+
+  it("has a backup worker that packs a server's folder with nothing but Node beside it", async () => {
+    const { createLocalHost } = await import("@/host/local");
+    const data = path.join(root, "data");
+    const backups = path.join(root, "backups");
+    await mkdir(path.join(data, "proj-mc", "world"), { recursive: true });
+    await writeFile(path.join(data, "proj-mc", "world", "level.dat"), "level");
+    const host = createLocalHost({
+      docker: {} as never,
+      storage: {
+        getDataDir: () => data,
+        getBackupDir: () => backups,
+        getUploadDir: () => path.join(root, "upload"),
+        getServerDataPath: (p, i) => path.join(data, `${p}-${i}`),
+        resolveServerDataPath: async (p, i) => path.join(data, `${p}-${i}`),
+        ensureServerDir: async () => {},
+        deleteServerDir: async () => {},
+        getServerDirSize: async () => 0,
+      },
+    });
+    const before = process.env.AETHERA_WORKER_SCRIPT;
+    process.env.AETHERA_WORKER_SCRIPT = worker;
+    try {
+      const result = await host.backups.runJob({
+        type: "backup:create",
+        server: { id: "65f000000000000000000001", projectKey: "proj", identifier: "mc" },
+        filename: "built.tar.gz",
+        components: ["world"],
+      });
+      expect(result).toMatchObject({ type: "backup:create", location: "65f000000000000000000001/built.tar.gz" });
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_WORKER_SCRIPT;
+      else process.env.AETHERA_WORKER_SCRIPT = before;
+    }
+  }, 60_000);
 });

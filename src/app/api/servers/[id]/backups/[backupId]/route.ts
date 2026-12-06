@@ -36,7 +36,11 @@ export const DELETE = withAuth(
       if (deleted?.fileLeftInPlace) {
         return Response.json({
           fileLeftInPlace: true,
-          message: "The backup was removed. Its file lies outside the backup folder and was left in place.",
+          where: deleted.where,
+          message:
+            deleted.where === "removed-node"
+              ? "The backup was removed. Its file is on a node that was removed from the panel and was left there."
+              : "The backup was removed. Its file lies outside the backup folder and was left in place.",
         });
       }
       return new Response(null, { status: 204 });
@@ -53,7 +57,7 @@ export const POST = withAuth(async (_req: NextRequest, { session, params }) => {
     await assertServerPermission(server, session.userId, "server.backups");
     await assertBackupBelongsToServer(params.backupId, params.id);
 
-    await restoreBackup(params.backupId, params.id);
+    await restoreBackup(params.backupId, params.id, session.userId);
     return Response.json({ success: true });
   } catch (error) {
     return errorResponse(error);

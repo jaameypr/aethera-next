@@ -38,7 +38,7 @@ import {
   isImageReference,
   parseAllowedImages,
 } from "@/host/rules/images";
-import { assertBackupsHere, assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
+import { assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
@@ -1183,8 +1183,6 @@ async function resolveVersionUpdate(
   if (!isUpdateAvailable(current, latest)) return null;
 
   if (!opts?.versionAction) throw new VersionUpdateAvailableError(current, latest);
-  // The update makes a backup first, which a node cannot make yet.
-  if (opts.versionAction === "update") assertBackupsHere(server, "Version updates");
   return opts.versionAction === "update" ? latest : null;
 }
 

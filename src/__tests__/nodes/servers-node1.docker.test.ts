@@ -2,7 +2,11 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createGzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+import tar from "tar-stream";
 import os from "node:os";
 import path from "node:path";
 import { CA_FILE, NODE1, PANEL_PORT, REGISTRY, exec, execAsync, resetNode1, up, type Harness } from "./harness/harness";
@@ -27,6 +31,11 @@ import type { LogLine } from "@/host/types";
 // handlers with a broken connection on the way, paths that would leave a
 // server's folder, and a server created from an uploaded modpack file.
 //
+// Backups of the node's server as well: made, analysed, restored, downloaded
+// and deleted on the node by the runner image's own worker, and restored
+// across hosts (node to this machine, this machine and an imported archive
+// to the node) through the panel.
+//
 // Not here: a reboot of the node. The stand-in shares the kernel (and its
 // boot id) with this machine; see the handoff for the steps on a real VM.
 
@@ -49,6 +58,10 @@ let hosts: typeof import("@/lib/hosts");
 let servers: typeof import("@/lib/services/server.service");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
+let BackupModel: typeof import("@/lib/db/models/backup").BackupModel;
+let AsyncJobModel: typeof import("@/lib/db/models/async-job").AsyncJobModel;
+let strategy: typeof import("@/lib/services/backup-strategy.service");
+let backupService: typeof import("@/lib/services/backup.service");
 
 const MiB = 1024 * 1024;
 const OWNER = new mongoose.Types.ObjectId().toString();
@@ -125,6 +138,9 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
 
     // The panel's own data folder: where an uploaded modpack file waits.
     process.env.AETHERA_DATA_DIR = await mkdtemp(path.join(os.tmpdir(), "nodes-test-panel-"));
+    // The panel's own backups and worker: for servers on this machine.
+    process.env.AETHERA_BACKUP_DIR = await mkdtemp(path.join(os.tmpdir(), "nodes-test-panel-backups-"));
+    process.env.AETHERA_WORKER_SCRIPT = path.resolve(__dirname, "../../../scripts/backup-worker.js");
     await mongoose.disconnect();
     global.mongooseConnection = { conn: null, promise: null };
     mongo = await MongoMemoryServer.create();
@@ -148,6 +164,10 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     servers = await import("@/lib/services/server.service");
     ServerModel = (await import("@/lib/db/models/server")).ServerModel;
     ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
+    BackupModel = (await import("@/lib/db/models/backup")).BackupModel;
+    AsyncJobModel = (await import("@/lib/db/models/async-job")).AsyncJobModel;
+    strategy = await import("@/lib/services/backup-strategy.service");
+    backupService = await import("@/lib/services/backup.service");
     const { ProjectModel } = await import("@/lib/db/models/project");
     await ProjectModel.create({ name: "Proj", key: PROJECT, owner: OWNER, members: [] });
     await (await import("@/lib/docker/event-listener")).listenToNodes();
@@ -183,7 +203,10 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     await mongoose.disconnect();
     await mongo?.stop();
     if (process.env.AETHERA_DATA_DIR) await rm(process.env.AETHERA_DATA_DIR, { recursive: true, force: true });
+    if (process.env.AETHERA_BACKUP_DIR) await rm(process.env.AETHERA_BACKUP_DIR, { recursive: true, force: true });
     delete process.env.AETHERA_DATA_DIR;
+    delete process.env.AETHERA_BACKUP_DIR;
+    delete process.env.AETHERA_WORKER_SCRIPT;
   }, 180_000);
 
   it("creates a server on the node that runs there and is reached at the node's address and port", async () => {
@@ -469,6 +492,257 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     );
     await servers.stopServer(id, OWNER);
   }, 300_000);
+
+  const BACKUPS = "/home/.aethera/backup";
+  const onNode1 = (file: string) => inNode1(`cat ${DATA}/proj-survival/${file} 2>&1`);
+  const sumOnNode1 = (file: string) => inNode1(`sha256sum ${file} | cut -d' ' -f1`);
+
+  async function ended<T>(what: string, find: () => Promise<T | null>, timeoutMs = 300_000): Promise<T> {
+    let found: T | null = null;
+    await until(what, async () => (found = await find()) !== null, timeoutMs);
+    return found!;
+  }
+  const backupEnded = (id: string) =>
+    ended(`backup ${id}`, async () => {
+      const b = await BackupModel.findById(id).lean();
+      return b && (b.status === "completed" || b.status === "failed") ? b : null;
+    });
+  const jobEnded = (id: string) =>
+    ended(`job ${id}`, async () => {
+      const j = await AsyncJobModel.findById(id).lean();
+      return j && (j.status === "done" || j.status === "error") ? j : null;
+    });
+  async function madeBackup(id: string) {
+    const started = await strategy.createBackupWithStrategy(id, ["world", "config"], OWNER);
+    return backupEnded(started._id.toString());
+  }
+  async function restored(backupId: string, into: string) {
+    const job = await strategy.restoreBackupViaWorker(backupId, into, ["world"], OWNER);
+    return jobEnded(job._id.toString());
+  }
+  /** A server on this machine: its record and its folder in the panel's data folder. */
+  async function localServer(identifier: string, files: Record<string, string | Buffer>) {
+    const dir = path.join(process.env.AETHERA_DATA_DIR!, `${PROJECT}-${identifier}`);
+    for (const [file, content] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+      await writeFile(path.join(dir, file), content);
+    }
+    const server = await ServerModel.create({
+      name: identifier,
+      projectKey: PROJECT,
+      identifier,
+      runtime: "minecraft",
+      image: "nodes-test-mc",
+      tag: "stable",
+      port: 26000,
+      memory: 512,
+      status: "stopped",
+    });
+    return { id: server._id.toString(), dir };
+  }
+
+  it("makes, analyses, restores, downloads and deletes a backup on the node, which never lies on the panel", async () => {
+    if ((await stored()).status !== "stopped") await servers.stopServer(serverId, OWNER);
+    // A world of more than one piece, which does not pack small.
+    inNode1(`mkdir -p ${DATA}/proj-survival/world && echo level-1 > ${DATA}/proj-survival/world/level.dat && echo ok`);
+    await execAsync(NODE1.name, `head -c ${20 * MiB} /dev/urandom > ${DATA}/proj-survival/world/region.mca && echo ok`);
+    const regionSum = sumOnNode1(`${DATA}/proj-survival/world/region.mca`);
+
+    const backup = await madeBackup(serverId);
+    expect(backup).toMatchObject({ status: "completed", host: nodeId, path: `${serverId}/${backup.filename}` });
+    const archive = `${BACKUPS}/${serverId}/${backup.filename}`;
+    expect(inNode1(`ls ${BACKUPS}/${serverId}`)).toContain(backup.filename);
+    expect(Number(inNode1(`stat -c %s ${archive}`))).toBe(backup.size);
+    // Nothing of it on the panel's machine.
+    expect(await readdir(process.env.AETHERA_BACKUP_DIR!, { recursive: true })).toEqual([]);
+
+    const parts = await backupService.describeBackupComponents(backup._id.toString());
+    expect(JSON.stringify(parts)).toContain("world");
+
+    inNode1(`echo level-2 > ${DATA}/proj-survival/world/level.dat && rm ${DATA}/proj-survival/world/region.mca && echo ok`);
+    expect((await restored(backup._id.toString(), serverId)).status).toBe("done");
+    expect(onNode1("world/level.dat")).toBe("level-1");
+    expect(sumOnNode1(`${DATA}/proj-survival/world/region.mca`)).toBe(regionSum);
+
+    // The download comes through the panel, a connection broken on the way.
+    panel.cutOnce(piece("PUT", 1), "before");
+    const down = await backupService.openBackupDownload(backup._id.toString(), OWNER);
+    expect(down).toMatchObject({ filename: backup.filename, size: backup.size });
+    const got = createHash("sha256");
+    for await (const chunk of down.stream as unknown as AsyncIterable<Uint8Array>) got.update(chunk);
+    expect(panel.cutsLeft).toBe(0);
+    expect(got.digest("hex")).toBe(sumOnNode1(archive));
+
+    await backupService.deleteBackup(backup._id.toString());
+    expect(inNode1(`ls ${archive} 2>&1 || true`)).toContain("No such file");
+    expect(await BackupModel.countDocuments({ _id: backup._id })).toBe(0);
+  }, 15 * 60_000);
+
+  it("restores a node's backup on this machine, and one of this machine and an imported archive on the node", async () => {
+    inNode1(`echo from-node > ${DATA}/proj-survival/world/level.dat && echo ok`);
+    const fromNode = await madeBackup(serverId);
+    const here = await localServer("here", { "world/level.dat": "from-here", "server.properties": "motd=here" });
+    try {
+      // Node to this machine.
+      expect((await restored(fromNode._id.toString(), here.id)).status).toBe("done");
+      expect(await readFile(path.join(here.dir, "world/level.dat"), "utf8")).toBe("from-node\n");
+
+      // This machine to the node.
+      await writeFile(path.join(here.dir, "world/level.dat"), "from-here");
+      const fromHere = await madeBackup(here.id);
+      expect(fromHere).toMatchObject({ status: "completed" });
+      expect(fromHere.host).toBeUndefined();
+      expect((await restored(fromHere._id.toString(), serverId)).status).toBe("done");
+      expect(onNode1("world/level.dat")).toBe("from-here");
+
+      // An imported archive, in the panel's storage, to the node.
+      const file = path.join(process.env.AETHERA_BACKUP_DIR!, "imports", "imported.tar.gz");
+      await mkdir(path.dirname(file), { recursive: true });
+      const pack = tar.pack();
+      pack.entry({ name: "world/level.dat" }, "imported");
+      pack.finalize();
+      await pipeline(pack, createGzip(), createWriteStream(file));
+      const imported = await BackupModel.create({
+        serverId: "000000000000000000000000",
+        name: "imported",
+        filename: "imported.tar.gz",
+        path: file,
+        size: (await stat(file)).size,
+        components: ["world"],
+        status: "completed",
+        strategy: "import",
+        createdBy: OWNER,
+      });
+      expect((await restored(imported._id.toString(), serverId)).status).toBe("done");
+      expect(onNode1("world/level.dat")).toBe("imported");
+
+      // The copies the restores were made from are gone from the node.
+      expect(inNode1(`ls -A ${BACKUPS}/restores 2>/dev/null; true`)).toBe("");
+    } finally {
+      await ServerModel.deleteOne({ _id: here.id });
+      await rm(here.dir, { recursive: true, force: true });
+    }
+  }, 15 * 60_000);
+
+  it("keeps a node's backups listed while the node is away, and refuses what would need it", async () => {
+    const backup = await madeBackup(serverId);
+    inNode1("docker stop aethera-runner >/dev/null; echo stopped");
+    try {
+      await until("node1 offline", () => !presence.isOnline(nodeId), 120_000);
+      const { withNodes } = await import("@/lib/services/backup-nodes");
+      const [listed] = await withNodes(
+        (await backupService.listBackups(serverId)).filter((b) => b._id.toString() === backup._id.toString()),
+      );
+      expect(listed.node).toEqual({ name: "node1", reachable: false, removed: false });
+      for (const call of [
+        () => backupService.openBackupDownload(backup._id.toString(), OWNER),
+        () => backupService.describeBackupComponents(backup._id.toString()),
+        () => backupService.deleteBackup(backup._id.toString()),
+        () => strategy.restoreBackupViaWorker(backup._id.toString(), serverId, ["world"], OWNER),
+        () => strategy.createBackupWithStrategy(serverId, ["world"], OWNER),
+      ]) {
+        await expect(call()).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+      }
+      expect(await BackupModel.countDocuments({ _id: backup._id })).toBe(1);
+    } finally {
+      inNode1("docker start aethera-runner >/dev/null; echo started");
+      await until("node1 back", online, 120_000);
+    }
+    expect(inNode1(`ls ${BACKUPS}/${serverId}`)).toContain(backup.filename);
+  }, 400_000);
+
+  // The backup worker on node1, by its command line (the runner's child). A
+  // frozen worker keeps its job under way there for as long as the test needs.
+  const WORKER_PIDS = "grep -l 'backup-[w]orker' /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3 | tr '\n' ' '";
+  async function freezeWorker() {
+    await until("the backup worker on node1", () => inNode1(WORKER_PIDS) !== "", 60_000);
+    inNode1(`kill -STOP ${inNode1(WORKER_PIDS)}; echo frozen`);
+  }
+  const thawWorker = () => inNode1(`pids=$(${WORKER_PIDS}); [ -n "$pids" ] && kill -CONT $pids; echo thawed`);
+  /** node1 goes away: its runner is frozen, and the panel sees it offline. */
+  async function node1Away() {
+    inNode1("docker pause aethera-runner >/dev/null; echo paused");
+    await until("node1 offline", () => !presence.isOnline(nodeId), 120_000);
+  }
+  const node1Back = () => inNode1("docker unpause aethera-runner >/dev/null 2>&1; echo unpaused");
+
+  it("keeps a server whose restore goes on while its node is away held back on both sides, and gives it free after", async () => {
+    const restores = await import("@/lib/services/server-restore");
+    const jobs = await import("@/lib/workers/backup-runner");
+    (await import("@/lib/services/backup-settle")).settleTiming.retryMs = 2_000;
+    if ((await stored()).status !== "stopped") await servers.stopServer(serverId, OWNER);
+    inNode1(`mkdir -p ${DATA}/proj-survival/world && echo level-1 > ${DATA}/proj-survival/world/level.dat && echo ok`);
+    const backup = await madeBackup(serverId);
+    inNode1(`echo level-2 > ${DATA}/proj-survival/world/level.dat && echo ok`);
+
+    const job = await strategy.restoreBackupViaWorker(backup._id.toString(), serverId, ["world"], OWNER);
+    try {
+      await freezeWorker();
+      await node1Away();
+      const failed = await jobEnded(job._id.toString());
+      expect(failed.status).toBe("error");
+      expect(failed.error).toMatch(/may be partly restored/);
+      expect((await stored()).restoringSince).toBeTruthy();
+
+      // The panel restarts meanwhile: what it held in memory is gone.
+      await panel.stop();
+      forgetPanelMemory();
+      restores.forgetHeldRestores();
+      await jobs.resetStuckJobs();
+      await panel.start();
+      expect((await stored()).restoringSince).toBeTruthy();
+
+      // node1 is back, its restore still under way: held back by the panel and by the runner.
+      node1Back();
+      await until("node1 back", online, 120_000);
+      await new Promise((r) => setTimeout(r, 5_000));
+      expect((await stored()).restoringSince).toBeTruthy();
+      await expect(servers.startServer(serverId, OWNER)).rejects.toThrow(restores.RESTORE_IN_PROGRESS);
+      const containerId = await containerOf();
+      await expect(hosts.hostFor({ host: nodeId }).containers.start(containerId)).rejects.toMatchObject({
+        message: expect.stringMatching(/being restored/),
+      });
+      expect(runningOnNode1(containerId)).toBe(false);
+    } finally {
+      thawWorker();
+      node1Back();
+    }
+
+    // The restore ends there: the server is given free, and its world is the backup's.
+    await until("the server given free", async () => !(await stored()).restoringSince, 120_000);
+    expect(onNode1("world/level.dat")).toBe("level-1");
+    await servers.startServer(serverId, OWNER);
+    await until("running", async () => (await stored()).status === "running", 60_000);
+    await servers.stopServer(serverId, OWNER);
+  }, 15 * 60_000);
+
+  it("turns autosave back on and removes what a backup left once its node is back from being away during the backup", async () => {
+    (await import("@/lib/services/backup-settle")).settleTiming.retryMs = 2_000;
+    await servers.startServer(serverId, OWNER);
+    await until("running", async () => (await stored()).status === "running", 60_000);
+
+    const started = await strategy.createBackupWithStrategy(serverId, ["world"], OWNER);
+    let filename = "";
+    try {
+      await freezeWorker();
+      await node1Away();
+      const failed = await backupEnded(started._id.toString());
+      filename = failed.filename;
+      expect(failed.status).toBe("failed");
+      expect(failed.archiveLeft).toBe(true);
+      await until("save-on tried", async () => (await BackupModel.findById(started._id).lean())?.saveOffIssued === true, 30_000);
+    } finally {
+      thawWorker();
+      node1Back();
+    }
+
+    await until("node1 back", online, 120_000);
+    await until("autosave on again", async () => (await BackupModel.findById(started._id).lean())?.saveOffIssued === false, 120_000);
+    await until("what it left removed", async () => !(await BackupModel.findById(started._id).lean())?.archiveLeft, 120_000);
+    expect(inNode1(`ls ${BACKUPS}/${serverId}`)).not.toContain(filename);
+    expect(JSON.stringify(await servers.fetchLogs(serverId, 200))).toContain("save-on");
+    await servers.stopServer(serverId, OWNER);
+  }, 15 * 60_000);
 
   it.skipIf(!ITZG)("runs the real Minecraft image on the node, answering a client at the node's address", async () => {
     const real = await servers.createServer(

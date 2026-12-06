@@ -467,6 +467,9 @@ export async function listenToNodes(): Promise<void> {
   );
   const { onNodeConnected } = await import("@/lib/nodes/presence");
   onNodeConnected((nodeId) => compareNode(nodeId));
+  // What a node's backup jobs left open while it was away (backup-settle).
+  const { watchNodeBackups } = await import("@/lib/services/backup-settle");
+  watchNodeBackups();
 }
 
 /** For tests: lets every queued event be handled. */

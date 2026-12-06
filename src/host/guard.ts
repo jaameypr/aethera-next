@@ -1,6 +1,6 @@
 import { HostError } from "./errors";
 import { ADDON_MAX_BYTES, TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
-import { assertServerRef, isPlainName } from "./paths";
+import { assertServerRef, isPlainName, isRestoreCopyLocation } from "./paths";
 import { IMAGE_MAX_LENGTH, isAllowedImage, isImageReference } from "./rules/images";
 import type {
   AddonKind,
@@ -179,9 +179,13 @@ function data(value: unknown, max: number, what: string): Uint8Array {
 // Names in the backup directory
 // ---------------------------------------------------------------------------
 
-/** "<server id>/<archive>" or "imports/<archive>": an archive that is there to be used. */
+/**
+ * "<server id>/<archive>" or "imports/<archive>": an archive that is there to
+ * be used; or a copy on its way into a restore ("restores/<uuid>.tar.gz").
+ */
 function archiveLocation(value: unknown): string {
   const location = text(value, 512, "A backup location");
+  if (isRestoreCopyLocation(location)) return location;
   const parts = location.split("/");
   if (
     parts.length !== 2 ||
@@ -202,6 +206,21 @@ function stagedLocation(value: unknown): string {
   if (parts.length !== 2 || parts[0] !== "imports" || !STAGED_FILE.test(parts[1])) {
     refuse("Not an upload in the import folder");
   }
+  return location;
+}
+
+/**
+ * Where an archive from elsewhere may be put: a server's archive (a backup
+ * that moves with its server) or a copy on its way into a restore. Never an
+ * import, which belongs to the panel's machine.
+ */
+function receivedLocation(value: unknown): string {
+  const location = text(value, 512, "A backup location");
+  if (isRestoreCopyLocation(location)) return location;
+  const parts = location.split("/");
+  if (parts.length !== 2 || !SERVER_ID.test(parts[0])) refuse("Not a place an archive may be put");
+  archiveFilename(parts[1]);
+  if (NOT_YET_ARCHIVE.test(parts[1])) refuse("Not a place an archive may be put");
   return location;
 }
 
@@ -607,6 +626,15 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         whole(offset, 0, Number.MAX_SAFE_INTEGER, "An offset");
         whole(length, 1, READ_MAX_BYTES, "A length");
         return host.backups.read(location, offset, length);
+      },
+      open: async (location, by) => host.backups.open(archiveLocation(location), by),
+      receive: async (location, stream, options) => {
+        receivedLocation(location);
+        if (options !== undefined) {
+          const o = plainObject(options, "The options");
+          if (o.size !== undefined) whole(o.size, 0, Number.MAX_SAFE_INTEGER, "A size");
+        }
+        return host.backups.receive(location, stream, options);
       },
       importArchive: async (staged, filename) => {
         stagedLocation(staged);

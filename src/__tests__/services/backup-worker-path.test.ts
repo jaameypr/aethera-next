@@ -15,7 +15,7 @@ import tar from "tar-stream";
 
 const saves = vi.hoisted(() => ({
   issueMinecraftSaveOff: vi.fn().mockResolvedValue(undefined),
-  issueMinecraftSaveOn: vi.fn().mockResolvedValue(undefined),
+  issueMinecraftSaveOn: vi.fn().mockResolvedValue(true),
 }));
 const discord = vi.hoisted(() => ({
   sendServerEventToDiscordModule: vi.fn().mockResolvedValue(undefined),
@@ -488,6 +488,25 @@ describe("after the panel was restarted", () => {
       status: "in_progress",
       saveOffIssued: false,
     });
+  });
+
+  it("saving is switched back on for a backup that ended without save-on getting through, and the mark stays while it does not", async () => {
+    const failed = await seedBackup({ status: "failed", strategy: "sync", saveOffIssued: true });
+    const done = await seedBackup({ status: "completed", strategy: "sync", saveOffIssued: true });
+    saves.issueMinecraftSaveOn.mockResolvedValueOnce(false);
+
+    await runner.resetStuckJobs();
+
+    expect(saves.issueMinecraftSaveOn).toHaveBeenCalledWith(String(failed.serverId));
+    expect(saves.issueMinecraftSaveOn).toHaveBeenCalledWith(String(done.serverId));
+    const marks = [
+      (await BackupModel.findById(failed._id).lean())?.saveOffIssued,
+      (await BackupModel.findById(done._id).lean())?.saveOffIssued,
+    ];
+    // The first did not get through, the second did.
+    expect(marks.sort()).toEqual([false, true]);
+    expect((await BackupModel.findById(failed._id).lean())?.status).toBe("failed");
+    expect((await BackupModel.findById(done._id).lean())?.status).toBe("completed");
   });
 
   it("finished backups are left as they are", async () => {

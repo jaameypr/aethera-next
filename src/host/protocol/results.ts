@@ -13,6 +13,7 @@ import {
 } from "./check";
 import {
   ADDONS_LIST_MAX,
+  ANALYSE_MAX_NAMES,
   FILE_TREE_MAX_ENTRIES,
   LOG_LINE_MAX_CHARS,
   LOG_TAIL_MAX_LINES,
@@ -20,6 +21,11 @@ import {
 } from "../limits";
 import type {
   AddonFile,
+  BackupArchive,
+  BackupComponent,
+  BackupContents,
+  BackupJobResult,
+  BackupProgress,
   ContainerInspection,
   ContainerMetrics,
   ContainerSummary,
@@ -299,3 +305,97 @@ export function parseAddonFile(value: unknown): AddonFile {
 export function parseAddonList(value: unknown): AddonFile[] {
   return list(value, ADDONS_MAX, "add-ons").map(parseAddonFile);
 }
+
+// ---------------------------------------------------------------------------
+// Backups
+// ---------------------------------------------------------------------------
+
+/** Where an archive is named: "<server id>/<file>" and the like, never more than this. */
+const LOCATION_MAX = 512;
+/** A file name inside an archive, as an analysis lists it. */
+const ARCHIVE_ENTRY_MAX = 4096;
+const BACKUP_COMPONENTS: readonly BackupComponent[] = ["world", "config", "mods", "plugins", "datapacks"];
+
+function location(value: unknown): string {
+  const where = text(value, LOCATION_MAX, "the location of an archive");
+  if (!where || where.includes("\0")) fail("Not the location of an archive");
+  return where;
+}
+
+/** An archive a runner made or received: where it is in its backup folder, and its size. */
+export function parseBackupArchive(value: unknown): BackupArchive {
+  const o = object(value, ["location", "size"]);
+  return { location: location(o.location), size: whole(o.size, 0, Number.MAX_SAFE_INTEGER, "a size") };
+}
+
+/** The size of an archive, or null when there is none. */
+export function parseArchiveSize(value: unknown): number | null {
+  return value === null ? null : whole(value, 0, Number.MAX_SAFE_INTEGER, "a size");
+}
+
+/** The most servers a runner names as having a backup job under way, per kind. */
+export const RUNNING_JOBS_MAX = 1000;
+const SERVER_ID = /^[0-9a-f]{24}$/;
+
+/** The servers a runner has a backup job under way for: their ids, per kind. */
+export function parseRunningJobs(value: unknown): { restores: string[]; creates: string[] } {
+  const o = object(value, ["restores", "creates"]);
+  const ids = (v: unknown) =>
+    list(v, RUNNING_JOBS_MAX, "server ids").map((id) => {
+      if (typeof id !== "string" || !SERVER_ID.test(id)) fail("Not a server id");
+      return id;
+    });
+  return { restores: ids(o.restores), creates: ids(o.creates) };
+}
+
+/** What a runner found in an archive: at most ANALYSE_MAX_NAMES names in all. */
+export function parseBackupContents(value: unknown): BackupContents {
+  const o = object(value, ["components", "truncated", "totalFiles", "totalSize"]);
+  const c = object(o.components, [...BACKUP_COMPONENTS]);
+  let names = 0;
+  const components = {} as Record<BackupComponent, string[]>;
+  for (const component of BACKUP_COMPONENTS) {
+    components[component] = list(c[component], ANALYSE_MAX_NAMES, "names").map((name) => {
+      if (++names > ANALYSE_MAX_NAMES) fail("Too many names in an analysis");
+      const entry = text(name, ARCHIVE_ENTRY_MAX, "a name in an archive");
+      if (!entry || entry.includes("\0")) fail("Not a name in an archive");
+      return entry;
+    });
+  }
+  return {
+    components,
+    truncated: bool(o.truncated, "a cut mark"),
+    totalFiles: whole(o.totalFiles, 0, Number.MAX_SAFE_INTEGER, "a number of files"),
+    totalSize: whole(o.totalSize, 0, Number.MAX_SAFE_INTEGER, "a size"),
+  };
+}
+
+/**
+ * What came of a backup job on a runner: the archive a create made, nothing
+ * for a restore. An import never runs on a node (imported archives are kept
+ * on the panel's machine).
+ */
+export function parseBackupJobResult(value: unknown): BackupJobResult {
+  const type = (value as { type?: unknown } | null)?.type;
+  if (type === "backup:create") {
+    const o = object(value, ["type", "location", "size"]);
+    return { type, ...parseBackupArchive({ location: o.location, size: o.size }) };
+  }
+  if (type === "backup:restore") {
+    object(value, ["type"]);
+    return { type };
+  }
+  fail("Not the result of a backup job a node runs");
+}
+
+/** How far a job is, as a runner says it: a percent and a short, printable text. */
+export function parseBackupProgress(value: unknown, printable: (text: string) => string): BackupProgress {
+  const o = object(value, ["percent", "message"]);
+  return {
+    percent: finite(o.percent, 0, 100, "a percent"),
+    message: printable(text(o.message, BACKUP_PROGRESS_MESSAGE_MAX, "a message")),
+  };
+}
+
+/** The text of one progress line from a runner, at most. */
+export const BACKUP_PROGRESS_MESSAGE_MAX = 200;

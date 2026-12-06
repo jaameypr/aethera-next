@@ -9,6 +9,7 @@ import { AllBackupsList } from "@/components/backups/all-backups-list";
 import { requireSession } from "@/lib/auth/guards";
 import { getServerT } from "@/lib/i18n/server";
 import { accessibleBackupFilter } from "@/lib/services/backup-access";
+import { withNodes } from "@/lib/services/backup-nodes";
 
 export default async function BackupsPage() {
   const session = await requireSession();
@@ -28,7 +29,7 @@ export default async function BackupsPage() {
     servers.map((s) => [s._id.toString(), s.name]),
   );
 
-  const serialized = backups.map((b) => ({
+  const serialized = (await withNodes(backups)).map((b) => ({
     _id: b._id.toString(),
     serverId: b.serverId.toString(),
     serverName: serverMap[b.serverId.toString()] ?? (b.strategy === "import" ? t("verzeichnis.backups.importFallback") : t("common.unknown")),
@@ -38,6 +39,7 @@ export default async function BackupsPage() {
     components: b.components,
     status: b.status ?? "completed",
     strategy: b.strategy ?? "sync",
+    node: b.node,
     shareUrl: b.shareUrl,
     errorMessage: b.errorMessage,
     createdAt: b.createdAt.toISOString(),
