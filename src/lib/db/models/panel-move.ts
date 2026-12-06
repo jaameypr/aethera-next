@@ -45,8 +45,12 @@ export interface IRestoreRecord {
   generation: number;
   includeLocalServers: boolean;
   localHostOff: boolean;
-  /** The counts the export took from the old database. */
-  counts: Record<string, number>;
+  /**
+   * The counts the export took from the old database (counts.json of the
+   * bundle): a number per kind, and `userFileExpiries`, when each upload
+   * expires (ms), since uploads expire on their own.
+   */
+  counts: Record<string, unknown>;
   /** What the restore put in place, piece by piece, and what it did not find afterwards. */
   pieces: { piece: string; files: number; bytes: number; missing: number }[];
   /** Module images that were in the bundle (module ids). */
