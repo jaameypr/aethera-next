@@ -177,6 +177,15 @@ describe("what a runner sends", () => {
     expect(() => parseAnswer(answer)).toThrow();
   });
 
+  it("keeps only printable text of an answer's error message", () => {
+    const answer = parseAnswer({
+      orderId: 1,
+      ok: false,
+      error: { code: "FAILED", message: "line one\nline two\r\u001b[31mred\u0000 \u202eevil\u2028end\u007f" },
+    });
+    expect(answer.error?.message).toBe("line one line two ?[31mred? ?evil end?");
+  });
+
   it("takes a capacity in range and refuses one that is not", () => {
     const capacity = {
       memory: { total: 8e9, free: 4e9 },

@@ -357,7 +357,15 @@ export function parseAnswer(body: unknown): Answer {
   const e = object(o.error, ["code", "message"]);
   if (typeof e.code !== "string" || !ERROR_CODE.test(e.code)) fail("Not an error code");
   if (typeof e.message !== "string" || e.message.length > 500) fail("Not an error message");
-  return { orderId: o.orderId as number, ok: false, error: { code: e.code, message: e.message } };
+  return { orderId: o.orderId as number, ok: false, error: { code: e.code, message: printable(e.message) } };
+}
+
+/**
+ * Text from a runner as it may reach a log or a page: line breaks and tabs
+ * become spaces, every other control or format character a "?".
+ */
+export function printable(text: string): string {
+  return text.replace(/[\t\n\r\v\f\u2028\u2029]/g, " ").replace(/[\p{C}]/gu, "?");
 }
 
 const BYTES_MAX = 2 ** 53;
