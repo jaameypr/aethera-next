@@ -18,6 +18,7 @@ import { badRequest, conflict, notFound } from "@/lib/api/errors";
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement } from "@/host/protocol/messages";
+import { forgetActiveNodeIds } from "./gateway";
 import { getPanelIdentity } from "./identity";
 import { GatewayError } from "./limits";
 import { endSessions } from "./sessions";
@@ -187,6 +188,7 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     throw err;
   }
   if (!node) return refuseEnrollment(tokenHash, "node");
+  forgetActiveNodeIds();
 
   const nodeId = node._id.toString();
   await audit("NODE_ADDED", taken.createdBy, {
@@ -232,6 +234,7 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
   );
   endSessions(nodeId);
   dropNode(nodeId, "The node was revoked", true);
+  forgetActiveNodeIds();
   closeTransfersOf(nodeId);
   forget(nodeId);
   await audit("NODE_REVOKED", actorId, {

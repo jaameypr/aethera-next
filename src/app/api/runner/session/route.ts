@@ -7,8 +7,8 @@ import {
   SESSION_RENEW_MS,
   statement,
 } from "@/host/protocol/messages";
-import { runnerJson, runnerRoute } from "@/lib/nodes/gateway";
-import { GatewayError, limitUnauthenticated, readJson } from "@/lib/nodes/limits";
+import { renewingNode, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
+import { GatewayError, limitOpeningAddress, noteFailedOpening, readJson } from "@/lib/nodes/limits";
 import { openSession, takeChallenge } from "@/lib/nodes/sessions";
 
 export const dynamic = "force-dynamic";
@@ -18,17 +18,23 @@ export const dynamic = "force-dynamic";
  * node's key opens a session for that node, good for a few minutes.
  */
 export const POST = runnerRoute(async (req) => {
-  limitUnauthenticated(req, "session");
+  const renewing = renewingNode(req);
+  if (!renewing) limitOpeningAddress(req);
   const request = parseSessionRequest(await readJson(req, 2048));
+  if (renewing && renewing !== request.nodeId) throw new GatewayError(401, "Refused");
+  const refused = () => {
+    if (!renewing) noteFailedOpening();
+    return new GatewayError(401, "Refused");
+  };
 
   const generation = takeChallenge(request.challenge, request.nodeId);
-  if (generation === null) throw new GatewayError(401, "Refused");
+  if (generation === null) throw refused();
 
   await connectDB();
   const node = await NodeModel.findById(request.nodeId).select("state publicKey").lean();
-  if (!node || node.state !== "active" || !node.publicKey) throw new GatewayError(401, "Refused");
+  if (!node || node.state !== "active" || !node.publicKey) throw refused();
   const signed = statement("session", request.nodeId, request.challenge, generation);
-  if (!verifyBytes(node.publicKey, signed, request.signature)) throw new GatewayError(401, "Refused");
+  if (!verifyBytes(node.publicKey, signed, request.signature)) throw refused();
 
   const { token, expiresAt } = openSession(request.nodeId, node.publicKey);
   // Online only once the runner calls with the session (heartbeat, channel).

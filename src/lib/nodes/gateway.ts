@@ -16,6 +16,54 @@ import { touch } from "./presence";
 
 const TOKEN = /^Bearer ([A-Za-z0-9_-]{43})$/;
 
+/**
+ * The node whose session a request carries, for the routes that open a new
+ * session: a runner renews with the session it holds, counted as the node,
+ * not against the address. Null when there is no good session: the request
+ * is then one without a session.
+ */
+export function renewingNode(req: Request): string | null {
+  const nodeId = req.headers.get(NODE_HEADER);
+  const match = TOKEN.exec(req.headers.get("authorization") ?? "");
+  if (!isNodeId(nodeId) || !match) return null;
+  const session = findSession(match[1]);
+  if (!session || session.nodeId !== nodeId) return null;
+  limitNode(nodeId);
+  return nodeId;
+}
+
+/**
+ * The nodes that are active, from the database at most once a minute: what
+ * the session routes look at while failed attempts flood them, instead of a
+ * lookup per attempt.
+ */
+const ACTIVE_FOR_MS = 60_000;
+
+declare global {
+  var aetheraActiveNodes: { at: number; ids: Promise<Set<string>> } | undefined;
+}
+
+export function activeNodeIds(now = Date.now()): Promise<Set<string>> {
+  const cached = globalThis.aetheraActiveNodes;
+  if (cached && now - cached.at < ACTIVE_FOR_MS) return cached.ids;
+  const ids = (async () => {
+    await connectDB();
+    const found = await NodeModel.find({ state: "active" }).select("_id").lean();
+    return new Set(found.map((n) => String(n._id)));
+  })();
+  const entry = { at: now, ids };
+  globalThis.aetheraActiveNodes = entry;
+  ids.catch(() => {
+    if (globalThis.aetheraActiveNodes === entry) globalThis.aetheraActiveNodes = undefined;
+  });
+  return ids;
+}
+
+/** A node was enrolled or revoked: the next look asks the database. */
+export function forgetActiveNodeIds(): void {
+  globalThis.aetheraActiveNodes = undefined;
+}
+
 export interface RunnerCaller {
   nodeId: string;
   session: RunnerSession;

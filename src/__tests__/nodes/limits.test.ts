@@ -1,5 +1,15 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { limitNode, limitUnauthenticated, readBytes, resetRateLimits, RATES } from "@/lib/nodes/limits";
+import {
+  limitNode,
+  limitOpeningAddress,
+  limitUnauthenticated,
+  MAX_TRACKED,
+  noteFailedOpening,
+  openingUnderPressure,
+  readBytes,
+  resetRateLimits,
+  RATES,
+} from "@/lib/nodes/limits";
 
 // Limits on what reaches the panel from outside: callers without a session
 // cannot crowd out the nodes that have one.
@@ -15,16 +25,29 @@ beforeEach(() => resetRateLimits());
 
 describe("rate limits", () => {
   it("keeps an enrolled node going while callers from made-up addresses flood the panel", () => {
-    let refused = 0;
     for (let i = 0; i < 30_000; i++) {
       try {
-        limitUnauthenticated(from(`198.51.${Math.floor(i / 250)}.${i % 250}`), "session");
+        limitOpeningAddress(from(`198.51.${Math.floor(i / 250)}.${i % 250}`));
       } catch {
-        refused++;
+        // counted
       }
     }
-    expect(refused).toBeGreaterThan(30_000 - RATES.session.overall - 1);
     expect(() => limitNode("65f0000000000000000000a1")).not.toThrow();
+  });
+
+  it("still lets an address it has not seen open a session when the table of addresses is full", () => {
+    for (let i = 0; i < MAX_TRACKED + 10; i++) {
+      expect(() => limitOpeningAddress(from(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`))).not.toThrow();
+    }
+    expect(() => limitOpeningAddress(from("203.0.113.99"))).not.toThrow();
+  });
+
+  it("counts only failed attempts over all callers", () => {
+    for (let i = 0; i < 1_000; i++) limitOpeningAddress(from(`198.18.${(i >> 8) & 255}.${i & 255}`));
+    expect(openingUnderPressure()).toBe(false);
+    for (let i = 0; i < RATES.session.failedOverall; i++) noteFailedOpening();
+    expect(openingUnderPressure()).toBe(true);
+    expect(openingUnderPressure(Date.now() + 61_000)).toBe(false);
   });
 
   it("refuses one address that keeps calling", () => {

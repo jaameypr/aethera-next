@@ -125,17 +125,18 @@ async function enrolled(name = "node-a") {
   return { key, nodeId: body.nodeId as string, enrollment: body };
 }
 
-async function session(nodeId: string, key: KeyPair): Promise<string> {
-  const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+/** A session for the node; `headers` to renew with one it holds, or to call from an address of its own. */
+async function session(nodeId: string, key: KeyPair, headers: Record<string, string> = {}): Promise<string> {
+  const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId }, headers);
   expect(c.status).toBe(200);
   const { challenge, generation } = await c.json();
   const signature = signBytes(key.privateKeyPem, statement("session", nodeId, challenge, generation));
-  const s = await call(routes.session, "/api/runner/session", {
-    nodeId,
-    challenge,
-    signature,
-    runnerVersion: "1.0.1",
-  });
+  const s = await call(
+    routes.session,
+    "/api/runner/session",
+    { nodeId, challenge, signature, runnerVersion: "1.0.1" },
+    headers,
+  );
   expect(s.status).toBe(200);
   return (await s.json()).token;
 }
@@ -227,6 +228,51 @@ describe("enrollment", () => {
       statuses.push(res.status);
     }
     expect(statuses).toContain(429);
+  });
+});
+
+describe("a flood of junk on the session routes", () => {
+  const junkFrom = async (address: (i: number) => string, count: number) => {
+    for (let i = 0; i < count; i++) {
+      const headers = { "x-forwarded-for": address(i) };
+      const nodeId = new mongoose.Types.ObjectId().toString();
+      if (i % 2 === 0) {
+        await call(routes.challenge, "/api/runner/session/challenge", { nodeId }, headers);
+      } else {
+        await call(
+          routes.session,
+          "/api/runner/session",
+          { nodeId, challenge: b64url(sha256(`c${i}`)), signature: b64url(new Uint8Array(64)), runnerVersion: "1.0.0" },
+          headers,
+        );
+      }
+    }
+  };
+
+  it.each([
+    ["one address", () => "192.0.2.66"],
+    ["many addresses", (i: number) => `198.51.${(i >> 8) & 255}.${i & 255}`],
+  ])("from %s keeps no enrolled node from renewing its session or opening one", async (_what, address) => {
+    const { key, nodeId } = await enrolled();
+    const held = await session(nodeId, key);
+    const quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await junkFrom(address, 1_400);
+    } finally {
+      quiet.mockRestore();
+    }
+
+    const renewed = await session(nodeId, key, as(held, nodeId));
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(renewed, nodeId))).status).toBe(200);
+    const fresh = await session(nodeId, key, { "x-forwarded-for": "203.0.113.10" });
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(fresh, nodeId))).status).toBe(200);
+  }, 60_000);
+
+  it("counts a renewal against the node, not against the address it comes from", async () => {
+    const { key, nodeId } = await enrolled();
+    let token = await session(nodeId, key, { "x-forwarded-for": "192.0.2.7" });
+    for (let i = 0; i < 40; i++) token = await session(nodeId, key, { ...as(token, nodeId), "x-forwarded-for": "192.0.2.7" });
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
   });
 });
 
