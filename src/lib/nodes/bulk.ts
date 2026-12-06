@@ -49,6 +49,9 @@ interface Upload {
   admit?: Admit;
   onPiece(index: number, bytes: Uint8Array, meta: PieceMeta): Promise<void>;
   expiresAt: number;
+  /** Pieces on their way now, and since when the last of them is. */
+  inFlight: number;
+  flightSince: number;
   onClose?: () => void;
 }
 
@@ -59,6 +62,8 @@ interface Download {
   pieces: number;
   piece(index: number): Promise<Uint8Array | ServedPiece>;
   expiresAt: number;
+  inFlight: number;
+  flightSince: number;
   onClose?: () => void;
 }
 
@@ -75,11 +80,23 @@ function transfers(): Map<string, Transfer> {
 export const bulkTiming = {
   /**
    * A transfer no piece has moved in for this long is closed: its reader
-   * stopped taking it. A piece asked for again because the reader is busy
-   * (429) does not count as moved.
+   * stopped taking it. A piece that is on its way keeps it open, however
+   * slowly it goes; one asked for again because the reader is busy (429)
+   * does not count.
    */
   idleMs: 2 * 60_000,
+  /**
+   * A piece on its way longer than this keeps nothing open: the runner
+   * gives up on a piece after five minutes.
+   */
+  flightMaxMs: 6 * 60_000,
 };
+
+/** Whether a transfer's time ran out: idle, and no piece on its way (or one that hangs). */
+function expired(t: Transfer, now: number): boolean {
+  if (t.expiresAt > now) return false;
+  return t.inFlight === 0 || now - t.flightSince >= bulkTiming.flightMaxMs;
+}
 export const TRANSFER_ID = /^[A-Za-z0-9_-]{22}$/;
 export const MAX_PIECES = TRANSFER_MAX_PIECES;
 
@@ -102,7 +119,7 @@ export function openUpload(
     onClose?: () => void;
   },
 ): string {
-  return open({ kind: "upload", nodeId, ...options, expiresAt: Date.now() + bulkTiming.idleMs });
+  return open({ kind: "upload", nodeId, ...options, expiresAt: Date.now() + bulkTiming.idleMs, inFlight: 0, flightSince: 0 });
 }
 
 export function openDownload(
@@ -114,7 +131,7 @@ export function openDownload(
     onClose?: () => void;
   },
 ): string {
-  return open({ kind: "download", nodeId, ...options, expiresAt: Date.now() + bulkTiming.idleMs });
+  return open({ kind: "download", nodeId, ...options, expiresAt: Date.now() + bulkTiming.idleMs, inFlight: 0, flightSince: 0 });
 }
 
 /** Ends a transfer; its opener is told once (onClose). */
@@ -150,7 +167,7 @@ export function countTransfers(
 ): number {
   let count = 0;
   for (const [id, t] of [...transfers()]) {
-    if (t.expiresAt <= now) {
+    if (expired(t, now)) {
       end(id, t);
       continue;
     }
@@ -178,7 +195,7 @@ export function findTransfer<K extends Transfer["kind"]>(
   const t = transfers().get(id);
   const now = Date.now();
   if (!t) return null;
-  if (t.expiresAt <= now) {
+  if (expired(t, now)) {
     end(id, t);
     return null;
   }
@@ -188,10 +205,34 @@ export function findTransfer<K extends Transfer["kind"]>(
   return t as Extract<Transfer, { kind: K }>;
 }
 
-/** A piece of the transfer `id` moved (handed out, or taken): it is kept open for another while. */
-export function pieceMoved(id: string): void {
+/**
+ * The transfer `id` is kept open for another while: its reader is not why
+ * a piece has to wait (all places to read one are taken).
+ */
+export function keepTransfer(id: string): void {
   const t = transfers().get(id);
   if (t) t.expiresAt = Date.now() + bulkTiming.idleMs;
+}
+
+/**
+ * A piece of the transfer `id` is on its way: let in and being read, or
+ * being fetched. Until the returned function is called the transfer does
+ * not run out of time; then it has another while.
+ */
+export function pieceOnItsWay(id: string): () => void {
+  const t = transfers().get(id);
+  if (!t) return () => {};
+  const now = Date.now();
+  t.inFlight++;
+  t.flightSince = now;
+  t.expiresAt = now + bulkTiming.idleMs;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    t.inFlight = Math.max(0, t.inFlight - 1);
+    t.expiresAt = Date.now() + bulkTiming.idleMs;
+  };
 }
 
 /** Every transfer gone, as after a restart of the panel (tests). */

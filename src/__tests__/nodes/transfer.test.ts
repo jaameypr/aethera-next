@@ -508,10 +508,99 @@ describe("a transfer nothing moves in", () => {
     expect(before.idle).toBe(2 * 60_000);
     const r = await runner();
     const outgoing = transfer.sendToNode(r.nodeId, randomBytes(10 * MiB));
-    expect((await get(r, outgoing.id, 0)).status).toBe(200);
+    const first = await get(r, outgoing.id, 0);
+    expect(first.status).toBe(200);
+    await first.arrayBuffer();
     await sleep(450);
     expect((await get(r, outgoing.id, 1)).status).toBe(404);
     expect(bulk.transferCount(r.nodeId)).toBe(0);
+  });
+
+  /** Other transfers of the node opened and closed, which looks at every transfer's time. */
+  async function busyFor(r: Runner, ms: number): Promise<void> {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      transfer.sendToNode(r.nodeId, new Uint8Array([1])).close();
+      await sleep(50);
+    }
+  }
+
+  it("is not ended while a piece the node sends is on its way, however slowly it comes", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    const read = readAll(incoming.stream);
+    const data = randomBytes(MiB);
+    const slow = await streamedPut(r, incoming.id, 0, data, { hold: true });
+    await busyFor(r, 700);
+    slow.release();
+    expect((await slow.res).status).toBe(200);
+    const last = {
+      [PIECE_LAST_HEADER]: "1",
+      [TOTAL_BYTES_HEADER]: String(data.byteLength),
+      [TOTAL_HASH_HEADER]: b64url(sha256(data)),
+    };
+    expect((await put(r, incoming.id, 1, new Uint8Array(0), last)).status).toBe(200);
+    expect(sha256Hex(await read)).toBe(sha256Hex(data));
+  });
+
+  it("is not ended while a piece the node fetches is on its way, however slowly it goes", async () => {
+    const r = await runner();
+    const data = randomBytes(10 * MiB);
+    const outgoing = transfer.sendToNode(r.nodeId, data);
+    const first = await get(r, outgoing.id, 0);
+    expect(first.status).toBe(200);
+    // Its body has not gone yet.
+    await busyFor(r, 700);
+    const got = Buffer.from(await first.arrayBuffer());
+    expect(got.equals(data.subarray(0, PIECE_BYTES))).toBe(true);
+    const second = await get(r, outgoing.id, 1);
+    expect(second.status).toBe(200);
+    expect(second.headers.get(PIECE_LAST_HEADER)).toBe("1");
+    await second.arrayBuffer();
+  });
+
+  it("is kept open while its pieces wait for a place to be read and its reader takes them", async () => {
+    const r = await runner();
+    // Two pieces of other transfers are being read, slowly: every place for one is taken.
+    const others = [0, 1].map(() => transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB }));
+    for (const other of others) void readAll(other.stream).catch(() => {});
+    const held = await Promise.all(others.map((other) => streamedPut(r, other.id, 0, randomBytes(MiB), { hold: true })));
+    await sleep(50);
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    void readAll(incoming.stream).catch(() => {});
+    const piece = randomBytes(MiB);
+    const statuses = new Set<number>();
+    const end = Date.now() + 700;
+    while (Date.now() < end) {
+      statuses.add((await put(r, incoming.id, 0, piece)).status);
+      await sleep(50);
+    }
+    expect([...statuses]).toEqual([429]);
+    for (const one of held) one.release();
+    await Promise.all(held.map((one) => one.res));
+    expect((await put(r, incoming.id, 0, piece)).status).toBe(200);
+  });
+
+  it("is ended all the same when a piece has been on its way longer than a piece may take", async () => {
+    const bulk = await import("@/lib/nodes/bulk");
+    const flight = bulk.bulkTiming.flightMaxMs;
+    expect(flight).toBe(6 * 60_000);
+    bulk.bulkTiming.flightMaxMs = 500;
+    try {
+      const r = await runner();
+      const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+      const read = readAll(incoming.stream).catch((err: unknown) => err);
+      const hung = await streamedPut(r, incoming.id, 0, randomBytes(MiB), { hold: true });
+      await sleep(250);
+      expect(bulk.transferCount(r.nodeId)).toBe(1);
+      await sleep(400);
+      expect(bulk.transferCount(r.nodeId)).toBe(0);
+      expect(await read).toBeInstanceOf(Error);
+      hung.release();
+      expect((await hung.res).status).toBe(404);
+    } finally {
+      bulk.bulkTiming.flightMaxMs = flight;
+    }
   });
 
   it("is not kept open by a piece that is asked for again because its reader does not read", async () => {
