@@ -453,3 +453,204 @@ describe("transfers of one node", () => {
     expect(await read).toBeInstanceOf(Error);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The runner's side, against the panel's real routes
+// ---------------------------------------------------------------------------
+
+type Fault = { method: "GET" | "PUT"; index: number; kind: "before" | "after" | "busy" | "corrupt" | "always" };
+
+/** The runner's way to the routes, with connections that break where a test says. */
+function wire(r: Runner, faults: Fault[] = []) {
+  const seen: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const [, , , , id, index] = url.pathname.split("/");
+    const method = (init?.method ?? "GET") as "GET" | "PUT";
+    seen.push(`${method} ${index}`);
+    const handler = method === "PUT" ? routes.put : routes.get;
+    const send = () =>
+      handler(new NextRequest(url, init as never), { params: Promise.resolve({ transfer: id, index }) });
+    const at = faults.findIndex((f) => f.method === method && f.index === Number(index));
+    if (at >= 0) {
+      const fault = faults[at];
+      if (fault.kind !== "always") faults.splice(at, 1);
+      if (fault.kind === "before" || fault.kind === "always") throw new TypeError("fetch failed");
+      if (fault.kind === "busy") return new Response(JSON.stringify({ error: "busy" }), { status: 429 });
+      const res = await send();
+      if (fault.kind === "after") {
+        await res.arrayBuffer();
+        throw new TypeError("fetch failed: the answer was lost");
+      }
+      // corrupt: the bytes changed on the way, the checksum header did not
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.byteLength) bytes[0] ^= 0xff;
+      return new Response(bytes, { status: res.status, headers: res.headers });
+    }
+    return send();
+  };
+  const client = new PanelClient("https://panel.example.com", fetcher);
+  client.setSession({ nodeId: r.nodeId, token: r.headers.authorization.slice("Bearer ".length) });
+  const transfers = new RunnerTransfers(client, { retryMs: [5, 5, 5], busyMs: 5 });
+  return { transfers, seen };
+}
+
+function streamOf(data: Uint8Array, chunk = 256 * 1024): ReadableStream<Uint8Array> {
+  let at = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (at >= data.byteLength) return controller.close();
+      controller.enqueue(data.slice(at, at + chunk));
+      at += chunk;
+    },
+  });
+}
+
+let PanelClient: typeof import("@/host/runner/client").PanelClient;
+let RunnerTransfers: typeof import("@/host/runner/transfer").RunnerTransfers;
+let RUNNER_TRANSFERS_MAX: number;
+
+beforeAll(async () => {
+  PanelClient = (await import("@/host/runner/client")).PanelClient;
+  const t = await import("@/host/runner/transfer");
+  RunnerTransfers = t.RunnerTransfers;
+  RUNNER_TRANSFERS_MAX = t.RUNNER_TRANSFERS_MAX;
+});
+
+describe("the runner fetching what the panel sends", () => {
+  it("gets it whole, fetching one piece again after each cut", async () => {
+    const r = await runner();
+    const data = randomBytes(20 * MiB + 5);
+    const outgoing = transfer.sendToNode(r.nodeId, data);
+    const { transfers, seen } = wire(r, [
+      { method: "GET", index: 1, kind: "after" },
+      { method: "GET", index: 2, kind: "before" },
+    ]);
+    const { stream, done } = transfers.receive(outgoing.id, { maxBytes: 100 * MiB, size: data.byteLength });
+    expect(sha256Hex(await readAll(stream))).toBe(sha256Hex(data));
+    expect(await done).toEqual({ bytes: data.byteLength, sha256: b64url(sha256(data)) });
+    expect(seen).toEqual(["GET 0", "GET 1", "GET 1", "GET 2", "GET 2"]);
+  });
+
+  it("fetches a piece again that did not match its checksum", async () => {
+    const r = await runner();
+    const data = randomBytes(9 * MiB);
+    const outgoing = transfer.sendToNode(r.nodeId, data);
+    const { transfers, seen } = wire(r, [{ method: "GET", index: 0, kind: "corrupt" }]);
+    const { stream } = transfers.receive(outgoing.id, { maxBytes: 100 * MiB });
+    expect(sha256Hex(await readAll(stream))).toBe(sha256Hex(data));
+    expect(seen).toEqual(["GET 0", "GET 0", "GET 1"]);
+  });
+
+  it("fetches nothing before its reader asks", async () => {
+    const r = await runner();
+    const outgoing = transfer.sendToNode(r.nodeId, randomBytes(MiB));
+    const { transfers, seen } = wire(r);
+    transfers.receive(outgoing.id, { maxBytes: MiB });
+    await new Promise((res) => setTimeout(res, 20));
+    expect(seen).toEqual([]);
+  });
+
+  it("gives up at once on a transfer the panel does not have", async () => {
+    const r = await runner();
+    const { transfers, seen } = wire(r);
+    const { stream, done } = transfers.receive("A".repeat(22), { maxBytes: MiB });
+    await expect(readAll(stream)).rejects.toThrow(/404/);
+    await expect(done).rejects.toThrow();
+    expect(seen).toEqual(["GET 0"]);
+  });
+
+  it("gives up on a piece after a few tries", async () => {
+    const r = await runner();
+    const outgoing = transfer.sendToNode(r.nodeId, randomBytes(MiB));
+    const { transfers, seen } = wire(r, [{ method: "GET", index: 0, kind: "always" }]);
+    const { stream } = transfers.receive(outgoing.id, { maxBytes: MiB });
+    await expect(readAll(stream)).rejects.toThrow(/cannot be reached/);
+    expect(seen).toEqual(["GET 0", "GET 0", "GET 0", "GET 0"]);
+  });
+
+  it("takes no more than it may", async () => {
+    const r = await runner();
+    const outgoing = transfer.sendToNode(r.nodeId, randomBytes(2 * MiB));
+    const { transfers } = wire(r);
+    const { stream } = transfers.receive(outgoing.id, { maxBytes: MiB });
+    await expect(readAll(stream)).rejects.toMatchObject({ code: "TOO_LARGE" });
+  });
+
+  it("takes no more than the size the order named", async () => {
+    const r = await runner();
+    const outgoing = transfer.sendToNode(r.nodeId, randomBytes(2 * MiB));
+    const { transfers } = wire(r);
+    const { stream } = transfers.receive(outgoing.id, { maxBytes: 100 * MiB, size: MiB });
+    await expect(readAll(stream)).rejects.toThrow();
+  });
+});
+
+describe("the runner sending to the panel", () => {
+  it("gets it there whole, sending one piece again after each cut, and waits out a busy panel", async () => {
+    const r = await runner();
+    const data = randomBytes(20 * MiB + 9);
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    const read = readAll(incoming.stream);
+    const { transfers, seen } = wire(r, [
+      { method: "PUT", index: 0, kind: "after" },
+      { method: "PUT", index: 1, kind: "busy" },
+      { method: "PUT", index: 2, kind: "before" },
+    ]);
+    const sent = await transfers.send(incoming.id, streamOf(data), { size: data.byteLength, maxBytes: 100 * MiB });
+    expect(sent).toEqual({ bytes: data.byteLength, sha256: b64url(sha256(data)) });
+    expect(sha256Hex(await read)).toBe(sha256Hex(data));
+    expect(await incoming.started).toEqual({ size: data.byteLength });
+    expect(seen).toEqual(["PUT 0", "PUT 0", "PUT 1", "PUT 1", "PUT 2", "PUT 2"]);
+  });
+
+  it("sends an empty file", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: MiB });
+    const read = readAll(incoming.stream);
+    const { transfers } = wire(r);
+    await transfers.send(incoming.id, streamOf(new Uint8Array(0)), { maxBytes: MiB });
+    expect((await read).byteLength).toBe(0);
+  });
+
+  it("stops when the panel no longer takes it", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    await incoming.stream.cancel();
+    const { transfers, seen } = wire(r);
+    await expect(
+      transfers.send(incoming.id, streamOf(randomBytes(20 * MiB)), { maxBytes: 100 * MiB }),
+    ).rejects.toThrow(/404/);
+    expect(seen).toEqual(["PUT 0"]);
+  });
+
+  it("refuses to send more than it may", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    void readAll(incoming.stream).catch(() => {});
+    const { transfers, seen } = wire(r);
+    await expect(
+      transfers.send(incoming.id, streamOf(randomBytes(10 * MiB)), { maxBytes: 9 * MiB }),
+    ).rejects.toMatchObject({ code: "TOO_LARGE" });
+    expect(seen).toEqual(["PUT 0"]);
+  });
+
+  it("finds out when a file is not the size it said", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    void readAll(incoming.stream).catch(() => {});
+    const { transfers } = wire(r);
+    await expect(
+      transfers.send(incoming.id, streamOf(randomBytes(MiB)), { size: 2 * MiB, maxBytes: 100 * MiB }),
+    ).rejects.toThrow(/size/);
+  });
+});
+
+describe("transfers of a runner", () => {
+  it("are at most eight at a time", async () => {
+    const r = await runner();
+    const { transfers } = wire(r);
+    for (let i = 0; i < RUNNER_TRANSFERS_MAX; i++) transfers.receive("A".repeat(22), { maxBytes: MiB });
+    expect(() => transfers.receive("A".repeat(22), { maxBytes: MiB })).toThrow(/at once/);
+  });
+});

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { HostError } from "@/host/errors";
 import { b64url, sha256 } from "@/host/protocol/codec";
 import { PIECE_BYTES } from "@/host/protocol/messages";
+import { PieceReader } from "@/host/protocol/pieces";
 import {
   closeTransfer,
   forgetBulk,
@@ -83,30 +84,17 @@ class PieceSource {
   private current: ServedPiece | null = null;
   private readonly hash = createHash("sha256");
   private total = 0;
-  private chunks: Uint8Array[] = [];
-  private buffered = 0;
-  private done = false;
-  private readonly reader: ReadableStreamDefaultReader<Uint8Array> | null;
+  private readonly reader: PieceReader;
 
   constructor(source: Uint8Array | ReadableStream<Uint8Array>) {
-    if (source instanceof Uint8Array) {
-      if (source.byteLength) this.chunks.push(source);
-      this.buffered = source.byteLength;
-      this.done = true;
-      this.reader = null;
-    } else {
-      this.reader = source.getReader();
-    }
+    this.reader = new PieceReader(source);
   }
 
   async piece(index: number): Promise<ServedPiece> {
     if (index === this.at && this.current) return this.current;
     if (index !== this.at + 1 || this.current?.last) throw new GatewayError(409, "Not the next piece");
-    while (this.buffered < PIECE_BYTES && !this.done) await this.readChunk();
-    const bytes = this.take(PIECE_BYTES);
-    // Whether this is the last: something more must be there, or the end.
-    while (this.buffered === 0 && !this.done) await this.readChunk();
-    const last = this.buffered === 0;
+    const bytes = await this.reader.take(PIECE_BYTES);
+    const last = await this.reader.atEnd();
     this.hash.update(bytes);
     this.total += bytes.byteLength;
     this.current = last
@@ -117,46 +105,7 @@ class PieceSource {
   }
 
   cancel(): void {
-    this.chunks = [];
-    this.buffered = 0;
-    if (this.reader && !this.done) void this.reader.cancel().catch(() => {});
-    this.done = true;
-  }
-
-  private async readChunk(): Promise<void> {
-    const { done, value } = await this.reader!.read();
-    if (done) {
-      this.done = true;
-      return;
-    }
-    if (value && value.byteLength) {
-      this.chunks.push(value);
-      this.buffered += value.byteLength;
-    }
-  }
-
-  private take(max: number): Uint8Array {
-    const size = Math.min(max, this.buffered);
-    if (this.chunks.length && this.chunks[0].byteLength >= size) {
-      const first = this.chunks[0];
-      const bytes = first.subarray(0, size);
-      if (first.byteLength === size) this.chunks.shift();
-      else this.chunks[0] = first.subarray(size);
-      this.buffered -= size;
-      return bytes;
-    }
-    const out = new Uint8Array(size);
-    let at = 0;
-    while (at < size) {
-      const chunk = this.chunks[0];
-      const part = Math.min(chunk.byteLength, size - at);
-      out.set(chunk.subarray(0, part), at);
-      at += part;
-      if (part === chunk.byteLength) this.chunks.shift();
-      else this.chunks[0] = chunk.subarray(part);
-    }
-    this.buffered -= size;
-    return out;
+    this.reader.cancel();
   }
 }
 

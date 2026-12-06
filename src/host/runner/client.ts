@@ -1,4 +1,4 @@
-import { NODE_HEADER } from "../protocol/messages";
+import { NODE_HEADER, RUNNER_ROUTES } from "../protocol/messages";
 import { RUNNER_VERSION } from "./version";
 
 /**
@@ -64,6 +64,49 @@ export class PanelClient {
         method: "POST",
         headers: { ...this.headers(options.auth ?? true), ...options.headers },
         body: JSON.stringify(body),
+        redirect: "error",
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof PanelError) throw err;
+      throw new PanelError(`The panel at ${this.panelUrl} cannot be reached: ${describe(err)}`, 0);
+    }
+    if (res.ok) return res;
+    throw await refusal(res);
+  }
+
+  /**
+   * One piece of a transfer: GET fetches it, PUT sends `body`, with its
+   * length always given (a cut connection must not look like a short piece
+   * that arrived). The answer when it is 2xx, a PanelError otherwise; one
+   * that never came is status 0. The time given covers the answer's body.
+   */
+  async piece(
+    method: "GET" | "PUT",
+    transferId: string,
+    index: number,
+    options: { body?: Uint8Array; headers?: Record<string, string>; signal?: AbortSignal; timeoutMs: number },
+  ): Promise<Response> {
+    const timeout = AbortSignal.timeout(options.timeoutMs);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const headers: Record<string, string> = {
+      ...this.headers(true),
+      ...options.headers,
+      accept: "application/octet-stream, application/json",
+    };
+    const body = options.body ?? new Uint8Array(0);
+    if (method === "PUT") {
+      headers["content-type"] = "application/octet-stream";
+      headers["content-length"] = String(body.byteLength);
+    } else {
+      delete headers["content-type"];
+    }
+    let res: Response;
+    try {
+      res = await this.fetcher(`${this.panelUrl}${RUNNER_ROUTES.bulk}/${transferId}/${index}`, {
+        method,
+        headers,
+        ...(method === "PUT" ? { body: body as Uint8Array<ArrayBuffer> } : {}),
         redirect: "error",
         signal,
       });
