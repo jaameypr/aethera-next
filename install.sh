@@ -179,12 +179,76 @@ fi
 # Same version, same paths, the bundle's settings and data: done by
 # aethera-migrate.sh of this installer's ref.
 
+# Runs only the aethera-migrate.sh that wrote the bundle: the bundle names its
+# SHA-256, and the one fetched here must match before it runs as root.
+
 if [ "${1:-}" = "--restore" ]; then
   shift
-  [ $# -ge 1 ] || { err "Usage: sudo bash install.sh --restore <bundle-file>"; exit 1; }
-  MIGRATE_SCRIPT="$(mktemp)"
-  curl -fsSL "${RAW_BASE}/aethera-migrate.sh" -o "$MIGRATE_SCRIPT"
-  exec bash "$MIGRATE_SCRIPT" restore "$@"
+  if [ "$(id -u)" != 0 ]; then
+    err "❌  This must run as root: sudo bash install.sh --restore <bundle-file>"
+    exit 1
+  fi
+  RESTORE_BUNDLE=""
+  for a in "$@"; do
+    case "$a" in -*) ;; *) RESTORE_BUNDLE="$a"; break ;; esac
+  done
+  [ -n "$RESTORE_BUNDLE" ] || { err "Usage: sudo bash install.sh --restore <bundle-file>"; exit 1; }
+  [ -f "$RESTORE_BUNDLE" ] || { err "❌  No such file: $RESTORE_BUNDLE"; exit 1; }
+  command -v gpg &>/dev/null || { err "❌  gpg is required to read the bundle (install the package gnupg)"; exit 1; }
+  if [ -n "${AETHERA_RAW_BASE:-}" ]; then
+    warn "⚠  AETHERA_RAW_BASE is set: aethera-migrate.sh comes from ${AETHERA_RAW_BASE}, not from GitHub."
+    warn "   It runs only if it is the one that wrote the bundle."
+  elif [ "$AETHERA_REF" = "master" ]; then
+    warn "⚠  AETHERA_REF is not set: aethera-migrate.sh comes from master. Use the restore command the panel showed (with AETHERA_REF)."
+  fi
+
+  RESTORE_WORK="$(mktemp -d)"
+  chmod 700 "$RESTORE_WORK"
+  restore_cleanup() {
+    gpgconf --homedir "$RESTORE_WORK/gpg" --kill all >/dev/null 2>&1 || true
+    rm -rf "$RESTORE_WORK"
+  }
+  trap restore_cleanup EXIT
+  curl -fsSL "${RAW_BASE}/aethera-migrate.sh" -o "$RESTORE_WORK/aethera-migrate.sh"
+
+  # The passphrase, once: asked at the prompt, or read from AETHERA_PASSPHRASE_FD.
+  # It goes on to gpg and to aethera-migrate.sh through pipes only.
+  RESTORE_PASS=""
+  if [ -n "${AETHERA_PASSPHRASE_FD:-}" ]; then
+    case "$AETHERA_PASSPHRASE_FD" in *[!0-9]*) err "❌  AETHERA_PASSPHRASE_FD must be a file descriptor number"; exit 1 ;; esac
+    IFS= read -r -u "$AETHERA_PASSPHRASE_FD" RESTORE_PASS || true
+  elif have_tty; then
+    printf '  Passphrase of the bundle: ' >/dev/tty
+    IFS= read -rs RESTORE_PASS </dev/tty || true
+    printf '\n' >/dev/tty
+  else
+    err "❌  The passphrase is asked at a prompt: run this on a terminal"
+    exit 1
+  fi
+  [ -n "$RESTORE_PASS" ] || { err "❌  No passphrase given"; exit 1; }
+
+  # Only the bundle's first file (meta/MANIFEST) is decrypted here.
+  mkdir -m 700 "$RESTORE_WORK/gpg"
+  WANT_SUM="$(gpg --homedir "$RESTORE_WORK/gpg" --batch --quiet --no-tty --no-symkey-cache --pinentry-mode loopback \
+      --passphrase-fd 3 --decrypt "$RESTORE_BUNDLE" 3< <(printf '%s' "$RESTORE_PASS") 2>/dev/null |
+    tar -xOf - --occurrence=1 meta/MANIFEST 2>/dev/null | sed -n 's/^migrate_sha256=\([a-f0-9]\{64\}\)$/\1/p' | head -n1 || true)"
+  if [ -z "$WANT_SUM" ]; then
+    err "❌  The bundle is refused: the passphrase is wrong, or the bundle was changed or is damaged, or it names no aethera-migrate.sh. Nothing was changed."
+    exit 1
+  fi
+  HAVE_SUM="$(sha256sum "$RESTORE_WORK/aethera-migrate.sh" | cut -c1-64)"
+  if [ "$HAVE_SUM" != "$WANT_SUM" ]; then
+    err "❌  The aethera-migrate.sh from ${RAW_BASE} is not the one that wrote this bundle (SHA-256 ${HAVE_SUM}; the bundle names ${WANT_SUM})."
+    err "   Use the restore command the panel showed: it names the panel's version (AETHERA_REF). Nothing was changed."
+    exit 1
+  fi
+  info "aethera-migrate.sh is the one that wrote the bundle (SHA-256 ${HAVE_SUM})."
+
+  set +e
+  AETHERA_PASSPHRASE_FD=3 bash "$RESTORE_WORK/aethera-migrate.sh" restore "$@" 3< <(printf '%s\n' "$RESTORE_PASS")
+  RESTORE_STATUS=$?
+  RESTORE_PASS=""
+  exit "$RESTORE_STATUS"
 fi
 
 # ── Target directory ─────────────────────────

@@ -48,6 +48,8 @@ let serverId = "";
 let containerId = "";
 let startedAt = "";
 let oldGeneration = 0;
+/** The restored panel's generation, as aethera-migrate.sh restore raised it. */
+let newGeneration = 0;
 
 let nodes: typeof import("@/lib/nodes/node.service");
 let setup: typeof import("@/lib/nodes/setup");
@@ -263,10 +265,16 @@ describe.skipIf(!ENABLED)("moving the panel: a node on the stand-in VM follows, 
     await copyDatabase(OLD_DB, NEW_DB);
 
     // What aethera-migrate.sh restore leaves in the new database.
+    // RESTORE_JS: the generation at least the time in seconds, the old move
+    // forgotten; the prepared new address goes into .env as APP_PUBLIC_URL.
     const client = await mongoose.mongo.MongoClient.connect(mongo.getUri());
+    let restoredUrl = "";
     try {
       const db = client.db(NEW_DB);
-      await db.collection("panelidentities").updateOne({}, { $inc: { generation: 1 } });
+      newGeneration = Math.max(oldGeneration + 1, Math.floor(Date.now() / 1000));
+      await db.collection("panelidentities").updateOne({}, { $set: { generation: newGeneration } });
+      const before = await db.collection("panelmoves").findOne({ key: "panel" });
+      restoredUrl = before?.prepared?.address?.mode === "new" ? String(before.prepared.address.url) : "";
       const at = new Date();
       await db.collection("panelmoves").updateOne(
         { key: "panel" },
@@ -274,19 +282,23 @@ describe.skipIf(!ENABLED)("moving the panel: a node on the stand-in VM follows, 
           $set: {
             restore: {
               at, bundleId: "0".repeat(32), bundleCreatedAt: at, panelVersion: "0.0.0",
-              fromGeneration: oldGeneration, generation: oldGeneration + 1,
+              fromGeneration: oldGeneration, generation: newGeneration,
               includeLocalServers: false, localHostOff: false, counts, pieces: [], images: [],
               repairs: null, endedAt: null, endedBy: null,
             },
             maintenance: { since: at, reason: "restored", by: null },
+            prepared: null,
+            exported: null,
           },
         },
       );
     } finally {
       await client.close();
     }
-    await startPanel(NEW_DB, newUrl, NEW_PORT);
-    expect(await generation()).toBe(oldGeneration + 1);
+    expect(restoredUrl).toBe(newUrl);
+    await startPanel(NEW_DB, restoredUrl, NEW_PORT);
+    expect(await generation()).toBe(newGeneration);
+    expect(newGeneration).toBeGreaterThanOrEqual(1_700_000_000);
 
     await until("node1 online at the new panel", online, 4 * 60_000);
     expect(runnerLog()).toContain(`Switched to ${newUrl}`);
@@ -314,7 +326,9 @@ describe.skipIf(!ENABLED)("moving the panel: a node on the stand-in VM follows, 
     const client = await mongoose.mongo.MongoClient.connect(mongo.getUri());
     try {
       const db = client.db(OLD_DB);
-      await db.collection("panelidentities").updateOne({}, { $set: { generation: oldGeneration + 2 } });
+      // RESUME_JS with --above: above its own and the new panel's.
+      const resumed = Math.max(oldGeneration + 2, newGeneration + 1, Math.floor(Date.now() / 1000));
+      await db.collection("panelidentities").updateOne({}, { $set: { generation: resumed } });
       await db.collection("panelmoves").updateOne(
         { key: "panel" },
         { $set: { maintenance: { since: new Date(), reason: "resumed", by: null } } },
