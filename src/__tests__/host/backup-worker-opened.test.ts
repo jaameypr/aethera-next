@@ -88,13 +88,17 @@ describe.skipIf(process.platform !== "linux")("a worker backup while a plugin sw
       }
     })();
 
+    // A round may fail (the worker refuses a link it meets); the rounds that
+    // end are the ones that are checked, and there must be some.
+    let packedRounds = 0;
     try {
-      for (let round = 0; round < 15; round++) {
+      for (let round = 0; round < 40 && packedRounds < 10; round++) {
         const code = await runWorker({
           dirs: { data, backup },
           job: { type: "backup:create", server, filename: `swap-${round}.tar.gz`, components: ["world"] },
         });
         if (code !== 0) continue;
+        packedRounds++;
         const packed = await contents(path.join(backup, server.id, `swap-${round}.tar.gz`));
         expect(packed).not.toContain("someone else's");
       }
@@ -102,5 +106,6 @@ describe.skipIf(process.platform !== "linux")("a worker backup while a plugin sw
       swapping = false;
       await swapper;
     }
+    expect(packedRounds).toBeGreaterThan(0);
   }, 120_000);
 });
