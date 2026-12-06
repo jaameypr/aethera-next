@@ -251,22 +251,36 @@ export interface FileNode {
   children?: FileNode[];
 }
 
+/**
+ * Who a file that goes between the panel and a node is for: a user (who,
+ * where known), or work the panel does itself. A host that moves files over
+ * a connection counts its transfers by it; this machine's has none and
+ * takes no notice of it.
+ */
+export interface TransferFor {
+  userId?: string;
+  /** Work the panel started itself (a modpack handed to a new server), not a user's. */
+  panelWork?: boolean;
+}
+
 export interface HostFiles {
   tree(server: ServerRef): Promise<FileNode[]>;
   read(server: ServerRef, path: string): Promise<{ content: string; size: number }>;
   write(server: ServerRef, path: string, content: string): Promise<void>;
   remove(server: ServerRef, path: string): Promise<void>;
-  upload(server: ServerRef, path: string, data: Uint8Array): Promise<void>;
+  upload(server: ServerRef, path: string, data: Uint8Array, by?: TransferFor): Promise<void>;
   /** The same for a file that arrives as a stream: never held whole in memory. */
-  uploadStream(server: ServerRef, path: string, data: ReadableStream<Uint8Array>): Promise<void>;
+  uploadStream(server: ServerRef, path: string, data: ReadableStream<Uint8Array>, by?: TransferFor): Promise<void>;
   move(server: ServerRef, from: string, to: string): Promise<void>;
   download(
     server: ServerRef,
     path: string,
+    by?: TransferFor,
   ): Promise<{ stream: ReadableStream<Uint8Array>; filename: string; size: number }>;
   downloadZip(
     server: ServerRef,
     path: string,
+    by?: TransferFor,
   ): Promise<{ stream: ReadableStream<Uint8Array>; filename: string }>;
 }
 
@@ -352,7 +366,7 @@ export interface AddonFile {
 
 export interface HostAddons {
   list(server: ServerRef, kind: AddonKind): Promise<AddonFile[]>;
-  upload(server: ServerRef, kind: AddonKind, filename: string, data: Uint8Array): Promise<AddonFile>;
+  upload(server: ServerRef, kind: AddonKind, filename: string, data: Uint8Array, by?: TransferFor): Promise<AddonFile>;
   remove(server: ServerRef, kind: AddonKind, filename: string): Promise<void>;
   setEnabled(server: ServerRef, kind: AddonKind, filename: string, enabled: boolean): Promise<void>;
 }

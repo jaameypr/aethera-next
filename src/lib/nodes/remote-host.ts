@@ -21,12 +21,13 @@ import type {
   StreamHandle,
   TextFileRead,
   TextFileWrite,
+  TransferFor,
 } from "@/host/types";
 import { onNodeEvent } from "./node-events";
 import { OrderError, sendOrder } from "./outbox";
 import { isOnline } from "./presence";
 import { closeStream, openStream, streamCount } from "./streams";
-import { receiveFromNode, sendToNode } from "./transfer";
+import { receiveForOrder, sendForOrder, type TransferPurpose } from "./transfer";
 
 /**
  * A node as a host: the same interface as the local host, each call carried
@@ -119,52 +120,47 @@ export function createRemoteHost(nodeId: string): Host {
 
   const ref = (server: ServerRef) => ({ id: server.id, projectKey: server.projectKey, identifier: server.identifier });
 
-  /** An order that has the node fetch `source`; the transfer is closed once it is answered. */
+  /** What a transfer for `server` is, by whom it is for. */
+  function purpose(server: ServerRef, by: TransferFor | undefined, direction: "upload" | "download"): TransferPurpose {
+    if (by?.panelWork) return { kind: "panel" };
+    return {
+      kind: direction === "upload" ? "user-upload" : "user-download",
+      serverId: server.id,
+      ...(by?.userId !== undefined ? { userId: by.userId } : {}),
+    };
+  }
+
+  /** An order that has the node fetch `source`; the source is let go of whatever happens. */
   async function sending<T>(
     type: OrderType,
+    server: ServerRef,
     args: Record<string, unknown>,
     source: Uint8Array | ReadableStream<Uint8Array>,
+    by: TransferFor | undefined,
   ): Promise<T> {
     if (!isOnline(nodeId)) {
       if (!(source instanceof Uint8Array)) await source.cancel().catch(() => {});
       throw unreachable();
     }
-    const outgoing = sendToNode(nodeId, source);
-    try {
-      return await call<T>(type, {
-        ...args,
-        transfer: outgoing.id,
-        ...(outgoing.size !== null ? { size: outgoing.size } : {}),
-      });
-    } finally {
-      outgoing.close();
-    }
+    return sendForOrder(nodeId, source, purpose(server, by, "upload"), (transfer) =>
+      call<T>(type, { ...args, server: ref(server), ...transfer }),
+    );
   }
 
   /**
    * An order that has the node send something: what arrives, as a stream,
-   * once its first piece did, with the size the node said. A failure of the
-   * order before that is the call's; one after it is the stream's.
+   * once its first piece did, with the size the node said.
    */
   async function receiving(
     type: OrderType,
+    server: ServerRef,
     args: Record<string, unknown>,
+    by: TransferFor | undefined,
   ): Promise<{ stream: ReadableStream<Uint8Array>; size: number | null }> {
     if (!isOnline(nodeId)) throw unreachable();
-    const incoming = receiveFromNode(nodeId, { maxBytes: TRANSFER_MAX_BYTES });
-    const order = call<void>(type, { ...args, transfer: incoming.id });
-    order.then(
-      // All of it arrived before the runner answered: nothing more will come.
-      () => incoming.close(),
-      (err: Error) => incoming.fail(err),
+    return receiveForOrder(nodeId, purpose(server, by, "download"), { maxBytes: TRANSFER_MAX_BYTES }, (transfer) =>
+      call<void>(type, { ...args, server: ref(server), ...transfer }),
     );
-    try {
-      const { size } = await Promise.race([incoming.started, order.then(() => incoming.started)]);
-      return { stream: incoming.stream, size };
-    } catch (err) {
-      incoming.close();
-      throw err;
-    }
   }
 
   /** A stream the runner pushes, opened by `type` and stopped with stream.stop. */
@@ -252,22 +248,22 @@ export function createRemoteHost(nodeId: string): Host {
         }
         const bytes = new TextEncoder().encode(content);
         if (bytes.byteLength > TEXT_FILE_MAX_BYTES) throw new RangeError("File content is larger than a text file may be");
-        await sending<void>("files.upload", { server: ref(server), path }, bytes);
+        await sending<void>("files.upload", server, { path }, bytes, undefined);
       },
       remove: (server, path) => call<void>("files.remove", { server: ref(server), path }),
-      upload: (server, path, data) => sending<void>("files.upload", { server: ref(server), path }, data),
-      uploadStream: (server, path, data) => sending<void>("files.upload", { server: ref(server), path }, data),
+      upload: (server, path, data, by) => sending<void>("files.upload", server, { path }, data, by),
+      uploadStream: (server, path, data, by) => sending<void>("files.upload", server, { path }, data, by),
       move: (server, from, to) => call<void>("files.move", { server: ref(server), from, to }),
-      download: async (server, path) => {
-        const { stream, size } = await receiving("files.download", { server: ref(server), path });
+      download: async (server, path, by) => {
+        const { stream, size } = await receiving("files.download", server, { path }, by);
         if (size === null) {
           await stream.cancel().catch(() => {});
           throw new NodeError("FAILED", "The node did not say how large the file is");
         }
         return { stream, filename: downloadName(path, server), size };
       },
-      downloadZip: async (server, path) => {
-        const { stream } = await receiving("files.downloadZip", { server: ref(server), path });
+      downloadZip: async (server, path, by) => {
+        const { stream } = await receiving("files.downloadZip", server, { path }, by);
         return { stream, filename: `${downloadName(path, server)}.zip` };
       },
     },
@@ -302,8 +298,8 @@ export function createRemoteHost(nodeId: string): Host {
 
     addons: {
       list: (server, kind) => call<AddonFile[]>("addons.list", { server: ref(server), kind }),
-      upload: (server, kind, filename, data) =>
-        sending<AddonFile>("addons.upload", { server: ref(server), kind, filename }, data),
+      upload: (server, kind, filename, data, by) =>
+        sending<AddonFile>("addons.upload", server, { kind, filename }, data, by),
       remove: (server, kind, filename) => call<void>("addons.remove", { server: ref(server), kind, filename }),
       setEnabled: (server, kind, filename, enabled) =>
         call<void>("addons.setEnabled", { server: ref(server), kind, filename, enabled }),

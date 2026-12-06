@@ -29,7 +29,7 @@ export const GET = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
     if (url.searchParams.get("download") === "true") {
       // Try file first, fall back to folder zip
       try {
-        const { stream, filename, size } = await downloadFile(params.id, filepath);
+        const { stream, filename, size } = await downloadFile(params.id, filepath, session.userId);
         return new Response(stream, {
           headers: {
             "Content-Type": "application/octet-stream",
@@ -38,7 +38,7 @@ export const GET = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
           },
         });
       } catch {
-        const { stream, filename } = await downloadFolderAsZip(params.id, filepath);
+        const { stream, filename } = await downloadFolderAsZip(params.id, filepath, session.userId);
         return new Response(stream, {
           headers: {
             "Content-Type": "application/zip",
@@ -110,7 +110,7 @@ export const POST = withAuth<{ id: string; path: string[] }>(async (req: NextReq
       return Response.json({ error: "file is required" }, { status: 400 });
     }
 
-    await uploadFile(params.id, filepath, file);
+    await uploadFile(params.id, filepath, file, session.userId);
     return Response.json({ success: true }, { status: 201 });
   } catch (error) {
     return errorResponse(error);

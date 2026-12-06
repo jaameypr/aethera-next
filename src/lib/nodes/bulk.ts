@@ -43,6 +43,8 @@ export type Admit = (index: number) => Promise<() => void>;
 interface Upload {
   kind: "upload";
   nodeId: string;
+  /** What it is for, as its opener says: counted by transferCount. */
+  purpose?: unknown;
   pieces: number;
   admit?: Admit;
   onPiece(index: number, bytes: Uint8Array, meta: PieceMeta): Promise<void>;
@@ -53,6 +55,7 @@ interface Upload {
 interface Download {
   kind: "download";
   nodeId: string;
+  purpose?: unknown;
   pieces: number;
   piece(index: number): Promise<Uint8Array | ServedPiece>;
   expiresAt: number;
@@ -69,8 +72,14 @@ function transfers(): Map<string, Transfer> {
   return (globalThis.aetheraRunnerTransfers ??= new Map());
 }
 
-/** A transfer no piece has come for in this long is closed. */
-const TRANSFER_IDLE_MS = 10 * 60_000;
+export const bulkTiming = {
+  /**
+   * A transfer no piece has moved in for this long is closed: its reader
+   * stopped taking it. A piece asked for again because the reader is busy
+   * (429) does not count as moved.
+   */
+  idleMs: 2 * 60_000,
+};
 export const TRANSFER_ID = /^[A-Za-z0-9_-]{22}$/;
 export const MAX_PIECES = TRANSFER_MAX_PIECES;
 
@@ -87,19 +96,25 @@ export function openUpload(
   nodeId: string,
   options: {
     pieces: number;
+    purpose?: unknown;
     admit?: Admit;
     onPiece(index: number, bytes: Uint8Array, meta: PieceMeta): Promise<void>;
     onClose?: () => void;
   },
 ): string {
-  return open({ kind: "upload", nodeId, ...options, expiresAt: Date.now() + TRANSFER_IDLE_MS });
+  return open({ kind: "upload", nodeId, ...options, expiresAt: Date.now() + bulkTiming.idleMs });
 }
 
 export function openDownload(
   nodeId: string,
-  options: { pieces: number; piece(index: number): Promise<Uint8Array | ServedPiece>; onClose?: () => void },
+  options: {
+    pieces: number;
+    purpose?: unknown;
+    piece(index: number): Promise<Uint8Array | ServedPiece>;
+    onClose?: () => void;
+  },
 ): string {
-  return open({ kind: "download", nodeId, ...options, expiresAt: Date.now() + TRANSFER_IDLE_MS });
+  return open({ kind: "download", nodeId, ...options, expiresAt: Date.now() + bulkTiming.idleMs });
 }
 
 /** Ends a transfer; its opener is told once (onClose). */
@@ -123,15 +138,30 @@ export function closeTransfersOf(nodeId: string): void {
   for (const [id, t] of [...transfers()]) if (t.nodeId === nodeId) end(id, t);
 }
 
-/** How many transfers of a node are open; those whose time ran out are closed first. */
-export function transferCount(nodeId: string, now = Date.now()): number {
+/**
+ * How many transfers are open whose node and purpose `match` (null: of any
+ * node); those whose time ran out are closed first. An idle transfer is
+ * closed only when it is looked at, here or by a piece that comes for it.
+ */
+export function countTransfers(
+  nodeId: string | null,
+  match: (purpose: unknown) => boolean = () => true,
+  now = Date.now(),
+): number {
   let count = 0;
   for (const [id, t] of [...transfers()]) {
-    if (t.nodeId !== nodeId) continue;
-    if (t.expiresAt <= now) end(id, t);
-    else count++;
+    if (t.expiresAt <= now) {
+      end(id, t);
+      continue;
+    }
+    if ((nodeId === null || t.nodeId === nodeId) && match(t.purpose)) count++;
   }
   return count;
+}
+
+/** How many transfers of a node are open; those whose time ran out are closed first. */
+export function transferCount(nodeId: string, now = Date.now()): number {
+  return countTransfers(nodeId, () => true, now);
 }
 
 /**
@@ -155,8 +185,13 @@ export function findTransfer<K extends Transfer["kind"]>(
   if (t.nodeId !== nodeId || t.kind !== kind || !Number.isSafeInteger(index) || index < 0 || index >= t.pieces) {
     return null;
   }
-  t.expiresAt = now + TRANSFER_IDLE_MS;
   return t as Extract<Transfer, { kind: K }>;
+}
+
+/** A piece of the transfer `id` moved (handed out, or taken): it is kept open for another while. */
+export function pieceMoved(id: string): void {
+  const t = transfers().get(id);
+  if (t) t.expiresAt = Date.now() + bulkTiming.idleMs;
 }
 
 /** Every transfer gone, as after a restart of the panel (tests). */

@@ -452,6 +452,32 @@ describe("the file manager and add-ons of a server on a node, through the panel'
     expect(await readdir(path.join(dir, "mods"))).toEqual(["a.jar"]);
   });
 
+  it("lets a user have two downloads open, and a server two; a third waits until one has finished", async () => {
+    const r = await nodeRunning();
+    const one = await serverOn(r, { "a.bin": randomBytes(20 * MiB), "b.bin": randomBytes(20 * MiB) });
+    const two = await serverOn(r, { "c.bin": randomBytes(20 * MiB) });
+    const s1 = (await stored(r, one.ref, "stopped"))._id.toString();
+    const s2 = (await stored(r, two.ref, "stopped"))._id.toString();
+    const files = await import("@/lib/services/file.service");
+    const alice = new mongoose.Types.ObjectId().toString();
+    const bob = new mongoose.Types.ObjectId().toString();
+
+    const first = await files.downloadFile(s1, "a.bin", alice);
+    const second = await files.downloadFile(s1, "b.bin", alice);
+    // Alice has two open: not a third, of any server.
+    await expect(files.downloadFile(s2, "c.bin", alice)).rejects.toThrow(/You have 2 downloads open already/);
+    await expect(files.downloadFolderAsZip(s2, ".", alice)).rejects.toThrow(/You have 2 downloads open already/);
+    // The first server has two open: not a third, by anyone.
+    await expect(files.downloadFile(s1, "a.bin", bob)).rejects.toThrow(/This server has 2 downloads open already/);
+    const bobs = await files.downloadFile(s2, "c.bin", bob);
+
+    await first.stream.cancel();
+    await until(() => bulk.transferCount(r.nodeId) === 2);
+    const third = await files.downloadFile(s2, "c.bin", alice);
+    for (const open of [second, bobs, third]) await open.stream.cancel();
+    await until(() => outbox.pendingCount(r.nodeId) === 0);
+  });
+
   it("works on a stopped server as on this machine: mods, plugins and datapacks changed on the node", async () => {
     const r = await nodeRunning();
     const { ref, dir } = await serverOn(r, { "mods/a.jar": "a", "plugins/p.jar": "p", "world/datapacks/d.zip": "d" });

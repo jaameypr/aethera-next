@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { randomBytes } from "node:crypto";
@@ -451,6 +451,254 @@ describe("transfers of one node", () => {
     const read = readAll(incoming.stream).catch((err: unknown) => err);
     await nodes.revokeNode(r.nodeId, admin.toString());
     expect(await read).toBeInstanceOf(Error);
+  });
+
+  it("keep two of the eight for work the panel does itself", async () => {
+    const r = await runner();
+    expect(transfer.USER_TRANSFERS_PER_NODE).toBe(6);
+    for (let i = 0; i < 3; i++) {
+      transfer.sendToNode(r.nodeId, new Uint8Array([i]), { kind: "user-upload" });
+      transfer.receiveFromNode(r.nodeId, { maxBytes: MiB }, { kind: "user-download", userId: `u${i}`, serverId: `s${i}` });
+    }
+    expect(() => transfer.sendToNode(r.nodeId, new Uint8Array([1]), { kind: "user-upload" })).toThrow(/too many transfers/i);
+    expect(() =>
+      transfer.receiveFromNode(r.nodeId, { maxBytes: MiB }, { kind: "user-download", userId: "u9", serverId: "s9" }),
+    ).toThrow(/too many transfers/i);
+    transfer.sendToNode(r.nodeId, new Uint8Array([1]), { kind: "panel" });
+    transfer.receiveFromNode(r.nodeId, { maxBytes: MiB }, { kind: "panel" });
+    expect(() => transfer.sendToNode(r.nodeId, new Uint8Array([1]), { kind: "panel" })).toThrow(/too many transfers/i);
+  });
+
+  it("let a user have two downloads open, from any node, and a server two", async () => {
+    const a = await runner("node-a");
+    const b = await runner("node-b");
+    const down = (r: Runner, userId: string, serverId: string) =>
+      transfer.receiveFromNode(r.nodeId, { maxBytes: MiB }, { kind: "user-download", userId, serverId });
+    const first = down(a, "alice", "s1");
+    down(b, "alice", "s2");
+    expect(() => down(a, "alice", "s3")).toThrow(/try again when a download has finished/);
+    expect(() => down(b, "alice", "s3")).toThrow(/try again when a download has finished/);
+    down(a, "bob", "s1");
+    expect(() => down(a, "carol", "s1")).toThrow(/try again when a download has finished/);
+    // An upload is not a download.
+    transfer.sendToNode(a.nodeId, new Uint8Array([1]), { kind: "user-upload", userId: "alice", serverId: "s1" });
+    // One ends: Alice may again.
+    first.close();
+    down(a, "alice", "s3");
+  });
+});
+
+describe("a transfer nothing moves in", () => {
+  const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+  let before: { idle: number; room: number };
+  beforeEach(async () => {
+    const bulk = await import("@/lib/nodes/bulk");
+    before = { idle: bulk.bulkTiming.idleMs, room: transfer.transferTiming.roomWaitMs };
+    bulk.bulkTiming.idleMs = 400;
+    transfer.transferTiming.roomWaitMs = 120;
+  });
+  afterEach(async () => {
+    const bulk = await import("@/lib/nodes/bulk");
+    bulk.bulkTiming.idleMs = before.idle;
+    transfer.transferTiming.roomWaitMs = before.room;
+  });
+
+  it("ends two minutes after its last piece moved", async () => {
+    const bulk = await import("@/lib/nodes/bulk");
+    expect(before.idle).toBe(2 * 60_000);
+    const r = await runner();
+    const outgoing = transfer.sendToNode(r.nodeId, randomBytes(10 * MiB));
+    expect((await get(r, outgoing.id, 0)).status).toBe(200);
+    await sleep(450);
+    expect((await get(r, outgoing.id, 1)).status).toBe(404);
+    expect(bulk.transferCount(r.nodeId)).toBe(0);
+  });
+
+  it("is not kept open by a piece that is asked for again because its reader does not read", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    // Nobody reads after the first piece.
+    const reader = incoming.stream.getReader();
+    expect((await put(r, incoming.id, 0, randomBytes(PIECE_BYTES))).status).toBe(200);
+    const second = randomBytes(MiB);
+    const statuses: number[] = [];
+    const end = Date.now() + 700;
+    while (Date.now() < end) {
+      const status = (await put(r, incoming.id, 1, second)).status;
+      statuses.push(status);
+      if (status === 404) break;
+    }
+    expect(statuses[0]).toBe(429);
+    expect(statuses.at(-1)).toBe(404);
+    // Its reader is told.
+    await expect(reader.read()).rejects.toThrow(/ended/);
+  });
+
+  it("is kept open by every piece that moves", async () => {
+    const r = await runner();
+    const incoming = transfer.receiveFromNode(r.nodeId, { maxBytes: 100 * MiB });
+    const reader = incoming.stream.getReader();
+    for (let i = 0; i < 3; i++) {
+      expect((await put(r, incoming.id, i, randomBytes(MiB))).status).toBe(200);
+      await reader.read();
+      await sleep(250);
+    }
+    expect((await put(r, incoming.id, 3, randomBytes(MiB))).status).toBe(200);
+  });
+});
+
+describe("a transfer for an order", () => {
+  const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+  let before: typeof transfer.transferTiming;
+  beforeEach(() => {
+    before = { ...transfer.transferTiming };
+    transfer.transferTiming.slotPollMs = 10;
+  });
+  afterEach(() => {
+    Object.assign(transfer.transferTiming, before);
+  });
+
+  /** A stream that says whether it was let go of. */
+  function watched(data: Uint8Array = randomBytes(3 * MiB)) {
+    const seen = { cancelled: false };
+    const stream = streamOf(data);
+    const reader = stream.getReader();
+    const source = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+      cancel() {
+        seen.cancelled = true;
+      },
+    });
+    return { source, seen };
+  }
+
+  const fill = (r: Runner, count: number) =>
+    Array.from({ length: count }, () => transfer.sendToNode(r.nodeId, new Uint8Array([1]), { kind: "user-upload" }));
+
+  it("of a user's upload waits for a free slot", async () => {
+    expect(before.userUploadWaitMs).toBe(30_000);
+    transfer.transferTiming.userUploadWaitMs = 2_000;
+    const r = await runner();
+    const held = fill(r, transfer.USER_TRANSFERS_PER_NODE);
+    let asked: { transfer: string; size?: number } | null = null;
+    const sent = transfer.sendForOrder(r.nodeId, new Uint8Array([7]), { kind: "user-upload" }, async (t) => {
+      asked = t;
+      return "done";
+    });
+    await sleep(100);
+    expect(asked).toBeNull();
+    held[0].close();
+    expect(await sent).toBe("done");
+    expect(asked).toMatchObject({ size: 1 });
+  });
+
+  it("of a user's upload is refused when no slot came free in time, and its source is let go of", async () => {
+    transfer.transferTiming.userUploadWaitMs = 150;
+    const r = await runner();
+    fill(r, transfer.USER_TRANSFERS_PER_NODE);
+    const { source, seen } = watched();
+    const order = vi.fn();
+    const started = Date.now();
+    await expect(transfer.sendForOrder(r.nodeId, source, { kind: "user-upload" }, order)).rejects.toThrow(
+      /too many transfers/i,
+    );
+    expect(Date.now() - started).toBeGreaterThanOrEqual(140);
+    expect(order).not.toHaveBeenCalled();
+    expect(seen.cancelled).toBe(true);
+  });
+
+  it("of a user's download is refused at once", async () => {
+    const r = await runner();
+    const who = { kind: "user-download", userId: "alice", serverId: "s1" } as const;
+    transfer.receiveFromNode(r.nodeId, { maxBytes: MiB }, who);
+    transfer.receiveFromNode(r.nodeId, { maxBytes: MiB }, { ...who, serverId: "s2" });
+    const order = vi.fn();
+    const started = Date.now();
+    await expect(transfer.receiveForOrder(r.nodeId, { ...who, serverId: "s3" }, { maxBytes: MiB }, order)).rejects.toThrow(
+      /try again when a download has finished/,
+    );
+    expect(Date.now() - started).toBeLessThan(100);
+    expect(order).not.toHaveBeenCalled();
+  });
+
+  it("of the panel's own work takes a slot kept for it, and waits for one when all are taken", async () => {
+    transfer.transferTiming.panelWaitMs = 2_000;
+    const r = await runner();
+    fill(r, transfer.USER_TRANSFERS_PER_NODE);
+    expect(await transfer.sendForOrder(r.nodeId, new Uint8Array([1]), { kind: "panel" }, async () => "first")).toBe("first");
+    const held = [0, 1].map(() => transfer.sendToNode(r.nodeId, new Uint8Array([1]), { kind: "panel" }));
+    const third = transfer.sendForOrder(r.nodeId, new Uint8Array([1]), { kind: "panel" }, async () => "third");
+    await sleep(100);
+    held[1].close();
+    expect(await third).toBe("third");
+  });
+
+  it("is closed once its order is answered", async () => {
+    const r = await runner();
+    const data = randomBytes(9 * MiB);
+    let id = "";
+    await transfer.sendForOrder(r.nodeId, streamOf(data), { kind: "user-upload" }, async (t) => {
+      id = t.transfer;
+      expect(t.size).toBeUndefined();
+      expect((await get(r, id, 0)).status).toBe(200);
+      expect((await get(r, id, 1)).headers.get(PIECE_LAST_HEADER)).toBe("1");
+    });
+    expect((await get(r, id, 1)).status).toBe(404);
+  });
+
+  it("lets go of its source and is closed when its order fails", async () => {
+    const r = await runner();
+    // More than one piece: the node fetched the first, the rest is still in the source.
+    const { source, seen } = watched(randomBytes(12 * MiB));
+    let id = "";
+    await expect(
+      transfer.sendForOrder(r.nodeId, source, { kind: "user-upload" }, async (t) => {
+        id = t.transfer;
+        expect((await get(r, id, 0)).status).toBe(200);
+        throw new Error("The node's disk is full");
+      }),
+    ).rejects.toThrow("The node's disk is full");
+    expect(seen.cancelled).toBe(true);
+    expect((await get(r, id, 1)).status).toBe(404);
+  });
+
+  it("hands on what the node sends once its first piece arrived, and closes it when the order is answered", async () => {
+    const r = await runner();
+    const data = randomBytes(10 * MiB);
+    const all = pieces(data);
+    let answer!: () => void;
+    const answered = new Promise<void>((res) => (answer = res));
+    const got = await transfer.receiveForOrder(r.nodeId, { kind: "user-download", userId: "u", serverId: "s" }, { maxBytes: 100 * MiB }, async (t) => {
+      void (async () => {
+        for (const [i, p] of all.entries()) expect((await put(r, t.transfer, i, p.piece, p.headers)).status).toBe(200);
+        answer();
+      })();
+      await answered;
+    });
+    expect(sha256Hex(await readAll(got.stream))).toBe(sha256Hex(data));
+  });
+
+  it("fails what the node sends when its order fails, after its first piece or before", async () => {
+    const r = await runner();
+    const who = { kind: "user-download", userId: "u", serverId: "s" } as const;
+    const after = await transfer.receiveForOrder(r.nodeId, who, { maxBytes: 100 * MiB }, async (t) => {
+      expect((await put(r, t.transfer, 0, randomBytes(MiB))).status).toBe(200);
+      throw new Error("The node could not read the rest");
+    });
+    await expect(readAll(after.stream)).rejects.toThrow("The node could not read the rest");
+
+    let id = "";
+    await expect(
+      transfer.receiveForOrder(r.nodeId, who, { maxBytes: 100 * MiB }, async (t) => {
+        id = t.transfer;
+        throw new Error("No such file");
+      }),
+    ).rejects.toThrow("No such file");
+    expect((await put(r, id, 0, randomBytes(1))).status).toBe(404);
   });
 });
 

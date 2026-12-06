@@ -8,7 +8,7 @@ import {
   TOTAL_BYTES_HEADER,
   TOTAL_HASH_HEADER,
 } from "@/host/protocol/messages";
-import { findTransfer, type PieceMeta } from "@/lib/nodes/bulk";
+import { findTransfer, pieceMoved, type PieceMeta } from "@/lib/nodes/bulk";
 import { authenticateRunner, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
 import { GatewayError, readBytes, takeLargeBodySlot } from "@/lib/nodes/limits";
 
@@ -75,6 +75,7 @@ export const PUT = runnerRoute<Context>(async (req, { params }) => {
         throw new GatewayError(400, "The piece does not match its checksum");
       }
       await upload.onPiece(index, bytes, said);
+      pieceMoved(transfer);
     } finally {
       release();
     }
@@ -94,6 +95,7 @@ export const GET = runnerRoute<Context>(async (req, { params }) => {
   const served = await download.piece(index);
   const p = served instanceof Uint8Array ? { bytes: served } : served;
   if (p.bytes.byteLength > PIECE_BYTES) throw new Error("A piece of a download is larger than a piece may be");
+  pieceMoved(transfer);
   const headers: Record<string, string> = {
     "Content-Type": "application/octet-stream",
     "Content-Length": String(p.bytes.byteLength),

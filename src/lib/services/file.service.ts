@@ -97,9 +97,10 @@ export async function uploadFile(
   serverId: string,
   filepath: string,
   file: File,
+  userId?: string,
 ): Promise<void> {
   const { host, ref } = await filesOf(serverId);
-  await host.files.upload(ref, filepath, new Uint8Array(await file.arrayBuffer()));
+  await host.files.upload(ref, filepath, new Uint8Array(await file.arrayBuffer()), { userId });
 }
 
 export async function moveFile(
@@ -115,18 +116,23 @@ export async function moveFile(
 // Downloads
 // ---------------------------------------------------------------------------
 
+// On a node, a user has at most two downloads open at once, and so has a
+// server (transfer.ts): a download names its user.
+
 export async function downloadFile(
   serverId: string,
   filepath: string,
+  userId?: string,
 ): Promise<{ stream: ReadableStream<Uint8Array>; filename: string; size: number }> {
   const { host, ref } = await filesOf(serverId);
-  return host.files.download(ref, filepath);
+  return host.files.download(ref, filepath, { userId });
 }
 
 export async function downloadFolderAsZip(
   serverId: string,
   folderPath: string,
+  userId?: string,
 ): Promise<{ stream: ReadableStream<Uint8Array>; filename: string }> {
   const { host, ref } = await filesOf(serverId);
-  return host.files.downloadZip(ref, folderPath);
+  return host.files.downloadZip(ref, folderPath, { userId });
 }
