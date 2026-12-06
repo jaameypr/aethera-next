@@ -441,6 +441,52 @@ describe("orders", () => {
     ac.abort();
   });
 
+  it("keeps one order stream per node: a new one closes the one before", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    const open = async () => {
+      const res = await call(routes.channel, "/api/runner/channel", {}, as(token, nodeId), {
+        signal: new AbortController().signal,
+      });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      await reader.read(); // ": connected"
+      return reader;
+    };
+    const ended = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+      for (let i = 0; i < 10; i++) {
+        const next = await Promise.race([reader.read(), new Promise<"waiting">((r) => setTimeout(() => r("waiting"), 300))]);
+        if (next === "waiting") return false;
+        if (next.done) return true;
+      }
+      return false;
+    };
+
+    const first = await open();
+    const second = await open();
+    expect(await ended(first)).toBe(true);
+    const third = await open();
+    expect(await ended(second)).toBe(true);
+    expect(await ended(third)).toBe(false);
+    await third.cancel();
+  });
+
+  it("keeps one long poll per node: a new one ends the one before", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    const started = Date.now();
+    const first = call(routes.orders, "/api/runner/orders", { after: 0 }, as(token, nodeId));
+    await new Promise((r) => setTimeout(r, 100));
+    const ac = new AbortController();
+    const second = call(routes.orders, "/api/runner/orders", { after: 0 }, as(token, nodeId), { signal: ac.signal });
+
+    const res = await first;
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(await res.json()).toEqual({ orders: [] });
+    ac.abort();
+    await second;
+  });
+
   it("refuses an answer that does not fit the order", async () => {
     const { key, nodeId } = await enrolled();
     const token = await session(nodeId, key);

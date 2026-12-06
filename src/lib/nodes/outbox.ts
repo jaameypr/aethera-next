@@ -39,7 +39,11 @@ interface Box {
   pending: Map<number, Pending>;
   listeners: Set<(order: OutgoingOrder) => void>;
   onDrop: Set<() => void>;
+  /** How to close the node's one order stream and its one long poll. */
+  open: Partial<Record<ConnectionKind, () => void>>;
 }
+
+export type ConnectionKind = "stream" | "poll";
 
 interface State {
   boxes: Map<string, Box>;
@@ -58,7 +62,7 @@ function box(nodeId: string): Box {
   const { boxes } = state();
   let b = boxes.get(nodeId);
   if (!b) {
-    b = { pending: new Map(), listeners: new Set(), onDrop: new Set() };
+    b = { pending: new Map(), listeners: new Set(), onDrop: new Set(), open: {} };
     boxes.set(nodeId, b);
   }
   return b;
@@ -130,6 +134,26 @@ export function subscribe(nodeId: string, listener: (order: OutgoingOrder) => vo
   const b = box(nodeId);
   b.listeners.add(listener);
   return () => b.listeners.delete(listener);
+}
+
+/**
+ * A node has one order stream and one long poll at a time: a new one closes
+ * the one before with `close`. Returns what to call when this one ends.
+ */
+export function claimConnection(nodeId: string, kind: ConnectionKind, close: () => void): () => void {
+  const b = box(nodeId);
+  const before = b.open[kind];
+  b.open[kind] = close;
+  if (before) {
+    try {
+      before();
+    } catch (err) {
+      console.warn("[nodes] Closing a connection failed:", err);
+    }
+  }
+  return () => {
+    if (b.open[kind] === close) delete b.open[kind];
+  };
 }
 
 /** Calls `cleanup` when the node is dropped (revoked). */

@@ -1,7 +1,7 @@
 import { LONG_POLL_HOLD_MS } from "@/host/protocol/messages";
 import { authenticateRunner, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
 import { GatewayError, readJson } from "@/lib/nodes/limits";
-import { waitForOrders } from "@/lib/nodes/outbox";
+import { claimConnection, waitForOrders } from "@/lib/nodes/outbox";
 import { connected } from "@/lib/nodes/presence";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +9,8 @@ export const dynamic = "force-dynamic";
 /**
  * POST /api/runner/orders — long polling, for a way between runner and panel
  * that holds back a stream: the unanswered orders above `after` at once, or
- * as soon as there is one, or none after 25 seconds.
+ * as soon as there is one, or none after 25 seconds. One per node: a new
+ * one ends the one before with none.
  */
 export const POST = runnerRoute(async (req) => {
   const { nodeId, session } = await authenticateRunner(req);
@@ -20,6 +21,12 @@ export const POST = runnerRoute(async (req) => {
   }
   connected(nodeId);
   const hold = Math.max(0, Math.min(LONG_POLL_HOLD_MS, session.expiresAt - Date.now()));
-  const orders = await waitForOrders(nodeId, after, hold, req.signal);
-  return runnerJson({ orders: orders.map((o) => o.envelope) });
+  const replaced = new AbortController();
+  const release = claimConnection(nodeId, "poll", () => replaced.abort());
+  try {
+    const orders = await waitForOrders(nodeId, after, hold, AbortSignal.any([req.signal, replaced.signal]));
+    return runnerJson({ orders: orders.map((o) => o.envelope) });
+  } finally {
+    release();
+  }
 });
