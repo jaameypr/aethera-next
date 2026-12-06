@@ -95,7 +95,8 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
 
   // Eleven destinations, sorted into four plain-language groups so the
   // list can be scanned instead of read.
-  // Files, add-ons and backups of a server on a node are not there yet.
+  // Files, add-ons, backups and the player lists of a server on a node are
+  // not there yet: they read and write its folder directly.
   const here = !server.node;
   const tabs: TabDef[] = [
     { value: "overview", label: t("servers.tabs.overview"), icon: Gauge, group: "server", show: true },
@@ -104,7 +105,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
     { value: "files", label: t("servers.tabs.files"), icon: FolderOpen, group: "content", show: here && can("server.files") },
     { value: "addons", label: t("servers.tabs.addons"), icon: Puzzle, group: "content", show: here && can("server.files") },
     { value: "backups", label: t("servers.tabs.backups"), icon: Archive, group: "content", show: here && can("server.backups") },
-    { value: "players", label: t("servers.tabs.players"), icon: Users, group: "game", show: can("server.settings") },
+    { value: "players", label: t("servers.tabs.players"), icon: Users, group: "game", show: here && can("server.settings") },
     { value: "config", label: t("servers.tabs.config"), icon: SlidersHorizontal, group: "game", show: can("server.settings") },
     { value: "discord", label: t("servers.tabs.discord"), icon: MessageCircle, group: "game", show: can("server.settings") },
     { value: "access", label: t("servers.tabs.access"), icon: KeyRound, group: "manage", show: can("server.settings") },
