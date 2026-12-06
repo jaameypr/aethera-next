@@ -25,6 +25,7 @@ vi.mock("@/components/backups/restore-backup-dialog", () => ({ RestoreBackupDial
 
 import { ServerBackupsTab } from "@/components/servers/ServerBackupsTab";
 import { AllBackupsList } from "@/components/backups/all-backups-list";
+import { BackupSelector } from "@/components/backups/backup-selector";
 
 const USER = "65f00000000000000000aaaa";
 const BERLIN = { name: "berlin", reachable: true, removed: false };
@@ -56,6 +57,7 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   const url = String(input);
   if (init?.method === "DELETE") return deleteAnswer ?? new Response(null, { status: 204 });
   if (url === "/api/backups/capabilities") return Response.json({ async: true, sharing: true });
+  if (url === "/api/backups/list") return Response.json(listed);
   if (url.endsWith("/backups")) return Response.json(listed);
   if (url.endsWith("/download?check=1")) return checkAnswer ?? Response.json({ ok: true });
   return new Response(null, { status: 404 });
@@ -198,6 +200,37 @@ describe("the backup library", () => {
 
   it("looks as before without nodes", () => {
     render(<AllBackupsList backups={[backup("b1", null)] as never} currentUserId={USER} />);
+    expect(screen.queryByText("This machine")).toBeNull();
+  });
+});
+
+describe("the backup picker of the server wizards", () => {
+  async function picker(backups: unknown[]) {
+    listed = backups;
+    const picked = vi.fn();
+    render(<BackupSelector selection={null} onSelectionChange={picked} />);
+    fireEvent.click(screen.getByRole("button", { name: /Existing backup/i }));
+    await screen.findByText("b1.tar.gz");
+    return picked;
+  }
+
+  it("names the host of each backup once one is on a node, and does not offer one whose node is away", async () => {
+    const picked = await picker([backup("b1", BERLIN), backup("b2", AWAY), backup("b3", null)]);
+
+    const row = (name: string) => screen.getByText(name).closest("button") as HTMLButtonElement;
+    expect(within(row("b1.tar.gz")).getByText("Node berlin")).toBeTruthy();
+    expect(within(row("b3.tar.gz")).getByText("This machine")).toBeTruthy();
+    expect(row("b2.tar.gz").disabled).toBe(true);
+    expect(within(row("b2.tar.gz")).getByText(/Node berlin cannot be reached/)).toBeTruthy();
+
+    fireEvent.click(row("b2.tar.gz"));
+    expect(picked).not.toHaveBeenCalled();
+    fireEvent.click(row("b1.tar.gz"));
+    expect(picked).toHaveBeenCalledWith(expect.objectContaining({ backupId: "b1" }));
+  });
+
+  it("looks as before without nodes", async () => {
+    await picker([backup("b1", null)]);
     expect(screen.queryByText("This machine")).toBeNull();
   });
 });

@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useLocale } from "@/context/locale-context";
+import { BackupHostLabel, BackupNodeNote, nodeHolds, type BackupNode } from "@/components/backups/backup-host";
 
 type ComponentId = "world" | "config" | "mods" | "plugins" | "datapacks";
 
@@ -31,6 +32,8 @@ interface Backup {
   components: string[];
   status: string;
   createdAt: string;
+  /** The node it is on; none on this machine. */
+  node?: BackupNode | null;
 }
 
 export interface BackupSelection {
@@ -82,6 +85,8 @@ export function BackupSelector({
   }, [mode, backups.length]);
 
   function selectBackup(backup: Backup) {
+    // One whose node is away cannot be restored from until it is back.
+    if (nodeHolds(backup.node)) return;
     const components = backup.components as ComponentId[];
     onSelectionChange({
       backupId: backup._id,
@@ -204,6 +209,9 @@ export function BackupSelector({
         b.name.toLowerCase().includes(search.toLowerCase())),
   );
 
+  // Hosts are named once a backup is on a node: without nodes, as before.
+  const showHosts = backups.some((b) => !!b.node);
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -249,12 +257,15 @@ export function BackupSelector({
             </p>
           </div>
         ) : (
-          filtered.map((backup) => (
+          filtered.map((backup) => {
+            const held = nodeHolds(backup.node);
+            return (
             <button
               key={backup._id}
               type="button"
+              disabled={held}
               onClick={() => selectBackup(backup)}
-              className="group flex items-center gap-2.5 w-full rounded-md px-2.5 py-2 text-left transition-colors hover:bg-brand-muted/40"
+              className="group flex items-center gap-2.5 w-full rounded-md px-2.5 py-2 text-left transition-colors hover:bg-brand-muted/40 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
             >
               <FileArchive className="h-4 w-4 text-muted-foreground shrink-0 transition-colors group-hover:text-brand" />
               <div className="min-w-0 flex-1">
@@ -265,10 +276,18 @@ export function BackupSelector({
                   <span>{new Date(backup.createdAt).toLocaleDateString()}</span>
                   <span>·</span>
                   <span>{backup.components.join(", ")}</span>
+                  {showHosts && (
+                    <>
+                      <span>·</span>
+                      <BackupHostLabel node={backup.node} />
+                    </>
+                  )}
                 </div>
+                <BackupNodeNote node={backup.node} />
               </div>
             </button>
-          ))
+            );
+          })
         )}
       </div>
     </div>
