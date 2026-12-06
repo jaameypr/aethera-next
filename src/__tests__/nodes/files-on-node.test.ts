@@ -519,6 +519,63 @@ describe("the players of a stopped server on a node", () => {
   });
 });
 
+describe("a player list that cannot be read", () => {
+  /** A stopped server with these files: on this machine, or on a node. */
+  async function stoppedWith(where: "here" | "node", files: Record<string, string>) {
+    const ref: ServerRef = { id: new mongoose.Types.ObjectId().toString(), projectKey: "proj", identifier: `pl${++counter}` };
+    let dir: string;
+    let host: string | undefined;
+    if (where === "node") {
+      const r = await nodeRunning();
+      ({ dir } = await serverOn(r, {}));
+      ref.identifier = path.basename(dir).slice("proj-".length);
+      host = r.nodeId;
+    } else {
+      dir = path.join(process.env.AETHERA_DATA_DIR!, `${ref.projectKey}-${ref.identifier}`);
+    }
+    await mkdir(dir, { recursive: true });
+    for (const [file, content] of Object.entries(files)) await writeFile(path.join(dir, file), content);
+    const server = await ServerModel.create({
+      _id: ref.id,
+      name: "Players",
+      projectKey: ref.projectKey,
+      identifier: ref.identifier,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: 28000 + counter,
+      memory: 1024,
+      status: "stopped",
+      ...(host ? { host } : {}),
+    });
+    return { id: server._id.toString(), dir };
+  }
+
+  it.each(["here", "node"] as const)("is not taken for an empty one, nor written over (%s)", async (where) => {
+    const players = await import("@/lib/services/minecraft-players.service");
+    // Too large to be read as text: the read fails, it is not "no file".
+    const big = JSON.stringify([{ uuid: "u-alice", name: "Alice", pad: "x".repeat(6 * MiB) }]);
+    const { id, dir } = await stoppedWith(where, { "whitelist.json": big, "ops.json": "{ not json" });
+
+    await expect(players.listPlayers(id)).rejects.toMatchObject({ code: "TOO_LARGE" });
+    await expect(players.removeWhitelist(id, "Alice")).rejects.toMatchObject({ code: "TOO_LARGE" });
+    expect(await readFile(path.join(dir, "whitelist.json"), "utf-8")).toBe(big);
+
+    await expect(players.removeOp(id, "Alice")).rejects.toMatchObject({ statusCode: 409 });
+    await expect(players.setOpLevel(id, "Alice", 2)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await readFile(path.join(dir, "ops.json"), "utf-8")).toBe("{ not json");
+  });
+
+  it.each(["here", "node"] as const)("is an empty one when its file is not there (%s)", async (where) => {
+    const players = await import("@/lib/services/minecraft-players.service");
+    const { id, dir } = await stoppedWith(where, {});
+    expect(await players.listPlayers(id)).toEqual({ running: false, whitelist: [], ops: [] });
+    expect(await players.isWhitelistEnabled(id)).toBe(false);
+    await players.removeWhitelist(id, "Alice");
+    expect(JSON.parse(await readFile(path.join(dir, "whitelist.json"), "utf-8"))).toEqual([]);
+  });
+});
+
 describe("the folder of a server on a node", () => {
   it("is created, measured and removed on the node", async () => {
     const r = await nodeRunning();
