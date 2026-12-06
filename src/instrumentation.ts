@@ -8,6 +8,27 @@ export async function register() {
       console.error("[instrumentation] Seed failed:", error);
     }
 
+    // Maintenance (a move of the panel) holds across restarts: read it before
+    // the first request.
+    try {
+      const { loadMaintenance } = await import("@/lib/services/maintenance");
+      await loadMaintenance();
+    } catch (error) {
+      console.error("[instrumentation] loadMaintenance failed:", error);
+    }
+
+    // The first start after a restore on a new machine: the old machine's
+    // containers are not here. Forgotten before anything compares servers
+    // with Docker; the modules' containers are made again in the background.
+    try {
+      const { forgetOldContainers, remakeModules } = await import("@/lib/services/panel-move.service");
+      if (await forgetOldContainers()) {
+        void remakeModules().catch((error) => console.error("[instrumentation] remakeModules failed:", error));
+      }
+    } catch (error) {
+      console.error("[instrumentation] repairAfterRestore failed:", error);
+    }
+
     try {
       const { resetStuckJobs } = await import("@/lib/workers/backup-runner");
       await resetStuckJobs();
@@ -45,6 +66,15 @@ export async function register() {
       await startEventListener();
     } catch (error) {
       console.error("[instrumentation] startEventListener failed:", error);
+    }
+
+    // A node that connects while a move to a new address is prepared gets
+    // the address then.
+    try {
+      const { startPanelMoveAnnouncer } = await import("@/lib/services/panel-move.service");
+      startPanelMoveAnnouncer();
+    } catch (error) {
+      console.error("[instrumentation] startPanelMoveAnnouncer failed:", error);
     }
 
     // Restarts that were planned before the panel went down: the plans are
