@@ -1,0 +1,89 @@
+import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { isPublicKey, publicKeyOf } from "../protocol/keys";
+import { isNodeId, isPanelUrl } from "../protocol/messages";
+
+/**
+ * What a runner keeps: its private key (made on the node, never sent) and
+ * what enrollment gave it: its node, the panel's address and pinned key, and
+ * the highest generation of the panel it has seen. In a volume of its own.
+ */
+
+export const DEFAULT_STATE_DIR = "/var/lib/aethera-runner";
+const KEY_FILE = "runner-key.pem";
+const STATE_FILE = "state.json";
+
+export function stateDir(): string {
+  return process.env.AETHERA_RUNNER_STATE || DEFAULT_STATE_DIR;
+}
+
+export interface RunnerState {
+  nodeId: string;
+  nodeName: string;
+  panelUrl: string;
+  panelPublicKey: string;
+  panelId: string;
+  highestGeneration: number;
+  enrolledAt: string;
+}
+
+function isState(value: unknown): value is RunnerState {
+  const s = value as RunnerState | null;
+  return (
+    !!s &&
+    isNodeId(s.nodeId) &&
+    typeof s.nodeName === "string" &&
+    isPanelUrl(s.panelUrl) &&
+    isPublicKey(s.panelPublicKey) &&
+    typeof s.panelId === "string" &&
+    Number.isSafeInteger(s.highestGeneration) &&
+    s.highestGeneration >= 1 &&
+    typeof s.enrolledAt === "string"
+  );
+}
+
+export async function loadState(dir: string): Promise<RunnerState | null> {
+  let text: string;
+  try {
+    text = await readFile(path.join(dir, STATE_FILE), "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+  const parsed: unknown = JSON.parse(text);
+  if (!isState(parsed)) throw new Error(`${path.join(dir, STATE_FILE)} is damaged`);
+  return parsed;
+}
+
+/** Written whole or not at all. */
+export async function saveState(dir: string, state: RunnerState): Promise<void> {
+  if (!isState(state)) throw new Error("Not a runner state");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(dir, `${STATE_FILE}.${process.pid}.tmp`);
+  await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  await rename(tmp, path.join(dir, STATE_FILE));
+}
+
+export async function loadKey(dir: string): Promise<string | null> {
+  try {
+    return await readFile(path.join(dir, KEY_FILE), "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/** Stores a new private key, readable by root only. Refuses to replace one. */
+export async function storeKey(dir: string, privateKeyPem: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const file = await open(path.join(dir, KEY_FILE), "wx", 0o600);
+  try {
+    await file.writeFile(privateKeyPem);
+  } finally {
+    await file.close();
+  }
+}
+
+export function publicKeyOfState(privateKeyPem: string | null): string | null {
+  return privateKeyPem ? publicKeyOf(privateKeyPem) : null;
+}

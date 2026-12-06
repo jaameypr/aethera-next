@@ -1,0 +1,119 @@
+import { NODE_HEADER } from "../protocol/messages";
+import { RUNNER_VERSION } from "./version";
+
+/**
+ * The runner's way to the panel: HTTPS to the one address it enrolled with.
+ * It follows no redirect (an address that sends it elsewhere is not the
+ * panel's), and names itself, so a Cloudflare rule can let it through.
+ */
+
+export class PanelError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "PanelError";
+  }
+}
+
+export const USER_AGENT = `aethera-runner/${RUNNER_VERSION}`;
+
+export interface Session {
+  nodeId: string;
+  token: string;
+}
+
+export class PanelClient {
+  private session: Session | null = null;
+
+  constructor(
+    public panelUrl: string,
+    private readonly fetcher: typeof fetch = fetch,
+  ) {}
+
+  setSession(session: Session | null): void {
+    this.session = session;
+  }
+
+  private headers(auth: boolean): Record<string, string> {
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "application/json",
+      "user-agent": USER_AGENT,
+    };
+    if (auth) {
+      if (!this.session) throw new PanelError("No session", 401);
+      headers.authorization = `Bearer ${this.session.token}`;
+      headers[NODE_HEADER] = this.session.nodeId;
+    }
+    return headers;
+  }
+
+  /** A POST; the answer's body when it is 2xx, a PanelError otherwise. */
+  async request(
+    route: string,
+    body: unknown,
+    options: { auth?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<Response> {
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    let res: Response;
+    try {
+      res = await this.fetcher(`${this.panelUrl}${route}`, {
+        method: "POST",
+        headers: this.headers(options.auth ?? true),
+        body: JSON.stringify(body),
+        redirect: "error",
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof PanelError) throw err;
+      throw new PanelError(`The panel at ${this.panelUrl} cannot be reached: ${describe(err)}`, 0);
+    }
+    if (res.ok) return res;
+    throw await refusal(res);
+  }
+
+  async json(
+    route: string,
+    body: unknown,
+    options: { auth?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<unknown> {
+    const res = await this.request(route, body, options);
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new PanelError("The panel's answer is not JSON", res.status);
+    }
+  }
+}
+
+function describe(err: unknown): string {
+  if (err instanceof Error) {
+    const cause = (err as { cause?: { code?: string; message?: string } }).cause;
+    return cause?.code ?? cause?.message ?? err.message;
+  }
+  return String(err);
+}
+
+async function refusal(res: Response): Promise<PanelError> {
+  const type = res.headers.get("content-type") ?? "";
+  const text = (await res.text().catch(() => "")).slice(0, 2000);
+  if (res.status === 403 && type.includes("text/html")) {
+    return new PanelError(
+      "The panel's address answered with a web page (403): a Cloudflare security setting probably blocks the runner. " +
+        "Let requests to /api/runner/ through (for example a WAF skip rule for the user agent aethera-runner).",
+      403,
+    );
+  }
+  let message = `HTTP ${res.status}`;
+  try {
+    const parsed = JSON.parse(text) as { error?: unknown };
+    if (typeof parsed.error === "string") message = `${message}: ${parsed.error.slice(0, 200)}`;
+  } catch {
+    // not JSON: the status says enough
+  }
+  return new PanelError(`The panel refused: ${message}`, res.status);
+}

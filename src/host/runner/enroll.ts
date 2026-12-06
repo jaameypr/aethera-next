@@ -1,0 +1,79 @@
+import { sha256Hex } from "../protocol/codec";
+import { generateKeyPair, isPublicKey, publicKeyOf, signBytes, verifyBytes } from "../protocol/keys";
+import { isNodeId, isPanelUrl, RUNNER_ROUTES, statement } from "../protocol/messages";
+import { PanelClient } from "./client";
+import { loadKey, loadState, saveState, storeKey, type RunnerState } from "./state";
+import { RUNNER_VERSION } from "./version";
+
+/**
+ * Enrolls this machine as the node an install token was made for: makes the
+ * runner's key pair (the private key stays here), proves it holds it, and
+ * pins the key the panel answers with.
+ */
+export async function enroll(options: {
+  panelUrl: string;
+  token: string;
+  stateDir: string;
+  fetch?: typeof fetch;
+  hostname?: string;
+}): Promise<RunnerState> {
+  const panelUrl = options.panelUrl.replace(/\/+$/, "");
+  if (!isPanelUrl(panelUrl)) throw new Error("The panel's address must be https (and nothing but an address)");
+  if (!/^[A-Za-z0-9_-]{43}$/.test(options.token)) throw new Error("Not an install token");
+  if (await loadState(options.stateDir)) {
+    throw new Error("This runner is enrolled already. Remove its volume to enroll it as a new node.");
+  }
+
+  // A key left by an enrollment that failed is used again: it was never bound.
+  let privateKeyPem = await loadKey(options.stateDir);
+  let publicKey: string;
+  if (privateKeyPem) {
+    publicKey = publicKeyOf(privateKeyPem);
+  } else {
+    const pair = generateKeyPair();
+    await storeKey(options.stateDir, pair.privateKeyPem);
+    privateKeyPem = pair.privateKeyPem;
+    publicKey = pair.publicKey;
+  }
+
+  const client = new PanelClient(panelUrl, options.fetch);
+  const answer = (await client.json(
+    RUNNER_ROUTES.enroll,
+    {
+      token: options.token,
+      publicKey,
+      proof: signBytes(privateKeyPem, statement("enroll", sha256Hex(options.token), publicKey)),
+      runnerVersion: RUNNER_VERSION,
+      ...(options.hostname ? { hostname: options.hostname } : {}),
+    },
+    { auth: false },
+  )) as Record<string, unknown>;
+
+  const { nodeId, nodeName, panelPublicKey, panelId, generation, signature } = answer;
+  if (
+    !isNodeId(nodeId) ||
+    typeof nodeName !== "string" ||
+    !isPublicKey(panelPublicKey) ||
+    typeof panelId !== "string" ||
+    !Number.isSafeInteger(generation) ||
+    (generation as number) < 1 ||
+    typeof signature !== "string"
+  ) {
+    throw new Error("The panel's answer to the enrollment is not well-formed");
+  }
+  if (!verifyBytes(panelPublicKey, statement("enrolled", nodeId, publicKey, generation as number), signature)) {
+    throw new Error("The panel's answer to the enrollment is not signed with its key");
+  }
+
+  const state: RunnerState = {
+    nodeId,
+    nodeName,
+    panelUrl,
+    panelPublicKey,
+    panelId,
+    highestGeneration: generation as number,
+    enrolledAt: new Date().toISOString(),
+  };
+  await saveState(options.stateDir, state);
+  return state;
+}

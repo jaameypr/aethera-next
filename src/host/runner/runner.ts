@@ -1,0 +1,299 @@
+import { signBytes, verifyBytes } from "../protocol/keys";
+import {
+  acceptGeneration,
+  FIRST_LINE_TIMEOUT_MS,
+  HEARTBEAT_EVERY_MS,
+  LONG_POLL_HOLD_MS,
+  openAnnouncement,
+  READ_TIMEOUT_MS,
+  RUNNER_ROUTES,
+  SESSION_RENEW_MS,
+  statement,
+  type Answer,
+} from "../protocol/messages";
+import type { Host } from "../types";
+import { PanelClient, PanelError } from "./client";
+import { OrderHandler } from "./orders";
+import { loadKey, loadState, saveState, type RunnerState } from "./state";
+import { readEvents, StreamHeldBack } from "./stream";
+import { RUNNER_VERSION } from "./version";
+
+/**
+ * The runner's life: open a session with its key, keep a connection to the
+ * panel (every request started here: the event stream of orders, or long
+ * polling where the stream is held back), say it is there, answer orders,
+ * renew the session, and start over with a growing pause whenever the
+ * connection is lost. A panel that refuses the node is asked again, rarely.
+ */
+
+export interface Timing {
+  heartbeatMs: number;
+  renewMs: number;
+  firstLineMs: number;
+  readTimeoutMs: number;
+  backoffMinMs: number;
+  backoffMaxMs: number;
+  refusedWaitMs: number;
+  pollTimeoutMs: number;
+}
+
+const DEFAULT_TIMING: Timing = {
+  heartbeatMs: HEARTBEAT_EVERY_MS,
+  renewMs: SESSION_RENEW_MS,
+  firstLineMs: FIRST_LINE_TIMEOUT_MS,
+  readTimeoutMs: READ_TIMEOUT_MS,
+  backoffMinMs: 1_000,
+  backoffMaxMs: 60_000,
+  refusedWaitMs: 5 * 60_000,
+  pollTimeoutMs: LONG_POLL_HOLD_MS + 15_000,
+};
+
+/** The panel is not one this runner talks to (another key, a lower generation). */
+export class PanelRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PanelRefused";
+  }
+}
+
+/**
+ * A new panel address, if the pinned key signed it and its generation is not
+ * lower than the highest seen (design 6.5, 6.9). Sending it is stage 7's.
+ */
+export function followAddress(state: RunnerState, signed: unknown): RunnerState {
+  const announcement = openAnnouncement(signed, state.panelPublicKey);
+  const generation = acceptGeneration(state.highestGeneration, announcement.generation);
+  if (!generation.ok) {
+    throw new PanelRefused(
+      `The announcement's generation ${announcement.generation} is lower than ${state.highestGeneration}`,
+    );
+  }
+  return { ...state, panelUrl: announcement.url, highestGeneration: generation.highest };
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
+  });
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+interface OpenSession {
+  token: string;
+  expiresAt: number;
+}
+
+export async function runRunner(options: {
+  stateDir: string;
+  host: Host;
+  fetch?: typeof fetch;
+  signal?: AbortSignal;
+  timing?: Partial<Timing>;
+  log?: (line: string) => void;
+}): Promise<void> {
+  const t = { ...DEFAULT_TIMING, ...options.timing };
+  const signal = options.signal ?? new AbortController().signal;
+  const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`));
+
+  const loaded = await loadState(options.stateDir);
+  const privateKeyPem = await loadKey(options.stateDir);
+  if (!loaded || !privateKeyPem) {
+    throw new Error("This runner is not enrolled. Run the install command the panel shows.");
+  }
+  let state: RunnerState = loaded;
+  const client = new PanelClient(state.panelUrl, options.fetch);
+  const handler = new OrderHandler({
+    nodeId: state.nodeId,
+    panelPublicKey: state.panelPublicKey,
+    highestGeneration: () => state.highestGeneration,
+    host: options.host,
+    log,
+  });
+  let mode: "stream" | "poll" = "stream";
+
+  /** A session for this node, from a challenge the pinned key signed. */
+  async function openSession(): Promise<OpenSession> {
+    const c = (await client.json(RUNNER_ROUTES.challenge, { nodeId: state.nodeId }, { auth: false, signal })) as {
+      challenge?: unknown;
+      generation?: unknown;
+      signature?: unknown;
+    };
+    if (typeof c.challenge !== "string" || typeof c.signature !== "string" || !Number.isSafeInteger(c.generation)) {
+      throw new Error("The panel's challenge is not well-formed");
+    }
+    const generation = c.generation as number;
+    if (!verifyBytes(state.panelPublicKey, statement("challenge", state.nodeId, c.challenge, generation), c.signature)) {
+      throw new PanelRefused("The panel's challenge is not signed with the key pinned at enrollment");
+    }
+    const accepted = acceptGeneration(state.highestGeneration, generation);
+    if (!accepted.ok) {
+      throw new PanelRefused(
+        `The panel's generation ${generation} is lower than ${state.highestGeneration}, the highest this runner has seen ` +
+          "(a panel restored from an older copy?). It is not served.",
+      );
+    }
+    if (accepted.highest !== state.highestGeneration) {
+      state = { ...state, highestGeneration: accepted.highest };
+      await saveState(options.stateDir, state);
+    }
+    const s = (await client.json(
+      RUNNER_ROUTES.session,
+      {
+        nodeId: state.nodeId,
+        challenge: c.challenge,
+        signature: signBytes(privateKeyPem!, statement("session", state.nodeId, c.challenge, generation)),
+        runnerVersion: RUNNER_VERSION,
+      },
+      { auth: false, signal },
+    )) as { token?: unknown; expiresAt?: unknown };
+    if (typeof s.token !== "string" || !Number.isSafeInteger(s.expiresAt)) {
+      throw new Error("The panel's session is not well-formed");
+    }
+    return { token: s.token, expiresAt: s.expiresAt as number };
+  }
+
+  async function send(answer: Answer, conn: AbortSignal, lost: (err: unknown) => void): Promise<void> {
+    for (let attempt = 0; attempt < 3 && !conn.aborted; attempt++) {
+      try {
+        await client.request(RUNNER_ROUTES.answer, answer, { signal: conn, timeoutMs: 15_000 });
+        return;
+      } catch (err) {
+        if (err instanceof PanelError && err.status === 404) return; // answered already, or given up on
+        if (err instanceof PanelError && err.status === 401) return lost(err);
+        await sleep(500 * (attempt + 1), conn);
+      }
+    }
+  }
+
+  /** One connection: lasts until the session is lost or the panel cannot be reached. */
+  async function connection(first: OpenSession): Promise<void> {
+    const conn = new AbortController();
+    const stop = () => conn.abort();
+    signal.addEventListener("abort", stop);
+    let current = first;
+    let failure: unknown = null;
+    const lost = (err: unknown) => {
+      if (conn.signal.aborted) return;
+      failure = err;
+      conn.abort();
+    };
+    client.setSession({ nodeId: state.nodeId, token: current.token });
+
+    const heartbeat = setInterval(() => {
+      client
+        .request(RUNNER_ROUTES.heartbeat, {}, { signal: conn.signal, timeoutMs: 15_000 })
+        .catch((err) => lost(err));
+    }, t.heartbeatMs);
+    const renew = setInterval(() => {
+      openSession()
+        .then((next) => {
+          current = next;
+          client.setSession({ nodeId: state.nodeId, token: next.token });
+        })
+        .catch((err) => lost(err));
+    }, t.renewMs);
+
+    const take = async (envelope: unknown) => {
+      const answer = await handler.handle(envelope);
+      if (answer) await send(answer, conn.signal, lost);
+      return answer;
+    };
+
+    try {
+      let after = 0;
+      while (!conn.signal.aborted) {
+        if (Date.now() >= current.expiresAt) throw new Error("The session ran out");
+        if (mode === "stream") {
+          const headers = new AbortController();
+          const headerTimer = setTimeout(() => headers.abort(), t.readTimeoutMs);
+          let res: Response;
+          try {
+            res = await client.request(RUNNER_ROUTES.channel, {}, {
+              signal: AbortSignal.any([conn.signal, headers.signal]),
+              timeoutMs: 24 * 3600_000,
+            });
+          } finally {
+            clearTimeout(headerTimer);
+          }
+          try {
+            await readEvents(res, {
+              firstLineMs: t.firstLineMs,
+              readTimeoutMs: t.readTimeoutMs,
+              signal: conn.signal,
+              onEvent: (name, data) => {
+                if (name !== "order") return;
+                let envelope: unknown;
+                try {
+                  envelope = JSON.parse(data);
+                } catch {
+                  log("Refused an order that is not JSON");
+                  return;
+                }
+                void take(envelope);
+              },
+            });
+          } catch (err) {
+            if (!(err instanceof StreamHeldBack)) throw err;
+            mode = "poll";
+            log("The event stream is held back on the way to the panel: using long polling.");
+          }
+        } else {
+          const body = (await client.json(RUNNER_ROUTES.orders, { after }, {
+            signal: conn.signal,
+            timeoutMs: t.pollTimeoutMs,
+          })) as { orders?: unknown };
+          if (!Array.isArray(body.orders)) throw new Error("The panel's orders are not well-formed");
+          for (const envelope of body.orders.slice(0, 256)) {
+            const answer = await take(envelope);
+            if (answer && answer.orderId > after) after = answer.orderId;
+          }
+        }
+      }
+    } catch (err) {
+      if (!conn.signal.aborted) failure = err;
+    } finally {
+      clearInterval(heartbeat);
+      clearInterval(renew);
+      conn.abort();
+      signal.removeEventListener("abort", stop);
+      client.setSession(null);
+    }
+    if (failure && !signal.aborted) throw failure;
+  }
+
+  let delay = t.backoffMinMs;
+  while (!signal.aborted) {
+    try {
+      const session = await openSession();
+      log(`Connected to ${state.panelUrl} as node "${state.nodeName}".`);
+      delay = t.backoffMinMs;
+      await connection(session);
+    } catch (err) {
+      if (signal.aborted) break;
+      if (err instanceof PanelRefused) {
+        log(`${err.message} Trying again in ${Math.round(t.refusedWaitMs / 1000)} s.`);
+        await sleep(t.refusedWaitMs, signal);
+        continue;
+      }
+      if (err instanceof PanelError && err.status === 403) {
+        log(`The panel refuses this node (revoked?): ${err.message}. Trying again in ${Math.round(t.refusedWaitMs / 1000)} s.`);
+        await sleep(t.refusedWaitMs, signal);
+        continue;
+      }
+      const pause = Math.round(delay * (0.75 + Math.random() * 0.5));
+      log(`Connection to the panel lost: ${message(err)}. Trying again in ${(pause / 1000).toFixed(1)} s.`);
+      await sleep(pause, signal);
+      delay = Math.min(delay * 2, t.backoffMaxMs);
+    }
+  }
+}

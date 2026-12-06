@@ -1,0 +1,321 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import { NextRequest } from "next/server";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { generateKeyPair } from "@/host/protocol/keys";
+import { signAnnouncement, signOrder } from "@/host/protocol/messages";
+import type { Host } from "@/host/types";
+
+// The runner program against the panel's real gateway, in one process: the
+// runner's fetch is handed to the route handlers. Enrollment, sessions, the
+// order stream and its fallback, revoking, a panel restart, the generation.
+
+let mongo: MongoMemoryServer;
+let nodes: typeof import("@/lib/nodes/node.service");
+let outbox: typeof import("@/lib/nodes/outbox");
+let sessions: typeof import("@/lib/nodes/sessions");
+let limits: typeof import("@/lib/nodes/limits");
+let presence: typeof import("@/lib/nodes/presence");
+let identity: typeof import("@/lib/nodes/identity");
+let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+let PanelIdentityModel: typeof import("@/lib/db/models/panel-identity").PanelIdentityModel;
+let runner: typeof import("@/host/runner/runner");
+let enrollment: typeof import("@/host/runner/enroll");
+let runnerState: typeof import("@/host/runner/state");
+let orders: typeof import("@/host/runner/orders");
+
+type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
+const handlers = new Map<string, Handler>();
+
+const PANEL = "https://panel.test";
+const admin = new mongoose.Types.ObjectId().toString();
+const CAPACITY = { memory: { total: 8e9, free: 3e9 }, cores: 2, disk: { data: { total: 1e11, free: 4e10 }, backup: null } };
+const host = { system: { capacity: async () => CAPACITY } } as unknown as Host;
+
+/** What a buffering proxy does to an event stream: the headers come, the lines do not. */
+let bufferStream = false;
+
+const routedFetch: typeof fetch = async (input, init) => {
+  const url = new URL(String(input));
+  if (url.origin !== PANEL) throw new TypeError(`fetch failed: ${url.origin}`);
+  const handler = handlers.get(url.pathname);
+  if (!handler) return new Response("not found", { status: 404 });
+  const res = await handler(new NextRequest(url, init as never), { params: Promise.resolve({}) });
+  if (bufferStream && url.pathname === "/api/runner/channel" && res.ok) {
+    void res.body?.cancel();
+    return new Response(new ReadableStream({ start() {} }), { headers: res.headers });
+  }
+  return res;
+};
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
+  await (await import("@/lib/db/connection")).connectDB();
+  nodes = await import("@/lib/nodes/node.service");
+  outbox = await import("@/lib/nodes/outbox");
+  sessions = await import("@/lib/nodes/sessions");
+  limits = await import("@/lib/nodes/limits");
+  presence = await import("@/lib/nodes/presence");
+  identity = await import("@/lib/nodes/identity");
+  NodeModel = (await import("@/lib/db/models/node")).NodeModel;
+  PanelIdentityModel = (await import("@/lib/db/models/panel-identity")).PanelIdentityModel;
+  runner = await import("@/host/runner/runner");
+  enrollment = await import("@/host/runner/enroll");
+  runnerState = await import("@/host/runner/state");
+  orders = await import("@/host/runner/orders");
+
+  for (const [route, file] of [
+    ["/api/runner/enroll", "enroll"],
+    ["/api/runner/session/challenge", "session/challenge"],
+    ["/api/runner/session", "session"],
+    ["/api/runner/channel", "channel"],
+    ["/api/runner/orders", "orders"],
+    ["/api/runner/heartbeat", "heartbeat"],
+    ["/api/runner/answer", "answer"],
+    ["/api/runner/events", "events"],
+  ] as const) {
+    handlers.set(route, (await import(`@/app/api/runner/${file}/route`)).POST as Handler);
+  }
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+let stateDir: string;
+let stop: AbortController;
+let logs: string[];
+
+beforeEach(async () => {
+  await NodeModel.deleteMany({});
+  limits.resetRateLimits();
+  sessions.resetSessions();
+  outbox.dropAll();
+  presence.forgetAll();
+  bufferStream = false;
+  stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-"));
+  stop = new AbortController();
+  logs = [];
+});
+
+afterEach(async () => {
+  stop.abort();
+  await new Promise((r) => setTimeout(r, 50));
+  presence.forgetAll();
+  outbox.dropAll();
+  await rm(stateDir, { recursive: true, force: true });
+});
+
+const TIMING = {
+  heartbeatMs: 200,
+  renewMs: 1_000,
+  firstLineMs: 300,
+  readTimeoutMs: 2_000,
+  backoffMinMs: 50,
+  backoffMaxMs: 200,
+  refusedWaitMs: 200,
+};
+
+async function enrolled(name = "node-a") {
+  const { token, nodeId } = await nodes.addNode(name, admin);
+  await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
+  return nodeId;
+}
+
+function start() {
+  void runner.runRunner({
+    stateDir,
+    host,
+    fetch: routedFetch,
+    signal: stop.signal,
+    timing: TIMING,
+    log: (line) => logs.push(line),
+  });
+}
+
+async function until<T>(check: () => Promise<T | undefined | false> | T | undefined | false, ms = 8_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`Timed out. Runner said:\n${logs.join("\n")}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+describe("enrolling", () => {
+  it("pins the panel's key and keeps its own key to itself", async () => {
+    const nodeId = await enrolled();
+    const state = await runnerState.loadState(stateDir);
+    const panel = await identity.getPanelIdentity();
+    expect(state).toMatchObject({ nodeId, nodeName: "node-a", panelUrl: PANEL, panelPublicKey: panel.publicKey, highestGeneration: 1 });
+
+    const stored = await readFile(path.join(stateDir, "state.json"), "utf-8");
+    expect(stored).not.toContain("PRIVATE KEY");
+    if (process.platform !== "win32") {
+      expect((await stat(path.join(stateDir, "runner-key.pem"))).mode & 0o777).toBe(0o600);
+    }
+    const node = await NodeModel.findById(nodeId).lean();
+    expect(node?.publicKey).toBe(runnerState.publicKeyOfState(await runnerState.loadKey(stateDir)));
+  });
+
+  it("refuses to enroll twice, and to enroll with a panel that is not https", async () => {
+    await enrolled();
+    const { token } = await nodes.addNode("node-b", admin);
+    await expect(enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch })).rejects.toThrow(
+      /enrolled already/i,
+    );
+    const other = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-"));
+    await expect(
+      enrollment.enroll({ panelUrl: "http://panel.test", token, stateDir: other, fetch: routedFetch }),
+    ).rejects.toThrow(/https/i);
+    await rm(other, { recursive: true, force: true });
+  });
+});
+
+describe("running", () => {
+  it("connects, answers the panel's orders, and the node shows its capacity", async () => {
+    const nodeId = await enrolled();
+    start();
+    const capacity = await until(async () => (await NodeModel.findById(nodeId).lean())?.capacity);
+    expect(capacity).toEqual(CAPACITY);
+    await expect(outbox.sendOrder(nodeId, "node.version", {})).resolves.toMatchObject({
+      version: expect.stringMatching(/^\d+\.\d+\.\d+/),
+    });
+    expect(presence.isOnline(nodeId)).toBe(true);
+  });
+
+  it("falls back to long polling when the stream's lines do not come through", async () => {
+    bufferStream = true;
+    const nodeId = await enrolled();
+    start();
+    await until(() => logs.some((l) => /long polling/i.test(l)));
+    await expect(outbox.sendOrder(nodeId, "node.capacity", {})).resolves.toEqual(CAPACITY);
+  });
+
+  it("reconnects on its own after the panel restarted", async () => {
+    const nodeId = await enrolled();
+    start();
+    await until(async () => (await NodeModel.findById(nodeId).lean())?.capacity);
+
+    // A restart loses every session and connection the panel held.
+    sessions.resetSessions();
+    outbox.dropAll();
+    presence.forgetAll();
+
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 8_000)).resolves.toBeTruthy();
+  });
+
+  it("is cut off when the node is revoked, and stays out", async () => {
+    const nodeId = await enrolled();
+    start();
+    await until(async () => (await NodeModel.findById(nodeId).lean())?.capacity);
+
+    await nodes.revokeNode(nodeId, admin);
+    await until(() => logs.some((l) => /refuses this node/i.test(l)));
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/in time/);
+  });
+
+  it("refuses a panel whose generation is lower than one it has seen", async () => {
+    const nodeId = await enrolled();
+    const state = (await runnerState.loadState(stateDir))!;
+    await runnerState.saveState(stateDir, { ...state, highestGeneration: 5 });
+    start();
+    await until(() => logs.some((l) => /generation 1 is lower than 5/i.test(l)));
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/in time/);
+    expect((await runnerState.loadState(stateDir))?.highestGeneration).toBe(5);
+  });
+
+  it("takes a higher generation and keeps it", async () => {
+    const nodeId = await enrolled();
+    await PanelIdentityModel.updateOne({}, { generation: 3 });
+    identity.forgetPanelIdentity();
+    start();
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 8_000)).resolves.toBeTruthy();
+    expect((await runnerState.loadState(stateDir))?.highestGeneration).toBe(3);
+    await PanelIdentityModel.updateOne({}, { generation: 1 });
+    identity.forgetPanelIdentity();
+  });
+});
+
+describe("an order as the runner sees it", () => {
+  const panel = generateKeyPair();
+  const NODE = "65f0000000000000000000a1";
+  let calls = 0;
+  const counting = {
+    system: {
+      capacity: async () => {
+        calls++;
+        return CAPACITY;
+      },
+    },
+  } as unknown as Host;
+  const make = () =>
+    new orders.OrderHandler({ nodeId: NODE, panelPublicKey: panel.publicKey, highestGeneration: () => 2, host: counting });
+  const order = (over: Record<string, unknown> = {}) => ({
+    id: 10,
+    type: "node.capacity",
+    args: {},
+    nodeId: NODE,
+    generation: 2,
+    issuedAt: Date.now(),
+    ...over,
+  });
+
+  it("is carried out once, however often it comes", async () => {
+    calls = 0;
+    const handler = make();
+    const envelope = signOrder(panel.privateKeyPem, order());
+    const first = await handler.handle(envelope);
+    const again = await handler.handle(envelope);
+    expect(first).toEqual({ orderId: 10, ok: true, result: CAPACITY });
+    expect(again).toEqual(first);
+    expect(calls).toBe(1);
+  });
+
+  it.each([
+    ["signed by another key", () => signOrder(generateKeyPair().privateKeyPem, order())],
+    ["for another node", () => signOrder(panel.privateKeyPem, order({ nodeId: "65f0000000000000000000b2" }))],
+    ["of a lower generation", () => signOrder(panel.privateKeyPem, order({ generation: 1 }))],
+  ])("is not carried out when %s", async (_what, envelope) => {
+    calls = 0;
+    expect(await make().handle(envelope())).toBeNull();
+    expect(calls).toBe(0);
+  });
+
+  it("is answered with a refusal when it is not on the list", async () => {
+    const answer = await make().handle(signOrder(panel.privateKeyPem, order({ type: "docker.exec", args: { cmd: "id" } })));
+    expect(answer).toMatchObject({ orderId: 10, ok: false, error: { code: "UNKNOWN_ORDER" } });
+  });
+});
+
+describe("a new panel address", () => {
+  it("is taken only when the pinned key signed it", async () => {
+    const panel = generateKeyPair();
+    const state = {
+      nodeId: "65f0000000000000000000a1",
+      nodeName: "n",
+      panelUrl: PANEL,
+      panelPublicKey: panel.publicKey,
+      panelId: "x",
+      highestGeneration: 2,
+      enrolledAt: new Date().toISOString(),
+    };
+    const signed = signAnnouncement(panel.privateKeyPem, { url: "https://new.panel.test", generation: 2, issuedAt: 1 });
+    expect(runner.followAddress(state, signed).panelUrl).toBe("https://new.panel.test");
+
+    const forged = signAnnouncement(generateKeyPair().privateKeyPem, { url: "https://evil.test", generation: 9, issuedAt: 1 });
+    expect(() => runner.followAddress(state, forged)).toThrow(/signature/i);
+
+    const older = signAnnouncement(panel.privateKeyPem, { url: "https://old.panel.test", generation: 1, issuedAt: 1 });
+    expect(() => runner.followAddress(state, older)).toThrow(/generation/i);
+  });
+});
