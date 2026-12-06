@@ -10,12 +10,21 @@ import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
 import { ServerModel } from "@/lib/db/models/server";
 import { createBackup as createSyncBackup, assertBackupQuota } from "@/lib/services/backup.service";
 import { uploadBackupToShare, isPaperviewReady } from "@/lib/services/paperview.service";
-import { backupLocation, hostFor, localBackupDir, localBackupPath, serverRef } from "@/lib/hosts";
+import {
+  backupLocation,
+  hostFor,
+  isLocalHost,
+  localBackupDir,
+  localBackupPath,
+  recordPath,
+  serverRef,
+} from "@/lib/hosts";
 import { logAction } from "@/lib/services/project.service";
 import { dispatchBackupJob } from "@/lib/workers/backup-runner";
 import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
-import { assertBackupsHere } from "@/lib/nodes/server-guards";
+import { assertHostReachable } from "@/lib/nodes/server-guards";
+import { needsCopy, restoreSource } from "@/lib/services/backup-copy";
 import { isInsideDir } from "@/lib/utils/backup-paths";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
@@ -58,11 +67,14 @@ export async function createBackupWithStrategy(
 ): Promise<IBackup> {
   await connectDB();
   const where = await ServerModel.findById(serverId).select("host").lean();
-  if (where) assertBackupsHere(where);
+  // A node's runner makes its backups, whatever modules the panel has: the
+  // async-backups module works on the panel's machine only.
+  const onNode = !!where && !isLocalHost(where);
+  if (where && onNode) assertHostReachable(where);
 
   const caps = await getBackupCapabilities();
 
-  if (caps.async) {
+  if (caps.async && !onNode) {
     return createAsyncBackup(serverId, components, actorId, caps.sharing, opts.bypassStateGuard);
   }
 
@@ -85,6 +97,8 @@ async function createAsyncBackup(
 
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
+  // The module reaches the panel's machine only.
+  if (!isLocalHost(server)) throw badRequest("The async-backups module makes backups only of servers on this machine");
 
   // Only allow backup from stable states — reject transitional ones.
   if (!bypassStateGuard && server.status !== "stopped" && server.status !== "running") {
@@ -446,7 +460,8 @@ async function createBackupViaWorker(
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const safeName = server.name.replace(/[^a-zA-Z0-9_-]/g, "_");
   const filename = `${ts}-${safeName}.tar.gz`;
-  const filePath = localBackupPath(`${serverId}/${filename}`);
+  // On a node: where the archive is in the node's backup folder.
+  const filePath = recordPath(server.host, `${serverId}/${filename}`);
 
   // Atomically claim the per-server backup slot (see unique partial index on BackupModel).
   let backup: IBackup;
@@ -460,6 +475,7 @@ async function createBackupViaWorker(
       components,
       status: "in_progress",
       strategy: "sync",
+      ...(isLocalHost(server) ? {} : { host: server.host }),
       saveOffIssued: false,
       createdBy: actorId,
     });
@@ -549,11 +565,11 @@ export async function restoreBackupViaWorker(
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
 
-  // An archive is unpacked on the host it is on.
-  if (hostFor(backup) !== hostFor(found)) {
-    throw badRequest("The backup is on another host than the server");
-  }
-  const location = backupLocation(backup);
+  // An archive is unpacked on the server's host; one kept elsewhere is copied
+  // there first, in the job. Neither host may be away.
+  assertHostReachable(found);
+  const source = restoreSource(backup, found);
+  const where = needsCopy(source, found) ? { from: source } : { location: source.location };
 
   // Nothing starts the server until the job has ended; the runner gives the
   // claim back (see backup-runner).
@@ -574,7 +590,7 @@ export async function restoreBackupViaWorker(
 
   dispatchBackupJob(job._id.toString(), "backup:restore", {
     server: serverRef(server),
-    location,
+    ...where,
     components,
     ...(server.host ? { host: server.host } : {}),
   }).catch((err) => {

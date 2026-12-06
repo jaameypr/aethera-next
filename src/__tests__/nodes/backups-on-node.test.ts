@@ -36,6 +36,12 @@ let hosts: typeof import("@/lib/hosts");
 let runner: typeof import("@/host/runner/runner");
 let enrollment: typeof import("@/host/runner/enroll");
 let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
+let BackupModel: typeof import("@/lib/db/models/backup").BackupModel;
+let AsyncJobModel: typeof import("@/lib/db/models/async-job").AsyncJobModel;
+let InstalledModuleModel: typeof import("@/lib/db/models/installed-module").InstalledModuleModel;
+let strategy: typeof import("@/lib/services/backup-strategy.service");
+let backupService: typeof import("@/lib/services/backup.service");
 
 type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
 const handlers = new Map<string, Handler>();
@@ -49,6 +55,8 @@ interface Cut {
 }
 let cuts: Cut[] = [];
 let pieces: string[] = [];
+/** Called as a piece request comes, before it is answered. */
+let onPiece: ((method: "GET" | "PUT", index: number) => Promise<void> | void) | null = null;
 
 const routedFetch: typeof fetch = async (input, init) => {
   const url = new URL(String(input));
@@ -58,6 +66,7 @@ const routedFetch: typeof fetch = async (input, init) => {
     const method = (init?.method ?? "GET") as "GET" | "PUT";
     const [, id, index] = bulkPath;
     pieces.push(`${method} ${index}`);
+    await onPiece?.(method, Number(index));
     const at = cuts.findIndex((c) => c.method === method && c.index === Number(index));
     if (at >= 0) {
       cuts.splice(at, 1);
@@ -100,6 +109,12 @@ beforeAll(async () => {
   runner = await import("@/host/runner/runner");
   enrollment = await import("@/host/runner/enroll");
   NodeModel = (await import("@/lib/db/models/node")).NodeModel;
+  ServerModel = (await import("@/lib/db/models/server")).ServerModel;
+  BackupModel = (await import("@/lib/db/models/backup")).BackupModel;
+  AsyncJobModel = (await import("@/lib/db/models/async-job")).AsyncJobModel;
+  InstalledModuleModel = (await import("@/lib/db/models/installed-module")).InstalledModuleModel;
+  strategy = await import("@/lib/services/backup-strategy.service");
+  backupService = await import("@/lib/services/backup.service");
   const { ProjectModel } = await import("@/lib/db/models/project");
   await ProjectModel.create({ name: "Proj", key: "proj", owner: OWNER, members: [] });
 
@@ -183,7 +198,7 @@ function nodeHost(data: string): Host {
   return guardHost({ ...local, ports: { check: async () => ({ status: "free" }) } });
 }
 
-async function nodeRunning(name = "node-a"): Promise<Running> {
+async function nodeRunning(name = "node-a", tamper: (host: Host) => Host = (h) => h): Promise<Running> {
   const { token, nodeId } = await nodes.addNode(name, OWNER);
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
@@ -193,7 +208,7 @@ async function nodeRunning(name = "node-a"): Promise<Running> {
   running.push(r);
   void runner.runRunner({
     stateDir,
-    host: nodeHost(data),
+    host: tamper(nodeHost(data)),
     fetch: routedFetch,
     signal: r.stop.signal,
     timing: TIMING,
@@ -272,6 +287,7 @@ beforeEach(async () => {
   transfer.forgetTransfers();
   cuts = [];
   pieces = [];
+  onPiece = null;
 });
 
 afterEach(async () => {
@@ -410,4 +426,310 @@ describe("a node's host, for backups", () => {
     for (const call of calls) await expect(call).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
     expect(bulk.transferCount(r.nodeId)).toBe(0);
   });
+});
+
+// ---------------------------------------------------------------------------
+// The panel's backups of node servers: the services the routes call
+// ---------------------------------------------------------------------------
+
+const ZERO = "000000000000000000000000";
+
+/** A server record on a node (or on the panel's machine, `r` null), with these files in its folder. */
+async function serverRecord(r: Running | null, files: Record<string, string> = {}) {
+  const identifier = `mc${++counter}`;
+  const dir = r
+    ? path.join(r.data, "servers", `proj-${identifier}`)
+    : path.join(process.env.AETHERA_DATA_DIR!, `proj-${identifier}`);
+  await mkdir(dir, { recursive: true });
+  for (const [file, content] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await writeFile(path.join(dir, file), content);
+  }
+  const server = await ServerModel.create({
+    name: `Server ${counter}`,
+    projectKey: "proj",
+    identifier,
+    runtime: "minecraft",
+    image: "itzg/minecraft-server",
+    tag: "stable",
+    port: 29000 + counter,
+    memory: 1024,
+    status: "stopped",
+    ...(r ? { host: r.nodeId } : {}),
+  });
+  return { server, id: server._id.toString(), dir };
+}
+
+async function jobEnded(jobId: string) {
+  return until(async () => {
+    const job = await AsyncJobModel.findById(jobId).lean();
+    return job && (job.status === "done" || job.status === "error") ? job : null;
+  }, 30_000);
+}
+
+async function backupEnded(backupId: string) {
+  return until(async () => {
+    const backup = await BackupModel.findById(backupId).lean();
+    return backup && (backup.status === "completed" || backup.status === "failed") ? backup : null;
+  }, 30_000);
+}
+
+/** A backup of a server on its host, made the way the page makes one. */
+async function madeBackup(serverId: string) {
+  const started = await strategy.createBackupWithStrategy(serverId, ["world", "config"], OWNER);
+  return backupEnded(started._id.toString());
+}
+
+async function restored(backupId: string, serverId: string) {
+  const job = await strategy.restoreBackupViaWorker(backupId, serverId, ["world"], OWNER);
+  return jobEnded(job._id.toString());
+}
+
+describe("a backup of a node server, as the panel makes it", () => {
+  afterEach(async () => {
+    await BackupModel.deleteMany({});
+    await ServerModel.deleteMany({});
+    await AsyncJobModel.deleteMany({});
+    await InstalledModuleModel.deleteMany({});
+  });
+
+  it("is made by the runner and kept on the node, with the node in its record", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+
+    const backup = await madeBackup(id);
+
+    expect(backup.status).toBe("completed");
+    expect(backup.host).toBe(r.nodeId);
+    expect(backup.path).toBe(`${id}/${backup.filename}`);
+    const onNode = await stat(path.join(r.backups, id, backup.filename));
+    expect(backup.size).toBe(onNode.size);
+    expect(await filesIn(panelBackups)).toEqual([]);
+  }, 60_000);
+
+  it("does not go through the async-backups module, which is installed", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    await InstalledModuleModel.create({
+      moduleId: "async-backups",
+      name: "Async backups",
+      version: "1.0.0",
+      type: "docker",
+      status: "running",
+      internalUrl: "http://async-backups.test",
+      config: [],
+      installedBy: OWNER,
+    } as never);
+    const asked: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      asked.push(String(input));
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      expect((await strategy.getBackupCapabilities()).async).toBe(true);
+      const backup = await madeBackup(id);
+      expect(backup.status).toBe("completed");
+      expect(backup.strategy).toBe("sync");
+      expect(asked.filter((url) => url.startsWith("http://async-backups.test"))).toEqual([]);
+      await stat(path.join(r.backups, id, backup.filename));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }, 60_000);
+
+  it("is refused at once while the node is away, and no record is made", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    r.stop.abort();
+    presence.forget(r.nodeId);
+
+    await expect(strategy.createBackupWithStrategy(id, ["world"], OWNER)).rejects.toMatchObject({
+      code: "HOST_UNREACHABLE",
+    });
+    expect(await BackupModel.countDocuments({ serverId: id })).toBe(0);
+  });
+
+  it("fails when the runner reports another archive than it was asked for", async () => {
+    const r = await nodeRunning("node-a", (host) => ({
+      ...host,
+      backups: {
+        ...host.backups,
+        runJob: async (job, sink) => {
+          const result = await host.backups.runJob(job, sink);
+          return result.type === "backup:create" ? { ...result, location: `${ZERO}/someone-else.tar.gz` } : result;
+        },
+      },
+    }));
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+
+    const backup = await madeBackup(id);
+
+    expect(backup.status).toBe("failed");
+    expect(backup.path).toBe(`${id}/${backup.filename}`);
+    expect(backup.errorMessage).toMatch(/another archive/);
+    // What it made under the name it was given is removed again.
+    expect(await filesIn(path.join(r.backups, id))).toEqual([]);
+  }, 60_000);
+
+  it("is described and deleted on the node", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": "level", "server.properties": "x" });
+    const backup = await madeBackup(id);
+
+    const described = await backupService.describeBackupComponents(backup._id.toString());
+    expect(described.components.world).toEqual(["world/level.dat"]);
+
+    expect(await backupService.deleteBackup(backup._id.toString())).toEqual({ fileLeftInPlace: false });
+    expect(await BackupModel.findById(backup._id)).toBeNull();
+    await expect(stat(path.join(r.backups, id, backup.filename))).rejects.toThrow();
+  }, 60_000);
+
+  it("stays listed while its node is away, and is not deleted then", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    const backup = await madeBackup(id);
+    r.stop.abort();
+    presence.forget(r.nodeId);
+
+    expect((await backupService.listBackups(id)).map((b) => b._id.toString())).toEqual([backup._id.toString()]);
+    await expect(backupService.deleteBackup(backup._id.toString())).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(backupService.describeBackupComponents(backup._id.toString())).rejects.toMatchObject({
+      code: "HOST_UNREACHABLE",
+    });
+    expect(await BackupModel.findById(backup._id)).not.toBeNull();
+    await stat(path.join(r.backups, id, backup.filename));
+  }, 60_000);
+
+  it("loses its record, not its file, when its node was revoked", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    const backup = await madeBackup(id);
+    await nodes.revokeNode(r.nodeId, OWNER);
+
+    expect(await backupService.deleteBackup(backup._id.toString())).toEqual({ fileLeftInPlace: true });
+    expect(await BackupModel.findById(backup._id)).toBeNull();
+    await stat(path.join(r.backups, id, backup.filename));
+  }, 60_000);
+});
+
+describe("a restore with a node", () => {
+  afterEach(async () => {
+    await BackupModel.deleteMany({});
+    await ServerModel.deleteMany({});
+    await AsyncJobModel.deleteMany({});
+  });
+
+  it("restores a node's backup into its server on the node", async () => {
+    const r = await nodeRunning();
+    const { id, dir } = await serverRecord(r, { "world/level.dat": "made" });
+    const backup = await madeBackup(id);
+    await writeFile(path.join(dir, "world", "level.dat"), "changed");
+
+    const job = await restored(backup._id.toString(), id);
+
+    expect(job.status).toBe("done");
+    expect(await readFile(path.join(dir, "world", "level.dat"), "utf-8")).toBe("made");
+    expect(pieces).toEqual([]);
+    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
+
+  it("restores a node's backup into a server on the panel's machine", async () => {
+    const r = await nodeRunning();
+    const onNode = await serverRecord(r, { "world/level.dat": "from the node" });
+    const local = await serverRecord(null, { "world/level.dat": "local" });
+    const backup = await madeBackup(onNode.id);
+
+    const job = await restored(backup._id.toString(), local.id);
+
+    expect(job.status).toBe("done");
+    expect(await readFile(path.join(local.dir, "world", "level.dat"), "utf-8")).toBe("from the node");
+    // The copy it was restored from is gone again.
+    expect(await filesIn(path.join(panelBackups, "restores"))).toEqual([]);
+  }, 60_000);
+
+  it("restores a backup of the panel's machine into a server on a node", async () => {
+    const r = await nodeRunning();
+    const local = await serverRecord(null, { "world/level.dat": "from the panel" });
+    const onNode = await serverRecord(r, { "world/level.dat": "node" });
+    const backup = await madeBackup(local.id);
+    expect(backup.host).toBeUndefined();
+
+    const job = await restored(backup._id.toString(), onNode.id);
+
+    expect(job.status).toBe("done");
+    expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("from the panel");
+    expect(await filesIn(path.join(r.backups, "restores"))).toEqual([]);
+  }, 60_000);
+
+  it("restores a backup of one node into a server on another", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const onA = await serverRecord(a, { "world/level.dat": "from a" });
+    const onB = await serverRecord(b, { "world/level.dat": "b" });
+    const backup = await madeBackup(onA.id);
+
+    const job = await restored(backup._id.toString(), onB.id);
+
+    expect(job.status).toBe("done");
+    expect(await readFile(path.join(onB.dir, "world", "level.dat"), "utf-8")).toBe("from a");
+  }, 60_000);
+
+  it("restores an imported archive into a server on a node", async () => {
+    const r = await nodeRunning();
+    const onNode = await serverRecord(r, { "world/level.dat": "node" });
+    const file = path.join(panelBackups, "imports", "imported.tar.gz");
+    await writeTarGz(file, { "world/level.dat": "imported", "../outside.txt": "no" });
+    const imported = await BackupModel.create({
+      serverId: ZERO,
+      name: "imported",
+      filename: "imported.tar.gz",
+      path: file,
+      size: (await stat(file)).size,
+      components: ["world"],
+      status: "completed",
+      strategy: "import",
+      createdBy: OWNER,
+    });
+
+    const job = await restored(imported._id.toString(), onNode.id);
+
+    expect(job.status).toBe("done");
+    expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("imported");
+    expect(await readdir(path.join(r.data, "servers"))).not.toContain("outside.txt");
+    expect(await readdir(r.data)).not.toContain("outside.txt");
+  }, 60_000);
+
+  it("is refused at once while the node the backup is on is away", async () => {
+    const r = await nodeRunning();
+    const onNode = await serverRecord(r, { "world/level.dat": "x" });
+    const local = await serverRecord(null);
+    const backup = await madeBackup(onNode.id);
+    r.stop.abort();
+    presence.forget(r.nodeId);
+
+    await expect(strategy.restoreBackupViaWorker(backup._id.toString(), local.id, ["world"], OWNER)).rejects.toMatchObject({
+      code: "HOST_UNREACHABLE",
+    });
+    expect((await ServerModel.findById(local.id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
+
+  it("fails, and gives the server free, when the target node is revoked during the copy", async () => {
+    const r = await nodeRunning();
+    const local = await serverRecord(null, { "world/level.dat": randomBytes(12 * MiB).toString("base64") });
+    const onNode = await serverRecord(r, { "world/level.dat": "node" });
+    const backup = await madeBackup(local.id);
+    onPiece = async (method, index) => {
+      if (method === "GET" && index === 1) {
+        onPiece = null;
+        await nodes.revokeNode(r.nodeId, OWNER);
+      }
+    };
+
+    const job = await restored(backup._id.toString(), onNode.id);
+
+    expect(job.status).toBe("error");
+    expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("node");
+    expect((await ServerModel.findById(onNode.id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
 });

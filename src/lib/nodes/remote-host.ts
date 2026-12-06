@@ -52,6 +52,8 @@ import { receiveForOrder, sendForOrder, type TransferPurpose } from "./transfer"
 
 export const NODE_UNREACHABLE_MESSAGE = "The node this server is on cannot be reached right now";
 const NOT_YET = "This is not available for a server on a node yet";
+/** How long the progress of a job is still taken after its answer came. */
+const JOB_STREAM_GRACE_MS = 5_000;
 const IMPORTS_HERE = "Imported archives are kept on the panel's machine, not on a node";
 const READ_WHOLE = "An archive on a node is read as a whole, not in pieces";
 /** A server's folder of archives: "<server id>/…". */
@@ -415,14 +417,20 @@ export function createRemoteHost(nodeId: string): Host {
         const args = jobArgs(job);
         if (!isOnline(nodeId)) throw unreachable();
         // How far it is comes on a stream of its own; the answer is the result.
+        // What the runner pushed last may come just after its answer: the
+        // stream is let go of when the runner ends it, or a little later.
+        let ended = () => {};
+        const over = new Promise<void>((resolve) => (ended = resolve));
         const stream = openStream(nodeId, {
           progress: (p) => sink?.onProgress(p),
-          end: () => {},
+          end: () => ended(),
         });
         try {
           return await call<BackupJobResult>("backups.runJob", { job: args, stream });
         } finally {
-          closeStream(stream);
+          const late = setTimeout(() => closeStream(stream), JOB_STREAM_GRACE_MS);
+          late.unref?.();
+          void over.then(() => clearTimeout(late));
         }
       },
     },

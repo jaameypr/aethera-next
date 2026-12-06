@@ -8,14 +8,15 @@ import { logAction } from "@/lib/services/project.service";
 import { ServerModel } from "@/lib/db/models/server";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
-import { hostFor, localBackupPath } from "@/lib/hosts";
+import { hostFor, localBackupPath, recordPath, type BackupPlace } from "@/lib/hosts";
+import { copyForRestore } from "@/lib/services/backup-copy";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 import {
   assertContainerStopped,
   releaseAllRestores,
   releaseRestore,
 } from "@/lib/services/server-restore";
-import type { BackupJob, BackupJobResult } from "@/host/types";
+import type { BackupJob, BackupJobResult, BackupProgress } from "@/host/types";
 
 // ---------------------------------------------------------------------------
 // Backup jobs run on the host of the server or archive they are about, in a
@@ -42,7 +43,9 @@ function messageOf(err: unknown): string {
  *
  * `workerPayload` is what the host needs to know: the server and the archive
  * as the host names them, never a path on its disk. `host` in it says which
- * host; without it the job runs on the local one.
+ * host; without it the job runs on the local one. A restore whose archive is
+ * on another host names it as `from` (its host and place there) instead of a
+ * `location`: the archive is copied to the server's host first.
  */
 export async function dispatchBackupJob(
   jobId: string,
@@ -73,8 +76,9 @@ async function runJob(
   let failure: string | null = null;
 
   try {
-    const { host: hostId, ...fields } = workerPayload;
-    const host = hostFor({ host: typeof hostId === "string" ? hostId : undefined });
+    const { host: hostId, from, ...fields } = workerPayload;
+    const targetId = typeof hostId === "string" ? hostId : undefined;
+    const host = hostFor({ host: targetId });
 
     // A restore writes into the folder the game uses: not while its container
     // runs (it may have been started from outside the panel since).
@@ -89,15 +93,28 @@ async function runJob(
     // One write after the other, so that the last word on the job is the last
     // one written.
     let writes: Promise<unknown> = Promise.resolve();
-    const result = await host.backups.runJob({ type, ...fields } as BackupJob, {
-      onProgress({ percent, message }) {
-        writes = writes
-          .then(() =>
-            AsyncJobModel.updateOne({ _id: jobId, status: "running" }, { progress: percent, message }),
-          )
-          .catch(() => {});
-      },
-    });
+    const progress = ({ percent, message }: BackupProgress) => {
+      writes = writes
+        .then(() => AsyncJobModel.updateOne({ _id: jobId, status: "running" }, { progress: percent, message }))
+        .catch(() => {});
+    };
+
+    let result: BackupJobResult;
+    if (type === "backup:restore" && from) {
+      // The first half of the way is the copy, the second the restore.
+      const copy = await copyForRestore(from as BackupPlace, targetId, (percent) =>
+        progress({ percent: Math.floor(percent / 2), message: COPYING }),
+      );
+      try {
+        result = await host.backups.runJob({ type, ...fields, location: copy.location } as BackupJob, {
+          onProgress: (p) => progress({ percent: 50 + Math.floor(p.percent / 2), message: p.message }),
+        });
+      } finally {
+        await copy.remove();
+      }
+    } else {
+      result = await host.backups.runJob({ type, ...fields } as BackupJob, { onProgress: progress });
+    }
     await writes;
 
     await recordResult(jobId, result);
@@ -143,6 +160,8 @@ async function removePartialArchive(workerPayload: Record<string, unknown>): Pro
   }
 }
 
+const COPYING = "Copying the backup to the server's host…";
+
 function restoredServerId(workerPayload: Record<string, unknown>): string {
   return String((workerPayload.server as { id?: unknown } | undefined)?.id);
 }
@@ -155,9 +174,15 @@ async function recordResult(jobId: string, result: BackupJobResult): Promise<voi
 
   if (result.type === "backup:create") {
     const backupId = String(meta.backupId);
+    // The host names the archive it made: it must be the one it was asked for.
+    const server = meta.server as { id?: unknown } | undefined;
+    if (result.location !== `${String(server?.id)}/${String(meta.filename)}`) {
+      throw new Error("The host reported another archive than it was asked for");
+    }
+    const hostId = typeof meta.host === "string" ? meta.host : undefined;
     await BackupModel.findByIdAndUpdate(backupId, {
       status: "completed",
-      path: localBackupPath(result.location),
+      path: recordPath(hostId, result.location),
       size: sizeOf(result.size),
     });
     jobResult = { backupId };
