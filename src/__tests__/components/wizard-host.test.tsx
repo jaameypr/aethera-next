@@ -18,7 +18,19 @@ vi.mock("framer-motion", () => ({
   AnimatePresence: ({ children }: { children: ReactNode }) => <>{children}</>,
   motion: new Proxy({}, { get: () => ({ children }: { children: ReactNode }) => <div>{children}</div> }),
 }));
-vi.mock("@/components/backups/backup-selector", () => ({ BackupSelector: () => <div data-testid="backup-selector" /> }));
+vi.mock("@/components/backups/backup-selector", () => ({
+  BackupSelector: ({ onSelectionChange }: { onSelectionChange: (selection: unknown) => void }) => (
+    <button
+      type="button"
+      data-testid="backup-selector"
+      onClick={() =>
+        onSelectionChange({ backupId: "b1", backupName: "old", components: ["config"], availableComponents: ["config"] })
+      }
+    >
+      pick backup
+    </button>
+  ),
+}));
 vi.mock("@/components/ui/dialog", () => ({
   Dialog: ({ open, children }: { open?: boolean; children: ReactNode }) => (open ? <>{children}</> : null),
   DialogContent: ({ children }: { children: ReactNode }) => <div role="dialog">{children}</div>,
@@ -87,7 +99,7 @@ describe("the server wizard", () => {
     expect(actions.createServerAction.mock.calls[0][0]).toMatchObject({ projectKey: "proj", input: { name: "Survival", host: NODE } });
   });
 
-  it("keeps a node chosen for a world to import, and offers no world backup there", async () => {
+  it("keeps a node chosen for a world to import, and offers a world from a backup there too", async () => {
     render(<CreateServerWizard projectKey="proj" />);
     next();
     fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
@@ -98,7 +110,8 @@ describe("the server wizard", () => {
     next();
     const importWorld = screen.getByRole("button", { name: "Import" }) as HTMLButtonElement;
     expect(importWorld.disabled).toBe(false);
-    expect((screen.getByRole("button", { name: "Backup" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Backup" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/cannot be restored on a node/)).toBeNull();
     fireEvent.click(importWorld);
     expect(screen.getByRole("button", { name: "Import" }).getAttribute("aria-pressed")).toBe("true");
     const input = document.querySelector('input[type="file"][accept=".zip"]') as HTMLInputElement;
@@ -111,6 +124,37 @@ describe("the server wizard", () => {
       await waitFor(() => expect(actions.createServerAction).toHaveBeenCalledTimes(1));
       expect(actions.createServerAction.mock.calls[0][0].input).toMatchObject({ host: NODE });
       await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/servers/s1/files/world.zip", expect.anything()));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the node chosen for a server made from a backup, and restores the backup into it", async () => {
+    render(<CreateServerWizard projectKey="proj" />);
+    next();
+    fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+    fireEvent.click(screen.getByTestId("backup-selector"));
+    next();
+    next();
+    const choices = await screen.findAllByTestId("host-choice");
+    expect((choices[1] as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/can go only to this machine/)).toBeNull();
+    fireEvent.click(choices[1]);
+    await waitFor(() => expect(screen.getAllByTestId("host-choice")[1].getAttribute("aria-checked")).toBe("true"));
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      next();
+      next();
+      fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+      await waitFor(() => expect(actions.createServerAction).toHaveBeenCalledTimes(1));
+      expect(actions.createServerAction.mock.calls[0][0].input).toMatchObject({ host: NODE });
+      await waitFor(() =>
+        expect(fetchMock).toHaveBeenCalledWith(
+          "/api/backups/b1/restore-to/s1",
+          expect.objectContaining({ method: "POST", body: JSON.stringify({ components: ["config"] }) }),
+        ),
+      );
     } finally {
       vi.unstubAllGlobals();
     }
@@ -148,7 +192,7 @@ describe("the server wizard", () => {
 });
 
 describe("claiming a blueprint that names a node", () => {
-  it("offers an uploaded modpack file and an imported world, no backup, and shows the node it goes to", async () => {
+  it("offers an uploaded modpack file, an imported world and a backup, and shows the node it goes to", async () => {
     render(
       <BlueprintWizard
         projectKey="proj"
@@ -170,14 +214,14 @@ describe("claiming a blueprint that names a node", () => {
     for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
       if (screen.queryByLabelText(/Server name/i)) {
         fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
-        expect(screen.getByText(/A backup can go only to this machine/)).toBeTruthy();
+        expect(screen.queryByText(/can go only to this machine/)).toBeNull();
+        expect(screen.getByTestId("backup-selector")).toBeTruthy();
       }
-      expect(screen.queryByTestId("backup-selector")).toBeNull();
       const importWorld = screen.queryByRole("button", { name: "Import" });
       if (importWorld) {
         sawWorld = true;
         expect((importWorld as HTMLButtonElement).disabled).toBe(false);
-        expect((screen.getByRole("button", { name: "Backup" }) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole("button", { name: "Backup" }) as HTMLButtonElement).disabled).toBe(false);
       }
       next();
     }
@@ -226,5 +270,74 @@ describe("a world uploaded with the new server", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/servers/s1/files/world.zip", expect.anything()));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("World upload failed: The upload is too large"));
     expect(toast.success).not.toHaveBeenCalledWith("World uploaded!");
+  });
+});
+
+describe("a backup restored into the new server", () => {
+  let states: Record<string, unknown>[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/backups/b1/restore-to/s1" && init?.method === "POST") {
+      return Response.json({ jobId: "j1", status: "pending" }, { status: 202 });
+    }
+    if (url === "/api/jobs/j1") return Response.json(states.length > 1 ? states.shift() : states[0]);
+    return Response.json({});
+  });
+  beforeEach(async () => {
+    (await import("@/components/backups/follow-job")).jobPolling.everyMs = 5;
+    states = [];
+    fetchMock.mockClear();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function createWithBackup(wizard: () => ReactNode) {
+    render(wizard());
+    let picked = false;
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) {
+        fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+      }
+      if (!picked && screen.queryByTestId("backup-selector")) {
+        fireEvent.click(screen.getByTestId("backup-selector"));
+        picked = true;
+      }
+      next();
+    }
+    expect(picked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+  }
+
+  const wizards = [
+    ["the page's wizard", () => <CreateServerWizard projectKey="proj" />],
+    ["the dialog's wizard", () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} />],
+  ] as const;
+
+  it.each(wizards)("in %s is said to be restored only when its job is done, with how far it is until then", async (_where, wizard) => {
+    states = [
+      { status: "running", progress: 40, message: "Unpacking…" },
+      { status: "running", progress: 40, message: "Unpacking…" },
+      { status: "done", progress: 100, message: "Done" },
+    ];
+    await createWithBackup(wizard);
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Backup restored!", expect.anything()));
+    const progress = toast.message.mock.calls.findIndex(([text]) => /40\s?%/.test(String(text)));
+    expect(progress).toBeGreaterThanOrEqual(0);
+    const restored = toast.success.mock.calls.findIndex(([text]) => text === "Backup restored!");
+    expect(toast.message.mock.invocationCallOrder[progress]).toBeLessThan(toast.success.mock.invocationCallOrder[restored]);
+  });
+
+  it.each(wizards)("in %s says why the restore failed, as its job says", async (_where, wizard) => {
+    states = [{ status: "error", progress: 50, error: "The node could not be reached during the restore." }];
+    await createWithBackup(wizard);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Backup restore failed: The node could not be reached during the restore.",
+        expect.anything(),
+      ),
+    );
+    expect(toast.success).not.toHaveBeenCalledWith("Backup restored!", expect.anything());
   });
 });

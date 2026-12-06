@@ -6,6 +6,7 @@ import { createLocalHost } from "../local";
 import { enroll } from "./enroll";
 import { runRunner } from "./runner";
 import { loadKey, stateDir } from "./state";
+import { keepBackupFolderClean } from "./sweep";
 import { RUNNER_VERSION } from "./version";
 
 /**
@@ -50,7 +51,9 @@ export async function main(args: string[]): Promise<number> {
     // list, so no order can make it run another (see guard.ts).
     const allowedImages = parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES);
     if (allowedImages.length) console.log(`[aethera] Images allowed besides itzg/minecraft-server: ${allowedImages.join(", ")}`);
-    await runRunner({ stateDir: stateDir(), host: guardHost(createLocalHost(), { allowedImages }), signal: stop.signal });
+    const host = guardHost(createLocalHost(), { allowedImages });
+    keepBackupFolderClean(host, { signal: stop.signal });
+    await runRunner({ stateDir: stateDir(), host, signal: stop.signal });
     return 0;
   }
   console.error("Usage: aethera-runner enroll --panel <url> | run | version");

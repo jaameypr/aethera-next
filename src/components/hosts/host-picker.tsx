@@ -35,19 +35,17 @@ export function useProjectHosts(projectKey: string, enabled: boolean): HostChoic
 /**
  * Choosing where a server runs: this machine or a node, with what each has.
  * A node that is offline cannot be chosen (unless `allowOffline`: a blueprint
- * names a host for a server made later), nor any node when `localOnly`.
+ * names a host for a server made later).
  */
 export function HostPicker({
   hosts,
   value,
   onChange,
-  localOnly = false,
   allowOffline = false,
 }: {
   hosts: HostChoice[];
   value: string;
   onChange: (hostId: string) => void;
-  localOnly?: boolean;
   allowOffline?: boolean;
 }) {
   const { t } = useLocale();
@@ -56,7 +54,7 @@ export function HostPicker({
       <div role="radiogroup" aria-label={t("servers.hosts.title")} className="grid gap-2">
         {hosts.map((host) => {
           const isLocal = host.id === LOCAL_HOST;
-          const usable = isLocal || ((host.online || allowOffline) && !localOnly);
+          const usable = isLocal || host.online || allowOffline;
           const selected = value === host.id;
           const Icon = isLocal ? Server : ServerCog;
           return (
@@ -98,7 +96,6 @@ export function HostPicker({
           );
         })}
       </div>
-      {localOnly && <p className="text-xs text-muted-foreground">{t("servers.hosts.onlyLocal")}</p>}
     </div>
   );
 }

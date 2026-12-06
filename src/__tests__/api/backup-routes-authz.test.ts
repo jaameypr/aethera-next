@@ -103,7 +103,7 @@ describe("POST /api/backups/[backupId]/share", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ shareUrl: "https://pv/shares/abc", shareId: "abc" });
-    expect(mocks.shareBackup).toHaveBeenCalledWith("b1", false);
+    expect(mocks.shareBackup).toHaveBeenCalledWith("b1", false, "u1");
   });
 });
 

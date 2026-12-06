@@ -1,5 +1,6 @@
 # aethera-runner: the program on a node. Built from the host code into one
-# file (scripts/build-runtime.mjs); the image holds Node and that file.
+# file (scripts/build-runtime.mjs), with the backup worker it starts for a
+# backup job beside it; the image holds Node and those two files.
 
 # ---- Build ----
 # The bundle is plain JavaScript: built once, on the machine that builds,
@@ -14,7 +15,7 @@ COPY scripts ./scripts
 COPY src/host ./src/host
 # The version it reports: the panel's. Empty: the one in package.json.
 ARG AETHERA_RUNTIME_VERSION=
-RUN AETHERA_RUNTIME_VERSION="$AETHERA_RUNTIME_VERSION" node scripts/build-runtime.mjs dist/runtime runner
+RUN AETHERA_RUNTIME_VERSION="$AETHERA_RUNTIME_VERSION" node scripts/build-runtime.mjs dist/runtime runner backup-worker
 
 # ---- Runner ----
 FROM node:20-slim
@@ -24,6 +25,9 @@ LABEL org.opencontainers.image.source="https://github.com/jaameypr/aethera-next"
 ENV NODE_ENV=production
 WORKDIR /opt/aethera-runner
 COPY --from=build /app/dist/runtime/runner.cjs ./runner.cjs
+# The worker that makes and restores the node's backups, as the panel's does.
+COPY --from=build /app/dist/runtime/backup-worker.cjs ./backup-worker.cjs
+ENV AETHERA_WORKER_SCRIPT=/opt/aethera-runner/backup-worker.cjs
 
 # Its private key and what enrollment gave it; a named volume of its own.
 VOLUME ["/var/lib/aethera-runner"]

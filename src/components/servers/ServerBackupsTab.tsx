@@ -24,6 +24,7 @@ import {
   Puzzle,
   Database,
   Upload,
+  Download,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { copyToClipboard } from "@/lib/utils";
@@ -54,6 +55,13 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ImportBackupDialog } from "@/components/backups/import-backup-dialog";
 import { RestoreBackupDialog } from "@/components/backups/restore-backup-dialog";
+import {
+  BackupHostLabel,
+  BackupNodeNote,
+  downloadBackup,
+  nodeHolds,
+  type BackupNode,
+} from "@/components/backups/backup-host";
 
 interface Backup {
   _id: string;
@@ -66,6 +74,8 @@ interface Backup {
   shareUrl?: string;
   errorMessage?: string;
   createdAt: string;
+  /** The node the backup is on; none for this machine. */
+  node?: BackupNode | null;
 }
 
 interface BackupCapabilities {
@@ -137,8 +147,22 @@ type BackupComponentId = "world" | "config" | "mods" | "plugins" | "datapacks";
 
 const ALL_COMPONENT_IDS: BackupComponentId[] = ["world", "config", "mods", "plugins", "datapacks"];
 
-export function ServerBackupsTab({ serverId, serverName }: { serverId: string; serverName: string }) {
+export function ServerBackupsTab({
+  serverId,
+  serverName,
+  node = null,
+  hostReachable = true,
+}: {
+  serverId: string;
+  serverName: string;
+  /** The node the server is on; none for this machine. */
+  node?: { name: string } | null;
+  /** Whether the server's node can be reached now. */
+  hostReachable?: boolean;
+}) {
   const { t } = useLocale();
+  // Nothing is made or restored into the server while its node is away.
+  const hostAway = !!node && !hostReachable;
 
   const BACKUP_COMPONENTS: {
     id: BackupComponentId;
@@ -259,11 +283,24 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
           `/api/servers/${serverId}/backups/${backupId}`,
           { method: "DELETE" },
         );
-        if (!res.ok) throw new Error();
-        toast.success(t("servers.backups.deleted"));
+        const body = (await res.json().catch(() => null)) as {
+          error?: string;
+          fileLeftInPlace?: boolean;
+          where?: string;
+        } | null;
+        if (!res.ok) throw new Error(body?.error || t("servers.backups.deleteFailed"));
+        if (body?.fileLeftInPlace) {
+          toast.warning(
+            body.where === "removed-node"
+              ? t("servers.backups.deletedFileOnRemovedNode")
+              : t("servers.backups.deletedFileOutside"),
+          );
+        } else {
+          toast.success(t("servers.backups.deleted"));
+        }
         fetchBackups();
-      } catch {
-        toast.error(t("servers.backups.deleteFailed"));
+      } catch (err) {
+        toast.error(err instanceof Error && err.message ? err.message : t("servers.backups.deleteFailed"));
       }
     });
   }
@@ -296,13 +333,16 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
   }
 
   const isCompleted = (b: Backup) => !b.status || b.status === "completed";
+  // Where each backup lies is said once one of them is on a node.
+  const showHosts = !!node || backups.some((b) => !!b.node);
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <p className="text-sm text-muted-foreground">{t("servers.backups.count", { count: backups.length })}</p>
-          {capabilities?.async && (
+          {/* The async-backups module makes backups only of servers on this machine. */}
+          {capabilities?.async && !node && (
             <Badge variant="secondary" className="text-xs">{t("servers.backups.asyncBadge")}</Badge>
           )}
           {capabilities?.sharing && (
@@ -312,7 +352,8 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
         <div className="flex items-center">
           <Button
             onClick={() => handleCreate()}
-            disabled={isPending}
+            disabled={isPending || hostAway}
+            title={hostAway ? t("servers.hosts.noAction") : undefined}
             size="sm"
             className="rounded-r-none"
           >
@@ -323,7 +364,7 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
             <DropdownMenuTrigger asChild>
               <Button
                 size="sm"
-                disabled={isPending}
+                disabled={isPending || hostAway}
                 className="rounded-l-none border-l border-l-primary-foreground/20 px-2"
               >
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -372,8 +413,10 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
         <div className="space-y-2">
           {backups.map((backup) => {
           const isRunning = backup.status === "pending" || backup.status === "in_progress";
+          // The archive cannot be reached while its node is away: listed, not used.
+          const held = nodeHolds(backup.node);
           return (
-            <Card key={backup._id} className="animate-fade-in">
+            <Card key={backup._id} className="animate-fade-in" data-testid="backup-row">
               <CardHeader className="flex flex-row items-center justify-between space-y-0 py-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
@@ -383,6 +426,12 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
                     <StatusBadge status={backup.status} />
                   </div>
                   <p className="text-xs text-muted-foreground mt-0.5">
+                    {showHosts && (
+                      <>
+                        <BackupHostLabel node={backup.node} />
+                        {" · "}
+                      </>
+                    )}
                     {backup.size > 0 && `${formatSize(backup.size)} · `}
                     <span title={new Date(backup.createdAt).toLocaleString()}>
                       {formatRelative(backup.createdAt)}
@@ -396,6 +445,7 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
                       <div className="h-full w-1/3 animate-shimmer rounded-full bg-gradient-to-r from-info/40 via-info to-info/40 bg-[length:200%_100%]" />
                     </div>
                   )}
+                  <BackupNodeNote node={backup.node} />
                   {backup.errorMessage && (
                     <p className="text-xs text-destructive mt-0.5">{backup.errorMessage}</p>
                   )}
@@ -422,11 +472,22 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
                   )}
                 </div>
                 <div className="flex gap-1 ml-2">
+                  {isCompleted(backup) && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      disabled={held}
+                      onClick={() => downloadBackup(backup._id, backup.filename, t("servers.backups.downloadFailed"))}
+                      title={t("servers.backups.downloadTitle")}
+                    >
+                      <Download className="h-4 w-4" />
+                    </Button>
+                  )}
                   {capabilities?.sharing && isCompleted(backup) && !backup.shareUrl && (
                     <Button
                       variant="ghost"
                       size="icon"
-                      disabled={sharingId === backup._id}
+                      disabled={held || sharingId === backup._id}
                       onClick={() => handleShare(backup._id)}
                       title={t("servers.backups.shareTitle")}
                     >
@@ -441,7 +502,7 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
                     <Button
                       variant="ghost"
                       size="icon"
-                      disabled={sharingId === backup._id}
+                      disabled={held || sharingId === backup._id}
                       onClick={() => handleShare(backup._id, true)}
                       title={t("servers.backups.reshareTitle")}
                     >
@@ -456,7 +517,7 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
                     <Button
                       variant="ghost"
                       size="icon"
-                      disabled={isPending}
+                      disabled={isPending || held || hostAway}
                       onClick={() => handleRestore(backup)}
                       title={t("servers.backups.restoreTitle")}
                       className="text-warning hover:bg-warning-muted hover:text-warning"
@@ -467,7 +528,8 @@ export function ServerBackupsTab({ serverId, serverName }: { serverId: string; s
                   <Button
                     variant="ghost"
                     size="icon"
-                    disabled={isPending}
+                    // A removed node's backup: only its entry can go.
+                    disabled={isPending || (held && !backup.node?.removed)}
                     onClick={() => handleDelete(backup._id)}
                     title={t("servers.backups.deleteTitle")}
                   >

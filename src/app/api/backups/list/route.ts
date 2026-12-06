@@ -4,6 +4,7 @@ import { errorResponse } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { BackupModel } from "@/lib/db/models/backup";
 import { accessibleBackupFilter } from "@/lib/services/backup-access";
+import { withNodes } from "@/lib/services/backup-nodes";
 
 export const GET = withAuth(async (_req: NextRequest, { session }) => {
   try {
@@ -12,11 +13,11 @@ export const GET = withAuth(async (_req: NextRequest, { session }) => {
     const backups = await BackupModel.find({ $and: [mayUse, { status: "completed" }] })
       .sort({ createdAt: -1 })
       .limit(100)
-      .select("_id name filename size components status strategy createdAt")
+      .select("_id name filename size components status strategy host createdAt")
       .lean();
 
     return Response.json(
-      backups.map((b) => ({
+      (await withNodes(backups)).map((b) => ({
         _id: b._id.toString(),
         name: b.name,
         filename: b.filename,
@@ -24,6 +25,7 @@ export const GET = withAuth(async (_req: NextRequest, { session }) => {
         components: b.components,
         status: b.status,
         strategy: b.strategy,
+        node: b.node,
         createdAt: new Date(b.createdAt).toISOString(),
       })),
     );

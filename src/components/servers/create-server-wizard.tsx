@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { z } from "zod";
 import { toast } from "sonner";
+import { restoreInToast } from "@/components/backups/follow-job";
 import {
   ChevronLeft,
   ChevronRight,
@@ -550,12 +551,9 @@ function StepTyp({
 function StepBasis({
   state,
   dispatch,
-  nodeOnly = false,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
-  /** The server goes to a node it cannot leave (a blueprint's): no backup. */
-  nodeOnly?: boolean;
 }) {
   const { t } = useLocale();
   return (
@@ -572,11 +570,7 @@ function StepBasis({
         {state.errors.identifier && <p className="text-xs text-destructive">{state.errors.identifier}</p>}
       </div>
       <div className="border-t border-border pt-4">
-        {nodeOnly ? (
-          <p className="text-xs text-muted-foreground">{t("servers.hosts.onlyLocal")}</p>
-        ) : (
-          <BackupSelector selection={state.backupSelection} onSelectionChange={(sel) => dispatch({ type: "SET_BACKUP", selection: sel })} />
-        )}
+        <BackupSelector selection={state.backupSelection} onSelectionChange={(sel) => dispatch({ type: "SET_BACKUP", selection: sel })} />
       </div>
     </div>
   );
@@ -718,13 +712,11 @@ function StepResources({
   state,
   dispatch,
   hosts,
-  localOnly,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
   /** The hosts open to the project; the choice is shown when there is more than one. */
   hosts: HostChoice[] | null;
-  localOnly: boolean;
 }) {
   const { t } = useLocale();
   const memoryLabel =
@@ -741,7 +733,6 @@ function StepResources({
           <HostPicker
             hosts={hosts}
             value={state.host}
-            localOnly={localOnly}
             onChange={(host) => dispatch({ type: "SET_FIELD", field: "host", value: host })}
           />
         </div>
@@ -867,8 +858,6 @@ function StepEinstellungen({
   dispatch: React.Dispatch<WizardAction>;
 }) {
   const { t } = useLocale();
-  // A world goes to a node only by being made there, for now.
-  const onNode = state.host !== LOCAL_HOST;
   const isMinecraft = getRuntimeFromType(state.serverType) === "minecraft";
   const showWorld =
     isMinecraft &&
@@ -949,13 +938,11 @@ function StepEinstellungen({
             {(["generate", "import", "backup"] as WorldSource[]).map((src) => {
               const selected = state.worldSource === src;
               const SrcIcon = WORLD_SOURCE_ICON[src];
-              const unavailable = onNode && src === "backup";
               return (
                 <button
                   key={src}
                   type="button"
                   aria-pressed={selected}
-                  disabled={unavailable}
                   onClick={() => dispatch({ type: "SET_FIELD", field: "worldSource", value: src })}
                   className={cn(
                     "group relative flex flex-col items-center gap-1.5 overflow-hidden rounded-lg border px-3 py-3 text-sm font-medium",
@@ -964,7 +951,6 @@ function StepEinstellungen({
                     selected
                       ? "border-brand bg-brand-muted text-foreground shadow-glow-brand ring-1 ring-brand/40"
                       : "border-border bg-card text-foreground/80 hover:border-brand/40",
-                    unavailable && "cursor-not-allowed opacity-50 hover:translate-y-0 hover:shadow-none hover:border-border",
                   )}
                 >
                   <span
@@ -985,10 +971,6 @@ function StepEinstellungen({
               );
             })}
           </div>
-
-          {onNode && (
-            <p className="text-xs text-muted-foreground">{t("servers.hosts.worldOnlyLocal")}</p>
-          )}
 
           {state.worldSource === "generate" && (
             <div className="space-y-1.5">
@@ -1227,19 +1209,6 @@ export function CreateServerWizard({
   useEffect(() => {
     if (fixedHost !== null && state.host !== fixedHost) dispatch({ type: "SET_FIELD", field: "host", value: fixedHost });
   }, [fixedHost, state.host]);
-  // A backup goes to this machine only, for now: on a node, neither a
-  // backup nor a world from one.
-  const localOnly = !!state.backupSelection;
-  useEffect(() => {
-    if (localOnly && fixedHost === null && state.host !== LOCAL_HOST) {
-      dispatch({ type: "SET_FIELD", field: "host", value: LOCAL_HOST });
-    }
-  }, [localOnly, fixedHost, state.host]);
-  useEffect(() => {
-    if (state.host !== LOCAL_HOST && state.worldSource === "backup") {
-      dispatch({ type: "SET_FIELD", field: "worldSource", value: "generate" });
-    }
-  }, [state.host, state.worldSource]);
 
   // Check port availability when port changes
   const checkPort = useCallback(
@@ -1380,25 +1349,14 @@ export function CreateServerWizard({
             });
 
         // Restore main backup
+        // A restore is a job: followed until it has ended.
         if (state.backupSelection && state.backupSelection.components.length > 0) {
-          try {
-            const res = await fetch(
-              `/api/backups/${state.backupSelection.backupId}/restore-to/${result.serverId}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ components: state.backupSelection.components }),
-              },
-            );
-            if (!res.ok) {
-              const data = await res.json().catch(() => ({}));
-              toast.error(`${t("servers.create.backupRestoreFailed")}: ${data.error || t("servers.create.unknownError")}`);
-            } else {
-              toast.success(t("servers.create.backupRestored"));
-            }
-          } catch {
-            toast.error(t("servers.create.backupRestoreFailed"));
-          }
+          await restoreInToast(state.backupSelection.backupId, result.serverId, state.backupSelection.components, {
+            restoring: (percent) => t("servers.create.backupRestoring", { percent }),
+            restored: t("servers.create.backupRestored"),
+            failed: t("servers.create.backupRestoreFailed"),
+            unknown: t("servers.create.unknownError"),
+          });
         }
 
         // World: import from uploaded ZIP
@@ -1423,23 +1381,12 @@ export function CreateServerWizard({
 
         // World: restore from world backup
         if (needsPostWorldSetup && state.worldSource === "backup" && state.worldBackupSelection) {
-          try {
-            const res = await fetch(
-              `/api/backups/${state.worldBackupSelection.backupId}/restore-to/${result.serverId}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ components: ["world"] }),
-              },
-            );
-            if (!res.ok) {
-              toast.error(t("servers.create.worldBackupRestoreFailed"));
-            } else {
-              toast.success(t("servers.create.worldBackupRestored"));
-            }
-          } catch {
-            toast.error(t("servers.create.worldBackupRestoreFailed"));
-          }
+          await restoreInToast(state.worldBackupSelection.backupId, result.serverId, ["world"], {
+            restoring: (percent) => t("servers.create.worldBackupRestoring", { percent }),
+            restored: t("servers.create.worldBackupRestored"),
+            failed: t("servers.create.worldBackupRestoreFailed"),
+            unknown: t("servers.create.unknownError"),
+          });
         }
 
         toast.success(t("servers.create.serverCreated"));
@@ -1545,10 +1492,10 @@ export function CreateServerWizard({
                 transition={{ duration: 0.2, ease: "easeInOut" }}
               >
                 {state.step === 0 && <StepTyp state={state} dispatch={dispatch} />}
-                {state.step === 1 && <StepBasis state={state} dispatch={dispatch} nodeOnly={nodeOnly} />}
+                {state.step === 1 && <StepBasis state={state} dispatch={dispatch} />}
                 {state.step === 2 && <StepVersion state={state} dispatch={dispatch} />}
                 {state.step === 3 && (
-                  <StepResources state={state} dispatch={dispatch} hosts={hosts} localOnly={localOnly} />
+                  <StepResources state={state} dispatch={dispatch} hosts={hosts} />
                 )}
                 {state.step === 4 && <StepEinstellungen state={state} dispatch={dispatch} />}
                 {state.step === 5 && (

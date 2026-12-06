@@ -1,3 +1,4 @@
+import type { RunningJobs } from "./jobs";
 import { answerMaxBytes, isOrderType, openOrder, type Answer, type OrderType } from "../protocol/messages";
 import type { Host } from "../types";
 import {
@@ -49,6 +50,9 @@ const READS = new Set<OrderType>([
   "files.tree",
   "files.read",
   "addons.list",
+  "backups.analyse",
+  "backups.size",
+  "backups.running",
 ]);
 
 type Kept = { answer: Answer; bytes: number } | { gone: true; bytes: 0 };
@@ -71,6 +75,7 @@ export class OrderHandler {
       streams?: RunnerStreamsApi;
       autonomy?: AutonomyApi;
       transfers?: RunnerTransfersApi;
+      jobs?: RunningJobs;
       log?: (line: string) => void;
     },
   ) {
@@ -79,6 +84,7 @@ export class OrderHandler {
       streams: ctx.streams,
       autonomy: ctx.autonomy,
       transfers: ctx.transfers,
+      jobs: ctx.jobs,
     });
   }
 

@@ -1,5 +1,6 @@
-import { createWriteStream } from "node:fs";
-import { mkdir, open as fsOpen, rm, stat } from "node:fs/promises";
+import { constants as fsConstants, createReadStream, createWriteStream } from "node:fs";
+import { link, mkdir, open as fsOpen, readdir, rm, stat, statfs, unlink } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -14,10 +15,17 @@ import {
   walkArchive,
 } from "./backup-archives";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
+import { nodeStreamToWeb } from "./files";
 import { appendChunk, assertUploadOwner, sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
 import { HostError } from "../errors";
-import { assertPlainName, assertServerRef, isInsideDir, resolveInside } from "../paths";
+import {
+  assertPlainName,
+  assertServerRef,
+  isInsideDir,
+  resolveInside,
+  RESTORE_COPY_FOLDER,
+} from "../paths";
 import type { BackupComponent, BackupContents, HostBackups, ImportedArchive, ServerRef } from "../types";
 
 export { entryName } from "./backup-archives";
@@ -40,6 +48,37 @@ const UPLOAD_ID = /^[a-f0-9-]{36}$/i;
 /** What the import folder holds before it is imported: chunked uploads and downloads. */
 const STAGED =
   /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|\d+-.+\.tar\.gz\.part)$/i;
+
+/** What the folder of restore copies holds (paths.ts, restoreCopyLocation). */
+const RESTORE_COPY_NAME = /^[0-9a-f-]{36}\.tar\.gz$/;
+/** An archive on its way in (receive): put in place when whole, else left only by a stop. */
+const RECEIVING = /^\.aethera-[0-9a-f]{16}\.part$/;
+/** The folders archives are received into: a server's, and the restore copies'. */
+const RECEIVE_FOLDER = /^([0-9a-f]{24}|restores)$/;
+
+/**
+ * Room an archive must leave free besides itself, so the disk the games
+ * write to is not filled up by a copy: 256 MiB, and 5 % of a large one.
+ */
+export function receiveMargin(size: number): number {
+  return Math.max(256 * 1024 * 1024, Math.ceil(size * 0.05));
+}
+
+const MIB = 1024 * 1024;
+
+/** Refuses an archive of `size` bytes that would not fit into `dir` with its margin. */
+async function assertRoomFor(dir: string, size: number): Promise<void> {
+  const fs = await statfs(dir);
+  const free = Number(fs.bavail) * Number(fs.bsize);
+  const needed = size + receiveMargin(size);
+  if (needed > free) {
+    throw new HostError(
+      "REFUSED",
+      `Not enough free space in the backup folder for this archive: ${Math.ceil(needed / MIB)} MiB needed ` +
+        `(with room to spare), ${Math.floor(free / MIB)} MiB free`,
+    );
+  }
+}
 
 const OUTSIDE_BACKUPS = "Access denied: path is outside the backup directory";
 const OUTSIDE_IMPORTS = "Import source is outside the import directory";
@@ -173,6 +212,77 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       }
     },
 
+    async open(location) {
+      // An archive is a plain file: a link in its place is not followed.
+      const fh = await fsOpen(locate(location), fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)).catch(
+        (err: NodeJS.ErrnoException) => {
+          if (err.code === "ENOENT") throw new HostError("NOT_FOUND", "The backup archive is not there");
+          throw err;
+        },
+      );
+      try {
+        const seen = await fh.stat();
+        if (!seen.isFile()) throw new HostError("NOT_FOUND", "The backup archive is not there");
+        const size = seen.size;
+        // Exactly as long as it was when it was opened.
+        const nodeStream = createReadStream("", { fd: fh, start: 0, end: Math.max(size - 1, 0), autoClose: true });
+        if (size === 0) {
+          nodeStream.destroy();
+          return { stream: new ReadableStream<Uint8Array>({ start: (c) => c.close() }), size };
+        }
+        return { stream: nodeStreamToWeb(nodeStream), size };
+      } catch (err) {
+        await fh.close().catch(() => {});
+        throw err;
+      }
+    },
+
+    async receive(location, stream, options) {
+      const target = locate(location);
+      const dir = path.dirname(target);
+      await mkdir(dir, { recursive: true });
+      // Said before anything of it is read: one that would not fit is not begun.
+      if (options?.size !== undefined) {
+        try {
+          await assertRoomFor(dir, options.size);
+        } catch (err) {
+          await stream.cancel().catch(() => {});
+          throw err;
+        }
+      }
+      const part = path.join(dir, `.aethera-${randomBytes(8).toString("hex")}.part`);
+      let received = 0;
+      const count = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          received += chunk.length;
+          if (options?.size !== undefined && received > options.size) {
+            done(new Error("The archive is not the size it was said to be"));
+          } else done(null, chunk);
+        },
+      });
+      try {
+        await pipeline(
+          Readable.fromWeb(stream as unknown as Parameters<typeof Readable.fromWeb>[0]),
+          count,
+          createWriteStream(part, { flags: "wx" }),
+        );
+        if (options?.size !== undefined && received !== options.size) {
+          throw new Error("The archive is not the size it was said to be");
+        }
+        // Put in place only if nothing is there: an archive is never replaced.
+        await link(part, target).catch((err: NodeJS.ErrnoException) => {
+          if (err.code === "EEXIST") throw new HostError("REFUSED", "There is a backup archive of that name already");
+          throw err;
+        });
+      } catch (err) {
+        await stream.cancel().catch(() => {});
+        throw err;
+      } finally {
+        await unlink(part).catch(() => {});
+      }
+      return { location: locationOf(target), size: received };
+    },
+
     async importArchive(staged, requestedFilename): Promise<ImportedArchive> {
       const imports = importDir();
       const tempFilePath = resolveInside(backupDir(), staged, OUTSIDE_IMPORTS);
@@ -196,8 +306,21 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
     },
 
     async sweepStaged(maxAgeMs) {
-      // Uploads that never finished, and downloads that were never imported.
-      return sweepOld(importDir(), (name) => STAGED.test(name), maxAgeMs);
+      // Uploads that never finished, and downloads that were never imported;
+      // copies left by a restore that did not end (the panel or runner stopped).
+      // And what a receive was writing when it was stopped: a receive under
+      // way writes all the time, so one not written to for that long is left.
+      let receiving = 0;
+      const folders = await readdir(backupDir()).catch(() => [] as string[]);
+      for (const folder of folders) {
+        if (!RECEIVE_FOLDER.test(folder)) continue;
+        receiving += await sweepOld(path.join(backupDir(), folder), (name) => RECEIVING.test(name), maxAgeMs);
+      }
+      return (
+        (await sweepOld(importDir(), (name) => STAGED.test(name), maxAgeMs)) +
+        (await sweepOld(path.join(backupDir(), RESTORE_COPY_FOLDER), (name) => RESTORE_COPY_NAME.test(name), maxAgeMs)) +
+        receiving
+      );
     },
 
     async stagedUpload(uploadId, owner) {

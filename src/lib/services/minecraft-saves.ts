@@ -1,5 +1,8 @@
 import "server-only";
 
+import { connectDB } from "@/lib/db/connection";
+import { ServerModel } from "@/lib/db/models/server";
+import { hostFor } from "@/lib/hosts";
 import { sendConsoleCommand } from "@/lib/services/server.service";
 
 function sleep(ms: number): Promise<void> {
@@ -24,18 +27,36 @@ export async function issueMinecraftSaveOff(serverId: string): Promise<void> {
 }
 
 /**
- * Re-enables Minecraft's automatic disk-saves.
- * Safe to call even if the server has since stopped — any error is logged and
- * swallowed so save-on can never crash the backup pipeline.
+ * Re-enables Minecraft's automatic disk-saves. Never throws: says whether
+ * auto-save is on again, as far as can be known. A server that is not
+ * running (or no longer there) has it on with its next start: true. A
+ * server whose host cannot be reached, or whose console did not take the
+ * command while it runs: false, and save-on is to be sent again later.
  */
-export async function issueMinecraftSaveOn(serverId: string): Promise<void> {
+export async function issueMinecraftSaveOn(serverId: string): Promise<boolean> {
   try {
     await sendConsoleCommand(serverId, "save-on");
-  } catch {
-    // Server may have stopped (or restarted) while the backup was running — fine.
+    return true;
+  } catch (err) {
+    if (await notRunning(serverId)) return true;
     console.warn(
-      `[minecraft-saves] Could not re-enable auto-save on server ${serverId}; ` +
-        "the server may have stopped or already restarted with saves enabled.",
+      `[minecraft-saves] Could not re-enable auto-save on server ${serverId}; it is sent again later:`,
+      err instanceof Error ? err.message : String(err),
     );
+    return false;
+  }
+}
+
+/** Whether the server is known not to run: no record, no container, or a container that is stopped. */
+async function notRunning(serverId: string): Promise<boolean> {
+  try {
+    await connectDB();
+    const server = await ServerModel.findById(serverId).select("host containerId status").lean();
+    if (!server || !server.containerId) return true;
+    const seen = await hostFor(server).containers.inspect(server.containerId);
+    return !seen?.state?.running;
+  } catch {
+    // The host cannot be asked: nothing is known.
+    return false;
   }
 }

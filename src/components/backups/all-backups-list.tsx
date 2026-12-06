@@ -14,6 +14,7 @@ import {
   HardDrive,
   Server,
   Upload,
+  Download,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { copyToClipboard } from "@/lib/utils";
@@ -26,6 +27,13 @@ import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ImportBackupDialog } from "@/components/backups/import-backup-dialog";
 import { useLocale } from "@/context/locale-context";
+import {
+  BackupHostLabel,
+  BackupNodeNote,
+  downloadBackup,
+  nodeHolds,
+  type BackupNode,
+} from "@/components/backups/backup-host";
 
 interface Backup {
   _id: string;
@@ -41,6 +49,8 @@ interface Backup {
   errorMessage?: string;
   createdAt: string;
   createdBy: string | null;
+  /** The node the backup is on; none for this machine. */
+  node?: BackupNode | null;
 }
 
 interface BackupCapabilities {
@@ -131,6 +141,9 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
     toast.info(t("servers.backups.linkCopied2"));
   }
 
+  // Where each backup lies is said once one of them is on a node.
+  const showHosts = backups.some((b) => !!b.node);
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -156,11 +169,15 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
         />
       ) : (
       <div className="space-y-2">
-        {backups.map((backup) => (
+        {backups.map((backup) => {
+          // The archive cannot be reached while its node is away: listed, not used.
+          const held = nodeHolds(backup.node);
+          return (
           <Card
             key={backup._id}
             interactive
             className="animate-fade-in overflow-hidden"
+            data-testid="backup-row"
           >
             <CardHeader className="flex flex-row items-center justify-between space-y-0 py-3">
               <div className="min-w-0 flex-1">
@@ -177,6 +194,12 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
                   <Server className="h-3 w-3" />
                   <span>{backup.serverName}</span>
                   <span>·</span>
+                  {showHosts && (
+                    <>
+                      <BackupHostLabel node={backup.node} />
+                      <span>·</span>
+                    </>
+                  )}
                   {backup.size > 0 && (
                     <>
                       <span>{formatSize(backup.size)}</span>
@@ -192,6 +215,7 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
                     <div className="h-full w-1/3 animate-shimmer rounded-full bg-gradient-to-r from-info/30 via-info to-info/30 bg-[length:200%_100%]" />
                   </div>
                 )}
+                <BackupNodeNote node={backup.node} />
                 {backup.errorMessage && (
                   <p className="text-xs text-destructive mt-0.5">{backup.errorMessage}</p>
                 )}
@@ -218,6 +242,17 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
                 )}
               </div>
               <div className="flex gap-1 ml-2">
+                {backup.status === "completed" && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    disabled={held}
+                    onClick={() => downloadBackup(backup._id, backup.filename, t("servers.backups.downloadFailed"))}
+                    title={t("servers.backups.downloadTitle")}
+                  >
+                    <Download className="h-4 w-4" />
+                  </Button>
+                )}
                 {capabilities?.sharing &&
                   backup.status === "completed" &&
                   backup.createdBy === currentUserId &&
@@ -225,7 +260,7 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
                     <Button
                       variant="ghost"
                       size="icon"
-                      disabled={sharingId === backup._id}
+                      disabled={held || sharingId === backup._id}
                       onClick={() => handleShare(backup._id)}
                       title={t("servers.backups.shareTooltip")}
                     >
@@ -243,7 +278,7 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
                     <Button
                       variant="ghost"
                       size="icon"
-                      disabled={sharingId === backup._id}
+                      disabled={held || sharingId === backup._id}
                       onClick={() => handleShare(backup._id, true)}
                       title={t("servers.backups.reshareTooltip")}
                     >
@@ -257,7 +292,8 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
               </div>
             </CardHeader>
           </Card>
-        ))}
+          );
+        })}
       </div>
       )}
 

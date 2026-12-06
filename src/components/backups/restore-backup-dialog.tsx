@@ -19,6 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
+import { restoreAndFollow, type FollowedJob } from "@/components/backups/follow-job";
 import {
   Dialog,
   DialogContent,
@@ -71,11 +72,15 @@ export function RestoreBackupDialog({
   const [analysis, setAnalysis] = useState<BackupAnalysis | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  // The restore's job while it runs, and why it failed when it did.
+  const [job, setJob] = useState<FollowedJob | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const [selectedComponents, setSelectedComponents] = useState<ComponentId[]>([]);
 
   // Analyze backup contents when dialog opens
   useEffect(() => {
     if (!open || !backupId) return;
+    setFailure(null);
 
     if (availableComponents && availableComponents.length > 0) {
       setSelectedComponents(availableComponents as ComponentId[]);
@@ -127,28 +132,24 @@ export function RestoreBackupDialog({
       return;
     }
     setRestoring(true);
+    setJob(null);
+    setFailure(null);
     try {
-      const res = await fetch(
-        `/api/backups/${backupId}/restore-to/${serverId}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ components: selectedComponents }),
-        },
-      );
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || t("backupDialogs.restore.failed"));
+      // Queued first; restored only when its job is done.
+      const ended = await restoreAndFollow(backupId, serverId, selectedComponents, setJob);
+      if (ended.status === "error") {
+        throw new Error(ended.error || t("backupDialogs.restore.failed"));
       }
       toast.success(t("backupDialogs.restore.success"));
       onOpenChange(false);
       onRestored?.();
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t("backupDialogs.restore.errorRestore"),
-      );
+      const message = err instanceof Error && err.message ? err.message : t("backupDialogs.restore.errorRestore");
+      setFailure(message);
+      toast.error(message);
     } finally {
       setRestoring(false);
+      setJob(null);
     }
   }
 
@@ -261,6 +262,27 @@ export function RestoreBackupDialog({
                 {t("backupDialogs.restore.filesSummary", { files: analysis.totalFiles, size: formatSize(analysis.totalSize) })}
               </p>
             )}
+          </div>
+        )}
+
+        {restoring && job && (
+          <div className="space-y-1.5" role="status">
+            <div className="flex items-center justify-between text-xs">
+              <span className="truncate text-muted-foreground">{job.message}</span>
+              <span className="ml-2 shrink-0 font-medium tabular-nums">{Math.round(job.progress ?? 0)} %</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+              <div
+                className="h-full rounded-full bg-brand transition-[width] duration-300"
+                style={{ width: `${Math.min(100, Math.max(0, job.progress ?? 0))}%` }}
+              />
+            </div>
+          </div>
+        )}
+        {!restoring && failure && (
+          <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2" role="alert">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+            <p className="text-xs text-destructive">{failure}</p>
           </div>
         )}
 

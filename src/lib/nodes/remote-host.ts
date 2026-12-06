@@ -6,6 +6,10 @@ import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import { orderTimeoutMs, TRANSFER_MAX_BYTES, type OrderType } from "@/host/protocol/messages";
 import type {
   AddonFile,
+  BackupArchive,
+  BackupContents,
+  BackupJob,
+  BackupJobResult,
   ContainerInspection,
   ContainerMetrics,
   ContainerSummary,
@@ -38,8 +42,9 @@ import { receiveForOrder, sendForOrder, type TransferPurpose } from "./transfer"
  *
  * A node that is not there (offline, revoked, gone) fails every call at once
  * with HOST_UNREACHABLE: nothing waits for it, and nothing is decided about
- * its servers from it. What a node does not do yet (backups: a later
- * stage) is refused with a message that says so.
+ * its servers from it. What a node does not do (imports: an imported
+ * archive is kept on the panel's machine) is refused with a message that
+ * says so.
  *
  * Files that are uploaded or downloaded move as a transfer (transfer.ts):
  * the order names it, and the runner fetches or sends its pieces.
@@ -47,6 +52,13 @@ import { receiveForOrder, sendForOrder, type TransferPurpose } from "./transfer"
 
 export const NODE_UNREACHABLE_MESSAGE = "The node this server is on cannot be reached right now";
 const NOT_YET = "This is not available for a server on a node yet";
+/** How long the progress of a job is still taken after its answer came. */
+const JOB_STREAM_GRACE_MS = 5_000;
+export const ANOTHER_JOB = "The host answered another job than it was asked for";
+const IMPORTS_HERE = "Imported archives are kept on the panel's machine, not on a node";
+const READ_WHOLE = "An archive on a node is read as a whole, not in pieces";
+/** A server's folder of archives: "<server id>/…". */
+const SERVER_ARCHIVE = /^([0-9a-f]{24})\//;
 
 /** Codes of the host's own errors: they come back as HostError. */
 const HOST_CODES = new Set<HostErrorCode>([
@@ -89,6 +101,22 @@ function notYet(): never {
   throw new HostError("REFUSED", NOT_YET);
 }
 
+function refused(message: string): never {
+  throw new HostError("REFUSED", message);
+}
+
+/** A job as the runner takes it: its own fields, and of the server only its reference. */
+function jobArgs(job: BackupJob): Record<string, unknown> {
+  const server = (s: ServerRef) => ({ id: s.id, projectKey: s.projectKey, identifier: s.identifier });
+  if (job.type === "backup:create") {
+    return { type: job.type, server: server(job.server), filename: job.filename, components: job.components };
+  }
+  if (job.type === "backup:restore") {
+    return { type: job.type, server: server(job.server), location: job.location, components: job.components };
+  }
+  return refused(IMPORTS_HERE);
+}
+
 /** A node's name as it is now, or its id if it has none any more. */
 async function nodeName(nodeId: string): Promise<string> {
   try {
@@ -120,6 +148,40 @@ function downloadName(relative: string, server: ServerRef): string {
   const name = posix.basename(posix.normalize(relative.replace(/\\/g, "/")));
   // The whole folder is named after the server's folder, as on this machine.
   return name && name !== "." && name !== ".." && name !== "/" ? name : `${server.projectKey}-${server.identifier}`;
+}
+
+/**
+ * What a transfer of an archive is: the panel's own work (a copy for a
+ * restore), or a user's, counted for the server whose folder it is in.
+ */
+export function archivePurpose(
+  location: string,
+  by: TransferFor | undefined,
+  direction: "upload" | "download",
+): TransferPurpose {
+  if (by?.panelWork) return { kind: "panel" };
+  const serverId = SERVER_ARCHIVE.exec(location)?.[1];
+  return {
+    kind: direction === "upload" ? "user-upload" : "user-download",
+    ...(serverId !== undefined ? { serverId } : {}),
+    ...(by?.userId !== undefined ? { userId: by.userId } : {}),
+  };
+}
+
+/**
+ * The servers a node has a backup job under way for, as its runner says:
+ * a restore it goes on with although the panel could not wait for it.
+ */
+export async function runningBackupJobs(nodeId: string): Promise<{ restores: string[]; creates: string[] }> {
+  if (!isOnline(nodeId)) throw unreachable();
+  try {
+    return (await sendOrder(nodeId, "backups.running", {}, orderTimeoutMs("backups.running", {}))) as {
+      restores: string[];
+      creates: string[];
+    };
+  } catch (err) {
+    throw await fromOrder(nodeId, err);
+  }
 }
 
 export function createRemoteHost(nodeId: string): Host {
@@ -320,18 +382,82 @@ export function createRemoteHost(nodeId: string): Host {
     },
 
     backups: {
-      create: async () => notYet(),
-      restore: async () => notYet(),
-      remove: async () => notYet(),
-      analyse: async () => notYet(),
-      size: async () => notYet(),
-      read: async () => notYet(),
-      importArchive: async () => notYet(),
-      stageChunk: async () => notYet(),
-      stagedUpload: async () => notYet(),
-      stageStream: async () => notYet(),
-      sweepStaged: async () => notYet(),
-      runJob: async () => notYet(),
+      create: (server, options) =>
+        call<BackupArchive>("backups.create", {
+          server: ref(server),
+          filename: options.filename,
+          components: options.components,
+        }),
+      restore: (server, location, components) =>
+        call<void>("backups.restore", {
+          server: ref(server),
+          location,
+          ...(components !== undefined ? { components } : {}),
+        }),
+      remove: (location) => call<void>("backups.remove", { location }),
+      analyse: (location) => call<BackupContents>("backups.analyse", { location }),
+      size: (location) => call<number | null>("backups.size", { location }),
+      read: async () => refused(READ_WHOLE),
+      open: async (location, by) => {
+        if (!isOnline(nodeId)) throw unreachable();
+        const { stream, size } = await receiveForOrder(
+          nodeId,
+          archivePurpose(location, by, "download"),
+          { maxBytes: TRANSFER_MAX_BYTES },
+          (transfer) => call<void>("backups.send", { location, ...transfer }),
+        );
+        if (size === null) {
+          await stream.cancel().catch(() => {});
+          throw new NodeError("FAILED", "The node did not say how large the archive is");
+        }
+        return { stream, size };
+      },
+      receive: async (location, stream, options) => {
+        if (!isOnline(nodeId)) {
+          await stream.cancel().catch(() => {});
+          throw unreachable();
+        }
+        return sendForOrder(nodeId, stream, archivePurpose(location, options?.by, "upload"), (transfer) =>
+          call<BackupArchive>("backups.receive", {
+            location,
+            ...transfer,
+            ...(options?.size !== undefined ? { size: options.size } : {}),
+          }),
+        );
+      },
+      importArchive: async () => refused(IMPORTS_HERE),
+      stageChunk: async () => refused(IMPORTS_HERE),
+      stagedUpload: async () => refused(IMPORTS_HERE),
+      stageStream: async (stream) => {
+        await stream.cancel().catch(() => {});
+        return refused(IMPORTS_HERE);
+      },
+      // The runner clears its own backup folder (runner/sweep.ts).
+      sweepStaged: async () => 0,
+      runJob: async (job, sink) => {
+        const args = jobArgs(job);
+        if (!isOnline(nodeId)) throw unreachable();
+        // How far it is comes on a stream of its own; the answer is the result.
+        // What the runner pushed last may come just after its answer: the
+        // stream is let go of when the runner ends it, or a little later.
+        let ended = () => {};
+        const over = new Promise<void>((resolve) => (ended = resolve));
+        const stream = openStream(nodeId, {
+          progress: (p) => sink?.onProgress(p),
+          end: () => ended(),
+        });
+        try {
+          const result = await call<BackupJobResult>("backups.runJob", { job: args, stream });
+          // The answer must be of the job that was sent: a restore answered
+          // as a backup made would name an archive nobody asked for.
+          if (result.type !== job.type) throw new NodeError("FAILED", ANOTHER_JOB);
+          return result;
+        } finally {
+          const late = setTimeout(() => closeStream(stream), JOB_STREAM_GRACE_MS);
+          late.unref?.();
+          void over.then(() => clearTimeout(late));
+        }
+      },
     },
 
     system: {

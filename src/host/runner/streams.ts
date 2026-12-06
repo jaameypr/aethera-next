@@ -1,6 +1,7 @@
 import { HostError } from "../errors";
 import { STREAMS_MAX, type StreamItem, type StreamPush } from "../protocol/messages";
-import type { ContainerMetrics, LogLine, StreamHandle } from "../types";
+import { BACKUP_PROGRESS_MESSAGE_MAX } from "../protocol/results";
+import type { BackupProgress, ContainerMetrics, LogLine, StreamHandle } from "../types";
 import type { RunnerStreamsApi, StreamFeed } from "./handlers";
 
 /**
@@ -20,6 +21,8 @@ interface Open {
   handle: StreamHandle | null;
   lines: LogLine[];
   metrics: ContainerMetrics[];
+  /** How far a job is: only the latest is kept. */
+  progress?: BackupProgress;
   bytes: number;
   /** Set once the stream is over: sent once more, then forgotten. */
   end?: string;
@@ -54,6 +57,11 @@ export class RunnerStreams implements RunnerStreamsApi {
     const feed: StreamFeed = {
       line: (line) => keep(entry.lines, line),
       sample: (metrics) => keep(entry.metrics, metrics),
+      progress: (p) => {
+        if (entry.end !== undefined || entry.stopped) return;
+        const percent = Number.isFinite(p.percent) ? Math.min(Math.max(p.percent, 0), 100) : 0;
+        entry.progress = { percent, message: String(p.message).slice(0, BACKUP_PROGRESS_MESSAGE_MAX) };
+      },
       end: (reason) => {
         if (entry.end === undefined) entry.end = reason.slice(0, 500) || "The stream ended";
       },
@@ -91,7 +99,7 @@ export class RunnerStreams implements RunnerStreamsApi {
   /** Whether there is anything to push now. */
   hasData(): boolean {
     for (const entry of this.open_.values()) {
-      if (entry.lines.length || entry.metrics.length || entry.end !== undefined) return true;
+      if (entry.lines.length || entry.metrics.length || entry.progress || entry.end !== undefined) return true;
     }
     return false;
   }
@@ -123,13 +131,16 @@ export class RunnerStreams implements RunnerStreamsApi {
         entry.bytes -= s;
         metrics.push(entry.metrics.shift()!);
       }
+      const progress = entry.progress;
+      entry.progress = undefined;
       const drained = !entry.lines.length && !entry.metrics.length;
       const end = drained ? entry.end : undefined;
-      if (lines.length || metrics.length || end !== undefined) {
+      if (lines.length || metrics.length || progress || end !== undefined) {
         items.push({
           stream: id,
           ...(lines.length ? { lines } : {}),
           ...(metrics.length ? { metrics } : {}),
+          ...(progress ? { progress: [progress] } : {}),
           ...(end !== undefined ? { end } : {}),
         });
       }

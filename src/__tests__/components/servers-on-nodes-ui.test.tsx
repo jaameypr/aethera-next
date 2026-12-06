@@ -71,14 +71,6 @@ describe("choosing a host", () => {
     expect((paris as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("offers only this machine for a backup or an uploaded modpack file, and says why", () => {
-    render(<HostPicker hosts={HOSTS} value="local" onChange={vi.fn()} localOnly />);
-    const [local, berlin] = screen.getAllByTestId("host-choice");
-    expect((local as HTMLButtonElement).disabled).toBe(false);
-    expect((berlin as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/can go only to this machine/)).toBeTruthy();
-  });
-
   it("lets a blueprint name a node that is offline now", () => {
     render(<HostPicker hosts={HOSTS} value="local" onChange={vi.fn()} allowOffline />);
     expect((screen.getAllByTestId("host-choice")[2] as HTMLButtonElement).disabled).toBe(false);
@@ -177,10 +169,10 @@ describe("a newer Minecraft version when a server starts", () => {
     expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
   });
 
-  it("on a node is not offered as an update yet, only kept", async () => {
+  it("on a node may be updated to, as on this machine", async () => {
     await askedToUpdate({ ...SERVER, node: { name: "berlin" } });
-    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
-    expect(screen.getByText(/version update of a server on a node/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
+    expect(screen.queryByText(/version update of a server on a node/i)).toBeNull();
   });
 });
 

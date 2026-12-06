@@ -8,6 +8,7 @@ import { assertPlainName, isInsideDir } from "@/host/paths";
 import { createLocalHost, createPanelStore, LOCAL_HOST_ID } from "@/host/local";
 import { isNodeId } from "@/host/protocol/messages";
 import type { Host, PanelStore, ServerRef } from "@/host/types";
+import { isOnline } from "@/lib/nodes/presence";
 import { createRemoteHost } from "@/lib/nodes/remote-host";
 
 /**
@@ -137,6 +138,82 @@ export function backupLocation(backup: { path: string }): string {
     throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_BACKUPS);
   }
   return path.relative(dir, file).split(path.sep).join("/");
+}
+
+// ---------------------------------------------------------------------------
+// The places of a backup
+//
+// A backup's archive is on a host (the record's `host`, none for the local
+// one) at a place there. The record of a local backup keeps the full path, as
+// above; that of a node's backup keeps the archive's place in the node's
+// backup folder ("<server id>/<file>"): the panel never knows the node's
+// paths. A record may later name more places (`copies`); every reader takes
+// the first it can reach, and a delete removes them all.
+// ---------------------------------------------------------------------------
+
+/** One place of a backup's archive: its host (none: the local one) and where it is there. */
+export interface BackupPlace {
+  host?: string;
+  location: string;
+}
+
+/** What a record of a backup says of where its archive is. */
+export interface BackupRecordPlaces {
+  host?: string | null;
+  path: string;
+  copies?: { host?: string | null; path: string }[] | null;
+}
+
+/** An archive of a server on a node: "<server id>/<file>", a plain, visible name. */
+const NODE_ARCHIVE = /^[0-9a-f]{24}\/(?!\.)[^/\\\u0000]{1,200}$/;
+
+function nodeLocation(location: string): string {
+  if (typeof location !== "string" || !NODE_ARCHIVE.test(location)) {
+    throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_BACKUPS);
+  }
+  return location;
+}
+
+/** The path a record keeps for an archive at `location` on host `hostId`. */
+export function recordPath(hostId: string | null | undefined, location: string): string {
+  return isLocalHost({ host: hostId }) ? localBackupPath(location) : nodeLocation(location);
+}
+
+/** Where the archive a record keeps as `recordedPath` is on host `hostId`. */
+export function placeLocation(hostId: string | null | undefined, recordedPath: string): string {
+  return isLocalHost({ host: hostId }) ? backupLocation({ path: recordedPath }) : nodeLocation(recordedPath);
+}
+
+function place(hostId: string | null | undefined, recordedPath: string): BackupPlace | null {
+  try {
+    const location = placeLocation(hostId, recordedPath);
+    return isLocalHost({ host: hostId }) ? { location } : { host: hostId as string, location };
+  } catch {
+    return null;
+  }
+}
+
+/** Every place of a backup's archive, its own first. A path that is none is left out. */
+export function backupPlaces(backup: BackupRecordPlaces): BackupPlace[] {
+  return [
+    place(backup.host, backup.path),
+    ...(backup.copies ?? []).map((copy) => place(copy.host, copy.path)),
+  ].filter((p): p is BackupPlace => p !== null);
+}
+
+export const BACKUP_HOST_AWAY = "The node this backup is on cannot be reached right now";
+
+/**
+ * The first place of a backup the panel can read now: the local host's, or
+ * a node's that is online. HOST_UNREACHABLE while every node it is on is
+ * away; OUTSIDE_SERVER_DIR when the record names no place at all.
+ */
+export function readablePlace(backup: BackupRecordPlaces): BackupPlace {
+  const places = backupPlaces(backup);
+  if (!places.length) throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_BACKUPS);
+  const reachable = places.find((p) => !p.host || isOnline(p.host));
+  if (!reachable) throw new HostError("HOST_UNREACHABLE", BACKUP_HOST_AWAY);
+  return reachable;
 }
 
 // ---------------------------------------------------------------------------

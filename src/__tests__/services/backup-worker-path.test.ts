@@ -15,7 +15,7 @@ import tar from "tar-stream";
 
 const saves = vi.hoisted(() => ({
   issueMinecraftSaveOff: vi.fn().mockResolvedValue(undefined),
-  issueMinecraftSaveOn: vi.fn().mockResolvedValue(undefined),
+  issueMinecraftSaveOn: vi.fn().mockResolvedValue(true),
 }));
 const discord = vi.hoisted(() => ({
   sendServerEventToDiscordModule: vi.fn().mockResolvedValue(undefined),
@@ -464,6 +464,19 @@ describe("after the panel was restarted", () => {
     expect(saves.issueMinecraftSaveOn).not.toHaveBeenCalled();
   });
 
+  it("a backup a node was making is failed and marked, so what its job may still finish there is removed when the node is back", async () => {
+    const node = new mongoose.Types.ObjectId().toString();
+    const onNode = await seedBackup({ status: "in_progress", strategy: "sync", jobId: "j-2", host: node, path: `${ZERO}/b.tar.gz` });
+    const here = await seedBackup({ status: "in_progress", strategy: "sync", jobId: "j-3" });
+
+    await runner.resetStuckJobs();
+
+    expect(await BackupModel.findById(onNode._id).lean()).toMatchObject({ status: "failed", archiveLeft: true });
+    const local = await BackupModel.findById(here._id).lean();
+    expect(local?.status).toBe("failed");
+    expect(local?.archiveLeft).toBeFalsy();
+  });
+
   it("a backup the module is making is left to the module", async () => {
     const waiting = await seedBackup({ status: "in_progress", strategy: "async", jobId: "m-1" });
 
@@ -488,6 +501,25 @@ describe("after the panel was restarted", () => {
       status: "in_progress",
       saveOffIssued: false,
     });
+  });
+
+  it("saving is switched back on for a backup that ended without save-on getting through, and the mark stays while it does not", async () => {
+    const failed = await seedBackup({ status: "failed", strategy: "sync", saveOffIssued: true });
+    const done = await seedBackup({ status: "completed", strategy: "sync", saveOffIssued: true });
+    saves.issueMinecraftSaveOn.mockResolvedValueOnce(false);
+
+    await runner.resetStuckJobs();
+
+    expect(saves.issueMinecraftSaveOn).toHaveBeenCalledWith(String(failed.serverId));
+    expect(saves.issueMinecraftSaveOn).toHaveBeenCalledWith(String(done.serverId));
+    const marks = [
+      (await BackupModel.findById(failed._id).lean())?.saveOffIssued,
+      (await BackupModel.findById(done._id).lean())?.saveOffIssued,
+    ];
+    // The first did not get through, the second did.
+    expect(marks.sort()).toEqual([false, true]);
+    expect((await BackupModel.findById(failed._id).lean())?.status).toBe("failed");
+    expect((await BackupModel.findById(done._id).lean())?.status).toBe("completed");
   });
 
   it("finished backups are left as they are", async () => {

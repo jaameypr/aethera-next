@@ -3,8 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { badRequest, HttpError } from "@/lib/api/errors";
-import { hostFor } from "@/lib/hosts";
-import { assertBackupsHere } from "@/lib/nodes/server-guards";
+import { hostFor, LOCAL_HOST_ID } from "@/lib/hosts";
 
 /**
  * A backup is restored only into a server that is stopped and stays stopped.
@@ -17,6 +16,44 @@ import { assertBackupsHere } from "@/lib/nodes/server-guards";
  */
 
 export const RESTORE_IN_PROGRESS = "A backup is being restored into this server";
+
+/** What a restore into a server on a node that could not be reached any more came to. */
+export const NODE_AWAY_RESTORING =
+  "The node could not be reached during the restore. The world may be partly restored: the restore may go on there. " +
+  "The server cannot be started until the node says the restore has ended.";
+
+declare global {
+  var aetheraRestoresDriven: Set<string> | undefined;
+}
+
+/**
+ * The claims this process took and gives back itself when its restore ends.
+ * A claim on record that is not among them was left to a node: the node's
+ * restore may still run there, and the claim is given back when the node
+ * says it has ended (see backup-settle).
+ */
+function driven(): Set<string> {
+  return (globalThis.aetheraRestoresDriven ??= new Set());
+}
+
+/** Whether this process drives the restore into this server (its claim is given back here). */
+export function drivenHere(serverId: string): boolean {
+  return driven().has(serverId);
+}
+
+/**
+ * The node could not be reached during a restore into a server on it: the
+ * restore may go on there. The claim stays on record until the node says it
+ * has ended.
+ */
+export function leaveRestoreToNode(serverId: string): void {
+  driven().delete(serverId);
+}
+
+/** For tests: what this process held in memory is gone, as after a restart. */
+export function forgetHeldRestores(): void {
+  driven().clear();
+}
 
 /** Refuses a start of a server that a backup is being restored into. */
 export function assertNotRestoring(server: Pick<IServer, "restoringSince"> | null): void {
@@ -49,9 +86,6 @@ export async function assertContainerStopped(
 export async function claimRestore(serverId: string): Promise<IServer> {
   await connectDB();
 
-  const where = await ServerModel.findById(serverId).select("host").lean();
-  if (where) assertBackupsHere(where, "Restores");
-
   const server = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "stopped", restoringSince: null },
     { $set: { restoringSince: new Date() } },
@@ -63,6 +97,7 @@ export async function claimRestore(serverId: string): Promise<IServer> {
     if (current.restoringSince) throw new HttpError(409, `${RESTORE_IN_PROGRESS} already`);
     throw badRequest("Server must be stopped to restore a backup");
   }
+  driven().add(serverId);
 
   try {
     await assertContainerStopped(server);
@@ -75,15 +110,38 @@ export async function claimRestore(serverId: string): Promise<IServer> {
 
 /** Gives back the claim of claimRestore. */
 export async function releaseRestore(serverId: string): Promise<void> {
+  driven().delete(serverId);
   await connectDB();
   await ServerModel.updateOne({ _id: serverId }, { $unset: { restoringSince: 1 } });
 }
 
-/** After the panel's start: no restore of the process before is under way any more. */
+/**
+ * Gives back a claim left to a node, once its node says no restore into the
+ * server runs there: only that claim (taken at `since`), and only while no
+ * restore of this process has taken the server again.
+ */
+export async function releaseLeftRestore(serverId: string, since: Date): Promise<boolean> {
+  if (drivenHere(serverId)) return false;
+  await connectDB();
+  const result = await ServerModel.updateOne(
+    { _id: serverId, restoringSince: since },
+    { $unset: { restoringSince: 1 } },
+  );
+  return result.modifiedCount === 1;
+}
+
+/**
+ * After the panel's start: no restore of the process before is under way any
+ * more on this machine. A server on a node keeps its mark: the node's restore
+ * may still run, and the mark is cleared when the node says it has ended
+ * (backup-settle). A server whose node is gone has no restore to wait for.
+ */
 export async function releaseAllRestores(): Promise<void> {
   await connectDB();
+  const { NodeModel } = await import("@/lib/db/models/node");
+  const active = (await NodeModel.find({ state: "active" }).select("_id").lean()).map((n) => String(n._id));
   const result = await ServerModel.updateMany(
-    { restoringSince: { $ne: null } },
+    { restoringSince: { $ne: null }, $or: [{ host: null }, { host: LOCAL_HOST_ID }, { host: { $nin: active } }] },
     { $unset: { restoringSince: 1 } },
   );
   if (result.modifiedCount > 0) {

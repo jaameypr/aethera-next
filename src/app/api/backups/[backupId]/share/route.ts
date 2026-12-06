@@ -10,7 +10,7 @@ export const POST = withAuth(async (req: NextRequest, { session, params }) => {
     await assertBackupAccess(params.backupId, session.userId);
 
     const force = req.nextUrl.searchParams.get("force") === "true";
-    const backup = await shareBackup(params.backupId, force);
+    const backup = await shareBackup(params.backupId, force, session.userId);
     return Response.json({
       shareUrl: backup.shareUrl,
       shareId: backup.shareId,
