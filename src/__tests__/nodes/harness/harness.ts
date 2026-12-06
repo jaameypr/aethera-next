@@ -260,25 +260,51 @@ export function resetNode1(): void {
   );
 }
 
-/** A plain machine without Docker: Debian or Ubuntu, curl and sudo, trusting the harness CA. */
+/** The image of a machine that boots systemd, as a VM does: nodes-test-<base>-systemd. */
+export function systemdImage(base: string): string {
+  const tag = `nodes-test-${base.replace(/[^a-z0-9]+/g, "-")}-systemd`;
+  if (docker(["image", "inspect", tag]).status === 0) return tag;
+  const dockerfile = [
+    `FROM ${base}`,
+    "RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv >/dev/null && rm -rf /var/lib/apt/lists/*",
+    "STOPSIGNAL SIGRTMIN+3",
+    'CMD ["/sbin/init"]',
+  ].join("\n");
+  must(docker(["build", "-q", "-t", tag, "-"], { input: dockerfile, timeoutMs: 900_000 }), `build ${tag}`);
+  return tag;
+}
+
+/**
+ * A plain machine without Docker: Debian or Ubuntu, curl and sudo, trusting
+ * the harness CA. With `systemd` it boots systemd as its first process (and
+ * is privileged), so Docker can be installed and started on it as on a VM.
+ */
 export function machine(
   name: string,
   image: string,
   ip: string,
-  options: { privileged?: boolean; dockerVolume?: string } = {},
+  options: { systemd?: boolean; dockerVolume?: string } = {},
 ): void {
   if (!name.startsWith("nodes-test-")) throw new Error(`A harness machine is named nodes-test-*: ${name}`);
   removeMachine(name, options.dockerVolume);
+  const boot = options.systemd
+    ? ["--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", systemdImage(image)]
+    : ["--init", image, "sleep", "infinity"];
   must(
     docker([
-      "run", "-d", "--init", "--name", name, "--hostname", name.replace("nodes-test-", ""),
+      "run", "-d", "--name", name, "--hostname", name.replace("nodes-test-", ""),
       "--network", NETWORK, "--ip", ip,
-      ...(options.privileged ? ["--privileged"] : []),
-      ...(options.dockerVolume ? ["-v", `${options.dockerVolume}:/var/lib/docker`] : []),
-      image, "sleep", "infinity",
+      // Docker's and containerd's storage on volumes: overlay cannot sit on the container's own overlay.
+      ...(options.dockerVolume
+        ? ["-v", `${options.dockerVolume}:/var/lib/docker`, "-v", `${options.dockerVolume}-containerd:/var/lib/containerd`]
+        : []),
+      ...boot,
     ]),
     name,
   );
+  if (options.systemd) {
+    waitFor(`systemd in ${name}`, () => /running|degraded/.test(exec(name, "systemctl is-system-running").out), 60_000);
+  }
   must(
     exec(
       name,
@@ -307,7 +333,10 @@ export function machine(
 export function removeMachine(name: string, dockerVolume?: string): void {
   if (!name.startsWith("nodes-test-")) throw new Error(`A harness machine is named nodes-test-*: ${name}`);
   docker(["rm", "-f", name]);
-  if (dockerVolume?.startsWith("nodes-test-")) docker(["volume", "rm", dockerVolume]);
+  if (dockerVolume?.startsWith("nodes-test-")) {
+    docker(["volume", "rm", dockerVolume]);
+    docker(["volume", "rm", `${dockerVolume}-containerd`]);
+  }
 }
 
 /** Listening TCP sockets on a stand-in that another machine could reach (not loopback). */
@@ -331,7 +360,7 @@ export function status(): Record<string, boolean> {
   };
 }
 
-/** Removes everything the harness made. Images it pulled stay (docker:dind, registry:2, debian, ubuntu). */
+/** Removes everything the harness made, its images too. Images it pulled stay (docker:dind, registry:2, debian, ubuntu). */
 export function down(log: (line: string) => void = console.log): void {
   for (const name of [NODE1.name, REGISTRY.name, "nodes-test-debian", "nodes-test-ubuntu"]) {
     if (exists("container", name)) {
@@ -339,8 +368,11 @@ export function down(log: (line: string) => void = console.log): void {
       docker(["rm", "-f", name]);
     }
   }
-  for (const volume of [NODE1.volume, REGISTRY.volume, "nodes-test-ubuntu-docker"]) {
+  for (const volume of [NODE1.volume, REGISTRY.volume, "nodes-test-ubuntu-docker", "nodes-test-ubuntu-docker-containerd"]) {
     if (exists("volume", volume)) docker(["volume", "rm", volume]);
+  }
+  for (const image of docker(["images", "--format", "{{.Repository}}", "nodes-test-*"]).out.split("\n")) {
+    if (image.startsWith("nodes-test-")) docker(["rmi", image]);
   }
   if (exists("network", NETWORK)) docker(["network", "rm", NETWORK]);
 }
