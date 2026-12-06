@@ -72,12 +72,19 @@ interface Window {
   count: number;
 }
 
+/**
+ * Two tables: callers without a session, and nodes with one. A flood of the
+ * first (addresses can be made up) never crowds out the second.
+ */
+type Table = "anonymous" | "nodes";
+
 declare global {
-  var aetheraRunnerRateLimits: Map<string, Window> | undefined;
+  var aetheraRunnerRateLimits: Record<Table, Map<string, Window>> | undefined;
 }
 
-function windows(): Map<string, Window> {
-  return (globalThis.aetheraRunnerRateLimits ??= new Map());
+function table(name: Table): Map<string, Window> {
+  globalThis.aetheraRunnerRateLimits ??= { anonymous: new Map(), nodes: new Map() };
+  return globalThis.aetheraRunnerRateLimits[name];
 }
 
 /** Kept small: a flood of addresses must not make this the thing that fills memory. */
@@ -87,8 +94,14 @@ const MAX_TRACKED = 20_000;
  * Counts a call against `key` and says whether it is still within `limit`
  * calls per `windowMs`.
  */
-export function withinRate(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
-  const all = windows();
+export function withinRate(
+  name: Table,
+  key: string,
+  limit: number,
+  windowMs: number,
+  now = Date.now(),
+): boolean {
+  const all = table(name);
   let w = all.get(key);
   if (!w || now - w.start >= windowMs) {
     if (!w && all.size >= MAX_TRACKED) {
@@ -104,7 +117,8 @@ export function withinRate(key: string, limit: number, windowMs: number, now = D
 }
 
 export function resetRateLimits(): void {
-  windows().clear();
+  table("anonymous").clear();
+  table("nodes").clear();
 }
 
 /**
@@ -129,15 +143,22 @@ export const RATES = {
   perNode: 1200,
 } as const;
 
+/**
+ * The window shared by all callers comes first: a call past it is refused
+ * before its address is noted, so at most `overall` addresses a minute are.
+ */
 export function limitUnauthenticated(req: Request, kind: "enroll" | "session"): void {
   const rate = RATES[kind];
-  const okAddress = withinRate(`${kind}:${clientAddress(req)}`, rate.perAddress, 60_000);
-  const okOverall = withinRate(`${kind}:*`, rate.overall, 60_000);
-  if (!okAddress || !okOverall) throw new GatewayError(429, "Too many requests");
+  if (
+    !withinRate("anonymous", `${kind}:*`, rate.overall, 60_000) ||
+    !withinRate("anonymous", `${kind}:${clientAddress(req)}`, rate.perAddress, 60_000)
+  ) {
+    throw new GatewayError(429, "Too many requests");
+  }
 }
 
 export function limitNode(nodeId: string): void {
-  if (!withinRate(`node:${nodeId}`, RATES.perNode, 60_000)) {
+  if (!withinRate("nodes", nodeId, RATES.perNode, 60_000)) {
     throw new GatewayError(429, "Too many requests");
   }
 }
