@@ -88,6 +88,28 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** A pause that doubles up to `max` with every failure, a quarter either way, until it is reset. */
+export class Backoff {
+  private delay: number;
+
+  constructor(
+    private readonly min: number,
+    private readonly max: number,
+  ) {
+    this.delay = min;
+  }
+
+  next(): number {
+    const pause = Math.round(this.delay * (0.75 + Math.random() * 0.5));
+    this.delay = Math.min(this.delay * 2, this.max);
+    return pause;
+  }
+
+  reset(): void {
+    this.delay = this.min;
+  }
+}
+
 interface OpenSession {
   token: string;
   expiresAt: number;
@@ -121,9 +143,13 @@ export async function runRunner(options: {
   });
   let mode: "stream" | "poll" = "stream";
 
-  /** A session for this node, from a challenge the pinned key signed. */
-  async function openSession(): Promise<OpenSession> {
-    const c = (await client.json(RUNNER_ROUTES.challenge, { nodeId: state.nodeId }, { auth: false, signal })) as {
+  /**
+   * A session for this node, from a challenge the pinned key signed. With
+   * `renew`, asked for with the session the runner holds, which the panel
+   * counts as this node's.
+   */
+  async function openSession(renew = false): Promise<OpenSession> {
+    const c = (await client.json(RUNNER_ROUTES.challenge, { nodeId: state.nodeId }, { auth: renew, signal })) as {
       challenge?: unknown;
       generation?: unknown;
       signature?: unknown;
@@ -154,7 +180,7 @@ export async function runRunner(options: {
         signature: signBytes(privateKeyPem!, statement("session", state.nodeId, c.challenge, generation)),
         runnerVersion: RUNNER_VERSION,
       },
-      { auth: false, signal },
+      { auth: renew, signal },
     )) as { token?: unknown; expiresAt?: unknown };
     if (typeof s.token !== "string" || !Number.isSafeInteger(s.expiresAt)) {
       throw new Error("The panel's session is not well-formed");
@@ -194,14 +220,42 @@ export async function runRunner(options: {
         .request(RUNNER_ROUTES.heartbeat, {}, { signal: conn.signal, timeoutMs: 15_000 })
         .catch((err) => lost(err));
     }, t.heartbeatMs);
-    const renew = setInterval(() => {
-      openSession()
-        .then((next) => {
-          current = next;
-          client.setSession({ nodeId: state.nodeId, token: next.token });
-        })
-        .catch((err) => lost(err));
-    }, t.renewMs);
+
+    // The session ends when it runs out, unless a renewal came in time.
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    const runsOutAt = (s: OpenSession) => {
+      clearTimeout(expiry);
+      expiry = setTimeout(() => lost(new Error("The session ran out")), Math.max(0, s.expiresAt - Date.now()));
+    };
+    runsOutAt(current);
+
+    // A renewal that fails keeps the session it has and tries again, sooner,
+    // until the session runs out. One that comes back after this connection
+    // ended is let go.
+    const renewing = new Backoff(t.backoffMinMs, t.backoffMaxMs);
+    let renewTimer: ReturnType<typeof setTimeout> | undefined;
+    const renewIn = (ms: number) => {
+      renewTimer = setTimeout(() => void renew(), ms);
+    };
+    const renew = async () => {
+      if (conn.signal.aborted) return;
+      try {
+        const next = await openSession(true);
+        if (conn.signal.aborted) return;
+        current = next;
+        client.setSession({ nodeId: state.nodeId, token: next.token });
+        runsOutAt(next);
+        renewing.reset();
+        renewIn(t.renewMs);
+      } catch (err) {
+        if (conn.signal.aborted) return;
+        if (err instanceof PanelRefused || (err instanceof PanelError && err.status === 403)) return lost(err);
+        const pause = renewing.next();
+        log(`Could not renew the session: ${message(err)}. It holds; trying again in ${(pause / 1000).toFixed(1)} s.`);
+        renewIn(pause);
+      }
+    };
+    renewIn(t.renewMs);
 
     const take = async (envelope: unknown) => {
       const answer = await handler.handle(envelope);
@@ -263,7 +317,8 @@ export async function runRunner(options: {
       if (!conn.signal.aborted) failure = err;
     } finally {
       clearInterval(heartbeat);
-      clearInterval(renew);
+      clearTimeout(renewTimer);
+      clearTimeout(expiry);
       conn.abort();
       signal.removeEventListener("abort", stop);
       client.setSession(null);

@@ -38,12 +38,17 @@ const host = { system: { capacity: async () => CAPACITY } } as unknown as Host;
 /** What a buffering proxy does to an event stream: the headers come, the lines do not. */
 let bufferStream = false;
 
+/** What stands between the runner and the panel in a test: it may answer itself, or pass on. */
+type Between = (url: URL, init: RequestInit | undefined, pass: () => Promise<Response>) => Promise<Response>;
+let between: Between | null = null;
+
 const routedFetch: typeof fetch = async (input, init) => {
   const url = new URL(String(input));
   if (url.origin !== PANEL) throw new TypeError(`fetch failed: ${url.origin}`);
   const handler = handlers.get(url.pathname);
   if (!handler) return new Response("not found", { status: 404 });
-  const res = await handler(new NextRequest(url, init as never), { params: Promise.resolve({}) });
+  const pass = () => handler(new NextRequest(url, init as never), { params: Promise.resolve({}) });
+  const res = between ? await between(url, init, pass) : await pass();
   if (bufferStream && url.pathname === "/api/runner/channel" && res.ok) {
     void res.body?.cancel();
     return new Response(new ReadableStream({ start() {} }), { headers: res.headers });
@@ -101,6 +106,7 @@ beforeEach(async () => {
   outbox.dropAll();
   presence.forgetAll();
   bufferStream = false;
+  between = null;
   stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-"));
   stop = new AbortController();
   logs = [];
@@ -130,16 +136,19 @@ async function enrolled(name = "node-a") {
   return nodeId;
 }
 
-function start() {
+function start(timing: Partial<typeof TIMING & { renewMs: number }> = {}) {
   void runner.runRunner({
     stateDir,
     host,
     fetch: routedFetch,
     signal: stop.signal,
-    timing: TIMING,
+    timing: { ...TIMING, ...timing },
     log: (line) => logs.push(line),
   });
 }
+
+const json = (body: unknown, status: number) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 async function until<T>(check: () => Promise<T | undefined | false> | T | undefined | false, ms = 8_000): Promise<T> {
   const end = Date.now() + ms;
@@ -260,6 +269,37 @@ describe("running", () => {
     expect((await runnerState.loadState(stateDir))?.highestGeneration).toBe(3);
     await PanelIdentityModel.updateOne({}, { generation: 1 });
     identity.forgetPanelIdentity();
+  });
+});
+
+describe("renewing the session", () => {
+  it("renews with the session it holds, and keeps it while renewals fail", async () => {
+    const nodeId = await enrolled();
+    let failing = true;
+    let opened = 0;
+    let renewals = 0;
+    between = async (url, init, pass) => {
+      if (url.pathname === "/api/runner/session/challenge") {
+        if (new Headers(init?.headers).get("authorization")) {
+          renewals++;
+          if (failing) return json({ error: "Busy" }, 503);
+        } else {
+          opened++;
+        }
+      }
+      return pass();
+    };
+    start({ renewMs: 100 });
+
+    await until(() => renewals >= 4);
+    expect(opened).toBe(1);
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 3_000)).resolves.toBeTruthy();
+
+    failing = false;
+    const before = renewals;
+    await until(() => renewals >= before + 2);
+    expect(opened).toBe(1);
+    await expect(outbox.sendOrder(nodeId, "node.version", {}, 3_000)).resolves.toBeTruthy();
   });
 });
 
