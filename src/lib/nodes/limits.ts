@@ -73,18 +73,19 @@ interface Window {
 }
 
 /**
- * Two tables: callers without a session, and nodes with one. A flood of the
- * first (addresses can be made up) never crowds out the second: a runner
- * with a session renews it as a node.
+ * Three tables: addresses of callers without a session, nodes with one, and
+ * the few windows shared by all callers. A flood of the first (addresses can
+ * be made up) never crowds out the others: a runner with a session renews
+ * it as a node, and the shared windows are never let go of to make room.
  */
-type Table = "anonymous" | "nodes";
+type Table = "anonymous" | "nodes" | "shared";
 
 declare global {
   var aetheraRunnerRateLimits: Record<Table, Map<string, Window>> | undefined;
 }
 
 function table(name: Table): Map<string, Window> {
-  globalThis.aetheraRunnerRateLimits ??= { anonymous: new Map(), nodes: new Map() };
+  globalThis.aetheraRunnerRateLimits ??= { anonymous: new Map(), nodes: new Map(), shared: new Map() };
   return globalThis.aetheraRunnerRateLimits[name];
 }
 
@@ -93,8 +94,9 @@ export const MAX_TRACKED = 20_000;
 
 /**
  * Counts a call against `key` and says whether it is still within `limit`
- * calls per `windowMs`. A full table lets go of the window it noted first
- * rather than refuse a caller it has not seen.
+ * calls per `windowMs`. A full table lets go of the window that started
+ * first rather than refuse a caller it has not seen. ("shared" holds a fixed
+ * few keys and is never full.)
  */
 export function withinRate(
   name: Table,
@@ -111,6 +113,8 @@ export function withinRate(
       // Still full: the oldest goes, so the table never grows past its size.
       if (all.size >= MAX_TRACKED) all.delete(all.keys().next().value!);
     }
+    // Set anew, so the table stays in the order the windows started.
+    all.delete(key);
     w = { start: now, count: 0 };
     all.set(key, w);
   }
@@ -121,6 +125,7 @@ export function withinRate(
 export function resetRateLimits(): void {
   table("anonymous").clear();
   table("nodes").clear();
+  table("shared").clear();
 }
 
 /**
@@ -140,10 +145,11 @@ export const RATES = {
   enroll: { perAddress: 10, overall: 60 },
   /**
    * Opening a session without one (a runner after a restart of either side):
-   * per address, per node once it is known to be an active node, and failed
-   * attempts over all callers. A renewal counts as the node's (perNode).
+   * per address, and failed attempts over all callers. Nothing per node: a
+   * window that anyone may use up in a node's name would keep that node out.
+   * A renewal counts as the node's (perNode).
    */
-  session: { perAddress: 30, perNode: 12, failedOverall: 300 },
+  session: { perAddress: 30, failedOverall: 300 },
   /** Calls with a session, per node (heartbeats, polls, answers, pieces). */
   perNode: 1200,
 } as const;
@@ -155,7 +161,7 @@ export const RATES = {
 export function limitUnauthenticated(req: Request, kind: "enroll"): void {
   const rate = RATES[kind];
   if (
-    !withinRate("anonymous", `${kind}:*`, rate.overall, 60_000) ||
+    !withinRate("shared", `${kind}:*`, rate.overall, 60_000) ||
     !withinRate("anonymous", `${kind}:${clientAddress(req)}`, rate.perAddress, 60_000)
   ) {
     throw new GatewayError(429, "Too many requests");
@@ -169,25 +175,18 @@ export function limitOpeningAddress(req: Request): void {
   }
 }
 
-/** Opening a session without one: per node, once the node is known to be an active one. */
-export function limitOpeningNode(nodeId: string): void {
-  if (!withinRate("anonymous", `session-node:${nodeId}`, RATES.session.perNode, 60_000)) {
-    throw new GatewayError(429, "Too many requests");
-  }
-}
-
 /**
  * A failed attempt to open a session (an unknown node, a challenge or proof
  * that does not hold). Only failures count over all callers: a runner that
  * opens its session never uses this up.
  */
 export function noteFailedOpening(): void {
-  withinRate("anonymous", "session-failed:*", RATES.session.failedOverall, 60_000);
+  withinRate("shared", "session-failed:*", RATES.session.failedOverall, 60_000);
 }
 
 /** More attempts failed this minute than the panel looks up the database for. */
 export function openingUnderPressure(now = Date.now()): boolean {
-  const w = table("anonymous").get("session-failed:*");
+  const w = table("shared").get("session-failed:*");
   return !!w && now - w.start < 60_000 && w.count >= RATES.session.failedOverall;
 }
 

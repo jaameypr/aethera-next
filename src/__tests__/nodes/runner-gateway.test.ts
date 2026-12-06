@@ -268,6 +268,29 @@ describe("a flood of junk on the session routes", () => {
     expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(fresh, nodeId))).status).toBe(200);
   }, 60_000);
 
+  it("keeps a node able to open a session while others ask for challenges in its name", async () => {
+    const { key, nodeId } = await enrolled();
+    const quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 400; i++) {
+        const headers = { "x-forwarded-for": `198.51.${(i >> 8) & 255}.${i & 255}` };
+        const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId }, headers);
+        if (c.status !== 200) continue;
+        const { challenge } = await c.json();
+        await call(
+          routes.session,
+          "/api/runner/session",
+          { nodeId, challenge, signature: b64url(new Uint8Array(64)), runnerVersion: "1.0.0" },
+          headers,
+        );
+      }
+    } finally {
+      quiet.mockRestore();
+    }
+    const token = await session(nodeId, key, { "x-forwarded-for": "203.0.113.20" });
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
+  }, 60_000);
+
   it("counts a renewal against the node, not against the address it comes from", async () => {
     const { key, nodeId } = await enrolled();
     let token = await session(nodeId, key, { "x-forwarded-for": "192.0.2.7" });
@@ -337,8 +360,32 @@ describe("sessions", () => {
       signature: signBytes(a.key.privateKeyPem, statement("session", a.nodeId, challenge, generation)),
       runnerVersion: "1.0.0",
     };
-    // The attempt as B used it up.
+    // A failed attempt by someone else does not use it up; A's own does.
+    expect((await call(routes.session, "/api/runner/session", body)).status).toBe(200);
     expect((await call(routes.session, "/api/runner/session", body)).status).toBe(401);
+  });
+
+  it("refuses a challenge that ran out, or one the panel did not make", async () => {
+    const { key, nodeId } = await enrolled();
+    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+    const { challenge, generation } = await c.json();
+    const body = (ch: string) => ({
+      nodeId,
+      challenge: ch,
+      signature: signBytes(key.privateKeyPem, statement("session", nodeId, ch, generation)),
+      runnerVersion: "1.0.0",
+    });
+    const bytes = Buffer.from(challenge, "base64url");
+    bytes[bytes.length - 1] ^= 1;
+    expect((await call(routes.session, "/api/runner/session", body(b64url(bytes)))).status).toBe(401);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      expect((await call(routes.session, "/api/runner/session", body(challenge))).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuses a challenge for a node that is not there or not enrolled", async () => {

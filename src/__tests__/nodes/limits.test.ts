@@ -42,6 +42,18 @@ describe("rate limits", () => {
     expect(() => limitOpeningAddress(from("203.0.113.99"))).not.toThrow();
   });
 
+  it("keeps its count of failed attempts while made-up addresses fill the table", () => {
+    for (let i = 0; i < RATES.session.failedOverall; i++) noteFailedOpening();
+    for (let i = 0; i < MAX_TRACKED * 2; i++) {
+      try {
+        limitOpeningAddress(from(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`));
+      } catch {
+        // counted
+      }
+    }
+    expect(openingUnderPressure()).toBe(true);
+  });
+
   it("counts only failed attempts over all callers", () => {
     for (let i = 0; i < 1_000; i++) limitOpeningAddress(from(`198.18.${(i >> 8) & 255}.${i & 255}`));
     expect(openingUnderPressure()).toBe(false);

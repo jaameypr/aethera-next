@@ -1,7 +1,7 @@
 import "server-only";
 
-import { randomBytes } from "node:crypto";
-import { b64url, sha256Hex } from "@/host/protocol/codec";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { b64url, fromB64url, sha256Hex } from "@/host/protocol/codec";
 import { CHALLENGE_TTL_MS, SESSION_TTL_MS } from "@/host/protocol/messages";
 
 /**
@@ -11,6 +11,10 @@ import { CHALLENGE_TTL_MS, SESSION_TTL_MS } from "@/host/protocol/messages";
  * after SESSION_TTL_MS unless the runner opens a new one. A panel restart
  * ends them all; a runner then opens a new one with its key, on its own.
  * Only the hash of a session token is kept.
+ *
+ * A challenge is not kept at all until it is used: it carries its own time
+ * and a MAC under a key of this process. Asking for challenges in a node's
+ * name therefore takes nothing from that node; a challenge is taken once.
  */
 
 export interface RunnerSession {
@@ -22,14 +26,11 @@ export interface RunnerSession {
   expiresAt: number;
 }
 
-interface Challenge {
-  nodeId: string;
-  generation: number;
-  expiresAt: number;
-}
-
 interface State {
-  challenges: Map<string, Challenge>;
+  /** The key challenges are made with; a restart makes a new one. */
+  challengeKey: Buffer;
+  /** Challenges that opened a session, until they would have run out. */
+  used: Map<string, number>;
   sessions: Map<string, RunnerSession>;
 }
 
@@ -38,13 +39,15 @@ declare global {
 }
 
 function state(): State {
-  return (globalThis.aetheraRunnerSessions ??= { challenges: new Map(), sessions: new Map() });
+  return (globalThis.aetheraRunnerSessions ??= {
+    challengeKey: randomBytes(32),
+    used: new Map(),
+    sessions: new Map(),
+  });
 }
 
-/** At most this many open challenges and sessions per node; the oldest goes first. */
+/** At most this many open sessions per node; the oldest goes first. */
 const PER_NODE = 4;
-/** Over all nodes. A flood of challenges must not fill memory. */
-const MAX_CHALLENGES = 10_000;
 
 function sweep(map: Map<string, { expiresAt: number }>, now: number): void {
   for (const [key, value] of map) if (value.expiresAt <= now) map.delete(key);
@@ -55,27 +58,51 @@ function keepPerNode(map: Map<string, { nodeId: string }>, nodeId: string): void
   for (const [key] of own.slice(0, Math.max(0, own.length - PER_NODE + 1))) map.delete(key);
 }
 
-export function issueChallenge(nodeId: string, generation: number): string | null {
-  const { challenges } = state();
-  const now = Date.now();
-  if (challenges.size >= MAX_CHALLENGES) sweep(challenges, now);
-  if (challenges.size >= MAX_CHALLENGES) return null;
-  keepPerNode(challenges, nodeId);
-  const challenge = b64url(randomBytes(32));
-  challenges.set(challenge, { nodeId, generation, expiresAt: now + CHALLENGE_TTL_MS });
-  return challenge;
+/** 16 random bytes, the time it runs out (8), and a MAC over both, the node and the generation (24). */
+const CHALLENGE_BYTES = 48;
+
+function challengeMac(nodeId: string, generation: number, head: Uint8Array): Buffer {
+  return createHmac("sha256", state().challengeKey)
+    .update(`aethera-challenge-mac-v1\n${nodeId}\n${generation}\n`)
+    .update(head)
+    .digest()
+    .subarray(0, 24);
+}
+
+export function issueChallenge(nodeId: string, generation: number): string {
+  const head = Buffer.alloc(24);
+  randomBytes(16).copy(head, 0);
+  head.writeBigUInt64BE(BigInt(Date.now() + CHALLENGE_TTL_MS), 16);
+  return b64url(Buffer.concat([head, challengeMac(nodeId, generation, head)]));
 }
 
 /**
- * The generation a challenge was given with, if it was given to `nodeId` and
- * is still good. Used up either way: a challenge is taken once.
+ * Whether a challenge is one this panel gave to `nodeId` for `generation`,
+ * still good and not used yet. Checking takes nothing; `spendChallenge`
+ * uses it up once it opened a session.
  */
-export function takeChallenge(challenge: string, nodeId: string): number | null {
-  const { challenges } = state();
-  const found = challenges.get(challenge);
-  challenges.delete(challenge);
-  if (!found || found.nodeId !== nodeId || found.expiresAt <= Date.now()) return null;
-  return found.generation;
+export function checkChallenge(challenge: string, nodeId: string, generation: number): boolean {
+  let bytes: Buffer;
+  try {
+    bytes = fromB64url(challenge);
+  } catch {
+    return false;
+  }
+  if (bytes.length !== CHALLENGE_BYTES) return false;
+  const head = bytes.subarray(0, 24);
+  if (Number(head.readBigUInt64BE(16)) <= Date.now()) return false;
+  if (!timingSafeEqual(bytes.subarray(24), challengeMac(nodeId, generation, head))) return false;
+  return !state().used.has(challenge);
+}
+
+/** Uses a challenge up. False when it was used already (two at once with the same one). */
+export function spendChallenge(challenge: string): boolean {
+  const { used } = state();
+  const now = Date.now();
+  for (const [key, until] of used) if (until <= now) used.delete(key);
+  if (used.has(challenge)) return false;
+  used.set(challenge, now + CHALLENGE_TTL_MS);
+  return true;
 }
 
 export function openSession(nodeId: string, publicKey: string): { token: string; expiresAt: number } {
@@ -112,14 +139,16 @@ export function findSession(token: string): RunnerSession | null {
   return found;
 }
 
-/** Ends every session and challenge of a node, at once. */
+/**
+ * Ends every session of a node, at once. A challenge it was given opens
+ * nothing more: the session route asks whether the node is active.
+ */
 export function endSessions(nodeId: string): void {
-  const { sessions, challenges } = state();
+  const { sessions } = state();
   for (const [key, s] of sessions) if (s.nodeId === nodeId) sessions.delete(key);
-  for (const [key, c] of challenges) if (c.nodeId === nodeId) challenges.delete(key);
 }
 
+/** Everything in memory, as after a restart. */
 export function resetSessions(): void {
-  state().sessions.clear();
-  state().challenges.clear();
+  globalThis.aetheraRunnerSessions = undefined;
 }

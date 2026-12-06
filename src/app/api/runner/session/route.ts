@@ -7,15 +7,17 @@ import {
   SESSION_RENEW_MS,
   statement,
 } from "@/host/protocol/messages";
-import { renewingNode, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
+import { activeNodeKey, renewingNode, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
+import { peekPanelIdentity } from "@/lib/nodes/identity";
 import { GatewayError, limitOpeningAddress, noteFailedOpening, readJson } from "@/lib/nodes/limits";
-import { openSession, takeChallenge } from "@/lib/nodes/sessions";
+import { checkChallenge, openSession, spendChallenge } from "@/lib/nodes/sessions";
 
 export const dynamic = "force-dynamic";
 
 /**
  * POST /api/runner/session — the second half: the challenge signed with the
- * node's key opens a session for that node, good for a few minutes.
+ * node's key opens a session for that node, good for a few minutes. A
+ * failed attempt uses nothing up; the challenge is spent when it opens one.
  */
 export const POST = runnerRoute(async (req) => {
   const renewing = renewingNode(req);
@@ -27,17 +29,17 @@ export const POST = runnerRoute(async (req) => {
     return new GatewayError(401, "Refused");
   };
 
-  const generation = takeChallenge(request.challenge, request.nodeId);
-  if (generation === null) throw refused();
+  const panel = await peekPanelIdentity();
+  if (!panel || !checkChallenge(request.challenge, request.nodeId, panel.generation)) throw refused();
+  const key = await activeNodeKey(request.nodeId, !renewing);
+  if (!key) throw refused();
+  const signed = statement("session", request.nodeId, request.challenge, panel.generation);
+  if (!verifyBytes(key, signed, request.signature)) throw refused();
+  if (!spendChallenge(request.challenge)) throw refused();
 
-  await connectDB();
-  const node = await NodeModel.findById(request.nodeId).select("state publicKey").lean();
-  if (!node || node.state !== "active" || !node.publicKey) throw refused();
-  const signed = statement("session", request.nodeId, request.challenge, generation);
-  if (!verifyBytes(node.publicKey, signed, request.signature)) throw refused();
-
-  const { token, expiresAt } = openSession(request.nodeId, node.publicKey);
+  const { token, expiresAt } = openSession(request.nodeId, key);
   // Online only once the runner calls with the session (heartbeat, channel).
+  await connectDB();
   await NodeModel.updateOne(
     { _id: request.nodeId, state: "active" },
     { $set: { runnerVersion: request.runnerVersion } },

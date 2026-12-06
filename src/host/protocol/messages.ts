@@ -337,7 +337,7 @@ export function parseSessionRequest(body: unknown): SessionRequest {
   const o = object(body, ["nodeId", "challenge", "signature", "runnerVersion"]);
   return {
     nodeId: nodeId(o.nodeId),
-    challenge: bytesOf(o.challenge, 32, "a challenge"),
+    challenge: bytesOf(o.challenge, 48, "a challenge"),
     signature: bytesOf(o.signature, 64, "a signature"),
     runnerVersion: version(o.runnerVersion),
   };

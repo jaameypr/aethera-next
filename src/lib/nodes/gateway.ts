@@ -5,7 +5,7 @@ import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { isNodeId, NODE_HEADER, ProtocolError } from "@/host/protocol/messages";
 import { PanelKeyUnreadable } from "./identity";
-import { GatewayError, limitNode } from "./limits";
+import { GatewayError, limitNode, openingUnderPressure } from "./limits";
 import { findSession, type RunnerSession } from "./sessions";
 import { touch } from "./presence";
 
@@ -33,30 +33,42 @@ export function renewingNode(req: Request): string | null {
 }
 
 /**
- * The nodes that are active, from the database at most once a minute: what
- * the session routes look at while failed attempts flood them, instead of a
- * lookup per attempt.
+ * The nodes that are active, with their keys, from the database at most
+ * once a minute: what the session routes look at while failed attempts flood
+ * them, instead of a lookup per attempt.
  */
 const ACTIVE_FOR_MS = 60_000;
 
 declare global {
-  var aetheraActiveNodes: { at: number; ids: Promise<Set<string>> } | undefined;
+  var aetheraActiveNodes: { at: number; keys: Promise<Map<string, string>> } | undefined;
 }
 
-export function activeNodeIds(now = Date.now()): Promise<Set<string>> {
+export function activeNodes(now = Date.now()): Promise<Map<string, string>> {
   const cached = globalThis.aetheraActiveNodes;
-  if (cached && now - cached.at < ACTIVE_FOR_MS) return cached.ids;
-  const ids = (async () => {
+  if (cached && now - cached.at < ACTIVE_FOR_MS) return cached.keys;
+  const keys = (async () => {
     await connectDB();
-    const found = await NodeModel.find({ state: "active" }).select("_id").lean();
-    return new Set(found.map((n) => String(n._id)));
+    const found = await NodeModel.find({ state: "active" }).select("_id publicKey").lean();
+    return new Map(found.filter((n) => n.publicKey).map((n) => [String(n._id), n.publicKey as string]));
   })();
-  const entry = { at: now, ids };
+  const entry = { at: now, keys };
   globalThis.aetheraActiveNodes = entry;
-  ids.catch(() => {
+  keys.catch(() => {
     if (globalThis.aetheraActiveNodes === entry) globalThis.aetheraActiveNodes = undefined;
   });
-  return ids;
+  return keys;
+}
+
+/**
+ * The key of an active node, for a session route: from the database, or
+ * from the list above while failed attempts flood the routes (a caller
+ * without a session only). Null for any other node.
+ */
+export async function activeNodeKey(nodeId: string, withoutSession: boolean): Promise<string | null> {
+  if (withoutSession && openingUnderPressure()) return (await activeNodes()).get(nodeId) ?? null;
+  await connectDB();
+  const node = await NodeModel.findById(nodeId).select("state publicKey").lean();
+  return node?.state === "active" && node.publicKey ? node.publicKey : null;
 }
 
 /** A node was enrolled or revoked: the next look asks the database. */
