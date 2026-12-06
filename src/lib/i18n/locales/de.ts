@@ -1271,6 +1271,9 @@ export const de = {
       SETTINGS_CHANGED: "{actor} hat Einstellungen geändert",
       PROJECT_CREATED: "{actor} hat das Projekt erstellt",
       PROJECT_UPDATED: "{actor} hat das Projekt aktualisiert",
+      NODE_ADDED: "{actor} hat den Node {node} hinzugefügt",
+      NODE_REVOKED: "{actor} hat den Node {node} gesperrt",
+      NODE_ENROLL_REFUSED: "Ein Runner wurde als Node {node} abgewiesen",
     },
     feed: {
       title: "Aktivität",
@@ -1326,6 +1329,7 @@ export const de = {
         backup: "Backup",
         member: "Mitglieder",
         project: "Projekt & Einstellungen",
+        node: "Nodes",
       },
       actionLabels: {
         SERVER_CREATED: "Server erstellt",
@@ -1345,7 +1349,11 @@ export const de = {
         SETTINGS_CHANGED: "Einstellungen geändert",
         PROJECT_CREATED: "Projekt erstellt",
         PROJECT_UPDATED: "Projekt aktualisiert",
+        NODE_ADDED: "Node hinzugefügt",
+        NODE_REVOKED: "Node gesperrt",
+        NODE_ENROLL_REFUSED: "Anmeldung abgewiesen",
       },
+      nodesLog: "Nodes",
     },
   },
   landing: {

@@ -18,7 +18,12 @@ export const PROJECT_LOG_ACTIONS = [
   "SETTINGS_CHANGED",
   "PROJECT_CREATED",
   "PROJECT_UPDATED",
+  "NODE_ADDED",
+  "NODE_REVOKED",
+  "NODE_ENROLL_REFUSED",
 ] as const;
+
+export { NODES_LOG_KEY } from "@/lib/constants/nodes";
 
 export type ProjectLogAction = (typeof PROJECT_LOG_ACTIONS)[number];
 

@@ -1266,6 +1266,9 @@ export const en = {
       SETTINGS_CHANGED: "{actor} changed settings",
       PROJECT_CREATED: "{actor} created the project",
       PROJECT_UPDATED: "{actor} updated the project",
+      NODE_ADDED: "{actor} added node {node}",
+      NODE_REVOKED: "{actor} revoked node {node}",
+      NODE_ENROLL_REFUSED: "A runner was refused as node {node}",
     },
     feed: {
       title: "Activity",
@@ -1321,6 +1324,7 @@ export const en = {
         backup: "Backup",
         member: "Members",
         project: "Project & settings",
+        node: "Nodes",
       },
       actionLabels: {
         SERVER_CREATED: "Server created",
@@ -1340,7 +1344,11 @@ export const en = {
         SETTINGS_CHANGED: "Settings changed",
         PROJECT_CREATED: "Project created",
         PROJECT_UPDATED: "Project updated",
+        NODE_ADDED: "Node added",
+        NODE_REVOKED: "Node revoked",
+        NODE_ENROLL_REFUSED: "Enrollment refused",
       },
+      nodesLog: "Nodes",
     },
   },
   landing: {

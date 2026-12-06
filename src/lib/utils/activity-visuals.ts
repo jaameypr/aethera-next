@@ -14,6 +14,9 @@ import {
   Settings,
   FolderPlus,
   FolderCog,
+  ServerCog,
+  ServerOff,
+  ShieldAlert,
   type LucideIcon,
 } from "lucide-react";
 
@@ -41,6 +44,9 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   SETTINGS_CHANGED: { Icon: Settings, className: "text-warning" },
   PROJECT_CREATED: { Icon: FolderPlus, className: "text-brand" },
   PROJECT_UPDATED: { Icon: FolderCog, className: "text-warning" },
+  NODE_ADDED: { Icon: ServerCog, className: "text-brand" },
+  NODE_REVOKED: { Icon: ServerOff, className: "text-destructive" },
+  NODE_ENROLL_REFUSED: { Icon: ShieldAlert, className: "text-destructive" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };

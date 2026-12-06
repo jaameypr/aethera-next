@@ -43,6 +43,12 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     category: "Admin",
   },
   {
+    name: "nodes.manage",
+    label: "Manage Nodes",
+    description: "Add and revoke the machines that run servers",
+    category: "Admin",
+  },
+  {
     name: "project.*",
     label: "All Project Permissions",
     description: "Full access to all projects",
@@ -128,6 +134,7 @@ export const PERMISSION_QUICK_PRESETS: PermissionPreset[] = [
       { name: "admin.mail", allow: true },
       { name: "admin.system", allow: true },
       { name: "system.update", allow: true },
+      { name: "nodes.manage", allow: true },
       { name: "project.*", allow: true },
       { name: "files.upload", allow: true },
       { name: "files.manage", allow: true },
