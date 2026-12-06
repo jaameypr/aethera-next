@@ -63,7 +63,15 @@ describe("pull requests", () => {
     const job = ci.split(/\n {2}runner-image:\n/)[1]?.split(/\n {2}\w[\w-]*:\n/)[0] ?? "";
     expect(job).toContain("file: Dockerfile.runner");
     expect(job).toContain("docker run --rm aethera-runner:ci version");
-    expect(ci).toMatch(/\n {2}image:\n[\s\S]*needs: \[ci, runner-image\]/);
+    expect(ci).toMatch(/\n {2}image:\n[\s\S]*needs: \[lint, ci, build, runner-image\]/);
+  });
+
+  it("lint, test and build the panel, side by side", () => {
+    const all = jobs(read(".github/workflows/ci.yml"));
+    expect(all.lint).toContain("run: npm run lint");
+    expect(all.ci).toContain("run: npm test");
+    expect(all.build).toContain("run: npm run build:host");
+    expect(all.build).toContain("run: npm run build\n");
   });
 });
 
