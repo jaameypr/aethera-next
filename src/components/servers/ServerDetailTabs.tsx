@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Puzzle,
   ScrollText,
+  ServerOff,
   Settings,
   SlidersHorizontal,
   SquareTerminal,
@@ -55,6 +56,9 @@ interface ServerPlain {
   startOnBoot: boolean;
   access: { userId: string; username: string; permissions: string[] }[];
   createdAt: string;
+  /** The node the server is on; none for this machine. */
+  node?: { name: string } | null;
+  hostReachable?: boolean;
 }
 
 interface Props {
@@ -193,6 +197,20 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions 
       </TabsList>
 
       <div className="min-w-0">
+        {live.hostReachable === false && (
+          <div
+            role="alert"
+            className="mb-4 flex gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"
+          >
+            <ServerOff className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+            <div className="min-w-0">
+              <p className="font-medium text-foreground">
+                {t("servers.hosts.unreachableTitle", { name: server.node?.name ?? "" })}
+              </p>
+              <p className="text-muted-foreground">{t("servers.hosts.unreachableDesc")}</p>
+            </div>
+          </div>
+        )}
         {visibleValues.has("overview") && (
           <TabsContent value="overview" className="lg:mt-0">
             <OverviewTab

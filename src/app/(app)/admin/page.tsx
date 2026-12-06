@@ -8,6 +8,7 @@ import { getLocalHost } from "@/lib/hosts";
 import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 import { getServerT } from "@/lib/i18n/server";
 import { PageHeader } from "@/components/layout/page-header";
+import { listNodes, localHostRow } from "@/lib/nodes/node.service";
 
 export default async function AdminDashboardPage() {
   const session = await requireSession();
@@ -53,10 +54,31 @@ export default async function AdminDashboardPage() {
     },
   };
 
+  // What each host has: shown once there are nodes besides this machine.
+  const nodes = (await listNodes()).filter((n) => n.state === "active");
+  const hosts = nodes.length
+    ? [
+        await localHostRow().then((l) => ({
+          id: l.id,
+          name: null,
+          online: true,
+          capacity: l.capacity,
+          serverCount: l.serverCount,
+        })),
+        ...nodes.map((n) => ({
+          id: n.id,
+          name: n.name,
+          online: n.online,
+          capacity: n.capacity,
+          serverCount: n.serverCount,
+        })),
+      ]
+    : [];
+
   return (
     <div className="space-y-8">
       <PageHeader title={t("admin.title")} description={t("admin.subtitle")} />
-      <AdminDashboardClient data={systemData} />
+      <AdminDashboardClient data={systemData} hosts={hosts} />
     </div>
   );
 }

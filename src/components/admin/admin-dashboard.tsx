@@ -20,6 +20,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
 import SystemMetricsCharts from "@/components/admin/SystemMetricsCharts";
+import { HostFigures, type HostCapacityView } from "@/components/hosts/host-figures";
+import { StatusBadge } from "@/components/ui/status-badge";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -244,7 +246,41 @@ function ContainerTable({ containers }: { containers: ContainerInfo[] }) {
 // Main Dashboard
 // ---------------------------------------------------------------------------
 
-export function AdminDashboardClient({ data }: { data: SystemData }) {
+/** A host as the system page shows it: this machine (no name) or a node. */
+export interface HostRowView {
+  id: string;
+  name: string | null;
+  online: boolean;
+  capacity: HostCapacityView | null;
+  serverCount: number;
+}
+
+function HostsCard({ hosts }: { hosts: HostRowView[] }) {
+  const { t } = useLocale();
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">{t("admin.dashboard.hosts")}</CardTitle>
+        <p className="text-xs text-muted-foreground">{t("admin.dashboard.hostsDesc")}</p>
+      </CardHeader>
+      <CardContent className="divide-y divide-border/60">
+        {hosts.map((host) => (
+          <div key={host.id} data-testid="host-row" className="space-y-1 py-2.5 first:pt-0 last:pb-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium">{host.name ?? t("servers.hosts.local")}</span>
+              <StatusBadge variant={host.online ? "running" : "disabled"}>
+                {host.online ? t("servers.hosts.online") : t("servers.hosts.offline")}
+              </StatusBadge>
+            </div>
+            <HostFigures capacity={host.capacity} serverCount={host.serverCount} />
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+export function AdminDashboardClient({ data, hosts = [] }: { data: SystemData; hosts?: HostRowView[] }) {
   const [systemData, setSystemData] = useState<SystemData>(data);
   const [refreshing, setRefreshing] = useState(false);
   const { t } = useLocale();
@@ -391,6 +427,8 @@ export function AdminDashboardClient({ data }: { data: SystemData }) {
           </Card>
         );
       })()}
+
+      {hosts.length > 0 && <HostsCard hosts={hosts} />}
 
       {/* Container list */}
       <Card>

@@ -72,6 +72,7 @@ import { uploadChunked, type UploadProgress } from "@/lib/utils/upload-chunked";
 import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
+import { HostPicker, LOCAL_HOST, useProjectHosts, type HostChoice } from "@/components/hosts/host-picker";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -121,6 +122,8 @@ interface WizardState {
   javaArgs: string;
   javaVersion: string;
   // Step 3 — Resources
+  /** "local" or a node's id */
+  host: string;
   memory: number;
   cpus: number | null;
   port: number;
@@ -183,6 +186,7 @@ const INITIAL_STATE: WizardState = {
   jvmPresetId: DEFAULT_JVM_PRESET?.id ?? "minimal",
   javaArgs: DEFAULT_JVM_PRESET?.flags ?? "",
   javaVersion: HIGHEST_JAVA_VERSION,
+  host: LOCAL_HOST,
   memory: 2048,
   cpus: null,
   port: 25565,
@@ -694,9 +698,14 @@ function StepVersion({ state, dispatch }: { state: WizardState; dispatch: React.
 function StepResources({
   state,
   dispatch,
+  hosts,
+  localOnly,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
+  /** The hosts open to the project; the choice is shown when there is more than one. */
+  hosts: HostChoice[] | null;
+  localOnly: boolean;
 }) {
   const { t } = useLocale();
   const memoryLabel =
@@ -706,6 +715,18 @@ function StepResources({
 
   return (
     <div className="space-y-6">
+      {hosts && hosts.length > 1 && (
+        <div className="space-y-2">
+          <Label>{t("servers.hosts.title")}</Label>
+          <p className="text-xs text-muted-foreground">{t("servers.hosts.pickHint")}</p>
+          <HostPicker
+            hosts={hosts}
+            value={state.host}
+            localOnly={localOnly}
+            onChange={(host) => dispatch({ type: "SET_FIELD", field: "host", value: host })}
+          />
+        </div>
+      )}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <Label>RAM</Label>
@@ -827,6 +848,8 @@ function StepEinstellungen({
   dispatch: React.Dispatch<WizardAction>;
 }) {
   const { t } = useLocale();
+  // A world goes to a node only by being made there, for now.
+  const onNode = state.host !== LOCAL_HOST;
   const isMinecraft = getRuntimeFromType(state.serverType) === "minecraft";
   const showWorld =
     isMinecraft &&
@@ -907,11 +930,13 @@ function StepEinstellungen({
             {(["generate", "import", "backup"] as WorldSource[]).map((src) => {
               const selected = state.worldSource === src;
               const SrcIcon = WORLD_SOURCE_ICON[src];
+              const unavailable = onNode && src !== "generate";
               return (
                 <button
                   key={src}
                   type="button"
                   aria-pressed={selected}
+                  disabled={unavailable}
                   onClick={() => dispatch({ type: "SET_FIELD", field: "worldSource", value: src })}
                   className={cn(
                     "group relative flex flex-col items-center gap-1.5 overflow-hidden rounded-lg border px-3 py-3 text-sm font-medium",
@@ -920,6 +945,7 @@ function StepEinstellungen({
                     selected
                       ? "border-brand bg-brand-muted text-foreground shadow-glow-brand ring-1 ring-brand/40"
                       : "border-border bg-card text-foreground/80 hover:border-brand/40",
+                    unavailable && "cursor-not-allowed opacity-50 hover:translate-y-0 hover:shadow-none hover:border-border",
                   )}
                 >
                   <span
@@ -940,6 +966,10 @@ function StepEinstellungen({
               );
             })}
           </div>
+
+          {onNode && (
+            <p className="text-xs text-muted-foreground">{t("servers.hosts.worldOnlyLocal")}</p>
+          )}
 
           {state.worldSource === "generate" && (
             <div className="space-y-1.5">
@@ -988,7 +1018,7 @@ function StepEinstellungen({
   );
 }
 
-function StepConfirmation({ state }: { state: WizardState }) {
+function StepConfirmation({ state, hostLabel }: { state: WizardState; hostLabel?: string }) {
   const { t } = useLocale();
   const memoryLabel =
     state.memory >= 1024
@@ -1027,6 +1057,7 @@ function StepConfirmation({ state }: { state: WizardState }) {
   ];
 
   const resourceRows = [
+    ...(hostLabel ? [{ label: t("servers.hosts.title"), value: hostLabel }] : []),
     { label: t("servers.create.summaryRam"), value: memoryLabel },
     { label: t("servers.create.summaryPort"), value: String(state.port) },
     ...(isMinecraft ? [
@@ -1162,13 +1193,32 @@ export function CreateServerWizard({
   });
   const [isPending, startTransition] = useTransition();
 
+  // Where the server may run: only who creates servers chooses (a blueprint names its host).
+  const hosts = useProjectHosts(projectKey, open && !blueprintId);
+  const chosenHost = hosts?.find((h) => h.id === state.host);
+  // A backup or an uploaded modpack file goes to this machine only, for now.
+  const localOnly = !!state.backupSelection || !!state.packReference.mrpackUploadId;
+  useEffect(() => {
+    if (localOnly && state.host !== LOCAL_HOST) dispatch({ type: "SET_FIELD", field: "host", value: LOCAL_HOST });
+  }, [localOnly, state.host]);
+  useEffect(() => {
+    if (state.host !== LOCAL_HOST && state.worldSource !== "generate") {
+      dispatch({ type: "SET_FIELD", field: "worldSource", value: "generate" });
+    }
+  }, [state.host, state.worldSource]);
+
   // Check port availability when port changes
   const checkPort = useCallback(
-    async (port: number) => {
+    async (port: number, host: string) => {
       if (port < 1024 || port > 65535) return;
       dispatch({ type: "SET_PORT_STATUS", status: "checking" });
       try {
-        const available = await checkPortAction({ projectKey, port, blueprintId });
+        const available = await checkPortAction({
+          projectKey,
+          port,
+          blueprintId,
+          host: blueprintId ? undefined : host,
+        });
         dispatch({
           type: "SET_PORT_STATUS",
           status: available ? "available" : "taken",
@@ -1182,9 +1232,9 @@ export function CreateServerWizard({
 
   useEffect(() => {
     if (state.step !== 3) return;
-    const timer = setTimeout(() => checkPort(state.port), 500);
+    const timer = setTimeout(() => checkPort(state.port, state.host), 500);
     return () => clearTimeout(timer);
-  }, [state.port, state.step, checkPort]);
+  }, [state.port, state.host, state.step, checkPort]);
 
   // Reset on close
   useEffect(() => {
@@ -1279,6 +1329,7 @@ export function CreateServerWizard({
           javaArgs: state.javaArgs || undefined,
           javaVersion: state.javaVersion || undefined,
           properties,
+          ...(!blueprintId && state.host !== LOCAL_HOST ? { host: state.host } : {}),
         };
 
         const result = blueprintId
@@ -1457,9 +1508,18 @@ export function CreateServerWizard({
                 {state.step === 0 && <StepTyp state={state} dispatch={dispatch} />}
                 {state.step === 1 && <StepBasis state={state} dispatch={dispatch} />}
                 {state.step === 2 && <StepVersion state={state} dispatch={dispatch} />}
-                {state.step === 3 && <StepResources state={state} dispatch={dispatch} />}
+                {state.step === 3 && (
+                  <StepResources state={state} dispatch={dispatch} hosts={hosts} localOnly={localOnly} />
+                )}
                 {state.step === 4 && <StepEinstellungen state={state} dispatch={dispatch} />}
-                {state.step === 5 && <StepConfirmation state={state} />}
+                {state.step === 5 && (
+                  <StepConfirmation
+                    state={state}
+                    hostLabel={
+                      hosts && hosts.length > 1 ? chosenHost?.name ?? t("servers.hosts.local") : undefined
+                    }
+                  />
+                )}
               </motion.div>
             </AnimatePresence>
           </div>

@@ -499,3 +499,31 @@ export async function serverCountsByHost(): Promise<Record<string, number>> {
   }
   return counts;
 }
+
+// ---------------------------------------------------------------------------
+// A server's host, as pages show it
+// ---------------------------------------------------------------------------
+
+/** The node a server is on: its name, where players connect, whether it can be reached now. */
+export interface ServerHostView {
+  id: string;
+  name: string;
+  address: string | null;
+  reachable: boolean;
+}
+
+/** The nodes among these hosts ("local", none, or a node's id), by id. */
+export async function nodeViews(hostIds: (string | null | undefined)[]): Promise<Map<string, ServerHostView>> {
+  const ids = [...new Set(hostIds.filter((h): h is string => typeof h === "string" && /^[a-f0-9]{24}$/.test(h)))];
+  const views = new Map<string, ServerHostView>();
+  if (ids.length === 0) return views;
+  await connectDB();
+  const docs = await NodeModel.find({ _id: { $in: ids } }).select("name address state").lean<INode[]>();
+  for (const n of docs) {
+    const id = n._id.toString();
+    views.set(id, { id, name: n.name, address: n.address ?? null, reachable: n.state === "active" && isOnline(id) });
+  }
+  // A node the panel no longer has a record of: shown, never reachable.
+  for (const id of ids) if (!views.has(id)) views.set(id, { id, name: id.slice(-6), address: null, reachable: false });
+  return views;
+}

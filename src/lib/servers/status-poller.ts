@@ -20,6 +20,8 @@ export type ServerStatus = "stopped" | "starting" | "running" | "stopping" | "er
 
 export interface StatusSnapshot {
   status: ServerStatus;
+  /** False while the node the server is on cannot be reached: no action is offered. */
+  hostReachable?: boolean;
   /** Docker's state word, or the reason the server is in "error" */
   containerStatus?: string;
   /** Milliseconds the container has been up */
