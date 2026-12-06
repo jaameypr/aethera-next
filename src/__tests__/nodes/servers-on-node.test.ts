@@ -354,11 +354,17 @@ describe("the panel's live log and metrics of a server on a node", () => {
     const decoder = new TextDecoder();
     let text = "";
     const end = Date.now() + 8_000;
+    // A read that the wait outran is kept for the next round: started anew,
+    // the chunk it gets would be lost.
+    let reading: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
     while (!done(text)) {
       if (Date.now() > end) throw new Error(`Not there. The stream said:\n${text}`);
-      const next = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), 200))]);
-      if (next?.done) break;
-      if (next?.value) text += decoder.decode(next.value, { stream: true });
+      reading ??= reader.read();
+      const next = await Promise.race([reading, new Promise<null>((r) => setTimeout(() => r(null), 200))]);
+      if (next === null) continue;
+      reading = null;
+      if (next.done) break;
+      text += decoder.decode(next.value, { stream: true });
     }
     void reader.cancel().catch(() => {});
     return text;
