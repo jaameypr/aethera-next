@@ -1271,7 +1271,8 @@ describe("a node that goes away while a job runs on it", () => {
 
     await until(async () => (await BackupModel.findById(started._id).lean())?.saveOffIssued === false, 15_000);
     expect(saves.on).toEqual([id, id]);
-    await until(async () => (await filesIn(path.join(r.backups, id))).length === 0, 15_000);
-    expect((await BackupModel.findById(started._id).lean())?.archiveLeft).toBeFalsy();
+    // The mark goes once the archive is gone.
+    await until(async () => !(await BackupModel.findById(started._id).lean())?.archiveLeft, 15_000);
+    expect(await filesIn(path.join(r.backups, id))).toEqual([]);
   }, 60_000);
 });
