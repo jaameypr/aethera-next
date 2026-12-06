@@ -836,7 +836,10 @@ describe("a server whose node is offline", () => {
     startRunner(node);
     await online(node);
     const pulling = hosts.hostFor({ host: node.nodeId }).containers.pullImage("itzg/minecraft-server");
-    await until(() => outbox.pendingCount(node.nodeId) === 1);
+    // The pull itself waiting, not another order of the node's connect (its compare).
+    await until(() =>
+      outbox.pendingOrders(node.nodeId).some((o) => outbox.waitingOrderType(node.nodeId, o.id) === "containers.pullImage"),
+    );
     node.stop.abort();
     // The watchdog, a minute on: not the 20 minutes a pull may take.
     presence.checkOffline(Date.now() + 61_000);
