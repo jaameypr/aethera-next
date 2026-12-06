@@ -382,6 +382,23 @@ function job(value: unknown): BackupJob {
 // The guarded host
 // ---------------------------------------------------------------------------
 
+/** How many containers listing inspects at once. */
+const INSPECTS_AT_ONCE = 8;
+
+/** `work` for every item, at most `atOnce` at a time; the results in the items' order. */
+async function inTurns<T, R>(items: T[], atOnce: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await work(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(atOnce, items.length) }, worker));
+  return results;
+}
+
 export function guardHost(host: Host): Host {
   const c = host.containers;
 
@@ -413,11 +430,12 @@ export function guardHost(host: Host): Host {
         return c.remove(await serverContainer(id), checked);
       },
       // Only the servers' containers, by their labels as everywhere else: what
-      // else runs on the host is not the caller's to see.
+      // else runs on the host is not the caller's to see. A few looked at at
+      // a time, however many containers the host has.
       list: async (options) => {
         if (options !== undefined) optionalBoolean(plainObject(options, "The options").all, "All");
         const all = await c.list(options);
-        const labels = await Promise.all(all.map((one) => c.inspect(one.id).catch(() => null)));
+        const labels = await inTurns(all, INSPECTS_AT_ONCE, (one) => c.inspect(one.id).catch(() => null));
         return all.filter((_one, i) => isServerContainer(labels[i]?.labels));
       },
       listRunningServers: async () =>

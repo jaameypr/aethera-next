@@ -314,6 +314,26 @@ describe("what was left open (A15)", () => {
     expect((await guardHost(inner).containers.list({ all: true })).map((c) => c.id)).toEqual([CONTAINER]);
   });
 
+  it("looks at a few containers at a time when it lists them, not at all at once", async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(64, "0"));
+    inner.containers.list = vi.fn(async () =>
+      ids.map((id) => ({ id, name: `c-${id.slice(-2)}`, image: "i", state: "running", status: "", ports: [], created: 1 })),
+    );
+    let open = 0;
+    let most = 0;
+    inner.containers.inspect = vi.fn(async (id: string) => {
+      open++;
+      most = Math.max(most, open);
+      await new Promise((r) => setTimeout(r, 5));
+      open--;
+      return { state: null, labels: ids.indexOf(id) % 2 === 0 ? SERVER_LABELS : {} };
+    });
+    const listed = await guardHost(inner).containers.list({ all: true });
+    expect(listed.map((c) => c.id)).toEqual(ids.filter((_id, i) => i % 2 === 0));
+    expect(inner.containers.inspect).toHaveBeenCalledTimes(40);
+    expect(most).toBeLessThanOrEqual(8);
+  });
+
   it("makes a backup only for a server whose id is a server id", async () => {
     const host = guardHost(inner);
     for (const id of ["../../etc", "65f0000000000000000000a", "65F0000000000000000000A1", "x".repeat(24)]) {
