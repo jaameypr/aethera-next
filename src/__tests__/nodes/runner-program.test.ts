@@ -317,7 +317,10 @@ describe("a runner whose clock is not the panel's", () => {
       return json(body, 200);
     };
     const nodeId = await enrolled();
-    start({ renewMs: 150 });
+    // Only the orders below write to the stream (the panel's own comment
+    // comes every 15 s): a read clock of 2 s would make a busy test machine
+    // that pauses a second between them look like a lost connection.
+    start({ renewMs: 150, readTimeoutMs: 10_000 });
     await expect(outbox.sendOrder(nodeId, "node.version", {}, 5_000)).resolves.toBeTruthy();
     await new Promise((r) => setTimeout(r, 600));
     await expect(outbox.sendOrder(nodeId, "node.version", {}, 5_000)).resolves.toBeTruthy();
