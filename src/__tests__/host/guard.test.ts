@@ -1,0 +1,380 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { guardHost } from "@/host/guard";
+import type { Host } from "@/host/types";
+
+// Once a runner takes orders over the network, the host checks every
+// argument itself before it acts: container calls only on a server's
+// container, a preset from a fixed list, backup locations and staged names
+// only in their folder and of their kind, and every length and count capped.
+
+const SERVER = { id: "65f0000000000000000000a1", projectKey: "proj", identifier: "smp" };
+const CONTAINER = "a".repeat(64);
+const SERVER_LABELS = { "aethera.type": "minecraft", "aethera.project": "proj", "aethera.identifier": "smp" };
+
+let labels: Record<string, string> | null;
+let inner: Host;
+
+function fakeHost(): Host {
+  const fn = () => vi.fn(async () => undefined as never);
+  return {
+    id: "local",
+    containers: {
+      deploy: vi.fn(async () => ({ containerId: CONTAINER, status: "running" })),
+      inspect: vi.fn(async () => (labels ? { state: null, labels } : null)),
+      start: fn(),
+      stop: fn(),
+      remove: fn(),
+      list: vi.fn(async () => []),
+      listRunningServers: vi.fn(async () => []),
+      pullImage: fn(),
+      sendLine: fn(),
+      tailLogs: vi.fn(async () => []),
+      followLogs: vi.fn(async () => ({ stop() {} })),
+      metrics: fn(),
+      followMetrics: vi.fn(async () => ({ stop() {} })),
+      watchEvents: vi.fn(async () => ({ stop() {} })),
+    },
+    ports: { check: vi.fn(async () => ({ status: "free" as const })) },
+    serverDir: { ensure: fn(), size: vi.fn(async () => 0), remove: fn(), locate: fn() },
+    files: {
+      tree: vi.fn(async () => []),
+      read: fn(),
+      write: fn(),
+      remove: fn(),
+      upload: fn(),
+      uploadStream: fn(),
+      move: fn(),
+      download: fn(),
+      downloadZip: fn(),
+    },
+    textFiles: { read: fn(), write: fn(), create: fn(), find: fn() },
+    addons: { list: vi.fn(async () => []), upload: fn(), remove: fn(), setEnabled: fn() },
+    backups: {
+      create: fn(),
+      restore: fn(),
+      remove: fn(),
+      analyse: fn(),
+      size: vi.fn(async () => 1),
+      read: vi.fn(async () => new Uint8Array(1)),
+      importArchive: fn(),
+      stageChunk: fn(),
+      stagedUpload: fn(),
+      stageStream: fn(),
+      sweepStaged: vi.fn(async () => 0),
+      runJob: fn(),
+    },
+    system: {
+      ping: fn(),
+      uptimeSeconds: vi.fn(async () => 1),
+      health: fn(),
+      memory: fn(),
+      diskUsage: fn(),
+      capacity: fn(),
+    },
+  };
+}
+
+beforeEach(() => {
+  labels = SERVER_LABELS;
+  inner = fakeHost();
+});
+
+const refused = { code: "REFUSED" };
+
+describe("a guarded host's containers", () => {
+  it("lets a call on a server's container through as it was made", async () => {
+    await guardHost(inner).containers.stop(CONTAINER, 60);
+    expect(inner.containers.stop).toHaveBeenCalledWith(CONTAINER, 60);
+  });
+
+  it.each([
+    ["no Aethera labels", { maintainer: "someone" }],
+    ["a module's container", { "aethera.type": "module", "aethera.project": "x", "aethera.identifier": "y" }],
+    ["labels that name no server", { "aethera.type": "minecraft", "aethera.project": "../x", "aethera.identifier": "y" }],
+  ])("refuses a container with %s", async (_what, given) => {
+    labels = given;
+    const host = guardHost(inner);
+    for (const call of [
+      () => host.containers.start(CONTAINER),
+      () => host.containers.stop(CONTAINER, 10),
+      () => host.containers.remove(CONTAINER, { mode: "force" }),
+      () => host.containers.sendLine(CONTAINER, "say hi"),
+      () => host.containers.tailLogs(CONTAINER, 10),
+      () => host.containers.metrics(CONTAINER),
+    ]) {
+      await expect(call()).rejects.toMatchObject(refused);
+    }
+    expect(inner.containers.start).not.toHaveBeenCalled();
+    expect(inner.containers.remove).not.toHaveBeenCalled();
+    expect(inner.containers.sendLine).not.toHaveBeenCalled();
+  });
+
+  it("answers an inspect of another container as if there were none", async () => {
+    labels = { maintainer: "someone" };
+    expect(await guardHost(inner).containers.inspect(CONTAINER)).toBeNull();
+  });
+
+  it.each(["../etc", "abc", "g".repeat(64), "a".repeat(65), "", 42])(
+    "refuses %j as a container id",
+    async (id) => {
+      await expect(guardHost(inner).containers.start(id as string)).rejects.toMatchObject(refused);
+      expect(inner.containers.inspect).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a preset that is not on the list, and a spec field the host does not take", async () => {
+    const host = guardHost(inner);
+    await expect(host.containers.deploy(SERVER, { preset: "anything" })).rejects.toMatchObject(refused);
+    await expect(
+      host.containers.deploy(SERVER, { preset: "minecraft", privileged: true } as never),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      host.containers.deploy(SERVER, { preset: "minecraft", mounts: [{ source: "/" }] } as never),
+    ).rejects.toMatchObject(refused);
+    expect(inner.containers.deploy).not.toHaveBeenCalled();
+  });
+
+  it("takes the spec the panel builds for a server", async () => {
+    const spec = {
+      preset: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "java21",
+      env: { EULA: "TRUE", MEMORY: "2048M" },
+      ports: [{ container: 25565, host: 25565, protocol: "tcp" as const }],
+      labels: { ...SERVER_LABELS, "aethera.config": "abc123" },
+      restartPolicy: "unless-stopped",
+      resources: { memory: { limit: "3072m" }, cpu: { nanoCpus: 2_000_000_000 } },
+      stopTimeout: 60,
+      interactive: true,
+    };
+    await guardHost(inner).containers.deploy(SERVER, spec);
+    expect(inner.containers.deploy).toHaveBeenCalledWith(SERVER, spec);
+  });
+
+  it.each([
+    ["too many variables", { env: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`K${i}`, "v"])) }],
+    ["a variable that is no text", { env: { A: 1 } }],
+    ["a variable name that is no name", { env: { "A=B": "x" } }],
+    ["a port out of range", { ports: [{ container: 70000 }] }],
+    ["too many ports", { ports: Array.from({ length: 40 }, (_, i) => ({ container: 1000 + i })) }],
+    ["a restart policy it does not know", { restartPolicy: "sometimes" }],
+    ["a resource it does not know", { resources: { devices: ["/dev/sda"] } }],
+    ["an image with a shell in its name", { image: "x; rm -rf /" }],
+  ])("refuses a spec with %s", async (_what, change) => {
+    await expect(
+      guardHost(inner).containers.deploy(SERVER, { preset: "minecraft", ...change } as never),
+    ).rejects.toMatchObject(refused);
+  });
+
+  it("refuses a label outside the Aethera namespace", async () => {
+    for (const label of ["traefik.http.routers.x.rule", "com.docker.compose.project", "maintainer"]) {
+      await expect(
+        guardHost(inner).containers.deploy(SERVER, { preset: "minecraft", labels: { [label]: "x" } }),
+      ).rejects.toMatchObject(refused);
+    }
+    expect(inner.containers.deploy).not.toHaveBeenCalled();
+  });
+
+  it("lists, and reports events of, only the servers' containers", async () => {
+    inner.containers.list = vi.fn(async () => [
+      { id: CONTAINER, name: "aethera-mc-proj-smp", image: "i", state: "running", status: "", ports: [], created: 1 },
+      { id: "b".repeat(64), name: "owner-database", image: "i", state: "running", status: "", ports: [], created: 1 },
+    ]);
+    inner.containers.inspect = vi.fn(async (id: string) =>
+      id === CONTAINER ? { state: null, labels: SERVER_LABELS } : { state: null, labels: {} },
+    );
+    inner.containers.listRunningServers = vi.fn(async () => [
+      { id: CONTAINER, state: "running", labels: SERVER_LABELS },
+      { id: "c".repeat(64), state: "running", labels: { "aethera.type": "module", "aethera.project": "m", "aethera.identifier": "n" } },
+    ]);
+    let feed: ((e: unknown) => void) | undefined;
+    inner.containers.watchEvents = vi.fn(async (sink) => {
+      feed = sink.onEvent as never;
+      return { stop() {} };
+    });
+    const host = guardHost(inner);
+
+    expect((await host.containers.list({ all: true })).map((c) => c.name)).toEqual(["aethera-mc-proj-smp"]);
+    expect((await host.containers.listRunningServers()).map((c) => c.id)).toEqual([CONTAINER]);
+
+    const seen: unknown[] = [];
+    await host.containers.watchEvents({ onEvent: (e) => seen.push(e), onError() {} });
+    feed!({ action: "die", containerId: "b".repeat(64), attributes: { name: "owner-database", secret: "x" }, time: 1 });
+    feed!({
+      action: "die",
+      containerId: CONTAINER,
+      attributes: { ...SERVER_LABELS, exitCode: "1", "com.example.other": "x" },
+      time: 2,
+    });
+    expect(seen).toEqual([
+      { action: "die", containerId: CONTAINER, attributes: { ...SERVER_LABELS, exitCode: "1" }, time: 2 },
+    ]);
+  });
+
+  it("refuses a console line with a line break or of excessive length", async () => {
+    const host = guardHost(inner);
+    await expect(host.containers.sendLine(CONTAINER, "say a\nop me")).rejects.toMatchObject(refused);
+    await expect(host.containers.sendLine(CONTAINER, "x".repeat(5000))).rejects.toMatchObject(refused);
+    expect(inner.containers.sendLine).not.toHaveBeenCalled();
+  });
+});
+
+describe("a guarded host's backups", () => {
+  it("reads at most 8 MiB at once", async () => {
+    const host = guardHost(inner);
+    await expect(host.backups.read(`${SERVER.id}/a.tar.gz`, 0, 64 * 1024 * 1024)).rejects.toMatchObject(refused);
+    await expect(host.backups.read(`${SERVER.id}/a.tar.gz`, -1, 10)).rejects.toMatchObject(refused);
+    await host.backups.read(`${SERVER.id}/a.tar.gz`, 0, 8 * 1024 * 1024);
+    expect(inner.backups.read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "../a.tar.gz",
+    "a/b/c.tar.gz",
+    "/etc/passwd",
+    `${SERVER.id}/../../x`,
+    "imports/upload-65f0000000000000000000a1-cccccccc-0000-0000-0000-000000000001.tmp",
+    "imports/download-1-abc",
+    "imports/1-x.tar.gz.part",
+    "not-a-server/x.tar.gz",
+  ])("refuses %j as the location of an archive", async (location) => {
+    const host = guardHost(inner);
+    await expect(host.backups.restore(SERVER, location)).rejects.toMatchObject(refused);
+    await expect(host.backups.analyse(location)).rejects.toMatchObject(refused);
+    await expect(host.backups.remove(location)).rejects.toMatchObject(refused);
+    expect(inner.backups.restore).not.toHaveBeenCalled();
+    expect(inner.backups.remove).not.toHaveBeenCalled();
+  });
+
+  it.each([`${SERVER.id}/world-2026.tar.gz`, "imports/1764000000000-My World.tar.gz"])(
+    "takes %j as the location of an archive",
+    async (location) => {
+      await guardHost(inner).backups.analyse(location);
+      expect(inner.backups.analyse).toHaveBeenCalledWith(location);
+    },
+  );
+
+  it("imports only an upload or download in the import folder", async () => {
+    const host = guardHost(inner);
+    await expect(host.backups.importArchive(`${SERVER.id}/a.tar.gz`, "x.tar.gz")).rejects.toMatchObject(refused);
+    await expect(host.backups.importArchive("imports/../../x", "x.tar.gz")).rejects.toMatchObject(refused);
+    const staged = "imports/upload-65f0000000000000000000a1-cccccccc-0000-0000-0000-000000000001.tmp";
+    await host.backups.importArchive(staged, "x.tar.gz");
+    expect(inner.backups.importArchive).toHaveBeenCalledWith(staged, "x.tar.gz");
+  });
+
+  it("refuses a piece larger than a piece may be, and a job it cannot read", async () => {
+    const host = guardHost(inner);
+    await expect(
+      host.backups.stageChunk("cccccccc-0000-0000-0000-000000000001", 0, new Uint8Array(9 * 1024 * 1024), "u1"),
+    ).rejects.toMatchObject({ code: "TOO_LARGE" });
+    await expect(host.backups.runJob({ type: "backup:erase" } as never)).rejects.toMatchObject(refused);
+    await expect(
+      host.backups.runJob({ type: "backup:create", server: SERVER, filename: "../x", components: ["world"] }),
+    ).rejects.toMatchObject(refused);
+    expect(inner.backups.runJob).not.toHaveBeenCalled();
+  });
+});
+
+describe("a guarded host's files", () => {
+  it("refuses a path that is too long or not text, and lets a plain one through", async () => {
+    const host = guardHost(inner);
+    await expect(host.files.read(SERVER, "a/".repeat(3000))).rejects.toMatchObject(refused);
+    await expect(host.files.read(SERVER, 7 as never)).rejects.toMatchObject(refused);
+    await expect(host.files.read({ ...SERVER, projectKey: ".." }, "x")).rejects.toMatchObject({
+      code: "INVALID_SERVER_REF",
+    });
+    await host.files.read(SERVER, "server.properties");
+    expect(inner.files.read).toHaveBeenCalledWith(SERVER, "server.properties");
+  });
+
+  it("refuses a search through more than it may look at", async () => {
+    const query = { folder: "", depth: 2, extensions: ["yml"], maxBytes: 1024, limit: 100 };
+    const host = guardHost(inner);
+    await expect(host.textFiles.find(SERVER, { ...query, depth: 50 })).rejects.toMatchObject(refused);
+    await expect(host.textFiles.find(SERVER, { ...query, limit: 1_000_000 })).rejects.toMatchObject(refused);
+    await expect(host.addons.list(SERVER, "../../x" as never)).rejects.toMatchObject(refused);
+    await host.textFiles.find(SERVER, query);
+    expect(inner.textFiles.find).toHaveBeenCalledWith(SERVER, query);
+  });
+});
+
+describe("what was left open (A15)", () => {
+  it("lists only containers that carry a server's labels, whatever their names", async () => {
+    inner.containers.list = vi.fn(async () => [
+      { id: CONTAINER, name: "renamed-by-hand", image: "i", state: "running", status: "", ports: [], created: 1 },
+      { id: "b".repeat(64), name: "aethera-mc-not-a-server", image: "i", state: "running", status: "", ports: [], created: 1 },
+      { id: "c".repeat(64), name: "aethera-mc-gone", image: "i", state: "exited", status: "", ports: [], created: 1 },
+    ]);
+    inner.containers.inspect = vi.fn(async (id: string) => {
+      if (id === CONTAINER) return { state: null, labels: SERVER_LABELS };
+      if (id === "b".repeat(64)) return { state: null, labels: { "com.example": "x" } };
+      return null;
+    });
+    expect((await guardHost(inner).containers.list({ all: true })).map((c) => c.id)).toEqual([CONTAINER]);
+  });
+
+  it("looks at a few containers at a time when it lists them, not at all at once", async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(64, "0"));
+    inner.containers.list = vi.fn(async () =>
+      ids.map((id) => ({ id, name: `c-${id.slice(-2)}`, image: "i", state: "running", status: "", ports: [], created: 1 })),
+    );
+    let open = 0;
+    let most = 0;
+    inner.containers.inspect = vi.fn(async (id: string) => {
+      open++;
+      most = Math.max(most, open);
+      await new Promise((r) => setTimeout(r, 5));
+      open--;
+      return { state: null, labels: ids.indexOf(id) % 2 === 0 ? SERVER_LABELS : {} };
+    });
+    const listed = await guardHost(inner).containers.list({ all: true });
+    expect(listed.map((c) => c.id)).toEqual(ids.filter((_id, i) => i % 2 === 0));
+    expect(inner.containers.inspect).toHaveBeenCalledTimes(40);
+    expect(most).toBeLessThanOrEqual(8);
+  });
+
+  it("makes a backup only for a server whose id is a server id", async () => {
+    const host = guardHost(inner);
+    for (const id of ["../../etc", "65f0000000000000000000a", "65F0000000000000000000A1", "x".repeat(24)]) {
+      const ref = { ...SERVER, id };
+      await expect(host.backups.create(ref, { filename: "a.tar.gz", components: ["world"] }), id).rejects.toThrow();
+      await expect(
+        host.backups.runJob({ type: "backup:create", server: ref, filename: "a.tar.gz", components: ["world"] }, {} as never),
+        id,
+      ).rejects.toThrow();
+    }
+    expect(inner.backups.create).not.toHaveBeenCalled();
+    expect(inner.backups.runJob).not.toHaveBeenCalled();
+  });
+
+  it("stops a streamed upload at the most an upload may hold, counted as it arrives", async () => {
+    const previous = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
+    const drain = async (stream: ReadableStream<Uint8Array>) => {
+      let bytes = 0;
+      const reader = stream.getReader();
+      for (let next = await reader.read(); !next.done; next = await reader.read()) bytes += next.value.byteLength;
+      return bytes;
+    };
+    const pieces = (...sizes: number[]) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const size of sizes) controller.enqueue(new Uint8Array(size));
+          controller.close();
+        },
+      });
+    inner.files.uploadStream = vi.fn(async (_ref, _path, stream) => void (await drain(stream)));
+    inner.backups.stageStream = vi.fn(async (stream) => ({ staged: `imports/x-${await drain(stream)}` }));
+    try {
+      const host = guardHost(inner);
+      await expect(host.files.uploadStream(SERVER, "a.jar", pieces(6, 6))).rejects.toMatchObject({ code: "TOO_LARGE" });
+      await expect(host.backups.stageStream(pieces(4, 4, 4))).rejects.toMatchObject({ code: "TOO_LARGE" });
+      await host.files.uploadStream(SERVER, "a.jar", pieces(5, 5));
+      expect(await host.backups.stageStream(pieces(10))).toEqual({ staged: "imports/x-10" });
+    } finally {
+      if (previous === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = previous;
+    }
+  });
+});

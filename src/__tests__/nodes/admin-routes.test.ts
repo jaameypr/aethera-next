@@ -1,0 +1,209 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import { NextRequest } from "next/server";
+
+// The admin side of nodes: list, add (an install command, shown once),
+// revoke, and the install script. Every route checks nodes.manage, except
+// the script, which holds no secret.
+
+vi.mock("@/lib/hosts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/hosts")>();
+  return {
+    ...real,
+    getLocalHost: () => ({
+      ...real.getLocalHost(),
+      system: {
+        capacity: async () => ({
+          memory: { total: 16e9, free: 8e9 },
+          cores: 8,
+          disk: { data: { total: 5e11, free: 2e11 }, backup: null },
+        }),
+      },
+    }),
+  };
+});
+
+let mongo: MongoMemoryServer;
+let UserModel: typeof import("@/lib/db/models/user").UserModel;
+let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+let InstallTokenModel: typeof import("@/lib/db/models/install-token").InstallTokenModel;
+let signAccessToken: typeof import("@/lib/auth/jwt").signAccessToken;
+let createUser: typeof import("@/lib/services/user.service").createUser;
+
+const IMAGE = `ghcr.io/jaameypr/aethera-runner:1.2.3@sha256:${"a".repeat(64)}`;
+const env = { APP_PUBLIC_URL: process.env.APP_PUBLIC_URL, AETHERA_RUNNER_IMAGE: process.env.AETHERA_RUNNER_IMAGE };
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
+  process.env.JWT_ISSUER = "aethera-test";
+  process.env.JWT_ACCESS_TTL = "15m";
+  await (await import("@/lib/db/connection")).connectDB();
+  UserModel = (await import("@/lib/db/models/user")).UserModel;
+  NodeModel = (await import("@/lib/db/models/node")).NodeModel;
+  InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
+  signAccessToken = (await import("@/lib/auth/jwt")).signAccessToken;
+  createUser = (await import("@/lib/services/user.service")).createUser;
+  await NodeModel.syncIndexes();
+});
+
+afterAll(async () => {
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+beforeEach(async () => {
+  await UserModel.deleteMany({});
+  await NodeModel.deleteMany({});
+  await InstallTokenModel.deleteMany({});
+  process.env.APP_PUBLIC_URL = "https://panel.example.com";
+  process.env.AETHERA_RUNNER_IMAGE = IMAGE;
+});
+
+let n = 0;
+async function headersFor(permissions: { name: string; allow: boolean }[]) {
+  const { user } = await createUser({
+    username: `tester${++n}`,
+    email: `tester${n}@test.com`,
+    password: "password123",
+    roles: [],
+    permissions,
+  });
+  const { token } = await signAccessToken(user._id.toString(), []);
+  return { cookie: `access_token=${token}`, "content-type": "application/json" };
+}
+
+const MANAGER = [{ name: "nodes.manage", allow: true }];
+const OTHER_ADMIN = [
+  { name: "admin.users", allow: true },
+  { name: "admin.system", allow: true },
+];
+
+function req(path: string, method: string, headers: Record<string, string>, body?: unknown) {
+  return new NextRequest(`http://localhost:3000${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+const ctx = (params: Record<string, string> = {}) => ({ params: Promise.resolve(params) }) as never;
+
+describe("the node list", () => {
+  it("is refused without nodes.manage, also to another admin", async () => {
+    const { GET, POST } = await import("@/app/api/nodes/route");
+    const headers = await headersFor(OTHER_ADMIN);
+    expect((await GET(req("/api/nodes", "GET", headers), ctx())).status).toBe(403);
+    expect((await POST(req("/api/nodes", "POST", headers, { name: "n1" }), ctx())).status).toBe(403);
+    expect(await NodeModel.countDocuments()).toBe(0);
+  });
+
+  it("shows the panel's own machine first, then the nodes", async () => {
+    const { GET } = await import("@/app/api/nodes/route");
+    await NodeModel.create({ name: "berlin", createdBy: new mongoose.Types.ObjectId() });
+    const res = await GET(req("/api/nodes", "GET", await headersFor(MANAGER)), ctx());
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.local).toMatchObject({ online: true, capacity: { cores: 8 } });
+    expect(body.nodes.map((x: { name: string }) => x.name)).toEqual(["berlin"]);
+    expect(body.setup).toEqual({ ready: true });
+  });
+});
+
+describe("adding a node", () => {
+  it("answers with the install command once, and stores only the token's hash", async () => {
+    const { POST } = await import("@/app/api/nodes/route");
+    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), { name: "berlin" }), ctx());
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    const match = /^curl -fsSL https:\/\/panel\.example\.com\/api\/nodes\/install\.sh \| sudo sh -s -- --token ([A-Za-z0-9_-]{43})$/.exec(
+      body.command,
+    );
+    expect(match).not.toBeNull();
+    const stored = JSON.stringify(await InstallTokenModel.find().lean());
+    expect(stored).not.toContain(match![1]);
+    expect(new Date(body.expiresAt).getTime() - Date.now()).toBeLessThanOrEqual(15 * 60_000);
+  });
+
+  it.each([
+    ["no public address", undefined, "missing"],
+    ["an address without https", "http://203.0.113.5:3000", "not-https"],
+  ])("refuses with %s, and says why", async (_what, url, reason) => {
+    if (url === undefined) delete process.env.APP_PUBLIC_URL;
+    else process.env.APP_PUBLIC_URL = url;
+    const { POST, GET } = await import("@/app/api/nodes/route");
+    const headers = await headersFor(MANAGER);
+    const res = await POST(req("/api/nodes", "POST", headers, { name: "berlin" }), ctx());
+    expect(res.status).toBe(409);
+    expect((await res.json()).reason).toBe(reason);
+    expect(await NodeModel.countDocuments()).toBe(0);
+    expect((await (await GET(req("/api/nodes", "GET", headers), ctx())).json()).setup).toEqual({
+      ready: false,
+      reason,
+    });
+  });
+
+  it("refuses when the panel does not know its runner image by digest", async () => {
+    process.env.AETHERA_RUNNER_IMAGE = "ghcr.io/jaameypr/aethera-runner:latest";
+    const { POST } = await import("@/app/api/nodes/route");
+    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), { name: "berlin" }), ctx());
+    expect(res.status).toBe(409);
+    expect((await res.json()).reason).toBe("no-runner-image");
+  });
+
+  it.each(["Berlin", "-x", "local", "a b", "", 7])("refuses %j as a name", async (name) => {
+    const { POST } = await import("@/app/api/nodes/route");
+    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), { name }), ctx());
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("one node", () => {
+  it("tells the dialog whether it came online, and is revoked only with nodes.manage", async () => {
+    const node = await NodeModel.create({ name: "berlin", state: "active", createdBy: new mongoose.Types.ObjectId() });
+    const id = node._id.toString();
+    const one = await import("@/app/api/nodes/[id]/route");
+    const revoke = await import("@/app/api/nodes/[id]/revoke/route");
+
+    const manager = await headersFor(MANAGER);
+    const state = await one.GET(req(`/api/nodes/${id}`, "GET", manager), ctx({ id }));
+    expect(await state.json()).toEqual({ state: "active", online: false });
+
+    const other = await headersFor(OTHER_ADMIN);
+    expect((await revoke.POST(req(`/api/nodes/${id}/revoke`, "POST", other), ctx({ id }))).status).toBe(403);
+    expect((await NodeModel.findById(id).lean())?.state).toBe("active");
+
+    expect((await revoke.POST(req(`/api/nodes/${id}/revoke`, "POST", manager), ctx({ id }))).status).toBe(200);
+    expect((await NodeModel.findById(id).lean())?.state).toBe("revoked");
+    expect((await revoke.POST(req(`/api/nodes/${id}/revoke`, "POST", manager), ctx({ id }))).status).toBe(404);
+  });
+});
+
+describe("the install script", () => {
+  it("is served to anyone, carries the panel's address and the pinned image, and no secret", async () => {
+    const { GET } = await import("@/app/api/nodes/install.sh/route");
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/shellscript/);
+    const script = await res.text();
+    expect(script.startsWith("#!/bin/sh\n")).toBe(true);
+    expect(script).toContain("PANEL_URL='https://panel.example.com'");
+    expect(script).toContain(`RUNNER_IMAGE='${IMAGE}'`);
+    expect(script).not.toMatch(/JWT_SECRET|MONGO|PRIVATE KEY/);
+  });
+
+  it("is not served while nodes cannot be added", async () => {
+    process.env.APP_PUBLIC_URL = "http://panel.example.com";
+    const { GET } = await import("@/app/api/nodes/install.sh/route");
+    const res = await GET();
+    expect(res.status).toBe(503);
+  });
+});

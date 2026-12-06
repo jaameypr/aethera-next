@@ -1,10 +1,6 @@
 import path from "node:path";
 import { HostError } from "./errors";
 
-// scripts/backup-worker.js is plain CommonJS and cannot import this file. It
-// carries its own copy of sanitizeBackupFilename and isInsideDir; keep them in
-// step. src/__tests__/lib/backup-paths.test.ts runs the same cases against both.
-
 const FALLBACK_FILENAME = "upload.tar.gz";
 const MAX_FILENAME_LENGTH = 150;
 const ARCHIVE_EXTENSION = /(\.tar\.gz|\.tgz|\.zip)$/i;

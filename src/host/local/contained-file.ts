@@ -228,7 +228,7 @@ async function enterAnchored(
 
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      return anchoredFolder(await open(next, constants.O_RDONLY | DIRECTORY | NOFOLLOW));
+      return anchoredFolder(await open(next, constants.O_RDONLY | DIRECTORY | NOFOLLOW | NOCTTY));
     } catch (err) {
       const code = codeOf(err);
       if (code === "ENOENT") {
@@ -297,7 +297,9 @@ async function enterFolder(
   let folder: Folder;
   if (ANCHORED) {
     try {
-      folder = anchoredFolder(await open(base, constants.O_RDONLY | DIRECTORY));
+      // Its real path: should the folder itself be swapped for a link
+      // meanwhile, the open fails rather than follow it.
+      folder = anchoredFolder(await open(base, constants.O_RDONLY | DIRECTORY | NOFOLLOW | NOCTTY));
     } catch (err) {
       if (isMissing(err)) return null;
       throw err;

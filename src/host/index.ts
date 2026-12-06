@@ -7,6 +7,7 @@ export * from "./types";
 export * from "./errors";
 export * from "./limits";
 export { toContainerSpec } from "./container-spec";
+export { guardHost } from "./guard";
 export {
   assertPlainName,
   assertServerRef,

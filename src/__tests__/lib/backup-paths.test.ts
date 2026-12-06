@@ -1,21 +1,10 @@
 import { describe, it, expect } from "vitest";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { sanitizeBackupFilename, isInsideDir } from "@/lib/utils/backup-paths";
 
-// The worker is a plain CommonJS script that runs outside Next. It carries its
-// own copy of the two helpers, so both copies are held to the same cases.
-const worker = createRequire(import.meta.url)(
-  path.resolve(__dirname, "../../../scripts/backup-worker.js"),
-) as {
-  sanitizeBackupFilename: (input: unknown) => string;
-  isInsideDir: (root: string, candidate: string) => boolean;
-};
-
-const implementations = [
-  { name: "app", sanitize: sanitizeBackupFilename, inside: isInsideDir },
-  { name: "worker", sanitize: worker.sanitizeBackupFilename, inside: worker.isInsideDir },
-];
+// The backup worker is built from the host code and keeps no copy of these
+// helpers any more: there is one implementation, the host's.
+const implementations = [{ name: "host", sanitize: sanitizeBackupFilename, inside: isInsideDir }];
 
 describe.each(implementations)("sanitizeBackupFilename ($name)", ({ sanitize }) => {
   it("keeps an ordinary archive name", () => {

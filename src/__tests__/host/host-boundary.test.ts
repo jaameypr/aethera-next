@@ -20,11 +20,21 @@ const ALLOWED_PACKAGES = new Set([
   "yauzl",
 ]);
 
+/**
+ * What the script that starts the backup worker loads: the worker built into
+ * one file next to it (in the image), or the worker's source in the host
+ * code (in a checkout, through tsx).
+ */
+const WORKER_SCRIPT_LOADS = new Set([
+  "./backup-worker.bundle.cjs",
+  "../src/host/worker/backup-worker.ts",
+  "tsx/cjs",
+]);
+
 function allowed(specifier: string, file: string): boolean {
   if (specifier.startsWith("node:")) return true;
+  if (file === WORKER_SCRIPT) return WORKER_SCRIPT_LOADS.has(specifier);
   if (specifier.startsWith(".")) {
-    // The worker script stands alone: it is copied into the image by itself.
-    if (file === WORKER_SCRIPT) return false;
     const inside = path.relative(HOST_DIR, path.resolve(path.dirname(file), specifier));
     return !inside.startsWith("..") && !path.isAbsolute(inside);
   }
@@ -100,10 +110,14 @@ describe("host code", () => {
 
   it("has the backup worker among its files, which knows no database", () => {
     const imports = importsOf(readFileSync(WORKER_SCRIPT, "utf-8"));
+    const worker = path.join(HOST_DIR, "worker", "backup-worker.ts");
 
-    expect(imports).toContain("tar-stream");
-    expect(imports).not.toContain("mongoose");
+    // The script only starts the worker; the worker is host code itself.
+    expect(imports).toContain("../src/host/worker/backup-worker.ts");
+    expect(files).toContain(worker);
+    expect(importsOf(readFileSync(worker, "utf-8"))).not.toContain("mongoose");
     expect(allowed("mongoose", WORKER_SCRIPT)).toBe(false);
+    expect(allowed("tar-stream", WORKER_SCRIPT)).toBe(false);
     expect(allowed("../src/host/paths", WORKER_SCRIPT)).toBe(false);
     expect(allowed("node:fs/promises", WORKER_SCRIPT)).toBe(true);
   });

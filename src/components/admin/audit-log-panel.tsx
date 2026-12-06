@@ -46,6 +46,7 @@ import { formatActivityLabel } from "@/lib/utils/activity-format";
 import { activityVisual } from "@/lib/utils/activity-visuals";
 import { ACTION_GROUPS, ALL_ACTIONS } from "@/lib/utils/activity-groups";
 import type { ProjectLogAction } from "@/lib/db/models/project-log";
+import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import type { AuditEntry, AuditFilterOptions } from "@/lib/services/audit.service";
 
 const ALL = "__all__";
@@ -707,7 +708,9 @@ export function AuditLogPanel({
                                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
                                   <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px]">
                                     <FolderKanban className="h-3 w-3" />
-                                    {entry.projectName}
+                                    {entry.projectKey === NODES_LOG_KEY
+                                      ? t("activity.audit.nodesLog")
+                                      : entry.projectName}
                                   </span>
                                   {entry.serverName && (
                                     <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-[11px]">

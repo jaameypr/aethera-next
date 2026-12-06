@@ -23,6 +23,10 @@ function isPublicPath(pathname: string): boolean {
   if (pathname === "/api/backups/callback") return true;
   if (pathname.startsWith("/api/discord/internal/")) return true;
   if (pathname.startsWith("/api/discord/callback/")) return true;
+  // A runner has no cookie: every runner route checks its session itself
+  // (lib/nodes/gateway). The install script holds no secret.
+  if (pathname.startsWith("/api/runner/")) return true;
+  if (pathname === "/api/nodes/install.sh") return true;
   if (pathname.startsWith("/_next/")) return true;
   if (pathname === "/favicon.ico") return true;
   return false;
@@ -180,8 +184,11 @@ export async function middleware(request: NextRequest) {
   return NextResponse.redirect(loginUrl);
 }
 
+// Runner routes are left out entirely: they authenticate themselves, and a
+// body through the middleware is cut at 10 MB without a word (spike "tunnel").
+// The install script is left out by its exact path, nothing below or beside it.
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|public/).*)",
+    "/((?!_next/static|_next/image|favicon\\.ico$|public/|api/runner/|api/nodes/install\\.sh$).*)",
   ],
 };

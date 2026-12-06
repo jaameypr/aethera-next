@@ -1,0 +1,544 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  HardDrive,
+  Loader2,
+  MemoryStick,
+  Plus,
+  RefreshCw,
+  Server,
+  ServerCog,
+  ShieldAlert,
+  ShieldOff,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { PageHeader } from "@/components/layout/page-header";
+import { useLocale } from "@/context/locale-context";
+import { formatBytes } from "@/lib/formatters";
+import { cn, copyToClipboard } from "@/lib/utils";
+import type { TFunction } from "@/lib/i18n/index";
+
+type Space = { total: number; free: number } | null;
+
+export interface NodeCapacityView {
+  memory: { total: number; free: number };
+  cores: number;
+  disk: { data: Space; backup: Space };
+}
+
+export interface LocalHostView {
+  id: string;
+  online: true;
+  version: string;
+  capacity: NodeCapacityView | null;
+}
+
+export interface NodeView {
+  id: string;
+  name: string;
+  state: "pending" | "active" | "revoked";
+  online: boolean;
+  runnerVersion: string | null;
+  hostname: string | null;
+  keyFingerprint: string | null;
+  capacity: NodeCapacityView | null;
+  capacityAt: string | null;
+  lastSeenAt: string | null;
+  enrolledAt: string | null;
+  createdAt: string;
+}
+
+export type SetupView = { ready: true } | { ready: false; reason: "missing" | "not-https" | "no-runner-image" };
+
+/** Same rule as the panel's: lower-case letters, digits, dashes; 1–40; no dash at either end. */
+const NODE_NAME = /^(?:[a-z0-9][a-z0-9-]{0,38}[a-z0-9]|[a-z0-9])$/;
+
+const SETUP_TEXT: Record<Extract<SetupView, { ready: false }>["reason"], [string, string]> = {
+  missing: ["admin.nodes.setup.missing", "admin.nodes.setup.missingHint"],
+  "not-https": ["admin.nodes.setup.notHttps", "admin.nodes.setup.notHttpsHint"],
+  "no-runner-image": ["admin.nodes.setup.noRunnerImage", "admin.nodes.setup.noRunnerImageHint"],
+};
+
+function space(t: TFunction, s: Space | undefined): string {
+  if (!s) return t("admin.nodes.unknown");
+  return t("admin.nodes.free", { free: formatBytes(s.free, 1), total: formatBytes(s.total, 1) });
+}
+
+function Figures({ capacity, t }: { capacity: NodeCapacityView | null; t: TFunction }) {
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      <span className="inline-flex items-center gap-1.5" title={t("admin.nodes.memory")}>
+        <MemoryStick className="h-3.5 w-3.5" />
+        <span className="sr-only">{t("admin.nodes.memory")}: </span>
+        {space(t, capacity?.memory)}
+      </span>
+      <span className="inline-flex items-center gap-1.5" title={t("admin.nodes.disk")}>
+        <HardDrive className="h-3.5 w-3.5" />
+        <span className="sr-only">{t("admin.nodes.disk")}: </span>
+        {space(t, capacity?.disk.data)}
+      </span>
+    </div>
+  );
+}
+
+function stateBadge(node: NodeView, t: TFunction) {
+  if (node.state === "revoked") return <StatusBadge variant="stopped">{t("admin.nodes.revoked")}</StatusBadge>;
+  if (node.state === "pending") return <StatusBadge variant="default">{t("admin.nodes.pending")}</StatusBadge>;
+  return node.online ? (
+    <StatusBadge variant="running">{t("admin.nodes.online")}</StatusBadge>
+  ) : (
+    <StatusBadge variant="disabled">{t("admin.nodes.offline")}</StatusBadge>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Adding a node
+// ---------------------------------------------------------------------------
+
+interface Added {
+  nodeId: string;
+  nodeName: string;
+  expiresAt: string;
+  command: string;
+}
+
+function AddNodeDialog({
+  open,
+  onClose,
+  pollMs,
+}: {
+  open: boolean;
+  onClose: (changed: boolean) => void;
+  pollMs: number;
+}) {
+  const { t, locale } = useLocale();
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [added, setAdded] = useState<Added | null>(null);
+  const [status, setStatus] = useState<"waiting" | "online" | "expired">("waiting");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setName("");
+      setError(null);
+      setAdded(null);
+      setStatus("waiting");
+      setCopied(false);
+    }
+  }, [open]);
+
+  // Live wait: ask the panel whether the node came online.
+  useEffect(() => {
+    if (!added || status !== "waiting") return;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (Date.parse(added.expiresAt) < Date.now()) {
+        setStatus("expired");
+        return;
+      }
+      try {
+        const res = await fetch(`/api/nodes/${added.nodeId}`);
+        if (!res.ok || stopped) return;
+        const body = (await res.json()) as { online?: boolean };
+        if (body.online && !stopped) setStatus("online");
+      } catch {
+        // asked again shortly
+      }
+    }, pollMs);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [added, status, pollMs]);
+
+  const valid = NODE_NAME.test(name);
+
+  const create = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/nodes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const body = (await res.json().catch(() => ({}))) as Partial<Added> & { error?: string };
+      if (!res.ok) {
+        setError(body.error ?? t("admin.nodes.errors.add"));
+        return;
+      }
+      setAdded(body as Added);
+    } catch {
+      setError(t("admin.nodes.errors.add"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!added) return;
+    await copyToClipboard(added.command);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const until = added
+    ? new Date(added.expiresAt).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    : "";
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose(!!added)}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>{t("admin.nodes.dialog.title")}</DialogTitle>
+          <DialogDescription>{t("admin.nodes.dialog.description")}</DialogDescription>
+        </DialogHeader>
+
+        {!added ? (
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (valid && !busy) void create();
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="node-name">{t("admin.nodes.dialog.name")}</Label>
+              <Input
+                id="node-name"
+                value={name}
+                autoFocus
+                autoComplete="off"
+                maxLength={40}
+                placeholder={t("admin.nodes.dialog.namePlaceholder")}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">{t("admin.nodes.dialog.nameHint")}</p>
+            </div>
+            <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm text-warning">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{t("admin.nodes.dialog.rootWarning")}</span>
+            </div>
+            <p className="text-xs text-muted-foreground">{t("admin.nodes.dialog.requirements")}</p>
+            {error && <p className="text-sm text-destructive">{error}</p>}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onClose(false)}>
+                {t("admin.nodes.cancel")}
+              </Button>
+              <Button type="submit" disabled={!valid || busy}>
+                {busy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+                {t("admin.nodes.dialog.create")}
+              </Button>
+            </DialogFooter>
+          </form>
+        ) : (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium text-foreground/80">{t("admin.nodes.dialog.commandTitle")}</p>
+              <div className="flex items-start gap-2">
+                <code className="min-w-0 flex-1 break-all rounded-md border border-input bg-control px-3 py-2 font-mono text-xs leading-relaxed">
+                  {added.command}
+                </code>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={copy}
+                  title={copied ? t("admin.nodes.dialog.copied") : t("admin.nodes.dialog.copy")}
+                >
+                  {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">{t("admin.nodes.dialog.commandHint", { time: until })}</p>
+            </div>
+            <div
+              className={cn(
+                "flex items-center gap-2 rounded-md border px-3 py-2 text-sm",
+                status === "online" && "border-success/40 bg-success-muted text-success",
+                status === "waiting" && "border-border text-muted-foreground",
+                status === "expired" && "border-destructive/40 bg-destructive-muted text-destructive",
+              )}
+              aria-live="polite"
+            >
+              {status === "waiting" && <Loader2 className="h-4 w-4 animate-spin" />}
+              {status === "online" && <CheckCircle2 className="h-4 w-4" />}
+              {status === "expired" && <AlertTriangle className="h-4 w-4" />}
+              <span>
+                {status === "waiting" && t("admin.nodes.dialog.waiting")}
+                {status === "online" && t("admin.nodes.dialog.online", { name: added.nodeName })}
+                {status === "expired" && t("admin.nodes.dialog.expired")}
+              </span>
+            </div>
+            <DialogFooter>
+              <Button type="button" onClick={() => onClose(true)}>
+                {t("admin.nodes.close")}
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The page
+// ---------------------------------------------------------------------------
+
+export function NodesPanel({
+  initialLocal,
+  initialNodes,
+  setup,
+  pollMs = 2_000,
+}: {
+  initialLocal: LocalHostView;
+  initialNodes: NodeView[];
+  setup: SetupView;
+  /** How often the add dialog asks whether the node came online. */
+  pollMs?: number;
+}) {
+  const { t } = useLocale();
+  const [local, setLocal] = useState(initialLocal);
+  const [nodes, setNodes] = useState(initialNodes);
+  const [loading, setLoading] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [revoking, setRevoking] = useState<NodeView | null>(null);
+  const [armed, setArmed] = useState(false);
+  const [revokeBusy, setRevokeBusy] = useState(false);
+  const mounted = useRef(true);
+
+  const load = useCallback(
+    async (quiet = false) => {
+      if (!quiet) setLoading(true);
+      try {
+        const res = await fetch("/api/nodes");
+        if (!res.ok) throw new Error(String(res.status));
+        const body = (await res.json()) as { local: LocalHostView; nodes: NodeView[] };
+        if (!mounted.current) return;
+        setLocal(body.local);
+        setNodes(body.nodes);
+      } catch {
+        if (!quiet) toast.error(t("admin.nodes.errors.load"));
+      } finally {
+        if (!quiet && mounted.current) setLoading(false);
+      }
+    },
+    [t],
+  );
+
+  // Online or not changes on its own: look again now and then.
+  useEffect(() => {
+    mounted.current = true;
+    const timer = setInterval(() => void load(true), 15_000);
+    return () => {
+      mounted.current = false;
+      clearInterval(timer);
+    };
+  }, [load]);
+
+  const revoke = async () => {
+    if (!revoking) return;
+    setRevokeBusy(true);
+    try {
+      const res = await fetch(`/api/nodes/${revoking.id}/revoke`, { method: "POST" });
+      if (!res.ok) throw new Error(String(res.status));
+      toast.success(t("admin.nodes.revokedToast", { name: revoking.name }));
+      setRevoking(null);
+      setArmed(false);
+      await load(true);
+    } catch {
+      toast.error(t("admin.nodes.errors.revoke"));
+    } finally {
+      setRevokeBusy(false);
+    }
+  };
+
+  const problem = setup.ready ? null : SETUP_TEXT[setup.reason];
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={t("admin.nodes.title")}
+        description={t("admin.nodes.subtitle")}
+        actions={
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+              <RefreshCw className={cn("mr-2 h-4 w-4", loading && "animate-spin")} />
+              {t("admin.nodes.refresh")}
+            </Button>
+            <Button size="sm" onClick={() => setAdding(true)} disabled={!setup.ready} className="shadow-z1">
+              <Plus className="mr-2 h-4 w-4" />
+              {t("admin.nodes.add")}
+            </Button>
+          </div>
+        }
+      />
+
+      {problem && (
+        <div className="flex items-start gap-3 rounded-xl border border-warning/40 bg-warning-muted px-4 py-3 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <div className="space-y-1">
+            <p className="font-medium text-foreground">{t(problem[0])}</p>
+            <p className="text-muted-foreground">{t(problem[1])}</p>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <Card data-testid="node-row" className="animate-fade-in">
+          <CardContent className="flex items-center gap-4 p-4">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-muted text-brand ring-2 ring-brand/40">
+              <Server className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-medium">{t("admin.nodes.localName")}</p>
+                <StatusBadge variant="running">{t("admin.nodes.online")}</StatusBadge>
+                <span className="text-xs text-muted-foreground">{t("admin.nodes.localHint")}</span>
+              </div>
+              <p className="text-sm text-muted-foreground">{t("admin.nodes.panelVersion", { version: local.version })}</p>
+              <Figures capacity={local.capacity} t={t} />
+            </div>
+          </CardContent>
+        </Card>
+
+        {nodes.length === 0 && (
+          <EmptyState
+            icon={<ServerCog className="h-6 w-6" />}
+            title={t("admin.nodes.noNodes")}
+            description={t("admin.nodes.noNodesDesc")}
+            className="py-10"
+          />
+        )}
+
+        {nodes.map((node) => (
+          <Card
+            key={node.id}
+            data-testid="node-row"
+            interactive
+            className={cn("animate-fade-in", node.state === "revoked" && "opacity-60")}
+          >
+            <CardContent className="flex items-center gap-4 p-4">
+              <div
+                className={cn(
+                  "flex h-10 w-10 shrink-0 items-center justify-center rounded-full ring-2",
+                  node.state === "active" && node.online
+                    ? "bg-brand-muted text-brand ring-brand/40"
+                    : "bg-muted text-muted-foreground ring-border",
+                )}
+              >
+                <ServerCog className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-medium">{node.name}</p>
+                  {stateBadge(node, t)}
+                  {node.hostname && <span className="font-mono text-xs text-muted-foreground">{node.hostname}</span>}
+                </div>
+                {node.runnerVersion && (
+                  <p className="text-sm text-muted-foreground">
+                    {t("admin.nodes.runnerVersion", { version: node.runnerVersion })}
+                  </p>
+                )}
+                {node.keyFingerprint && (
+                  <p className="break-all font-mono text-xs text-muted-foreground">
+                    {t("admin.nodes.key", { fingerprint: node.keyFingerprint })}
+                  </p>
+                )}
+                {node.state !== "pending" && <Figures capacity={node.capacity} t={t} />}
+              </div>
+              {node.state !== "revoked" && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`${t("admin.nodes.revoke")} ${node.name}`}
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  onClick={() => {
+                    setArmed(false);
+                    setRevoking(node);
+                  }}
+                >
+                  <ShieldOff className="mr-1 h-4 w-4" />
+                  {t("admin.nodes.revoke")}
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      <AddNodeDialog
+        open={adding}
+        pollMs={pollMs}
+        onClose={(changed) => {
+          setAdding(false);
+          if (changed) void load(true);
+        }}
+      />
+
+      <Dialog
+        open={!!revoking}
+        onOpenChange={(next) => {
+          if (!next) {
+            setRevoking(null);
+            setArmed(false);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("admin.nodes.revokeTitle", { name: revoking?.name ?? "" })}</DialogTitle>
+            <DialogDescription>{t("admin.nodes.revokeDesc")}</DialogDescription>
+          </DialogHeader>
+          {armed && (
+            <div className="flex animate-shake items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-sm text-destructive">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{t("admin.nodes.revokeArmed")}</span>
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setRevoking(null);
+                setArmed(false);
+              }}
+            >
+              {t("admin.nodes.cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              className={cn(armed && "animate-glow")}
+              disabled={revokeBusy}
+              onClick={() => (armed ? void revoke() : setArmed(true))}
+            >
+              {revokeBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ShieldOff className="mr-1 h-4 w-4" />}
+              {t("admin.nodes.revoke")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

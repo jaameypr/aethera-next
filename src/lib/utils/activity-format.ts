@@ -17,6 +17,7 @@ export function formatActivityLabel(
     role: String(details.role ?? ""),
     from: String(details.from ?? ""),
     to: String(details.to ?? ""),
+    node: String(details.nodeName ?? ""),
   };
   return t(`activity.actions.${action}`, vars);
 }

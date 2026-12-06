@@ -1,0 +1,378 @@
+import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+/**
+ * The node harness: stand-ins for machines that become nodes of a test panel,
+ * on the Docker of the machine the tests run on. Everything it makes is named
+ * nodes-test-*; `down` removes all of it.
+ *
+ * - nodes-test-net: a network of their own, fixed addresses.
+ * - nodes-test-registry: a registry, the stand-in for GHCR. The runner image
+ *   is pushed there, and a node pulls it by digest, as from GHCR.
+ * - nodes-test-node1: the stand-in for a VM, a Docker-in-Docker container.
+ *   Its Docker listens on its socket only. /harness holds a throwaway CA, the
+ *   test panel's certificate, the runner image's build and its pinned name.
+ * - machine(): plain Debian or Ubuntu containers, to try the install script
+ *   on a machine without Docker.
+ *
+ * The test panel itself runs in the test process (test-panel.ts), on this
+ * machine, at an https address the stand-ins reach (Docker Desktop: through
+ * host.docker.internal; elsewhere: the network's gateway).
+ *
+ * By hand: npx tsx src/__tests__/nodes/harness/cli.ts up|image|reset|status|down
+ */
+
+export const NETWORK = "nodes-test-net";
+export const SUBNET = "172.31.250.0/24";
+export const GATEWAY = "172.31.250.1";
+export const REGISTRY = { name: "nodes-test-registry", ip: "172.31.250.10", volume: "nodes-test-registry-data" };
+export const NODE1 = { name: "nodes-test-node1", ip: "172.31.250.21", volume: "nodes-test-node1-docker" };
+export const REGISTRY_ADDRESS = `${REGISTRY.ip}:5000`;
+export const PANEL_PORT = 8443;
+/** Where the stand-ins keep what the harness gives them. */
+export const CA_FILE = "/harness/tls/ca.pem";
+
+const DIND_IMAGE = "docker:dind";
+const REGISTRY_IMAGE = "registry:2";
+const REPO = path.resolve(__dirname, "../../../..");
+
+export interface Harness {
+  /** The runner image, pinned: what the panel gets as AETHERA_RUNNER_IMAGE. */
+  runnerImage: string;
+  /** The test panel's https address, as the stand-ins reach it. */
+  panelUrl: string;
+  /** Where the test panel listens on this machine. */
+  listenHost: string;
+  ca: string;
+  cert: string;
+  key: string;
+}
+
+export interface Run {
+  status: number | null;
+  out: string;
+}
+
+export function docker(args: string[], options: { input?: string | Buffer; timeoutMs?: number } = {}): Run {
+  const res = spawnSync("docker", args, {
+    input: options.input,
+    timeout: options.timeoutMs ?? 120_000,
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, MSYS_NO_PATHCONV: "1" },
+  });
+  return { status: res.status, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
+}
+
+function must(run: Run, what: string): string {
+  if (run.status !== 0) throw new Error(`${what} failed:\n${run.out}`);
+  return run.out;
+}
+
+/** A shell command on a stand-in, as over SSH: no terminal, nothing on stdin. */
+export function exec(container: string, script: string, options: { input?: string; timeoutMs?: number } = {}): Run {
+  return docker(["exec", ...(options.input !== undefined ? ["-i"] : []), container, "sh", "-c", script], {
+    input: options.input ?? "",
+    timeoutMs: options.timeoutMs,
+  });
+}
+
+/**
+ * The same, without blocking: for anything that talks to the test panel,
+ * which answers from this very process.
+ */
+export function execAsync(
+  container: string,
+  script: string,
+  options: { input?: string; timeoutMs?: number } = {},
+): Promise<Run> {
+  return new Promise((resolve) => {
+    const child = spawn("docker", ["exec", ...(options.input !== undefined ? ["-i"] : []), container, "sh", "-c", script], {
+      env: { ...process.env, MSYS_NO_PATHCONV: "1" },
+    });
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    const timer = setTimeout(() => child.kill(), options.timeoutMs ?? 120_000);
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, out });
+    });
+    child.stdin.end(options.input ?? "");
+  });
+}
+
+export function running(container: string): boolean {
+  return docker(["inspect", "-f", "{{.State.Running}}", container]).out.trim() === "true";
+}
+
+function exists(kind: "network" | "volume" | "container", name: string): boolean {
+  return docker([kind, "inspect", name]).status === 0;
+}
+
+function network(): void {
+  if (exists("network", NETWORK)) return;
+  must(docker(["network", "create", "--subnet", SUBNET, "--gateway", GATEWAY, NETWORK]), "network");
+}
+
+function registry(): void {
+  if (running(REGISTRY.name)) return;
+  if (exists("container", REGISTRY.name)) must(docker(["rm", "-f", REGISTRY.name]), "old registry");
+  must(
+    docker([
+      "run", "-d", "--name", REGISTRY.name,
+      "--network", NETWORK, "--ip", REGISTRY.ip,
+      "-v", `${REGISTRY.volume}:/var/lib/registry`,
+      REGISTRY_IMAGE,
+    ]),
+    "registry",
+  );
+}
+
+function waitFor(what: string, check: () => boolean, timeoutMs: number): void {
+  const until = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > until) throw new Error(`${what}: gave up after ${timeoutMs / 1000} s`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  }
+}
+
+function node1(log: (line: string) => void): void {
+  if (!running(NODE1.name)) {
+    if (exists("container", NODE1.name)) must(docker(["rm", "-f", NODE1.name]), "old node1");
+    log("Starting nodes-test-node1 (Docker in Docker)...");
+    must(
+      docker([
+        "run", "-d", "--name", NODE1.name, "--hostname", "node1", "--privileged",
+        "--network", NETWORK, "--ip", NODE1.ip,
+        "-v", `${NODE1.volume}:/var/lib/docker`,
+        DIND_IMAGE,
+        // Its socket only: no Docker port on the stand-in's network.
+        "dockerd", "--host=unix:///var/run/docker.sock", `--insecure-registry=${REGISTRY_ADDRESS}`,
+      ]),
+      "node1",
+    );
+  }
+  waitFor("Docker in nodes-test-node1", () => exec(NODE1.name, "docker info >/dev/null 2>&1").status === 0, 60_000);
+  if (exec(NODE1.name, "command -v curl && command -v sudo && command -v openssl").status !== 0) {
+    log("Installing curl, sudo and openssl in nodes-test-node1...");
+    must(exec(NODE1.name, "apk add --no-cache curl sudo openssl ca-certificates >/dev/null", { timeoutMs: 300_000 }), "apk add");
+  }
+}
+
+/** The host the stand-ins reach this machine at. */
+function hostAddress(): { ip: string; listenHost: string } {
+  const found = exec(NODE1.name, "nslookup host.docker.internal 2>/dev/null | awk '/^Address: / { print $2 }' | grep -E '^[0-9.]+$' | head -1").out.trim();
+  // Docker Desktop forwards host.docker.internal to this machine's loopback.
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(found)) return { ip: found, listenHost: "127.0.0.1" };
+  return { ip: GATEWAY, listenHost: GATEWAY };
+}
+
+function tls(ip: string, log: (line: string) => void): void {
+  const want = `IP:${ip}`;
+  if (exec(NODE1.name, `grep -qx '${want}' /harness/tls/panel.ip 2>/dev/null`).status === 0) return;
+  log(`Making a throwaway CA and a certificate for ${ip}...`);
+  must(
+    exec(
+      NODE1.name,
+      [
+        "set -e",
+        "rm -rf /harness/tls && mkdir -p /harness/tls && cd /harness/tls",
+        "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj '/CN=nodes-test CA'" +
+          " -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout ca.key -out ca.pem 2>/dev/null",
+        "openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj '/CN=nodes-test panel' -keyout panel.key -out panel.csr 2>/dev/null",
+        `printf 'subjectAltName=${want}\\nbasicConstraints=CA:FALSE\\nkeyUsage=critical,digitalSignature\\nextendedKeyUsage=serverAuth\\n' > panel.ext`,
+        "openssl x509 -req -in panel.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 -extfile panel.ext -out panel.pem 2>/dev/null",
+        `echo '${want}' > panel.ip`,
+        // The stand-in trusts it as a VM would trust a public CA.
+        "cp ca.pem /usr/local/share/ca-certificates/nodes-test-ca.crt && update-ca-certificates >/dev/null 2>&1",
+      ].join("\n"),
+    ),
+    "certificates",
+  );
+}
+
+function version(): string {
+  return (JSON.parse(readFileSync(path.join(REPO, "package.json"), "utf-8")) as { version: string }).version;
+}
+
+/** Builds the runner image from this checkout in node1 and pushes it to the registry. */
+export function buildRunnerImage(log: (line: string) => void = console.log): string {
+  const tag = `${REGISTRY_ADDRESS}/aethera-runner:${version()}`;
+  log("Building the runner image in nodes-test-node1 from this checkout...");
+  must(exec(NODE1.name, "rm -rf /harness/src && mkdir -p /harness/src/src"), "clean build folder");
+  for (const item of ["package.json", "package-lock.json", "Dockerfile.runner", "scripts", "src/host"]) {
+    must(docker(["cp", path.join(REPO, item), `${NODE1.name}:/harness/src/${item}`]), `copy ${item}`);
+  }
+  must(
+    exec(NODE1.name, `docker build -q -f /harness/src/Dockerfile.runner -t ${tag} /harness/src`, { timeoutMs: 900_000 }),
+    "runner image build",
+  );
+  must(exec(NODE1.name, `docker push -q ${tag}`, { timeoutMs: 300_000 }), "runner image push");
+  const repoDigest = must(exec(NODE1.name, `docker inspect -f '{{index .RepoDigests 0}}' ${tag}`), "digest").trim();
+  const digest = repoDigest.split("@")[1];
+  if (!/^sha256:[a-f0-9]{64}$/.test(digest ?? "")) throw new Error(`No digest for ${tag}: ${repoDigest}`);
+  const pinned = `${tag}@${digest}`;
+  must(exec(NODE1.name, `echo '${pinned}' > /harness/runner-image`), "note the image");
+  log(`Runner image: ${pinned}`);
+  return pinned;
+}
+
+/** Brings up whatever of the harness is missing. */
+export function up(log: (line: string) => void = console.log): Harness {
+  network();
+  registry();
+  node1(log);
+  const { ip, listenHost } = hostAddress();
+  tls(ip, log);
+  if (exec(NODE1.name, "test -s /harness/runner-image").status !== 0) buildRunnerImage(log);
+  resetNode1();
+  return info(listenHost, ip);
+}
+
+function info(listenHost: string, ip: string): Harness {
+  const read = (file: string) => must(exec(NODE1.name, `cat ${file}`), `read ${file}`);
+  return {
+    runnerImage: read("/harness/runner-image").trim(),
+    panelUrl: `https://${ip}:${PANEL_PORT}`,
+    listenHost,
+    ca: read("/harness/tls/ca.pem"),
+    cert: read("/harness/tls/panel.pem"),
+    key: read("/harness/tls/panel.key"),
+  };
+}
+
+/**
+ * node1 as a fresh VM again: no runner, no runner volume, no folders, and
+ * the runner image not on it (the install pulls it).
+ */
+export function resetNode1(): void {
+  exec(
+    NODE1.name,
+    [
+      "docker rm -f aethera-runner >/dev/null 2>&1",
+      "docker volume rm aethera-runner >/dev/null 2>&1",
+      "rm -rf /home/.aethera",
+      `docker images --format '{{.Repository}}:{{.Tag}}' | grep '^${REGISTRY_ADDRESS}/' | xargs -r docker rmi >/dev/null 2>&1`,
+      `docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep '^${REGISTRY_ADDRESS}/' | xargs -r docker rmi >/dev/null 2>&1`,
+      "true",
+    ].join("; "),
+  );
+}
+
+/** The image of a machine that boots systemd, as a VM does: nodes-test-<base>-systemd. */
+export function systemdImage(base: string): string {
+  const tag = `nodes-test-${base.replace(/[^a-z0-9]+/g, "-")}-systemd`;
+  if (docker(["image", "inspect", tag]).status === 0) return tag;
+  const dockerfile = [
+    `FROM ${base}`,
+    "RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv >/dev/null && rm -rf /var/lib/apt/lists/*",
+    "STOPSIGNAL SIGRTMIN+3",
+    'CMD ["/sbin/init"]',
+  ].join("\n");
+  must(docker(["build", "-q", "-t", tag, "-"], { input: dockerfile, timeoutMs: 900_000 }), `build ${tag}`);
+  return tag;
+}
+
+/**
+ * A plain machine without Docker: Debian or Ubuntu, curl and sudo, trusting
+ * the harness CA. With `systemd` it boots systemd as its first process (and
+ * is privileged), so Docker can be installed and started on it as on a VM.
+ */
+export function machine(
+  name: string,
+  image: string,
+  ip: string,
+  options: { systemd?: boolean; dockerVolume?: string } = {},
+): void {
+  if (!name.startsWith("nodes-test-")) throw new Error(`A harness machine is named nodes-test-*: ${name}`);
+  removeMachine(name, options.dockerVolume);
+  const boot = options.systemd
+    ? ["--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", systemdImage(image)]
+    : ["--init", image, "sleep", "infinity"];
+  must(
+    docker([
+      "run", "-d", "--name", name, "--hostname", name.replace("nodes-test-", ""),
+      "--network", NETWORK, "--ip", ip,
+      // Docker's and containerd's storage on volumes: overlay cannot sit on the container's own overlay.
+      ...(options.dockerVolume
+        ? ["-v", `${options.dockerVolume}:/var/lib/docker`, "-v", `${options.dockerVolume}-containerd:/var/lib/containerd`]
+        : []),
+      ...boot,
+    ]),
+    name,
+  );
+  if (options.systemd) {
+    waitFor(`systemd in ${name}`, () => /running|degraded/.test(exec(name, "systemctl is-system-running").out), 60_000);
+  }
+  must(
+    exec(
+      name,
+      "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq curl ca-certificates sudo >/dev/null",
+      { timeoutMs: 600_000 },
+    ),
+    `${name}: apt-get`,
+  );
+  const ca = must(exec(NODE1.name, `cat ${CA_FILE}`), "read the CA");
+  must(
+    exec(
+      name,
+      [
+        "set -e",
+        `mkdir -p /harness/tls && cat > ${CA_FILE}`,
+        `cp ${CA_FILE} /usr/local/share/ca-certificates/nodes-test-ca.crt && update-ca-certificates >/dev/null 2>&1`,
+        // The registry stand-in speaks plain http; GHCR does not need this.
+        `mkdir -p /etc/docker && echo '{"insecure-registries":["${REGISTRY_ADDRESS}"]}' > /etc/docker/daemon.json`,
+      ].join("\n"),
+      { input: ca },
+    ),
+    `${name}: CA`,
+  );
+}
+
+export function removeMachine(name: string, dockerVolume?: string): void {
+  if (!name.startsWith("nodes-test-")) throw new Error(`A harness machine is named nodes-test-*: ${name}`);
+  docker(["rm", "-f", name]);
+  if (dockerVolume?.startsWith("nodes-test-")) {
+    docker(["volume", "rm", dockerVolume]);
+    docker(["volume", "rm", `${dockerVolume}-containerd`]);
+  }
+}
+
+/** Listening TCP sockets on a stand-in that another machine could reach (not loopback). */
+export function reachableListeners(container: string): string[] {
+  const out = exec(container, "netstat -tln 2>/dev/null || ss -tln").out;
+  return out
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter((cols) => /^tcp/.test(cols[0] ?? "") || cols[0] === "LISTEN")
+    .map((cols) => cols[3] ?? "")
+    .filter((address) => address && !/^(127\.|\[?::1\]?:|::1:)/.test(address))
+    .sort();
+}
+
+export function status(): Record<string, boolean> {
+  return {
+    [NETWORK]: exists("network", NETWORK),
+    [REGISTRY.name]: running(REGISTRY.name),
+    [NODE1.name]: running(NODE1.name),
+    runnerImage: running(NODE1.name) && exec(NODE1.name, "test -s /harness/runner-image").status === 0,
+  };
+}
+
+/** Removes everything the harness made, its images too. Images it pulled stay (docker:dind, registry:2, debian, ubuntu). */
+export function down(log: (line: string) => void = console.log): void {
+  for (const name of [NODE1.name, REGISTRY.name, "nodes-test-debian", "nodes-test-ubuntu"]) {
+    if (exists("container", name)) {
+      log(`Removing ${name}`);
+      docker(["rm", "-f", name]);
+    }
+  }
+  for (const volume of [NODE1.volume, REGISTRY.volume, "nodes-test-ubuntu-docker", "nodes-test-ubuntu-docker-containerd"]) {
+    if (exists("volume", volume)) docker(["volume", "rm", volume]);
+  }
+  for (const image of docker(["images", "--format", "{{.Repository}}", "nodes-test-*"]).out.split("\n")) {
+    if (image.startsWith("nodes-test-")) docker(["rmi", image]);
+  }
+  if (exists("network", NETWORK)) docker(["network", "rm", NETWORK]);
+}

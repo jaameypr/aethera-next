@@ -16,7 +16,12 @@ export type HostErrorCode =
   | "INVALID_SERVER_REF"
   | "NOT_FOUND"
   /** More than may be taken in one piece, or in one upload. */
-  | "TOO_LARGE";
+  | "TOO_LARGE"
+  /**
+   * An argument the host does not take: a container that is no server's, a
+   * value outside its range, a name of the wrong kind (see guard).
+   */
+  | "REFUSED";
 
 export class HostError extends Error {
   readonly code: HostErrorCode;

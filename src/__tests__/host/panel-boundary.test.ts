@@ -22,9 +22,11 @@ const NODE_MODULES = new Set(["fs", "fs/promises", "child_process"]);
 const DOCKER_PACKAGES = new Set(["@pruefertit/docker-orchestrator", "dockerode"]);
 /**
  * Host code that does the work. What the panel may import of the host code
- * is what holds no work: its types, errors, path checks and rules.
+ * is what holds no work: its types, errors, path checks, rules and the
+ * protocol it speaks with a runner. The runner and the backup worker are
+ * programs of their own.
  */
-const HOST_WORK = ["local"];
+const HOST_WORK = ["local", "runner", "worker"];
 /** The old import paths of host code. They load it just the same. */
 const SHIMS = new Set([
   "@/lib/docker/orchestrator",

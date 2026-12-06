@@ -39,6 +39,7 @@ export default async function AppLayout({
     rolePermissions,
     "admin.system",
   );
+  const canManageNodes = hasPermission(user.permissions, rolePermissions, "nodes.manage");
 
   const moduleSidebar = isAdmin ? await getModuleSidebarItems().catch(() => []) : [];
   const projects = projectDocs.map((p) => ({
@@ -80,6 +81,7 @@ export default async function AppLayout({
         moduleItems={moduleSidebar}
         isAdmin={isAdmin}
         canViewAuditLog={canViewAuditLog}
+        canManageNodes={canManageNodes}
       >
         <TokenRefresher />
         {children}

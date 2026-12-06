@@ -17,6 +17,7 @@ import {
   Puzzle,
   ScrollText,
   Search,
+  ServerCog,
   ShieldCheck,
   Upload,
   Users,
@@ -58,6 +59,8 @@ interface AppShellProps {
   isAdmin?: boolean;
   /** System-admin (`admin.system`) — gates the cross-project audit log tab. */
   canViewAuditLog?: boolean;
+  /** `nodes.manage` — the node list. */
+  canManageNodes?: boolean;
 }
 
 interface NavItem {
@@ -92,6 +95,7 @@ function Shell({
   moduleItems = NO_MODULES,
   isAdmin,
   canViewAuditLog,
+  canManageNodes,
 }: AppShellProps) {
   const pathname = usePathname();
   const { t } = useLocale();
@@ -151,6 +155,9 @@ function Shell({
                 { label: t("nav.users"), href: "/admin/users", icon: Users },
                 { label: t("nav.roles"), href: "/admin/roles", icon: ShieldCheck },
                 { label: t("nav.modules"), href: "/admin/modules", icon: Puzzle },
+                ...(canManageNodes
+                  ? [{ label: t("nav.nodes"), href: "/admin/nodes", icon: ServerCog }]
+                  : []),
                 ...(canViewAuditLog
                   ? [{ label: t("nav.auditLog"), href: "/admin/audit-log", icon: ScrollText }]
                   : []),
@@ -159,7 +166,7 @@ function Shell({
           ]
         : []),
     ],
-    [t, isAdmin, canViewAuditLog],
+    [t, isAdmin, canViewAuditLog, canManageNodes],
   );
 
   const projectLinks = useMemo(
