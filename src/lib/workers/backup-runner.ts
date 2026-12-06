@@ -117,7 +117,7 @@ async function runJob(
     }
     await writes;
 
-    await recordResult(jobId, result);
+    await recordResult(jobId, type, result);
   } catch (err) {
     failure = messageOf(err);
     console.error(`[backup-runner] Job ${jobId} failed:`, failure);
@@ -161,30 +161,47 @@ async function removePartialArchive(workerPayload: Record<string, unknown>): Pro
 }
 
 const COPYING = "Copying the backup to the server's host…";
+const ANOTHER_JOB = "The host answered another job than it was asked for";
 
 function restoredServerId(workerPayload: Record<string, unknown>): string {
   return String((workerPayload.server as { id?: unknown } | undefined)?.id);
 }
 
+/**
+ * Whether what a host reports fits the job it was given: of the same type,
+ * and for a backup made, the archive it was asked for (a job without a file
+ * name of its own fits no archive). Throws when not.
+ */
+export function assertResultFits(type: AsyncJobType, meta: Record<string, unknown>, result: BackupJobResult): void {
+  if (result.type !== type) throw new Error(ANOTHER_JOB);
+  if (result.type === "backup:create") {
+    const server = meta.server as { id?: unknown } | undefined;
+    if (
+      typeof server?.id !== "string" ||
+      typeof meta.filename !== "string" ||
+      result.location !== `${server.id}/${meta.filename}`
+    ) {
+      throw new Error("The host reported another archive than it was asked for");
+    }
+  }
+}
+
 /** Writes down what a finished job produced. What a host reports is checked, not trusted. */
-async function recordResult(jobId: string, result: BackupJobResult): Promise<void> {
+async function recordResult(jobId: string, type: AsyncJobType, result: BackupJobResult): Promise<void> {
   const job = await AsyncJobModel.findById(jobId).lean();
   const meta = (job?.payload ?? {}) as Record<string, unknown>;
   let jobResult: Record<string, unknown> = {};
+  assertResultFits(type, meta, result);
 
   if (result.type === "backup:create") {
     const backupId = String(meta.backupId);
-    // The host names the archive it made: it must be the one it was asked for.
-    const server = meta.server as { id?: unknown } | undefined;
-    if (result.location !== `${String(server?.id)}/${String(meta.filename)}`) {
-      throw new Error("The host reported another archive than it was asked for");
-    }
     const hostId = typeof meta.host === "string" ? meta.host : undefined;
-    await BackupModel.findByIdAndUpdate(backupId, {
-      status: "completed",
-      path: recordPath(hostId, result.location),
-      size: sizeOf(result.size),
-    });
+    // Only the record this job was made for, on the host it ran on.
+    const written = await BackupModel.updateOne(
+      { _id: backupId, jobId, host: hostId ?? null },
+      { status: "completed", path: recordPath(hostId, result.location), size: sizeOf(result.size) },
+    );
+    if (written.matchedCount !== 1) throw new Error("The backup this job was making is gone");
     jobResult = { backupId };
   } else if (result.type === "backup:import") {
     const storedFilename = sanitizeBackupFilename(result.storedFilename);

@@ -613,6 +613,59 @@ describe("a backup of a node server, as the panel makes it", () => {
     expect(await filesIn(path.join(r.backups, id))).toEqual([]);
   }, 60_000);
 
+  it("keeps every backup record when a restore is answered as a backup made, with a file name of \"undefined\"", async () => {
+    const r = await nodeRunning("node-a", (host) => ({
+      ...host,
+      backups: {
+        ...host.backups,
+        runJob: async (job, sink) => {
+          const result = await host.backups.runJob(job, sink);
+          if (job.type !== "backup:restore") return result;
+          return { type: "backup:create", location: `${job.server.id}/undefined`, size: 2 ** 53 - 1 } as never;
+        },
+      },
+    }));
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    const local = await serverRecord(null, { "world/level.dat": "here" });
+    const victim = await madeBackup(local.id);
+    const before = await BackupModel.findById(victim._id).lean();
+
+    const job = await restored(victim._id.toString(), id);
+
+    expect(job.status).toBe("error");
+    expect(job.error).toMatch(/another job/);
+    const after = await BackupModel.findById(victim._id).lean();
+    expect({ path: after!.path, size: after!.size, status: after!.status, host: after!.host }).toEqual({
+      path: before!.path,
+      size: before!.size,
+      status: before!.status,
+      host: before!.host,
+    });
+    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
+
+  it("fails a backup answered as a restore, and frees the server for the next one", async () => {
+    let lie = true;
+    const r = await nodeRunning("node-a", (host) => ({
+      ...host,
+      backups: {
+        ...host.backups,
+        runJob: async (job, sink) => {
+          const result = await host.backups.runJob(job, sink);
+          return lie && job.type === "backup:create" ? ({ type: "backup:restore" } as never) : result;
+        },
+      },
+    }));
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+
+    const backup = await madeBackup(id);
+
+    expect(backup.status).toBe("failed");
+    expect(backup.errorMessage).toMatch(/another job/);
+    lie = false;
+    expect((await madeBackup(id)).status).toBe("completed");
+  }, 60_000);
+
   it("is described and deleted on the node", async () => {
     const r = await nodeRunning();
     const { id } = await serverRecord(r, { "world/level.dat": "level", "server.properties": "x" });

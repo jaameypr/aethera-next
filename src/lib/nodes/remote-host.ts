@@ -54,6 +54,7 @@ export const NODE_UNREACHABLE_MESSAGE = "The node this server is on cannot be re
 const NOT_YET = "This is not available for a server on a node yet";
 /** How long the progress of a job is still taken after its answer came. */
 const JOB_STREAM_GRACE_MS = 5_000;
+export const ANOTHER_JOB = "The host answered another job than it was asked for";
 const IMPORTS_HERE = "Imported archives are kept on the panel's machine, not on a node";
 const READ_WHOLE = "An archive on a node is read as a whole, not in pieces";
 /** A server's folder of archives: "<server id>/…". */
@@ -430,7 +431,11 @@ export function createRemoteHost(nodeId: string): Host {
           end: () => ended(),
         });
         try {
-          return await call<BackupJobResult>("backups.runJob", { job: args, stream });
+          const result = await call<BackupJobResult>("backups.runJob", { job: args, stream });
+          // The answer must be of the job that was sent: a restore answered
+          // as a backup made would name an archive nobody asked for.
+          if (result.type !== job.type) throw new NodeError("FAILED", ANOTHER_JOB);
+          return result;
         } finally {
           const late = setTimeout(() => closeStream(stream), JOB_STREAM_GRACE_MS);
           late.unref?.();
