@@ -296,6 +296,39 @@ describe("the file manager of a server on a node", () => {
     await expect(stat(path.join(dir, "b.toml"))).rejects.toThrow();
   });
 
+  it("marks a folder not all of whose entries are listed, through the panel's service", async () => {
+    const r = await nodeRunning();
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 20; i++) files[`logs/l${i}.log`] = "x";
+    const { ref } = await serverOn(r, { ...files, "a.txt": "a" });
+    const server = await ServerModel.create({
+      _id: ref.id,
+      name: "Tree",
+      projectKey: ref.projectKey,
+      identifier: ref.identifier,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: 28500 + counter,
+      memory: 1024,
+      status: "stopped",
+      host: r.nodeId,
+    });
+    const { fileTreeBudget } = await import("@/host/local/files");
+    const before = { ...fileTreeBudget };
+    fileTreeBudget.entries = 10;
+    try {
+      const { getFileTree } = await import("@/lib/services/file.service");
+      const tree = await getFileTree(server._id.toString());
+      const logs = tree.find((n) => n.name === "logs")!;
+      expect(logs.truncated).toBe(true);
+      expect(logs.children!.length).toBe(8);
+      expect(tree.find((n) => n.name === "a.txt")!.truncated).toBeUndefined();
+    } finally {
+      Object.assign(fileTreeBudget, before);
+    }
+  });
+
   it("writes a text too long for an order as a transfer", async () => {
     const r = await nodeRunning();
     const { ref, dir, host } = await serverOn(r);

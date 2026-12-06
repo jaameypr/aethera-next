@@ -249,6 +249,11 @@ export interface FileNode {
   /** Milliseconds since the epoch. */
   modifiedAt: number;
   children?: FileNode[];
+  /**
+   * A folder not all of whose entries are listed: a file tree holds no more
+   * than its budget (limits.ts).
+   */
+  truncated?: boolean;
 }
 
 /**

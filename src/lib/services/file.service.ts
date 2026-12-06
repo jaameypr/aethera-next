@@ -18,6 +18,8 @@ export interface FileTreeNode {
   size: number;
   modifiedAt: Date;
   children?: FileTreeNode[];
+  /** A folder not all of whose entries are listed. */
+  truncated?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -45,6 +47,7 @@ function toTreeNode(node: FileNode): FileTreeNode {
     size: node.size,
     modifiedAt: new Date(node.modifiedAt),
     ...(node.children ? { children: node.children.map(toTreeNode) } : {}),
+    ...(node.truncated ? { truncated: true } : {}),
   };
 }
 

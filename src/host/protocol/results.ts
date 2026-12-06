@@ -251,7 +251,7 @@ export function parseFileTree(value: unknown): FileNode[] {
     if (depth > FILE_TREE_MAX_DEPTH) fail("A file tree too deep");
     return list(v, FILE_TREE_MAX_NODES, "files").map((one) => {
       if (++count > FILE_TREE_MAX_NODES) fail("A file tree too large");
-      const o = object(one, ["name", "path", "isDirectory", "size", "modifiedAt"], ["children"]);
+      const o = object(one, ["name", "path", "isDirectory", "size", "modifiedAt"], ["children", "truncated"]);
       const name = entryName(o.name);
       const path = text(o.path, 4096, "a path");
       if (path !== (parent ? `${parent}/${name}` : name)) fail("A path that is not its folder's and its name");
@@ -265,6 +265,11 @@ export function parseFileTree(value: unknown): FileNode[] {
       if (o.children !== undefined) {
         if (!node.isDirectory) fail("A file with entries");
         node.children = level(o.children, path, depth + 1);
+      }
+      if (o.truncated !== undefined) {
+        const cut = bool(o.truncated, "a cut mark");
+        if (!node.isDirectory) fail("A file marked as listed in part");
+        if (cut) node.truncated = true;
       }
       return node;
     });

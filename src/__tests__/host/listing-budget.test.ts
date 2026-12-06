@@ -59,6 +59,25 @@ describe("a file tree", () => {
       ["b", true],
     ]);
     expect(tree[0].children!.length + tree[1].children!.length).toBe(38);
+    // Neither folder was read whole: both say so.
+    expect(tree.slice(0, 2).map((n) => n.truncated)).toEqual([true, true]);
+    expect(tree.filter((n) => !n.isDirectory).every((n) => n.truncated === undefined)).toBe(true);
+  });
+
+  it("marks a folder it could not read whole for the bytes", async () => {
+    const dir = await folderWith("bytes-deep", 0, { deep: 200 });
+    const tree = await treeWithin(dir, { entries: FILE_TREE_MAX_ENTRIES, bytes: 4_000 });
+    expect(tree[0]).toMatchObject({ name: "deep", truncated: true });
+    expect(tree[0].children!.length).toBeLessThan(200);
+  });
+
+  it("does not mark a folder that holds just as many entries as the budget leaves", async () => {
+    const dir = await folderWith("exact", 0, { a: 10 });
+    const tree = await treeWithin(dir, { entries: 11, bytes: FILE_TREE_MAX_BYTES });
+    expect(tree[0].children).toHaveLength(10);
+    expect(tree[0].truncated).toBeUndefined();
+    const less = await treeWithin(dir, { entries: 10, bytes: FILE_TREE_MAX_BYTES });
+    expect(less[0].truncated).toBe(true);
   });
 
   it("reads no more of a folder than its budget", async () => {
@@ -83,6 +102,7 @@ describe("a file tree", () => {
     expect(count(tree)).toBe(9);
     expect(tree[0]).toMatchObject({ name: "a", isDirectory: true });
     expect(tree[0].children!.map((n) => n.name)).toEqual(["g0.txt", "g1.txt", "g2.txt"]);
+    expect(JSON.stringify(tree)).not.toContain("truncated");
   });
 });
 

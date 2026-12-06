@@ -161,7 +161,10 @@ export function fitTree(nodes: FileNode[], limits: { maxNodes: number; maxBytes:
       .map((node) => {
         const path = parent ? `${parent}/${node.name}` : node.name;
         const { children, ...rest } = node;
-        return children ? { ...rest, path, children: level(children, path) } : { ...rest, path };
+        if (!children) return { ...rest, path };
+        const kept = level(children, path);
+        // A folder some of whose entries were left out says so.
+        return kept.length < children.length ? { ...rest, path, children: kept, truncated: true } : { ...rest, path, children: kept };
       });
   return level(nodes, "");
 }

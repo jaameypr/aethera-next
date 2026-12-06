@@ -368,6 +368,9 @@ describe("a tree too large for an answer", () => {
     const fitted = fitTree(tree, { maxNodes: 8, maxBytes: 1024 * 1024 });
     expect(fitted.map((n) => n.name)).toEqual(["a", "f0", "f1", "f2", "f3", "f4"]);
     expect(fitted[0].children).toHaveLength(2);
+    // The folder whose entries were cut says so; one that is whole does not.
+    expect(fitted[0].truncated).toBe(true);
+    expect(fitTree(tree, { maxNodes: 100, maxBytes: 1024 * 1024 })[0].truncated).toBeUndefined();
   });
 
   it("stays under its size in bytes", () => {

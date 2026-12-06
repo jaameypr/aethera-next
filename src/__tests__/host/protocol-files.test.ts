@@ -24,7 +24,15 @@ describe("a file tree from a runner", () => {
     expect(ORDER_RESULTS["files.tree"](tree)).toEqual(tree);
   });
 
+  it("keeps the mark of a folder not all of whose entries are listed", () => {
+    const tree = [{ ...folder("logs", [file("a.log", "logs/a.log")]), truncated: true }];
+    expect(parseFileTree(tree)).toEqual(tree);
+    expect(parseFileTree([{ ...folder("logs", []), truncated: false }])).toEqual([folder("logs", [])]);
+  });
+
   it.each([
+    ["a cut mark that is not true or false", [{ ...folder("logs", []), truncated: "yes" }]],
+    ["a cut mark on a file", [{ ...file("a"), truncated: true }]],
     ["a path that is not its name", [file("a.txt", "../a.txt")]],
     ["a path in another folder", [folder("config", [file("a.toml", "other/a.toml")])]],
     ["a name with a slash", [file("a/b", "a/b")]],

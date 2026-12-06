@@ -48,6 +48,8 @@ interface FileTreeNode {
   size: number;
   modifiedAt: string;
   children?: FileTreeNode[];
+  /** A folder not all of whose entries are listed. */
+  truncated?: boolean;
 }
 
 type PendingAction =
@@ -746,6 +748,14 @@ function TreeNode({
                   onUploadInput={onUploadInput}
                 />
               ))}
+            {open && node.truncated && (
+              <p
+                className="px-1 py-1 text-xs italic text-muted-foreground"
+                style={{ paddingLeft: `${(depth + 1) * 12 + 16}px` }}
+              >
+                {t("servers.files.notAllShown")}
+              </p>
+            )}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
