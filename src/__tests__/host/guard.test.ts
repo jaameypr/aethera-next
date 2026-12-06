@@ -166,6 +166,48 @@ describe("a guarded host's containers", () => {
     ).rejects.toMatchObject(refused);
   });
 
+  it("refuses a label outside the Aethera namespace", async () => {
+    for (const label of ["traefik.http.routers.x.rule", "com.docker.compose.project", "maintainer"]) {
+      await expect(
+        guardHost(inner).containers.deploy(SERVER, { preset: "minecraft", labels: { [label]: "x" } }),
+      ).rejects.toMatchObject(refused);
+    }
+    expect(inner.containers.deploy).not.toHaveBeenCalled();
+  });
+
+  it("lists, and reports events of, only the servers' containers", async () => {
+    inner.containers.list = vi.fn(async () => [
+      { id: CONTAINER, name: "aethera-mc-proj-smp", image: "i", state: "running", status: "", ports: [], created: 1 },
+      { id: "b".repeat(64), name: "owner-database", image: "i", state: "running", status: "", ports: [], created: 1 },
+    ]);
+    inner.containers.listRunningServers = vi.fn(async () => [
+      { id: CONTAINER, state: "running", labels: SERVER_LABELS },
+      { id: "c".repeat(64), state: "running", labels: { "aethera.type": "module", "aethera.project": "m", "aethera.identifier": "n" } },
+    ]);
+    let feed: ((e: unknown) => void) | undefined;
+    inner.containers.watchEvents = vi.fn(async (sink) => {
+      feed = sink.onEvent as never;
+      return { stop() {} };
+    });
+    const host = guardHost(inner);
+
+    expect((await host.containers.list({ all: true })).map((c) => c.name)).toEqual(["aethera-mc-proj-smp"]);
+    expect((await host.containers.listRunningServers()).map((c) => c.id)).toEqual([CONTAINER]);
+
+    const seen: unknown[] = [];
+    await host.containers.watchEvents({ onEvent: (e) => seen.push(e), onError() {} });
+    feed!({ action: "die", containerId: "b".repeat(64), attributes: { name: "owner-database", secret: "x" }, time: 1 });
+    feed!({
+      action: "die",
+      containerId: CONTAINER,
+      attributes: { ...SERVER_LABELS, exitCode: "1", "com.example.other": "x" },
+      time: 2,
+    });
+    expect(seen).toEqual([
+      { action: "die", containerId: CONTAINER, attributes: { ...SERVER_LABELS, exitCode: "1" }, time: 2 },
+    ]);
+  });
+
   it("refuses a console line with a line break or of excessive length", async () => {
     const host = guardHost(inner);
     await expect(host.containers.sendLine(CONTAINER, "say a\nop me")).rejects.toMatchObject(refused);

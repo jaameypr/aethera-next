@@ -1,5 +1,6 @@
 import { HostError } from "./errors";
 import { TEXT_FILE_MAX_BYTES } from "./limits";
+import { CONTAINER_PREFIX_MC } from "./container-spec";
 import { assertServerRef, isPlainName } from "./paths";
 import type {
   AddonKind,
@@ -69,7 +70,10 @@ const CONTAINER_ID = /^[a-f0-9]{12,64}$/;
 const IMAGE = /^[a-z0-9]+(?:[._/:-][a-z0-9]+)*(?:@sha256:[a-f0-9]{64})?$/;
 const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-const LABEL_NAME = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+/** Labels a server's container may carry: the Aethera namespace and nothing a proxy or orchestrator reads. */
+const LABEL_NAME = /^aethera\.[a-z0-9][a-z0-9._-]{0,119}$/;
+/** What of an event's attributes reaches the caller besides the Aethera labels. */
+const EVENT_ATTRIBUTES = new Set(["exitCode", "name", "image", "signal"]);
 const SERVER_ID = /^[a-f0-9]{24}$/;
 const UPLOAD_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const OWNER = /^[a-z0-9]{1,64}$/i;
@@ -380,11 +384,13 @@ export function guardHost(host: Host): Host {
         const checked = removal(how);
         return c.remove(await serverContainer(id), checked);
       },
+      // Only the servers' containers: what else runs on the host is not the caller's to see.
       list: async (options) => {
         if (options !== undefined) optionalBoolean(plainObject(options, "The options").all, "All");
-        return c.list(options);
+        return (await c.list(options)).filter((one) => one.name.startsWith(CONTAINER_PREFIX_MC));
       },
-      listRunningServers: () => c.listRunningServers(),
+      listRunningServers: async () =>
+        (await c.listRunningServers()).filter((one) => isServerContainer(one.labels)),
       pullImage: async (image) => {
         if (typeof image !== "string" || image.length > 300 || !IMAGE.test(image)) refuse("Not an image name");
         return c.pullImage(image);
@@ -404,7 +410,19 @@ export function guardHost(host: Host): Host {
       },
       metrics: async (id) => c.metrics(await serverContainer(id)),
       followMetrics: async (id, sink) => c.followMetrics(await serverContainer(id), sink),
-      watchEvents: (sink) => c.watchEvents(sink),
+      watchEvents: (sink) =>
+        c.watchEvents({
+          onEvent(event) {
+            if (!isServerContainer(event.attributes)) return;
+            const attributes = Object.fromEntries(
+              Object.entries(event.attributes).filter(
+                ([key]) => key.startsWith("aethera.") || EVENT_ATTRIBUTES.has(key),
+              ),
+            );
+            sink.onEvent({ ...event, attributes });
+          },
+          onError: (err) => sink.onError(err),
+        }),
     },
 
     ports: {
