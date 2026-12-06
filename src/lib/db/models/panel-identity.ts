@@ -21,6 +21,11 @@ export interface IPanelIdentity extends Document {
   generation: number;
   /** A random id of this installation, carried by the install script. */
   panelId: string;
+  /**
+   * The highest order id handed out to a panel process: each takes a block
+   * above it. Order ids grow across restarts whatever the clock says.
+   */
+  orderIdsTo: number;
   createdAt: Date;
 }
 
@@ -30,6 +35,7 @@ const PanelIdentitySchema = new Schema<IPanelIdentity>({
   sealedPrivateKey: { type: String, required: true },
   generation: { type: Number, required: true, min: 1 },
   panelId: { type: String, required: true },
+  orderIdsTo: { type: Number, default: 0, min: 0 },
   createdAt: { type: Date, default: Date.now },
 });
 

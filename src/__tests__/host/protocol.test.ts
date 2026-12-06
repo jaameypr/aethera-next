@@ -58,7 +58,7 @@ describe("keys", () => {
 
 describe("orders", () => {
   const panel = generateKeyPair();
-  const order = { id: 7, type: "node.capacity", args: {}, nodeId: NODE, generation: 1, issuedAt: 1000 };
+  const order = { id: 7, type: "node.capacity", args: {}, nodeId: NODE, generation: 1, issuedAt: 1000, session: "s1" };
 
   it("opens what the panel signed for this node", () => {
     const envelope = signOrder(panel.privateKeyPem, order);
@@ -81,6 +81,12 @@ describe("orders", () => {
   it("refuses an order the panel signed for another node", () => {
     const envelope = signOrder(panel.privateKeyPem, { ...order, nodeId: OTHER_NODE });
     expect(() => openOrder(envelope, panel.publicKey, NODE)).toThrow(/another node/i);
+  });
+
+  it("refuses an order that names no session", () => {
+    const { session: _none, ...without } = order;
+    const envelope = signOrder(panel.privateKeyPem, without as never);
+    expect(() => openOrder(envelope, panel.publicKey, NODE)).toThrow(/not an order/i);
   });
 
   it.each([null, "x", { order: 1, sig: "a" }, { order: "", sig: "" }])("refuses %j as an envelope", (junk) => {

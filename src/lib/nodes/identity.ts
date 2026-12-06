@@ -149,6 +149,23 @@ export async function peekPanelIdentity(): Promise<PanelIdentity | null> {
   return found;
 }
 
+/**
+ * A block of `count` order ids for this panel process, from the counter kept
+ * with the panel's key: ids grow across restarts, whatever the clock says.
+ */
+export async function reserveOrderIds(count: number): Promise<{ from: number; to: number }> {
+  await connectDB();
+  const doc = await PanelIdentityModel.findOneAndUpdate(
+    { key: "panel" },
+    { $inc: { orderIdsTo: count } },
+    { returnDocument: "after" },
+  )
+    .select("orderIdsTo")
+    .lean();
+  if (!doc) throw new Error("The panel has no key yet");
+  return { from: doc.orderIdsTo - count + 1, to: doc.orderIdsTo };
+}
+
 /** Forget what was read (tests; a restore that raised the generation). */
 export function forgetPanelIdentity(): void {
   globalThis.aetheraPanelIdentity = undefined;

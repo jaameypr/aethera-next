@@ -78,13 +78,18 @@ export type OrderType = (typeof ORDER_TYPES)[number];
 export const EVENT_TYPES: readonly string[] = [];
 
 export interface Order {
-  /** Counts up per node; a runner may see one twice after a reconnect. */
+  /** Grows per node, also across panel restarts; a runner may see one twice after a reconnect. */
   id: number;
   type: string;
   args: unknown;
   nodeId: string;
   generation: number;
   issuedAt: number;
+  /**
+   * The session it is handed to: the nonce the runner opened that session
+   * with. A runner carries out only orders of a session it holds.
+   */
+  session: string;
 }
 
 /** An order as it travels: its exact bytes and the panel's signature over them. */
@@ -168,7 +173,9 @@ export function openOrder(envelope: unknown, panelKey: string, nodeId: string): 
     typeof order.type !== "string" ||
     typeof order.nodeId !== "string" ||
     !Number.isSafeInteger(order.generation) ||
-    !Number.isSafeInteger(order.issuedAt)
+    !Number.isSafeInteger(order.issuedAt) ||
+    typeof order.session !== "string" ||
+    order.session.length > 128
   ) {
     fail("Not an order");
   }
@@ -320,23 +327,35 @@ export function parseEnrollRequest(body: unknown): EnrollRequest {
   };
 }
 
-export function parseChallengeRequest(body: unknown): { nodeId: string } {
-  const o = object(body, ["nodeId"]);
-  return { nodeId: nodeId(o.nodeId) };
+export interface ChallengeRequest {
+  nodeId: string;
+  /**
+   * 32 random bytes of the runner's, new for every challenge. The panel signs
+   * them with the challenge, and the session opened with it carries them.
+   */
+  nonce: string;
+}
+
+export function parseChallengeRequest(body: unknown): ChallengeRequest {
+  const o = object(body, ["nodeId", "nonce"]);
+  return { nodeId: nodeId(o.nodeId), nonce: bytesOf(o.nonce, 32, "a nonce") };
 }
 
 export interface SessionRequest {
   nodeId: string;
+  /** The nonce the challenge was asked for with. */
+  nonce: string;
   challenge: string;
-  /** The runner's signature over statement("session", node id, challenge, generation). */
+  /** The runner's signature over statement("session", node id, nonce, challenge, generation). */
   signature: string;
   runnerVersion: string;
 }
 
 export function parseSessionRequest(body: unknown): SessionRequest {
-  const o = object(body, ["nodeId", "challenge", "signature", "runnerVersion"]);
+  const o = object(body, ["nodeId", "nonce", "challenge", "signature", "runnerVersion"]);
   return {
     nodeId: nodeId(o.nodeId),
+    nonce: bytesOf(o.nonce, 32, "a nonce"),
     challenge: bytesOf(o.challenge, 48, "a challenge"),
     signature: bytesOf(o.signature, 64, "a signature"),
     runnerVersion: version(o.runnerVersion),

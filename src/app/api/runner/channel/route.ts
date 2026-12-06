@@ -22,8 +22,9 @@ export const POST = runnerRoute(async (req) => {
 
   return sseResponse(req.signal, (channel) => {
     if (!isOpen(session)) return channel.close();
-    for (const order of pendingOrders(nodeId)) channel.send("order", order.envelope);
-    const stopOrders = subscribe(nodeId, (order) => channel.send("order", order.envelope));
+    // Every order signed for this session: the runner takes no other.
+    for (const order of pendingOrders(nodeId)) channel.send("order", order.sealFor(session.id));
+    const stopOrders = subscribe(nodeId, (order) => channel.send("order", order.sealFor(session.id)));
     const stopDrop = onDrop(nodeId, () => channel.close());
     const release = claimConnection(nodeId, "stream", () => channel.close());
     const expiry = setTimeout(() => channel.close(), Math.max(0, session.expiresAt - Date.now()));

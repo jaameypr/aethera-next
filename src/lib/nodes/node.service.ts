@@ -108,7 +108,12 @@ export interface Enrollment {
   panelPublicKey: string;
   panelId: string;
   generation: number;
-  /** The panel's signature over statement("enrolled", node id, runner key, generation). */
+  /**
+   * The panel's time of the enrollment: the address the runner enrolled with
+   * counts as announced then, so an older announcement is not followed.
+   */
+  issuedAt: number;
+  /** The panel's signature over statement("enrolled", node id, runner key, generation, issuedAt). */
   signature: string;
 }
 
@@ -198,13 +203,18 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     runnerVersion: request.runnerVersion,
     ...(request.hostname ? { hostname: request.hostname } : {}),
   });
+  const issuedAt = Date.now();
   return {
     nodeId,
     nodeName: node.name,
     panelPublicKey: panel.publicKey,
     panelId: panel.panelId,
     generation: panel.generation,
-    signature: signBytes(panel.privateKey, statement("enrolled", nodeId, request.publicKey, panel.generation)),
+    issuedAt,
+    signature: signBytes(
+      panel.privateKey,
+      statement("enrolled", nodeId, request.publicKey, panel.generation, issuedAt),
+    ),
   };
 }
 

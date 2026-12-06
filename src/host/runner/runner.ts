@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { b64url } from "../protocol/codec";
 import { signBytes, verifyBytes } from "../protocol/keys";
 import {
   acceptGeneration,
@@ -14,7 +16,7 @@ import {
 import type { Host } from "../types";
 import { PanelClient, PanelError } from "./client";
 import { OrderHandler } from "./orders";
-import { loadKey, loadState, saveState, type RunnerState } from "./state";
+import { loadKey, loadState, StateStore, type RunnerState } from "./state";
 import { readEvents, StreamHeldBack } from "./stream";
 import { RUNNER_VERSION } from "./version";
 
@@ -60,8 +62,11 @@ export class PanelRefused extends Error {
 }
 
 /**
- * A new panel address, if the pinned key signed it and its generation is not
- * lower than the highest seen (design 6.5, 6.9). Sending it is stage 7's.
+ * A new panel address, if the pinned key signed it, its generation is not
+ * lower than the highest seen (design 6.5, 6.9), and it is newer than the
+ * last one taken: a higher generation, or the same one issued later (both
+ * the panel's own values, so the runner's clock plays no part). The state it
+ * returns is to be saved. Sending it is stage 7's.
  */
 export function followAddress(state: RunnerState, signed: unknown): RunnerState {
   const announcement = openAnnouncement(signed, state.panelPublicKey);
@@ -71,7 +76,20 @@ export function followAddress(state: RunnerState, signed: unknown): RunnerState 
       `The announcement's generation ${announcement.generation} is lower than ${state.highestGeneration}`,
     );
   }
-  return { ...state, panelUrl: announcement.url, highestGeneration: generation.highest };
+  const last = state.lastAnnouncement;
+  if (
+    last &&
+    (announcement.generation < last.generation ||
+      (announcement.generation === last.generation && announcement.issuedAt <= last.issuedAt))
+  ) {
+    throw new PanelRefused("The announcement is not newer than the last one this runner took");
+  }
+  return {
+    ...state,
+    panelUrl: announcement.url,
+    highestGeneration: generation.highest,
+    lastAnnouncement: { generation: announcement.generation, issuedAt: announcement.issuedAt },
+  };
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -120,10 +138,15 @@ export class Backoff {
 const monotonic = () => performance.now();
 
 interface OpenSession {
+  /** The nonce it was opened with: the orders handed to it carry this. */
+  id: string;
   token: string;
   /** When it runs out, on the runner's monotonic clock. */
   deadline: number;
 }
+
+/** The sessions a runner holds at once: the one it uses, and the ones still open behind it. */
+const HELD_SESSIONS = 4;
 
 export async function runRunner(options: {
   stateDir: string;
@@ -142,25 +165,33 @@ export async function runRunner(options: {
   if (!loaded || !privateKeyPem) {
     throw new Error("This runner is not enrolled. Run the install command the panel shows.");
   }
-  let state: RunnerState = loaded;
-  const client = new PanelClient(state.panelUrl, options.fetch);
+  const store = new StateStore(options.stateDir, loaded);
+  const client = new PanelClient(store.state.panelUrl, options.fetch);
+  // The sessions of the connection now: an order handed to one of them is taken.
+  let held: string[] = [];
   const handler = new OrderHandler({
-    nodeId: state.nodeId,
-    panelPublicKey: state.panelPublicKey,
-    highestGeneration: () => state.highestGeneration,
+    nodeId: store.state.nodeId,
+    panelPublicKey: store.state.panelPublicKey,
+    store,
+    ownSession: (id) => held.includes(id),
     host: options.host,
     log,
   });
   let mode: "stream" | "poll" = "stream";
 
   /**
-   * A session for this node, from a challenge the pinned key signed. With
-   * `renew`, asked for with the session the runner holds, which the panel
-   * counts as this node's.
+   * A session for this node, from a challenge the pinned key signed for this
+   * request's own nonce. With `renew`, asked for with the session the runner
+   * holds, which the panel counts as this node's.
    */
   async function openSession(renew = false): Promise<OpenSession> {
     const asked = monotonic();
-    const c = (await client.json(RUNNER_ROUTES.challenge, { nodeId: state.nodeId }, { auth: renew, signal })) as {
+    const nonce = b64url(randomBytes(32));
+    const c = (await client.json(
+      RUNNER_ROUTES.challenge,
+      { nodeId: store.state.nodeId, nonce },
+      { auth: renew, signal },
+    )) as {
       challenge?: unknown;
       generation?: unknown;
       signature?: unknown;
@@ -169,26 +200,29 @@ export async function runRunner(options: {
       throw new Error("The panel's challenge is not well-formed");
     }
     const generation = c.generation as number;
-    if (!verifyBytes(state.panelPublicKey, statement("challenge", state.nodeId, c.challenge, generation), c.signature)) {
-      throw new PanelRefused("The panel's challenge is not signed with the key pinned at enrollment");
+    const given = statement("challenge", store.state.nodeId, nonce, c.challenge, generation);
+    if (!verifyBytes(store.state.panelPublicKey, given, c.signature)) {
+      throw new PanelRefused(
+        "The panel's challenge is not signed for this runner's request with the key pinned at enrollment",
+      );
     }
-    const accepted = acceptGeneration(state.highestGeneration, generation);
+    const accepted = acceptGeneration(store.state.highestGeneration, generation);
     if (!accepted.ok) {
       throw new PanelRefused(
-        `The panel's generation ${generation} is lower than ${state.highestGeneration}, the highest this runner has seen ` +
+        `The panel's generation ${generation} is lower than ${store.state.highestGeneration}, the highest this runner has seen ` +
           "(a panel restored from an older copy?). It is not served.",
       );
     }
-    if (accepted.highest !== state.highestGeneration) {
-      state = { ...state, highestGeneration: accepted.highest };
-      await saveState(options.stateDir, state);
+    if (accepted.highest !== store.state.highestGeneration) {
+      await store.update((s) => ({ ...s, highestGeneration: Math.max(s.highestGeneration, accepted.highest) }));
     }
     const s = (await client.json(
       RUNNER_ROUTES.session,
       {
-        nodeId: state.nodeId,
+        nodeId: store.state.nodeId,
+        nonce,
         challenge: c.challenge,
-        signature: signBytes(privateKeyPem!, statement("session", state.nodeId, c.challenge, generation)),
+        signature: signBytes(privateKeyPem!, statement("session", store.state.nodeId, nonce, c.challenge, generation)),
         runnerVersion: RUNNER_VERSION,
       },
       { auth: renew, signal },
@@ -198,7 +232,7 @@ export async function runRunner(options: {
       throw new Error("The panel's session is not well-formed");
     }
     // Counted from when the runner asked, so it never outlasts the panel's.
-    return { token: s.token, deadline: asked + (lasts as number) };
+    return { id: nonce, token: s.token, deadline: asked + (lasts as number) };
   }
 
   async function send(answer: Answer, conn: AbortSignal, lost: (err: unknown) => void): Promise<void> {
@@ -224,13 +258,14 @@ export async function runRunner(options: {
     const stop = () => conn.abort();
     signal.addEventListener("abort", stop);
     let current = first;
+    held = [first.id];
     let failure: unknown = null;
     const lost = (err: unknown) => {
       if (conn.signal.aborted) return;
       failure = err;
       conn.abort();
     };
-    client.setSession({ nodeId: state.nodeId, token: current.token });
+    client.setSession({ nodeId: store.state.nodeId, token: current.token });
 
     const heartbeat = setInterval(() => {
       client
@@ -272,7 +307,8 @@ export async function runRunner(options: {
         const next = await openSession(true);
         if (conn.signal.aborted) return;
         current = next;
-        client.setSession({ nodeId: state.nodeId, token: next.token });
+        held = [...held, next.id].slice(-HELD_SESSIONS);
+        client.setSession({ nodeId: store.state.nodeId, token: next.token });
         runsOutAt(next);
         renewing.reset();
         renewIn(t.renewMs);
@@ -353,6 +389,7 @@ export async function runRunner(options: {
       clearInterval(heartbeat);
       clearTimeout(renewTimer);
       clearTimeout(expiry);
+      held = [];
       conn.abort();
       signal.removeEventListener("abort", stop);
       client.setSession(null);
@@ -366,7 +403,7 @@ export async function runRunner(options: {
   while (!signal.aborted) {
     try {
       const session = await openSession();
-      log(`Connected to ${state.panelUrl} as node "${state.nodeName}".`);
+      log(`Connected to ${store.state.panelUrl} as node "${store.state.nodeName}".`);
       await connection(session, () => reconnecting.reset());
     } catch (err) {
       if (signal.aborted) break;

@@ -7,27 +7,30 @@ import {
   ORDER_TIMEOUT_MS,
   signOrder,
   type Answer,
+  type Order,
   type OrderEnvelope,
   type OrderType,
 } from "@/host/protocol/messages";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
-import { getPanelIdentity } from "./identity";
+import { getPanelIdentity, reserveOrderIds } from "./identity";
 
 /**
  * Orders waiting for a node, in the panel's memory.
  *
- * An order stays here, signed, until the runner answers it, its time runs
- * out or the node is revoked. Every connection of the runner (event stream
- * or long poll) is handed every unanswered order; a runner that sees an
- * order twice answers it twice, and the second answer finds nothing here.
- * Order ids grow across panel restarts (they start from the clock), so a
- * runner never takes a new order for one it has already answered.
+ * An order stays here until the runner answers it, its time runs out or the
+ * node is revoked. Every connection of the runner (event stream or long poll)
+ * is handed every unanswered order, signed for the session of that
+ * connection; a runner that sees an order twice does not carry it out twice,
+ * and the second answer finds nothing here. Order ids come from a counter
+ * kept with the panel's key, so they grow across panel restarts and a runner
+ * never takes a new order for one it has already taken.
  */
 
 export interface OutgoingOrder {
   id: number;
-  envelope: OrderEnvelope;
+  /** The order, signed for the session it is handed to. */
+  sealFor(session: string): OrderEnvelope;
 }
 
 interface Pending extends OutgoingOrder {
@@ -49,7 +52,9 @@ export type ConnectionKind = "stream" | "poll";
 
 interface State {
   boxes: Map<string, Box>;
-  nextId: number;
+  /** The block of order ids this process holds, and the one it is asking for. */
+  ids: { next: number; to: number } | null;
+  reserving: Promise<void> | null;
   /** Per node, the order being given: orders reach a node one after another, in the order of their ids. */
   giving: Map<string, Promise<void>>;
   /** Nodes revoked since the panel started: no order is given to them. */
@@ -63,7 +68,8 @@ declare global {
 function state(): State {
   return (globalThis.aetheraRunnerOutbox ??= {
     boxes: new Map(),
-    nextId: Date.now() * 1000,
+    ids: null,
+    reserving: null,
     giving: new Map(),
     revoked: new Set(),
   });
@@ -92,6 +98,25 @@ export class OrderError extends Error {
   }
 }
 
+/** How many order ids a panel process takes from the counter at a time. */
+const ID_BLOCK = 1000;
+
+async function nextOrderId(): Promise<number> {
+  const s = state();
+  for (;;) {
+    const ids = s.ids;
+    if (ids && ids.next <= ids.to) return ids.next++;
+    s.reserving ??= reserveOrderIds(ID_BLOCK)
+      .then((block) => {
+        s.ids = { next: block.from, to: block.to };
+      })
+      .finally(() => {
+        s.reserving = null;
+      });
+    await s.reserving;
+  }
+}
+
 async function isActive(nodeId: string): Promise<boolean> {
   await connectDB();
   return !!(await NodeModel.exists({ _id: nodeId, state: "active" }));
@@ -117,28 +142,29 @@ export function sendOrder(
   return new Promise<unknown>((resolve, reject) => {
     const give = async () => {
       const panel = await getPanelIdentity();
+      const id = await nextOrderId();
       const active = await isActive(nodeId);
       // Checked last, with nothing awaited after it: a revoke that came in
       // between has marked the node by now.
       if (!active || s.revoked.has(nodeId)) throw new OrderError("The node is not active", "NOT_ACTIVE");
       const b = box(nodeId);
       if (b.pending.size >= MAX_PENDING) throw new OrderError("Too many orders wait for this node", "BUSY");
-      const id = ++s.nextId;
-      const envelope = signOrder(panel.privateKey, {
+      const order: Omit<Order, "session"> = {
         id,
         type,
         args,
         nodeId,
         generation: panel.generation,
         issuedAt: Date.now(),
-      });
+      };
+      const sealFor = (session: string) => signOrder(panel.privateKey, { ...order, session });
       const timer = setTimeout(() => {
         b.pending.delete(id);
         reject(new OrderError("The node did not answer in time", "TIMEOUT"));
       }, timeoutMs);
       timer.unref?.();
-      b.pending.set(id, { id, envelope, type, resolve, reject, timer });
-      for (const listener of [...b.listeners]) listener({ id, envelope });
+      b.pending.set(id, { id, sealFor, type, resolve, reject, timer });
+      for (const listener of [...b.listeners]) listener({ id, sealFor });
     };
     const before = s.giving.get(nodeId) ?? Promise.resolve();
     const turn = before.then(give).catch(reject);
@@ -156,7 +182,7 @@ export function pendingOrders(nodeId: string, after = 0): OutgoingOrder[] {
   return [...b.pending.values()]
     .filter((p) => p.id > after)
     .sort((x, y) => x.id - y.id)
-    .map(({ id, envelope }) => ({ id, envelope }));
+    .map(({ id, sealFor }) => ({ id, sealFor }));
 }
 
 /** Calls `listener` for every order given to the node from now on. */
@@ -282,4 +308,5 @@ export function dropNode(nodeId: string, reason: string, revoked = false): void 
 export function dropAll(): void {
   for (const nodeId of [...state().boxes.keys()]) dropNode(nodeId, "The panel let go of the node");
   state().revoked.clear();
+  state().ids = null;
 }

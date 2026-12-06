@@ -25,6 +25,19 @@ export interface RunnerState {
   panelId: string;
   highestGeneration: number;
   enrolledAt: string;
+  /** The highest order id taken, with its generation: none at or below it is carried out. */
+  lastOrder?: { generation: number; id: number };
+  /**
+   * The panel's last address announcement taken (at first, the enrollment):
+   * one that is not newer is refused.
+   */
+  lastAnnouncement?: { generation: number; issuedAt: number };
+}
+
+function isPair(value: unknown, a: string, b: string): boolean {
+  if (value === undefined) return true;
+  const o = value as Record<string, unknown> | null;
+  return !!o && typeof o === "object" && Number.isSafeInteger(o[a]) && Number.isSafeInteger(o[b]);
 }
 
 function isState(value: unknown): value is RunnerState {
@@ -38,7 +51,9 @@ function isState(value: unknown): value is RunnerState {
     typeof s.panelId === "string" &&
     Number.isSafeInteger(s.highestGeneration) &&
     s.highestGeneration >= 1 &&
-    typeof s.enrolledAt === "string"
+    typeof s.enrolledAt === "string" &&
+    isPair(s.lastOrder, "generation", "id") &&
+    isPair(s.lastAnnouncement, "generation", "issuedAt")
   );
 }
 
@@ -62,6 +77,33 @@ export async function saveState(dir: string, state: RunnerState): Promise<void> 
   const tmp = path.join(dir, `${STATE_FILE}.${process.pid}.tmp`);
   await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
   await rename(tmp, path.join(dir, STATE_FILE));
+}
+
+/**
+ * The state of a running runner. A change is made at once, and saved after
+ * every change before it, each whole: the file never goes back to an older
+ * state.
+ */
+export class StateStore {
+  private saving: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly dir: string,
+    private current: RunnerState,
+  ) {}
+
+  get state(): RunnerState {
+    return this.current;
+  }
+
+  /** Resolves once this change is on disk. */
+  update(change: (state: RunnerState) => RunnerState): Promise<void> {
+    this.current = change(this.current);
+    const snapshot = this.current;
+    const saved = this.saving.then(() => saveState(this.dir, snapshot));
+    this.saving = saved.catch(() => {});
+    return saved;
+  }
 }
 
 export async function loadKey(dir: string): Promise<string | null> {

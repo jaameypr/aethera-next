@@ -53,7 +53,7 @@ describe("a node that is there", () => {
     const capacity = { memory: { total: 8e9, free: 4e9 }, cores: 4, disk: { data: null, backup: null } };
     const [first, second] = orders.map((o) => ({
       id: o.id,
-      type: JSON.parse(Buffer.from(o.envelope.order, "base64url").toString()).type as string,
+      type: JSON.parse(Buffer.from(o.sealFor("s1").order, "base64url").toString()).type as string,
     }));
     for (const o of [first, second]) {
       outbox.answerOrder(nodeId, {
@@ -90,7 +90,7 @@ describe("an installation without nodes", () => {
     const res = await POST(
       new NextRequest("https://panel.example.com/api/runner/session/challenge", {
         method: "POST",
-        body: JSON.stringify({ nodeId: new mongoose.Types.ObjectId().toString() }),
+        body: JSON.stringify({ nodeId: new mongoose.Types.ObjectId().toString(), nonce: "A".repeat(43) }),
       }),
       undefined as never,
     );

@@ -15,12 +15,13 @@ export const dynamic = "force-dynamic";
  * A runner renews with the session it holds (counted as its node). Without
  * one the call is limited per address; while failed attempts flood the
  * route, nodes are looked up in a list read at most once a minute. Nothing
- * is kept for a challenge until it is used.
+ * is kept for a challenge until it is used. The runner's nonce is signed
+ * with the challenge, and the challenge opens a session only with it.
  */
 export const POST = runnerRoute(async (req) => {
   const renewing = renewingNode(req);
   if (!renewing) limitOpeningAddress(req);
-  const { nodeId } = parseChallengeRequest(await readJson(req, 1024));
+  const { nodeId, nonce } = parseChallengeRequest(await readJson(req, 1024));
   if (renewing && renewing !== nodeId) throw new GatewayError(401, "Refused");
 
   const key = await activeNodeKey(nodeId, !renewing);
@@ -30,10 +31,11 @@ export const POST = runnerRoute(async (req) => {
     throw new GatewayError(403, "Refused");
   }
 
-  const challenge = issueChallenge(nodeId, panel.generation);
+  // Signed with the runner's nonce: the runner takes only a challenge given for its own request.
+  const challenge = issueChallenge(nodeId, panel.generation, nonce);
   return runnerJson({
     challenge,
     generation: panel.generation,
-    signature: signBytes(panel.privateKey, statement("challenge", nodeId, challenge, panel.generation)),
+    signature: signBytes(panel.privateKey, statement("challenge", nodeId, nonce, challenge, panel.generation)),
   });
 });

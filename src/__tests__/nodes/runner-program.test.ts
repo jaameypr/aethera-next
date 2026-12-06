@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { generateKeyPair } from "@/host/protocol/keys";
+import { b64url, sha256 } from "@/host/protocol/codec";
 import { signAnnouncement, signOrder } from "@/host/protocol/messages";
 import type { Host } from "@/host/types";
 
@@ -311,8 +312,8 @@ describe("a runner whose clock is not the panel's", () => {
     between = async (url, _init, pass) => {
       const res = await pass();
       if (url.pathname !== "/api/runner/session" || !res.ok) return res;
-      const body = (await res.json()) as Record<string, unknown>;
-      if (typeof body.expiresAt === "number") body.expiresAt += panelAhead;
+      const body = (await res.json()) as Record<string, number>;
+      for (const key of Object.keys(body)) if (/At$/.test(key) && typeof body[key] === "number") body[key] += panelAhead;
       return json(body, 200);
     };
     const nodeId = await enrolled();
@@ -321,6 +322,24 @@ describe("a runner whose clock is not the panel's", () => {
     await new Promise((r) => setTimeout(r, 600));
     await expect(outbox.sendOrder(nodeId, "node.version", {}, 5_000)).resolves.toBeTruthy();
     expect(logs.filter((l) => /ran out|lost/i.test(l))).toEqual([]);
+  });
+});
+
+describe("a challenge for this runner", () => {
+  it("opens no session with a challenge the panel gave for another request", async () => {
+    await enrolled();
+    let sessionsAsked = 0;
+    between = async (url, init, pass) => {
+      if (url.pathname === "/api/runner/session") sessionsAsked++;
+      if (url.pathname !== "/api/runner/session/challenge") return pass();
+      // Someone else's request for this node, its challenge handed to this runner.
+      const body = { ...JSON.parse(String(init?.body)), nonce: b64url(sha256("someone else's nonce")) };
+      const other = new NextRequest(url, { method: "POST", body: JSON.stringify(body) });
+      return handlers.get(url.pathname)!(other, { params: Promise.resolve({}) });
+    };
+    start();
+    await until(() => logs.some((l) => /challenge is not signed for this runner/i.test(l)));
+    expect(sessionsAsked).toBe(0);
   });
 });
 
@@ -367,8 +386,28 @@ describe("an order as the runner sees it", () => {
       },
     },
   } as unknown as Host;
-  const make = () =>
-    new orders.OrderHandler({ nodeId: NODE, panelPublicKey: panel.publicKey, highestGeneration: () => 2, host: counting });
+  const SESSION = b64url(sha256("the session the runner holds"));
+  /** The runner as it starts: its state from disk. */
+  const started = async () =>
+    new orders.OrderHandler({
+      nodeId: NODE,
+      panelPublicKey: panel.publicKey,
+      store: new runnerState.StateStore(stateDir, (await runnerState.loadState(stateDir))!),
+      ownSession: (id) => id === SESSION,
+      host: counting,
+    });
+  const make = async () => {
+    await runnerState.saveState(stateDir, {
+      nodeId: NODE,
+      nodeName: "n",
+      panelUrl: PANEL,
+      panelPublicKey: panel.publicKey,
+      panelId: "x",
+      highestGeneration: 2,
+      enrolledAt: new Date().toISOString(),
+    });
+    return started();
+  };
   const order = (over: Record<string, unknown> = {}) => ({
     id: 10,
     type: "node.capacity",
@@ -376,12 +415,13 @@ describe("an order as the runner sees it", () => {
     nodeId: NODE,
     generation: 2,
     issuedAt: Date.now(),
+    session: SESSION,
     ...over,
   });
 
   it("is carried out once, however often it comes", async () => {
     calls = 0;
-    const handler = make();
+    const handler = await make();
     const envelope = signOrder(panel.privateKeyPem, order());
     const first = await handler.handle(envelope);
     const again = await handler.handle(envelope);
@@ -394,15 +434,46 @@ describe("an order as the runner sees it", () => {
     ["signed by another key", () => signOrder(generateKeyPair().privateKeyPem, order())],
     ["for another node", () => signOrder(panel.privateKeyPem, order({ nodeId: "65f0000000000000000000b2" }))],
     ["of a lower generation", () => signOrder(panel.privateKeyPem, order({ generation: 1 }))],
+    ["for another session", () => signOrder(panel.privateKeyPem, order({ session: b64url(sha256("another session")) }))],
+    ["for no session", () => signOrder(panel.privateKeyPem, order({ session: undefined }))],
   ])("is not carried out when %s", async (_what, envelope) => {
     calls = 0;
-    expect(await make().handle(envelope())).toBeNull();
+    expect(await (await make()).handle(envelope())).toBeNull();
     expect(calls).toBe(0);
   });
 
   it("is answered with a refusal when it is not on the list", async () => {
-    const answer = await make().handle(signOrder(panel.privateKeyPem, order({ type: "docker.exec", args: { cmd: "id" } })));
+    const answer = await (await make()).handle(
+      signOrder(panel.privateKeyPem, order({ type: "docker.exec", args: { cmd: "id" } })),
+    );
     expect(answer).toMatchObject({ orderId: 10, ok: false, error: { code: "UNKNOWN_ORDER" } });
+  });
+
+  it("is not carried out at or below the highest id taken, also after a restart", async () => {
+    calls = 0;
+    expect(await (await make()).handle(signOrder(panel.privateKeyPem, order({ id: 10 })))).toMatchObject({ ok: true });
+    expect((await runnerState.loadState(stateDir))?.lastOrder).toEqual({ generation: 2, id: 10 });
+
+    const restarted = await started();
+    for (const id of [10, 9]) {
+      expect(await restarted.handle(signOrder(panel.privateKeyPem, order({ id })))).toMatchObject({
+        orderId: id,
+        ok: false,
+        error: { code: "ALREADY_TAKEN" },
+      });
+    }
+    expect(calls).toBe(1);
+    expect(await restarted.handle(signOrder(panel.privateKeyPem, order({ id: 11 })))).toMatchObject({ ok: true });
+    expect(calls).toBe(2);
+  });
+
+  it("counts ids anew for a higher generation of the panel", async () => {
+    calls = 0;
+    const handler = await make();
+    await handler.handle(signOrder(panel.privateKeyPem, order({ id: 10 })));
+    expect(await handler.handle(signOrder(panel.privateKeyPem, order({ id: 3, generation: 3 })))).toMatchObject({ ok: true });
+    expect(calls).toBe(2);
+    expect((await runnerState.loadState(stateDir))?.lastOrder).toEqual({ generation: 3, id: 3 });
   });
 });
 
@@ -426,5 +497,44 @@ describe("a new panel address", () => {
 
     const older = signAnnouncement(panel.privateKeyPem, { url: "https://old.panel.test", generation: 1, issuedAt: 1 });
     expect(() => runner.followAddress(state, older)).toThrow(/generation/i);
+  });
+
+  it("is taken only when it is newer than the last one, which is kept", async () => {
+    const panel = generateKeyPair();
+    const at = (generation: number, issuedAt: number) =>
+      signAnnouncement(panel.privateKeyPem, { url: `https://g${generation}-${issuedAt}.panel.test`, generation, issuedAt });
+    const state = {
+      nodeId: "65f0000000000000000000a1",
+      nodeName: "n",
+      panelUrl: PANEL,
+      panelPublicKey: panel.publicKey,
+      panelId: "x",
+      highestGeneration: 2,
+      enrolledAt: new Date().toISOString(),
+      lastAnnouncement: { generation: 2, issuedAt: 100 },
+    };
+    expect(() => runner.followAddress(state, at(2, 100))).toThrow(/not newer/i);
+    expect(() => runner.followAddress(state, at(2, 99))).toThrow(/not newer/i);
+    expect(runner.followAddress(state, at(3, 5))).toMatchObject({
+      panelUrl: "https://g3-5.panel.test",
+      highestGeneration: 3,
+      lastAnnouncement: { generation: 3, issuedAt: 5 },
+    });
+
+    const next = runner.followAddress(state, at(2, 101));
+    expect(next.lastAnnouncement).toEqual({ generation: 2, issuedAt: 101 });
+    await runnerState.saveState(stateDir, next);
+    const loaded = (await runnerState.loadState(stateDir))!;
+    expect(() => runner.followAddress(loaded, at(2, 101))).toThrow(/not newer/i);
+  });
+
+  it("is not taken when the panel announced it before the runner enrolled", async () => {
+    const before = Date.now() - 1;
+    await enrolled();
+    const state = (await runnerState.loadState(stateDir))!;
+    expect(state.lastAnnouncement?.generation).toBe(1);
+    const panel = await identity.getPanelIdentity();
+    const old = signAnnouncement(panel.privateKey, { url: "https://old.panel.test", generation: 1, issuedAt: before });
+    expect(() => runner.followAddress(state, old)).toThrow(/not newer/i);
   });
 });

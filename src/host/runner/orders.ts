@@ -5,13 +5,17 @@ import {
   type OrderType,
 } from "../protocol/messages";
 import type { Host } from "../types";
+import type { StateStore } from "./state";
 import { RUNNER_VERSION } from "./version";
 
 /**
  * What the runner does with an order: only one the pinned panel key signed
- * for this node, of the panel's current generation or higher, and only from
- * the fixed list. Anything else is not carried out. An order that comes
- * again (after a reconnect) is answered again, not carried out again.
+ * for this node and for a session the runner holds, of the panel's current
+ * generation or higher, with an id above the highest it has taken, and only
+ * from the fixed list. Anything else is not carried out. The highest id is
+ * noted on disk before an order is carried out, so an order is carried out
+ * once at most, also across restarts; one that comes again is answered
+ * again (or refused), not carried out again.
  */
 
 type Handlers = Record<OrderType, (args: unknown) => Promise<unknown>>;
@@ -26,7 +30,10 @@ export class OrderHandler {
     private readonly ctx: {
       nodeId: string;
       panelPublicKey: string;
-      highestGeneration: () => number;
+      /** The runner's state: the highest generation seen, the highest order id taken. */
+      store: StateStore;
+      /** Whether an order's session is one of the sessions the runner holds now. */
+      ownSession: (id: string) => boolean;
       host: Host;
       log?: (line: string) => void;
     },
@@ -46,14 +53,47 @@ export class OrderHandler {
       this.ctx.log?.(`Refused an order: ${err instanceof Error ? err.message : String(err)}`);
       return null;
     }
-    if (order.generation < this.ctx.highestGeneration()) {
-      this.ctx.log?.(`Refused an order of generation ${order.generation}, lower than ${this.ctx.highestGeneration()}`);
+    const { highestGeneration, lastOrder } = this.ctx.store.state;
+    if (order.generation < highestGeneration) {
+      this.ctx.log?.(`Refused an order of generation ${order.generation}, lower than ${highestGeneration}`);
       return null;
     }
-    const seen = this.answered.get(order.id);
-    if (seen) return seen;
+    if (!this.ctx.ownSession(order.session)) {
+      this.ctx.log?.(`Refused order ${order.id}: it is for a session this runner does not hold`);
+      return null;
+    }
+    if (lastOrder && order.generation === lastOrder.generation && order.id <= lastOrder.id) {
+      return (
+        this.answered.get(order.id) ?? {
+          orderId: order.id,
+          ok: false,
+          error: { code: "ALREADY_TAKEN", message: "This runner took this order before" },
+        }
+      );
+    }
 
+    // Noted before it is carried out (and with nothing awaited between the
+    // check above and this): an order is carried out once at most.
+    const noted = this.ctx.store.update((s) => ({
+      ...s,
+      highestGeneration: Math.max(s.highestGeneration, order.generation),
+      lastOrder: { generation: order.generation, id: order.id },
+    }));
     let answer: Answer;
+    try {
+      await noted;
+    } catch (err) {
+      answer = {
+        orderId: order.id,
+        ok: false,
+        error: {
+          code: "FAILED",
+          message: `The runner could not note the order: ${err instanceof Error ? err.message : String(err)}`.slice(0, 400),
+        },
+      };
+      return answer;
+    }
+
     if (!isOrderType(order.type)) {
       answer = {
         orderId: order.id,

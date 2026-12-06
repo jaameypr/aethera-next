@@ -13,13 +13,16 @@ import { CHALLENGE_TTL_MS, SESSION_TTL_MS } from "@/host/protocol/messages";
  * Only the hash of a session token is kept.
  *
  * A challenge is not kept at all until it is used: it carries its own time
- * and a MAC under a key of this process. Asking for challenges in a node's
- * name therefore takes nothing from that node; a challenge is taken once.
+ * and a MAC under a key of this process over the node, the generation and
+ * the runner's nonce. Asking for challenges in a node's name therefore takes
+ * nothing from that node; a challenge is taken once, with its own nonce.
  */
 
 export interface RunnerSession {
   /** The hash of its token: where it is kept. */
   key: string;
+  /** The runner's nonce it was opened with: every order handed to it carries this. */
+  id: string;
   nodeId: string;
   /** The node's key when the session was opened; a session outlives no change of key. */
   publicKey: string;
@@ -61,27 +64,27 @@ function keepPerNode(map: Map<string, { nodeId: string }>, nodeId: string): void
 /** 16 random bytes, the time it runs out (8), and a MAC over both, the node and the generation (24). */
 const CHALLENGE_BYTES = 48;
 
-function challengeMac(nodeId: string, generation: number, head: Uint8Array): Buffer {
+function challengeMac(nodeId: string, generation: number, nonce: string, head: Uint8Array): Buffer {
   return createHmac("sha256", state().challengeKey)
-    .update(`aethera-challenge-mac-v1\n${nodeId}\n${generation}\n`)
+    .update(`aethera-challenge-mac-v1\n${nodeId}\n${generation}\n${nonce}\n`)
     .update(head)
     .digest()
     .subarray(0, 24);
 }
 
-export function issueChallenge(nodeId: string, generation: number): string {
+export function issueChallenge(nodeId: string, generation: number, nonce: string): string {
   const head = Buffer.alloc(24);
   randomBytes(16).copy(head, 0);
   head.writeBigUInt64BE(BigInt(Date.now() + CHALLENGE_TTL_MS), 16);
-  return b64url(Buffer.concat([head, challengeMac(nodeId, generation, head)]));
+  return b64url(Buffer.concat([head, challengeMac(nodeId, generation, nonce, head)]));
 }
 
 /**
- * Whether a challenge is one this panel gave to `nodeId` for `generation`,
- * still good and not used yet. Checking takes nothing; `spendChallenge`
- * uses it up once it opened a session.
+ * Whether a challenge is one this panel gave to `nodeId` for `generation`
+ * and the runner's `nonce`, still good and not used yet. Checking takes
+ * nothing; `spendChallenge` uses it up once it opened a session.
  */
-export function checkChallenge(challenge: string, nodeId: string, generation: number): boolean {
+export function checkChallenge(challenge: string, nodeId: string, generation: number, nonce: string): boolean {
   let bytes: Buffer;
   try {
     bytes = fromB64url(challenge);
@@ -91,7 +94,7 @@ export function checkChallenge(challenge: string, nodeId: string, generation: nu
   if (bytes.length !== CHALLENGE_BYTES) return false;
   const head = bytes.subarray(0, 24);
   if (Number(head.readBigUInt64BE(16)) <= Date.now()) return false;
-  if (!timingSafeEqual(bytes.subarray(24), challengeMac(nodeId, generation, head))) return false;
+  if (!timingSafeEqual(bytes.subarray(24), challengeMac(nodeId, generation, nonce, head))) return false;
   return !state().used.has(challenge);
 }
 
@@ -105,7 +108,8 @@ export function spendChallenge(challenge: string): boolean {
   return true;
 }
 
-export function openSession(nodeId: string, publicKey: string): { token: string; expiresAt: number } {
+/** Opens a session for a node; `id` is the runner's nonce it was opened with. */
+export function openSession(nodeId: string, publicKey: string, id: string): { token: string; expiresAt: number } {
   const { sessions } = state();
   const now = Date.now();
   sweep(sessions, now);
@@ -113,7 +117,7 @@ export function openSession(nodeId: string, publicKey: string): { token: string;
   const token = b64url(randomBytes(32));
   const expiresAt = now + SESSION_TTL_MS;
   const key = sha256Hex(token);
-  sessions.set(key, { key, nodeId, publicKey, expiresAt });
+  sessions.set(key, { key, id, nodeId, publicKey, expiresAt });
   return { token, expiresAt };
 }
 

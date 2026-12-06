@@ -28,7 +28,8 @@ export const POST = runnerRoute(async (req) => {
   const release = claimConnection(nodeId, "poll", () => replaced.abort());
   try {
     const orders = await waitForOrders(nodeId, after, hold, AbortSignal.any([req.signal, replaced.signal]));
-    return runnerJson({ orders: orders.map((o) => o.envelope) });
+    // Every order signed for this session: the runner takes no other.
+    return runnerJson({ orders: orders.map((o) => o.sealFor(session.id)) });
   } finally {
     release();
   }

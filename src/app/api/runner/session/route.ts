@@ -31,14 +31,15 @@ export const POST = runnerRoute(async (req) => {
   };
 
   const panel = await peekPanelIdentity();
-  if (!panel || !checkChallenge(request.challenge, request.nodeId, panel.generation)) throw refused();
+  if (!panel || !checkChallenge(request.challenge, request.nodeId, panel.generation, request.nonce)) throw refused();
   const key = await activeNodeKey(request.nodeId, !renewing);
   if (!key) throw refused();
-  const signed = statement("session", request.nodeId, request.challenge, panel.generation);
+  const signed = statement("session", request.nodeId, request.nonce, request.challenge, panel.generation);
   if (!verifyBytes(key, signed, request.signature)) throw refused();
   if (!spendChallenge(request.challenge)) throw refused();
 
-  const { token } = openSession(request.nodeId, key);
+  // The session goes by the runner's nonce: the orders handed to it carry that.
+  const { token } = openSession(request.nodeId, key, request.nonce);
   // Online only once the runner calls with the session (heartbeat, channel).
   await connectDB();
   await NodeModel.updateOne(

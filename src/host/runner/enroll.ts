@@ -50,7 +50,7 @@ export async function enroll(options: {
     { auth: false },
   )) as Record<string, unknown>;
 
-  const { nodeId, nodeName, panelPublicKey, panelId, generation, signature } = answer;
+  const { nodeId, nodeName, panelPublicKey, panelId, generation, issuedAt, signature } = answer;
   if (
     !isNodeId(nodeId) ||
     typeof nodeName !== "string" ||
@@ -58,11 +58,13 @@ export async function enroll(options: {
     typeof panelId !== "string" ||
     !Number.isSafeInteger(generation) ||
     (generation as number) < 1 ||
+    !Number.isSafeInteger(issuedAt) ||
     typeof signature !== "string"
   ) {
     throw new Error("The panel's answer to the enrollment is not well-formed");
   }
-  if (!verifyBytes(panelPublicKey, statement("enrolled", nodeId, publicKey, generation as number), signature)) {
+  const signed = statement("enrolled", nodeId, publicKey, generation as number, issuedAt as number);
+  if (!verifyBytes(panelPublicKey, signed, signature)) {
     throw new Error("The panel's answer to the enrollment is not signed with its key");
   }
 
@@ -74,6 +76,8 @@ export async function enroll(options: {
     panelId,
     highestGeneration: generation as number,
     enrolledAt: new Date().toISOString(),
+    // The address it enrolled with counts as the panel's last announcement.
+    lastAnnouncement: { generation: generation as number, issuedAt: issuedAt as number },
   };
   await saveState(options.stateDir, state);
   return state;

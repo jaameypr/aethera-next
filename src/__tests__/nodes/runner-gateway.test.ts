@@ -86,6 +86,9 @@ beforeEach(async () => {
   presence.forgetAll();
 });
 
+/** The runner's nonce for a challenge; one for every test is enough here. */
+const NONCE = b64url(sha256("the runner's nonce"));
+
 let ip = 0;
 function call(
   handler: Handler,
@@ -127,14 +130,14 @@ async function enrolled(name = "node-a") {
 
 /** A session for the node; `headers` to renew with one it holds, or to call from an address of its own. */
 async function session(nodeId: string, key: KeyPair, headers: Record<string, string> = {}): Promise<string> {
-  const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId }, headers);
+  const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE }, headers);
   expect(c.status).toBe(200);
   const { challenge, generation } = await c.json();
-  const signature = signBytes(key.privateKeyPem, statement("session", nodeId, challenge, generation));
+  const signature = signBytes(key.privateKeyPem, statement("session", nodeId, NONCE, challenge, generation));
   const s = await call(
     routes.session,
     "/api/runner/session",
-    { nodeId, challenge, signature, runnerVersion: "1.0.1" },
+    { nodeId, nonce: NONCE, challenge, signature, runnerVersion: "1.0.1" },
     headers,
   );
   expect(s.status).toBe(200);
@@ -154,7 +157,7 @@ describe("enrollment", () => {
     expect(
       verifyBytes(
         panel.publicKey,
-        statement("enrolled", nodeId, key.publicKey, enrollment.generation),
+        statement("enrolled", nodeId, key.publicKey, enrollment.generation, enrollment.issuedAt),
         enrollment.signature,
       ),
     ).toBe(true);
@@ -237,12 +240,12 @@ describe("a flood of junk on the session routes", () => {
       const headers = { "x-forwarded-for": address(i) };
       const nodeId = new mongoose.Types.ObjectId().toString();
       if (i % 2 === 0) {
-        await call(routes.challenge, "/api/runner/session/challenge", { nodeId }, headers);
+        await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE }, headers);
       } else {
         await call(
           routes.session,
           "/api/runner/session",
-          { nodeId, challenge: b64url(sha256(`c${i}`)), signature: b64url(new Uint8Array(64)), runnerVersion: "1.0.0" },
+          { nodeId, nonce: NONCE, challenge: b64url(sha256(`c${i}`)), signature: b64url(new Uint8Array(64)), runnerVersion: "1.0.0" },
           headers,
         );
       }
@@ -274,13 +277,13 @@ describe("a flood of junk on the session routes", () => {
     try {
       for (let i = 0; i < 400; i++) {
         const headers = { "x-forwarded-for": `198.51.${(i >> 8) & 255}.${i & 255}` };
-        const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId }, headers);
+        const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE }, headers);
         if (c.status !== 200) continue;
         const { challenge } = await c.json();
         await call(
           routes.session,
           "/api/runner/session",
-          { nodeId, challenge, signature: b64url(new Uint8Array(64)), runnerVersion: "1.0.0" },
+          { nodeId, nonce: NONCE, challenge, signature: b64url(new Uint8Array(64)), runnerVersion: "1.0.0" },
           headers,
         );
       }
@@ -318,9 +321,9 @@ describe("when a node is online", () => {
 describe("sessions", () => {
   it("opens a session for a signed challenge, and tells the runner the panel's generation, signed", async () => {
     const { key, nodeId, enrollment } = await enrolled();
-    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE });
     const { challenge, generation, signature } = await c.json();
-    expect(verifyBytes(enrollment.panelPublicKey, statement("challenge", nodeId, challenge, generation), signature)).toBe(
+    expect(verifyBytes(enrollment.panelPublicKey, statement("challenge", nodeId, NONCE, challenge, generation), signature)).toBe(
       true,
     );
     const token = await session(nodeId, key);
@@ -329,11 +332,12 @@ describe("sessions", () => {
 
   it("tells the runner how long its session lasts, not when by the panel's clock", async () => {
     const { key, nodeId } = await enrolled();
-    const c = await (await call(routes.challenge, "/api/runner/session/challenge", { nodeId })).json();
+    const c = await (await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE })).json();
     const s = await call(routes.session, "/api/runner/session", {
       nodeId,
       challenge: c.challenge,
-      signature: signBytes(key.privateKeyPem, statement("session", nodeId, c.challenge, c.generation)),
+      signature: signBytes(key.privateKeyPem, statement("session", nodeId, NONCE, c.challenge, c.generation)),
+      nonce: NONCE,
       runnerVersion: "1.0.0",
     });
     const body = await s.json();
@@ -341,14 +345,43 @@ describe("sessions", () => {
     expect(body).not.toHaveProperty("expiresAt");
   });
 
+  it("signs the runner's nonce into the challenge, and wants one", async () => {
+    const { nodeId, enrollment } = await enrolled();
+    const res = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+    expect(res.status).toBe(400);
+    const { challenge, generation, signature } = await (
+      await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE })
+    ).json();
+    const other = b64url(sha256("another nonce"));
+    expect(verifyBytes(enrollment.panelPublicKey, statement("challenge", nodeId, NONCE, challenge, generation), signature)).toBe(true);
+    expect(verifyBytes(enrollment.panelPublicKey, statement("challenge", nodeId, other, challenge, generation), signature)).toBe(false);
+  });
+
+  it("opens a session only with the nonce the challenge was given for", async () => {
+    const { key, nodeId } = await enrolled();
+    const { challenge, generation } = await (
+      await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE })
+    ).json();
+    const other = b64url(sha256("another nonce"));
+    const res = await call(routes.session, "/api/runner/session", {
+      nodeId,
+      nonce: other,
+      challenge,
+      signature: signBytes(key.privateKeyPem, statement("session", nodeId, other, challenge, generation)),
+      runnerVersion: "1.0.0",
+    });
+    expect(res.status).toBe(401);
+  });
+
   it("refuses a challenge signed by another key", async () => {
     const { nodeId } = await enrolled();
-    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE });
     const { challenge, generation } = await c.json();
     const res = await call(routes.session, "/api/runner/session", {
       nodeId,
       challenge,
-      signature: signBytes(generateKeyPair().privateKeyPem, statement("session", nodeId, challenge, generation)),
+      signature: signBytes(generateKeyPair().privateKeyPem, statement("session", nodeId, NONCE, challenge, generation)),
+      nonce: NONCE,
       runnerVersion: "1.0.0",
     });
     expect(res.status).toBe(401);
@@ -357,13 +390,14 @@ describe("sessions", () => {
   it("takes a challenge once, and only for the node it was given to", async () => {
     const a = await enrolled("node-a");
     const b = await enrolled("node-b");
-    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId: a.nodeId });
+    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId: a.nodeId, nonce: NONCE });
     const { challenge, generation } = await c.json();
 
     const asB = await call(routes.session, "/api/runner/session", {
       nodeId: b.nodeId,
       challenge,
-      signature: signBytes(b.key.privateKeyPem, statement("session", b.nodeId, challenge, generation)),
+      signature: signBytes(b.key.privateKeyPem, statement("session", b.nodeId, NONCE, challenge, generation)),
+      nonce: NONCE,
       runnerVersion: "1.0.0",
     });
     expect(asB.status).toBe(401);
@@ -371,7 +405,8 @@ describe("sessions", () => {
     const body = {
       nodeId: a.nodeId,
       challenge,
-      signature: signBytes(a.key.privateKeyPem, statement("session", a.nodeId, challenge, generation)),
+      signature: signBytes(a.key.privateKeyPem, statement("session", a.nodeId, NONCE, challenge, generation)),
+      nonce: NONCE,
       runnerVersion: "1.0.0",
     };
     // A failed attempt by someone else does not use it up; A's own does.
@@ -381,12 +416,13 @@ describe("sessions", () => {
 
   it("refuses a challenge that ran out, or one the panel did not make", async () => {
     const { key, nodeId } = await enrolled();
-    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE });
     const { challenge, generation } = await c.json();
     const body = (ch: string) => ({
       nodeId,
       challenge: ch,
-      signature: signBytes(key.privateKeyPem, statement("session", nodeId, ch, generation)),
+      signature: signBytes(key.privateKeyPem, statement("session", nodeId, NONCE, ch, generation)),
+      nonce: NONCE,
       runnerVersion: "1.0.0",
     });
     const bytes = Buffer.from(challenge, "base64url");
@@ -405,7 +441,7 @@ describe("sessions", () => {
   it("refuses a challenge for a node that is not there or not enrolled", async () => {
     const pending = await nodes.addNode("node-p", admin.toString());
     for (const nodeId of [new mongoose.Types.ObjectId().toString(), pending.nodeId, "../../etc"]) {
-      const res = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+      const res = await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE });
       expect([400, 403]).toContain(res.status);
     }
   });
@@ -464,7 +500,7 @@ describe("a panel key sealed under another JWT_SECRET", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       for (let i = 0; i < 3; i++) {
-        expect((await call(routes.challenge, "/api/runner/session/challenge", { nodeId })).status).toBe(500);
+        expect((await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE })).status).toBe(500);
       }
       expect(error).toHaveBeenCalledTimes(1);
       expect(String(error.mock.calls[0][0])).toMatch(/JWT_SECRET/);
@@ -500,7 +536,7 @@ describe("revoking a node", () => {
     for (let i = 0; i < 10 && !ended; i++) ended = (await reader.read()).done;
     expect(ended).toBe(true);
     expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(401);
-    expect((await call(routes.challenge, "/api/runner/session/challenge", { nodeId })).status).toBe(403);
+    expect((await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE })).status).toBe(403);
     expect(await ProjectLogModel.findOne({ action: "NODE_REVOKED" })).not.toBeNull();
   });
 });
@@ -554,6 +590,58 @@ describe("a revoke while a runner connects", () => {
       await expect(outbox.sendOrder(id, "node.version", {}, 2_000)).rejects.toMatchObject({ code: "NOT_ACTIVE" });
       expect(outbox.pendingOrders(id)).toEqual([]);
     }
+  });
+});
+
+describe("orders and sessions", () => {
+  it("keeps its order ids growing across a restart, even with the clock set back", async () => {
+    const { nodeId } = await enrolled();
+    const pendingId = async () => {
+      void outbox.sendOrder(nodeId, "node.version", {}, 60_000).catch(() => {});
+      for (let i = 0; i < 100 && !outbox.pendingOrders(nodeId).length; i++) await new Promise((r) => setTimeout(r, 10));
+      const [order] = outbox.pendingOrders(nodeId);
+      outbox.dropNode(nodeId, "test");
+      return order.id;
+    };
+    const before = await pendingId();
+
+    // A restart, with a clock that now runs a day behind.
+    outbox.dropAll();
+    globalThis.aetheraRunnerOutbox = undefined;
+    identity.forgetPanelIdentity();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() - 24 * 3600_000);
+      expect(await pendingId()).toBeGreaterThan(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("signs every order for the session that fetches it", async () => {
+    const { key, nodeId, enrollment } = await enrolled();
+    const token = await session(nodeId, key);
+    void outbox.sendOrder(nodeId, "node.version", {}).catch(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+
+    const fetch = async (t: string) =>
+      (await (await call(routes.orders, "/api/runner/orders", { after: 0 }, as(t, nodeId))).json()).orders;
+    const first = openOrder((await fetch(token))[0], enrollment.panelPublicKey, nodeId);
+    expect(first.session).toBe(NONCE);
+
+    const nonce = b64url(sha256("the next nonce"));
+    const c = await (await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce })).json();
+    const s = await call(routes.session, "/api/runner/session", {
+      nodeId,
+      nonce,
+      challenge: c.challenge,
+      signature: signBytes(key.privateKeyPem, statement("session", nodeId, nonce, c.challenge, c.generation)),
+      runnerVersion: "1.0.0",
+    });
+    const again = openOrder((await fetch((await s.json()).token))[0], enrollment.panelPublicKey, nodeId);
+    expect(again.id).toBe(first.id);
+    expect(again.session).toBe(nonce);
+    outbox.dropNode(nodeId, "test");
   });
 });
 
