@@ -24,6 +24,8 @@ import { endSessions } from "./sessions";
 import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
 import { forget, isOnline } from "./presence";
+import { getLocalHost, LOCAL_HOST_ID } from "@/lib/hosts";
+import { APP_VERSION } from "@/lib/version";
 
 /** An install token is good for this long, once. */
 export const INSTALL_TOKEN_TTL_MS = 15 * 60_000;
@@ -281,6 +283,19 @@ export async function listNodes(): Promise<NodeRow[]> {
       };
     })
     .sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name));
+}
+
+/** The panel's own machine, first row of the list. */
+export async function localHostRow(): Promise<{
+  id: string;
+  online: true;
+  version: string;
+  capacity: NodeCapacity | null;
+}> {
+  const capacity = await getLocalHost()
+    .system.capacity()
+    .catch(() => null);
+  return { id: LOCAL_HOST_ID, online: true, version: APP_VERSION, capacity };
 }
 
 /** The state of one node, for the dialog that waits for it to come online. */

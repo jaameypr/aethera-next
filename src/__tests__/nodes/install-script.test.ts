@@ -1,0 +1,151 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { installScript } from "@/lib/nodes/install-script";
+
+// The install script, run by `sh` with uname, id and docker stood in for:
+// what it refuses, and what it asks Docker to do. The real thing on a fresh
+// Debian and Ubuntu is tried by the node harness (scripts/nodes-harness).
+
+const IMAGE = `ghcr.io/jaameypr/aethera-runner:1.2.3@sha256:${"b".repeat(64)}`;
+const TOKEN = "A".repeat(43);
+const script = installScript({ panelUrl: "https://panel.example.com", runnerImage: IMAGE });
+
+describe("the install script's values", () => {
+  it("takes no value that could end its quotes", () => {
+    expect(() => installScript({ panelUrl: "https://x.example.com/'; rm -rf /", runnerImage: IMAGE })).toThrow();
+    expect(() => installScript({ panelUrl: "https://x.example.com", runnerImage: "x$(id)" })).toThrow();
+  });
+});
+
+const shell = process.platform === "linux" && spawnSync("sh", ["-c", "true"]).status === 0;
+
+describe.skipIf(!shell)("the install script, run", () => {
+  let dir: string;
+  let bin: string;
+  let bare: string;
+  const log = () => (existsSync(path.join(dir, "docker.log")) ? readFileSync(path.join(dir, "docker.log"), "utf-8") : "");
+
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "aethera-install-"));
+    bin = path.join(dir, "bin");
+    bare = path.join(dir, "bare");
+    mkdirSync(bin);
+    mkdirSync(bare);
+    const stub = (name: string, body: string, into = [bin, bare]) => {
+      for (const d of into) {
+        writeFileSync(path.join(d, name), `#!/bin/sh\n${body}\n`);
+        chmodSync(path.join(d, name), 0o755);
+      }
+    };
+    stub("uname", 'case "$1" in -s) echo "${STUB_UNAME_S:-Linux}" ;; -m) echo "${STUB_UNAME_M:-x86_64}" ;; esac');
+    stub("id", 'echo "${STUB_UID:-0}"');
+    stub("sleep", "true");
+    stub("curl", 'echo "curl $*" >> "$STUB_DIR/docker.log"; exit 1');
+    stub(
+      "docker",
+      [
+        'echo "docker $* TOKEN_ENV=${AETHERA_INSTALL_TOKEN:+set}" >> "$STUB_DIR/docker.log"',
+        'case "$1" in',
+        '  info) exit 0 ;;',
+        '  ps) printf "%b" "${STUB_PS:-}" ;;',
+        '  volume) [ -n "${STUB_VOLUME:-}" ] ;;',
+        '  inspect) echo "running 0" ;;',
+        '  *) exit 0 ;;',
+        "esac",
+      ].join("\n"),
+      [bin],
+    );
+    // A PATH without Docker, with what the script needs besides.
+    for (const tool of ["grep", "mkdir", "dirname", "basename"]) {
+      const found = spawnSync("sh", ["-c", `command -v ${tool}`]).stdout.toString().trim();
+      symlinkSync(found, path.join(bare, tool));
+    }
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  function run(args: string[], env: Record<string, string> = {}, withDocker = true) {
+    rmSync(path.join(dir, "docker.log"), { force: true });
+    // Without a controlling terminal, as under curl | sudo sh on a machine nobody watches.
+    const where = (tool: string) => spawnSync("sh", ["-c", `command -v ${tool}`]).stdout.toString().trim();
+    const sh = where("sh");
+    const setsid = where("setsid");
+    const command = setsid || sh;
+    const argv = [...(setsid ? [sh] : []), "-s", "--", ...args];
+    const res = spawnSync(command, argv, {
+      input: script,
+      env: {
+        PATH: withDocker ? `${bin}:/usr/bin:/bin` : bare,
+        STUB_DIR: dir,
+        ...env,
+      } as unknown as NodeJS.ProcessEnv,
+      timeout: 20_000,
+    });
+    return { status: res.status, out: `${res.stdout}${res.stderr}` };
+  }
+
+  const dataDir = () => path.join(dir, "srv", "run");
+  const backupDir = () => path.join(dir, "srv", "backup");
+  const good = () => ["--token", TOKEN, "--data-dir", dataDir(), "--backup-dir", backupDir()];
+
+  it.each([
+    ["a user who is not root", { STUB_UID: "1000" }, /as root/],
+    ["a machine that is not Linux", { STUB_UNAME_S: "Darwin" }, /runs Linux/],
+    ["a machine that is neither amd64 nor arm64", { STUB_UNAME_M: "s390x" }, /amd64 or arm64/],
+    ["the panel's own machine", { STUB_PS: "aethera-app ghcr.io/jaameypr/aethera-next:1.2.3\\n" }, /runs the Aethera panel/],
+    ["a machine with a runner installed before", { STUB_VOLUME: "1" }, /installed on this machine before/],
+  ])("refuses %s", (_what, env, message) => {
+    const { status, out } = run(good(), env);
+    expect(status).not.toBe(0);
+    expect(out).toMatch(message);
+    expect(log()).not.toMatch(/docker (pull|run)/);
+  });
+
+  it.each([
+    ["no token", ["--data-dir", "/srv/x"]],
+    ["a token that is no token", ["--token", "abc"]],
+    ["a relative directory", ["--token", TOKEN, "--data-dir", "srv/run"]],
+    ["a directory with a space", ["--token", TOKEN, "--data-dir", "/srv/my run"]],
+    ["a directory that climbs", ["--token", TOKEN, "--data-dir", "/srv/../etc/x"]],
+    ["the same directory twice", ["--token", TOKEN, "--data-dir", "/srv/a", "--backup-dir", "/srv/a"]],
+    ["an option it does not know", ["--token", TOKEN, "--privileged"]],
+  ])("refuses %s", (_what, args) => {
+    const { status } = run(args);
+    expect(status).not.toBe(0);
+    expect(log()).not.toMatch(/docker (pull|run)/);
+  });
+
+  it("does not install Docker unasked when there is nobody to ask", () => {
+    const { status, out } = run(good(), {}, false);
+    expect(status).not.toBe(0);
+    expect(out).toMatch(/nobody to ask/);
+    expect(log()).not.toMatch(/curl/);
+  });
+
+  it("enrolls with the token out of sight and starts the runner with no published port", () => {
+    const { status, out } = run(good());
+    expect(out).toMatch(/The runner runs/);
+    expect(status).toBe(0);
+    expect(existsSync(dataDir())).toBe(true);
+    expect(existsSync(backupDir())).toBe(true);
+
+    const lines = log().split("\n");
+    expect(lines).toContain(`docker pull ${IMAGE} TOKEN_ENV=`);
+    const enroll = lines.find((l) => l.includes(" enroll "))!;
+    expect(enroll).toBe(
+      `docker run --rm -v aethera-runner:/var/lib/aethera-runner -e AETHERA_INSTALL_TOKEN ${IMAGE} enroll --panel https://panel.example.com TOKEN_ENV=set`,
+    );
+    expect(log()).not.toContain(TOKEN);
+
+    const start = lines.find((l) => l.startsWith("docker run -d"))!;
+    expect(start).toContain("--restart unless-stopped");
+    expect(start).toContain("-v /var/run/docker.sock:/var/run/docker.sock");
+    expect(start).toContain(`-v ${dataDir()}:${dataDir()}`);
+    expect(start).toContain(`-v ${backupDir()}:${backupDir()}`);
+    expect(start).toContain(`${IMAGE} run`);
+    expect(start).not.toMatch(/ -p | --publish|--network|--privileged|--net=/);
+  });
+});
