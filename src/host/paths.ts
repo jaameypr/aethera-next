@@ -1,4 +1,5 @@
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { HostError } from "./errors";
 
 const FALLBACK_FILENAME = "upload.tar.gz";
@@ -114,6 +115,24 @@ export function assertServerRef(ref: unknown): asserts ref is {
   ) {
     throw new HostError("INVALID_SERVER_REF", "Not a valid server reference");
   }
+}
+
+/**
+ * The folder in a host's backup directory where an archive from another host
+ * waits while it is restored into a server of this one. Nothing else is kept
+ * there: what is older than a day is swept (HostBackups.sweepStaged).
+ */
+export const RESTORE_COPY_FOLDER = "restores";
+const RESTORE_COPY = /^restores\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tar\.gz$/;
+
+/** A place for one copy on its way into a restore, a new one each time. */
+export function restoreCopyLocation(): string {
+  return `${RESTORE_COPY_FOLDER}/${randomUUID()}.tar.gz`;
+}
+
+/** Whether `location` is such a place, exactly as restoreCopyLocation names one. */
+export function isRestoreCopyLocation(location: unknown): boolean {
+  return typeof location === "string" && RESTORE_COPY.test(location);
 }
 
 /** An absolute path (or file: URL) in quotes: everything up to the closing quote, blanks included. */

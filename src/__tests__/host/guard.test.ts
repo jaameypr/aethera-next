@@ -57,6 +57,8 @@ function fakeHost(): Host {
       analyse: fn(),
       size: vi.fn(async () => 1),
       read: vi.fn(async () => new Uint8Array(1)),
+      open: fn(),
+      receive: fn(),
       importArchive: fn(),
       stageChunk: fn(),
       stagedUpload: fn(),
