@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { guardHost } from "@/host/guard";
 import { createLocalHost } from "@/host/local";
+import { sizeInside } from "@/host/local/contained-file";
 import type { Host, ServerRef } from "@/host/types";
 
 // A server's files on a node, with the runner program, the panel's real
@@ -170,7 +171,7 @@ function nodeHost(data: string): Host {
         deleteServerDir: async (projectKey, identifier) => {
           await rm(dirOf(projectKey, identifier), { recursive: true, force: true });
         },
-        getServerDirSize: async () => 0,
+        getServerDirSize: async (projectKey, identifier) => sizeInside(dirOf(projectKey, identifier), { strict: true }),
       },
     });
   return guardHost({ ...local, ports: { check: async () => ({ status: "free" }) } });
@@ -422,6 +423,24 @@ describe("the folder of a server on a node", () => {
     const { ref, dir, host } = await serverOn(r, { "a.txt": "abc" });
     await host.serverDir.remove(ref);
     await expect(stat(dir)).rejects.toThrow();
+  });
+
+  it("is measured on the node for the backup quota", async () => {
+    const r = await nodeRunning();
+    const { ref, host } = await serverOn(r, { "world/region.mca": randomBytes(3 * MiB) });
+    expect(await host.serverDir.size(ref)).toBeGreaterThanOrEqual(3 * MiB);
+    const { assertBackupQuota } = await import("@/lib/services/backup.service");
+    const server = {
+      _id: new mongoose.Types.ObjectId(ref.id),
+      projectKey: ref.projectKey,
+      identifier: ref.identifier,
+      host: r.nodeId,
+      maxBackupStorageGb: 2 / 1024,
+    } as unknown as Parameters<typeof assertBackupQuota>[0];
+    // 3 MiB on the node do not fit in 2 MiB; they fit in 4.
+    await expect(assertBackupQuota(server)).rejects.toThrow(/Backup quota exceeded/);
+    server.maxBackupStorageGb = 4 / 1024;
+    await expect(assertBackupQuota(server)).resolves.toBeUndefined();
   });
 });
 
