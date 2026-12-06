@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Check, CheckCircle2, Clock, Loader2, RotateCcw, TriangleAlert, Undo2 } from "lucide-react";
+import { AlertTriangle, Ban, Check, CheckCircle2, Clock, Loader2, RotateCcw, TriangleAlert, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -17,18 +17,31 @@ import { useLocale } from "@/context/locale-context";
 import { formatBytes } from "@/lib/formatters";
 import type { MoveView } from "@/lib/moves/types";
 import { cn } from "@/lib/utils";
-import { backupCount, hostName, readError, toastError } from "./move-text";
+import { backupCount, hostName, readError, reasonText, toastError, type Reason } from "./move-text";
 import { useServerMove } from "./server-move-context";
 
-type Action = "confirm" | "revert";
+type Action = "confirm" | "revert" | "giveUp";
+
+/** Where each action is sent, and what is said when it fails. */
+const ACTIONS: Record<Action, { path: string; failed: string }> = {
+  confirm: { path: "confirm", failed: "servers.move.confirmFailed" },
+  revert: { path: "revert", failed: "servers.move.revertFailed" },
+  giveUp: { path: "give-up", failed: "servers.move.giveUpFailed" },
+};
 
 /** Cleanups (see MOVE_CLEANUPS) owed to the host the server came from; the others are owed to the target. */
 const ON_SOURCE = new Set(["restartOnSource", "setAside"]);
 
+/** The copy waiting for a confirmation is the target's: the newer data, after going back. */
+function leftOnTarget(move: MoveView): boolean {
+  return !!move.left && move.left.host.id === move.to.id;
+}
+
 /**
  * The server's move at the top of its page: how far it is while it goes,
- * why it failed, or what it left behind and what can be done with that
- * (confirm: delete the copy; go back to the state before the move).
+ * why it failed or is stuck, or what it left behind and what can be done
+ * with that (confirm: delete the copy; go back to the state before the
+ * move; give up a confirmation or a going back that keeps failing).
  */
 export function MoveStatus() {
   const ctx = useServerMove();
@@ -55,11 +68,11 @@ export function MoveStatus() {
   };
 
   const act = async (action: Action) => {
-    const failed = action === "confirm" ? "servers.move.confirmFailed" : "servers.move.revertFailed";
+    const { path, failed } = ACTIONS[action];
     setBusy(action);
     try {
       const res = await fetch(
-        `/api/servers/${ctx.serverId}/move/${action}`,
+        `/api/servers/${ctx.serverId}/move/${path}`,
         action === "revert"
           ? {
               method: "POST",
@@ -75,7 +88,9 @@ export function MoveStatus() {
       toast.success(
         action === "confirm"
           ? t("servers.move.confirmedToast", { host: leftHost ?? from })
-          : t("servers.move.revertStarted", { host: from }),
+          : action === "revert"
+            ? t("servers.move.revertStarted", { host: from })
+            : t("servers.move.givenUpToast"),
       );
       close();
       ctx.refreshPage();
@@ -106,19 +121,36 @@ export function MoveStatus() {
     </ul>
   );
 
-  // Confirmed: nothing more to do here, unless a cleanup still waits.
+  // Confirmed: nothing more to do here, unless a cleanup still waits, or the
+  // confirmation was given up and left something for an admin to remove.
   if (move.state === "confirmed") {
-    return pending ? (
-      <div data-testid="move-status" className="mb-4 rounded-lg border border-border p-3">
-        {pending}
+    if (!pending && !move.givenUp) return null;
+    return (
+      <div data-testid="move-status" className="mb-4 space-y-2">
+        {move.givenUp && <GivenUp givenUp={move.givenUp} />}
+        {pending && <div className="rounded-lg border border-border p-3">{pending}</div>}
       </div>
-    ) : null;
+    );
   }
+
+  // Why it failed, or why going back or the confirmation is stuck.
+  const reason = reasonText(move.errorCode, move.errorParams, move.error, t);
+  const going = move.state === "moving" || move.state === "reverting" || move.state === "confirming";
 
   return (
     <div data-testid="move-status" className="mb-4">
-      {(move.state === "moving" || move.state === "reverting" || move.state === "confirming") && (
-        <Banner tone="info" icon={<Loader2 className="h-4 w-4 animate-spin" aria-hidden />} live>
+      {going && (
+        <Banner
+          tone={reason ? "warning" : "info"}
+          icon={
+            reason ? (
+              <TriangleAlert className="h-4 w-4" aria-hidden />
+            ) : (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+            )
+          }
+          live
+        >
           <p className="font-medium text-foreground">
             {move.state === "moving"
               ? title("movingTitle")
@@ -129,6 +161,24 @@ export function MoveStatus() {
           {move.state !== "confirming" && (
             <p className="text-muted-foreground">{t(`servers.move.steps.${move.step}`)}</p>
           )}
+          {move.step === "queued" && (
+            <p className="text-xs text-muted-foreground">{t("servers.move.queuedHint")}</p>
+          )}
+          {move.waitingFor && (
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              {t("servers.move.waitingFor", { host: hostName(move.waitingFor, t) })}
+            </p>
+          )}
+          <ReasonLines reason={reason} />
+          {move.canGiveUp && (
+            <div>
+              <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setOpen("giveUp")}>
+                <Ban className="mr-1 h-4 w-4" />
+                {t("servers.move.giveUp")}
+              </Button>
+            </div>
+          )}
           {pending}
         </Banner>
       )}
@@ -136,7 +186,10 @@ export function MoveStatus() {
       {move.state === "failed" && (
         <Banner tone="destructive" icon={<TriangleAlert className="h-4 w-4" aria-hidden />} alert>
           <p className="font-medium text-destructive">{title("failedTitle")}</p>
-          {move.error && <p className="break-words text-muted-foreground">{move.error}</p>}
+          <ReasonLines reason={reason} />
+          {move.notRestarted && (
+            <p className="text-foreground/90">{t("servers.move.notRestarted", { host: from })}</p>
+          )}
           {move.logLines.length > 0 && (
             <details className="group">
               <summary className="cursor-pointer select-none text-xs font-medium text-foreground/80 hover:text-foreground">
@@ -155,6 +208,7 @@ export function MoveStatus() {
       {move.state === "moved" && (
         <Banner tone="success" icon={<CheckCircle2 className="h-4 w-4" aria-hidden />}>
           <p className="font-medium text-foreground">{title("movedTitle")}</p>
+          <ReasonLines reason={reason} />
           <Left move={move} leftHost={leftHost} busy={busy} onAction={setOpen} />
           {pending}
         </Banner>
@@ -163,6 +217,7 @@ export function MoveStatus() {
       {move.state === "reverted" && (
         <Banner tone="info" icon={<RotateCcw className="h-4 w-4" aria-hidden />}>
           <p className="font-medium text-foreground">{t("servers.move.revertedTitle", { host: from })}</p>
+          <ReasonLines reason={reason} />
           <Left move={move} leftHost={leftHost} busy={busy} onAction={setOpen} />
           {pending}
         </Banner>
@@ -172,7 +227,11 @@ export function MoveStatus() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("servers.move.confirmTitle")}</DialogTitle>
-            <DialogDescription>{t("servers.move.confirmDesc", { host: leftHost ?? from })}</DialogDescription>
+            <DialogDescription>
+              {leftOnTarget(move)
+                ? t("servers.move.confirmDescTarget", { host: leftHost ?? to })
+                : t("servers.move.confirmDesc", { host: leftHost ?? from })}
+            </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={close} disabled={busy !== null}>
@@ -219,13 +278,86 @@ export function MoveStatus() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={open === "giveUp"} onOpenChange={(next) => !next && close()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {move.state === "confirming"
+                ? t("servers.move.giveUpConfirmTitle")
+                : t("servers.move.giveUpRevertTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {move.state === "confirming"
+                ? t("servers.move.giveUpConfirmDesc", { host: leftHost ?? from })
+                : t("servers.move.giveUpRevertDesc", { host: from })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={close} disabled={busy !== null}>
+              {t("servers.move.cancel")}
+            </Button>
+            <Button variant="destructive" onClick={() => void act("giveUp")} disabled={busy !== null}>
+              {busy === "giveUp" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Ban className="mr-1 h-4 w-4" />}
+              {t("servers.move.giveUp")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
+  );
+}
+
+/** Why the move failed or is stuck, and the panel's own words where the reason cannot say more. */
+function ReasonLines({ reason }: { reason: Reason | null }) {
+  const { t } = useLocale();
+  if (!reason) return null;
+  return (
+    <>
+      <p className="break-words text-foreground/90">{reason.text}</p>
+      {reason.detail && (
+        <p className="break-words text-xs text-muted-foreground">
+          {t("servers.move.details", { detail: reason.detail })}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** What a given-up confirmation left on a host: an admin removes it there by hand. */
+function GivenUp({ givenUp }: { givenUp: NonNullable<MoveView["givenUp"]> }) {
+  const { t } = useLocale();
+  const listed = givenUp.folder != null || givenUp.archives.length > 0;
+  return (
+    <Banner tone="warning" icon={<TriangleAlert className="h-4 w-4" aria-hidden />}>
+      <p className="font-medium text-foreground">{t("servers.move.givenUpTitle")}</p>
+      {listed && (
+        <>
+          <p className="text-foreground/90">{t("servers.move.givenUpLeft", { host: hostName(givenUp.host, t) })}</p>
+          <ul className="space-y-1 text-xs">
+            {givenUp.folder != null && (
+              <li className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-muted-foreground">{t("servers.move.givenUpFolder")}</span>
+                <code className="break-all font-mono text-foreground">{givenUp.folder}</code>
+              </li>
+            )}
+            {givenUp.archives.map((name) => (
+              <li key={name} className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-muted-foreground">{t("servers.move.givenUpArchive")}</span>
+                <code className="break-all font-mono text-foreground">{name}</code>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Banner>
   );
 }
 
 const TONES = {
   info: { box: "border-info/40 bg-info-muted", icon: "text-info" },
   success: { box: "border-success/40 bg-success-muted", icon: "text-success" },
+  warning: { box: "border-warning/40 bg-warning-muted", icon: "text-warning" },
   destructive: { box: "border-destructive/40 bg-destructive-muted", icon: "text-destructive" },
 } as const;
 
@@ -275,6 +407,11 @@ function Left({
       <p className="text-foreground/90">
         {t("servers.move.left", { host: leftHost, size, backups: backupCount(move.left.backups, t) })}
       </p>
+      {move.state === "failed" && leftOnTarget(move) && (
+        <p className="text-muted-foreground">
+          {t("servers.move.leftAfterFailure", { from: hostName(move.from, t), to: leftHost })}
+        </p>
+      )}
       {(move.canConfirm || move.canRevert) && (
         <div className="flex flex-wrap gap-2">
           {move.canConfirm && (

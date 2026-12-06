@@ -59,11 +59,17 @@ function view(over: Partial<MoveView>): MoveView {
     startedAt: "2026-12-06T10:00:00.000Z",
     finishedAt: null,
     error: null,
+    errorCode: null,
+    errorParams: null,
+    notRestarted: false,
+    waitingFor: null,
     logLines: [],
     left: null,
     pending: [],
     canConfirm: false,
     canRevert: false,
+    canGiveUp: false,
+    givenUp: null,
     runId: null,
     ...over,
   };
@@ -328,6 +334,26 @@ describe("Move to…", () => {
     expect((screen.getByRole("button", { name: "Move to…" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("cannot start a move while the target's copy of a failed one waits for its confirmation", async () => {
+    routes["GET /api/servers/s1/move"] = () => ({
+      status: 200,
+      body: {
+        move: view({
+          state: "failed",
+          step: "returning",
+          errorCode: "MOVE_NOT_READY",
+          canConfirm: true,
+          left: { host: ON_BERLIN, bytes: GB, backups: 0 },
+        }),
+      },
+    });
+    renderCard();
+    await waitFor(() =>
+      expect(screen.getByText("The last move waits for a confirmation at the top of this page.")).toBeTruthy(),
+    );
+    expect((screen.getByRole("button", { name: "Move to…" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("is in the settings only for who may move the server", async () => {
     const server = { _id: "s1", name: "Survival", status: "stopped", port: 25565, memory: 4096, startOnBoot: false };
     const live = { status: "stopped" as const, restartPending: false, refresh: vi.fn() };
@@ -513,5 +539,273 @@ describe("the move at the top of the server page", () => {
     await waitFor(() => expect(screen.getByText("Left on This machine: 1 GB (0 backups)")).toBeTruthy());
     expect(screen.queryByRole("button", { name: "Confirm move" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Back to the state before the move" })).toBeNull();
+  });
+});
+
+/** The status at the top of the page, for one move as the panel gives it. */
+async function showMove(move: MoveView, waitFor_: string) {
+  routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+  const result = renderStatus();
+  await waitFor(() => expect(screen.getByText(waitFor_)).toBeTruthy());
+  return result;
+}
+
+describe("why a move stopped, and the ways out", () => {
+  it("says that a move waits for its turn, and that nothing is stopped until then", async () => {
+    await showMove(view({ state: "moving", step: "queued" }), "Moving from This machine to berlin");
+    expect(screen.getByText("Waiting for its turn")).toBeTruthy();
+    expect(
+      screen.getByText("At most two moves run on a node at a time. Nothing is stopped until its turn comes."),
+    ).toBeTruthy();
+  });
+
+  it("says why a move failed in the user's words, not in the panel's English", async () => {
+    await showMove(
+      view({
+        state: "failed",
+        step: "listing",
+        errorCode: "NOT_ENOUGH_DISK",
+        errorParams: { gib: 12 },
+        error: "berlin has 3 GiB free, 12 GiB needed",
+      }),
+      "Moving from This machine to berlin failed",
+    );
+    expect(screen.getByText("The target does not have enough free disk: about 12 GiB are needed.")).toBeTruthy();
+    expect(screen.queryByText(/3 GiB free/)).toBeNull();
+    expect(screen.queryByText(/^Details:/)).toBeNull();
+  });
+
+  it("adds the host's own words as details only where the code cannot say what happened", async () => {
+    const { unmount } = await showMove(
+      view({ state: "failed", step: "copying", errorCode: "MOVE_HOST_ERROR", error: "EACCES: permission denied" }),
+      "A host reported an error.",
+    );
+    expect(screen.getByText("Details: EACCES: permission denied")).toBeTruthy();
+    unmount();
+
+    await showMove(
+      view({ state: "failed", step: "copying", errorCode: "MOVE_FAILED", error: "Something odd" }),
+      "The move failed.",
+    );
+    expect(screen.getByText("Details: Something odd")).toBeTruthy();
+  });
+
+  it("keeps the panel's words for a code the page does not know, and for a value the code needs but lacks", async () => {
+    const { unmount } = await showMove(
+      view({ state: "failed", step: "copying", errorCode: "SOMETHING_NEW", error: "A new kind of failure" }),
+      "A new kind of failure",
+    );
+    unmount();
+    await showMove(
+      view({ state: "failed", step: "copying", errorCode: "MOVE_UNCOPYABLE", error: "2 entries cannot be copied" }),
+      "2 entries cannot be copied",
+    );
+  });
+
+  it("says when the server could not be started again on the host it came from", async () => {
+    await showMove(
+      view({ state: "failed", step: "returning", errorCode: "MOVE_START_FAILED", notRestarted: true }),
+      "The server could not be started on the target.",
+    );
+    expect(screen.getByText("The server could not be started again on This machine.")).toBeTruthy();
+  });
+
+  it("after a failure past the placement, offers to delete the target's newer data, saying so", async () => {
+    let move = view({
+      state: "failed",
+      step: "returning",
+      errorCode: "MOVE_NOT_READY",
+      left: { host: ON_BERLIN, bytes: GB, backups: 0 },
+      canConfirm: true,
+    });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/confirm"] = () => {
+      move = view({ state: "confirmed", step: "done" });
+      return { status: 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByText("Moving from This machine to berlin failed")).toBeTruthy());
+    expect(screen.getByText("The server did not report running on the target in time.")).toBeTruthy();
+    const left = screen.getByTestId("move-left");
+    expect(within(left).getByText("Left on berlin: 1 GB (0 backups)")).toBeTruthy();
+    expect(
+      within(left).getByText(
+        "The server is back on This machine. Its folder on berlin was set aside; it may hold newer data than the copy on This machine.",
+      ),
+    ).toBeTruthy();
+    expect(within(left).queryByRole("button", { name: "Back to the state before the move" })).toBeNull();
+
+    fireEvent.click(within(left).getByRole("button", { name: "Confirm move" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "The server's data on berlin is deleted for good, with everything that happened there since the move.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete the copy" }));
+    await waitFor(() => expect(posts().map((p) => p.key)).toEqual(["POST /api/servers/s1/move/confirm"]));
+  });
+
+  it("after going back, says the newer data on the target is what a confirmation deletes", async () => {
+    await showMove(
+      view({ state: "reverted", step: "done", left: { host: ON_BERLIN, bytes: GB, backups: 0 }, canConfirm: true }),
+      "Back on This machine.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Confirm move" }));
+    expect(
+      within(screen.getByRole("dialog")).getByText(
+        "The server's data on berlin is deleted for good, with everything that happened there since the move.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows why going back did not end as it should", async () => {
+    await showMove(
+      view({
+        state: "reverted",
+        step: "done",
+        errorCode: "REVERT_NOT_STARTED",
+        left: { host: ON_BERLIN, bytes: GB, backups: 0 },
+        canConfirm: true,
+      }),
+      "Back on This machine.",
+    );
+    expect(
+      screen.getByText("The server is back on the host it came from, but could not be started there."),
+    ).toBeTruthy();
+  });
+
+  it("shows the reason a going back or a confirmation is stuck, not only a spinner", async () => {
+    const { unmount } = await showMove(
+      view({ state: "reverting", step: "revertRestoring", errorCode: "HOST_UNREACHABLE", error: "berlin is offline" }),
+      "Going back from berlin to This machine",
+    );
+    expect(screen.getByText("Restoring the copy on the old host")).toBeTruthy();
+    expect(screen.getByText("A host could not be reached.")).toBeTruthy();
+    unmount();
+
+    await showMove(
+      view({
+        state: "confirming",
+        step: "done",
+        errorCode: "NOT_THE_MOVES_FOLDER",
+        left: { host: LOCAL, bytes: GB, backups: 0 },
+      }),
+      "Deleting the copy on This machine…",
+    );
+    expect(screen.getByText("A host refused: the folder there is not this move's.")).toBeTruthy();
+  });
+
+  it("says that a move waits for a host to be reachable again, and goes on then", async () => {
+    await showMove(
+      view({ state: "moving", step: "switched", waitingFor: { id: BERLIN, name: "berlin", online: false } }),
+      "Moving from This machine to berlin",
+    );
+    expect(screen.getByText("Waiting for berlin to be reachable again; the move goes on then.")).toBeTruthy();
+  });
+
+  it("offers to give up only to who may", async () => {
+    await showMove(
+      view({ state: "reverting", step: "revertRestoring", errorCode: "HOST_UNREACHABLE", canGiveUp: false }),
+      "A host could not be reached.",
+    );
+    expect(screen.queryByRole("button", { name: "Give up" })).toBeNull();
+  });
+
+  it("gives up a confirmation that keeps failing, after saying what stays on the host", async () => {
+    let move = view({
+      state: "confirming",
+      step: "done",
+      errorCode: "HOST_UNREACHABLE",
+      left: { host: LOCAL, bytes: GB, backups: 1 },
+      canGiveUp: true,
+    });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/give-up"] = () => {
+      move = view({
+        state: "confirmed",
+        step: "done",
+        errorCode: "MOVE_GIVEN_UP",
+        givenUp: { host: LOCAL, folder: ".aethera-left-m1", archives: ["survival-2026-12-01.tar.gz"] },
+      });
+      return { status: 202, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Give up" })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Give up" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Give up the confirmation?")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "The panel stops trying to delete the copy on This machine. What is left of it stays there, and an admin removes it by hand: this page lists it afterwards.",
+      ),
+    ).toBeTruthy();
+    expect(posts()).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Give up" }));
+
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/give-up", body: undefined }]),
+    );
+    await waitFor(() => expect(screen.getByText("The confirmation of the move was given up.")).toBeTruthy());
+    expect(toast.success).toHaveBeenCalledWith("The move was given up");
+    expect(router.refresh).toHaveBeenCalled();
+  });
+
+  it("gives up going back, saying the move stays as it was", async () => {
+    routes["GET /api/servers/s1/move"] = () => ({
+      status: 200,
+      body: {
+        move: view({ state: "reverting", step: "revertRestoring", errorCode: "HOST_UNREACHABLE", canGiveUp: true }),
+      },
+    });
+    routes["POST /api/servers/s1/move/give-up"] = () => ({ status: 202, body: { move: view({ state: "moved", step: "done" }) } });
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Give up" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Give up" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Give up going back?")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "The panel stops going back to This machine. The move stays as it was before going back started.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Give up" }));
+    await waitFor(() => expect(posts().map((p) => p.key)).toEqual(["POST /api/servers/s1/move/give-up"]));
+  });
+
+  it("says why giving up was refused", async () => {
+    routes["GET /api/servers/s1/move"] = () => ({
+      status: 200,
+      body: {
+        move: view({ state: "reverting", step: "revertRestoring", errorCode: "HOST_UNREACHABLE", canGiveUp: true }),
+      },
+    });
+    routes["POST /api/servers/s1/move/give-up"] = () => ({ status: 409, body: { error: "The move goes on already" } });
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Give up" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Give up" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Give up" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The move goes on already"));
+  });
+
+  it("lists what a given-up confirmation left on a host, for an admin to remove by hand", async () => {
+    await showMove(
+      view({
+        state: "confirmed",
+        step: "done",
+        errorCode: "MOVE_GIVEN_UP",
+        givenUp: {
+          host: ON_BERLIN,
+          folder: ".aethera-left-m1",
+          archives: ["survival-2026-12-01.tar.gz", "survival-2026-12-02.tar.gz"],
+        },
+      }),
+      "The confirmation of the move was given up.",
+    );
+    expect(screen.getByText("Left on berlin until an admin removes it by hand:")).toBeTruthy();
+    expect(screen.getByText(".aethera-left-m1")).toBeTruthy();
+    expect(screen.getByText("survival-2026-12-01.tar.gz")).toBeTruthy();
+    expect(screen.getByText("survival-2026-12-02.tar.gz")).toBeTruthy();
   });
 });

@@ -44,11 +44,14 @@ export function EmptyHostDialog({
   const { t } = useLocale();
   const [target, setTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** An earlier run of this host waits for its confirmation: no new one until then. */
+  const [unconfirmed, setUnconfirmed] = useState(false);
 
   // The next host emptied starts with no target chosen.
   const close = (started: boolean) => {
     setTarget(null);
     setBusy(false);
+    setUnconfirmed(false);
     onClose(started);
   };
 
@@ -73,7 +76,10 @@ export function EmptyHostDialog({
         body: JSON.stringify(body),
       });
       if (!res.ok) {
-        toastError(await readError(res), t, "admin.nodes.empty.startFailed");
+        const refused = await readError(res);
+        toastError(refused, t, "admin.nodes.empty.startFailed");
+        // Said in the dialog too: another target does not help, the earlier run's confirmation does.
+        setUnconfirmed(refused.code === "EMPTY_UNCONFIRMED");
         setBusy(false);
         return;
       }
@@ -114,6 +120,14 @@ export function EmptyHostDialog({
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-info" />
             <span>{t("admin.nodes.empty.notice")}</span>
           </div>
+          {unconfirmed && (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-sm text-foreground"
+            >
+              {t("servers.move.errors.EMPTY_UNCONFIRMED")}
+            </p>
+          )}
         </div>
 
         <DialogFooter>

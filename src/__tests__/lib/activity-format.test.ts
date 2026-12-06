@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { formatActivityLabel } from "@/lib/utils/activity-format";
 import { buildT } from "@/lib/i18n/index";
 import { en } from "@/lib/i18n/locales/en";
+import { de } from "@/lib/i18n/locales/de";
 
 const t = buildT(en);
 
@@ -51,6 +52,24 @@ describe("formatActivityLabel for moves", () => {
       result: "reverted",
     });
     expect(label).toBe("alice took server mc-1 back from berlin to This machine, to the state before its move");
+  });
+
+  it("says that an admin gave a move up, in English and in German", () => {
+    const details = {
+      serverId: "s1",
+      name: "mc-1",
+      from: "local",
+      to: "berlin",
+      fromId: "local",
+      toId: NODE,
+      result: "givenUp",
+    };
+    expect(formatActivityLabel(t, "SERVER_MOVED", "alice", details)).toBe(
+      "alice gave up the move of server mc-1 from This machine to berlin",
+    );
+    expect(formatActivityLabel(buildT(de), "SERVER_MOVED", "alice", details)).toBe(
+      "alice hat den Umzug des Servers mc-1 von Diese Maschine nach berlin aufgegeben",
+    );
   });
 
   it("says where the deleted copy of a move or of an emptied host was, and how large", () => {

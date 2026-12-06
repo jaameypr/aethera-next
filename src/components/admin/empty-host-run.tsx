@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Archive, CheckCircle2, Loader2, Server, Square, Trash2 } from "lucide-react";
+import { Archive, CheckCircle2, Clock, Loader2, Server, Square, Trash2, TriangleAlert } from "lucide-react";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,15 +16,19 @@ import {
 import { useLocale } from "@/context/locale-context";
 import type {
   EmptyItemStateView,
+  EmptyRunItemView,
   EmptyRunStateView,
   EmptyRunView,
   MoveHostView,
 } from "@/lib/moves/types";
-import { readError, toastError } from "@/components/servers/move/move-text";
+import { readError, reasonText, toastError } from "@/components/servers/move/move-text";
 import type { ProjectOption } from "./node-settings-dialog";
 
 /** A run that still goes on: the row asks for it again every few seconds. */
 export const EMPTY_BUSY: ReadonlySet<EmptyRunStateView> = new Set(["running", "stopping", "confirming"]);
+
+/** An item's reason: the run's own words first, then a move's. */
+const REASONS = ["admin.nodes.empty.reasons", "servers.move.reasons"] as const;
 
 type Variant = NonNullable<BadgeProps["variant"]>;
 
@@ -155,8 +159,13 @@ export function EmptyHostRun({
 
   const from = name(run.from);
   const to = name(run.to);
+  // What the confirmation could not confirm yet is listed, never left out.
+  const blocked = run.items.filter((i) => i.confirmBlocked).length;
+  // Servers that went back: their newer data on the target is what a confirmation deletes for them.
+  const wentBack = run.items.filter((i) => i.left === "target");
+  const onSource = run.items.some((i) => i.left === "source");
 
-  if (run.state === "confirmed") {
+  if (run.state === "confirmed" && blocked === 0) {
     return confirmedHere ? (
       <div
         data-testid="empty-run"
@@ -195,6 +204,16 @@ export function EmptyHostRun({
         <p className="text-xs text-muted-foreground">{t("admin.nodes.empty.interruptedHint")}</p>
       )}
 
+      {blocked > 0 && (
+        <p
+          role="status"
+          className="flex items-center gap-1.5 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-xs text-foreground"
+        >
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden />
+          {t("admin.nodes.empty.blockedSummary", { count: blocked })}
+        </p>
+      )}
+
       {run.items.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("admin.nodes.empty.noItems")}</p>
       ) : (
@@ -213,7 +232,8 @@ export function EmptyHostRun({
                     )}
                     {project && <span className="text-xs text-muted-foreground">{project}</span>}
                   </div>
-                  {item.reason && <p className="break-words text-xs text-muted-foreground">{item.reason}</p>}
+                  <ItemReason item={item} />
+                  <ItemBlocked item={item} />
                 </div>
                 <Badge variant={ITEM_BADGE[item.state]} className="shrink-0">
                   {item.state === "moving" && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
@@ -242,7 +262,7 @@ export function EmptyHostRun({
               onClick={() => setConfirmOpen(true)}
             >
               <Trash2 className="mr-1 h-4 w-4" />
-              {t("admin.nodes.empty.confirm", { from })}
+              {wentBack.length > 0 ? t("admin.nodes.empty.confirmAll") : t("admin.nodes.empty.confirm", { from })}
             </Button>
           )}
         </div>
@@ -251,8 +271,30 @@ export function EmptyHostRun({
       <Dialog open={confirmOpen} onOpenChange={(next) => !next && busy === null && setConfirmOpen(false)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t("admin.nodes.empty.confirmTitle", { from })}</DialogTitle>
-            <DialogDescription>{t("admin.nodes.empty.confirmDesc", { from, to })}</DialogDescription>
+            <DialogTitle>
+              {wentBack.length > 0
+                ? t("admin.nodes.empty.confirmTitleAll")
+                : t("admin.nodes.empty.confirmTitle", { from })}
+            </DialogTitle>
+            <DialogDescription asChild>
+              <div className="space-y-2">
+                {/* The copies on this host: of what was moved (also when no item says where its copy is). */}
+                {(onSource || wentBack.length === 0) && <p>{t("admin.nodes.empty.confirmDesc", { from, to })}</p>}
+                {wentBack.length === 1 && (
+                  <p>{t("admin.nodes.empty.confirmWentBackOne", { name: wentBack[0].name, from, to })}</p>
+                )}
+                {wentBack.length > 1 && (
+                  <>
+                    <p>{t("admin.nodes.empty.confirmWentBackMany", { count: wentBack.length, from, to })}</p>
+                    <ul className="list-disc space-y-0.5 pl-5">
+                      {wentBack.map((i) => (
+                        <li key={`${i.kind}-${i.id}`}>{i.name}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmOpen(false)} disabled={busy !== null}>
@@ -266,5 +308,40 @@ export function EmptyHostRun({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** Why an item was skipped or failed, in the user's words; the panel's English where they cannot say more. */
+function ItemReason({ item }: { item: EmptyRunItemView }) {
+  const { t } = useLocale();
+  const reason = reasonText(item.reasonCode, item.reasonParams, item.reason, t, REASONS);
+  if (!reason) return null;
+  return (
+    <>
+      <p className="break-words text-xs text-muted-foreground">{reason.text}</p>
+      {reason.detail && (
+        <p className="break-words text-xs text-muted-foreground/80">
+          {t("servers.move.details", { detail: reason.detail })}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Why the run's confirmation could not confirm this item yet. */
+function ItemBlocked({ item }: { item: EmptyRunItemView }) {
+  const { t } = useLocale();
+  if (!item.confirmBlocked) return null;
+  const { code, detail } = item.confirmBlocked;
+  return (
+    <>
+      <p className="flex items-center gap-1 text-xs text-warning">
+        <Clock className="h-3 w-3 shrink-0" aria-hidden />
+        {t(`admin.nodes.empty.blocked.${code}`)}
+      </p>
+      {detail && (
+        <p className="break-words text-xs text-muted-foreground">{t("servers.move.details", { detail })}</p>
+      )}
+    </>
   );
 }

@@ -15,12 +15,47 @@ export const MOVE_BUSY: ReadonlySet<MoveStateView> = new Set(["moving", "reverti
 
 /**
  * No new move while one goes on, or while the copy an earlier one left
- * waits for its confirmation.
+ * waits for its confirmation (a failed move leaves one when it went back
+ * once its folder was in place on the target).
  */
 export function moveBlocksNew(move: MoveView | null): boolean {
   if (!move) return false;
   if (MOVE_BUSY.has(move.state)) return true;
-  return (move.state === "moved" || move.state === "reverted") && move.canConfirm;
+  return (move.state === "moved" || move.state === "reverted" || move.state === "failed") && move.canConfirm;
+}
+
+/** The codes whose words cannot say what happened: the panel's English comes along as details. */
+const WITH_DETAIL = new Set(["MOVE_FAILED", "MOVE_HOST_ERROR"]);
+
+/** Why a move failed, or an item of a run was skipped, in the user's words. */
+export interface Reason {
+  text: string;
+  /** The panel's English words, for the codes that need them. */
+  detail: string | null;
+}
+
+/**
+ * The reason behind a code: its words from the first of `namespaces` that
+ * has them, filled with `params`. The panel's English words instead when no
+ * namespace knows the code, or the words name a value `params` lack.
+ */
+export function reasonText(
+  code: string | null,
+  params: Record<string, string | number> | null,
+  english: string | null,
+  t: TFunction,
+  namespaces: readonly string[] = ["servers.move.reasons"],
+): Reason | null {
+  if (code) {
+    for (const namespace of namespaces) {
+      const key = `${namespace}.${code}`;
+      const text = t(key, params ?? {});
+      if (text === key) continue;
+      if (english && /\{\w+\}/.test(text)) break;
+      return { text, detail: english && WITH_DETAIL.has(code) ? english : null };
+    }
+  }
+  return english ? { text: english, detail: null } : null;
 }
 
 /** The refusals a user can act on, said in their language (the panel's text comes along). */
@@ -36,6 +71,7 @@ const KNOWN_CODES = new Set([
   "BACKUP_RUNNING",
   "SERVER_BUSY",
   "EMPTY_RUNNING",
+  "EMPTY_UNCONFIRMED",
 ]);
 
 export interface ApiError {

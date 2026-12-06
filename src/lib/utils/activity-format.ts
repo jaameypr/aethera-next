@@ -4,6 +4,13 @@ import { formatBytes } from "@/lib/formatters";
 /** Moves and "empty this host": their details name hosts, the panel's machine as "local". */
 const MOVE_ACTIONS = new Set(["SERVER_MOVED", "SERVER_MOVE_SOURCE_DELETED", "HOST_EMPTIED"]);
 
+/** SERVER_MOVED's `result`, when it is not "moved": the label that says what happened instead. */
+const MOVE_RESULTS: Record<string, string> = {
+  failed: "SERVER_MOVED_FAILED",
+  reverted: "SERVER_MOVED_REVERTED",
+  givenUp: "SERVER_MOVED_GIVEN_UP",
+};
+
 /** A host as logged: a node's name, or "local" for the panel's own machine. */
 function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
@@ -36,10 +43,10 @@ export function formatActivityLabel(
     failed: String(details.failed ?? 0),
     skipped: String(details.skipped ?? 0),
   };
-  // A move that failed, or went back to the state before it, says so.
+  // A move that failed, went back to the state before it, or was given up says so.
   const key =
-    action === "SERVER_MOVED" && (details.result === "failed" || details.result === "reverted")
-      ? `SERVER_MOVED_${String(details.result).toUpperCase()}`
+    action === "SERVER_MOVED" && typeof details.result === "string" && Object.hasOwn(MOVE_RESULTS, details.result)
+      ? MOVE_RESULTS[details.result]
       : action;
   return t(`activity.actions.${key}`, vars);
 }

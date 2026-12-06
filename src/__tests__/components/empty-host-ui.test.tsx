@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent, cleanup, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { EmptyRunView } from "@/lib/moves/types";
+import type { EmptyRunItemView, EmptyRunView } from "@/lib/moves/types";
 
 // Admin → Nodes → "Empty this host": every row has it, the dialog offers the
 // other hosts, and the run is shown under the row with each server's state,
@@ -61,6 +61,19 @@ const NODES = [
 ];
 const PROJECTS = [{ key: "proj", name: "Survival Project" }];
 
+function item(over: Partial<EmptyRunItemView> & Pick<EmptyRunItemView, "id" | "name" | "state">): EmptyRunItemView {
+  return {
+    kind: "server",
+    projectKey: "proj",
+    reason: null,
+    reasonCode: null,
+    reasonParams: null,
+    left: null,
+    confirmBlocked: null,
+    ...over,
+  };
+}
+
 function run(over: Partial<EmptyRunView>): EmptyRunView {
   return {
     id: "r1",
@@ -68,10 +81,10 @@ function run(over: Partial<EmptyRunView>): EmptyRunView {
     from: { id: BERLIN, name: "berlin", online: true },
     to: { id: "local", name: null, online: true },
     items: [
-      { kind: "server", id: "s1", name: "Survival", projectKey: "proj", state: "moved", reason: null },
-      { kind: "server", id: "s2", name: "Creative", projectKey: "proj", state: "moving", reason: null },
-      { kind: "server", id: "s3", name: "Lobby", projectKey: "proj", state: "skipped", reason: "Port 25565 is taken on the target" },
-      { kind: "backup", id: "b1", name: "old-world.tar.gz", projectKey: null, state: "waiting", reason: null },
+      item({ id: "s1", name: "Survival", state: "moved", left: "source" }),
+      item({ id: "s2", name: "Creative", state: "moving" }),
+      item({ id: "s3", name: "Lobby", state: "skipped", reason: "Port 25565 is taken on the target" }),
+      item({ kind: "backup", id: "b1", name: "old-world.tar.gz", projectKey: null, state: "waiting" }),
     ],
     startedAt: "2026-12-06T10:00:00.000Z",
     finishedAt: null,
@@ -174,6 +187,28 @@ describe("Empty this host", () => {
       expect((within(berlinRow).getByRole("button", { name: "Empty this host berlin" }) as HTMLButtonElement).disabled).toBe(true),
     );
   });
+
+  it("says that an earlier run of the host waits for its confirmation when a new one is refused for it", async () => {
+    routes[`POST /api/nodes/${BERLIN}/empty`] = () => ({
+      status: 409,
+      body: { error: "An earlier run of this host waits for its confirmation", code: "EMPTY_UNCONFIRMED" },
+    });
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Empty this host berlin" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getAllByTestId("target-host")[0]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move everything to This machine" }));
+
+    const said =
+      "An earlier run of this host waits for its confirmation. Confirm it under the host's row first.";
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe(said));
+    expect(toast.error).toHaveBeenCalledWith(said, {
+      description: "An earlier run of this host waits for its confirmation",
+    });
+    // The dialog stays open: another target does not help, and nothing was started.
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
 });
 
 describe("the run under a host's row", () => {
@@ -206,7 +241,7 @@ describe("the run under a host's row", () => {
       state: "done",
       canStop: false,
       canConfirm: true,
-      items: [{ kind: "server", id: "s1", name: "Survival", projectKey: "proj", state: "failed", reason: "Not enough disk" }],
+      items: [item({ id: "s1", name: "Survival", state: "failed", reason: "Not enough disk" })],
     });
     await waitFor(() => expect(screen.getByText("Done")).toBeTruthy());
     expect(screen.getByText("Failed")).toBeTruthy();
@@ -238,7 +273,7 @@ describe("the run under a host's row", () => {
       state: "done",
       canStop: false,
       canConfirm: true,
-      items: [{ kind: "server", id: "s1", name: "Survival", projectKey: "proj", state: "moved", reason: null }],
+      items: [item({ id: "s1", name: "Survival", state: "moved", left: "source" })],
     });
     routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({ status: 200, body: { run: current } });
     routes[`POST /api/nodes/${BERLIN}/empty/confirm`] = () => {
@@ -283,5 +318,142 @@ describe("the run under a host's row", () => {
     render(<EmptyHostRun hostId={BERLIN} />);
     await waitFor(() => expect(screen.getByText("Interrupted")).toBeTruthy());
     expect(screen.getByText(/The panel restarted during the run/)).toBeTruthy();
+  });
+
+  it("says why an item was skipped or failed in the user's words, the panel's English as the fallback", async () => {
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({
+      status: 200,
+      body: {
+        run: run({
+          state: "done",
+          canStop: false,
+          items: [
+            item({ id: "s1", name: "Survival", state: "skipped", reasonCode: "PORT_IN_USE", reasonParams: { port: 25570 }, reason: "port clash" }),
+            item({ id: "s2", name: "Creative", state: "failed", reasonCode: "MOVE_VERIFY_FAILED", reason: "digest mismatch" }),
+            item({ id: "s3", name: "Lobby", state: "failed", reasonCode: "MOVE_HOST_ERROR", reason: "EACCES: permission denied" }),
+            item({ id: "s4", name: "Hub", state: "failed", reasonCode: "SOMETHING_NEW", reason: "A new kind of failure" }),
+            item({ kind: "backup", id: "b1", name: "old.tar.gz", projectKey: null, state: "skipped", reasonCode: "BACKUP_CHANGED", reason: "changed" }),
+          ],
+        }),
+      },
+    });
+    render(<EmptyHostRun hostId={BERLIN} />);
+    await waitFor(() => expect(screen.getAllByTestId("empty-item")).toHaveLength(5));
+    const [survival, creative, lobby, hub, backup] = screen.getAllByTestId("empty-item");
+    expect(within(survival).getByText("Port 25570 is taken on the target.")).toBeTruthy();
+    expect(within(survival).queryByText("port clash")).toBeNull();
+    expect(within(creative).getByText("The copy on the target is not the same as the source.")).toBeTruthy();
+    expect(within(creative).queryByText(/digest mismatch/)).toBeNull();
+    expect(within(lobby).getByText("A host reported an error.")).toBeTruthy();
+    expect(within(lobby).getByText("Details: EACCES: permission denied")).toBeTruthy();
+    expect(within(hub).getByText("A new kind of failure")).toBeTruthy();
+    expect(within(backup).getByText("The backup changed while it was copied.")).toBeTruthy();
+  });
+
+  it("lists what the confirmation could not confirm yet, and keeps offering it", async () => {
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({
+      status: 200,
+      body: {
+        run: run({
+          state: "done",
+          canStop: false,
+          canConfirm: true,
+          items: [
+            item({ id: "s1", name: "Survival", state: "moved", left: "source" }),
+            item({ id: "s2", name: "Creative", state: "moved", left: "source", confirmBlocked: { code: "CLEANUP_PENDING", detail: null } }),
+            item({ id: "s3", name: "Lobby", state: "moved", left: "source", confirmBlocked: { code: "HOST_UNREACHABLE", detail: null } }),
+            item({ id: "s4", name: "Hub", state: "moved", left: "source", confirmBlocked: { code: "CONFIRM_FAILED", detail: "EBUSY: resource busy" } }),
+          ],
+        }),
+      },
+    });
+    render(<EmptyHostRun hostId={BERLIN} />);
+    await waitFor(() => expect(screen.getAllByTestId("empty-item")).toHaveLength(4));
+    const [survival, creative, lobby, hub] = screen.getAllByTestId("empty-item");
+    expect(within(survival).queryByText(/Not confirmed yet/)).toBeNull();
+    expect(within(creative).getByText("Not confirmed yet: a cleanup of its move still waits for a host.")).toBeTruthy();
+    expect(within(lobby).getByText("Not confirmed yet: the host with its copy cannot be reached.")).toBeTruthy();
+    expect(within(hub).getByText("Not confirmed yet: deleting its copy failed.")).toBeTruthy();
+    expect(within(hub).getByText("Details: EBUSY: resource busy")).toBeTruthy();
+    expect(screen.getByText("Not everything could be confirmed yet (3): see the list.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Confirm and delete the copies on berlin" })).toBeTruthy();
+  });
+
+  it("does not hide a confirmed run while some of it could not be confirmed", async () => {
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({
+      status: 200,
+      body: {
+        run: run({
+          state: "confirmed",
+          canStop: false,
+          canConfirm: true,
+          items: [
+            item({ id: "s1", name: "Survival", state: "moved", left: "source" }),
+            item({ id: "s2", name: "Creative", state: "moved", left: "source", confirmBlocked: { code: "HOST_UNREACHABLE", detail: null } }),
+          ],
+        }),
+      },
+    });
+    render(<EmptyHostRun hostId={BERLIN} />);
+    await waitFor(() => expect(screen.getByTestId("empty-run")).toBeTruthy());
+    expect(screen.getByText("Not confirmed yet: the host with its copy cannot be reached.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Confirm and delete the copies on berlin" })).toBeTruthy();
+  });
+
+  it("says in the confirmation that the newer data on the target of the servers that went back is deleted", async () => {
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({
+      status: 200,
+      body: {
+        run: run({
+          state: "done",
+          canStop: false,
+          canConfirm: true,
+          items: [
+            item({ id: "s1", name: "Survival", state: "moved", left: "source" }),
+            item({ id: "s2", name: "Creative", state: "failed", reasonCode: "MOVE_NOT_READY", left: "target" }),
+            item({ id: "s3", name: "Lobby", state: "failed", reasonCode: "MOVE_NOT_READY", left: "target" }),
+          ],
+        }),
+      },
+    });
+    render(<EmptyHostRun hostId={BERLIN} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confirm and delete what the run left" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and delete what the run left" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Delete what the run left?")).toBeTruthy();
+    expect(
+      within(dialog).getByText("The copies the run left on berlin are deleted for good. What was moved stays on This machine."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "2 servers went back to berlin. Their newer data on This machine is deleted for good, with everything that happened there since their move:",
+      ),
+    ).toBeTruthy();
+    const names = within(dialog).getAllByRole("listitem").map((li) => li.textContent);
+    expect(names).toEqual(["Creative", "Lobby"]);
+  });
+
+  it("names the one server that went back, and says nothing of copies on the emptied host when there are none", async () => {
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({
+      status: 200,
+      body: {
+        run: run({
+          state: "done",
+          canStop: false,
+          canConfirm: true,
+          items: [item({ id: "s2", name: "Creative", state: "failed", reasonCode: "MOVE_NOT_READY", left: "target" })],
+        }),
+      },
+    });
+    render(<EmptyHostRun hostId={BERLIN} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confirm and delete what the run left" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and delete what the run left" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "Creative went back to berlin. Its newer data on This machine is deleted for good, with everything that happened there since its move.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/The copies the run left on berlin/)).toBeNull();
   });
 });
