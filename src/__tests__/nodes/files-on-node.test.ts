@@ -677,21 +677,41 @@ describe("a server created on a node from an uploaded modpack file", () => {
     await until(() => gone(file));
   });
 
-  it("is created when the pack cannot be passed on, and the panel's copy is gone all the same", async () => {
+  it("is not created when the pack cannot be passed on: the record and its folder on the node go again, and the pack is kept to try again", async () => {
     const r = await nodeRunning();
-    const file = await waiting("the pack");
+    const pack = randomBytes(MiB + 5);
+    const file = await waiting(pack);
     // Every try of the pack's piece breaks: the runner gives up on it.
     cuts = Array.from({ length: 10 }, () => ({ method: "GET" as const, index: 0, when: "before" as const }));
-    const warn = console.warn;
-    console.warn = () => {};
+    const identifier = `pack${counter + 1}`;
+    await expect(create(r.nodeId)).rejects.toThrow(/could not be passed to the server's node[\s\S]*try again/i);
+    expect(await ServerModel.countDocuments({ projectKey: "proj", identifier })).toBe(0);
+    await expect(stat(path.join(r.data, "servers", `proj-${identifier}`))).rejects.toThrow();
+    expect(sha(await readFile(file))).toBe(sha(pack));
+    expect(bulk.transferCount(r.nodeId)).toBe(0);
+
+    // Tried again, with the same file.
+    cuts = [];
+    const server = await create(r.nodeId);
+    const onNode = path.join(r.data, "servers", `proj-${server.identifier}`, "pack.mrpack");
+    expect(sha(await readFile(onNode))).toBe(sha(pack));
+    await until(() => gone(file));
+  });
+
+  it("takes a slot kept for the panel's own work while users hold all of theirs", async () => {
+    const r = await nodeRunning();
+    const pack = randomBytes(MiB);
+    await waiting(pack);
+    const held = Array.from({ length: transfer.USER_TRANSFERS_PER_NODE }, () =>
+      transfer.sendToNode(r.nodeId, new Uint8Array([1]), { kind: "user-upload" }),
+    );
     try {
       const server = await create(r.nodeId);
-      expect(await ServerModel.countDocuments({ _id: server._id })).toBe(1);
-      await expect(stat(path.join(r.data, "servers", `proj-${server.identifier}`, "pack.mrpack"))).rejects.toThrow();
+      const onNode = path.join(r.data, "servers", `proj-${server.identifier}`, "pack.mrpack");
+      expect(sha(await readFile(onNode))).toBe(sha(pack));
     } finally {
-      console.warn = warn;
+      for (const one of held) one.close();
     }
-    await until(() => gone(file));
   });
 });
 
