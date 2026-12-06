@@ -926,4 +926,13 @@ describe("the middleware", () => {
     expect(matcher.test("/api/nodes/install.sh")).toBe(false);
     expect(matcher.test("/api/runner/session/challenge")).toBe(false);
   });
+
+  it("leaves out the favicon's exact path only", async () => {
+    const { config } = await import("@/middleware");
+    const matcher = new RegExp(`^${config.matcher[0]}$`);
+    for (const path of ["/faviconXico", "/favicon.ico/x", "/favicon.icon"]) {
+      expect(matcher.test(path), path).toBe(true);
+    }
+    expect(matcher.test("/favicon.ico")).toBe(false);
+  });
 });

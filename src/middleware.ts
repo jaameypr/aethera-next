@@ -189,6 +189,6 @@ export async function middleware(request: NextRequest) {
 // The install script is left out by its exact path, nothing below or beside it.
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|public/|api/runner/|api/nodes/install\\.sh$).*)",
+    "/((?!_next/static|_next/image|favicon\\.ico$|public/|api/runner/|api/nodes/install\\.sh$).*)",
   ],
 };
