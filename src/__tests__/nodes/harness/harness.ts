@@ -218,6 +218,12 @@ export function buildRunnerImage(log: (line: string) => void = console.log): str
   return pinned;
 }
 
+/** The network and the registry only: for stand-ins that need no node (vm.ts). */
+export function upRegistry(): void {
+  network();
+  registry();
+}
+
 /** Brings up whatever of the harness is missing. */
 export function up(log: (line: string) => void = console.log): Harness {
   network();
@@ -362,13 +368,21 @@ export function status(): Record<string, boolean> {
 
 /** Removes everything the harness made, its images too. Images it pulled stay (docker:dind, registry:2, debian, ubuntu). */
 export function down(log: (line: string) => void = console.log): void {
-  for (const name of [NODE1.name, REGISTRY.name, "nodes-test-debian", "nodes-test-ubuntu"]) {
+  // The machines of a move of the panel (vm.ts) too.
+  for (const name of [NODE1.name, REGISTRY.name, "nodes-test-debian", "nodes-test-ubuntu", "nodes-test-vm-old", "nodes-test-vm-new"]) {
     if (exists("container", name)) {
       log(`Removing ${name}`);
       docker(["rm", "-f", name]);
     }
   }
-  for (const volume of [NODE1.volume, REGISTRY.volume, "nodes-test-ubuntu-docker", "nodes-test-ubuntu-docker-containerd"]) {
+  for (const volume of [
+    NODE1.volume,
+    REGISTRY.volume,
+    "nodes-test-ubuntu-docker",
+    "nodes-test-ubuntu-docker-containerd",
+    "nodes-test-vm-old-docker",
+    "nodes-test-vm-new-docker",
+  ]) {
     if (exists("volume", volume)) docker(["volume", "rm", volume]);
   }
   for (const image of docker(["images", "--format", "{{.Repository}}", "nodes-test-*"]).out.split("\n")) {
