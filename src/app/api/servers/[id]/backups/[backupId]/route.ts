@@ -57,7 +57,7 @@ export const POST = withAuth(async (_req: NextRequest, { session, params }) => {
     await assertServerPermission(server, session.userId, "server.backups");
     await assertBackupBelongsToServer(params.backupId, params.id);
 
-    await restoreBackup(params.backupId, params.id);
+    await restoreBackup(params.backupId, params.id, session.userId);
     return Response.json({ success: true });
   } catch (error) {
     return errorResponse(error);

@@ -31,7 +31,7 @@ import { isOnline } from "@/lib/nodes/presence";
 import { isRemovedNode } from "@/lib/nodes/node.service";
 import { archivePurpose } from "@/lib/nodes/remote-host";
 import { assertTransferRoom } from "@/lib/nodes/transfer";
-import { copyForRestore, needsCopy, restoreSource } from "@/lib/services/backup-copy";
+import { copyForRestore, holdRestoreCopy, needsCopy, restoreSource } from "@/lib/services/backup-copy";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 
 // The archives are on a host: in its backup directory, made from and unpacked
@@ -105,12 +105,27 @@ async function restoreInto(
   backup: IBackup,
   serverId: string,
   components?: BackupComponent[],
+  userId?: string,
 ): Promise<IServer> {
   const found = await ServerModel.findById(serverId).select("host").lean();
   if (!found) throw new Error("Server not found");
   assertHostReachable(found);
   const source = restoreSource(backup, found);
 
+  // A user copies one backup at a time (backup-copy).
+  const copyDone = needsCopy(source, found) && userId ? holdRestoreCopy(userId) : () => {};
+  try {
+    return await restoreClaimed(source, serverId, components);
+  } finally {
+    copyDone();
+  }
+}
+
+async function restoreClaimed(
+  source: ReturnType<typeof restoreSource>,
+  serverId: string,
+  components?: BackupComponent[],
+): Promise<IServer> {
   const server = await claimRestore(serverId);
   // Whether the restore was sent to the server's host: from then on, it may write into its folder.
   let sent = false;
@@ -282,13 +297,14 @@ export async function reportBackupsOutsideFolder(): Promise<void> {
 export async function restoreBackup(
   backupId: string,
   serverId: string,
+  userId?: string,
 ): Promise<void> {
   await connectDB();
 
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
 
-  const server = await restoreInto(backup, serverId);
+  const server = await restoreInto(backup, serverId, undefined, userId);
 
   await logAction(server.projectKey, "BACKUP_RESTORED", backup.createdBy.toString(), {
     backupId,

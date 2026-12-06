@@ -3,6 +3,30 @@ import "server-only";
 import { restoreCopyLocation } from "@/host/paths";
 import type { TransferFor } from "@/host/types";
 import { backupPlaces, hostFor, isLocalHost, readablePlace, type BackupPlace, type BackupRecordPlaces } from "@/lib/hosts";
+import { HttpError } from "@/lib/api/errors";
+
+export const ONE_COPY_PER_USER =
+  "You have a backup being copied for a restore already. Wait until it has been copied, then restore this one.";
+
+declare global {
+  var aetheraRestoreCopies: Map<string, symbol> | undefined;
+}
+
+/**
+ * Holds the one restore copy a user may have under way, whichever hosts and
+ * servers it is between: a copy takes a node's panel slots and its disk for
+ * a long while. Refused (429) while the user has one. The function returned
+ * gives it back (more than once is no harm).
+ */
+export function holdRestoreCopy(userId: string): () => void {
+  const held = (globalThis.aetheraRestoreCopies ??= new Map());
+  if (held.has(userId)) throw new HttpError(429, ONE_COPY_PER_USER);
+  const token = Symbol(userId);
+  held.set(userId, token);
+  return () => {
+    if (held.get(userId) === token) held.delete(userId);
+  };
+}
 
 /**
  * An archive is unpacked on the host of the server it is restored into. One

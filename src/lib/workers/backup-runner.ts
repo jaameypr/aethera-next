@@ -66,6 +66,7 @@ export async function dispatchBackupJob(
   jobId: string,
   type: AsyncJobType,
   workerPayload: Record<string, unknown>,
+  options: JobOptions = {},
 ): Promise<void> {
   await connectDB();
 
@@ -80,13 +81,32 @@ export async function dispatchBackupJob(
   await AsyncJobModel.findByIdAndUpdate(jobId, { $set: update });
 
   // Not awaited: whoever asked gets an answer while the job runs.
-  void runJob(jobId, type, workerPayload);
+  void runJob(jobId, type, workerPayload, options);
+}
+
+export interface JobOptions {
+  /** Called once a restore's copy has ended (copied or not), or the job without one. */
+  copyDone?: () => void;
 }
 
 async function runJob(
   jobId: string,
   type: AsyncJobType,
   workerPayload: Record<string, unknown>,
+  options: JobOptions = {},
+): Promise<void> {
+  try {
+    await runJobOnce(jobId, type, workerPayload, options);
+  } finally {
+    options.copyDone?.();
+  }
+}
+
+async function runJobOnce(
+  jobId: string,
+  type: AsyncJobType,
+  workerPayload: Record<string, unknown>,
+  options: JobOptions,
 ): Promise<void> {
   let failure: string | null = null;
   // Whether a restore was sent to its host: from then on, it may write into the server's folder.
@@ -125,9 +145,14 @@ async function runJob(
     let result: BackupJobResult;
     if (type === "backup:restore" && from) {
       // The first half of the way is the copy, the second the restore.
-      const copy = await copyForRestore(from as BackupPlace, targetId, (percent) =>
-        progress({ percent: Math.floor(percent / 2), message: COPYING }),
-      );
+      let copy;
+      try {
+        copy = await copyForRestore(from as BackupPlace, targetId, (percent) =>
+          progress({ percent: Math.floor(percent / 2), message: COPYING }),
+        );
+      } finally {
+        options.copyDone?.();
+      }
       try {
         restoreSent = true;
         result = await host.backups.runJob({ type, ...fields, location: copy.location } as BackupJob, {

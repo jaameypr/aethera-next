@@ -766,6 +766,46 @@ describe("a restore with a node", () => {
     expect(await filesIn(path.join(panelBackups, "restores"))).toEqual([]);
   }, 60_000);
 
+  it("copies one backup at a time for a user, across nodes and servers: a second is refused until the first is copied", async () => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    let asked = 0;
+    const r = await nodeRunning("node-a", (host) => ({
+      ...host,
+      backups: {
+        ...host.backups,
+        open: async (...args: Parameters<Host["backups"]["open"]>) => {
+          asked++;
+          await opened;
+          return host.backups.open(...args);
+        },
+      },
+    }));
+    const onNode = await serverRecord(r, { "world/level.dat": "from the node" });
+    const first = await serverRecord(null, { "world/level.dat": "a" });
+    const second = await serverRecord(null, { "world/level.dat": "b" });
+    const third = await serverRecord(null, { "world/level.dat": "c" });
+    const backup = (await madeBackup(onNode.id))._id.toString();
+
+    const copying = await strategy.restoreBackupViaWorker(backup, first.id, ["world"], OWNER);
+    await until(() => asked === 1);
+
+    await expect(strategy.restoreBackupViaWorker(backup, second.id, ["world"], OWNER)).rejects.toMatchObject({
+      statusCode: 429,
+      message: expect.stringMatching(/being copied for a restore already/),
+    });
+    // Nothing was claimed or queued for it.
+    expect((await ServerModel.findById(second.id).lean())?.restoringSince).toBeFalsy();
+    expect(await AsyncJobModel.countDocuments({ "payload.serverId": second.id })).toBe(0);
+    // Another user is not held back.
+    const other = await strategy.restoreBackupViaWorker(backup, third.id, ["world"], new mongoose.Types.ObjectId().toString());
+
+    open();
+    expect((await jobEnded(copying._id.toString())).status).toBe("done");
+    expect((await jobEnded(other._id.toString())).status).toBe("done");
+    expect((await restored(backup, second.id)).status).toBe("done");
+  }, 60_000);
+
   it("restores a backup of the panel's machine into a server on a node", async () => {
     const r = await nodeRunning();
     const local = await serverRecord(null, { "world/level.dat": "from the panel" });

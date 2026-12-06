@@ -24,7 +24,7 @@ import { dispatchBackupJob } from "@/lib/workers/backup-runner";
 import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
-import { needsCopy, readInOrder, restoreSource } from "@/lib/services/backup-copy";
+import { holdRestoreCopy, needsCopy, readInOrder, restoreSource } from "@/lib/services/backup-copy";
 import { isInsideDir } from "@/lib/utils/backup-paths";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
@@ -589,32 +589,49 @@ export async function restoreBackupViaWorker(
   // there first, in the job. Neither host may be away.
   assertHostReachable(found);
   const source = restoreSource(backup, found);
-  const where = needsCopy(source, found) ? { from: source } : { location: source.location };
+  const copied = needsCopy(source, found);
+  const where = copied ? { from: source } : { location: source.location };
+
+  // A user copies one backup at a time; given back once it is copied.
+  const copyDone = copied ? holdRestoreCopy(actorId) : () => {};
 
   // Nothing starts the server until the job has ended; the runner gives the
   // claim back (see backup-runner).
-  const server = await claimRestore(serverId);
+  let server;
   let job;
   try {
-    job = await AsyncJobModel.create({
-      type: "backup:restore",
-      status: "pending",
-      progress: 0,
-      message: "Queued",
-      payload: { backupId, serverId, components, actorId },
-    });
+    server = await claimRestore(serverId);
+    try {
+      job = await AsyncJobModel.create({
+        type: "backup:restore",
+        status: "pending",
+        progress: 0,
+        message: "Queued",
+        payload: { backupId, serverId, components, actorId },
+      });
+    } catch (err) {
+      await releaseRestore(serverId);
+      throw err;
+    }
   } catch (err) {
-    await releaseRestore(serverId);
+    copyDone();
     throw err;
   }
 
-  dispatchBackupJob(job._id.toString(), "backup:restore", {
-    server: serverRef(server),
-    ...where,
-    components,
-    ...(server.host ? { host: server.host } : {}),
-  }).catch((err) => {
-    console.error(`[backup-strategy] Failed to dispatch backup:restore job ${job._id}:`, err);
+  const jobId = job._id.toString();
+  dispatchBackupJob(
+    jobId,
+    "backup:restore",
+    {
+      server: serverRef(server),
+      ...where,
+      components,
+      ...(server.host ? { host: server.host } : {}),
+    },
+    { copyDone },
+  ).catch((err) => {
+    console.error(`[backup-strategy] Failed to dispatch backup:restore job ${jobId}:`, err);
+    copyDone();
     void releaseRestore(serverId).catch(() => {});
   });
 
