@@ -38,7 +38,7 @@ import {
   isImageReference,
   parseAllowedImages,
 } from "@/host/rules/images";
-import { assertBackupsHere, assertHostReachable, isHostReachable, NOT_ON_NODE_YET } from "@/lib/nodes/server-guards";
+import { assertBackupsHere, assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
@@ -247,10 +247,6 @@ export async function createServer(
   const host = await placementFor(projectKey, data.host);
   const { host: _asked, ...rest } = data;
   data = host ? { ...rest, host } : rest;
-  // A modpack file uploaded to the panel goes to a node with stage 4.
-  if (host && data.packReference?.mrpackUploadId) {
-    throw new HttpError(409, "An uploaded modpack file cannot go to a server on a node yet", NOT_ON_NODE_YET);
-  }
 
   // Whatever the page checked before: the identifier is one the wizard
   // allows, and no other server of the host has, or may have, the folder and
@@ -312,17 +308,21 @@ export async function createServer(
   // The id is what the sender says it is: the store takes nothing but the id
   // of an upload.
   if (data.packReference?.mrpackUploadId) {
+    const uploadId = data.packReference.mrpackUploadId;
+    const packs = panelStore().packs;
+    let opened = false;
     try {
-      const uploadId = data.packReference.mrpackUploadId;
-      const packs = panelStore().packs;
-      // Streamed from the panel's store into the server's folder.
-      // Only a pack the creating user uploaded.
+      // Streamed from the panel's store into the server's folder (on a node:
+      // in checked pieces). Only a pack the creating user uploaded.
       const pack = await packs.open(uploadId, actorId);
       if (!pack) throw new Error(`No uploaded .mrpack file with the id ${uploadId}`);
+      opened = true;
       await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack);
-      await packs.remove(uploadId, actorId).catch(() => {});
     } catch (err) {
       console.warn("[createServer] Could not copy .mrpack file:", err);
+    } finally {
+      // The panel's copy waited for this server only: it goes, passed on or not.
+      if (opened) await packs.remove(uploadId, actorId).catch(() => {});
     }
   }
 

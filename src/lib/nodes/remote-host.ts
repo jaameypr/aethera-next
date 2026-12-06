@@ -1,12 +1,16 @@
 import "server-only";
 
+import { posix } from "node:path";
 import { HostError, type HostErrorCode } from "@/host/errors";
-import { orderTimeoutMs, type OrderType } from "@/host/protocol/messages";
+import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
+import { orderTimeoutMs, TRANSFER_MAX_BYTES, type OrderType } from "@/host/protocol/messages";
 import type {
+  AddonFile,
   ContainerInspection,
   ContainerMetrics,
   ContainerSummary,
   DeployedContainer,
+  FileNode,
   FoundTextFile,
   Host,
   HostCapacity,
@@ -22,6 +26,7 @@ import { onNodeEvent } from "./node-events";
 import { OrderError, sendOrder } from "./outbox";
 import { isOnline } from "./presence";
 import { closeStream, openStream, streamCount } from "./streams";
+import { receiveFromNode, sendToNode } from "./transfer";
 
 /**
  * A node as a host: the same interface as the local host, each call carried
@@ -30,8 +35,11 @@ import { closeStream, openStream, streamCount } from "./streams";
  *
  * A node that is not there (offline, revoked, gone) fails every call at once
  * with HOST_UNREACHABLE: nothing waits for it, and nothing is decided about
- * its servers from it. What a node does not do yet (the file manager,
- * add-ons, backups: later stages) is refused with a message that says so.
+ * its servers from it. What a node does not do yet (backups: a later
+ * stage) is refused with a message that says so.
+ *
+ * Files that are uploaded or downloaded move as a transfer (transfer.ts):
+ * the order names it, and the runner fetches or sends its pieces.
  */
 
 export const NODE_UNREACHABLE_MESSAGE = "The node this server is on cannot be reached right now";
@@ -48,6 +56,13 @@ const HOST_CODES = new Set<HostErrorCode>([
   "TOO_LARGE",
   "REFUSED",
 ]);
+
+/**
+ * A text the file manager writes goes in its order up to this many characters
+ * of JSON; a longer one (a large file, or one whose every character JSON
+ * escapes) moves as a transfer.
+ */
+const INLINE_TEXT_MAX_CHARS = 4 * 1024 * 1024;
 
 /** Orders that never reached a runner that answers: the node cannot be asked. */
 const UNREACHABLE = new Set(["TIMEOUT", "NOT_ACTIVE", "DROPPED", "UNREACHABLE", "INVALID_NODE"]);
@@ -77,7 +92,18 @@ function fromOrder(err: unknown): Error {
   if (err.code === "BUSY") return new HostError("HOST_UNREACHABLE", "The node has too many orders waiting");
   const message = err.detail ?? err.message;
   if (HOST_CODES.has(err.code as HostErrorCode)) return new HostError(err.code as HostErrorCode, message);
+  // A text the node's host wrote for the user: shown as the panel's own host's would be.
+  if (err.code === "HOST_MESSAGE") return new Error(message);
   return new NodeError(err.code, message);
+}
+
+/**
+ * The name a download of `relative` gets, as the local host names it: the
+ * last part of the path, or the server's for its whole folder.
+ */
+function downloadName(relative: string, server: ServerRef): string {
+  const name = posix.basename(posix.normalize(relative.replace(/\\/g, "/")));
+  return name && name !== "." && name !== ".." && name !== "/" ? name : server.identifier;
 }
 
 export function createRemoteHost(nodeId: string): Host {
@@ -91,6 +117,54 @@ export function createRemoteHost(nodeId: string): Host {
   }
 
   const ref = (server: ServerRef) => ({ id: server.id, projectKey: server.projectKey, identifier: server.identifier });
+
+  /** An order that has the node fetch `source`; the transfer is closed once it is answered. */
+  async function sending<T>(
+    type: OrderType,
+    args: Record<string, unknown>,
+    source: Uint8Array | ReadableStream<Uint8Array>,
+  ): Promise<T> {
+    if (!isOnline(nodeId)) {
+      if (!(source instanceof Uint8Array)) await source.cancel().catch(() => {});
+      throw unreachable();
+    }
+    const outgoing = sendToNode(nodeId, source);
+    try {
+      return await call<T>(type, {
+        ...args,
+        transfer: outgoing.id,
+        ...(outgoing.size !== null ? { size: outgoing.size } : {}),
+      });
+    } finally {
+      outgoing.close();
+    }
+  }
+
+  /**
+   * An order that has the node send something: what arrives, as a stream,
+   * once its first piece did, with the size the node said. A failure of the
+   * order before that is the call's; one after it is the stream's.
+   */
+  async function receiving(
+    type: OrderType,
+    args: Record<string, unknown>,
+  ): Promise<{ stream: ReadableStream<Uint8Array>; size: number | null }> {
+    if (!isOnline(nodeId)) throw unreachable();
+    const incoming = receiveFromNode(nodeId, { maxBytes: TRANSFER_MAX_BYTES });
+    const order = call<void>(type, { ...args, transfer: incoming.id });
+    order.then(
+      // All of it arrived before the runner answered: nothing more will come.
+      () => incoming.close(),
+      (err: Error) => incoming.fail(err),
+    );
+    try {
+      const { size } = await Promise.race([incoming.started, order.then(() => incoming.started)]);
+      return { stream: incoming.stream, size };
+    } catch (err) {
+      incoming.close();
+      throw err;
+    }
+  }
 
   /** A stream the runner pushes, opened by `type` and stopped with stream.stop. */
   async function follow(
@@ -162,20 +236,39 @@ export function createRemoteHost(nodeId: string): Host {
     serverDir: {
       ensure: (server) => call<void>("serverDir.ensure", { server: ref(server) }),
       size: (server) => call<number>("serverDir.size", { server: ref(server) }),
-      remove: async () => notYet(),
+      remove: (server) => call<void>("serverDir.remove", { server: ref(server) }),
       locate: async () => notYet(),
     },
 
     files: {
-      tree: async () => notYet(),
-      read: async () => notYet(),
-      write: async () => notYet(),
-      remove: async () => notYet(),
-      upload: async () => notYet(),
-      uploadStream: async () => notYet(),
-      move: async () => notYet(),
-      download: async () => notYet(),
-      downloadZip: async () => notYet(),
+      tree: (server) => call<FileNode[]>("files.tree", { server: ref(server) }),
+      read: (server, path) => call<{ content: string; size: number }>("files.read", { server: ref(server), path }),
+      write: async (server, path, content) => {
+        // Checked before anything is sent, as the local host does.
+        if (typeof content !== "string") throw new TypeError("File content must be text");
+        if (JSON.stringify(content).length <= INLINE_TEXT_MAX_CHARS) {
+          return call<void>("files.write", { server: ref(server), path, content });
+        }
+        const bytes = new TextEncoder().encode(content);
+        if (bytes.byteLength > TEXT_FILE_MAX_BYTES) throw new RangeError("File content is larger than a text file may be");
+        await sending<void>("files.upload", { server: ref(server), path }, bytes);
+      },
+      remove: (server, path) => call<void>("files.remove", { server: ref(server), path }),
+      upload: (server, path, data) => sending<void>("files.upload", { server: ref(server), path }, data),
+      uploadStream: (server, path, data) => sending<void>("files.upload", { server: ref(server), path }, data),
+      move: (server, from, to) => call<void>("files.move", { server: ref(server), from, to }),
+      download: async (server, path) => {
+        const { stream, size } = await receiving("files.download", { server: ref(server), path });
+        if (size === null) {
+          await stream.cancel().catch(() => {});
+          throw new NodeError("FAILED", "The node did not say how large the file is");
+        }
+        return { stream, filename: downloadName(path, server), size };
+      },
+      downloadZip: async (server, path) => {
+        const { stream } = await receiving("files.downloadZip", { server: ref(server), path });
+        return { stream, filename: `${downloadName(path, server)}.zip` };
+      },
     },
 
     textFiles: {
@@ -207,10 +300,12 @@ export function createRemoteHost(nodeId: string): Host {
     },
 
     addons: {
-      list: async () => notYet(),
-      upload: async () => notYet(),
-      remove: async () => notYet(),
-      setEnabled: async () => notYet(),
+      list: (server, kind) => call<AddonFile[]>("addons.list", { server: ref(server), kind }),
+      upload: (server, kind, filename, data) =>
+        sending<AddonFile>("addons.upload", { server: ref(server), kind, filename }, data),
+      remove: (server, kind, filename) => call<void>("addons.remove", { server: ref(server), kind, filename }),
+      setEnabled: (server, kind, filename, enabled) =>
+        call<void>("addons.setEnabled", { server: ref(server), kind, filename, enabled }),
     },
 
     backups: {

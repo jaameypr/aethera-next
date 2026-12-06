@@ -253,7 +253,10 @@ describe("a node as a host", () => {
     await online(node);
     const host = hosts.hostFor({ host: node.nodeId });
     const ref = { id: new mongoose.Types.ObjectId().toString(), projectKey: PROJECT, identifier: "mc" };
-    await expect(host.files.tree(ref)).rejects.toThrow(/not available for a server on a node yet/);
+    // Files came with stage 4; backups come later.
+    await expect(host.backups.create(ref, { filename: "a.tar.gz", components: ["world"] })).rejects.toThrow(
+      /not available for a server on a node yet/,
+    );
     await expect(host.backups.create(ref, { filename: "a.tar.gz", components: ["world"] })).rejects.toMatchObject({
       code: "REFUSED",
     });
