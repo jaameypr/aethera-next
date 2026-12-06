@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { isPublicKey, publicKeyOf } from "../protocol/keys";
 import { isNodeId, isPanelUrl } from "../protocol/messages";
@@ -70,13 +70,45 @@ export async function loadState(dir: string): Promise<RunnerState | null> {
   return parsed;
 }
 
-/** Written whole or not at all. */
+/**
+ * So that a folder's entries (a rename, a new file) survive a power loss.
+ * A system that cannot sync a folder (Windows) leaves it out.
+ */
+async function syncFolder(dir: string): Promise<void> {
+  let folder;
+  try {
+    folder = await open(dir, "r");
+  } catch {
+    return;
+  }
+  try {
+    await folder.sync();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "EINVAL" && code !== "EPERM" && code !== "EISDIR" && code !== "EBADF") throw err;
+  } finally {
+    await folder.close();
+  }
+}
+
+/**
+ * Written whole or not at all, and on disk before it replaces the state
+ * before it: after a power loss the file holds one or the other, never a
+ * name without its data.
+ */
 export async function saveState(dir: string, state: RunnerState): Promise<void> {
   if (!isState(state)) throw new Error("Not a runner state");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const tmp = path.join(dir, `${STATE_FILE}.${process.pid}.tmp`);
-  await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  const file = await open(tmp, "w", 0o600);
+  try {
+    await file.writeFile(`${JSON.stringify(state, null, 2)}\n`);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
   await rename(tmp, path.join(dir, STATE_FILE));
+  await syncFolder(dir);
 }
 
 /**
@@ -121,9 +153,11 @@ export async function storeKey(dir: string, privateKeyPem: string): Promise<void
   const file = await open(path.join(dir, KEY_FILE), "wx", 0o600);
   try {
     await file.writeFile(privateKeyPem);
+    await file.sync();
   } finally {
     await file.close();
   }
+  await syncFolder(dir);
 }
 
 export function publicKeyOfState(privateKeyPem: string | null): string | null {
