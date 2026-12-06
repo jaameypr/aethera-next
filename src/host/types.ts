@@ -219,7 +219,10 @@ export interface HostServerDir {
   /**
    * Creates the folder of a new server and hands it to the game's user. Never
    * takes over a folder of the older naming: a server's start does that, for
-   * a server that may use it (see LocalHostDeps.olderFolder).
+   * a server that may use it (see LocalHostDeps.olderFolder). A folder that is
+   * there already under the new server's name (a deleted server left it) is
+   * moved aside under a name no server can have, and logged; it is never
+   * used or removed.
    */
   ensure(server: ServerRef): Promise<void>;
   /** Bytes in the folder. 0 if there is none. */
@@ -422,9 +425,15 @@ export interface HostBackups {
    * file anew, every other one is added to its end. `uploadId` is a UUID.
    * TOO_LARGE beyond the size an upload may have (AETHERA_MAX_UPLOAD_BYTES).
    */
-  stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<{ staged: string }>;
-  /** The upload as far as it has arrived, or null if there is none. */
-  stagedUpload(uploadId: string): Promise<{ staged: string; size: number } | null>;
+  stageChunk(
+    uploadId: string,
+    index: number,
+    data: Uint8Array,
+    /** The user it belongs to: another user's piece under the same id is an upload of their own. */
+    owner: string,
+  ): Promise<{ staged: string }>;
+  /** The user's upload as far as it has arrived, or null if there is none. */
+  stagedUpload(uploadId: string, owner: string): Promise<{ staged: string; size: number } | null>;
   /** Stores a whole archive that arrives as one stream, under a name of the host's choosing. */
   stageStream(stream: ReadableStream<Uint8Array>): Promise<{ staged: string }>;
   /**
@@ -504,7 +513,7 @@ export interface PanelStore {
      * One piece of a file. Piece 0 starts the file anew, the others are added
      * to its end. TOO_LARGE beyond the size an upload may have.
      */
-    stageChunk(uploadId: string, index: number, data: Uint8Array): Promise<void>;
+    stageChunk(uploadId: string, index: number, data: Uint8Array, owner: string): Promise<void>;
     /** Removes files older than `maxAgeMs`, finished or not. Says how many. */
     sweepStaged(maxAgeMs: number): Promise<number>;
     /**
@@ -512,12 +521,12 @@ export interface PanelStore {
      * read without reading the rest; null if there is no such upload. Fails
      * for a file that is no .mrpack, and TOO_LARGE for an index over 1 MiB.
      */
-    stagedIndex(uploadId: string): Promise<string | null>;
+    stagedIndex(uploadId: string, owner: string): Promise<string | null>;
     /** Keeps a file that has arrived until a server takes it. */
-    keep(uploadId: string): Promise<void>;
+    keep(uploadId: string, owner: string): Promise<void>;
     /** A kept file as a stream, or null if there is none. */
-    open(uploadId: string): Promise<ReadableStream<Uint8Array> | null>;
+    open(uploadId: string, owner: string): Promise<ReadableStream<Uint8Array> | null>;
     /** Removing what is gone is fine. */
-    remove(uploadId: string): Promise<void>;
+    remove(uploadId: string, owner: string): Promise<void>;
   };
 }

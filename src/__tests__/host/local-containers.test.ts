@@ -620,9 +620,10 @@ describe("the server's folder and the host itself", () => {
     expect(await host.serverDir.size(SERVER)).toBe(4096);
     await host.serverDir.remove(SERVER);
 
-    // A new server's folder never takes over one of the older naming; the
-    // others ask whether the server may use one.
-    expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc");
+    // A new server's folder never takes over one of the older naming, nor one
+    // a deleted server left (moved aside); the others ask whether the server
+    // may use one.
+    expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc", undefined, { newServer: true });
     expect(storage.getServerDirSize).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
     expect(storage.deleteServerDir).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
   });

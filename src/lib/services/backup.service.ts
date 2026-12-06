@@ -53,7 +53,17 @@ export async function assertBackupQuota(server: IServer): Promise<void> {
   ]);
   const usedBytes: number = result[0]?.total ?? 0;
 
-  const estimatedNewBytes = await hostFor(server).serverDir.size(serverRef(server));
+  // Unknown is not small: a folder that cannot be measured refuses the backup.
+  let estimatedNewBytes: number;
+  try {
+    estimatedNewBytes = await hostFor(server).serverDir.size(serverRef(server));
+  } catch (err) {
+    console.warn(`[backups] Could not measure the folder of server ${server._id}:`, err);
+    throw badRequest(
+      "The server's folder could not be measured, so its backup quota cannot be checked. " +
+        "No backup was made.",
+    );
+  }
 
   if (usedBytes + estimatedNewBytes > limitBytes) {
     const usedGb = (usedBytes / 1024 ** 3).toFixed(2);

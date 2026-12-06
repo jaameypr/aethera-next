@@ -327,6 +327,27 @@ describe("many checks at once", () => {
   });
 });
 
+describe("two copies of the host in one process", () => {
+  it("probe one after the other all the same", async () => {
+    // Next.js can bundle the host code into several server chunks; each copy
+    // builds a host of its own. Their probes must still not overlap.
+    const first = setup();
+    const second = setup();
+    const started = deferred();
+    first.probe.start.mockImplementationOnce(() => started.promise);
+
+    const one = first.host.ports.check(27001);
+    await vi.waitFor(() => expect(first.docker.createContainer).toHaveBeenCalledTimes(1));
+    const two = second.host.ports.check(27001);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(second.docker.createContainer).not.toHaveBeenCalled();
+    started.resolve();
+    await Promise.all([one, two]);
+    expect(second.docker.createContainer).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a Docker that does not answer", () => {
   it("gives the port check an answer after five seconds: unknown", async () => {
     vi.useFakeTimers();

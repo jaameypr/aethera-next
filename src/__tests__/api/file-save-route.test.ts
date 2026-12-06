@@ -88,6 +88,33 @@ async function save(body: unknown) {
 
 const onDisk = () => readFile(path.join(folder, "server.properties"), "utf8");
 
+describe("opening what is not there", () => {
+  it("answers 404 for a missing file, naming it inside the server's folder only", async () => {
+    const route = await import("@/app/api/servers/[id]/files/[...path]/route");
+
+    const res = await route.GET(
+      new NextRequest(`http://localhost/api/servers/${serverId}/files/nothing/here.txt`),
+      { id: serverId, path: ["nothing", "here.txt"] } as unknown as never,
+    );
+
+    expect(res.status).toBe(404);
+    const { error } = (await res.json()) as { error: string };
+    expect(error).toContain("nothing/here.txt");
+    expect(error).not.toContain(root);
+  });
+
+  it("answers 400 for a server id that is no id", async () => {
+    const route = await import("@/app/api/servers/[id]/files/[...path]/route");
+
+    const res = await route.GET(
+      new NextRequest("http://localhost/api/servers/not-an-id/files/x.txt"),
+      { id: "not-an-id", path: ["x.txt"] } as unknown as never,
+    );
+
+    expect(res.status).toBe(400);
+  });
+});
+
 describe("opening a file", () => {
   it("answers 413 for a file larger than the editor takes, so the page can offer the download", async () => {
     const { TEXT_FILE_MAX_BYTES } = await import("@/host/limits");

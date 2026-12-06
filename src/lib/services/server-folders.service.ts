@@ -21,8 +21,9 @@ import type { ServerRef } from "@/host/types";
 
 export const IDENTIFIER_TAKEN = "IDENTIFIER_TAKEN";
 
-/** What the wizard allows for an identifier. */
-const IDENTIFIER = /^[a-z0-9-]{1,32}$/;
+/** What the create pages allow for an identifier: what the main wizard always allowed. */
+export const IDENTIFIER_MAX_LENGTH = 40;
+const IDENTIFIER = new RegExp(`^[a-z0-9-]{1,${IDENTIFIER_MAX_LENGTH}}$`);
 
 /**
  * The identifier a server is created with: what was sent, trimmed and in
@@ -33,7 +34,7 @@ export function normaliseIdentifier(value: unknown): string {
   const identifier = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (!IDENTIFIER.test(identifier)) {
     throw badRequest(
-      "The identifier must be 1 to 32 characters: lower-case letters, digits and hyphens",
+      `The identifier must be 1 to ${IDENTIFIER_MAX_LENGTH} characters: lower-case letters, digits and hyphens`,
     );
   }
   return identifier;
@@ -48,6 +49,33 @@ const STORED_FOLDER = { $concat: ["$projectKey", "-", "$identifier"] };
 function onHost(host: string | null | undefined) {
   // A server without a host is on the local one (null also matches "not set").
   return !host || host === LOCAL_HOST_ID ? { $in: [null, LOCAL_HOST_ID] } : host;
+}
+
+const lockState = globalThis as typeof globalThis & {
+  __aetheraServerNameLocks?: Map<string, Promise<unknown>>;
+};
+const nameLocks = (lockState.__aetheraServerNameLocks ??= new Map());
+
+/**
+ * Runs `work` alone among the creates of servers on one host: the check of
+ * the names, the insert and the new folder happen as one step. The panel is
+ * one process (on globalThis, so copies of this module in several bundles
+ * share it). A guarantee in the database itself is for a later stage.
+ */
+export async function withServerNamesLock<T>(
+  host: string | null | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  const key = host || LOCAL_HOST_ID;
+  const before = nameLocks.get(key) ?? Promise.resolve();
+  const result = before.then(work, work);
+  const tail = result.catch(() => {});
+  nameLocks.set(key, tail);
+  try {
+    return await result;
+  } finally {
+    if (nameLocks.get(key) === tail) nameLocks.delete(key);
+  }
 }
 
 /**
@@ -69,10 +97,10 @@ export async function assertServerNamesFree(server: {
     $or: [
       // The same folder and container name.
       { $expr: { $eq: [STORED_FOLDER, folder] } },
-      // A server of the older naming whose folder is named like this one.
-      { identifier: folder },
-      // A server whose folder has this server's identifier as its name.
-      { $expr: { $eq: [STORED_FOLDER, server.identifier] } },
+      // A server of the older naming (made before the change) whose folder
+      // is named like this one. A new server itself never uses such a
+      // folder, so its own identifier being another's folder name is fine.
+      { identifier: folder, ...CREATED_BEFORE_THE_CHANGE },
     ],
   });
   if (other) {
@@ -86,11 +114,23 @@ export async function assertServerNamesFree(server: {
 }
 
 /**
+ * Servers created before this have, or may have, a folder of the older
+ * naming: the first release with project-scoped folders (v0.0.1). A server
+ * created after it never had one. A record without a creation time counts
+ * as older.
+ */
+export const OLDER_NAMING_UNTIL = new Date("2026-06-02T14:04:08Z");
+
+const CREATED_BEFORE_THE_CHANGE = {
+  $or: [{ createdAt: { $lt: OLDER_NAMING_UNTIL } }, { createdAt: null }],
+};
+
+/**
  * Whether a server may use the folder of the older naming, `<identifier>`.
- * Only a server that is stored, and only when no other server of the host
- * could claim that folder: one with the same identifier, or one whose folder
- * has that name. When another could, a warning names both and the folder is
- * left where it is.
+ * Only a stored server created before the naming changed can claim one, and
+ * only when it is the one such server with that identifier on the host and
+ * the folder is no server's current folder. Otherwise a warning names the
+ * servers and the folder is left where it is.
  */
 export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
   if (!mongoose.isValidObjectId(ref.id)) return false;
@@ -101,14 +141,21 @@ export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
     projectKey: ref.projectKey,
     identifier: ref.identifier,
   })
-    .select("host")
-    .lean<{ host?: string | null }>();
+    .select("host createdAt")
+    .lean<{ host?: string | null; createdAt?: Date | null }>();
   if (!own) return false;
+  // Created after the change: it never had such a folder.
+  if (own.createdAt && new Date(own.createdAt) >= OLDER_NAMING_UNTIL) return false;
 
   const other = await ServerModel.findOne({
     _id: { $ne: new mongoose.Types.ObjectId(ref.id) },
     host: onHost(own.host),
-    $or: [{ identifier: ref.identifier }, { $expr: { $eq: [STORED_FOLDER, ref.identifier] } }],
+    $or: [
+      // Another server that may have the same folder of the older naming.
+      { identifier: ref.identifier, ...CREATED_BEFORE_THE_CHANGE },
+      // A server whose current folder has that name.
+      { $expr: { $eq: [STORED_FOLDER, ref.identifier] } },
+    ],
   })
     .select("projectKey identifier")
     .lean<{ projectKey: string; identifier: string }>();
@@ -131,8 +178,10 @@ export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
 export async function reportSharedServerFolders(): Promise<void> {
   await connectDB();
   const servers = await ServerModel.find({})
-    .select("projectKey identifier host")
-    .lean<{ projectKey: string; identifier: string; host?: string | null }[]>();
+    .select("projectKey identifier host createdAt")
+    .lean<
+      { projectKey: string; identifier: string; host?: string | null; createdAt?: Date | null }[]
+    >();
 
   const byName = new Map<string, string[]>();
   const add = (name: string, who: string) => {
@@ -145,8 +194,10 @@ export async function reportSharedServerFolders(): Promise<void> {
     const who = `${server.projectKey}/${server.identifier}`;
     add(`${host}:${folderOf(server)}`, who);
   }
-  // A folder of the older naming counts only where a server's folder has its name.
+  // A folder of the older naming counts only where a server's folder has its
+  // name, and only for a server made before the naming changed.
   for (const server of servers) {
+    if (server.createdAt && new Date(server.createdAt) >= OLDER_NAMING_UNTIL) continue;
     const host = server.host || LOCAL_HOST_ID;
     const name = `${host}:${server.identifier}`;
     if (byName.has(name)) add(name, `${server.projectKey}/${server.identifier}`);

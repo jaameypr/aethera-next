@@ -1,8 +1,8 @@
-import { lstat, mkdir, stat, readdir, rename } from "node:fs/promises";
+import { lstat, mkdir, stat, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
-import { removeInside } from "./contained-file";
+import { removeInside, sizeInside } from "./contained-file";
 
 // ---------------------------------------------------------------------------
 // Base directories (resolved to absolute paths)
@@ -79,14 +79,26 @@ export async function resolveServerDataPath(
 /**
  * Makes sure the server's folder is there and belongs to the game's user. A
  * folder of the older naming that the server may use is renamed to the new
- * name first. Without a check (a new server) nothing is ever renamed.
+ * name first. Without a check nothing of the older naming is used.
+ *
+ * For a new server (`newServer`) a folder that is there already belongs to
+ * no server (one that was deleted left it): it is moved aside, never used,
+ * never removed, and the new server starts with an empty folder.
  */
 export async function ensureServerDir(
   projectKey: string,
   identifier: string,
   mayUseOlder: OlderFolderCheck = never,
+  options: { newServer?: boolean } = {},
 ): Promise<void> {
   const newDir = getServerDataPath(projectKey, identifier);
+  if (options.newServer && (await lstat(newDir).catch(() => null))) {
+    const time = new Date().toISOString().replace(/[:.]/g, "-");
+    // No server's folder can start with a dot.
+    const aside = path.join(path.dirname(newDir), `.orphaned-${path.basename(newDir)}-${time}`);
+    await rename(newDir, aside);
+    console.log(`[storage] ${newDir} belonged to no server and was moved to ${aside}`);
+  }
   const older = await olderFolder(projectKey, identifier, mayUseOlder);
   if (older) {
     await rename(older, newDir);
@@ -114,37 +126,9 @@ export async function getServerDirSize(
   identifier: string,
   mayUseOlder: OlderFolderCheck = never,
 ): Promise<number> {
-  return sumDirSize(await resolveServerDataPath(projectKey, identifier, mayUseOlder));
-}
-
-// ---------------------------------------------------------------------------
-// Internal utilities
-// ---------------------------------------------------------------------------
-
-async function sumDirSize(dir: string): Promise<number> {
-  let total = 0;
-
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return 0;
-  }
-
-  for (const entry of entries) {
-    const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      total += await sumDirSize(fullPath);
-    } else {
-      try {
-        // Of the name itself: a link in a server's folder may point anywhere.
-        const s = await lstat(fullPath);
-        total += s.size;
-      } catch {
-        // file may have been removed between readdir and stat
-      }
-    }
-  }
-
-  return total;
+  // What a server's backups are held to: a folder too deep to measure is
+  // refused, not counted short.
+  return sizeInside(await resolveServerDataPath(projectKey, identifier, mayUseOlder), {
+    strict: true,
+  });
 }

@@ -24,6 +24,7 @@ import {
   deleteBlueprint,
   updateBlueprint,
   initializeBlueprint,
+  assertMayClaimBlueprint,
   type IBlueprint,
 } from "@/lib/services/blueprint.service";
 import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
@@ -73,7 +74,7 @@ export async function createServerAction(data: {
     return { serverId };
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to create server",
+      publicErrorMessage(err, "Failed to create server"),
     );
   }
 }
@@ -97,7 +98,7 @@ export async function startServerAction(data: {
     return result;
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to start server",
+      publicErrorMessage(err, "Failed to start server"),
     );
   }
 }
@@ -115,7 +116,7 @@ export async function stopServerAction(data: {
     revalidateServer(data.serverId, server?.projectKey);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to stop server",
+      publicErrorMessage(err, "Failed to stop server"),
     );
   }
 }
@@ -133,7 +134,7 @@ export async function recreateServerAction(data: {
     revalidateServer(data.serverId, server?.projectKey);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to recreate server",
+      publicErrorMessage(err, "Failed to recreate server"),
     );
   }
 }
@@ -155,7 +156,7 @@ export async function deleteServerAction(data: {
     revalidateServer(data.serverId, server.projectKey);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to delete server",
+      publicErrorMessage(err, "Failed to delete server"),
     );
   }
 }
@@ -174,7 +175,7 @@ export async function updateServerAction(data: {
     revalidateServer(data.serverId, updated.projectKey);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to update server",
+      publicErrorMessage(err, "Failed to update server"),
     );
   }
 }
@@ -196,7 +197,7 @@ export async function sendConsoleCommandAction(data: {
     await sendConsoleCommand(data.serverId, data.command);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to send command",
+      publicErrorMessage(err, "Failed to send command"),
     );
   }
 }
@@ -217,7 +218,7 @@ export async function fetchLogsAction(data: {
     return await fetchLogs(data.serverId, data.lines);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to fetch logs",
+      publicErrorMessage(err, "Failed to fetch logs"),
     );
   }
 }
@@ -256,7 +257,7 @@ export async function grantServerAccessAction(data: {
     revalidateServer(data.serverId, server.projectKey);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to grant access",
+      publicErrorMessage(err, "Failed to grant access"),
     );
   }
 }
@@ -281,7 +282,7 @@ export async function removeServerMemberAction(data: {
     revalidateServer(data.serverId, server.projectKey);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to remove member",
+      publicErrorMessage(err, "Failed to remove member"),
     );
   }
 }
@@ -311,7 +312,7 @@ export async function updateServerAccessAction(data: {
     revalidateServer(data.serverId, server.projectKey);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to update access",
+      publicErrorMessage(err, "Failed to update access"),
     );
   }
 }
@@ -323,6 +324,7 @@ export async function updateServerAccessAction(data: {
 import type { IPackReference } from "@/lib/db/models/server";
 import type { PackSource } from "@/lib/config/server-types";
 import type { ResolvedPackInfo } from "@/lib/services/pack-resolution.service";
+import { publicErrorMessage } from "@/lib/api/errors";
 
 export async function resolvePackAction(data: {
   source: PackSource;
@@ -350,7 +352,7 @@ export async function resolvePackAction(data: {
 
     return { ok: false, error: `Unbekannte Pack-Quelle: ${data.source}` };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : "Unbekannter Fehler beim Auflösen des Packs" };
+    return { ok: false, error: publicErrorMessage(err, "Unbekannter Fehler beim Auflösen des Packs") };
   }
 }
 
@@ -445,7 +447,7 @@ export async function lookupPackModAction(data: {
 
     return { ok: false, error: "Unbekannte Quelle" };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : "Unbekannter Fehler" };
+    return { ok: false, error: publicErrorMessage(err, "Unbekannter Fehler") };
   }
 }
 
@@ -456,16 +458,25 @@ export async function lookupPackModAction(data: {
 export async function checkPortAction(data: {
   projectKey: string;
   port: number;
+  /** On a blueprint's page: the blueprint that is to be claimed. */
+  blueprintId?: string;
 }): Promise<boolean> {
   const session = await requireSession();
-  // Answered only for someone who may create a server in the project.
-  await assertProjectAdmin(data.projectKey, session.userId);
+  // Answered only for someone who may create a server in the project, or
+  // claim the blueprint of it that the page is for. Either way it is the
+  // quick check, which starts nothing on the host.
+  if (data.blueprintId !== undefined) {
+    const blueprint = await assertMayClaimBlueprint(data.blueprintId, session.userId);
+    if (blueprint.projectKey !== data.projectKey) throw new Error("Permission denied");
+  } else {
+    await assertProjectAdmin(data.projectKey, session.userId);
+  }
 
   try {
     return await isPortAvailable(data.port);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to check port",
+      publicErrorMessage(err, "Failed to check port"),
     );
   }
 }
@@ -500,7 +511,7 @@ export async function createBlueprintAction(data: {
     return blueprint;
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to create blueprint",
+      publicErrorMessage(err, "Failed to create blueprint"),
     );
   }
 }
@@ -516,7 +527,7 @@ export async function deleteBlueprintAction(data: {
     revalidatePath(`/projects/${data.projectKey}`);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to delete blueprint",
+      publicErrorMessage(err, "Failed to delete blueprint"),
     );
   }
 }
@@ -540,7 +551,7 @@ export async function updateBlueprintAction(data: {
     revalidatePath(`/projects/${data.projectKey}`);
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to update blueprint",
+      publicErrorMessage(err, "Failed to update blueprint"),
     );
   }
 }
@@ -573,7 +584,7 @@ export async function initializeBlueprintAction(data: {
     return { serverId };
   } catch (err) {
     throw new Error(
-      err instanceof Error ? err.message : "Failed to initialize blueprint",
+      publicErrorMessage(err, "Failed to initialize blueprint"),
     );
   }
 }

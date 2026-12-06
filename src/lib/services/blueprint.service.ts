@@ -1,5 +1,6 @@
 import "server-only";
 
+import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import {
   BlueprintModel,
@@ -108,6 +109,23 @@ export async function updateBlueprint(
   }).lean<IBlueprint>();
 
   return updated!;
+}
+
+/**
+ * The blueprint, if the user may claim it: it is there, not claimed yet, and
+ * the user is a member of its project who is no viewer (as initializeBlueprint
+ * requires). Refused otherwise.
+ */
+export async function assertMayClaimBlueprint(blueprintId: string, userId: string): Promise<IBlueprint> {
+  await connectDB();
+  const blueprint = mongoose.isValidObjectId(blueprintId)
+    ? await BlueprintModel.findById(blueprintId).lean<IBlueprint>()
+    : null;
+  if (!blueprint) throw notFound("Blueprint not found");
+  if (blueprint.status === "claimed") throw new Error("Blueprint is already claimed");
+  const role = await resolveProjectRole(blueprint.projectKey, userId);
+  if (role === "viewer" || !role) throw forbidden();
+  return blueprint;
 }
 
 export async function initializeBlueprint(

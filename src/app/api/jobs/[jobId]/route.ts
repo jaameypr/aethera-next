@@ -2,13 +2,18 @@ import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { errorResponse, notFound } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
+import mongoose from "mongoose";
 import { AsyncJobModel } from "@/lib/db/models/async-job";
+import { canSeeJob } from "@/lib/services/job-access";
 
-export const GET = withAuth(async (_req: NextRequest, { params }) => {
+export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
   try {
     await connectDB();
-    const job = await AsyncJobModel.findById(params.jobId).lean();
-    if (!job) throw notFound("Job not found");
+    const job = mongoose.isValidObjectId(params.jobId)
+      ? await AsyncJobModel.findById(params.jobId).lean()
+      : null;
+    // Someone who may not see the job does not learn that it exists.
+    if (!job || !(await canSeeJob(job, session.userId))) throw notFound("Job not found");
 
     return Response.json({
       jobId: job._id.toString(),

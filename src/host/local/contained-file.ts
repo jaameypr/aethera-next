@@ -1,6 +1,7 @@
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
+import { HostError } from "../errors";
 import { constants, existsSync, type Stats } from "node:fs";
 import {
   lstat,
@@ -56,9 +57,31 @@ const NOCTTY = constants.O_NOCTTY ?? 0;
 
 const PROC_FD = "/proc/self/fd";
 
+export type FileAccessMode = "anchored" | "named" | "refused";
+
+/**
+ * How folders are reached: through open handles on Linux; by name, with the
+ * checks described above, on Windows and macOS (development only). Linux
+ * without /proc/self/fd or the open flags is refused rather than reached by
+ * name: there the panel is in production.
+ */
+export function fileAccessMode(
+  platform: string,
+  hasProcFd: boolean,
+  hasFlags: boolean,
+): FileAccessMode {
+  if (platform === "linux") return hasProcFd && hasFlags ? "anchored" : "refused";
+  return "named";
+}
+
+const MODE = fileAccessMode(
+  process.platform,
+  existsSync(PROC_FD),
+  NOFOLLOW !== 0 && DIRECTORY !== 0,
+);
+
 /** Whether an open folder can be named through its handle (see above). */
-const ANCHORED =
-  process.platform === "linux" && NOFOLLOW !== 0 && DIRECTORY !== 0 && existsSync(PROC_FD);
+const ANCHORED = MODE === "anchored";
 
 function codeOf(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | null)?.code;
@@ -70,12 +93,12 @@ function isMissing(err: unknown): boolean {
 }
 
 /** What the file system says for a name nothing has, without a path of the host in it. */
-export function missingError(segments: readonly string[]): NodeJS.ErrnoException {
-  const err: NodeJS.ErrnoException = new Error(
-    `ENOENT: no such file or directory, '${segments.join("/")}'`,
-  );
-  err.code = "ENOENT";
-  return err;
+/**
+ * What the host says for a name nothing has: NOT_FOUND, with the path inside
+ * the server's folder and no path of the host.
+ */
+export function missingError(segments: readonly string[]): HostError {
+  return new HostError("NOT_FOUND", `ENOENT: no such file or directory, '${segments.join("/")}'`);
 }
 
 /** One part of a path: never a way to somewhere else. */
@@ -261,6 +284,11 @@ async function enterFolder(
   segments: readonly string[],
   options: EnterOptions = {},
 ): Promise<Folder | null> {
+  if (MODE === "refused") {
+    throw new Error(
+      "This Linux system has no /proc/self/fd: the host does not reach a server's files without it",
+    );
+  }
   // The server's folder itself is the panel's to create.
   if (options.create) await mkdir(root, { recursive: true });
   const base = await realRoot(root);
@@ -794,16 +822,22 @@ export async function listInside(
   }
 }
 
-/** The same, with the size and the time of each name. What is gone by then is left out. */
+/**
+ * The same, with the size and the time of each name. What is gone by then is
+ * left out. With `wanted`, only the names it accepts are looked at closely and
+ * listed; it sees each name with what it is by itself, in the folder's order.
+ */
 export async function listDetailedInside(
   root: string,
   segments: readonly string[],
+  wanted?: (entry: ListedEntry) => boolean,
 ): Promise<DetailedEntry[] | null> {
   const folder = await enterFolder(root, segments);
   if (!folder) return null;
   try {
     const detailed: DetailedEntry[] = [];
     for (const entry of await namesIn(folder)) {
+      if (wanted && !wanted(entry)) continue;
       const stats = await lstatOrNull(folder.at(entry.name)).catch(() => null);
       if (!stats) continue;
       const kind = kindOf(stats);
@@ -833,12 +867,20 @@ export interface WalkedEntry {
 export async function* walkInside(
   root: string,
   segments: readonly string[],
+  options: {
+    /** A folder that is there and cannot be read is an error, not left out. */
+    strict?: boolean;
+  } = {},
 ): AsyncGenerator<WalkedEntry> {
   let entries;
   try {
     entries = await listInside(root, segments);
-  } catch {
-    return;
+  } catch (err) {
+    const gone = err instanceof NotAPlainFileError || isMissing(err);
+    if (!options.strict || gone) return;
+    throw new Error(
+      `Could not read ${segments.join("/")}: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
   if (!entries) return;
 
@@ -846,8 +888,94 @@ export async function* walkInside(
     if (entry.kind !== "file" && entry.kind !== "folder") continue;
     const child = [...segments, entry.name];
     yield { segments: child, kind: entry.kind };
-    if (entry.kind === "folder") yield* walkInside(root, child);
+    if (entry.kind === "folder") yield* walkInside(root, child, options);
   }
+}
+
+/**
+ * Bytes of the plain files below `root`, each folder entered through its
+ * handle. A link counts as nothing, and nothing behind it is looked at. 0 if
+ * there is no such folder.
+ */
+export async function sizeInside(
+  root: string,
+  options: {
+    /**
+     * A number something is held to (a server's backup quota): anything that
+     * cannot be measured (a folder that cannot be read, a tree deeper than
+     * MAX_OPEN_DEPTH) makes it fail, instead of being left out. Only a root
+     * that is not there yet is 0. Without it (a number to show), what cannot
+     * be read is left out.
+     */
+    strict?: boolean;
+  } = {},
+): Promise<number> {
+  const strict = options.strict ?? false;
+  let folder: Folder | null;
+  try {
+    folder = await enterFolder(root, []);
+  } catch (err) {
+    if (strict) throw err;
+    return 0;
+  }
+  if (!folder) return 0;
+  try {
+    return await sizeOf(folder, 0, strict);
+  } finally {
+    await folder.close();
+  }
+}
+
+/**
+ * How deep a walk that holds a folder open for each level goes. A tree
+ * deeper than this (none a game makes) would otherwise run the host out of
+ * open files.
+ */
+const MAX_OPEN_DEPTH = 100;
+
+async function sizeOf(folder: Folder, depth: number, strict: boolean): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(folder.self);
+  } catch (err) {
+    if (strict) throw err;
+    return 0;
+  }
+  let total = 0;
+  for (const name of names) {
+    let stats: Stats | null;
+    try {
+      // Gone since the folder was read: counts nothing.
+      stats = await lstatOrNull(folder.at(name));
+    } catch (err) {
+      if (strict) throw err;
+      stats = null;
+    }
+    if (!stats) continue;
+    if (stats.isFile()) {
+      total += stats.size;
+    } else if (stats.isDirectory()) {
+      if (depth >= MAX_OPEN_DEPTH) {
+        if (strict) throw new Error("The folder is nested too deeply to be measured");
+        continue;
+      }
+      let child: Folder | null;
+      try {
+        child = await (ANCHORED ? enterAnchored(folder, name, {}) : enterNamed(folder, name, {}));
+      } catch (err) {
+        // A folder that became a link meanwhile counts nothing, as a link.
+        if (strict && !(err instanceof NotAPlainFileError)) throw err;
+        child = null;
+      }
+      if (!child) continue;
+      try {
+        total += await sizeOf(child, depth + 1, strict);
+      } finally {
+        await child.close();
+      }
+    }
+  }
+  return total;
 }
 
 // ---------------------------------------------------------------------------
@@ -855,7 +983,7 @@ export async function* walkInside(
 // ---------------------------------------------------------------------------
 
 /** Removes `name` from the folder: a link as the link it is, a folder with all that is in it. */
-async function removeIn(folder: Folder, name: string): Promise<boolean> {
+async function removeIn(folder: Folder, name: string, depth = 0): Promise<boolean> {
   const target = folder.at(name);
 
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -868,6 +996,8 @@ async function removeIn(folder: Folder, name: string): Promise<boolean> {
       continue;
     }
 
+    if (depth >= MAX_OPEN_DEPTH) throw new Error("The folder is nested too deeply to be removed here");
+
     // A real folder is emptied through itself, not through a name that may
     // be pointed elsewhere while this goes on.
     const child = ANCHORED
@@ -878,7 +1008,7 @@ async function removeIn(folder: Folder, name: string): Promise<boolean> {
       if (!ANCHORED && (await realpath(child.self)) !== child.self) {
         throw new NotAPlainFileError();
       }
-      for (const entry of await readdir(child.self)) await removeIn(child, entry);
+      for (const entry of await readdir(child.self)) await removeIn(child, entry, depth + 1);
     } finally {
       await child.close();
     }

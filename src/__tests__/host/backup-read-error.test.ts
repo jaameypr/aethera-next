@@ -10,6 +10,9 @@ import { Readable } from "node:stream";
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const open = (async (...args: Parameters<typeof real.open>) => {
+    if (String(args[0]).endsWith("denied.dat")) {
+      throw Object.assign(new Error("EACCES: permission denied, open"), { code: "EACCES", syscall: "open" });
+    }
     const handle = await real.open(...args);
     if (String(args[0]).endsWith("broken.dat")) {
       handle.createReadStream = (() => {
@@ -67,6 +70,23 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await rm(root, { recursive: true, force: true });
+});
+
+describe("a backup the host makes in its own process, of a file it may not open", () => {
+  it("fails with the file named, and leaves no archive", async () => {
+    const dir = path.join(dataDir, "proj-mc", "config");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "denied.dat"), "x");
+
+    try {
+      await expect(
+        host.backups.create(SERVER, { filename: "denied.tar.gz", components: ["config"] }),
+      ).rejects.toThrow("Could not read config/denied.dat: EACCES");
+      expect(await readdir(path.join(backupDir, SERVER.id)).catch(() => [])).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("a backup the host makes in its own process", () => {

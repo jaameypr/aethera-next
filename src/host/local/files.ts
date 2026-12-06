@@ -149,14 +149,23 @@ async function zipFolder(
     await new Promise<void>((resolve, reject) => {
       const done = () => {
         archive.off("error", failed);
+        archive.off("close", gone);
         resolve();
       };
       const failed = (err: Error) => {
         archive.off("entry", done);
+        archive.off("close", gone);
         reject(err);
+      };
+      // The client gave up: the zip is closed, and this waits no longer.
+      const gone = () => {
+        archive.off("entry", done);
+        archive.off("error", failed);
+        reject(new Error("The download was ended"));
       };
       archive.once("entry", done);
       archive.once("error", failed);
+      archive.once("close", gone);
       archive.append(opened.handle.createReadStream(), { name, date: mtime, mode: mode & 0o7777 });
     });
   }

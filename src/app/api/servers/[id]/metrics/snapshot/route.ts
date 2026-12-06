@@ -3,6 +3,7 @@ import { verifyAccessToken } from "@/lib/auth/jwt";
 import { getServer } from "@/lib/services/server.service";
 import { hostFor } from "@/lib/hosts";
 import { canAccessServer } from "@/lib/services/server-access";
+import { errorResponse } from "@/lib/api/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,7 @@ export async function GET(
       ramPct: metrics.memory.percent,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to get metrics";
-    return Response.json({ error: msg }, { status: 500 });
+    // Docker's own message stays in the log (see errorResponse).
+    return errorResponse(err);
   }
 }

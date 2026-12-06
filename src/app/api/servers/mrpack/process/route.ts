@@ -11,7 +11,7 @@ import { describeMrpackIndex } from "@/lib/services/pack-resolution.service";
  * to the new server.
  * Body: { uploadId: string, filename?: string }
  */
-export const POST = withAuth(async (req: NextRequest) => {
+export const POST = withAuth(async (req: NextRequest, { session }) => {
   try {
     const body = await req.json() as { uploadId?: string; filename?: string };
     const { uploadId } = body;
@@ -23,28 +23,20 @@ export const POST = withAuth(async (req: NextRequest) => {
     const packs = panelStore().packs;
     // Only the pack's index is read, from the file on disk: the pack itself
     // is never held in memory.
-    let index: string | null;
-    try {
-      index = await packs.stagedIndex(uploadId);
-    } catch (err) {
-      throw badRequest(err instanceof Error ? err.message : "Ungültige .mrpack-Datei");
-    }
+    // A file that is no .mrpack says so (a plain message); anything else is
+    // answered by the one rule for errors (see errorResponse).
+    const index = await packs.stagedIndex(uploadId, session.userId);
     if (index === null) throw badRequest("Upload-Datei nicht gefunden. Bitte erneut hochladen.");
 
     const info = describeMrpackIndex(index);
 
     // Kept under its id so createServer can find it later
-    await packs.keep(uploadId).catch(() => {});
+    await packs.keep(uploadId, session.userId).catch(() => {});
 
     return Response.json({ ok: true, uploadId, data: info });
   } catch (error) {
     console.error("[mrpack-process] Error:", error);
-    if (error instanceof Error && "statusCode" in error) {
-      return errorResponse(error);
-    }
-    return Response.json(
-      { ok: false, error: error instanceof Error ? error.message : "Unbekannter Fehler" },
-      { status: 400 },
-    );
+    const answer = errorResponse(error);
+    return Response.json({ ok: false, ...(await answer.json()) }, { status: answer.status });
   }
 });

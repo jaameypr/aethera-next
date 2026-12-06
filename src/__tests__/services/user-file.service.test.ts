@@ -51,7 +51,7 @@ async function exists(file: string): Promise<boolean> {
 }
 
 describe("a user's uploads", () => {
-  it("are stored in the upload folder under the identifier and the file's name", async () => {
+  it("are stored in the upload folder under a name the server makes", async () => {
     const before = Date.now();
 
     const doc = await svc.uploadUserFile(
@@ -60,7 +60,8 @@ describe("a user's uploads", () => {
       USER,
     );
 
-    expect(doc.storagePath).toBe(path.join(uploadDir, "my-world-world.zip"));
+    expect(path.dirname(doc.storagePath)).toBe(uploadDir);
+    expect(path.basename(doc.storagePath)).toMatch(/^upload-[0-9a-f-]{36}$/);
     expect(await readFile(doc.storagePath, "utf-8")).toBe("world-bytes");
     expect(doc).toMatchObject({
       identifier: "my-world",

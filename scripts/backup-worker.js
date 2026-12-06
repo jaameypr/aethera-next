@@ -11,6 +11,7 @@
  * Standard input, one JSON document:
  *
  *   { "dirs": { "data": "/abs/run", "backup": "/abs/backup" },
+ *     "progressEveryMs": 30000   (optional: at most one line per this while reading)
  *     "folder": "<the server's folder in the data directory, when it is not
  *                <project>-<identifier> but the older <identifier>>",
  *     "job":  { "type": "backup:create",  "server": { id, projectKey, identifier },
@@ -53,8 +54,29 @@ function say(line) {
   process.stdout.write(JSON.stringify(line) + '\n');
 }
 
+let lastProgress = { percent: 0, message: 'Starting…' };
+let lastProgressAt = Date.now();
+let bytesRead = 0;
+/** At most one line per this many ms while bytes are read (see sawBytes). */
+let progressEveryMs = 30_000;
+
 function setProgress(percent, message) {
+  lastProgress = { percent, message };
+  lastProgressAt = Date.now();
   say({ t: 'progress', percent, message });
+}
+
+/**
+ * Counts bytes read from the server's files or an archive. While bytes keep
+ * coming, a line is said at least every progressEveryMs, so a large file on
+ * a slow disk does not look like a worker that hangs. A worker that reads
+ * nothing says nothing, and whoever started it may end it.
+ */
+function sawBytes(count) {
+  bytesRead += count;
+  if (Date.now() - lastProgressAt < progressEveryMs) return;
+  const base = lastProgress.message.replace(/ \(\d+ MB read\)$/, '');
+  setProgress(lastProgress.percent, `${base} (${Math.floor(bytesRead / 1024 / 1024)} MB read)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -138,7 +160,10 @@ function assertServerRef(server) {
     typeof server !== 'object' ||
     !isPlainName(server.id) ||
     !isPlainName(server.projectKey) ||
-    !isPlainName(server.identifier)
+    !isPlainName(server.identifier) ||
+    // No server's folder starts with a dot (the host's own names do).
+    server.projectKey.startsWith('.') ||
+    server.identifier.startsWith('.')
   ) {
     throw new Error('Not a valid server reference');
   }
@@ -202,8 +227,10 @@ const NOT_PLAIN = "Not a plain file in the server's folder";
 
 // Unknown to Windows, where this only runs for development.
 const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
-// A pipe with a file's name must not hold the worker up.
+// A pipe with a file's name must not hold the worker up, nor a terminal
+// become its own (the same flags as the host's own code).
 const NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
+const NOCTTY = fsConstants.O_NOCTTY ?? 0;
 // Where an open file is, by its handle (Linux).
 const PROC_FD = process.platform === 'linux' && existsSync('/proc/self/fd') ? '/proc/self/fd' : null;
 
@@ -265,8 +292,11 @@ async function* walkInside(root, segments) {
     entries = await readdir(seen.file, { withFileTypes: true });
     // It was read through its name: make sure the name still is that folder.
     if ((await realpath(seen.file)) !== seen.file) return;
-  } catch {
-    return;
+  } catch (err) {
+    // Gone, or a link: left out. A folder that is there and cannot be read
+    // ends the backup.
+    if (isLeftOut(err)) return;
+    throw new Error(`Could not read ${segments.join('/')}: ${err?.message ?? String(err)}`);
   }
 
   for (const entry of entries) {
@@ -320,7 +350,7 @@ async function openInside(root, segments, access) {
     // Not truncated here: it is not known yet to be the file that was checked.
     handle = await fsOpen(
       file,
-      (access === 'read' ? fsConstants.O_RDONLY : fsConstants.O_WRONLY) | NOFOLLOW | NONBLOCK,
+      (access === 'read' ? fsConstants.O_RDONLY : fsConstants.O_WRONLY) | NOFOLLOW | NONBLOCK | NOCTTY,
     );
   } catch (err) {
     if (isMissing(err)) return null;
@@ -401,7 +431,7 @@ async function openForReplaceInside(root, segments) {
         // Only if nothing has the name, and never where a link leads.
         handle = await fsOpen(
           file,
-          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW | NOCTTY,
         );
       } catch (err) {
         // Something took the name in between: look at it again.
@@ -469,8 +499,11 @@ async function addFileToTar(pack, serverDir, segments, onFile) {
   let handle;
   try {
     handle = await openInside(serverDir, segments, 'read');
-  } catch {
-    return 0; // a link, a pipe, or a file that is gone by now
+  } catch (err) {
+    // A link, a pipe, or a file that is gone by now is left out; a file that
+    // is there and cannot be opened ends the backup.
+    if (isLeftOut(err)) return 0;
+    throw new Error(`Could not read ${segments.join('/')}: ${err?.message ?? String(err)}`);
   }
   if (!handle) return 0;
 
@@ -488,6 +521,7 @@ async function addFileToTar(pack, serverDir, segments, onFile) {
       );
       // Read through the file that was checked, not through its name again.
       const source = handle.createReadStream();
+      source.on('data', (chunk) => sawBytes(chunk.length));
       // The backup ends with the message below (see runCreate), not this one.
       source.on('error', reject);
       source.pipe(e);
@@ -505,8 +539,16 @@ async function addFileToTar(pack, serverDir, segments, onFile) {
  * file. A link is not followed, neither in place of the folder or file nor
  * anywhere below.
  */
+/** What a backup leaves out without a word: a name that is gone, a link, anything but a plain file. */
+function isLeftOut(err) {
+  return err?.message === NOT_PLAIN || err?.code === 'ENOENT' || err?.code === 'ENOTDIR';
+}
+
 async function addToTar(pack, serverDir, segments, onFile) {
-  const seen = await lookInside(serverDir, segments).catch(() => null);
+  const seen = await lookInside(serverDir, segments).catch((err) => {
+    if (isLeftOut(err)) return null;
+    throw new Error(`Could not read ${segments.join('/')}: ${err?.message ?? String(err)}`);
+  });
   if (seen?.kind === 'file') return addFileToTar(pack, serverDir, segments, onFile);
   if (seen?.kind !== 'folder') return 0;
 
@@ -591,6 +633,7 @@ async function convertZipToTarGz(zipPath, tarGzPath, onEntry) {
             (err3) => { if (err3) return reject(err3); if (!failed) zipfile.readEntry(); },
           );
           readStream.on('error', reject);
+          readStream.on('data', (chunk) => sawBytes(chunk.length));
           readStream.pipe(tarEntry);
         });
       });
@@ -648,6 +691,7 @@ async function runImport(dirs, job) {
         extract.on('finish', resolve);
         extract.on('error', reject);
         const source = createReadStream(tempFilePath);
+        source.on('data', (chunk) => sawBytes(chunk.length));
         const gunzip = createGunzip();
         source.on('error', reject);
         gunzip.on('error', reject);
@@ -741,6 +785,7 @@ async function runRestore(dirs, job, folder) {
     extract.on('finish', resolve);
     extract.on('error', reject);
     const source = createReadStream(backupPath);
+    source.on('data', (chunk) => sawBytes(chunk.length));
     source.on('error', reject);
     const gunzip = createGunzip();
     gunzip.on('error', reject);
@@ -813,7 +858,8 @@ function readInput() {
 }
 
 async function run(input) {
-  const { dirs, job, folder } = JSON.parse(input) ?? {};
+  const { dirs, job, folder, progressEveryMs: every } = JSON.parse(input) ?? {};
+  if (Number.isFinite(every) && every > 0) progressEveryMs = every;
   if (!job || typeof job !== 'object') throw new Error('No job given');
   assertDirs(dirs);
   const where = { data: path.resolve(dirs.data), backup: path.resolve(dirs.backup) };

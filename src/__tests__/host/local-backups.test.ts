@@ -26,6 +26,9 @@ import type { BackupProgress, Host, ServerRef } from "@/host/types";
 
 const SCRIPT = path.resolve(__dirname, "../../../scripts/backup-worker.js");
 
+/** The user the uploads of these tests belong to. */
+const OWNER = "65f00000000000000000a0a0";
+
 let root: string;
 let dataDir: string;
 let backupDir: string;
@@ -351,28 +354,28 @@ describe("an archive that is uploaded", () => {
   const UPLOAD = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
   it("arrives in pieces: the first starts the file, the others are added", async () => {
-    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([1, 2, 3]));
-    const second = await host.backups.stageChunk(UPLOAD, 1, new Uint8Array([4, 5]));
+    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([1, 2, 3]), OWNER);
+    const second = await host.backups.stageChunk(UPLOAD, 1, new Uint8Array([4, 5]), OWNER);
 
-    expect(second).toEqual({ staged: `imports/upload-${UPLOAD}.tmp` });
-    expect(await host.backups.stagedUpload(UPLOAD)).toEqual({
-      staged: `imports/upload-${UPLOAD}.tmp`,
+    expect(second).toEqual({ staged: `imports/upload-${OWNER}-${UPLOAD}.tmp` });
+    expect(await host.backups.stagedUpload(UPLOAD, OWNER)).toEqual({
+      staged: `imports/upload-${OWNER}-${UPLOAD}.tmp`,
       size: 5,
     });
 
-    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([9]));
-    expect([...(await readFile(path.join(backupDir, "imports", `upload-${UPLOAD}.tmp`)))]).toEqual([9]);
+    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([9]), OWNER);
+    expect([...(await readFile(path.join(backupDir, "imports", `upload-${OWNER}-${UPLOAD}.tmp`)))]).toEqual([9]);
   });
 
   it("is unknown before its first piece", async () => {
-    expect(await host.backups.stagedUpload("11111111-2222-3333-4444-555555555555")).toBeNull();
+    expect(await host.backups.stagedUpload("11111111-2222-3333-4444-555555555555", OWNER)).toBeNull();
   });
 
   it.each(["../../evil", "not-a-uuid", "0f8fad5b-d9cb-469f-a165-70867728950e/../x", ""])(
     "cannot be given the id %j",
     async (id) => {
-      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(1)))).toBe("INVALID_NAME");
-      expect(await codeOf(host.backups.stagedUpload(id))).toBe("INVALID_NAME");
+      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(1), OWNER))).toBe("INVALID_NAME");
+      expect(await codeOf(host.backups.stagedUpload(id, OWNER))).toBe("INVALID_NAME");
     },
   );
 
@@ -392,7 +395,7 @@ describe("an archive that is uploaded", () => {
   });
 
   it("is taken into the import folder as a backup, a .zip as a .tar.gz", async () => {
-    const staged = `imports/upload-${UPLOAD}.tmp`;
+    const staged = `imports/upload-${OWNER}-${UPLOAD}.tmp`;
     await writeTarGz(path.join(backupDir, staged), { "world/level.dat": "level" });
 
     const imported = await host.backups.importArchive(staged, "../My World.tar.gz");
@@ -435,21 +438,55 @@ describe("an archive that is uploaded", () => {
     const before = process.env.AETHERA_MAX_UPLOAD_BYTES;
     process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
     try {
-      await host.backups.stageChunk(id, 0, new Uint8Array(8));
-      expect(await codeOf(host.backups.stageChunk(id, 1, new Uint8Array(8)))).toBe("TOO_LARGE");
-      expect(await host.backups.stagedUpload(id)).toBeNull();
-      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(11)))).toBe("TOO_LARGE");
+      await host.backups.stageChunk(id, 0, new Uint8Array(8), OWNER);
+      expect(await codeOf(host.backups.stageChunk(id, 1, new Uint8Array(8), OWNER))).toBe("TOO_LARGE");
+      expect(await host.backups.stagedUpload(id, OWNER)).toBeNull();
+      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(11), OWNER))).toBe("TOO_LARGE");
     } finally {
       if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
       else process.env.AETHERA_MAX_UPLOAD_BYTES = before;
     }
   });
 
+  it("belongs to the user who started it: another user's piece starts nothing of it", async () => {
+    const id = "aaaaaaaa-0000-0000-0000-000000000007";
+    const alice = "65f0000000000000000000a1";
+    const bob = "65f0000000000000000000b2";
+    await host.backups.stageChunk(id, 0, new Uint8Array([1, 2]), alice);
+
+    expect(await codeOf(host.backups.stageChunk(id, 1, new Uint8Array([9]), bob))).toBe("NOT_FOUND");
+    expect(await host.backups.stagedUpload(id, bob)).toBeNull();
+    expect((await host.backups.stagedUpload(id, alice))?.size).toBe(2);
+  });
+
+  it("from a download stops at the size an upload may have, and leaves nothing", async () => {
+    const imports = path.join(backupDir, "imports");
+    await mkdir(imports, { recursive: true });
+    const before = await readdir(imports);
+    const was = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(8));
+        controller.enqueue(new Uint8Array(8));
+        controller.close();
+      },
+    });
+
+    try {
+      expect(await codeOf(host.backups.stageStream(stream))).toBe("TOO_LARGE");
+    } finally {
+      if (was === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = was;
+    }
+    expect(await readdir(imports)).toEqual(before);
+  });
+
   it("is not continued once it is gone", async () => {
     expect(
-      await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", 3, new Uint8Array(1))),
+      await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", 3, new Uint8Array(1), OWNER)),
     ).toBe("NOT_FOUND");
-    expect(await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", -1, new Uint8Array(1)))).toBe(
+    expect(await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", -1, new Uint8Array(1), OWNER))).toBe(
       "INVALID_NAME",
     );
   });
@@ -593,6 +630,25 @@ describe("a backup job in a process of its own", () => {
         components: ["world"],
       }),
     ).rejects.toThrow("Backup is outside the backup directory");
+  });
+
+  it("fails with a message that names no path of the host", async () => {
+    const before = process.env.AETHERA_WORKER_SCRIPT;
+    process.env.AETHERA_WORKER_SCRIPT = path.join(root, "no-such-worker.js");
+    try {
+      const failed = await host.backups
+        .runJob({ type: "backup:import", staged: "imports/x.tmp", filename: "x.tar.gz" })
+        .catch((err: Error) => err);
+      expect((failed as Error).message).toBe("The backup worker could not be run");
+    } finally {
+      process.env.AETHERA_WORKER_SCRIPT = before;
+    }
+
+    const missing = await host.backups
+      .runJob({ type: "backup:import", staged: "imports/upload-eeeeeeee-0000-0000-0000-000000000001.tmp", filename: "x.tar.gz" })
+      .catch((err: Error) => err);
+    expect((missing as Error).message).not.toContain(root);
+    expect((missing as Error).message).toContain("ENOENT");
   });
 
   it("fails when the worker script is not where the host was told", async () => {

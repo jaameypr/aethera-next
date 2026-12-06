@@ -3,7 +3,7 @@ import { mkdir, open as fsOpen, rename, rm, stat } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { createGzip, createGunzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
@@ -12,6 +12,7 @@ import { runBackupJob } from "./backup-jobs";
 import {
   ensureFolderInside,
   lookInside,
+  NotAPlainFileError,
   openForReplaceInside,
   openInside,
   removeInside,
@@ -19,8 +20,8 @@ import {
   walkInside,
 } from "./contained-file";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
-import { appendChunk, sweepOld } from "./staging";
-import { ANALYSE_MAX_NAMES } from "../limits";
+import { appendChunk, assertUploadOwner, sweepOld, tooLarge } from "./staging";
+import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
 import { HostError } from "../errors";
 import {
   assertPlainName,
@@ -70,7 +71,8 @@ const COMPONENT_DIRS: Record<BackupComponent, string[]> = {
 const IMPORT_FOLDER = "imports";
 const UPLOAD_ID = /^[a-f0-9-]{36}$/i;
 /** What the import folder holds before it is imported: chunked uploads and downloads. */
-const STAGED = /^(upload-[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+)$/i;
+const STAGED =
+  /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|\d+-.+\.tar\.gz\.part)$/i;
 
 const OUTSIDE_BACKUPS = "Access denied: path is outside the backup directory";
 const OUTSIDE_IMPORTS = "Import source is outside the import directory";
@@ -115,9 +117,11 @@ async function addFileToTar(
   let opened;
   try {
     opened = await openInside(serverDir, segments, "read");
-  } catch {
-    // A link, a pipe, or a file that is gone by now.
-    return 0;
+  } catch (err) {
+    // A link, a pipe, or a file that is gone by now is left out; a file that
+    // is there and cannot be opened ends the backup.
+    if (isLeftOut(err)) return 0;
+    throw new Error(`Could not read ${segments.join("/")}: ${messageOf(err)}`);
   }
   if (!opened) return 0;
 
@@ -137,12 +141,20 @@ async function addFileToTar(
     });
     return size;
   } catch (err) {
-    throw new Error(
-      `Could not read ${segments.join("/")}: ${err instanceof Error ? err.message : String(err)}`,
-    );
+    throw new Error(`Could not read ${segments.join("/")}: ${messageOf(err)}`);
   } finally {
     await handle.close().catch(() => {});
   }
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** What a backup leaves out without a word: a name that is gone, a link, anything but a plain file. */
+function isLeftOut(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code;
+  return err instanceof NotAPlainFileError || code === "ENOENT" || code === "ENOTDIR";
 }
 
 /**
@@ -155,12 +167,16 @@ async function addToTar(
   serverDir: string,
   segments: readonly string[],
 ): Promise<number> {
-  const seen = await lookInside(serverDir, segments).catch(() => null);
+  const seen = await lookInside(serverDir, segments).catch((err) => {
+    if (isLeftOut(err)) return null;
+    throw new Error(`Could not read ${segments.join("/")}: ${messageOf(err)}`);
+  });
   if (seen?.kind === "file") return addFileToTar(pack, serverDir, segments);
   if (seen?.kind !== "folder") return 0;
 
   let totalSize = 0;
-  for await (const entry of walkInside(serverDir, segments)) {
+  // A folder below that cannot be read ends the backup too.
+  for await (const entry of walkInside(serverDir, segments, { strict: true })) {
     if (entry.kind === "file") totalSize += await addFileToTar(pack, serverDir, entry.segments);
   }
   return totalSize;
@@ -176,15 +192,29 @@ function walkArchive(
     fail: (err: unknown) => void,
   ) => void,
 ): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<void>((resolve, settleWithError) => {
     const extract = tar.extract();
-
-    extract.on("entry", (header, stream, next) => onEntry(header, stream, next, reject));
-    extract.on("finish", resolve);
-    extract.on("error", reject);
-
     const source = createReadStream(archivePath);
     const gunzip = createGunzip();
+
+    // Whatever fails first ends the walk, and every stream with it: the
+    // archive is let go of, not left open until it is collected.
+    let settled = false;
+    const reject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      source.destroy();
+      gunzip.destroy();
+      extract.destroy();
+      settleWithError(err);
+    };
+
+    extract.on("entry", (header, stream, next) => onEntry(header, stream, next, reject));
+    extract.on("finish", () => {
+      settled = true;
+      resolve();
+    });
+    extract.on("error", reject);
     source.on("error", reject);
     gunzip.on("error", reject);
     source.pipe(gunzip).pipe(extract);
@@ -392,11 +422,15 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
     );
   }
 
-  function uploadFile(uploadId: string): string {
+  /**
+   * The file an upload arrives in. Its owner is part of the name: another
+   * user who sends a piece under the same id adds to an upload of their own.
+   */
+  function uploadFile(uploadId: string, owner: string): string {
     if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) {
       throw new HostError("INVALID_NAME", "Not an upload id");
     }
-    return path.join(importDir(), `upload-${uploadId}.tmp`);
+    return path.join(importDir(), `upload-${assertUploadOwner(owner)}-${uploadId}.tmp`);
   }
 
   return {
@@ -573,8 +607,8 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       };
     },
 
-    async stageChunk(uploadId, index, data) {
-      const file = uploadFile(uploadId);
+    async stageChunk(uploadId, index, data, owner) {
+      const file = uploadFile(uploadId, owner);
       await mkdir(importDir(), { recursive: true });
       await appendChunk(file, index, data);
       return { staged: locationOf(file) };
@@ -585,8 +619,8 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       return sweepOld(importDir(), (name) => STAGED.test(name), maxAgeMs);
     },
 
-    async stagedUpload(uploadId) {
-      const file = uploadFile(uploadId);
+    async stagedUpload(uploadId, owner) {
+      const file = uploadFile(uploadId, owner);
       try {
         const s = await stat(file);
         return { staged: locationOf(file), size: s.size };
@@ -602,7 +636,22 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         `download-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       );
       const nodeStream = Readable.fromWeb(stream as unknown as Parameters<typeof Readable.fromWeb>[0]);
-      await pipeline(nodeStream, createWriteStream(file));
+      // As much as an upload may hold, and not a byte more.
+      const max = uploadMaxBytes();
+      let received = 0;
+      const limit = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          received += chunk.length;
+          if (received > max) done(tooLarge(max));
+          else done(null, chunk);
+        },
+      });
+      try {
+        await pipeline(nodeStream, limit, createWriteStream(file));
+      } catch (err) {
+        await rm(file, { force: true });
+        throw err;
+      }
       return { staged: locationOf(file) };
     },
 

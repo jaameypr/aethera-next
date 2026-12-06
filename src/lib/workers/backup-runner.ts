@@ -104,6 +104,7 @@ async function runJob(
   } catch (err) {
     failure = messageOf(err);
     console.error(`[backup-runner] Job ${jobId} failed:`, failure);
+    if (type === "backup:create") await removePartialArchive(workerPayload);
     await recordFailure(jobId, type, failure).catch((e) =>
       console.warn(`[backup-runner] Could not record the failure of job ${jobId}:`, e),
     );
@@ -119,6 +120,26 @@ async function runJob(
     await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
       console.warn("[backup-runner] Could not give the server free after the restore:", e),
     );
+  }
+}
+
+/**
+ * A create job that failed (or whose worker was ended) may have left half an
+ * archive: it is removed, through the host, which takes only an archive in
+ * its backup folder.
+ */
+async function removePartialArchive(workerPayload: Record<string, unknown>): Promise<void> {
+  const { host: hostId, server, filename } = workerPayload as {
+    host?: unknown;
+    server?: { id?: unknown };
+    filename?: unknown;
+  };
+  if (typeof server?.id !== "string" || typeof filename !== "string") return;
+  try {
+    const host = hostFor({ host: typeof hostId === "string" ? hostId : undefined });
+    await host.backups.remove(`${server.id}/${filename}`);
+  } catch (err) {
+    console.warn("[backup-runner] Could not remove the archive of a failed backup:", messageOf(err));
   }
 }
 

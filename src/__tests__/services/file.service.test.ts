@@ -55,6 +55,14 @@ async function seedServer(files: Record<string, string>, opts: { legacyDir?: boo
     memory: 2048,
     status: "stopped",
   });
+  if (opts.legacyDir) {
+    // A server with a folder of the older naming was made before folders
+    // were scoped to projects.
+    await ServerModel.collection.updateOne(
+      { _id: server._id },
+      { $set: { createdAt: new Date("2026-03-01T00:00:00Z") } },
+    );
+  }
 
   const dir = path.join(dataDir, opts.legacyDir ? identifier : `${PROJECT_KEY}-${identifier}`);
   await mkdir(dir, { recursive: true });

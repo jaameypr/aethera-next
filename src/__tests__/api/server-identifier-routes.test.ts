@@ -4,7 +4,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 
 // A server's folder and container are named `<project key>-<identifier>`, and
 // servers of the older naming have a folder named `<identifier>` alone. A new
@@ -51,7 +51,7 @@ vi.mock("@/lib/auth/guards", () => ({
 type RouteContext = { params: Promise<Record<string, string>> };
 
 const OWNER = new mongoose.Types.ObjectId().toString();
-const PROJECTS = ["acme", "x", "a", "a-b", "old", "p", "q"];
+const PROJECTS = ["acme", "x", "a", "a-b", "old", "p", "q", "survival"];
 
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let mongo: MongoMemoryServer;
@@ -128,6 +128,9 @@ async function existing(projectKey: string, identifier: string): Promise<string>
   return String(((await res.json()) as { _id: string })._id);
 }
 
+/** Before the first release with project-scoped folders (v0.0.1). */
+const BEFORE_THE_CHANGE = new Date("2026-03-01T00:00:00Z");
+
 /** A server of the older naming: its record, and its world in a folder named after the identifier alone. */
 async function legacy(projectKey: string, identifier: string): Promise<string> {
   const { insertedId } = await ServerModel.collection.insertOne({
@@ -143,8 +146,8 @@ async function legacy(projectKey: string, identifier: string): Promise<string> {
     env: {},
     properties: {},
     access: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: BEFORE_THE_CHANGE,
+    updatedAt: BEFORE_THE_CHANGE,
   });
   await mkdir(path.join(run, identifier, "world"), { recursive: true });
   await writeFile(path.join(run, identifier, "world", "level.dat"), `world of ${projectKey}/${identifier}`);
@@ -160,16 +163,24 @@ const exists = (file: string) =>
 const world = (folder: string) => readFile(path.join(run, folder, "world", "level.dat"), "utf8");
 
 describe("creating a server whose names another server has, or could have", () => {
-  it("refuses an identifier that is another server's folder, and leaves that folder alone", async () => {
+  it("lets an identifier be another server's folder name, and leaves that folder alone", async () => {
+    // A new server never uses a folder of the older naming, so `x/acme-smp`
+    // has only its own folder `x-acme-smp`, and `acme/smp` keeps `acme-smp`.
     await existing("acme", "smp");
 
     const res = await create("x", "acme-smp");
 
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "IDENTIFIER_TAKEN" });
+    expect(res.status).toBe(201);
     expect(await world("acme-smp")).toBe("world of acme/smp");
-    expect(await exists(path.join(run, "x-acme-smp"))).toBe(false);
-    expect(await ServerModel.countDocuments({ projectKey: "x" })).toBe(0);
+    expect(await readdir(path.join(run, "x-acme-smp"))).toEqual([]);
+  });
+
+  it("lets a server be created whose folder a newer server's identifier names", async () => {
+    // `x/survival-smp`, made after the naming changed, never had a folder
+    // `survival-smp`: `survival/smp` may have that name.
+    await existing("x", "survival-smp");
+
+    expect((await create("survival", "smp")).status).toBe(201);
   });
 
   it("refuses a server whose folder is the folder of an older server named after its identifier alone", async () => {
@@ -233,6 +244,112 @@ describe("creating a server whose names another server has, or could have", () =
     expect(await world("smp")).toBe("world of old/smp");
     expect(await exists(path.join(run, "x-smp", "world"))).toBe(false);
   });
+
+  it("leaves the older server its world when another project takes its identifier later", async () => {
+    const old = await legacy("old", "smp");
+
+    expect((await create("x", "smp")).status).toBe(201);
+
+    const files = await import("@/lib/services/file.service");
+    expect((await files.readFile(old, "world/level.dat")).content).toBe("world of old/smp");
+    // And on its next start the folder gets the new name, as before.
+    const storage = await import("@/host/local/storage");
+    const { mayUseOlderFolder } = await import("@/lib/services/server-folders.service");
+    await storage.ensureServerDir("old", "smp", () =>
+      mayUseOlderFolder({ id: old, projectKey: "old", identifier: "smp" }),
+    );
+    expect(await world("old-smp")).toBe("world of old/smp");
+    expect(await exists(path.join(run, "x-smp", "world"))).toBe(false);
+  });
+
+  it("gives a folder of the older naming to no server created after the change", async () => {
+    // As if `smp` were left on disk by something else, and a server made
+    // today, whose own folder is gone, looked for it.
+    const { insertedId } = await ServerModel.collection.insertOne({
+      ...(await ServerModel.collection.findOne({ _id: new mongoose.Types.ObjectId(await legacy("p", "fresh")) }))!,
+      _id: new mongoose.Types.ObjectId(),
+      projectKey: "q",
+      createdAt: new Date(),
+    });
+    await ServerModel.deleteMany({ projectKey: "p" });
+    const files = await import("@/lib/services/file.service");
+
+    await expect(files.readFile(insertedId.toString(), "world/level.dat")).rejects.toThrow();
+  });
+});
+
+describe("a folder that a deleted server left behind", () => {
+  it("is moved aside, not taken over, when another project's server gets its name", async () => {
+    const gone = await existing("a", "b-c");
+    await ServerModel.deleteOne({ _id: gone });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    try {
+      expect((await create("a-b", "c")).status).toBe(201);
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(await readdir(path.join(run, "a-b-c"))).toEqual([]);
+    const aside = (await readdir(run)).filter((name) => name.startsWith(".orphaned-a-b-c-"));
+    expect(aside).toHaveLength(1);
+    expect(await world(aside[0])).toBe("world of a/b-c");
+  });
+
+  it("is moved aside as well when a server of the same name is made again in its project", async () => {
+    const gone = await existing("acme", "again");
+    await ServerModel.deleteOne({ _id: gone });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    try {
+      expect((await create("acme", "again")).status).toBe(201);
+      expect(log.mock.calls.map((call) => call.join(" ")).join("\n")).toContain(".orphaned-acme-again-");
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(await readdir(path.join(run, "acme-again"))).toEqual([]);
+  });
+});
+
+describe("a create whose folder cannot be made ready", () => {
+  it("leaves no record behind, and goes through once the cause is gone", async () => {
+    const gone = await existing("acme", "busy");
+    await ServerModel.deleteOne({ _id: gone });
+    const { getLocalHost } = await import("@/lib/hosts");
+    const ensure = vi
+      .spyOn(getLocalHost().serverDir, "ensure")
+      .mockRejectedValueOnce(Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" }));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const failed = await create("acme", "busy");
+      expect(failed.status).toBe(500);
+      expect(await ServerModel.countDocuments({ projectKey: "acme", identifier: "busy" })).toBe(0);
+      // The world the deleted server left is where it was.
+      expect(await world("acme-busy")).toBe("world of acme/busy");
+    } finally {
+      ensure.mockRestore();
+      error.mockRestore();
+    }
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect((await create("acme", "busy")).status).toBe(201);
+    } finally {
+      log.mockRestore();
+    }
+    expect(await readdir(path.join(run, "acme-busy"))).toEqual([]);
+  });
+});
+
+describe("two servers created at the same moment", () => {
+  it("whose names meet: one is created, the other refused", async () => {
+    const answers = await Promise.all([create("a", "b-c"), create("a-b", "c")]);
+
+    expect(answers.map((res) => res.status).sort()).toEqual([201, 409]);
+    expect(await ServerModel.countDocuments({})).toBe(1);
+  });
 });
 
 describe("the identifier rule, checked by the server", () => {
@@ -243,7 +360,7 @@ describe("the identifier rule, checked by the server", () => {
     ["an underscore", "a_b"],
     ["a dot", "a.b"],
     ["nothing", ""],
-    ["33 characters", "a".repeat(33)],
+    ["41 characters", "a".repeat(41)],
     ["not a string", 42],
     ["an object", { $ne: null }],
   ])("refuses %s", async (_what, identifier) => {
@@ -251,6 +368,12 @@ describe("the identifier rule, checked by the server", () => {
 
     expect(res.status).toBe(400);
     expect(await ServerModel.countDocuments({})).toBe(0);
+  });
+
+  it("takes an identifier of 40 characters, as the create page makes from a long name", async () => {
+    const res = await create("x", "my-awesome-survival-server-season-two-xx");
+
+    expect(res.status).toBe(201);
   });
 
   it("takes capitals and surrounding blanks as the database always did: lower case, trimmed", async () => {
@@ -340,6 +463,22 @@ describe("a folder of the older naming", () => {
     }
 
     expect(await world("acme-smp")).toBe("world of acme/smp");
+  });
+});
+
+describe("the warning at the panel's start", () => {
+  it("is not given for a newer server whose identifier is another's folder name", async () => {
+    await existing("x", "survival-smp");
+    await existing("survival", "smp");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { reportSharedServerFolders } = await import("@/lib/services/server-folders.service");
+
+    try {
+      await reportSharedServerFolders();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

@@ -1,34 +1,17 @@
 import os from "node:os";
 import path from "node:path";
-import { readdir, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
+import { sizeInside } from "./contained-file";
 import { assertServerRef } from "../paths";
 import type { HostServerDir, HostSystem } from "../types";
 
-/** Bytes of everything below `dir`. 0 if it cannot be read. */
+/**
+ * Bytes of the plain files below `dir`. A link counts as nothing, and
+ * nothing behind it is looked at (see contained-file). 0 if it cannot be read.
+ */
 export async function dirSize(dir: string): Promise<number> {
-  let total = 0;
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return 0;
-  }
-
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      total += await dirSize(full);
-    } else {
-      try {
-        const s = await stat(full);
-        total += s.size;
-      } catch {
-        // file removed between readdir and stat
-      }
-    }
-  }
-  return total;
+  return sizeInside(dir);
 }
 
 export function createLocalSystem(deps: LocalHostDeps): HostSystem {
@@ -74,8 +57,11 @@ export function createLocalServerDir(deps: LocalHostDeps): HostServerDir {
   return {
     async ensure(server) {
       assertServerRef(server);
-      // A new server's folder: never one of the older naming.
-      await deps.storage.ensureServerDir(server.projectKey, server.identifier);
+      // A new server's folder: never one of the older naming, and never one
+      // a deleted server left behind (that is moved aside).
+      await deps.storage.ensureServerDir(server.projectKey, server.identifier, undefined, {
+        newServer: true,
+      });
     },
 
     async size(server) {

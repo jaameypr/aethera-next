@@ -255,6 +255,25 @@ describe("creating a backup", () => {
     expect(await exists(path.join(backupDir, server.id))).toBe(false);
   });
 
+  it("is refused when the server's folder cannot be measured: unknown is not small", async () => {
+    const server = await seedServer({ "world/level.dat": "x" }, { maxBackupStorageGb: 1 });
+    const { getLocalHost } = await import("@/lib/hosts");
+    const size = vi
+      .spyOn(getLocalHost().serverDir, "size")
+      .mockRejectedValue(Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      await expect(svc.createBackup(server.id, ["world"], ACTOR)).rejects.toThrow(
+        "The server's folder could not be measured",
+      );
+      expect(await BackupModel.countDocuments()).toBe(0);
+    } finally {
+      size.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it("fits when the folder is smaller than what is left of the quota", async () => {
     const server = await seedServer({ "world/level.dat": "x".repeat(512) }, { maxBackupStorageGb: 1 });
 

@@ -1,7 +1,10 @@
 import type { NextRequest } from "next/server";
 import { verifyAccessToken } from "@/lib/auth/jwt";
 import { connectDB } from "@/lib/db/connection";
+import mongoose from "mongoose";
 import { AsyncJobModel } from "@/lib/db/models/async-job";
+import { canSeeJob } from "@/lib/services/job-access";
+import { publicErrorMessage } from "@/lib/api/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -17,13 +20,23 @@ export async function GET(
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  let userId: string;
   try {
-    await verifyAccessToken(token);
+    userId = (await verifyAccessToken(token)).sub;
   } catch {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const { jobId } = await segmentData.params;
+
+  // Someone who may not see the job does not learn that it exists.
+  await connectDB();
+  const visible = mongoose.isValidObjectId(jobId)
+    ? await AsyncJobModel.findById(jobId).select("payload").lean()
+    : null;
+  if (!visible || !(await canSeeJob(visible, userId))) {
+    return Response.json({ error: "Job not found" }, { status: 404 });
+  }
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -97,7 +110,7 @@ export async function GET(
           }
         } catch (err) {
           clearInterval(interval);
-          enqueue("error", { error: err instanceof Error ? err.message : "Poll error" });
+          enqueue("error", { error: publicErrorMessage(err, "Poll error") });
           close();
         }
       }, POLL_INTERVAL_MS);

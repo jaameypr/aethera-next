@@ -264,6 +264,7 @@ describe("the worker creating a backup", () => {
     ["a server whose project key climbs out", { server: { projectKey: "..", identifier: "x", id: "65f000000000000000000099" } }],
     ["a server whose identifier holds a path", { server: { projectKey: "proj", identifier: "a/../../b", id: "65f000000000000000000099" } }],
     ["a server whose id holds a path", { server: { projectKey: "proj", identifier: "mc", id: "../outside" } }],
+    ["a server whose project key starts with a dot", { server: { projectKey: ".orphaned-proj", identifier: "mc", id: "65f000000000000000000099" } }],
     ["a component it does not know", { components: ["world", "../../etc"] }],
   ])("refuses %s", async (_what, change) => {
     const s = await seedServer({ "world/level.dat": "level" });
@@ -304,6 +305,63 @@ describe("the worker and a file it cannot read to the end", () => {
     expect(run.code).toBe(1);
     expect(run.error).toBe("Could not read world/broken.dat: EIO: i/o error, read");
     expect(await exists(path.join(backupDir, s.server.id, "broken.tar.gz"))).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform !== "linux")("the files the worker opens in a server's folder", () => {
+  it("are opened as the host opens them: no link followed, no terminal taken, nothing waited for", async () => {
+    const { constants } = await import("node:fs");
+    const s = await seedServer({ "world/level.dat": "level" });
+    await writeTarGz(path.join(backupDir, s.server.id, "flags.tar.gz"), { "world/level.dat": "old" });
+    const record = path.join(root, `flags-${s.server.id}.txt`);
+    const before = process.env.OPEN_FLAGS_FILE;
+    process.env.OPEN_FLAGS_FILE = record;
+
+    try {
+      for (const job of [
+        { type: "backup:create", server: s.server, filename: "made.tar.gz", components: ["world"] },
+        { type: "backup:restore", server: s.server, location: `${s.server.id}/flags.tar.gz`, components: ["world"] },
+      ]) {
+        const run = await runWorker({ dirs: dirs(), job }, false, [
+          "--require",
+          path.resolve(__dirname, "fixtures/record-open-flags.cjs"),
+        ]);
+        expect(run.code).toBe(0);
+      }
+    } finally {
+      if (before === undefined) delete process.env.OPEN_FLAGS_FILE;
+      else process.env.OPEN_FLAGS_FILE = before;
+    }
+
+    const inServer = (await readFile(record, "utf-8"))
+      .trim()
+      .split("\n")
+      .filter((line) => line.includes(s.dir));
+    expect(inServer.length).toBeGreaterThan(0);
+    for (const line of inServer) {
+      const flags = Number(line.split(" ")[0]);
+      expect(flags & constants.O_NOFOLLOW, line).toBe(constants.O_NOFOLLOW);
+      expect(flags & constants.O_NOCTTY, line).toBe(constants.O_NOCTTY);
+    }
+  });
+});
+
+describe("the worker and a file it may not open", () => {
+  it("ends the backup as failed and leaves no archive", async () => {
+    const s = await seedServer({ "world/level.dat": "level", "world/denied.dat": "x" });
+
+    const run = await runWorker(
+      {
+        dirs: dirs(),
+        job: { type: "backup:create", server: s.server, filename: "denied.tar.gz", components: ["world"] },
+      },
+      false,
+      ["--require", path.resolve(__dirname, "fixtures/failing-open.cjs")],
+    );
+
+    expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^Could not read world\/denied\.dat: EACCES/);
+    expect(await exists(path.join(backupDir, s.server.id, "denied.tar.gz"))).toBe(false);
   });
 });
 

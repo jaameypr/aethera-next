@@ -99,7 +99,8 @@ function create(mrpackUploadId: string) {
 
 describe("the modpack file of a new server", () => {
   it("is in the server's folder as pack.mrpack, and waits no longer", async () => {
-    const waiting = path.join(dataDir, ".mrpack-uploads", `pack-${UPLOAD_ID}.mrpack`);
+    // Kept for the user who uploaded it, who creates the server.
+    const waiting = path.join(dataDir, ".mrpack-uploads", `pack-${ACTOR}-${UPLOAD_ID}.mrpack`);
     await mkdir(path.dirname(waiting), { recursive: true });
     await writeFile(waiting, "the pack");
 
@@ -108,6 +109,20 @@ describe("the modpack file of a new server", () => {
 
     expect(await readFile(path.join(dir, "pack.mrpack"), "utf-8")).toBe("the pack");
     expect(await exists(waiting)).toBe(false);
+  });
+
+  it("is not taken from another user's upload", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const someoneElse = new mongoose.Types.ObjectId().toString();
+    const theirs = path.join(dataDir, ".mrpack-uploads", `pack-${someoneElse}-${UPLOAD_ID}.mrpack`);
+    await mkdir(path.dirname(theirs), { recursive: true });
+    await writeFile(theirs, "their pack");
+
+    const { dir } = await create(UPLOAD_ID);
+    await settled();
+
+    expect(await exists(path.join(dir, "pack.mrpack"))).toBe(false);
+    expect(await readFile(theirs, "utf-8")).toBe("their pack");
   });
 
   it("does not stop the server from being created when it is gone", async () => {

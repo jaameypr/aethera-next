@@ -291,6 +291,30 @@ describe("a backup created through the worker", () => {
     }
   });
 
+  it("that failed half-way leaves no part of its archive behind", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+    const { getLocalHost } = await import("@/lib/hosts");
+    const host = getLocalHost();
+    // As a worker ended for silence would: half an archive, then nothing.
+    const runJob = vi.spyOn(host.backups, "runJob").mockImplementation(async (job) => {
+      if (job.type !== "backup:create") throw new Error("unexpected job");
+      await mkdir(path.join(backupDir, job.server.id), { recursive: true });
+      await writeFile(path.join(backupDir, job.server.id, job.filename), "half an archive");
+      throw new Error("The backup worker reported nothing for 30 minutes and was ended");
+    });
+
+    try {
+      const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+      expect((await jobEnded(started.jobId!)).status).toBe("error");
+      await notified();
+
+      expect(await exists(started.path)).toBe(false);
+      expect((await BackupModel.findById(started._id).lean())?.status).toBe("failed");
+    } finally {
+      runJob.mockRestore();
+    }
+  });
+
   it("is failed when the host is not told where the worker script is", async () => {
     delete process.env.AETHERA_WORKER_SCRIPT;
     const server = await seedServer({ "world/level.dat": "level" });

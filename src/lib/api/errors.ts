@@ -1,4 +1,5 @@
 import { isHostError } from "@/host/errors";
+import { withoutHostPaths } from "@/host/paths";
 
 export class HttpError extends Error {
   public code?: string;
@@ -47,27 +48,93 @@ export class VersionUpdateAvailableError extends HttpError {
   }
 }
 
-export function errorResponse(error: unknown) {
+export const INTERNAL_ERROR = "INTERNAL_ERROR";
+export const INTERNAL_ERROR_TEXT = "Internal error";
+
+/** What a client is told about an error: a status, a text, and maybe a code. */
+interface PublicError {
+  status: number;
+  text: string;
+  code?: string;
+}
+
+/**
+ * The one rule for what a client may see of an error. The panel's own
+ * errors (HttpError, the host's refusals, the plain messages the panel
+ * writes for the user) keep their text, without a path of the host in it; a
+ * request that was malformed is told so; everything else (the file system,
+ * the database, Docker, a library, a bug) gets one generic text, and the
+ * whole error goes to the server's log.
+ */
+function classify(error: unknown): PublicError {
   if (error instanceof HttpError) {
-    const body: Record<string, unknown> = { error: error.message };
-    if (error.code) body.code = error.code;
-    if (error instanceof VersionUpdateAvailableError) {
-      body.current = error.current;
-      body.latest = error.latest;
-    }
-    return Response.json(body, { status: error.statusCode });
+    return { status: error.statusCode, text: error.message, code: error.code };
   }
-  // The request was fine; the host it is about could not be asked.
-  if (isHostError(error) && error.code === "HOST_UNREACHABLE") {
-    return Response.json({ error: error.message, code: error.code }, { status: 503 });
+  if (isHostError(error)) {
+    // The request was fine; the host it is about could not be asked.
+    const status =
+      error.code === "HOST_UNREACHABLE"
+        ? 503
+        : error.code === "TOO_LARGE"
+          ? 413
+          : error.code === "NOT_FOUND"
+            ? 404
+            : 400;
+    return { status, text: withoutHostPaths(error.message), code: error.code };
   }
-  if (isHostError(error) && error.code === "TOO_LARGE") {
-    return Response.json({ error: error.message, code: error.code }, { status: 413 });
+  if (error instanceof Error && error.name === "SyntaxError") {
+    return { status: 400, text: "The request body is not valid JSON" };
   }
-  if (error instanceof Error && error.message) {
+  if (error instanceof Error && error.name === "CastError") {
+    return { status: 400, text: "Invalid id" };
+  }
+  if (error instanceof Error && error.name === "ValidationError") {
+    // What the database refused: names of fields and the rule they broke.
+    return { status: 400, text: withoutHostPaths(error.message) };
+  }
+  if (isPanelMessage(error)) {
     console.error("Unhandled error:", error);
-    return Response.json({ error: error.message }, { status: 400 });
+    return { status: 400, text: withoutHostPaths(error.message) };
   }
   console.error("Unhandled error:", error);
-  return Response.json({ error: "Internal Server Error" }, { status: 500 });
+  return { status: 500, text: INTERNAL_ERROR_TEXT, code: INTERNAL_ERROR };
+}
+
+/**
+ * The text a client may be given for an error, by the same rule as
+ * errorResponse: for a route or action that answers with a text of its own
+ * (a stream event, an action's result). `fallback` is for what is not an
+ * error at all.
+ */
+export function publicErrorMessage(error: unknown, fallback?: string): string {
+  if (!(error instanceof Error) && fallback !== undefined) return fallback;
+  return classify(error).text;
+}
+
+export function errorResponse(error: unknown) {
+  const { status, text, code } = classify(error);
+  const body: Record<string, unknown> = { error: text };
+  if (code) body.code = code;
+  if (error instanceof VersionUpdateAvailableError) {
+    body.current = error.current;
+    body.latest = error.latest;
+  }
+  return Response.json(body, { status });
+}
+
+/** Errors the panel or the host throw with a text meant for the user. */
+const PANEL_ERROR_NAMES = new Set(["Error", "NotAPlainFileError"]);
+
+/**
+ * A message the panel's own code wrote for the user: a plain Error (or the
+ * host's NotAPlainFileError) that carries nothing of the system (no code, no
+ * errno, no system call, no status of another program).
+ */
+function isPanelMessage(error: unknown): error is Error {
+  if (!(error instanceof Error) || !error.message) return false;
+  if (!PANEL_ERROR_NAMES.has(error.name)) return false;
+  const e = error as Error & Record<string, unknown>;
+  return (
+    e.code === undefined && e.errno === undefined && e.syscall === undefined && e.statusCode === undefined
+  );
 }
