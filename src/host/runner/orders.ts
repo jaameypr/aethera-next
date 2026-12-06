@@ -1,4 +1,4 @@
-import { ANSWER_MAX_BYTES, isOrderType, openOrder, type Answer } from "../protocol/messages";
+import { answerMaxBytes, isOrderType, openOrder, type Answer, type OrderType } from "../protocol/messages";
 import type { Host } from "../types";
 import { answerError, createHandlers, type AutonomyApi, type Handlers, type RunnerStreamsApi } from "./handlers";
 import type { StateStore } from "./state";
@@ -16,9 +16,36 @@ import type { StateStore } from "./state";
  */
 
 const REMEMBERED = 1000;
+/** All answers kept for orders that come again, together. */
+const REMEMBERED_BYTES = 16 * 1024 * 1024;
+/** A larger answer is not kept whole: only that it was given. */
+const REMEMBER_WHOLE_MAX_BYTES = 256 * 1024;
+
+/**
+ * Orders that only read: carried out again when one comes again whose
+ * answer was not kept (a log tail, a text file). Every large answer is one
+ * of these.
+ */
+const READS = new Set<OrderType>([
+  "node.version",
+  "node.capacity",
+  "node.uptime",
+  "containers.inspect",
+  "containers.list",
+  "containers.listRunningServers",
+  "containers.tailLogs",
+  "containers.metrics",
+  "ports.check",
+  "serverDir.size",
+  "textFiles.read",
+  "textFiles.find",
+]);
+
+type Kept = { answer: Answer; bytes: number } | { gone: true; bytes: 0 };
 
 export class OrderHandler {
-  private readonly answered = new Map<number, Answer>();
+  private readonly answered = new Map<number, Kept>();
+  private answeredBytes = 0;
   private readonly running = new Map<number, Promise<Answer>>();
   private readonly handlers: Handlers;
 
@@ -60,13 +87,22 @@ export class OrderHandler {
     if (lastOrder && order.generation === lastOrder.generation && order.id <= lastOrder.id) {
       const running = this.running.get(order.id);
       if (running) return running;
-      return (
-        this.answered.get(order.id) ?? {
+      const kept = this.answered.get(order.id);
+      if (kept && "answer" in kept) return kept.answer;
+      if (kept) {
+        // Given, but too large to keep: a read is carried out again.
+        if (isOrderType(order.type) && READS.has(order.type)) return (await this.carryOut(order, Promise.resolve())).answer;
+        return {
           orderId: order.id,
           ok: false,
-          error: { code: "ALREADY_TAKEN", message: "This runner took this order before" },
-        }
-      );
+          error: { code: "ANSWER_GONE", message: "The answer to this order is no longer kept; give the order again" },
+        };
+      }
+      return {
+        orderId: order.id,
+        ok: false,
+        error: { code: "ALREADY_TAKEN", message: "This runner took this order before" },
+      };
     }
 
     // Noted before it is carried out (and with nothing awaited between the
@@ -77,52 +113,72 @@ export class OrderHandler {
       lastOrder: { generation: order.generation, id: order.id },
     }));
     const carried = this.carryOut(order, noted);
-    this.running.set(order.id, carried);
+    this.running.set(order.id, carried.then((done) => done.answer));
     try {
-      const answer = await carried;
-      this.answered.set(order.id, answer);
-      if (this.answered.size > REMEMBERED) this.answered.delete(this.answered.keys().next().value!);
+      const { answer, bytes } = await carried;
+      this.remember(order.id, answer, bytes);
       return answer;
     } finally {
       this.running.delete(order.id);
     }
   }
 
-  private async carryOut(order: { id: number; type: string; args: unknown }, noted: Promise<void>): Promise<Answer> {
+  /** For tests: what the kept answers take. */
+  rememberedBytes(): number {
+    return this.answeredBytes;
+  }
+
+  private remember(id: number, answer: Answer, bytes: number): void {
+    const kept: Kept = bytes > REMEMBER_WHOLE_MAX_BYTES ? { gone: true, bytes: 0 } : { answer, bytes };
+    this.answered.set(id, kept);
+    this.answeredBytes += kept.bytes;
+    while (this.answered.size > REMEMBERED || this.answeredBytes > REMEMBERED_BYTES) {
+      const [oldest, entry] = this.answered.entries().next().value!;
+      this.answered.delete(oldest);
+      this.answeredBytes -= entry.bytes;
+    }
+  }
+
+  private async carryOut(
+    order: { id: number; type: string; args: unknown },
+    noted: Promise<void>,
+  ): Promise<{ answer: Answer; bytes: number }> {
+    const sized = (answer: Answer) => ({ answer, bytes: Buffer.byteLength(JSON.stringify(answer)) });
     try {
       await noted;
     } catch (err) {
-      return {
+      return sized({
         orderId: order.id,
         ok: false,
         error: {
           code: "FAILED",
           message: `The runner could not note the order: ${err instanceof Error ? err.message : String(err)}`.slice(0, 400),
         },
-      };
+      });
     }
 
     if (!isOrderType(order.type)) {
-      return {
+      return sized({
         orderId: order.id,
         ok: false,
         error: { code: "UNKNOWN_ORDER", message: `This runner does not take the order "${order.type.slice(0, 64)}"` },
-      };
+      });
     }
     let answer: Answer;
     try {
       answer = { orderId: order.id, ok: true, result: await this.handlers[order.type](order.args) };
     } catch (err) {
-      return { orderId: order.id, ok: false, error: answerError(err) };
+      return sized({ orderId: order.id, ok: false, error: answerError(err) });
     }
-    // The panel takes no larger answer: say so instead of sending it.
-    if (Buffer.byteLength(JSON.stringify(answer)) > ANSWER_MAX_BYTES) {
-      return {
+    // The panel takes no larger answer for this order: say so instead of sending it.
+    const done = sized(answer);
+    if (done.bytes > answerMaxBytes(order.type)) {
+      return sized({
         orderId: order.id,
         ok: false,
         error: { code: "TOO_LARGE", message: "The answer to this order is larger than the panel takes" },
-      };
+      });
     }
-    return answer;
+    return done;
   }
 }

@@ -304,3 +304,53 @@ describe("a log the panel asks for", () => {
     expect(fitLog(lines)).toHaveLength(100);
   });
 });
+
+describe("the answers a runner keeps for an order that comes again", () => {
+  const big = (n: number) =>
+    Array.from({ length: 8 }, (_, i) => ({ stream: "stdout" as const, message: `${n}-${i}${"x".repeat(120_000)}`, timestamp: null }));
+
+  it("hold at most about 16 MiB, however many large answers there were", async () => {
+    const { host } = setup();
+    let calls = 0;
+    host.containers.tailLogs = async () => big(calls++);
+    const h = await handler(host);
+    for (let id = 1; id <= 40; id++) {
+      const answer = await h.handle(order("containers.tailLogs", { containerId: CID, lines: 8 }, id));
+      expect(answer).toMatchObject({ ok: true });
+    }
+    expect(h.rememberedBytes()).toBeLessThanOrEqual(16 * 1024 * 1024);
+  });
+
+  it("carry out a read again whose large answer was not kept, and give a small one as it was", async () => {
+    const { host } = setup();
+    let calls = 0;
+    host.containers.tailLogs = async () => big(calls++);
+    const h = await handler(host);
+    const first = order("containers.tailLogs", { containerId: CID, lines: 8 }, 1);
+    const once = (await h.handle(first)) as { result: { message: string }[] };
+    const again = (await h.handle(first)) as { ok: boolean; result: { message: string }[] };
+    expect(again.ok).toBe(true);
+    expect(calls).toBe(2);
+    expect(again.result[0].message).not.toBe(once.result[0].message);
+
+    const version = order("node.version", {}, 2);
+    const v1 = await h.handle(version);
+    expect(await h.handle(version)).toEqual(v1);
+  });
+
+  it("say so instead of sending an answer larger than the panel takes for that order", async () => {
+    const { host } = setup();
+    host.containers.list = async () =>
+      Array.from({ length: 2000 }, (_, i) => ({
+        id: `${i}`.padStart(64, "a"),
+        name: `aethera-mc-p-${i}`,
+        image: "itzg/minecraft-server:java21",
+        state: "running",
+        status: "Up",
+        labels: { "aethera.type": "minecraft", "aethera.note": "y".repeat(1000) },
+        ports: [],
+      })) as never;
+    const answer = await (await handler(host)).handle(order("containers.list", {}, 1));
+    expect(answer).toMatchObject({ ok: false, error: { code: "TOO_LARGE" } });
+  });
+});
