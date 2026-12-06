@@ -235,4 +235,15 @@ describe.skipIf(!shell)("the install script, run", () => {
     expect(start).toContain(`${IMAGE} run`);
     expect(start).not.toMatch(/ -p | --publish|--network|--privileged|--net=/);
   });
+
+  it("gives the runner the images allowed on this node besides itzg/minecraft-server", () => {
+    const { status } = run([...good(), "--allowed-images", "ghcr.io/me/mc,registry.example.com:5000/me/mc"]);
+    expect(status).toBe(0);
+    const start = log().split("\n").find((l) => l.startsWith("docker run -d"))!;
+    expect(start).toContain("-e AETHERA_ALLOWED_IMAGES=ghcr.io/me/mc,registry.example.com:5000/me/mc");
+
+    const bad = run([...good(), "--allowed-images", "x;id"]);
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toMatch(/--allowed-images/);
+  });
 });

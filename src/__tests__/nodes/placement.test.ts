@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
@@ -230,6 +230,51 @@ describe("placing a server", () => {
       EULA: "TRUE",
     });
     expect(deploy?.nodeId).toBe(nodeId);
+  });
+});
+
+describe("the image of a server", () => {
+  afterEach(() => {
+    delete process.env.AETHERA_ALLOWED_IMAGES;
+  });
+
+  it("is itzg/minecraft-server, or a repository the panel's settings add, on create", async () => {
+    await expect(servers.createServer("proj", input({ image: "evil/miner" }), OWNER.toString())).rejects.toMatchObject({
+      statusCode: 400,
+      code: "IMAGE_NOT_ALLOWED",
+    });
+    await expect(servers.createServer("proj", input({ image: "ghcr.io/me/mc" }), OWNER.toString())).rejects.toMatchObject({
+      code: "IMAGE_NOT_ALLOWED",
+    });
+    expect(await ServerModel.countDocuments()).toBe(0);
+
+    process.env.AETHERA_ALLOWED_IMAGES = "ghcr.io/me/mc";
+    const made = await servers.createServer("proj", input({ image: "ghcr.io/me/mc" }), OWNER.toString());
+    expect(made.image).toBe("ghcr.io/me/mc");
+  });
+
+  it("is checked when it changes, and an existing server keeps the one it has", async () => {
+    const server = await ServerModel.create({ ...(input() as object), projectKey: "proj", image: "old/custom", status: "stopped", access: [] });
+    const id = server._id.toString();
+    await expect(servers.updateServer(id, { image: "evil/miner" })).rejects.toMatchObject({
+      code: "IMAGE_NOT_ALLOWED",
+    });
+    await servers.updateServer(id, { memory: 3072 });
+    await servers.updateServer(id, { image: "old/custom" });
+    expect((await ServerModel.findById(id).lean())?.image).toBe("old/custom");
+    await servers.updateServer(id, { image: "itzg/minecraft-server" });
+    expect((await ServerModel.findById(id).lean())?.image).toBe("itzg/minecraft-server");
+  });
+
+  it("of a claimed blueprint is the default, whatever image the claimer sends", async () => {
+    process.env.AETHERA_ALLOWED_IMAGES = "ghcr.io/me/mc";
+    const blueprint = await blueprints.createBlueprint("proj", { name: "B", maxRam: 4096 }, OWNER.toString());
+    const { serverId } = await blueprints.initializeBlueprint(
+      blueprint._id.toString(),
+      input({ image: "ghcr.io/me/mc" }),
+      MANAGER.toString(),
+    );
+    expect((await ServerModel.findById(serverId).lean())?.image).toBe("itzg/minecraft-server");
   });
 });
 

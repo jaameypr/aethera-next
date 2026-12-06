@@ -24,6 +24,10 @@ const TEMPLATE = `#!/bin/sh
 #   --backup-dir <dir>  where backups are kept     (default /home/.aethera/backup)
 #   --yes               install Docker without asking, if it is missing
 #   --ca-cert <file>    trust this CA for the panel (a test setup with its own CA)
+#   --allowed-images <repositories>
+#                       images servers on this node may run besides
+#                       itzg/minecraft-server, comma-separated (for example
+#                       ghcr.io/me/mc); the runner refuses every other image
 #
 # It checks that this is Linux on amd64 or arm64, run as root, and not the
 # panel's own machine; installs Docker if it is missing (after asking);
@@ -43,6 +47,7 @@ BACKUP_DIR=/home/.aethera/backup
 TOKEN=
 CA_CERT=
 ASSUME_YES=
+ALLOWED_IMAGES=
 
 say() { printf '[aethera] %s\\n' "$*"; }
 fail() {
@@ -109,6 +114,7 @@ while [ $# -gt 0 ]; do
     --data-dir) need_value "$@"; DATA_DIR=$2; shift 2 ;;
     --backup-dir) need_value "$@"; BACKUP_DIR=$2; shift 2 ;;
     --ca-cert) need_value "$@"; CA_CERT=$2; shift 2 ;;
+    --allowed-images) need_value "$@"; ALLOWED_IMAGES=$2; shift 2 ;;
     --yes | -y) ASSUME_YES=1; shift ;;
     *) fail "Unknown option: $1" ;;
   esac
@@ -137,6 +143,11 @@ esac
 case "$DATA_DIR/" in
   "$BACKUP_DIR"/*) fail "The data directory cannot be inside the backup directory." ;;
 esac
+
+if [ -n "$ALLOWED_IMAGES" ]; then
+  printf '%s' "$ALLOWED_IMAGES" | grep -Eq '^[a-z0-9][a-z0-9._:/-]*(,[a-z0-9][a-z0-9._:/-]*)*$' ||
+    fail "--allowed-images takes image repositories separated by commas, such as ghcr.io/me/mc: $ALLOWED_IMAGES"
+fi
 
 if [ -n "$CA_CERT" ]; then
   [ -f "$CA_CERT" ] && [ -r "$CA_CERT" ] || fail "Cannot read the CA certificate $CA_CERT"
@@ -216,6 +227,9 @@ case "$FINGERPRINT" in
 esac
 
 say "Starting the runner..."
+if [ -n "$ALLOWED_IMAGES" ]; then
+  set -- "$@" -e "AETHERA_ALLOWED_IMAGES=$ALLOWED_IMAGES"
+fi
 docker run -d --name "$RUNNER_NAME" --restart unless-stopped \\
   --label aethera.type=runner \\
   --log-opt max-size=10m --log-opt max-file=3 \\

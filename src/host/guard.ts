@@ -1,6 +1,7 @@
 import { HostError } from "./errors";
 import { TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
 import { assertServerRef, isPlainName } from "./paths";
+import { isAllowedImage } from "./rules/images";
 import type {
   AddonKind,
   BackupComponent,
@@ -399,8 +400,24 @@ async function inTurns<T, R>(items: T[], atOnce: number, work: (item: T) => Prom
   return results;
 }
 
-export function guardHost(host: Host): Host {
+export interface GuardOptions {
+  /**
+   * Repositories a server's container may run besides itzg/minecraft-server
+   * (the node's own AETHERA_ALLOWED_IMAGES). Nothing else is deployed or
+   * pulled, whoever orders it.
+   */
+  allowedImages?: readonly string[];
+}
+
+export function guardHost(host: Host, options: GuardOptions = {}): Host {
   const c = host.containers;
+  const allowed = options.allowedImages ?? [];
+
+  function allowedImage(image: string): void {
+    if (!isAllowedImage(image, allowed)) {
+      refuse("This image is not allowed on this node (AETHERA_ALLOWED_IMAGES of its runner)");
+    }
+  }
 
   /** The container, if it is a server's container on this host; refused otherwise. */
   async function serverContainer(id: unknown): Promise<string> {
@@ -417,7 +434,11 @@ export function guardHost(host: Host): Host {
     id: host.id,
 
     containers: {
-      deploy: async (ref, s) => c.deploy(server(ref), spec(s)),
+      deploy: async (ref, s) => {
+        const checked = spec(s);
+        if (checked.image !== undefined) allowedImage(checked.image);
+        return c.deploy(server(ref), checked);
+      },
       async inspect(id) {
         const seen = await c.inspect(containerId(id));
         // Another container is no business of the panel's: as if there were none.
@@ -445,6 +466,7 @@ export function guardHost(host: Host): Host {
         (await c.listRunningServers()).filter((one) => isServerContainer(one.labels)),
       pullImage: async (image) => {
         if (typeof image !== "string" || image.length > 300 || !IMAGE.test(image)) refuse("Not an image name");
+        allowedImage(image);
         return c.pullImage(image);
       },
       sendLine: async (id, line) => {

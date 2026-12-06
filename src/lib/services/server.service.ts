@@ -31,6 +31,7 @@ import {
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
 import { badRequest, HttpError, VersionUpdateAvailableError } from "@/lib/api/errors";
+import { DEFAULT_SERVER_IMAGE, isAllowedImage, parseAllowedImages } from "@/host/rules/images";
 import { assertBackupsHere, assertHostReachable, isHostReachable, NOT_ON_NODE_YET } from "@/lib/nodes/server-guards";
 import { placementFor } from "@/lib/nodes/node.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
@@ -161,6 +162,23 @@ export async function getServer(serverId: string): Promise<IServer | null> {
   return ServerModel.findById(serverId).lean<IServer>();
 }
 
+export const IMAGE_NOT_ALLOWED = "IMAGE_NOT_ALLOWED";
+
+/**
+ * A new server, or a server's new image: itzg/minecraft-server, or a
+ * repository AETHERA_ALLOWED_IMAGES adds (comma-separated). A node checks
+ * the same with its own list.
+ */
+export function assertAllowedImage(image: unknown): void {
+  if (typeof image !== "string" || !isAllowedImage(image, parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES))) {
+    throw new HttpError(
+      400,
+      `The image "${String(image).slice(0, 100)}" is not allowed. Allowed: ${DEFAULT_SERVER_IMAGE}, and the repositories in AETHERA_ALLOWED_IMAGES`,
+      IMAGE_NOT_ALLOWED,
+    );
+  }
+}
+
 export async function createServer(
   projectKey: string,
   dataInput: ServerCreateInput,
@@ -186,6 +204,8 @@ export async function createServer(
       javaVersion: HIGHEST_JAVA_VERSION,
     };
   }
+
+  assertAllowedImage(data.image);
 
   // The host: the panel's machine, or a node open to the project that is
   // there now (the server's folder is made on it).
@@ -355,6 +375,9 @@ export async function updateServer(
 
   const server = await ServerModel.findById(serverId);
   if (!server) throw new Error("Server not found");
+
+  // A new image must be an allowed one; a server keeps the one it has.
+  if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
 
   if (patch.memory != null && server.maxRamMb != null && patch.memory > server.maxRamMb) {
     throw new Error(

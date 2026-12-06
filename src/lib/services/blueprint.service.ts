@@ -11,6 +11,7 @@ import { forbidden, notFound } from "@/lib/api/errors";
 import { logAction } from "@/lib/services/project.service";
 import { resolveProjectRole } from "@/lib/services/project-access";
 import { placementFor } from "@/lib/nodes/node.service";
+import { DEFAULT_SERVER_IMAGE } from "@/host/rules/images";
 
 export type { IBlueprint };
 
@@ -173,6 +174,8 @@ export async function initializeBlueprint(
   const { host: _claimerHost, ...claimed } = serverData;
   const serverDataWithQuota: ServerCreateInput = {
     ...claimed,
+    // A blueprint names no image: the claimer gets the default, never one of their choosing.
+    image: DEFAULT_SERVER_IMAGE,
     ...(blueprint.host ? { host: blueprint.host } : {}),
     maxRamMb: blueprint.maxRam,
     ...(blueprint.maxCpus != null ? { maxCpus: blueprint.maxCpus } : {}),

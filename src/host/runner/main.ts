@@ -1,6 +1,7 @@
 import os from "node:os";
 import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { guardHost } from "../guard";
+import { parseAllowedImages } from "../rules/images";
 import { createLocalHost } from "../local";
 import { enroll } from "./enroll";
 import { runRunner } from "./runner";
@@ -45,7 +46,11 @@ export async function main(args: string[]): Promise<number> {
     const stop = new AbortController();
     for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => stop.abort());
     console.log(`${new Date().toISOString()} aethera-runner ${RUNNER_VERSION} starting.`);
-    await runRunner({ stateDir: stateDir(), host: guardHost(createLocalHost()), signal: stop.signal });
+    // The images allowed on this node besides itzg/minecraft-server: its own
+    // list, so no order can make it run another (see guard.ts).
+    const allowedImages = parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES);
+    if (allowedImages.length) console.log(`[aethera] Images allowed besides itzg/minecraft-server: ${allowedImages.join(", ")}`);
+    await runRunner({ stateDir: stateDir(), host: guardHost(createLocalHost(), { allowedImages }), signal: stop.signal });
     return 0;
   }
   console.error("Usage: aethera-runner enroll --panel <url> | run | version");
