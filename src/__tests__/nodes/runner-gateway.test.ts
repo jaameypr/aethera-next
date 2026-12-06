@@ -329,6 +329,27 @@ describe("sessions", () => {
   });
 });
 
+describe("a panel key sealed under another JWT_SECRET", () => {
+  it("is named once in the log, not on every request", async () => {
+    const { nodeId } = await enrolled();
+    const secret = process.env.JWT_SECRET;
+    identity.forgetPanelIdentity();
+    process.env.JWT_SECRET = "another-secret-that-is-also-long-enough-for-hmac";
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 3; i++) {
+        expect((await call(routes.challenge, "/api/runner/session/challenge", { nodeId })).status).toBe(500);
+      }
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0][0])).toMatch(/JWT_SECRET/);
+    } finally {
+      error.mockRestore();
+      process.env.JWT_SECRET = secret;
+      identity.forgetPanelIdentity();
+    }
+  });
+});
+
 describe("revoking a node", () => {
   it("ends its sessions at once, closes its channel, and refuses it from then on", async () => {
     const { key, nodeId } = await enrolled();

@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { isNodeId, NODE_HEADER, ProtocolError } from "@/host/protocol/messages";
+import { PanelKeyUnreadable } from "./identity";
 import { GatewayError, limitNode } from "./limits";
 import { findSession, type RunnerSession } from "./sessions";
 import { touch } from "./presence";
@@ -63,6 +64,8 @@ export function runnerRoute<C>(
     } catch (err) {
       if (err instanceof GatewayError) return runnerJson({ error: err.message }, err.status);
       if (err instanceof ProtocolError) return runnerJson({ error: err.message }, 400);
+      // Said once, with what to do, where it was found.
+      if (err instanceof PanelKeyUnreadable) return runnerJson({ error: "Internal error" }, 500);
       console.error("[nodes] A runner request failed:", err);
       return runnerJson({ error: "Internal error" }, 500);
     }

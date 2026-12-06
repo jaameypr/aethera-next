@@ -190,7 +190,7 @@ On first run, the setup wizard will guide you through creating the admin account
 | Variable | Description |
 |----------|-------------|
 | `MONGO_PASS` | MongoDB root password |
-| `JWT_SECRET` | Secret used to sign all JWTs |
+| `JWT_SECRET` | Secret used to sign all JWTs. It also seals the panel's key that nodes pin (Admin → Nodes): keep it when the panel moves, since with another one no node can connect |
 | `AETHERA_DATA_DIR` | Host path for server data volumes |
 | `AETHERA_BACKUP_DIR` | Host path for backup storage |
 | `AETHERA_MAX_UPLOAD_BYTES` | *(Optional)* Most one chunked upload (backup import, modpack) may hold, in bytes (default: 20 GiB). Uploads not finished within a day are removed. |

@@ -44,6 +44,33 @@ function seal(privateKeyPem: string): string {
   return [iv, cipher.getAuthTag(), body].map((part) => b64url(part)).join(".");
 }
 
+/**
+ * The sealed key does not open with this JWT_SECRET. Said once in the log,
+ * with what to do; every request that needs the key then fails without
+ * saying it again.
+ */
+export class PanelKeyUnreadable extends Error {
+  constructor() {
+    super("The panel's key cannot be read: JWT_SECRET is not the one it was stored with");
+    this.name = "PanelKeyUnreadable";
+  }
+}
+
+declare global {
+  var aetheraPanelKeyReported: boolean | undefined;
+}
+
+function unreadable(): PanelKeyUnreadable {
+  if (!globalThis.aetheraPanelKeyReported) {
+    globalThis.aetheraPanelKeyReported = true;
+    console.error(
+      "[nodes] The panel's key cannot be read with this JWT_SECRET. It was sealed with the JWT_SECRET the panel " +
+        "had when its first node was added. No node can connect until that JWT_SECRET is set again.",
+    );
+  }
+  return new PanelKeyUnreadable();
+}
+
 function unseal(sealed: string): string {
   try {
     const [iv, tag, body] = sealed.split(".").map(fromB64url);
@@ -52,9 +79,7 @@ function unseal(sealed: string): string {
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(body), decipher.final()]).toString("utf-8");
   } catch {
-    throw new Error(
-      "The panel's key cannot be read: JWT_SECRET is not the one it was stored with",
-    );
+    throw unreadable();
   }
 }
 
@@ -127,4 +152,5 @@ export async function peekPanelIdentity(): Promise<PanelIdentity | null> {
 /** Forget what was read (tests; a restore that raised the generation). */
 export function forgetPanelIdentity(): void {
   globalThis.aetheraPanelIdentity = undefined;
+  globalThis.aetheraPanelKeyReported = undefined;
 }
