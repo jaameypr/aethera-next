@@ -133,7 +133,7 @@ export function createLocalTransfer(deps: LocalHostDeps, options: LocalTransferO
       const back = receivedDir(moveId);
       if (!(await lstatOrNull(placed))) return;
       // Only the folder the move put there: by now the name may be another server's.
-      await assertMovesFolder(placed, moveId);
+      await assertMovesFolder(placed, moveId, { server });
       if (await lstatOrNull(back)) {
         throw new HostError("REFUSED", "The folder of the move is there already: the server's folder stays in place");
       }
@@ -152,7 +152,7 @@ export function createLocalTransfer(deps: LocalHostDeps, options: LocalTransferO
       // Only the folder that was marked for the move: by now the name may be
       // another server's. Once it is set aside only the move's own is there,
       // and that is done already.
-      if (await lstatOrNull(from)) await assertMovesFolder(from, moveId);
+      if (await lstatOrNull(from)) await assertMovesFolder(from, moveId, { folder });
       await renameOnce(from, to, "The server's folder cannot be set aside");
     },
 

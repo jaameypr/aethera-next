@@ -269,6 +269,22 @@ describe("starting a server whose files a move set aside", () => {
     expect(await exists(dirOf("pro-j", "mc"))).toBe(true);
   });
 
+  it("goes ahead when the mark in what was set aside is not of the move that set it aside", async () => {
+    const { host, orchestrator, dirOf } = onDisk();
+    // A mark the game wrote into another folder, which a move then set aside
+    // under its own id: it does not speak for this server.
+    const aside = path.join(dataDir, `.aethera-left-${MOVE}`);
+    await mkdir(aside);
+    await writeFile(
+      path.join(aside, ".aethera-move"),
+      JSON.stringify({ move: "65f0000000000000000000f9", project: SERVER.projectKey, identifier: SERVER.identifier }),
+    );
+
+    await expect(host.containers.deploy(SERVER, { image: "x" })).resolves.toEqual({ containerId: "c-1", status: "running" });
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+    expect(await exists(dirOf("proj", "mc"))).toBe(true);
+  });
+
   it("goes ahead when the server's folder is there, whatever a move set aside", async () => {
     const { host, orchestrator, dirOf } = onDisk();
     await setAside(host, dirOf("proj", "mc"), SERVER);

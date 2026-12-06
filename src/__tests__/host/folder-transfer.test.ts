@@ -673,9 +673,11 @@ describe("a received folder put in place", () => {
   it("is taken out and removed again by withdrawPlaced, which finds nothing there without an error", async () => {
     const { server } = await seed({ "a.txt": "a" });
     const id = moveId();
-    await transfer.markServer(id, server);
-    await copied(server, id);
+    // The copy is put in place as another server here (one host plays both
+    // sides): its mark names that server, as a move's own copy does.
     const target = newServer();
+    await writeFile(path.join(folderOf(server), MARK), markOf(id, target));
+    await copied(server, id);
     await transfer.placeReceived(id, target);
 
     await transfer.withdrawPlaced(id, target);
@@ -720,6 +722,19 @@ describe("a received folder put in place", () => {
     // The mark of the move that brought the other server here.
     await transfer.markServer(moveId(), other);
     await refused();
+    // This move's id, naming the other server (the game may write the mark).
+    await transfer.markServer(id, other);
+    await refused();
+  });
+
+  it("is set aside under its folder of the older naming (its identifier alone), marked for its server", async () => {
+    const server = newServer();
+    const dir = path.join(dataDir, server.identifier);
+    await writeTree(dir, { "a.txt": "a" });
+    const id = moveId();
+    await writeFile(path.join(dir, MARK), markOf(id, server));
+    await transfer.setAside(id, server.identifier);
+    expect(await readFile(path.join(aside(id), "a.txt"), "utf-8")).toBe("a");
   });
 });
 
@@ -865,6 +880,9 @@ describe("the source's folder set aside", () => {
       ["not a mark", JSON.stringify([id, server.projectKey, server.identifier])],
       ["a mark without its server", JSON.stringify({ move: id })],
       ["a mark larger than 4 KiB", markOf(id, server) + " ".repeat(5000)],
+      // The game may write the mark: one with the move's id that names a
+      // server of another folder is not this folder's.
+      ["the move's mark for another server", markOf(id, { ...server, projectKey: "other", identifier: "srv" })],
     ]) {
       await writeFile(path.join(dir, MARK), text);
       await refused(what);

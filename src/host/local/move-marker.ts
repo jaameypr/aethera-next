@@ -20,7 +20,11 @@ import type { ServerRef } from "../types";
  *
  * The mark is written by the host, but it lies in a server's folder, where
  * the game writes too: it is read as untrusted, never through a link, a plain
- * file only, and no more than MOVE_MARKER_MAX_BYTES of it.
+ * file only, and no more than MOVE_MARKER_MAX_BYTES of it. What it says is
+ * believed only as far as the host can check it: the move's id against the
+ * move that asks, the server it names against the folder's name (or the
+ * server the panel names), and in a folder set aside against the move's id
+ * in that folder's name.
  */
 
 export interface MoveMarker {
@@ -196,23 +200,40 @@ const WHY_NOT: Record<Exclude<MarkerRead["status"], "ok">, string> = {
   invalid: "its mark of a move is not one",
 };
 
+/** Whose folder the mark must name: the server itself, or one whose folder has this name. */
+export type MarkOwner = { server: ServerRef } | { folder: string };
+
+function namesOwner(marker: MoveMarker, owner: MarkOwner): boolean {
+  if ("server" in owner) {
+    return marker.project === owner.server.projectKey && marker.identifier === owner.server.identifier;
+  }
+  // The folder of the server's name, or of its older naming (its identifier alone).
+  return `${marker.project}-${marker.identifier}` === owner.folder || marker.identifier === owner.folder;
+}
+
 /**
  * Refuses (REFUSED, "The folder is not this move's: …") unless the folder
- * `dir` carries the mark of move `moveId`.
+ * `dir` carries the mark of move `moveId`, naming the server it belongs to
+ * (`owner`): the game may have written the mark, but not the move's id and
+ * a server of another folder.
  */
-export async function assertMovesFolder(dir: string, moveId: string): Promise<void> {
+export async function assertMovesFolder(dir: string, moveId: string, owner: MarkOwner): Promise<void> {
   const seen = await readMoveMarker(dir);
-  if (seen.status === "ok") {
-    if (seen.marker.move === moveId) return;
+  if (seen.status !== "ok") throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}${WHY_NOT[seen.status]}`);
+  if (seen.marker.move !== moveId) {
     throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}it is marked for another move`);
   }
-  throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}${WHY_NOT[seen.status]}`);
+  if (!namesOwner(seen.marker, owner)) {
+    throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}its mark names another server`);
+  }
 }
 
 /**
  * Whether a move set the files of `server` aside in the data directory
- * `dataDir`: a `.aethera-left-<move id>` there carries a mark that names the
- * server (its project and identifier).
+ * `dataDir`: a `.aethera-left-<move id>` there carries the mark of that same
+ * move, naming the server (its project and identifier). A mark of another
+ * move in it does not count: that one was not checked when the folder was
+ * set aside.
  */
 export async function setAsideByMove(dataDir: string, server: ServerRef): Promise<boolean> {
   let names: string[];
@@ -223,10 +244,12 @@ export async function setAsideByMove(dataDir: string, server: ServerRef): Promis
     throw err;
   }
   for (const name of names) {
-    if (!name.startsWith(ASIDE_PREFIX) || !MOVE_ID.test(name.slice(ASIDE_PREFIX.length))) continue;
+    const moveId = name.slice(ASIDE_PREFIX.length);
+    if (!name.startsWith(ASIDE_PREFIX) || !MOVE_ID.test(moveId)) continue;
     const seen = await readMoveMarker(path.join(dataDir, name));
     if (
       seen.status === "ok" &&
+      seen.marker.move === moveId &&
       seen.marker.project === server.projectKey &&
       seen.marker.identifier === server.identifier
     ) {
