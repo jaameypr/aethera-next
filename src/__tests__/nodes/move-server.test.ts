@@ -849,7 +849,7 @@ describe("after a move", () => {
     expect(await readFile(path.join(backupsDir(a), archives[0].location))).toEqual(archives[0].bytes);
   }, 60_000);
 
-  it("is confirmed only by its starter or the project's owner or admins", async () => {
+  it("is confirmed only by the project's owner or admins as they are now, not by a starter who lost the right", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
     const { ProjectModel } = await import("@/lib/db/models/project");
@@ -867,7 +867,16 @@ describe("after a move", () => {
     await expect(moves.confirmMove(id, member)).rejects.toMatchObject({ statusCode: 403 });
     await expect(moves.revertMove(id, member, { understood: true })).rejects.toMatchObject({ statusCode: 403 });
     expect(await exists(leftDir(a, move._id.toString()))).toBe(true);
-    await moves.confirmMove(id, admin);
+
+    // The admin who started it is a manager now: no longer theirs to decide.
+    await ProjectModel.updateOne(
+      { key: "proj" },
+      { $set: { members: [{ userId: admin, role: "manager" }, { userId: member, role: "admin" }] } },
+    );
+    await expect(moves.confirmMove(id, admin)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(moves.revertMove(id, admin, { understood: true })).rejects.toMatchObject({ statusCode: 403 });
+    expect(await exists(leftDir(a, move._id.toString()))).toBe(true);
+    await moves.confirmMove(id, member);
     expect((await finished(id)).state).toBe("confirmed");
   }, 60_000);
 

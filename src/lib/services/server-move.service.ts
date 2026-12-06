@@ -33,6 +33,7 @@ import { syncAutonomy } from "@/lib/nodes/alone";
 import { assertPortsFree } from "@/lib/services/port-check.service";
 import { assertMoveNamesFree, withServerNamesLock } from "@/lib/services/server-folders.service";
 import { resolveProjectRole, assertProjectAdmin } from "@/lib/services/project-access";
+import { checkPermission } from "@/lib/services/permission-check";
 import { logAction } from "@/lib/services/project.service";
 import { startForMove, stopForMove } from "@/lib/services/server.service";
 import type { MoveHostView, MoveView } from "@/lib/moves/types";
@@ -994,10 +995,16 @@ async function finishReturn(move: IServerMove): Promise<void> {
 // Back to the state before the move
 // ---------------------------------------------------------------------------
 
-async function mayDecide(move: Pick<IServerMove, "startedBy" | "projectKey">, userId: string): Promise<boolean> {
-  if (move.startedBy.toString() === userId) return true;
+/**
+ * Who may confirm a move or go back, by the rights they hold now (not when
+ * the move started): the project's owner or an admin, and for a move of a
+ * run of "empty this host" whoever may empty a host (nodes.manage). Who
+ * started a move and lost those rights since may not.
+ */
+async function mayDecide(move: Pick<IServerMove, "projectKey" | "runId">, userId: string): Promise<boolean> {
   const role = await resolveProjectRole(move.projectKey, userId);
-  return role === "owner" || role === "admin";
+  if (role === "owner" || role === "admin") return true;
+  return !!move.runId && (await checkPermission(userId, "nodes.manage"));
 }
 
 async function latestMove(serverId: string): Promise<IServerMove | null> {
@@ -1008,7 +1015,8 @@ async function latestMove(serverId: string): Promise<IServerMove | null> {
 /**
  * "Back to the state before the move" (design 6.7, until confirmed): the
  * server goes back to its source folder; what it has on the target is set
- * aside there and waits for a confirmation. Who may: as for a confirmation.
+ * aside there and waits for a confirmation. Who may: as for a confirmation
+ * (mayDecide).
  */
 export async function revertMove(serverId: string, userId: string, body: unknown): Promise<MoveView> {
   await connectDB();
@@ -1114,7 +1122,8 @@ function leftOn(move: Pick<IServerMove, "state" | "asideOnTarget" | "from" | "to
 
 /**
  * Removes what a move left behind, after a user confirmed it (design 6.7
- * step 10): the starter, or the owner or an admin of the project.
+ * step 10): the owner or an admin of the project, or for a move of a run
+ * whoever holds nodes.manage (mayDecide).
  */
 export async function confirmMove(serverId: string, userId: string): Promise<MoveView> {
   await connectDB();

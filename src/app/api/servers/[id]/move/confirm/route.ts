@@ -8,8 +8,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * POST /api/servers/<id>/move/confirm — confirms the server's move: what it
- * left behind is deleted. Whoever started the move, or the owner or an admin
- * of the server's project.
+ * left behind is deleted. The owner or an admin of the server's project, as
+ * they are now; for a move of "empty this host" also nodes.manage.
  */
 export const POST = withAuth(async (_req: NextRequest, { session, params }) => {
   try {

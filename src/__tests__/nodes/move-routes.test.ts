@@ -205,6 +205,30 @@ describe("confirming a move and going back", () => {
     expect((await ServerMoveModel.findOne({ serverId }).lean())?.state).toBe("moved");
   });
 
+  it("is refused to its starter once they are no longer the project's owner or admin", async () => {
+    await movedRecord(manager.id);
+    const c = await (await confirm()).POST(req(`/api/servers/${serverId}/move/confirm`, "POST", manager.headers), ctx({ id: serverId }));
+    expect(c.status).toBe(403);
+    const r = await (await revert()).POST(
+      req(`/api/servers/${serverId}/move/revert`, "POST", manager.headers, { understood: true }),
+      ctx({ id: serverId }),
+    );
+    expect(r.status).toBe(403);
+    expect((await ServerMoveModel.findOne({ serverId }).lean())?.state).toBe("moved");
+  });
+
+  it("of a run of \"empty this host\" may be confirmed with nodes.manage, not without", async () => {
+    const record = await movedRecord(owner.id);
+    await ServerMoveModel.updateOne({ _id: record._id }, { $set: { runId: new mongoose.Types.ObjectId() } });
+    const manage = await userWith([{ name: "nodes.manage", allow: true }]);
+    const post = (who: { headers: Record<string, string> }) =>
+      confirm().then((r) => r.POST(req(`/api/servers/${serverId}/move/confirm`, "POST", who.headers), ctx({ id: serverId })));
+    expect((await post(stranger)).status).toBe(403);
+    // Past the check: the node with the copy is offline here.
+    expect((await post(manage)).status).toBe(503);
+    expect((await ServerMoveModel.findById(record._id).lean())?.state).toBe("moved");
+  });
+
   it("needs a session", async () => {
     await movedRecord(owner.id);
     expect((await (await confirm()).POST(req(`/api/servers/${serverId}/move/confirm`, "POST"), ctx({ id: serverId }))).status).toBe(401);
