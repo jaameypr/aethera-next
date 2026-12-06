@@ -1511,13 +1511,38 @@ describe("leftovers that must not stay for good", () => {
     expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
 
     const view = await moves.giveUpMove(id, await nodesAdmin());
-    expect(view.state).toBe("moved");
+    // The move stands; why going back failed is no reason shown for it.
+    expect(view).toMatchObject({ state: "moved", error: null, errorCode: null });
     const after = (await ServerModel.findById(id).lean())!;
     expect(after.host).toBe(b.nodeId);
     expect(after.move).toBeFalsy();
     expect(await BackupModel.findById(move.backups[0].backupId).lean()).toMatchObject({ host: b.nodeId });
     expect(await exists(path.join(serversDir(b), `proj-${server.identifier}`))).toBe(true);
     expect(await exists(leftDir(a, move._id.toString()))).toBe(true);
+  }, 60_000);
+});
+
+describe("a going back that failed once", () => {
+  it("ends without the old reason once it was tried again and worked", async () => {
+    const restore = flaky("restoreAside");
+    const a = await nodeRunning("node-a", restore.tamper);
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await moves.revertMove(id, OWNER, { understood: true });
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && !!now.error;
+    });
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ state: "reverting", errorCode: "MOVE_FAILED" });
+
+    restore.state.failing = false;
+    await moves.settleMoves();
+    const move = await finished(id);
+    expect(move.state).toBe("reverted");
+    expect(move.error).toBeUndefined();
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ state: "reverted", error: null, errorCode: null });
   }, 60_000);
 });
 

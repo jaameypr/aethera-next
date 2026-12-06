@@ -541,6 +541,13 @@ function drive(moveId: string): Promise<void> {
         await stepOnce(move);
         // A host it waited for was there again.
         if (move.waitingFor) await ServerMoveModel.updateOne({ _id: move._id, driver: me }, { $unset: { waitingFor: 1 } });
+        // A step of going back that failed before worked now: its reason is gone.
+        if (move.error && move.state === "reverting") {
+          await ServerMoveModel.updateOne(
+            { _id: move._id, driver: me, state: "reverting" },
+            { $unset: { error: 1, errorCode: 1, errorParams: 1 } },
+          );
+        }
       } catch (err) {
         if (err instanceof Abandoned) return;
         const stop = await onFailure(moveId, err, me).catch((failure) => {
@@ -1484,12 +1491,16 @@ async function revertStep(move: IServerMove): Promise<void> {
           error = `Back on the source, but it could not be started there: ${messageOf(err)}`;
         }
       }
-      await save(move, {
-        state: "reverted",
-        step: "done",
-        finishedAt: new Date(),
-        ...(error ? { error, errorCode: "REVERT_NOT_STARTED", errorParams: null } : {}),
-      });
+      await save(
+        move,
+        {
+          state: "reverted",
+          step: "done",
+          finishedAt: new Date(),
+          ...(error ? { error, errorCode: "REVERT_NOT_STARTED", errorParams: null } : {}),
+        },
+        error ? {} : { $unset: { error: 1, errorCode: 1, errorParams: 1 } },
+      );
       await clearMark(move);
       syncLater(move.from);
       await audit(move, "reverted", actor, error);
@@ -1596,6 +1607,8 @@ async function removeLeftCopy(move: IServerMove): Promise<void> {
 
 export const NOTHING_TO_GIVE_UP = "NOTHING_TO_GIVE_UP";
 
+const NO_REASON = { error: 1, errorCode: 1, errorParams: 1 } as const;
+
 /**
  * An admin's way out (nodes.manage) for a confirmation or a going back that
  * keeps failing: the move stops being tried, and stops counting as under
@@ -1633,7 +1646,7 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
     const archives = (await leftArchives(taken, hostId)).map((a) => a.path);
     await ServerMoveModel.updateOne(
       { _id: taken._id, driver: token },
-      { $set: { ...end, state: "confirmed", step: "done", givenUp: { host: hostId, folder, archives } } },
+      { $set: { ...end, state: "confirmed", step: "done", givenUp: { host: hostId, folder, archives } }, $unset: NO_REASON },
     );
   } else if (["revertStopping", "revertSwitching", "revertRestoring"].includes(taken.step)) {
     // Not back on the source yet: it stays on the target, as after the move.
@@ -1647,7 +1660,11 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
       toHost(taken.to, { ...(taken.port ? { set: { port: taken.port } } : {}), unset: { nodeReports: 1 } }),
     );
     await switchBackups(taken, "forward");
-    await ServerMoveModel.updateOne({ _id: taken._id, driver: token }, { $set: { ...end, state: "moved", step: "done" } });
+    // The move stands: why going back failed is no reason shown for it (the audit keeps it).
+    await ServerMoveModel.updateOne(
+      { _id: taken._id, driver: token },
+      { $set: { ...end, state: "moved", step: "done" }, $unset: NO_REASON },
+    );
   } else {
     // On its source again: it stays there; what the target has is left where it is.
     const aside = taken.asideOnTarget;
@@ -1659,6 +1676,9 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
           state: "reverted",
           step: "done",
           asideOnTarget: true,
+          error: "An admin gave the move up before going back ended",
+          errorCode: "MOVE_GIVEN_UP",
+          errorParams: null,
           ...(aside ? {} : { givenUp: { host: taken.to, folder: targetFolder(taken), archives: [] } }),
         },
       },
