@@ -347,6 +347,72 @@ describe("a node as a host", () => {
   });
 });
 
+describe("the panel's live log and metrics of a server on a node", () => {
+  /** Reads a route's event stream until `done` says it has what it waits for. */
+  async function readEvents(res: Response, done: (text: string) => boolean): Promise<string> {
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const end = Date.now() + 8_000;
+    while (!done(text)) {
+      if (Date.now() > end) throw new Error(`Not there. The stream said:\n${text}`);
+      const next = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), 200))]);
+      if (next?.done) break;
+      if (next?.value) text += decoder.decode(next.value, { stream: true });
+    }
+    void reader.cancel().catch(() => {});
+    return text;
+  }
+
+  async function asked(route: "logs/stream" | "metrics/stream", serverId: string, stop: AbortController) {
+    const { signAccessToken } = await import("@/lib/auth/jwt");
+    const { token } = await signAccessToken(OWNER, []);
+    const { NextRequest } = await import("next/server");
+    const req = new NextRequest(`${PANEL}/api/servers/${serverId}/${route}?tail=50`, {
+      headers: { cookie: `access_token=${token}` },
+      signal: stop.signal,
+    });
+    const { GET } = await import(`@/app/api/servers/[id]/${route}/route`);
+    return (GET as (r: NextRequest, c: { params: Promise<{ id: string }> }) => Promise<Response>)(req, {
+      params: Promise.resolve({ id: serverId }),
+    });
+  }
+
+  it("come through the panel's own routes, from the node", async () => {
+    const node = await enrolledNode("node-a");
+    const server = await addServer({ host: node.nodeId });
+    const { containerId } = await node.fake.host.containers.deploy(hosts.serverRef(server), {});
+    await ServerModel.updateOne({ _id: server._id }, { $set: { status: "running", containerId } });
+    startRunner(node);
+    await online(node);
+    const id = server._id.toString();
+
+    const logStop = new AbortController();
+    const logs = await asked("logs/stream", id, logStop);
+    expect(logs.status).toBe(200);
+    const said = setInterval(() => node.fake.say(containerId, "Done (1.2s)! For help, type help"), 50);
+    try {
+      const text = await readEvents(logs, (t) => t.includes("Starting stand-in server") && t.includes("Done (1.2s)!"));
+      expect(text).toMatch(/event: snapshot/);
+    } finally {
+      clearInterval(said);
+      logStop.abort();
+    }
+
+    const metricsStop = new AbortController();
+    const metrics = await asked("metrics/stream", id, metricsStop);
+    expect(metrics.status).toBe(200);
+    try {
+      const text = await readEvents(metrics, (t) => /event: history/.test(t) && /\n\ndata: \{[^\n]*"cpu"/.test(t));
+      expect(text).toMatch(/"ramPct":50/);
+    } finally {
+      metricsStop.abort();
+    }
+    // What the routes followed on the node stops with them.
+    await until(() => streams.streamCount(node.nodeId) === 0);
+  });
+});
+
 describe("a node's events", () => {
   it("stop a server of the node that crashes three times in a row, by the panel's rule", async () => {
     const node = await enrolledNode("node-a");

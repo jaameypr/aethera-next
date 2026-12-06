@@ -573,6 +573,7 @@ export const en = {
       removedDesc:
         "The node was revoked: this server cannot be started or changed any more. Deleting it removes it from the panel only; its container stays on that machine until it is removed there.",
       noAction: "Not available while the node cannot be reached",
+      updateNotOnNode: "A version update of a server on a node is not available yet. Keep the current version for now.",
     },
     tabs: {
       overview: "Overview",

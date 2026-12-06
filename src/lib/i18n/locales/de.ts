@@ -577,6 +577,7 @@ export const de = {
       removedDesc:
         "Der Node wurde gesperrt: Dieser Server kann nicht mehr gestartet oder geändert werden. Löschen entfernt ihn nur aus dem Panel; sein Container bleibt auf jener Maschine, bis er dort entfernt wird.",
       noAction: "Nicht möglich, solange der Node nicht erreichbar ist",
+      updateNotOnNode: "Ein Versionsupdate eines Servers auf einem Node ist noch nicht verfügbar. Behalte vorerst die aktuelle Version.",
     },
     tabs: {
       overview: "Übersicht",

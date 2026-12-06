@@ -141,6 +141,49 @@ describe("a server whose node cannot be reached", () => {
   });
 });
 
+describe("a newer Minecraft version when a server starts", () => {
+  const SERVER: ServerPlain = {
+    _id: "s1",
+    name: "Survival",
+    identifier: "survival",
+    status: "stopped",
+    runtime: "minecraft",
+    version: "1.21.4",
+    port: 25565,
+    memory: 4096,
+    image: "itzg/minecraft-server",
+    tag: "java21",
+    access: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  const live = { status: "stopped" as const, hostReachable: true, begin: vi.fn(() => vi.fn()), refresh: vi.fn() };
+  beforeEach(() => {
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ error: "Newer", code: "VERSION_UPDATE_AVAILABLE", current: "1.21.4", latest: "1.21.5" }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      }),
+    ) as typeof fetch;
+  });
+
+  async function askedToUpdate(server: ServerPlain) {
+    render(<OverviewTab server={server} projectKey="proj" live={live} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    return screen.findByRole("button", { name: "Keep current version" });
+  }
+
+  it("on this machine may be updated to", async () => {
+    await askedToUpdate(SERVER);
+    expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
+  });
+
+  it("on a node is not offered as an update yet, only kept", async () => {
+    await askedToUpdate({ ...SERVER, node: { name: "berlin" } });
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(screen.getByText(/version update of a server on a node/i)).toBeTruthy();
+  });
+});
+
 describe("Admin → Nodes", () => {
   const LOCAL = { id: "local", online: true as const, version: "1.2.3", capacity: CAP(8, 16, 8), serverCount: 3 };
   const NODE = {
