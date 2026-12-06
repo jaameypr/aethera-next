@@ -31,7 +31,18 @@ export async function runnerRoutes(): Promise<Route[]> {
     );
     routes.push({ method, pattern, keys, handler });
   };
-  for (const name of ["enroll", "session/challenge", "session", "channel", "orders", "heartbeat", "answer", "events"]) {
+  for (const name of [
+    "enroll",
+    "session/challenge",
+    "session",
+    "channel",
+    "orders",
+    "heartbeat",
+    "answer",
+    "events",
+    "stream",
+    "report",
+  ]) {
     add("POST", `/api/runner/${name}`, (await import(`@/app/api/runner/${name}/route`)).POST as Handler);
   }
   const bulk = await import("@/app/api/runner/bulk/[transfer]/[index]/route");
