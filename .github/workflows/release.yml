@@ -5,13 +5,17 @@ on:
     tags:
       - 'v*'
 
+# Read only, unless a job says otherwise.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    # Pushes the images and creates the GitHub release.
+    permissions:
+      contents: write
+      packages: write
 
     steps:
       - uses: actions/checkout@v4

@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [master, experimental]
 
+# Read only, unless a job says otherwise: only the job that pushes images
+# from master and experimental may write packages.
+permissions:
+  contents: read
+
 jobs:
   ci:
     runs-on: ubuntu-latest

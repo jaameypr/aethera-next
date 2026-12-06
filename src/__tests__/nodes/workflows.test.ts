@@ -66,3 +66,43 @@ describe("pull requests", () => {
     expect(ci).toMatch(/\n {2}image:\n[\s\S]*needs: \[ci, runner-image\]/);
   });
 });
+
+/** The jobs of a workflow, each as its text. */
+function jobs(workflow: string): Record<string, string> {
+  const body = workflow.split(/\njobs:\n/)[1] ?? "";
+  const parts = body.split(/^ {2}(\w[\w-]*):\n/m).slice(1);
+  const found: Record<string, string> = {};
+  for (let i = 0; i < parts.length; i += 2) found[parts[i]] = parts[i + 1];
+  return found;
+}
+
+describe.each([
+  [".github/workflows/ci.yml", ["image"]],
+  [".github/workflows/release.yml", ["release"]],
+])("the token of %s", (file, writers) => {
+  const workflow = read(file);
+
+  it("may only read the repository unless a job says otherwise", () => {
+    const top = workflow.split(/\njobs:\n/)[0];
+    expect(top).toMatch(/\npermissions:\n {2}contents: read\n/);
+    expect(top).not.toMatch(/: write/);
+  });
+
+  it("may write packages only in the job that pushes images", () => {
+    const all = jobs(workflow);
+    expect(Object.keys(all).length).toBeGreaterThan(0);
+    const writing = Object.entries(all)
+      .filter(([, text]) => /\n {4}permissions:\n(?: {6}.*\n)*? {6}packages: write\n/.test(text))
+      .map(([name]) => name);
+    expect(writing).toEqual(writers);
+  });
+});
+
+describe("the edge image", () => {
+  it("is pushed only from master and experimental", () => {
+    const image = jobs(read(".github/workflows/ci.yml")).image;
+    expect(image).toContain(
+      "if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/experimental')",
+    );
+  });
+});
