@@ -654,10 +654,17 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
   // The backup worker on node1, by its command line (the runner's child). A
   // frozen worker keeps its job under way there for as long as the test needs.
   const WORKER_PIDS = "grep -l 'backup-[w]orker' /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3 | tr '\n' ' '";
-  async function freezeWorker() {
-    await until("the backup worker on node1", () => inNode1(WORKER_PIDS) !== "", 60_000);
-    inNode1(`kill -STOP ${inNode1(WORKER_PIDS)}; echo frozen`);
+  /** Stops the next backup worker that starts on node1 as soon as it is there; started before its job. */
+  function freezeNextWorker(): Promise<string> {
+    return execAsync(
+      NODE1.name,
+      `for i in $(seq 1 6000); do p=$(${WORKER_PIDS}); if [ -n "$p" ]; then kill -STOP $p; echo "frozen $p"; exit 0; fi; sleep 0.01; done; echo "no worker"`,
+      { timeoutMs: 180_000 },
+    ).then((r) => r.out);
   }
+  /** A world large enough that its backup and restore take seconds, not milliseconds. */
+  const largeWorld = () =>
+    execAsync(NODE1.name, `mkdir -p ${DATA}/proj-survival/world && head -c ${200 * MiB} /dev/urandom > ${DATA}/proj-survival/world/region-large.mca && echo ok`);
   const thawWorker = () => inNode1(`pids=$(${WORKER_PIDS}); [ -n "$pids" ] && kill -CONT $pids; echo thawed`);
   /** node1 goes away: its runner is frozen, and the panel sees it offline. */
   async function node1Away() {
@@ -672,12 +679,15 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     (await import("@/lib/services/backup-settle")).settleTiming.retryMs = 2_000;
     if ((await stored()).status !== "stopped") await servers.stopServer(serverId, OWNER);
     inNode1(`mkdir -p ${DATA}/proj-survival/world && echo level-1 > ${DATA}/proj-survival/world/level.dat && echo ok`);
+    await largeWorld();
     const backup = await madeBackup(serverId);
+    expect(backup.status).toBe("completed");
     inNode1(`echo level-2 > ${DATA}/proj-survival/world/level.dat && echo ok`);
 
+    const frozen = freezeNextWorker();
     const job = await strategy.restoreBackupViaWorker(backup._id.toString(), serverId, ["world"], OWNER);
     try {
-      await freezeWorker();
+      expect(await frozen).toMatch(/^frozen/);
       await node1Away();
       const failed = await jobEnded(job._id.toString());
       expect(failed.status).toBe("error");
@@ -698,11 +708,19 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
       await new Promise((r) => setTimeout(r, 5_000));
       expect((await stored()).restoringSince).toBeTruthy();
       await expect(servers.startServer(serverId, OWNER)).rejects.toThrow(restores.RESTORE_IN_PROGRESS);
-      const containerId = await containerOf();
-      await expect(hosts.hostFor({ host: nodeId }).containers.start(containerId)).rejects.toMatchObject({
-        message: expect.stringMatching(/being restored/),
-      });
-      expect(runningOnNode1(containerId)).toBe(false);
+      // The runner holds back a container of that server too, whoever asks to start it
+      // (a stopped server has none: one with its labels stands in for it).
+      const stray = inNode1(
+        `docker create -q --label aethera.type=minecraft --label aethera.project=${PROJECT} --label aethera.identifier=survival nodes-test-mc:stable`,
+      );
+      try {
+        await expect(hosts.hostFor({ host: nodeId }).containers.start(stray)).rejects.toMatchObject({
+          message: expect.stringMatching(/being restored/),
+        });
+        expect(runningOnNode1(stray)).toBe(false);
+      } finally {
+        inNode1(`docker rm -f ${stray} >/dev/null; echo removed`);
+      }
     } finally {
       thawWorker();
       node1Back();
@@ -721,10 +739,12 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     await servers.startServer(serverId, OWNER);
     await until("running", async () => (await stored()).status === "running", 60_000);
 
+    await largeWorld();
+    const frozen = freezeNextWorker();
     const started = await strategy.createBackupWithStrategy(serverId, ["world"], OWNER);
     let filename = "";
     try {
-      await freezeWorker();
+      expect(await frozen).toMatch(/^frozen/);
       await node1Away();
       const failed = await backupEnded(started._id.toString());
       filename = failed.filename;

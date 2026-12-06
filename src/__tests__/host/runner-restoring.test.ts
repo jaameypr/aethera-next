@@ -32,7 +32,7 @@ function stubHost(work: Promise<void>) {
         return {
           id,
           state: { running: false },
-          labels: { "aethera.type": "server", "aethera.project": server.projectKey, "aethera.identifier": server.identifier },
+          labels: { "aethera.type": "minecraft", "aethera.project": server.projectKey, "aethera.identifier": server.identifier },
         };
       },
       start: async (id: string) => {
