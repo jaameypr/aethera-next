@@ -31,7 +31,13 @@ import {
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
 import { badRequest, HttpError, VersionUpdateAvailableError } from "@/lib/api/errors";
-import { DEFAULT_SERVER_IMAGE, isAllowedImage, parseAllowedImages } from "@/host/rules/images";
+import {
+  DEFAULT_SERVER_IMAGE,
+  IMAGE_MAX_LENGTH,
+  isAllowedImage,
+  isImageReference,
+  parseAllowedImages,
+} from "@/host/rules/images";
 import { assertBackupsHere, assertHostReachable, isHostReachable, NOT_ON_NODE_YET } from "@/lib/nodes/server-guards";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
@@ -166,17 +172,46 @@ export const IMAGE_NOT_ALLOWED = "IMAGE_NOT_ALLOWED";
 
 /**
  * A new server, or a server's new image: itzg/minecraft-server, or a
- * repository AETHERA_ALLOWED_IMAGES adds (comma-separated). A node checks
- * the same with its own list.
+ * repository AETHERA_ALLOWED_IMAGES adds (comma-separated), written as Docker
+ * reads it (lowercase, nothing around it). A node checks the same with its
+ * own list.
  */
 export function assertAllowedImage(image: unknown): void {
-  if (typeof image !== "string" || !isAllowedImage(image, parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES))) {
+  if (!isImageReference(image, IMAGE_MAX_LENGTH)) {
+    throw new HttpError(
+      400,
+      `"${String(image).slice(0, 100)}" is not an image name as Docker reads it: lowercase, without spaces, a digest only as @sha256:…`,
+      IMAGE_NOT_ALLOWED,
+    );
+  }
+  if (!isAllowedImage(image, parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES))) {
     throw new HttpError(
       400,
       `The image "${String(image).slice(0, 100)}" is not allowed. Allowed: ${DEFAULT_SERVER_IMAGE}, and the repositories in AETHERA_ALLOWED_IMAGES`,
       IMAGE_NOT_ALLOWED,
     );
   }
+}
+
+/**
+ * The image of a server whose creator does not choose one (a claimed
+ * blueprint): the configured default, as an admin's create sends it
+ * (NEXT_PUBLIC_MINECRAFT_IMAGE) or this machine's preset uses it
+ * (AETHERA_MINECRAFT_IMAGE), when it is allowed; else itzg/minecraft-server.
+ */
+export function defaultServerImage(): string {
+  const allowed = parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES);
+  // Named one by one, so a build sees the same value as the wizard does.
+  const configured: [string, string | undefined][] = [
+    ["NEXT_PUBLIC_MINECRAFT_IMAGE", process.env.NEXT_PUBLIC_MINECRAFT_IMAGE],
+    ["AETHERA_MINECRAFT_IMAGE", process.env.AETHERA_MINECRAFT_IMAGE],
+  ];
+  for (const [name, image] of configured) {
+    if (!image) continue;
+    if (isImageReference(image, IMAGE_MAX_LENGTH) && isAllowedImage(image, allowed)) return image;
+    console.warn(`[server] ${name} is not an allowed image, so it is not used as the default of a claimed blueprint`);
+  }
+  return DEFAULT_SERVER_IMAGE;
 }
 
 export async function createServer(
@@ -396,14 +431,6 @@ export async function updateServer(
   const newPorts = [patch.port, patch.rconPort].filter(
     (port): port is number => port != null && port !== server.port && port !== server.rconPort,
   );
-  if (newPorts.length > 0) {
-    await assertPortsFree({
-      ports: newPorts,
-      host: server.host,
-      exceptServerId: serverId,
-      ignoreContainerId: server.containerId ?? undefined,
-    });
-  }
 
   // A container runs with the configuration it was created from, whatever is
   // stored afterwards. A change to it is counted, so that a running server
@@ -417,11 +444,28 @@ export async function updateServer(
       !isDeepStrictEqual(stored[field], value),
   );
 
-  const updated = await ServerModel.findByIdAndUpdate(
-    serverId,
-    { $set: patch, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
-    { returnDocument: "after" },
-  ).lean<IServer>();
+  const write = () =>
+    ServerModel.findByIdAndUpdate(
+      serverId,
+      { $set: patch, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
+      { returnDocument: "after" },
+    ).lean<IServer>();
+
+  // A new port: its check and the write as one step among the creates and
+  // changes on this host (the lock of createServer), so two that ask for the
+  // same port cannot both pass.
+  const updated =
+    newPorts.length > 0
+      ? await withServerNamesLock(server.host, async () => {
+          await assertPortsFree({
+            ports: newPorts,
+            host: server.host,
+            exceptServerId: serverId,
+            ignoreContainerId: server.containerId ?? undefined,
+          });
+          return write();
+        })
+      : await write();
   if (!updated) throw new Error("Server not found");
 
   return updated;

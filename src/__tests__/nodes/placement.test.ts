@@ -266,6 +266,47 @@ describe("a server whose node was revoked", () => {
 describe("the image of a server", () => {
   afterEach(() => {
     delete process.env.AETHERA_ALLOWED_IMAGES;
+    delete process.env.NEXT_PUBLIC_MINECRAFT_IMAGE;
+    delete process.env.AETHERA_MINECRAFT_IMAGE;
+  });
+
+  it("is refused when Docker would read it otherwise than the check does", async () => {
+    for (const image of ["Itzg/minecraft-server", "ITZG/minecraft-server", " itzg/minecraft-server "]) {
+      await expect(servers.createServer("proj", input({ image }), OWNER.toString())).rejects.toMatchObject({
+        statusCode: 400,
+        code: "IMAGE_NOT_ALLOWED",
+      });
+    }
+    expect(await ServerModel.countDocuments()).toBe(0);
+    const server = await servers.createServer("proj", input(), OWNER.toString());
+    await expect(servers.updateServer(server._id.toString(), { image: "Itzg/minecraft-server" })).rejects.toMatchObject({
+      code: "IMAGE_NOT_ALLOWED",
+    });
+  });
+
+  it("of a claimed blueprint is the configured default when that is allowed, else itzg/minecraft-server", async () => {
+    let port = 25610;
+    const claim = async () => {
+      const blueprint = await blueprints.createBlueprint("proj", { name: "B", maxRam: 4096 }, OWNER.toString());
+      const { serverId } = await blueprints.initializeBlueprint(
+        blueprint._id.toString(),
+        input({ image: "evil/miner", port: port++ }),
+        MANAGER.toString(),
+      );
+      return (await ServerModel.findById(serverId).lean())?.image;
+    };
+    process.env.AETHERA_ALLOWED_IMAGES = "ghcr.io/me/mc,ghcr.io/me/other";
+    process.env.NEXT_PUBLIC_MINECRAFT_IMAGE = "ghcr.io/me/mc";
+    expect(await claim()).toBe("ghcr.io/me/mc");
+
+    delete process.env.NEXT_PUBLIC_MINECRAFT_IMAGE;
+    process.env.AETHERA_MINECRAFT_IMAGE = "ghcr.io/me/other";
+    expect(await claim()).toBe("ghcr.io/me/other");
+
+    // A configured default that is not allowed is not used.
+    process.env.NEXT_PUBLIC_MINECRAFT_IMAGE = "evil/miner";
+    process.env.AETHERA_MINECRAFT_IMAGE = "evil/miner";
+    expect(await claim()).toBe("itzg/minecraft-server");
   });
 
   it("is itzg/minecraft-server, or a repository the panel's settings add, on create", async () => {
@@ -355,6 +396,19 @@ describe("ports per host", () => {
     );
     expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
     expect(await ServerModel.countDocuments({ host: nodeId, port: 25585 })).toBe(1);
+  });
+
+  it("gives one port of a host to one of a create and an update that ask for it at once", async () => {
+    const nodeId = await node("berlin");
+    const other = await servers.createServer("proj", input({ host: nodeId, port: 25586 }), OWNER.toString());
+    const results = await Promise.allSettled([
+      servers.createServer("proj", input({ host: nodeId, port: 25587 }), OWNER.toString()),
+      servers.updateServer(other._id.toString(), { port: 25587 }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const refused = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(refused?.reason).toMatchObject({ code: "PORT_IN_USE" });
+    expect(await ServerModel.countDocuments({ host: nodeId, port: 25587 })).toBe(1);
   });
 
   it("checks a changed port against the servers of the same node", async () => {

@@ -28,6 +28,34 @@ describe("the rule for images", () => {
     expect(isAllowedImage("itzg/minecraft-server-evil", [])).toBe(false);
     expect(isAllowedImage("evil/itzg/minecraft-server", [])).toBe(false);
   });
+
+  it("takes a reference only as Docker reads it: lowercase, nothing around it, a digest only as sha256", () => {
+    // Docker reads a first part with an uppercase letter as a registry host.
+    for (const ref of [
+      "Itzg/minecraft-server",
+      "ITZG/minecraft-server:java21",
+      " itzg/minecraft-server ",
+      "itzg/minecraft-server\n",
+      "itzg/minecraft-server@x@evil.io/y",
+      "itzg/minecraft-server@sha256:abc",
+      `itzg/minecraft-server@sha512:${"a".repeat(64)}`,
+    ]) {
+      expect(isAllowedImage(ref, []), ref).toBe(false);
+    }
+    for (const ref of [
+      "itzg/minecraft-server",
+      "itzg/minecraft-server:java21",
+      `itzg/minecraft-server@sha256:${"a".repeat(64)}`,
+      "docker.io/itzg/minecraft-server",
+    ]) {
+      expect(isAllowedImage(ref, []), ref).toBe(true);
+    }
+  });
+
+  it("leaves a list entry out that has an uppercase letter, rather than fold it", () => {
+    expect(parseAllowedImages("Ghcr.io/me/mc, ghcr.io/me/other")).toEqual(["ghcr.io/me/other"]);
+    expect(isAllowedImage("ghcr.io/me/mc", parseAllowedImages("Ghcr.io/me/mc"))).toBe(false);
+  });
 });
 
 describe("a node's guard", () => {

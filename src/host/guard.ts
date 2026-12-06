@@ -1,7 +1,7 @@
 import { HostError } from "./errors";
 import { TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
 import { assertServerRef, isPlainName } from "./paths";
-import { isAllowedImage } from "./rules/images";
+import { IMAGE_MAX_LENGTH, isAllowedImage, isImageReference } from "./rules/images";
 import type {
   AddonKind,
   BackupComponent,
@@ -66,8 +66,6 @@ const ADDON_KINDS = new Set<AddonKind>(["mods", "plugins", "datapacks"]);
 const COMPONENTS = new Set<BackupComponent>(["world", "config", "mods", "plugins", "datapacks"]);
 
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/;
-/** An image reference: registry, path and nothing a shell or a flag could make use of. */
-const IMAGE = /^[a-z0-9]+(?:[._/:-][a-z0-9]+)*(?:@sha256:[a-f0-9]{64})?$/;
 const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Labels a server's container may carry: the Aethera namespace and nothing a proxy or orchestrator reads. */
@@ -244,7 +242,7 @@ function spec(value: unknown): ContainerSpec {
   if (s.preset !== undefined && !(PRESETS as readonly unknown[]).includes(s.preset)) {
     refuse("Not a preset a container is made from");
   }
-  if (s.image !== undefined && (typeof s.image !== "string" || s.image.length > 256 || !IMAGE.test(s.image))) {
+  if (s.image !== undefined && !isImageReference(s.image, IMAGE_MAX_LENGTH)) {
     refuse("Not an image name");
   }
   if (s.tag !== undefined && (typeof s.tag !== "string" || !TAG.test(s.tag))) refuse("Not an image tag");
@@ -465,7 +463,7 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
       listRunningServers: async () =>
         (await c.listRunningServers()).filter((one) => isServerContainer(one.labels)),
       pullImage: async (image) => {
-        if (typeof image !== "string" || image.length > 300 || !IMAGE.test(image)) refuse("Not an image name");
+        if (!isImageReference(image)) refuse("Not an image name");
         allowedImage(image);
         return c.pullImage(image);
       },
