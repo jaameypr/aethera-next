@@ -3,6 +3,7 @@ import "server-only";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel } from "@/lib/db/models/server";
+import { ServerMoveModel } from "@/lib/db/models/server-move";
 import { HttpError, badRequest } from "@/lib/api/errors";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
 import type { ServerRef } from "@/host/types";
@@ -57,6 +58,41 @@ function onHost(host: string | null | undefined) {
  */
 function namesOnHost(host: string | null | undefined) {
   return { $or: [{ host: onHost(host) }, { "move.to": host || LOCAL_HOST_ID }] };
+}
+
+/**
+ * Whether a move holds the folder name `folder` on a host: while it runs or
+ * goes back, and while a cleanup of it waits there for the host. On the
+ * target that is the folder it placed (until it is set aside), on the source
+ * the folder it came from (until it is set aside or the server runs there
+ * again). Another server with that name would be the one the cleanup finds.
+ * The moves of `exceptServerId` itself do not count.
+ */
+async function moveHoldsName(
+  host: string | null | undefined,
+  folder: string,
+  exceptServerId?: string,
+): Promise<boolean> {
+  const id = host || LOCAL_HOST_ID;
+  const underWay = { state: { $in: ["moving", "reverting"] } };
+  const held = await ServerMoveModel.exists({
+    ...(exceptServerId ? { serverId: { $ne: new mongoose.Types.ObjectId(exceptServerId) } } : {}),
+    $or: [
+      {
+        to: id,
+        $expr: { $eq: [STORED_FOLDER, folder] },
+        $or: [underWay, { pending: { $in: ["setAsideOnTarget", "removeTargetContainer"] } }],
+      },
+      {
+        from: id,
+        $and: [
+          { $or: [{ $expr: { $eq: [STORED_FOLDER, folder] } }, { sourceFolder: folder }] },
+          { $or: [underWay, { pending: { $in: ["setAside", "restartOnSource"] } }] },
+        ],
+      },
+    ],
+  });
+  return !!held;
 }
 
 const lockState = globalThis as typeof globalThis & {
@@ -116,7 +152,7 @@ export async function assertServerNamesFree(server: {
       },
     ],
   });
-  if (other) {
+  if (other || (await moveHoldsName(server.host, folder))) {
     throw new HttpError(
       409,
       `The identifier "${server.identifier}" cannot be used in this project: ` +
@@ -254,7 +290,7 @@ export async function assertMoveNamesFree(
       },
     ],
   });
-  if (other) {
+  if (other || (await moveHoldsName(host, folder, server._id.toString()))) {
     throw new HttpError(
       409,
       `The server "${server.identifier}" cannot be moved there: ` +
