@@ -5,6 +5,7 @@ import { ServerModel, type IServer, type IServerCrash } from "@/lib/db/models/se
 import { nextCrash } from "@/host/rules/crash";
 import { getLocalHost, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
 import type { HostContainerEvent } from "@/host/types";
+import { RecentSignals } from "@/lib/docker/recent-signals";
 import {
   sendServerEventToDiscordModule,
   type DiscordServerEventType,
@@ -59,6 +60,9 @@ const SYNC_INTERVAL_MS = 60_000;
 
 /** How long a stop request or an out-of-memory kill is remembered for the exit that follows it. */
 const SIGNAL_MEMORY_MS = 2 * 60_000;
+/** At most this many containers' signals are remembered per host. */
+const SIGNALS_PER_HOST = 1_000;
+/** Events remembered per host for the replay check. */
 const DEDUPE_LIMIT = 2_000;
 
 /** The parts of a Docker event this listener reads. */
@@ -71,27 +75,40 @@ export interface ContainerEvent {
 
 interface ListenerState {
   started: boolean;
-  /** Events already handled. The stream replays the last second when it reconnects. */
-  seen: Set<string>;
-  /** host and container id → when someone asked Docker to stop or kill it */
-  signalled: Map<string, number>;
-  /** host and container id → when the kernel killed it for exceeding its memory limit */
-  outOfMemory: Map<string, number>;
+  /**
+   * Events already handled, per host. The stream replays the last second
+   * when it reconnects. One set per host: a node's events never push the
+   * local host's (or another node's) out.
+   */
+  seen: Map<string, Set<string>>;
+  /** host and container → when someone asked Docker to stop or kill it */
+  signalled: RecentSignals;
+  /** host and container → when the kernel killed it for exceeding its memory limit */
+  outOfMemory: RecentSignals;
   /** container id → tail of that container's event queue */
   queues: Map<string, Promise<void>>;
 }
 
 // On globalThis so a dev-server module reload does not subscribe a second time.
 const state = globalThis as typeof globalThis & {
-  __aetheraEventListener?: ListenerState;
+  __aetheraEventListenerV2?: ListenerState;
 };
-const listener: ListenerState = (state.__aetheraEventListener ??= {
+const listener: ListenerState = (state.__aetheraEventListenerV2 ??= {
   started: false,
-  seen: new Set<string>(),
-  signalled: new Map<string, number>(),
-  outOfMemory: new Map<string, number>(),
+  seen: new Map<string, Set<string>>(),
+  signalled: new RecentSignals({ ttlMs: SIGNAL_MEMORY_MS, perHost: SIGNALS_PER_HOST }),
+  outOfMemory: new RecentSignals({ ttlMs: SIGNAL_MEMORY_MS, perHost: SIGNALS_PER_HOST }),
   queues: new Map<string, Promise<void>>(),
 });
+
+/** For tests: how much the listener remembers. */
+export function listenerSizes(): { seen: Record<string, number>; signalled: number; outOfMemory: number } {
+  return {
+    seen: Object.fromEntries([...listener.seen].map(([host, set]) => [host, set.size])),
+    signalled: listener.signalled.size(),
+    outOfMemory: listener.outOfMemory.size(),
+  };
+}
 
 function isAetheraContainer(attributes: Record<string, string>): boolean {
   return attributes["aethera.type"] !== undefined;
@@ -99,22 +116,17 @@ function isAetheraContainer(attributes: Record<string, string>): boolean {
 
 function isDuplicate(event: ContainerEvent, hostId: string): boolean {
   const timeNano = (event.raw as { timeNano?: number } | undefined)?.timeNano;
-  const key = `${hostId}:${event.actor.id}:${event.action}:${timeNano ?? event.timestamp.getTime()}`;
-  if (listener.seen.has(key)) return true;
+  const key = `${event.actor.id}:${event.action}:${timeNano ?? event.timestamp.getTime()}`;
+  let seen = listener.seen.get(hostId);
+  if (!seen) listener.seen.set(hostId, (seen = new Set()));
+  if (seen.has(key)) return true;
 
-  listener.seen.add(key);
-  if (listener.seen.size > DEDUPE_LIMIT) {
-    const oldest = listener.seen.values().next().value;
-    if (oldest !== undefined) listener.seen.delete(oldest);
+  seen.add(key);
+  if (seen.size > DEDUPE_LIMIT) {
+    const oldest = seen.values().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
   }
   return false;
-}
-
-/** Reads and clears a remembered moment; true if it was recent. */
-function takeRecent(map: Map<string, number>, containerId: string, now: number): boolean {
-  const at = map.get(containerId);
-  map.delete(containerId);
-  return at !== undefined && now - at <= SIGNAL_MEMORY_MS;
 }
 
 function notify(
@@ -192,9 +204,8 @@ async function handleDie(event: ContainerEvent, hostId: string): Promise<void> {
   const now = Date.now();
 
   // Per host: a node's events never count for a container of another host.
-  const key = `${hostId}:${containerId}`;
-  const wasAskedToStop = takeRecent(listener.signalled, key, now);
-  const outOfMemory = takeRecent(listener.outOfMemory, key, now);
+  const wasAskedToStop = listener.signalled.take(hostId, containerId, now);
+  const outOfMemory = listener.outOfMemory.take(hostId, containerId, now);
   const exitCode = Number.parseInt(event.actor.attributes["exitCode"] ?? "", 10);
 
   // Asked to stop (by the panel or from outside): not a crash.
@@ -347,6 +358,20 @@ async function handleCleanExit(server: IServer, containerId: string): Promise<vo
 }
 
 /**
+ * A stop request or an out-of-memory kill, kept for the exit that follows.
+ * A node's is kept only for a container of one of its servers: what it
+ * reports of anything else is no business of the panel's.
+ */
+async function rememberSignal(event: ContainerEvent, hostId: string): Promise<void> {
+  if (hostId !== LOCAL_HOST_ID) {
+    await connectDB();
+    if (!(await findServer(event, hostId))) return;
+  }
+  const memory = event.action === "kill" ? listener.signalled : listener.outOfMemory;
+  memory.note(hostId, event.actor.id, Date.now());
+}
+
+/**
  * Handles one Docker container event of a host (the local one unless said
  * otherwise). Exported for tests.
  */
@@ -356,10 +381,8 @@ export async function handleContainerEvent(event: ContainerEvent, hostId: string
 
   switch (event.action) {
     case "kill":
-      listener.signalled.set(`${hostId}:${event.actor.id}`, Date.now());
-      return;
     case "oom":
-      listener.outOfMemory.set(`${hostId}:${event.actor.id}`, Date.now());
+      await rememberSignal(event, hostId);
       return;
     case "die":
     case "start":
@@ -435,8 +458,13 @@ export async function listenToNodes(): Promise<void> {
   const flag = globalThis as typeof globalThis & { __aetheraNodeListening?: boolean };
   if (flag.__aetheraNodeListening) return;
   flag.__aetheraNodeListening = true;
-  const { onNodeEvent } = await import("@/lib/nodes/node-events");
+  const { onNodeEvent, onNodeNeedsCompare } = await import("@/lib/nodes/node-events");
   onNodeEvent((nodeId, event) => enqueue(fromHost(event), nodeId));
+  // Events dropped past a node's budget: what they would have changed is
+  // settled by comparing the node.
+  onNodeNeedsCompare((nodeId) =>
+    void compareNode(nodeId).catch((err) => console.warn(`[event-listener] Comparing node ${nodeId} failed:`, err)),
+  );
   const { onNodeConnected } = await import("@/lib/nodes/presence");
   onNodeConnected((nodeId) => compareNode(nodeId));
 }

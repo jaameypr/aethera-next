@@ -385,6 +385,70 @@ describe("a node's events", () => {
   });
 });
 
+describe("a flood of events from a node", () => {
+  const junk = (n: number, action: string) =>
+    Array.from({ length: n }, (_, i) => ({
+      action,
+      containerId: (i.toString(16) + "f".repeat(64)).slice(0, 64),
+      attributes: { "aethera.type": "minecraft", "aethera.project": PROJECT, "aethera.identifier": `x${i}` },
+      time: Date.now() + i,
+    }));
+
+  beforeEach(() => nodeEvents.forgetNodeEventBudgets());
+
+  it("leaves nothing in the memory of kills and kills by memory for containers that are not its servers'", async () => {
+    const b = await enrolledNode("node-b");
+    nodeEvents.deliverNodeEvents(b.nodeId, [...junk(500, "kill"), ...junk(500, "oom")]);
+    await listener.eventsHandled();
+    expect(listener.listenerSizes().signalled).toBe(0);
+    expect(listener.listenerSizes().outOfMemory).toBe(0);
+  });
+
+  it("does not crowd the local host's events out of the check for replays", async () => {
+    const b = await enrolledNode("node-b");
+    const cid = "c".repeat(64);
+    const local = await addServer({ status: "running", containerId: cid });
+    const die = {
+      action: "die",
+      actor: {
+        id: cid,
+        attributes: { "aethera.type": "minecraft", "aethera.project": PROJECT, "aethera.identifier": local.identifier, exitCode: "1" },
+      },
+      timestamp: new Date(1_700_000_000_000),
+    };
+    await listener.handleContainerEvent(die);
+    nodeEvents.deliverNodeEvents(b.nodeId, junk(1500, "kill"));
+    nodeEvents.deliverNodeEvents(b.nodeId, junk(1500, "oom"));
+    await listener.eventsHandled();
+    // Docker replays the last second when its stream reconnects: still counted once.
+    await listener.handleContainerEvent(die);
+    expect((await ServerModel.findById(local._id).lean())?.crash?.count).toBe(1);
+  });
+
+  it("is cut at a budget per minute, counted, and the node is compared when it reports again", async () => {
+    const b = await enrolledNode("node-b");
+    const compared: string[] = [];
+    const off = nodeEvents.onNodeNeedsCompare((nodeId) => compared.push(nodeId));
+    try {
+      const start = Date.now();
+      const handed: string[] = [];
+      const offEvents = nodeEvents.onNodeEvent((_n, e) => handed.push(e.containerId));
+      nodeEvents.deliverNodeEvents(b.nodeId, junk(nodeEvents.NODE_EVENTS_PER_MINUTE + 100, "attach"), start);
+      offEvents();
+      expect(handed).toHaveLength(nodeEvents.NODE_EVENTS_PER_MINUTE);
+      expect(nodeEvents.nodeEventBudget(b.nodeId)).toMatchObject({ dropped: 100 });
+      expect(compared).toEqual([]);
+
+      nodeEvents.deliverNodeEvents(b.nodeId, junk(1, "attach"), start + 61_000);
+      expect(compared).toEqual([b.nodeId]);
+      expect(nodeEvents.nodeEventBudget(b.nodeId)).toMatchObject({ dropped: 0 });
+    } finally {
+      off();
+      await listener.eventsHandled();
+    }
+  });
+});
+
 describe("what a node did alone", () => {
   const ITEM_ID = (n: number) => `${"I".repeat(21)}${n}`;
 
