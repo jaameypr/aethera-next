@@ -464,6 +464,19 @@ describe("after the panel was restarted", () => {
     expect(saves.issueMinecraftSaveOn).not.toHaveBeenCalled();
   });
 
+  it("a backup a node was making is failed and marked, so what its job may still finish there is removed when the node is back", async () => {
+    const node = new mongoose.Types.ObjectId().toString();
+    const onNode = await seedBackup({ status: "in_progress", strategy: "sync", jobId: "j-2", host: node, path: `${ZERO}/b.tar.gz` });
+    const here = await seedBackup({ status: "in_progress", strategy: "sync", jobId: "j-3" });
+
+    await runner.resetStuckJobs();
+
+    expect(await BackupModel.findById(onNode._id).lean()).toMatchObject({ status: "failed", archiveLeft: true });
+    const local = await BackupModel.findById(here._id).lean();
+    expect(local?.status).toBe("failed");
+    expect(local?.archiveLeft).toBeFalsy();
+  });
+
   it("a backup the module is making is left to the module", async () => {
     const waiting = await seedBackup({ status: "in_progress", strategy: "async", jobId: "m-1" });
 

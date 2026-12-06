@@ -429,6 +429,13 @@ export async function resetStuckJobs(): Promise<void> {
     console.warn(`[backup-runner] Reset ${result.modifiedCount} stuck job(s) to error status`);
   }
 
+  // A backup a node was making: its job may go on there and finish the
+  // archive the record will not name. Removed when the node is back.
+  await BackupModel.updateMany(
+    { strategy: "sync", status: { $in: ["pending", "in_progress"] }, host: { $exists: true, $nin: [null, LOCAL_HOST_ID] } },
+    { $set: { archiveLeft: true } },
+  );
+
   // Re-enable Minecraft saves for any backup where save-off was issued but
   // Aethera crashed before save-on could be sent.
   //
