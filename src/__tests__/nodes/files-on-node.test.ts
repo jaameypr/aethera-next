@@ -417,6 +417,49 @@ describe("add-ons of a server on a node", () => {
   });
 });
 
+describe("the players of a stopped server on a node", () => {
+  it("are read from its files on the node, and changed there", async () => {
+    const r = await nodeRunning();
+    const { ref, dir } = await serverOn(r, {
+      "whitelist.json": JSON.stringify([
+        { uuid: "u-alice", name: "Alice" },
+        { uuid: "u-bob", name: "Bob" },
+      ]),
+      "ops.json": JSON.stringify([{ uuid: "u-alice", name: "Alice", level: 4 }]),
+      "server.properties": "motd=hi\nwhite-list=false\n",
+    });
+    const server = await ServerModel.create({
+      _id: ref.id,
+      name: "Players",
+      projectKey: ref.projectKey,
+      identifier: ref.identifier,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: 26900 + counter,
+      memory: 1024,
+      status: "stopped",
+      host: r.nodeId,
+    });
+    const id = server._id.toString();
+    const players = await import("@/lib/services/minecraft-players.service");
+
+    expect(await players.listPlayers(id)).toEqual({
+      running: false,
+      whitelist: [
+        { uuid: "u-alice", name: "Alice" },
+        { uuid: "u-bob", name: "Bob" },
+      ],
+      ops: [{ uuid: "u-alice", name: "Alice", level: 4 }],
+    });
+    await players.removeWhitelist(id, "Bob");
+    expect(JSON.parse(await readFile(path.join(dir, "whitelist.json"), "utf-8"))).toEqual([{ uuid: "u-alice", name: "Alice" }]);
+    await players.setWhitelistEnabled(id, true);
+    expect(await readFile(path.join(dir, "server.properties"), "utf-8")).toContain("white-list=true");
+    expect(await players.isWhitelistEnabled(id)).toBe(true);
+  });
+});
+
 describe("the folder of a server on a node", () => {
   it("is created, measured and removed on the node", async () => {
     const r = await nodeRunning();
