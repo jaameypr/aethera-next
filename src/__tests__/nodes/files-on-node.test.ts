@@ -745,18 +745,28 @@ describe("a server created on a node from an uploaded modpack file", () => {
     await expect(stat(path.join(r.data, "servers", `proj-${identifier}`))).rejects.toThrow();
   });
 
-  it("takes a slot kept for the panel's own work while users hold all of theirs", async () => {
+  it("takes a slot kept for the panel's own work while users hold all they may", async () => {
     const r = await nodeRunning();
     const pack = randomBytes(MiB);
     await waiting(pack);
-    const held = Array.from({ length: transfer.USER_TRANSFERS_PER_NODE }, () =>
-      transfer.sendToNode(r.nodeId, new Uint8Array([1]), { kind: "user-upload" }),
-    );
+    // Users take every slot they can get.
+    const held: { close(): void }[] = [];
+    for (;;) {
+      try {
+        held.push(transfer.sendToNode(r.nodeId, new Uint8Array([1]), { kind: "user-upload" }));
+      } catch {
+        break;
+      }
+      if (held.length > transfer.TRANSFERS_PER_NODE) break;
+    }
+    const before = transfer.transferTiming.panelWaitMs;
+    transfer.transferTiming.panelWaitMs = 300;
     try {
       const server = await create(r.nodeId);
       const onNode = path.join(r.data, "servers", `proj-${server.identifier}`, "pack.mrpack");
       expect(sha(await readFile(onNode))).toBe(sha(pack));
     } finally {
+      transfer.transferTiming.panelWaitMs = before;
       for (const one of held) one.close();
     }
   });
