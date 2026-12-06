@@ -119,7 +119,7 @@ function wipeNew(): void {
       "docker rm -f $(docker ps -aq) >/dev/null 2>&1 || true",
       "docker volume rm $(docker volume ls -q) >/dev/null 2>&1 || true",
       "docker network rm aethera-net >/dev/null 2>&1 || true",
-      `rm -rf ${DIR} /home/.aethera`,
+      `rm -rf ${DIR} /home/.aethera /app/.aethera`,
       `docker rmi aethera-mod-stats:1.0.0 ${PULLED}:latest >/dev/null 2>&1 || true`,
       "umount /root/small >/dev/null 2>&1 || true",
     ].join("; "),
