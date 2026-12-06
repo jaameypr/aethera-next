@@ -1,0 +1,143 @@
+import "server-only";
+
+/**
+ * Limits on what reaches the panel from a runner (or anyone posing as one):
+ * how large a body may be, and how often an address or a node may call.
+ */
+
+export class GatewayError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "GatewayError";
+  }
+}
+
+/** JSON bodies of runner routes. Orders' answers are the largest: a capacity or a version. */
+export const JSON_BODY_MAX_BYTES = 64 * 1024;
+
+/**
+ * The body of a request, at most `max` bytes. Reads no more than that,
+ * whatever Content-Length says: a longer body is refused (413) as soon as
+ * it is longer.
+ */
+export async function readBytes(req: Request, max: number): Promise<Uint8Array> {
+  const declared = req.headers.get("content-length");
+  if (declared !== null && (!/^\d{1,12}$/.test(declared) || Number(declared) > max)) {
+    throw new GatewayError(413, "Request body too large");
+  }
+  if (!req.body) return new Uint8Array(0);
+
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      throw new GatewayError(413, "Request body too large");
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
+}
+
+/** A JSON body of at most `max` bytes; 400 for anything that is not JSON. */
+export async function readJson(req: Request, max = JSON_BODY_MAX_BYTES): Promise<unknown> {
+  const bytes = await readBytes(req, max);
+  if (bytes.byteLength === 0) return {};
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new GatewayError(400, "Body is not JSON");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rate limits
+// ---------------------------------------------------------------------------
+
+interface Window {
+  start: number;
+  count: number;
+}
+
+declare global {
+  var aetheraRunnerRateLimits: Map<string, Window> | undefined;
+}
+
+function windows(): Map<string, Window> {
+  return (globalThis.aetheraRunnerRateLimits ??= new Map());
+}
+
+/** Kept small: a flood of addresses must not make this the thing that fills memory. */
+const MAX_TRACKED = 20_000;
+
+/**
+ * Counts a call against `key` and says whether it is still within `limit`
+ * calls per `windowMs`.
+ */
+export function withinRate(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
+  const all = windows();
+  let w = all.get(key);
+  if (!w || now - w.start >= windowMs) {
+    if (!w && all.size >= MAX_TRACKED) {
+      for (const [k, old] of all) if (now - old.start >= windowMs) all.delete(k);
+      // Still full: refuse rather than grow without bound.
+      if (all.size >= MAX_TRACKED) return false;
+    }
+    w = { start: now, count: 0 };
+    all.set(key, w);
+  }
+  w.count += 1;
+  return w.count <= limit;
+}
+
+export function resetRateLimits(): void {
+  windows().clear();
+}
+
+/**
+ * The caller's address as the proxy in front names it (Cloudflare, Caddy),
+ * for rate limits only: it can be made up when there is no proxy, which only
+ * moves the caller into another window. Every caller also counts against a
+ * window shared by all.
+ */
+export function clientAddress(req: Request): string {
+  const named =
+    req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return named && named.length <= 64 ? named : "unknown";
+}
+
+/** Limits per minute. */
+export const RATES = {
+  /** Enrollment, per address and over all callers. */
+  enroll: { perAddress: 10, overall: 60 },
+  /** Challenge and session, per address and over all callers. */
+  session: { perAddress: 30, overall: 600 },
+  /** Calls with a session, per node (heartbeats, polls, answers, pieces). */
+  perNode: 1200,
+} as const;
+
+export function limitUnauthenticated(req: Request, kind: "enroll" | "session"): void {
+  const rate = RATES[kind];
+  const okAddress = withinRate(`${kind}:${clientAddress(req)}`, rate.perAddress, 60_000);
+  const okOverall = withinRate(`${kind}:*`, rate.overall, 60_000);
+  if (!okAddress || !okOverall) throw new GatewayError(429, "Too many requests");
+}
+
+export function limitNode(nodeId: string): void {
+  if (!withinRate(`node:${nodeId}`, RATES.perNode, 60_000)) {
+    throw new GatewayError(429, "Too many requests");
+  }
+}

@@ -1,0 +1,519 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import { NextRequest } from "next/server";
+import { generateKeyPair, signBytes, verifyBytes, type KeyPair } from "@/host/protocol/keys";
+import { b64url, sha256, sha256Hex } from "@/host/protocol/codec";
+import { openOrder, statement, PIECE_HASH_HEADER } from "@/host/protocol/messages";
+
+// Every route a runner calls authenticates the runner itself and refuses
+// when in doubt. Everything a runner sends is untrusted input.
+
+// The panel asks a connected node for its version and capacity on its own;
+// here only the orders a test gives are wanted.
+vi.mock("@/lib/nodes/presence", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/nodes/presence")>()),
+  connected: vi.fn(),
+}));
+
+let mongo: MongoMemoryServer;
+let nodes: typeof import("@/lib/nodes/node.service");
+let outbox: typeof import("@/lib/nodes/outbox");
+let bulk: typeof import("@/lib/nodes/bulk");
+let limits: typeof import("@/lib/nodes/limits");
+let sessions: typeof import("@/lib/nodes/sessions");
+let identity: typeof import("@/lib/nodes/identity");
+let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+let InstallTokenModel: typeof import("@/lib/db/models/install-token").InstallTokenModel;
+let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
+
+type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
+const routes = {} as Record<
+  "enroll" | "challenge" | "session" | "channel" | "orders" | "heartbeat" | "answer" | "events",
+  Handler
+> & { bulkPut: Handler; bulkGet: Handler };
+
+const admin = new mongoose.Types.ObjectId();
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
+  await (await import("@/lib/db/connection")).connectDB();
+
+  nodes = await import("@/lib/nodes/node.service");
+  outbox = await import("@/lib/nodes/outbox");
+  bulk = await import("@/lib/nodes/bulk");
+  limits = await import("@/lib/nodes/limits");
+  sessions = await import("@/lib/nodes/sessions");
+  identity = await import("@/lib/nodes/identity");
+  NodeModel = (await import("@/lib/db/models/node")).NodeModel;
+  InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
+  ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
+  await NodeModel.syncIndexes();
+  await InstallTokenModel.syncIndexes();
+
+  routes.enroll = (await import("@/app/api/runner/enroll/route")).POST as Handler;
+  routes.challenge = (await import("@/app/api/runner/session/challenge/route")).POST as Handler;
+  routes.session = (await import("@/app/api/runner/session/route")).POST as Handler;
+  routes.channel = (await import("@/app/api/runner/channel/route")).POST as Handler;
+  routes.orders = (await import("@/app/api/runner/orders/route")).POST as Handler;
+  routes.heartbeat = (await import("@/app/api/runner/heartbeat/route")).POST as Handler;
+  routes.answer = (await import("@/app/api/runner/answer/route")).POST as Handler;
+  routes.events = (await import("@/app/api/runner/events/route")).POST as Handler;
+  const bulkRoute = await import("@/app/api/runner/bulk/[transfer]/[index]/route");
+  routes.bulkPut = bulkRoute.PUT as unknown as Handler;
+  routes.bulkGet = bulkRoute.GET as unknown as Handler;
+});
+
+afterAll(async () => {
+  outbox.dropAll();
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+beforeEach(async () => {
+  await NodeModel.deleteMany({});
+  await InstallTokenModel.deleteMany({});
+  await ProjectLogModel.deleteMany({});
+  limits.resetRateLimits();
+  sessions.resetSessions();
+  outbox.dropAll();
+});
+
+let ip = 0;
+function call(
+  handler: Handler,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+  init: { method?: string; signal?: AbortSignal; raw?: string | Buffer; params?: Record<string, string> } = {},
+): Promise<Response> {
+  const req = new NextRequest(`https://panel.example.com${path}`, {
+    method: init.method ?? "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": `10.0.0.${(ip++ % 250) + 1}`,
+      ...headers,
+    },
+    body: (init.raw as BodyInit | undefined) ?? (body === undefined ? undefined : JSON.stringify(body)),
+    signal: init.signal,
+  });
+  return handler(req, { params: Promise.resolve(init.params ?? {}) });
+}
+
+function enrollBody(token: string, key: KeyPair) {
+  return {
+    token,
+    publicKey: key.publicKey,
+    proof: signBytes(key.privateKeyPem, statement("enroll", sha256Hex(token), key.publicKey)),
+    runnerVersion: "1.0.0",
+  };
+}
+
+async function enrolled(name = "node-a") {
+  const key = generateKeyPair();
+  const { token } = await nodes.addNode(name, admin.toString());
+  const res = await call(routes.enroll, "/api/runner/enroll", enrollBody(token, key));
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  return { key, nodeId: body.nodeId as string, enrollment: body };
+}
+
+async function session(nodeId: string, key: KeyPair): Promise<string> {
+  const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+  expect(c.status).toBe(200);
+  const { challenge, generation } = await c.json();
+  const signature = signBytes(key.privateKeyPem, statement("session", nodeId, challenge, generation));
+  const s = await call(routes.session, "/api/runner/session", {
+    nodeId,
+    challenge,
+    signature,
+    runnerVersion: "1.0.1",
+  });
+  expect(s.status).toBe(200);
+  return (await s.json()).token;
+}
+
+function as(token: string, nodeId: string) {
+  return { authorization: `Bearer ${token}`, "x-aethera-node": nodeId };
+}
+
+describe("enrollment", () => {
+  it("binds the runner's key to the node and answers with the panel's key, signed", async () => {
+    const { key, nodeId, enrollment } = await enrolled();
+    const panel = await identity.getPanelIdentity();
+
+    expect(enrollment.panelPublicKey).toBe(panel.publicKey);
+    expect(
+      verifyBytes(
+        panel.publicKey,
+        statement("enrolled", nodeId, key.publicKey, enrollment.generation),
+        enrollment.signature,
+      ),
+    ).toBe(true);
+    const node = await NodeModel.findById(nodeId).lean();
+    expect(node).toMatchObject({ state: "active", publicKey: key.publicKey, runnerVersion: "1.0.0" });
+    expect((await ProjectLogModel.findOne({ action: "NODE_ADDED" }).lean())?.details).toMatchObject({
+      nodeName: "node-a",
+    });
+  });
+
+  it("refuses a token that was used, and logs it", async () => {
+    const { token } = await nodes.addNode("node-a", admin.toString());
+    expect((await call(routes.enroll, "/api/runner/enroll", enrollBody(token, generateKeyPair()))).status).toBe(200);
+
+    const again = await call(routes.enroll, "/api/runner/enroll", enrollBody(token, generateKeyPair()));
+    expect(again.status).toBe(403);
+    const log = await ProjectLogModel.findOne({ action: "NODE_ENROLL_REFUSED" }).lean();
+    expect(log?.details).toMatchObject({ nodeName: "node-a", reason: "used" });
+  });
+
+  it("lets only one of two runners racing with the same token in", async () => {
+    const { token } = await nodes.addNode("node-a", admin.toString());
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => call(routes.enroll, "/api/runner/enroll", enrollBody(token, generateKeyPair()))),
+    );
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(results.filter((r) => r.status === 403)).toHaveLength(5);
+  });
+
+  it("refuses an expired token, and logs it", async () => {
+    const { token } = await nodes.addNode("node-a", admin.toString());
+    await InstallTokenModel.updateOne({}, { expiresAt: new Date(Date.now() - 1000) });
+    const res = await call(routes.enroll, "/api/runner/enroll", enrollBody(token, generateKeyPair()));
+    expect(res.status).toBe(403);
+    const log = await ProjectLogModel.findOne({ action: "NODE_ENROLL_REFUSED" }).lean();
+    expect(log?.details).toMatchObject({ reason: "expired" });
+    expect(await NodeModel.findOne({ state: "active" })).toBeNull();
+  });
+
+  it("refuses a token it does not know, without an audit entry for nobody", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await call(routes.enroll, "/api/runner/enroll", enrollBody(b64url(sha256("x")), generateKeyPair()));
+    expect(res.status).toBe(403);
+    expect(await ProjectLogModel.countDocuments()).toBe(0);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("refuses a runner that cannot prove it holds the key, and leaves the token unused", async () => {
+    const { token } = await nodes.addNode("node-a", admin.toString());
+    const key = generateKeyPair();
+    const res = await call(routes.enroll, "/api/runner/enroll", {
+      ...enrollBody(token, key),
+      publicKey: generateKeyPair().publicKey,
+    });
+    expect(res.status).toBe(403);
+    expect((await InstallTokenModel.findOne().lean())?.usedAt).toBeUndefined();
+  });
+
+  it("refuses a body of excessive size, and one that is no JSON", async () => {
+    const big = await call(routes.enroll, "/api/runner/enroll", undefined, {}, { raw: "x".repeat(200_000) });
+    expect(big.status).toBe(413);
+    const junk = await call(routes.enroll, "/api/runner/enroll", undefined, {}, { raw: "{not json" });
+    expect(junk.status).toBe(400);
+  });
+
+  it("slows down a caller that keeps trying", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 40; i++) {
+      const res = await call(routes.enroll, "/api/runner/enroll", { token: "x" }, { "x-forwarded-for": "10.9.9.9" });
+      statuses.push(res.status);
+    }
+    expect(statuses).toContain(429);
+  });
+});
+
+describe("sessions", () => {
+  it("opens a session for a signed challenge, and tells the runner the panel's generation, signed", async () => {
+    const { key, nodeId, enrollment } = await enrolled();
+    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+    const { challenge, generation, signature } = await c.json();
+    expect(verifyBytes(enrollment.panelPublicKey, statement("challenge", nodeId, challenge, generation), signature)).toBe(
+      true,
+    );
+    const token = await session(nodeId, key);
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
+  });
+
+  it("refuses a challenge signed by another key", async () => {
+    const { nodeId } = await enrolled();
+    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+    const { challenge, generation } = await c.json();
+    const res = await call(routes.session, "/api/runner/session", {
+      nodeId,
+      challenge,
+      signature: signBytes(generateKeyPair().privateKeyPem, statement("session", nodeId, challenge, generation)),
+      runnerVersion: "1.0.0",
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it("takes a challenge once, and only for the node it was given to", async () => {
+    const a = await enrolled("node-a");
+    const b = await enrolled("node-b");
+    const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId: a.nodeId });
+    const { challenge, generation } = await c.json();
+
+    const asB = await call(routes.session, "/api/runner/session", {
+      nodeId: b.nodeId,
+      challenge,
+      signature: signBytes(b.key.privateKeyPem, statement("session", b.nodeId, challenge, generation)),
+      runnerVersion: "1.0.0",
+    });
+    expect(asB.status).toBe(401);
+
+    const body = {
+      nodeId: a.nodeId,
+      challenge,
+      signature: signBytes(a.key.privateKeyPem, statement("session", a.nodeId, challenge, generation)),
+      runnerVersion: "1.0.0",
+    };
+    // The attempt as B used it up.
+    expect((await call(routes.session, "/api/runner/session", body)).status).toBe(401);
+  });
+
+  it("refuses a challenge for a node that is not there or not enrolled", async () => {
+    const pending = await nodes.addNode("node-p", admin.toString());
+    for (const nodeId of [new mongoose.Types.ObjectId().toString(), pending.nodeId, "../../etc"]) {
+      const res = await call(routes.challenge, "/api/runner/session/challenge", { nodeId });
+      expect([400, 403]).toContain(res.status);
+    }
+  });
+
+  it("refuses a session of one node used for another", async () => {
+    const a = await enrolled("node-a");
+    const b = await enrolled("node-b");
+    const tokenA = await session(a.nodeId, a.key);
+    for (const [handler, path] of [
+      [routes.heartbeat, "/api/runner/heartbeat"],
+      [routes.orders, "/api/runner/orders"],
+      [routes.answer, "/api/runner/answer"],
+    ] as const) {
+      const res = await call(handler, path, { after: 0 }, as(tokenA, b.nodeId));
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it.each([
+    ["no session", {}],
+    ["a made-up session", { authorization: `Bearer ${b64url(sha256("made up"))}` }],
+    ["a session without the node", { authorization: "Bearer x" }],
+  ])("refuses a runner route with %s", async (_what, headers) => {
+    const { nodeId } = await enrolled();
+    for (const [handler, path] of [
+      [routes.heartbeat, "/api/runner/heartbeat"],
+      [routes.orders, "/api/runner/orders"],
+      [routes.answer, "/api/runner/answer"],
+      [routes.events, "/api/runner/events"],
+      [routes.channel, "/api/runner/channel"],
+    ] as const) {
+      const res = await call(handler, path, {}, { "x-aethera-node": nodeId, ...headers });
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it("ends a session when it runs out", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+      expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("revoking a node", () => {
+  it("ends its sessions at once, closes its channel, and refuses it from then on", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+
+    const stream = await call(routes.channel, "/api/runner/channel", {}, as(token, nodeId), {
+      signal: new AbortController().signal,
+    });
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+    await reader.read(); // ": connected"
+
+    const pending = outbox.sendOrder(nodeId, "node.version", {}).then(
+      () => "answered",
+      (err: Error) => err.message,
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    await nodes.revokeNode(nodeId, admin.toString());
+
+    expect(await pending).toMatch(/revoked/i);
+    let ended = false;
+    for (let i = 0; i < 10 && !ended; i++) ended = (await reader.read()).done;
+    expect(ended).toBe(true);
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(401);
+    expect((await call(routes.challenge, "/api/runner/session/challenge", { nodeId })).status).toBe(403);
+    expect(await ProjectLogModel.findOne({ action: "NODE_REVOKED" })).not.toBeNull();
+  });
+});
+
+describe("orders", () => {
+  it("hands out signed orders by long poll and takes the answer", async () => {
+    const { key, nodeId, enrollment } = await enrolled();
+    const token = await session(nodeId, key);
+
+    const answer = outbox.sendOrder(nodeId, "node.version", {});
+    const poll = await call(routes.orders, "/api/runner/orders", { after: 0 }, as(token, nodeId));
+    expect(poll.status).toBe(200);
+    const { orders } = await poll.json();
+    expect(orders).toHaveLength(1);
+    const order = openOrder(orders[0], enrollment.panelPublicKey, nodeId);
+    expect(order.type).toBe("node.version");
+
+    const res = await call(
+      routes.answer,
+      "/api/runner/answer",
+      { orderId: order.id, ok: true, result: { version: "1.0.1" } },
+      as(token, nodeId),
+    );
+    expect(res.status).toBe(200);
+    await expect(answer).resolves.toEqual({ version: "1.0.1" });
+  });
+
+  it("streams orders on the channel", async () => {
+    const { key, nodeId, enrollment } = await enrolled();
+    const token = await session(nodeId, key);
+    const ac = new AbortController();
+    const stream = await call(routes.channel, "/api/runner/channel", {}, as(token, nodeId), { signal: ac.signal });
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    const first = decoder.decode((await reader.read()).value);
+    expect(first.startsWith(":")).toBe(true);
+
+    void outbox.sendOrder(nodeId, "node.capacity", {}).catch(() => {});
+    let text = "";
+    while (!text.includes("\n\n") || !text.includes("event: order")) {
+      text += decoder.decode((await reader.read()).value);
+    }
+    const data = text.split("\n").find((l) => l.startsWith("data: "))!.slice(6);
+    expect(openOrder(JSON.parse(data), enrollment.panelPublicKey, nodeId).type).toBe("node.capacity");
+    ac.abort();
+  });
+
+  it("refuses an answer that does not fit the order", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    const answer = outbox.sendOrder(nodeId, "node.capacity", {});
+    const poll = await (await call(routes.orders, "/api/runner/orders", { after: 0 }, as(token, nodeId))).json();
+    const orderId = JSON.parse(Buffer.from(poll.orders[0].order, "base64url").toString()).id;
+
+    const res = await call(
+      routes.answer,
+      "/api/runner/answer",
+      { orderId, ok: true, result: { memory: { total: 1, free: 2 }, cores: 1, disk: { data: null, backup: null } } },
+      as(token, nodeId),
+    );
+    expect(res.status).toBe(400);
+    await expect(answer).rejects.toThrow(/answer/i);
+  });
+
+  it("does not take an answer for another node's order", async () => {
+    const a = await enrolled("node-a");
+    const b = await enrolled("node-b");
+    const tokenB = await session(b.nodeId, b.key);
+    const tokenA = await session(a.nodeId, a.key);
+    const answer = outbox.sendOrder(a.nodeId, "node.version", {});
+    const poll = await (await call(routes.orders, "/api/runner/orders", { after: 0 }, as(tokenA, a.nodeId))).json();
+    const orderId = JSON.parse(Buffer.from(poll.orders[0].order, "base64url").toString()).id;
+
+    const res = await call(
+      routes.answer,
+      "/api/runner/answer",
+      { orderId, ok: true, result: { version: "9.9.9" } },
+      as(tokenB, b.nodeId),
+    );
+    expect(res.status).toBe(404);
+    void answer.catch(() => {});
+    outbox.dropNode(a.nodeId, "test");
+  });
+
+  it("gives no order that is not on the list", () => {
+    expect(() => outbox.sendOrder("65f0000000000000000000a1", "docker.exec" as never, {})).toThrow();
+  });
+
+  it("refuses every event, since none is on the list yet", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    const res = await call(routes.events, "/api/runner/events", { type: "server.started" }, as(token, nodeId));
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("bulk pieces", () => {
+  it("takes a piece with its checksum for a transfer of this node, and nothing else", async () => {
+    const a = await enrolled("node-a");
+    const b = await enrolled("node-b");
+    const tokenA = await session(a.nodeId, a.key);
+    const tokenB = await session(b.nodeId, b.key);
+    const got: Uint8Array[] = [];
+    const transfer = bulk.openUpload(a.nodeId, { pieces: 2, onPiece: async (_i, bytes) => void got.push(bytes) });
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const put = (token: string, nodeId: string, body: Uint8Array, hash: string, index = "0") =>
+      call(routes.bulkPut, `/api/runner/bulk/${transfer}/${index}`, undefined, {
+        ...as(token, nodeId),
+        "content-type": "application/octet-stream",
+        "content-length": String(body.byteLength),
+        [PIECE_HASH_HEADER]: hash,
+      }, { method: "PUT", raw: Buffer.from(body), params: { transfer, index } });
+
+    expect((await put(tokenB, b.nodeId, bytes, b64url(sha256(bytes)))).status).toBe(404);
+    expect((await put(tokenA, a.nodeId, bytes, b64url(sha256(new Uint8Array([9]))))).status).toBe(400);
+    expect((await put(tokenA, a.nodeId, bytes, b64url(sha256(bytes)), "7")).status).toBe(404);
+    expect((await put(tokenA, a.nodeId, bytes, b64url(sha256(bytes)))).status).toBe(200);
+    expect(got).toEqual([bytes]);
+  });
+
+  it("refuses a piece larger than a piece may be", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    const transfer = bulk.openUpload(nodeId, { pieces: 1, onPiece: async () => {} });
+    const res = await call(routes.bulkPut, `/api/runner/bulk/${transfer}/0`, undefined, {
+      ...as(token, nodeId),
+      "content-type": "application/octet-stream",
+      "content-length": String(9 * 1024 * 1024),
+      [PIECE_HASH_HEADER]: b64url(sha256("x")),
+    }, { method: "PUT", raw: Buffer.alloc(9 * 1024 * 1024), params: { transfer, index: "0" } });
+    expect(res.status).toBe(413);
+  });
+
+  it("hands a piece of a download with its checksum", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    const bytes = new Uint8Array([5, 6, 7]);
+    const transfer = bulk.openDownload(nodeId, { pieces: 1, piece: async () => bytes });
+    const res = await call(routes.bulkGet, `/api/runner/bulk/${transfer}/0`, undefined, as(token, nodeId), {
+      method: "GET",
+      params: { transfer, index: "0" },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get(PIECE_HASH_HEADER)).toBe(b64url(sha256(bytes)));
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+  });
+});
+
+describe("the middleware", () => {
+  it("leaves runner routes and the install script to themselves", async () => {
+    const { middleware, config } = await import("@/middleware");
+    for (const path of ["/api/runner/heartbeat", "/api/runner/enroll", "/api/nodes/install.sh"]) {
+      const res = await middleware(new NextRequest(`https://panel.example.com${path}`, { method: "POST" }));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-middleware-next")).toBe("1");
+    }
+    const matcher = new RegExp(`^${config.matcher[0]}$`);
+    expect(matcher.test("/api/runner/bulk/x/0")).toBe(false);
+    expect(matcher.test("/api/nodes/install.sh")).toBe(false);
+    expect(matcher.test("/api/nodes")).toBe(true);
+    expect(matcher.test("/admin/nodes")).toBe(true);
+  });
+});

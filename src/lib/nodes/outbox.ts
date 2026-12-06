@@ -1,0 +1,225 @@
+import "server-only";
+
+import {
+  isNodeId,
+  isOrderType,
+  ORDER_RESULTS,
+  ORDER_TIMEOUT_MS,
+  signOrder,
+  type Answer,
+  type OrderEnvelope,
+  type OrderType,
+} from "@/host/protocol/messages";
+import { getPanelIdentity } from "./identity";
+
+/**
+ * Orders waiting for a node, in the panel's memory.
+ *
+ * An order stays here, signed, until the runner answers it, its time runs
+ * out or the node is revoked. Every connection of the runner (event stream
+ * or long poll) is handed every unanswered order; a runner that sees an
+ * order twice answers it twice, and the second answer finds nothing here.
+ * Order ids grow across panel restarts (they start from the clock), so a
+ * runner never takes a new order for one it has already answered.
+ */
+
+export interface OutgoingOrder {
+  id: number;
+  envelope: OrderEnvelope;
+}
+
+interface Pending extends OutgoingOrder {
+  type: OrderType;
+  resolve(result: unknown): void;
+  reject(err: Error): void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface Box {
+  pending: Map<number, Pending>;
+  listeners: Set<(order: OutgoingOrder) => void>;
+  onDrop: Set<() => void>;
+}
+
+interface State {
+  boxes: Map<string, Box>;
+  nextId: number;
+}
+
+declare global {
+  var aetheraRunnerOutbox: State | undefined;
+}
+
+function state(): State {
+  return (globalThis.aetheraRunnerOutbox ??= { boxes: new Map(), nextId: Date.now() * 1000 });
+}
+
+function box(nodeId: string): Box {
+  const { boxes } = state();
+  let b = boxes.get(nodeId);
+  if (!b) {
+    b = { pending: new Map(), listeners: new Set(), onDrop: new Set() };
+    boxes.set(nodeId, b);
+  }
+  return b;
+}
+
+/** At most this many orders wait for one node. */
+const MAX_PENDING = 256;
+
+export class OrderError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = "OrderError";
+  }
+}
+
+/**
+ * Gives a node an order from the fixed list and waits for its answer, which
+ * comes back checked. Throws at once for an order that is not on the list.
+ */
+export function sendOrder(
+  nodeId: string,
+  type: OrderType,
+  args: Record<string, never>,
+  timeoutMs = ORDER_TIMEOUT_MS,
+): Promise<unknown> {
+  if (!isOrderType(type)) throw new OrderError(`Not an order a node takes: ${String(type)}`, "UNKNOWN_ORDER");
+  if (!isNodeId(nodeId)) throw new OrderError("Not a node id", "INVALID_NODE");
+  const id = ++state().nextId;
+
+  return (async () => {
+    const panel = await getPanelIdentity();
+    const b = box(nodeId);
+    if (b.pending.size >= MAX_PENDING) throw new OrderError("Too many orders wait for this node", "BUSY");
+    const envelope = signOrder(panel.privateKey, {
+      id,
+      type,
+      args,
+      nodeId,
+      generation: panel.generation,
+      issuedAt: Date.now(),
+    });
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        b.pending.delete(id);
+        reject(new OrderError("The node did not answer in time", "TIMEOUT"));
+      }, timeoutMs);
+      timer.unref?.();
+      b.pending.set(id, { id, envelope, type, resolve, reject, timer });
+      for (const listener of [...b.listeners]) listener({ id, envelope });
+    });
+  })();
+}
+
+/** Every unanswered order of a node with an id above `after`, oldest first. */
+export function pendingOrders(nodeId: string, after = 0): OutgoingOrder[] {
+  const b = state().boxes.get(nodeId);
+  if (!b) return [];
+  return [...b.pending.values()]
+    .filter((p) => p.id > after)
+    .sort((x, y) => x.id - y.id)
+    .map(({ id, envelope }) => ({ id, envelope }));
+}
+
+/** Calls `listener` for every order given to the node from now on. */
+export function subscribe(nodeId: string, listener: (order: OutgoingOrder) => void): () => void {
+  const b = box(nodeId);
+  b.listeners.add(listener);
+  return () => b.listeners.delete(listener);
+}
+
+/** Calls `cleanup` when the node is dropped (revoked). */
+export function onDrop(nodeId: string, cleanup: () => void): () => void {
+  const b = box(nodeId);
+  b.onDrop.add(cleanup);
+  return () => b.onDrop.delete(cleanup);
+}
+
+/**
+ * Orders above `after`, as soon as there is one, or none after `holdMs`
+ * (long polling) or when `signal` ends the wait.
+ */
+export async function waitForOrders(
+  nodeId: string,
+  after: number,
+  holdMs: number,
+  signal?: AbortSignal,
+): Promise<OutgoingOrder[]> {
+  const now = pendingOrders(nodeId, after);
+  if (now.length || signal?.aborted) return now;
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      stop();
+      stopDrop();
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, holdMs);
+    const stop = subscribe(nodeId, (order) => {
+      if (order.id > after) done();
+    });
+    const stopDrop = onDrop(nodeId, done);
+    signal?.addEventListener("abort", done);
+  });
+  return pendingOrders(nodeId, after);
+}
+
+export type AnswerOutcome = "taken" | "unknown" | "malformed";
+
+/**
+ * Takes a runner's answer to one of its own node's orders. An answer to an
+ * order this node was not given is "unknown"; a result that does not fit the
+ * order is "malformed", and the order fails.
+ */
+export function answerOrder(nodeId: string, answer: Answer): AnswerOutcome {
+  const b = state().boxes.get(nodeId);
+  const pending = b?.pending.get(answer.orderId);
+  if (!b || !pending) return "unknown";
+  b.pending.delete(answer.orderId);
+  clearTimeout(pending.timer);
+
+  if (!answer.ok) {
+    pending.reject(new OrderError(`The node could not carry out the order: ${answer.error!.message}`, answer.error!.code));
+    return "taken";
+  }
+  try {
+    pending.resolve(ORDER_RESULTS[pending.type](answer.result));
+    return "taken";
+  } catch (err) {
+    pending.reject(
+      new OrderError(
+        `The node's answer to the order is not well-formed: ${err instanceof Error ? err.message : "?"}`,
+        "MALFORMED_ANSWER",
+      ),
+    );
+    return "malformed";
+  }
+}
+
+/** Fails every order of a node and closes its connections (the node was revoked). */
+export function dropNode(nodeId: string, reason: string): void {
+  const { boxes } = state();
+  const b = boxes.get(nodeId);
+  if (!b) return;
+  boxes.delete(nodeId);
+  for (const pending of b.pending.values()) {
+    clearTimeout(pending.timer);
+    pending.reject(new OrderError(reason, "DROPPED"));
+  }
+  for (const cleanup of [...b.onDrop]) {
+    try {
+      cleanup();
+    } catch (err) {
+      console.warn("[nodes] Closing a connection failed:", err);
+    }
+  }
+}
+
+export function dropAll(): void {
+  for (const nodeId of [...state().boxes.keys()]) dropNode(nodeId, "The panel let go of the node");
+}
