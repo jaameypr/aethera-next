@@ -1,0 +1,274 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { Autonomy, parseAutonomyList } from "@/host/runner/autonomy";
+import { EventReporter } from "@/host/runner/events";
+import { RunnerStreams } from "@/host/runner/streams";
+import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/host/rules/crash";
+import type { Host, HostContainerEvent, StreamHandle } from "@/host/types";
+
+// What a runner does while it cannot reach the panel: starts the servers that
+// start with the host after the node booted, stops a server that crashes
+// three times in a row, keeps both on disk and reports them later. And the
+// streams it keeps for the panel, which never grow without bound.
+
+const A = "a".repeat(64);
+const B = "b".repeat(64);
+const LIST = {
+  crash: { limit: CRASH_LOOP_LIMIT, gapMs: CRASH_STREAK_GAP_MS },
+  servers: [
+    { projectKey: "proj", identifier: "one" },
+    { projectKey: "proj", identifier: "two" },
+    { projectKey: "proj", identifier: "gone" },
+  ],
+};
+const labels = (identifier: string) => ({
+  "aethera.type": "minecraft",
+  "aethera.project": "proj",
+  "aethera.identifier": identifier,
+});
+
+let dir: string;
+let now: number;
+
+function fakeHost() {
+  const containers = [
+    { id: A, name: "aethera-mc-proj-one", image: "x", state: "exited", status: "Exited", ports: [], created: 1 },
+    { id: B, name: "aethera-mc-proj-two", image: "x", state: "running", status: "Up", ports: [], created: 1 },
+  ];
+  return {
+    containers: {
+      list: vi.fn(async () => containers),
+      inspect: vi.fn(async (id: string) => ({ state: null, labels: labels(id === A ? "one" : "two") })),
+      start: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      watchEvents: vi.fn(),
+    },
+  } as unknown as Host & { containers: Record<string, ReturnType<typeof vi.fn>> };
+}
+
+function die(containerId: string, at: number, exitCode = 1): HostContainerEvent {
+  return { action: "die", containerId, attributes: { ...labels("one"), exitCode: String(exitCode) }, time: at };
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "aethera-alone-"));
+  now = 1_800_000_000_000;
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe("the list a runner acts on alone", () => {
+  it("is checked: a crash rule in range, servers by name only", () => {
+    expect(parseAutonomyList(LIST)).toEqual(LIST);
+    expect(() => parseAutonomyList({ ...LIST, crash: { limit: 0, gapMs: 1000 } })).toThrow();
+    expect(() => parseAutonomyList({ ...LIST, servers: [{ projectKey: "..", identifier: "x" }] })).toThrow();
+    expect(() => parseAutonomyList({ ...LIST, servers: [{ projectKey: "p", identifier: "x", path: "/" }] })).toThrow();
+    expect(() => parseAutonomyList({ ...LIST, run: "rm -rf /" })).toThrow();
+  });
+
+  it("survives a restart of the runner, on the node's disk", async () => {
+    const host = fakeHost();
+    const first = new Autonomy({ dir, host });
+    await first.setList(LIST);
+    const second = new Autonomy({ dir, host });
+    await second.load();
+    expect(second.list).toEqual(LIST);
+  });
+
+  it("is started over, not trusted, when its file is damaged", async () => {
+    await writeFile(path.join(dir, "autonomy.json"), JSON.stringify({ list: { crash: "x" }, bootId: null, items: [] }));
+    const logs: string[] = [];
+    const a = new Autonomy({ dir, host: fakeHost(), log: (l) => logs.push(l) });
+    await a.load();
+    expect(a.list).toBeNull();
+    expect(logs.join()).toMatch(/damaged/);
+  });
+});
+
+describe("after the node booted", () => {
+  it("starts the stopped servers on the list, says which have no container, and keeps it for the panel", async () => {
+    const host = fakeHost();
+    let boot = "boot-1";
+    const make = () => new Autonomy({ dir, host, bootId: async () => boot, now: () => now });
+
+    const a = make();
+    await a.setList(LIST);
+    // The first boot it sees (just enrolled) is only noted.
+    await a.bootStart();
+    expect(host.containers.start).not.toHaveBeenCalled();
+
+    boot = "boot-2";
+    const b = make();
+    await b.load();
+    await b.bootStart();
+    expect(host.containers.start).toHaveBeenCalledTimes(1);
+    expect(host.containers.start).toHaveBeenCalledWith(A);
+    expect(b.pending().map((i) => i.type)).toEqual(["boot-started", "boot-missing", "booted"]);
+
+    // Once per boot, also across a restart of the runner.
+    const c = make();
+    await c.load();
+    await c.bootStart();
+    expect(host.containers.start).toHaveBeenCalledTimes(1);
+    expect(c.pending()).toHaveLength(3);
+
+    await c.taken(c.pending().map((i) => i.id));
+    const d = make();
+    await d.load();
+    expect(d.pending()).toEqual([]);
+  });
+
+  it("starts nothing without a list", async () => {
+    const host = fakeHost();
+    let boot = "boot-1";
+    const a = new Autonomy({ dir, host, bootId: async () => boot });
+    await a.bootStart();
+    boot = "boot-2";
+    await a.bootStart();
+    expect(host.containers.start).not.toHaveBeenCalled();
+  });
+});
+
+describe("a server that keeps crashing", () => {
+  it("is stopped after the third crash in a row the panel did not get, and that is kept for the panel", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    for (let i = 0; i < 3; i++) {
+      const event = die(A, now + i * 60_000);
+      a.observe(event);
+      await a.alone(event);
+    }
+    expect(host.containers.stop).toHaveBeenCalledTimes(1);
+    expect(host.containers.stop).toHaveBeenCalledWith(A, expect.any(Number));
+    const [item] = a.pending();
+    expect(item).toMatchObject({ type: "crash-stopped", server: { projectKey: "proj", identifier: "one" }, count: 3 });
+
+    const kept = JSON.parse(await readFile(path.join(dir, "autonomy.json"), "utf-8"));
+    expect(kept.items).toHaveLength(1);
+  });
+
+  it("is the panel's to stop while the panel gets its crashes", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    for (let i = 0; i < 3; i++) a.observe(die(A, now + i * 60_000));
+    expect(host.containers.stop).not.toHaveBeenCalled();
+  });
+
+  it("is not counted for a stop that was asked for, a clean exit, or crashes too far apart", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    const run = async (event: HostContainerEvent) => {
+      a.observe(event);
+      await a.alone(event);
+    };
+    await run(die(A, now));
+    await run({ action: "kill", containerId: A, attributes: labels("one"), time: now + 1 });
+    await run(die(A, now + 2));
+    await run(die(A, now + 3, 0));
+    await run(die(A, now + 4));
+    await run(die(A, now + 4 + CRASH_STREAK_GAP_MS + 1));
+    expect(host.containers.stop).not.toHaveBeenCalled();
+  });
+
+  it("is acted on when handing its crash to the panel failed", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    const reporter = new EventReporter({ host, autonomy: a });
+    reporter.setConnected(true);
+    for (let i = 0; i < 3; i++) reporter.take(die(A, now + i * 1000));
+    await reporter.flush(async () => {
+      throw new Error("the panel is gone");
+    });
+    await vi.waitFor(() => expect(host.containers.stop).toHaveBeenCalledTimes(1));
+  });
+
+  it("is handed to the panel, not stopped, while the panel takes the events", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    const reporter = new EventReporter({ host, autonomy: a });
+    reporter.setConnected(true);
+    for (let i = 0; i < 3; i++) reporter.take(die(A, now + i * 1000));
+    const posted: unknown[] = [];
+    await reporter.flush(async (body) => {
+      posted.push(...body.events);
+    });
+    expect(posted).toHaveLength(3);
+    expect(host.containers.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe("the streams a runner keeps for the panel", () => {
+  const handle = (): StreamHandle & { stop: ReturnType<typeof vi.fn> } => ({ stop: vi.fn() });
+  const line = (message: string) => ({ stream: "stdout" as const, message, timestamp: "2026-12-06T10:00:00Z" });
+  const ID = "S".repeat(22);
+
+  it("keep at most so much of a stream, dropping the oldest", async () => {
+    const streams = new RunnerStreams({ bufferBytes: 10_000 });
+    let feed!: Parameters<Parameters<RunnerStreams["open"]>[1]>[0];
+    await streams.open(ID, async (f) => {
+      feed = f;
+      return handle();
+    });
+    for (let i = 0; i < 1000; i++) feed.line(line(`line ${i} ${"x".repeat(80)}`));
+    const { items } = streams.take();
+    const lines = items[0].lines!;
+    expect(lines.length).toBeLessThan(150);
+    expect(lines.at(-1)!.message).toMatch(/^line 999 /);
+  });
+
+  it("send an end once and then forget the stream", async () => {
+    const streams = new RunnerStreams();
+    let feed!: Parameters<Parameters<RunnerStreams["open"]>[1]>[0];
+    await streams.open(ID, async (f) => {
+      feed = f;
+      return handle();
+    });
+    feed.line(line("last"));
+    feed.end("The container is gone");
+    expect(streams.take()).toEqual({ items: [{ stream: ID, lines: [line("last")], end: "The container is gone" }], alive: [] });
+    expect(streams.take()).toEqual({ items: [], alive: [] });
+  });
+
+  it("refuse a stream more than they may hold, and one already open", async () => {
+    const streams = new RunnerStreams({ max: 2 });
+    await streams.open("A".repeat(22), async () => handle());
+    await expect(streams.open("A".repeat(22), async () => handle())).rejects.toMatchObject({ code: "REFUSED" });
+    await streams.open("B".repeat(22), async () => handle());
+    await expect(streams.open("C".repeat(22), async () => handle())).rejects.toMatchObject({ code: "TOO_LARGE" });
+  });
+
+  it("stop what they follow when told to, and when the connection ends", async () => {
+    const streams = new RunnerStreams();
+    const one = handle();
+    const two = handle();
+    await streams.open("A".repeat(22), async () => one);
+    await streams.open("B".repeat(22), async () => two);
+    streams.stop("A".repeat(22));
+    expect(one.stop).toHaveBeenCalled();
+    expect(streams.ids()).toEqual(["B".repeat(22)]);
+    streams.stopAll();
+    expect(two.stop).toHaveBeenCalled();
+  });
+
+  it("push at most a body's worth at a time", async () => {
+    const streams = new RunnerStreams();
+    let feed!: Parameters<Parameters<RunnerStreams["open"]>[1]>[0];
+    await streams.open(ID, async (f) => {
+      feed = f;
+      return handle();
+    });
+    for (let i = 0; i < 200; i++) feed.line(line("y".repeat(10_000)));
+    const first = streams.take(100_000);
+    expect(first.items[0].lines!.length).toBeLessThan(11);
+    expect(streams.hasData()).toBe(true);
+  });
+});

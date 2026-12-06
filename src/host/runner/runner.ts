@@ -10,12 +10,16 @@ import {
   READ_TIMEOUT_MS,
   RUNNER_ROUTES,
   SESSION_RENEW_MS,
+  STREAM_ALIVE_EVERY_MS,
   statement,
   type Answer,
 } from "../protocol/messages";
 import type { Host } from "../types";
+import { Autonomy } from "./autonomy";
 import { PanelClient, PanelError } from "./client";
+import { EventReporter } from "./events";
 import { OrderHandler } from "./orders";
+import { RunnerStreams } from "./streams";
 import { loadKey, loadState, StateStore, type RunnerState } from "./state";
 import { readEvents, StreamHeldBack } from "./stream";
 import { RUNNER_VERSION } from "./version";
@@ -39,6 +43,12 @@ export interface Timing {
   pollTimeoutMs: number;
   /** An order stream that ends sooner than this, or a long poll that answers nothing sooner, counts as a failure. */
   steadyMs: number;
+  /** How often events and stream data are handed to the panel. */
+  pushEveryMs: number;
+  /** How often the runner says which streams are open, if nothing else was pushed. */
+  aliveEveryMs: number;
+  /** How often what it did alone is reported again, while the panel has not taken it. */
+  reportEveryMs: number;
 }
 
 const DEFAULT_TIMING: Timing = {
@@ -51,7 +61,21 @@ const DEFAULT_TIMING: Timing = {
   refusedWaitMs: 5 * 60_000,
   pollTimeoutMs: LONG_POLL_HOLD_MS + 15_000,
   steadyMs: 5_000,
+  pushEveryMs: 250,
+  aliveEveryMs: STREAM_ALIVE_EVERY_MS,
+  reportEveryMs: 60_000,
 };
+
+/** The id of an order in an envelope, for the long poll's "after". Not trusted for anything else. */
+function orderIdOf(envelope: unknown): number | null {
+  try {
+    const text = Buffer.from(String((envelope as { order?: unknown }).order), "base64url").toString("utf-8");
+    const id = (JSON.parse(text) as { id?: unknown }).id;
+    return Number.isSafeInteger(id) ? (id as number) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The panel is not one this runner talks to (another key, a lower generation). */
 export class PanelRefused extends Error {
@@ -155,6 +179,8 @@ export async function runRunner(options: {
   signal?: AbortSignal;
   timing?: Partial<Timing>;
   log?: (line: string) => void;
+  /** The kernel's boot id (see autonomy.ts); a test passes its own. */
+  bootId?: () => Promise<string | null>;
 }): Promise<void> {
   const t = { ...DEFAULT_TIMING, ...options.timing };
   const signal = options.signal ?? new AbortController().signal;
@@ -167,6 +193,20 @@ export async function runRunner(options: {
   }
   const store = new StateStore(options.stateDir, loaded);
   const client = new PanelClient(store.state.panelUrl, options.fetch);
+
+  // What the runner does alone, its events and the streams the panel follows.
+  const autonomy = new Autonomy({ dir: options.stateDir, host: options.host, bootId: options.bootId, log });
+  await autonomy.load();
+  const streams = new RunnerStreams();
+  const reporter = new EventReporter({ host: options.host, autonomy, log });
+  void reporter.start();
+  signal.addEventListener("abort", () => {
+    reporter.stop();
+    streams.stopAll();
+  });
+  // After a boot of the node, the servers on the list are started, whether
+  // the panel can be reached or not; the panel hears of it at the next connection.
+  void autonomy.bootStart().catch((err) => log(`Going through the list after the boot failed: ${message(err)}`));
   // The sessions of the connection now: an order handed to one of them is taken.
   let held: string[] = [];
   const handler = new OrderHandler({
@@ -175,6 +215,8 @@ export async function runRunner(options: {
     store,
     ownSession: (id) => held.includes(id),
     host: options.host,
+    streams,
+    autonomy,
     log,
   });
   let mode: "stream" | "poll" = "stream";
@@ -322,6 +364,54 @@ export async function runRunner(options: {
     };
     renewIn(t.renewMs);
 
+    // Events, stream data and what it did alone go to the panel while the
+    // connection is up. A push that fails loses what it carried (see
+    // events.ts); a report is sent again until the panel took it.
+    reporter.setConnected(true);
+    let lastPush = 0;
+    let lastReport = -Infinity;
+    let pushing = false;
+    const push = async () => {
+      if (pushing || conn.signal.aborted) return;
+      pushing = true;
+      try {
+        await reporter.flush(async (body) => {
+          await client.request(RUNNER_ROUTES.events, body, { signal: conn.signal, timeoutMs: 15_000 });
+        });
+        if (streams.hasData() || (streams.ids().length && monotonic() - lastPush >= t.aliveEveryMs)) {
+          const data = streams.take();
+          lastPush = monotonic();
+          const answer = (await client.json(RUNNER_ROUTES.stream, data, {
+            signal: conn.signal,
+            timeoutMs: 15_000,
+          })) as { unknown?: unknown };
+          if (Array.isArray(answer.unknown)) {
+            for (const id of answer.unknown.slice(0, 1024)) if (typeof id === "string") streams.stop(id);
+          }
+        }
+        const items = autonomy.pending();
+        if (items.length && monotonic() - lastReport >= t.reportEveryMs) {
+          lastReport = monotonic();
+          const answer = (await client.json(RUNNER_ROUTES.report, { items }, {
+            signal: conn.signal,
+            timeoutMs: 15_000,
+          })) as { taken?: unknown };
+          if (Array.isArray(answer.taken)) {
+            await autonomy.taken(answer.taken.filter((id): id is string => typeof id === "string"));
+            log(`Reported to the panel what this runner did alone (${items.length}).`);
+          }
+        }
+      } catch (err) {
+        if (!conn.signal.aborted) {
+          if (err instanceof PanelError && err.status === 401) lost(err);
+          else log(`Could not hand data to the panel: ${message(err)}`);
+        }
+      } finally {
+        pushing = false;
+      }
+    };
+    const pump = setInterval(() => void push(), t.pushEveryMs);
+
     const take = async (envelope: unknown) => {
       const answer = await handler.handle(envelope);
       if (answer) await send(answer, conn.signal, lost);
@@ -376,9 +466,12 @@ export async function runRunner(options: {
           })) as { orders?: unknown };
           if (!Array.isArray(body.orders)) throw new Error("The panel's orders are not well-formed");
           healthy();
+          // Carried out side by side, as from the stream: a long deploy does
+          // not hold up a console line. Asked for again only above the highest.
           for (const envelope of body.orders.slice(0, 256)) {
-            const answer = await take(envelope);
-            if (answer && answer.orderId > after) after = answer.orderId;
+            const id = orderIdOf(envelope);
+            if (id !== null && id > after) after = id;
+            void take(envelope);
           }
           if (body.orders.length === 0) await steady(since, "long poll");
         }
@@ -387,6 +480,10 @@ export async function runRunner(options: {
       if (!conn.signal.aborted) failure = err;
     } finally {
       clearInterval(heartbeat);
+      clearInterval(pump);
+      reporter.setConnected(false);
+      // The panel ends this node's streams when it connects again.
+      streams.stopAll();
       clearTimeout(renewTimer);
       clearTimeout(expiry);
       held = [];

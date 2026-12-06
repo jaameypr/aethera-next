@@ -98,16 +98,21 @@ async function syncFolder(dir: string): Promise<void> {
  */
 export async function saveState(dir: string, state: RunnerState): Promise<void> {
   if (!isState(state)) throw new Error("Not a runner state");
+  await writeWhole(dir, STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/** A file of the state directory, written whole or not at all (see saveState). */
+export async function writeWhole(dir: string, name: string, text: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const tmp = path.join(dir, `${STATE_FILE}.${process.pid}.tmp`);
+  const tmp = path.join(dir, `${name}.${process.pid}.tmp`);
   const file = await open(tmp, "w", 0o600);
   try {
-    await file.writeFile(`${JSON.stringify(state, null, 2)}\n`);
+    await file.writeFile(text);
     await file.sync();
   } finally {
     await file.close();
   }
-  await rename(tmp, path.join(dir, STATE_FILE));
+  await rename(tmp, path.join(dir, name));
   await syncFolder(dir);
 }
 

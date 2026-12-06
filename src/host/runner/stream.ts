@@ -5,6 +5,8 @@
  * at least every `readTimeoutMs` (the panel sends a comment every 15 s).
  */
 
+import { ORDER_MAX_CHARS } from "../protocol/messages";
+
 export class StreamHeldBack extends Error {
   constructor() {
     super("The event stream's first line did not come through");
@@ -19,7 +21,8 @@ export class StreamSilent extends Error {
   }
 }
 
-const MAX_LINE = 256 * 1024;
+/** An order is one line of the stream: as long as an order may be, and its event's name. */
+const MAX_LINE = ORDER_MAX_CHARS + 64 * 1024;
 
 export async function readEvents(
   res: Response,
