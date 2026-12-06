@@ -954,6 +954,7 @@ export const de = {
       uploadedCount: "{count} Dateien hochgeladen",
       uploadFailedWith: "Upload fehlgeschlagen: {name}: {error}",
       notAllShown: "Nicht alle Einträge werden angezeigt",
+      downloadFailed: "Der Download konnte nicht starten",
       uploadFailedMore: "({count} weitere fehlgeschlagen)",
       loadingProperties: "Lade Eigenschaften…",
     },

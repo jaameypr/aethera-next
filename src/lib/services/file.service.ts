@@ -6,6 +6,10 @@ import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
 import type { FileNode } from "@/host/types";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import { badRequest } from "@/lib/api/errors";
+import { HostError } from "@/host/errors";
+import { isOnline } from "@/lib/nodes/presence";
+import { NODE_UNREACHABLE_MESSAGE } from "@/lib/nodes/remote-host";
+import { assertTransferRoom } from "@/lib/nodes/transfer";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -121,6 +125,20 @@ export async function moveFile(
 
 // On a node, a user has at most two downloads open at once, and so has a
 // server (transfer.ts): a download names its user.
+
+/**
+ * Whether a download of the server's files may start now, for this user:
+ * throws why not. Asks the node nothing and reserves nothing; on this
+ * machine a download always may.
+ */
+export async function checkDownload(serverId: string, userId: string): Promise<void> {
+  await connectDB();
+  const server = await ServerModel.findById(serverId);
+  if (!server) throw new Error("Server not found");
+  if (!server.host) return;
+  if (!isOnline(server.host)) throw new HostError("HOST_UNREACHABLE", NODE_UNREACHABLE_MESSAGE);
+  assertTransferRoom(server.host, { kind: "user-download", userId, serverId: serverRef(server).id });
+}
 
 export async function downloadFile(
   serverId: string,

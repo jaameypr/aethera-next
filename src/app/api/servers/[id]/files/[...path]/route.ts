@@ -9,6 +9,7 @@ import {
   uploadFile,
   downloadFile,
   downloadFolderAsZip,
+  checkDownload,
   moveFile,
 } from "@/lib/services/file.service";
 import { assertServerPermission } from "@/lib/services/server-access";
@@ -25,6 +26,13 @@ export const GET = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
 
     const filepath = extractFilepath(params);
     const url = new URL(req.url);
+
+    // Whether a download may start now: the page asks before it starts one,
+    // since the browser shows nothing of a refusal.
+    if (url.searchParams.get("download") === "check") {
+      await checkDownload(params.id, session.userId);
+      return Response.json({ ok: true });
+    }
 
     if (url.searchParams.get("download") === "true") {
       // Try file first, fall back to folder zip

@@ -275,10 +275,24 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
     }
   }
 
-  function handleDownload(filepath: string) {
+  async function handleDownload(filepath: string) {
+    const url = `/api/servers/${serverId}/files/${encodePath(filepath)}`;
+    // The browser shows nothing of a refusal (on a node, a download may have
+    // to wait for another to finish): asked first, and told why not.
+    try {
+      const res = await fetch(`${url}?download=check`);
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        toast.error(typeof body?.error === "string" ? body.error : t("servers.files.downloadFailed"));
+        return;
+      }
+    } catch {
+      toast.error(t("servers.files.downloadFailed"));
+      return;
+    }
     const filename = filepath.split("/").pop() ?? "download";
     const a = document.createElement("a");
-    a.href = `/api/servers/${serverId}/files/${encodePath(filepath)}?download=true`;
+    a.href = `${url}?download=true`;
     a.download = filename;
     document.body.appendChild(a);
     a.click();

@@ -104,6 +104,15 @@ function makeRoom(nodeId: string, purpose: TransferPurpose): void {
 }
 
 /**
+ * Whether a transfer for `purpose` could be opened on the node now: throws
+ * the refusal it would get. Reserves nothing (a download is asked about
+ * before the browser starts it, which shows nothing of a refusal).
+ */
+export function assertTransferRoom(nodeId: string, purpose: TransferPurpose): void {
+  makeRoom(nodeId, purpose);
+}
+
+/**
  * Users' uploads that may wait for a slot of one node at once. Each holds
  * what it is to send while it waits; one more is refused at once.
  */

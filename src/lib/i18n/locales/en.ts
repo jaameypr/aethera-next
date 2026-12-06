@@ -949,6 +949,7 @@ export const en = {
       uploadedCount: "{count} files uploaded",
       uploadFailedWith: "Upload failed: {name}: {error}",
       notAllShown: "Not all entries are shown",
+      downloadFailed: "The download could not start",
       uploadFailedMore: "({count} more failed)",
       loadingProperties: "Loading properties…",
     },

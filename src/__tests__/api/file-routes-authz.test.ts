@@ -109,7 +109,7 @@ async function seed() {
 
   const { token: member } = await signAccessToken(memberId.toString(), []);
   const { token: owner } = await signAccessToken(ownerId.toString(), []);
-  return { local: String(local._id), onNode: String(onNode._id), nodeId, dir, member, owner };
+  return { local: String(local._id), onNode: String(onNode._id), nodeId, dir, member, owner, ownerId: ownerId.toString() };
 }
 
 function req(url: string, token: string, init: { method?: string; body?: BodyInit; type?: string } = {}) {
@@ -133,6 +133,11 @@ function calls(id: string, token: string): [string, () => Promise<Response>][] {
   return [
     ["tree", () => routes.tree.GET(req(`/api/servers/${id}/files`, token), p({}))],
     ["read", () => routes.file.GET(req(`/api/servers/${id}/files/server.properties`, token), p({ path: ["server.properties"] }))],
+    [
+      "download check",
+      () =>
+        routes.file.GET(req(`/api/servers/${id}/files/server.properties?download=check`, token), p({ path: ["server.properties"] })),
+    ],
     [
       "download",
       () =>
@@ -184,6 +189,49 @@ describe("a download of a server's file", () => {
     expect(zip.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(zip.headers.get("Content-Disposition")).toMatch(/^attachment;/);
     await zip.arrayBuffer();
+  });
+});
+
+describe("asking whether a download may start", () => {
+  const check = (id: string, token: string) =>
+    routes.file.GET(req(`/api/servers/${id}/files/server.properties?download=check`, token), {
+      params: Promise.resolve({ id, path: ["server.properties"] }),
+    });
+
+  it("says yes on this machine", async () => {
+    const s = await seed();
+    const res = await check(s.local, s.owner);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
+  it("says why not on a node, and reserves nothing and asks the node nothing", async () => {
+    const s = await seed();
+    const transfer = await import("@/lib/nodes/transfer");
+    transfer.forgetTransfers();
+    expect((await check(s.onNode, s.owner)).status).toBe(200);
+
+    // The owner has two downloads open already, of other servers.
+    const open = ["x", "y"].map((serverId) =>
+      transfer.receiveFromNode(s.nodeId, { maxBytes: 1024 }, { kind: "user-download", userId: s.ownerId, serverId }),
+    );
+    const res = await check(s.onNode, s.owner);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/try again when a download has finished/);
+    expect(bulk.transferCount(s.nodeId)).toBe(2);
+    expect(outbox.pendingCount(s.nodeId)).toBe(0);
+
+    open[0].close();
+    expect((await check(s.onNode, s.owner)).status).toBe(200);
+    expect(bulk.transferCount(s.nodeId)).toBe(1);
+    transfer.forgetTransfers();
+  });
+
+  it("says the node cannot be reached when it is away", async () => {
+    const s = await seed();
+    presence.forgetAll();
+    const res = await check(s.onNode, s.owner);
+    expect(res.status).toBe(503);
   });
 });
 
