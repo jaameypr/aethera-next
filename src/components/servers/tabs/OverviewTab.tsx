@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components/servers/MetricsCharts";
 import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
+import { PORT_IN_USE_STATUS } from "@/host/rules/ports";
 
 const STATUS_STYLES: Record<string, string> = {
   running:
@@ -326,7 +327,9 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
   const metrics = useMetricsStream(server._id, { enabled: isRunning });
 
   const crash = live.crash;
-  const containerStatus = live.containerStatus ?? server.containerStatus;
+  const storedStatus = live.containerStatus ?? server.containerStatus;
+  // A container that could not have its port: said as the create page says it.
+  const containerStatus = storedStatus === PORT_IN_USE_STATUS ? t("servers.create.portTaken") : storedStatus;
 
   const spinnerOrIcon = (
     Icon: React.ComponentType<{ className?: string }>,

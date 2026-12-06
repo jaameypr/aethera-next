@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isContainerNotFound } from "../errors";
 import type { DockerClient } from "./docker-client";
+import { saysPortInUse } from "../rules/ports";
 
 /**
  * Asking Docker to publish a port for a moment.
@@ -42,15 +43,6 @@ export function within<T>(work: Promise<T>, ms: number, what: string): Promise<T
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
-/** How Docker says that a port could not be published because it is in use. */
-const IN_USE = [
-  // Another container has it.
-  /port is already allocated/i,
-  // A program of the host has it.
-  /address already in use/i,
-  // The same, as Windows says it (Docker Desktop).
-  /only one usage of each socket address/i,
-];
 
 export interface PortProbe {
   /**
@@ -141,7 +133,7 @@ export async function publishProbe(
       await container.start();
     } catch (err) {
       const text = errorText(err);
-      answer = IN_USE.some((pattern) => pattern.test(text))
+      answer = saysPortInUse(text)
         ? { status: "taken" }
         : { status: "unknown", reason: text };
       await discard();

@@ -336,6 +336,33 @@ describe("a blueprint that names a host", () => {
   });
 });
 
+describe("a server whose container cannot have its port", () => {
+  it("is in error with the page's own text, and the start says the port is in use", async () => {
+    const nodeId = await node("berlin");
+    const server = await servers.createServer("proj", input({ host: nodeId, port: 25610 }), OWNER.toString());
+    const { OrderError } = await import("@/lib/nodes/outbox");
+    channel.answer = (type) => {
+      if (type === "containers.deploy") {
+        throw new OrderError(
+          "The node could not do it",
+          "FAILED",
+          "driver failed programming external connectivity on endpoint x: Bind for 0.0.0.0:25610 failed: port is already allocated",
+        );
+      }
+      return defaultAnswer(type);
+    };
+    await expect(servers.startServer(server._id.toString(), OWNER.toString())).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PORT_IN_USE",
+      message: "Port 25610 is already in use on the host",
+    });
+    const after = await ServerModel.findById(server._id).lean();
+    expect(after?.status).toBe("error");
+    const { PORT_IN_USE_STATUS } = await import("@/host/rules/ports");
+    expect(after?.containerStatus).toBe(PORT_IN_USE_STATUS);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------

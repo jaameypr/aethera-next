@@ -35,7 +35,8 @@ import { assertBackupsHere, assertHostReachable, isHostReachable, NOT_ON_NODE_YE
 import { placementFor } from "@/lib/nodes/node.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
-import { assertPortsFree, findPortUse } from "@/lib/services/port-check.service";
+import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-check.service";
+import { PORT_IN_USE_STATUS, saysPortInUse } from "@/host/rules/ports";
 import {
   assertServerNamesFree,
   IDENTIFIER_TAKEN,
@@ -623,10 +624,21 @@ async function _executeStartServer(
       containerStatus = result.status;
     }
   } catch (err) {
+    // Docker could not publish the port: something took it since the server
+    // was given it. Said as the page says it, not in Docker's words.
+    const portInUse = saysPortInUse(errorText(err, ""));
     await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
-      { $set: { status: "error", containerStatus: errorText(err, "deploy failed") } },
+      {
+        $set: {
+          status: "error",
+          containerStatus: portInUse ? PORT_IN_USE_STATUS : errorText(err, "deploy failed"),
+        },
+      },
     );
+    if (portInUse) {
+      throw new HttpError(409, `Port ${server.port} is already in use on the host`, PORT_IN_USE);
+    }
     throw err;
   }
 
