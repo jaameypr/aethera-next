@@ -33,7 +33,23 @@ vi.mock("@/lib/auth/guards", () => ({
       handler(req, { session: { userId: session.userId }, params: await ctx.params }),
 }));
 
+// The console of a running server: whether save-on gets through is said by the test.
+const saves = vi.hoisted(() => ({
+  through: true,
+  on: [] as string[],
+}));
+vi.mock("@/lib/services/minecraft-saves", () => ({
+  issueMinecraftSaveOff: async () => {},
+  issueMinecraftSaveOn: async (serverId: string) => {
+    saves.on.push(serverId);
+    return saves.through;
+  },
+}));
+
 let mongo: MongoMemoryServer;
+let settle: typeof import("@/lib/services/backup-settle");
+let restores: typeof import("@/lib/services/server-restore");
+let jobsRunner: typeof import("@/lib/workers/backup-runner");
 let nodes: typeof import("@/lib/nodes/node.service");
 let outbox: typeof import("@/lib/nodes/outbox");
 let sessions: typeof import("@/lib/nodes/sessions");
@@ -80,7 +96,11 @@ function abortable(answer: Promise<Response>, signal: AbortSignal | null | undef
 
 const routedFetch: typeof fetch = (input, init) => abortable(route(input, init), init?.signal);
 
+/** While true, no request of a runner reaches the panel: its node is away. */
+let down = false;
+
 const route: typeof fetch = async (input, init) => {
+  if (down) throw new TypeError("fetch failed: the panel cannot be reached");
   const url = new URL(String(input));
   if (url.origin !== PANEL) throw new TypeError(`fetch failed: ${url.origin}`);
   const bulkPath = /^\/api\/runner\/bulk\/([^/]+)\/([^/]+)$/.exec(url.pathname);
@@ -137,6 +157,11 @@ beforeAll(async () => {
   InstalledModuleModel = (await import("@/lib/db/models/installed-module")).InstalledModuleModel;
   strategy = await import("@/lib/services/backup-strategy.service");
   backupService = await import("@/lib/services/backup.service");
+  restores = await import("@/lib/services/server-restore");
+  jobsRunner = await import("@/lib/workers/backup-runner");
+  settle = await import("@/lib/services/backup-settle");
+  settle.watchNodeBackups();
+  settle.settleTiming.retryMs = 100;
   const { ProjectModel } = await import("@/lib/db/models/project");
   await ProjectModel.create({ name: "Proj", key: "proj", owner: OWNER, members: [] });
 
@@ -1119,5 +1144,134 @@ describe("a node's backups, through the routes", () => {
     }
     expect(sha(Buffer.concat(chunks))).toBe(sha(await readFile(path.join(r.backups, id, backup.filename))));
     expect(chunks.length).toBeGreaterThan(1);
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// A node that goes away while a job runs on it
+// ---------------------------------------------------------------------------
+
+/** A node whose backup jobs wait at a gate before they run. */
+async function nodeWithGate(kind: "backup:create" | "backup:restore") {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  let entered = false;
+  const r = await nodeRunning("node-a", (host) => ({
+    ...host,
+    backups: {
+      ...host.backups,
+      runJob: async (job, sink) => {
+        if (job.type === kind) {
+          entered = true;
+          await opened;
+        }
+        return host.backups.runJob(job, sink);
+      },
+    },
+  }));
+  return { r, open, entered: () => entered };
+}
+
+/** The panel loses its node: no request comes through, and it is marked offline at once. */
+function goAway(nodeId: string) {
+  down = true;
+  presence.checkOffline(Date.now() + 10 * 60_000);
+  expect(presence.isOnline(nodeId)).toBe(false);
+}
+
+async function comeBack(nodeId: string) {
+  down = false;
+  await until(() => presence.isOnline(nodeId) && !presence.isFresh(nodeId), 15_000);
+}
+
+describe("a node that goes away while a job runs on it", () => {
+  afterEach(async () => {
+    down = false;
+    saves.through = true;
+    saves.on = [];
+    await BackupModel.deleteMany({});
+    await ServerModel.deleteMany({});
+    await AsyncJobModel.deleteMany({});
+  });
+
+  it("keeps its server blocked during a restore, and gives it free once the node says the restore has ended", async () => {
+    const { r, open, entered } = await nodeWithGate("backup:restore");
+    const { id, dir } = await serverRecord(r, { "world/level.dat": "level" });
+    const backup = await madeBackup(id);
+    await writeFile(path.join(dir, "world/level.dat"), "changed");
+    const job = await strategy.restoreBackupViaWorker(backup._id.toString(), id, ["world"], OWNER);
+    await until(() => entered());
+
+    goAway(r.nodeId);
+    const failed = await jobEnded(job._id.toString());
+    expect(failed.status).toBe("error");
+    expect(failed.error).toMatch(/may be partly restored/);
+    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeTruthy();
+
+    // Back, with the restore still under way there: the server stays blocked.
+    await comeBack(r.nodeId);
+    await new Promise((res) => setTimeout(res, 500));
+    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeTruthy();
+    const { startServer } = await import("@/lib/services/server.service");
+    await expect(startServer(id, OWNER)).rejects.toThrow(restores.RESTORE_IN_PROGRESS);
+
+    open();
+    await until(async () => !(await ServerModel.findById(id).lean())?.restoringSince, 15_000);
+    expect(await readFile(path.join(dir, "world/level.dat"), "utf8")).toBe("level");
+  }, 60_000);
+
+  it("keeps a node's server blocked when the panel restarts during its restore, and only a server here is given free", async () => {
+    const { r, open, entered } = await nodeWithGate("backup:restore");
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    const here = await serverRecord(null);
+    await ServerModel.updateOne({ _id: here.id }, { $set: { restoringSince: new Date() } });
+    const backup = await madeBackup(id);
+    const job = await strategy.restoreBackupViaWorker(backup._id.toString(), id, ["world"], OWNER);
+    await until(() => entered());
+
+    // The panel stops: what it waited for is dropped and what it held in memory is gone.
+    outbox.dropAll();
+    await jobEnded(job._id.toString());
+    restores.forgetHeldRestores();
+    await AsyncJobModel.updateOne({ _id: job._id }, { $set: { status: "running" }, $unset: { error: 1 } });
+    await jobsRunner.resetStuckJobs();
+
+    const after = await AsyncJobModel.findById(job._id).lean();
+    expect(after?.status).toBe("error");
+    expect(after?.error).toMatch(/may be partly restored/);
+    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeTruthy();
+    expect((await ServerModel.findById(here.id).lean())?.restoringSince).toBeFalsy();
+
+    await settle.settleBackupsOf(r.nodeId);
+    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeTruthy();
+    open();
+    await until(async () => !(await ServerModel.findById(id).lean())?.restoringSince, 15_000);
+  }, 60_000);
+
+  it("keeps autosave's mark during a backup of a running server, sends save-on when the node is back, and removes what the job left", async () => {
+    const { r, open, entered } = await nodeWithGate("backup:create");
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    await ServerModel.updateOne({ _id: id }, { $set: { status: "running" } });
+    saves.through = false;
+    const started = await strategy.createBackupWithStrategy(id, ["world"], OWNER);
+    await until(() => entered());
+
+    goAway(r.nodeId);
+    const failed = await backupEnded(started._id.toString());
+    expect(failed.status).toBe("failed");
+    expect(failed.archiveLeft).toBe(true);
+    await until(() => saves.on.length === 1);
+    expect((await BackupModel.findById(started._id).lean())?.saveOffIssued).toBe(true);
+
+    // The job goes on there and finishes its archive while the panel cannot see it.
+    saves.through = true;
+    open();
+    await until(async () => (await filesIn(path.join(r.backups, id))).some((f) => f.endsWith(".tar.gz")));
+    await comeBack(r.nodeId);
+
+    await until(async () => (await BackupModel.findById(started._id).lean())?.saveOffIssued === false, 15_000);
+    expect(saves.on).toEqual([id, id]);
+    await until(async () => (await filesIn(path.join(r.backups, id))).length === 0, 15_000);
+    expect((await BackupModel.findById(started._id).lean())?.archiveLeft).toBeFalsy();
   }, 60_000);
 });

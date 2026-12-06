@@ -18,7 +18,13 @@ import {
   serverRef,
   BACKUP_HOST_AWAY,
 } from "@/lib/hosts";
-import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
+import {
+  claimRestore,
+  leaveRestoreToNode,
+  NODE_AWAY_RESTORING,
+  releaseRestore,
+} from "@/lib/services/server-restore";
+import { settleLater } from "@/lib/services/backup-settle";
 import { badRequest } from "@/lib/api/errors";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
 import { isOnline } from "@/lib/nodes/presence";
@@ -106,21 +112,33 @@ async function restoreInto(
   const source = restoreSource(backup, found);
 
   const server = await claimRestore(serverId);
+  // Whether the restore was sent to the server's host: from then on, it may write into its folder.
+  let sent = false;
   try {
     const host = hostFor(server);
     if (needsCopy(source, server)) {
       const copy = await copyForRestore(source, server.host);
       try {
+        sent = true;
         await host.backups.restore(serverRef(server), copy.location, components);
       } finally {
         await copy.remove();
       }
     } else {
+      sent = true;
       await host.backups.restore(serverRef(server), source.location, components);
     }
-  } finally {
+  } catch (err) {
+    if (sent && !isLocalHost(server) && err instanceof HostError && err.code === "HOST_UNREACHABLE") {
+      // The restore may go on there; the server stays held back until the node says it has ended.
+      leaveRestoreToNode(serverId);
+      settleLater();
+      throw new HostError("HOST_UNREACHABLE", NODE_AWAY_RESTORING);
+    }
     await releaseRestore(serverId);
+    throw err;
   }
+  await releaseRestore(serverId);
   return server;
 }
 

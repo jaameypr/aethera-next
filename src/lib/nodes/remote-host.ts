@@ -168,6 +168,22 @@ export function archivePurpose(
   };
 }
 
+/**
+ * The servers a node has a backup job under way for, as its runner says:
+ * a restore it goes on with although the panel could not wait for it.
+ */
+export async function runningBackupJobs(nodeId: string): Promise<{ restores: string[]; creates: string[] }> {
+  if (!isOnline(nodeId)) throw unreachable();
+  try {
+    return (await sendOrder(nodeId, "backups.running", {}, orderTimeoutMs("backups.running", {}))) as {
+      restores: string[];
+      creates: string[];
+    };
+  } catch (err) {
+    throw await fromOrder(nodeId, err);
+  }
+}
+
 export function createRemoteHost(nodeId: string): Host {
   async function call<T>(type: OrderType, args: Record<string, unknown> = {}): Promise<T> {
     if (!isOnline(nodeId)) throw unreachable();

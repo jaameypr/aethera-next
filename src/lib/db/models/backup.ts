@@ -44,6 +44,12 @@ export interface IBackup extends Document {
    */
   saveOffIssued?: boolean;
   /**
+   * A backup on a node that failed while the node could not be reached: what
+   * its job made there may still be on the node. It is removed when the node
+   * is back (see backup-settle).
+   */
+  archiveLeft?: boolean;
+  /**
    * SHA-256 of the one-time token the async-backups module must present when
    * it reports the outcome of this backup. Not selected by default, removed
    * once the callback was accepted.
@@ -83,6 +89,7 @@ const BackupSchema = new Schema<IBackup>({
   shareId: { type: String },
   errorMessage: { type: String },
   saveOffIssued: { type: Boolean, default: false },
+  archiveLeft: { type: Boolean },
   callbackTokenHash: { type: String, select: false },
   createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
   createdAt: { type: Date, default: Date.now },

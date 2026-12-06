@@ -8,15 +8,19 @@ import { logAction } from "@/lib/services/project.service";
 import { ServerModel } from "@/lib/db/models/server";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
-import { hostFor, localBackupPath, recordPath, type BackupPlace } from "@/lib/hosts";
+import { hostFor, isLocalHost, LOCAL_HOST_ID, localBackupPath, recordPath, type BackupPlace } from "@/lib/hosts";
+import { HostError } from "@/host/errors";
 import { copyForRestore } from "@/lib/services/backup-copy";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 import {
   assertContainerStopped,
+  leaveRestoreToNode,
+  NODE_AWAY_RESTORING,
   releaseAllRestores,
   releaseRestore,
 } from "@/lib/services/server-restore";
 import type { BackupJob, BackupJobResult, BackupProgress } from "@/host/types";
+import { settleLater } from "@/lib/services/backup-settle";
 
 // ---------------------------------------------------------------------------
 // Backup jobs run on the host of the server or archive they are about, in a
@@ -33,6 +37,17 @@ const COMPONENTS: readonly BackupComponent[] = ["world", "config", "mods", "plug
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
+
+/** Whether a failure is the host's not being reachable (a node that is away). */
+function unreachable(err: unknown): boolean {
+  return err instanceof HostError && err.code === "HOST_UNREACHABLE";
+}
+
+const NODE_AWAY_COPYING =
+  "The node could not be reached while the backup was copied to it. Nothing was restored.";
+const PANEL_STOPPED_RESTORING =
+  "The panel stopped during the restore on the node. The world may be partly restored: the restore may go on there. " +
+  "The server cannot be started until the node says the restore has ended.";
 
 // ---------------------------------------------------------------------------
 // Dispatch — fire-and-forget.
@@ -74,10 +89,18 @@ async function runJob(
   workerPayload: Record<string, unknown>,
 ): Promise<void> {
   let failure: string | null = null;
+  // Whether a restore was sent to its host: from then on, it may write into the server's folder.
+  let restoreSent = false;
+  const { host: hostId } = workerPayload;
+  const targetId = typeof hostId === "string" ? hostId : undefined;
+  const onNode = !isLocalHost({ host: targetId });
+  let leftToNode = false;
 
   try {
-    const { host: hostId, from, ...fields } = workerPayload;
-    const targetId = typeof hostId === "string" ? hostId : undefined;
+    const fields = { ...workerPayload };
+    const from = fields.from;
+    delete fields.host;
+    delete fields.from;
     const host = hostFor({ host: targetId });
 
     // A restore writes into the folder the game uses: not while its container
@@ -106,6 +129,7 @@ async function runJob(
         progress({ percent: Math.floor(percent / 2), message: COPYING }),
       );
       try {
+        restoreSent = true;
         result = await host.backups.runJob({ type, ...fields, location: copy.location } as BackupJob, {
           onProgress: (p) => progress({ percent: 50 + Math.floor(p.percent / 2), message: p.message }),
         });
@@ -113,6 +137,7 @@ async function runJob(
         await copy.remove();
       }
     } else {
+      restoreSent = type === "backup:restore";
       result = await host.backups.runJob({ type, ...fields } as BackupJob, { onProgress: progress });
     }
     await writes;
@@ -120,8 +145,18 @@ async function runJob(
     await recordResult(jobId, type, result);
   } catch (err) {
     failure = messageOf(err);
+    if (type === "backup:restore" && onNode && unreachable(err)) {
+      // The restore may go on there, and the node holds the server back
+      // until it has ended; so does the panel (backup-settle gives it free).
+      leftToNode = restoreSent;
+      failure = restoreSent ? NODE_AWAY_RESTORING : NODE_AWAY_COPYING;
+    }
     console.error(`[backup-runner] Job ${jobId} failed:`, failure);
-    if (type === "backup:create") await removePartialArchive(workerPayload);
+    if (type === "backup:create" && !(await removePartialArchive(workerPayload)) && onNode) {
+      // What the job made there may be finished anyway: removed when the node is back.
+      await BackupModel.updateOne({ jobId }, { $set: { archiveLeft: true } }).catch(() => {});
+      settleLater();
+    }
     await recordFailure(jobId, type, failure).catch((e) =>
       console.warn(`[backup-runner] Could not record the failure of job ${jobId}:`, e),
     );
@@ -133,30 +168,37 @@ async function runJob(
     );
   }
   if (type === "backup:restore") {
-    // The claim of restoreBackupViaWorker: the server may be started again.
-    await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
-      console.warn("[backup-runner] Could not give the server free after the restore:", e),
-    );
+    if (leftToNode) {
+      leaveRestoreToNode(restoredServerId(workerPayload));
+      settleLater();
+    } else {
+      // The claim of restoreBackupViaWorker: the server may be started again.
+      await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
+        console.warn("[backup-runner] Could not give the server free after the restore:", e),
+      );
+    }
   }
 }
 
 /**
  * A create job that failed (or whose worker was ended) may have left half an
  * archive: it is removed, through the host, which takes only an archive in
- * its backup folder.
+ * its backup folder. Says whether it is gone (or there was none to name).
  */
-async function removePartialArchive(workerPayload: Record<string, unknown>): Promise<void> {
+async function removePartialArchive(workerPayload: Record<string, unknown>): Promise<boolean> {
   const { host: hostId, server, filename } = workerPayload as {
     host?: unknown;
     server?: { id?: unknown };
     filename?: unknown;
   };
-  if (typeof server?.id !== "string" || typeof filename !== "string") return;
+  if (typeof server?.id !== "string" || typeof filename !== "string") return true;
   try {
     const host = hostFor({ host: typeof hostId === "string" ? hostId : undefined });
     await host.backups.remove(`${server.id}/${filename}`);
+    return true;
   } catch (err) {
     console.warn("[backup-runner] Could not remove the archive of a failed backup:", messageOf(err));
+    return false;
   }
 }
 
@@ -260,9 +302,13 @@ async function afterCreate(jobId: string, failure: string | null): Promise<void>
   if (!server) return;
 
   // Re-enable auto-save if save-off was issued before the worker started.
+  // The mark stays until save-on got through: sent again later otherwise.
   if (backup.saveOffIssued) {
-    await issueMinecraftSaveOn(server._id.toString());
-    await BackupModel.findByIdAndUpdate(backup._id, { saveOffIssued: false });
+    if (await issueMinecraftSaveOn(server._id.toString())) {
+      await BackupModel.findByIdAndUpdate(backup._id, { saveOffIssued: false });
+    } else if (!isLocalHost(server)) {
+      settleLater();
+    }
   }
 
   const details = failure
@@ -336,9 +382,20 @@ const RESTARTED = "Server restarted while backup was in progress";
 export async function resetStuckJobs(): Promise<void> {
   await connectDB();
 
-  // No restore of the process before is under way any more.
+  // No restore of the process before is under way any more on this
+  // machine; one on a node may be, and its server stays held back.
   await releaseAllRestores();
 
+  // A restore on a node: said as it is, what the node has written may be.
+  const onNode = { "payload.host": { $exists: true, $nin: [null, LOCAL_HOST_ID] } };
+  await AsyncJobModel.updateMany(
+    { status: "running", type: "backup:restore", ...onNode, message: COPYING },
+    { status: "error", error: "The panel stopped while the backup was copied to the node. Nothing was restored." },
+  );
+  await AsyncJobModel.updateMany(
+    { status: "running", type: "backup:restore", ...onNode },
+    { status: "error", error: PANEL_STOPPED_RESTORING },
+  );
   const result = await AsyncJobModel.updateMany(
     { status: "running" },
     { status: "error", error: "Server restarted while job was in progress" },
@@ -357,21 +414,25 @@ export async function resetStuckJobs(): Promise<void> {
   // Async-path (strategy:"async") backups: the Java module may still be running
   // and will call back when done. We re-enable saves immediately (safest for the
   // running server) and clear the flag; the callback will complete the record.
-  const stuckWithSaveOff = await BackupModel.find({
-    saveOffIssued: true,
-    status: { $in: ["pending", "in_progress"] },
-  });
+  //
+  // A backup whose job ended but whose save-on did not get through (its node
+  // was away) keeps its mark as well: save-on is sent now, and again when
+  // its node is back while it does not get through.
+  const stuckWithSaveOff = await BackupModel.find({ saveOffIssued: true });
 
+  let open = false;
   for (const backup of stuckWithSaveOff) {
-    await issueMinecraftSaveOn(backup.serverId.toString());
-    const update: Record<string, unknown> = { saveOffIssued: false };
-    if (backup.strategy === "sync") {
+    const through = await issueMinecraftSaveOn(backup.serverId.toString());
+    const update: Record<string, unknown> = {};
+    if (through) update.saveOffIssued = false;
+    else open = true;
+    if (backup.strategy === "sync" && (backup.status === "pending" || backup.status === "in_progress")) {
       update.status = "failed";
       update.errorMessage = RESTARTED;
     }
-    await BackupModel.findByIdAndUpdate(backup._id, update);
+    if (Object.keys(update).length) await BackupModel.findByIdAndUpdate(backup._id, update);
     console.warn(
-      `[backup-runner] Restored saves for server ${backup.serverId} ` +
+      `[backup-runner] ${through ? "Restored" : "Could not yet restore"} saves for server ${backup.serverId} ` +
         `(backup ${backup._id}, strategy:${backup.strategy})`,
     );
   }
@@ -386,4 +447,10 @@ export async function resetStuckJobs(): Promise<void> {
   if (abandoned.modifiedCount > 0) {
     console.warn(`[backup-runner] Marked ${abandoned.modifiedCount} abandoned backup(s) as failed`);
   }
+
+  // What nodes still hold open (a restore under way there, an archive
+  // left): settled as soon as they are there.
+  const held = await ServerModel.exists({ restoringSince: { $ne: null } });
+  const left = await BackupModel.exists({ archiveLeft: true });
+  if (open || held || left) settleLater();
 }
