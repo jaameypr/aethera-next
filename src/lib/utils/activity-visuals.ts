@@ -48,6 +48,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   PROJECT_UPDATED: { Icon: FolderCog, className: "text-warning" },
   NODE_ADDED: { Icon: ServerCog, className: "text-brand" },
   NODE_REVOKED: { Icon: ServerOff, className: "text-destructive" },
+  NODE_CHANGED: { Icon: ServerCog, className: "text-warning" },
   NODE_ENROLL_REFUSED: { Icon: ShieldAlert, className: "text-destructive" },
 };
 

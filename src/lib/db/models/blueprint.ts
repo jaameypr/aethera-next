@@ -7,6 +7,8 @@ export interface IBlueprint extends Document {
   maxRam: number; // MB
   maxCpus?: number; // decimal cores, e.g. 2.0
   maxBackupStorageGb?: number; // total backup storage cap in GB
+  /** The host a server made from it goes to: a node's id; none for the panel's machine. */
+  host?: string;
   status: "available" | "claimed";
   serverId?: mongoose.Types.ObjectId;
   createdBy: mongoose.Types.ObjectId;
@@ -21,6 +23,7 @@ const BlueprintSchema = new Schema<IBlueprint>(
     maxRam: { type: Number, required: true, min: 512 },
     maxCpus: { type: Number, min: 0.1 },
     maxBackupStorageGb: { type: Number, min: 1 },
+    host: { type: String, match: /^[a-f0-9]{24}$/ },
     status: {
       type: String,
       enum: ["available", "claimed"],

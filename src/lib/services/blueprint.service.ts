@@ -10,6 +10,7 @@ import { createServer, type ServerCreateInput } from "@/lib/services/server.serv
 import { forbidden, notFound } from "@/lib/api/errors";
 import { logAction } from "@/lib/services/project.service";
 import { resolveProjectRole } from "@/lib/services/project-access";
+import { placementFor } from "@/lib/nodes/node.service";
 
 export type { IBlueprint };
 
@@ -37,13 +38,16 @@ export async function listBlueprints(
 
 export async function createBlueprint(
   projectKey: string,
-  data: { name: string; maxRam: number; maxCpus?: number; maxBackupStorageGb?: number },
+  data: { name: string; maxRam: number; maxCpus?: number; maxBackupStorageGb?: number; host?: string | null },
   actorId: string,
 ): Promise<IBlueprint> {
   await connectDB();
 
   const role = await resolveProjectRole(projectKey, actorId);
   if (role !== "owner" && role !== "admin") throw forbidden();
+  // The host is the owner's or admin's to choose, among those open to the
+  // project; it may be away now, the server is made later.
+  const host = await placementFor(projectKey, data.host, { mustBeOnline: false });
 
   const blueprint = await BlueprintModel.create({
     projectKey,
@@ -51,6 +55,7 @@ export async function createBlueprint(
     maxRam: data.maxRam,
     ...(data.maxCpus != null ? { maxCpus: data.maxCpus } : {}),
     ...(data.maxBackupStorageGb != null ? { maxBackupStorageGb: data.maxBackupStorageGb } : {}),
+    ...(host ? { host } : {}),
     status: "available",
     createdBy: actorId,
   });
@@ -84,7 +89,7 @@ export async function deleteBlueprint(
 
 export async function updateBlueprint(
   blueprintId: string,
-  data: { name?: string; maxRam?: number; maxCpus?: number; maxBackupStorageGb?: number },
+  data: { name?: string; maxRam?: number; maxCpus?: number; maxBackupStorageGb?: number; host?: string | null },
   actorId: string,
 ): Promise<IBlueprint> {
   await connectDB();
@@ -99,6 +104,11 @@ export async function updateBlueprint(
   if (role !== "owner" && role !== "admin") throw forbidden();
 
   const update: Record<string, unknown> = {};
+  if (data.host !== undefined) {
+    const host = await placementFor(blueprint.projectKey, data.host, { mustBeOnline: false });
+    if (host) update.host = host;
+    else update.$unset = { host: 1 };
+  }
   if (data.name !== undefined) update.name = data.name.trim();
   if (data.maxRam !== undefined) update.maxRam = data.maxRam;
   if (data.maxCpus !== undefined) update.maxCpus = data.maxCpus;
@@ -157,9 +167,13 @@ export async function initializeBlueprint(
   }
 
   // Copy quota caps onto the server so they survive blueprint deletion
-  // and can be re-enforced on subsequent updateServer calls.
+  // and can be re-enforced on subsequent updateServer calls. The host is
+  // the blueprint's, whatever the claimer sent; createServer checks it is
+  // still open to the project.
+  const { host: _claimerHost, ...claimed } = serverData;
   const serverDataWithQuota: ServerCreateInput = {
-    ...serverData,
+    ...claimed,
+    ...(blueprint.host ? { host: blueprint.host } : {}),
     maxRamMb: blueprint.maxRam,
     ...(blueprint.maxCpus != null ? { maxCpus: blueprint.maxCpus } : {}),
     ...(blueprint.maxBackupStorageGb != null

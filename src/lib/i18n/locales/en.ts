@@ -1335,6 +1335,7 @@ export const en = {
       PROJECT_UPDATED: "{actor} updated the project",
       NODE_ADDED: "{actor} added node {node}",
       NODE_REVOKED: "{actor} revoked node {node}",
+      NODE_CHANGED: "{actor} changed the settings of node {node}",
       NODE_ENROLL_REFUSED: "A runner was refused as node {node}",
     },
     feed: {
@@ -1415,6 +1416,7 @@ export const en = {
         PROJECT_UPDATED: "Project updated",
         NODE_ADDED: "Node added",
         NODE_REVOKED: "Node revoked",
+        NODE_CHANGED: "Node changed",
         NODE_ENROLL_REFUSED: "Enrollment refused",
       },
       nodesLog: "Nodes",

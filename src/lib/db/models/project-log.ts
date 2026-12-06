@@ -24,6 +24,7 @@ export const PROJECT_LOG_ACTIONS = [
   "PROJECT_UPDATED",
   "NODE_ADDED",
   "NODE_REVOKED",
+  "NODE_CHANGED",
   "NODE_ENROLL_REFUSED",
 ] as const;
 

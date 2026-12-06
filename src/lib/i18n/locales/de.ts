@@ -1341,6 +1341,7 @@ export const de = {
       PROJECT_UPDATED: "{actor} hat das Projekt aktualisiert",
       NODE_ADDED: "{actor} hat den Node {node} hinzugefügt",
       NODE_REVOKED: "{actor} hat den Node {node} gesperrt",
+      NODE_CHANGED: "{actor} hat die Einstellungen des Nodes {node} geändert",
       NODE_ENROLL_REFUSED: "Ein Runner wurde als Node {node} abgewiesen",
     },
     feed: {
@@ -1421,6 +1422,7 @@ export const de = {
         PROJECT_UPDATED: "Projekt aktualisiert",
         NODE_ADDED: "Node hinzugefügt",
         NODE_REVOKED: "Node gesperrt",
+        NODE_CHANGED: "Node geändert",
         NODE_ENROLL_REFUSED: "Anmeldung abgewiesen",
       },
       nodesLog: "Nodes",

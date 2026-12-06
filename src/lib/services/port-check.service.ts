@@ -5,6 +5,7 @@ import { connectDB } from "@/lib/db/connection";
 import { ServerModel } from "@/lib/db/models/server";
 import { HttpError, badRequest } from "@/lib/api/errors";
 import { hostFor, LOCAL_HOST_ID } from "@/lib/hosts";
+import { isHostError } from "@/host/errors";
 
 /**
  * Is a port free for a server?
@@ -80,7 +81,15 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
 
   const onHost = hostFor({ host });
   for (const port of ports) {
-    const answer = await onHost.ports.check(port, { ignoreContainerId, quick });
+    let answer;
+    try {
+      answer = await onHost.ports.check(port, { ignoreContainerId, quick });
+    } catch (err) {
+      // The page's check while the user types: a node that is away says
+      // nothing about the port, as "unknown" does. The create asks in full.
+      if (quick && isHostError(err) && err.code === "HOST_UNREACHABLE") return null;
+      throw err;
+    }
     // "unknown": the host could not be asked. That says nothing about the
     // port; the start of the container will.
     if (answer.status === "taken") return { port, by: answer.by };

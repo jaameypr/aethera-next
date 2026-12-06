@@ -31,7 +31,8 @@ import {
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
 import { badRequest, HttpError, VersionUpdateAvailableError } from "@/lib/api/errors";
-import { assertBackupsHere, assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
+import { assertBackupsHere, assertHostReachable, isHostReachable, NOT_ON_NODE_YET } from "@/lib/nodes/server-guards";
+import { placementFor } from "@/lib/nodes/node.service";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
 import { assertPortsFree, findPortUse } from "@/lib/services/port-check.service";
@@ -92,6 +93,11 @@ export interface ServerCreateInput {
   javaVersion?: string;
   env?: Record<string, string>;
   properties?: Record<string, string>;
+  /**
+   * The host the server goes to: "local" (or none) for the panel's machine, a
+   * node's id for a node open to the project.
+   */
+  host?: string;
 }
 
 /**
@@ -124,6 +130,7 @@ const CREATE_FIELDS = [
   "javaVersion",
   "env",
   "properties",
+  "host",
 ] as const satisfies readonly (keyof ServerCreateInput)[];
 
 // ---------------------------------------------------------------------------
@@ -179,6 +186,16 @@ export async function createServer(
     };
   }
 
+  // The host: the panel's machine, or a node open to the project that is
+  // there now (the server's folder is made on it).
+  const host = await placementFor(projectKey, data.host);
+  const { host: _asked, ...rest } = data;
+  data = host ? { ...rest, host } : rest;
+  // A modpack file uploaded to the panel goes to a node with stage 4.
+  if (host && data.packReference?.mrpackUploadId) {
+    throw new HttpError(409, "An uploaded modpack file cannot go to a server on a node yet", NOT_ON_NODE_YET);
+  }
+
   // Whatever the page checked before: the identifier is one the wizard
   // allows, and no other server of the host has, or may have, the folder and
   // container name it gives.
@@ -186,15 +203,16 @@ export async function createServer(
   const named = data;
 
   // No other server of the host may have the ports, and the host itself must
-  // have nothing on them. A new server is on the local host.
+  // have nothing on them. The same port on another host is fine.
   await assertPortsFree({
     ports: [data.port, ...(data.rconPort != null ? [data.rconPort] : [])],
+    host,
   });
 
   // The check of the names, the record and the folder as one step among the
   // creates on this host: two creates whose names meet cannot both pass.
-  const server = await withServerNamesLock(undefined, async () => {
-    await assertServerNamesFree({ projectKey, identifier: named.identifier });
+  const server = await withServerNamesLock(host, async () => {
+    await assertServerNamesFree({ projectKey, identifier: named.identifier, host });
 
     let created;
     try {
@@ -1337,8 +1355,8 @@ export async function sendConsoleCommand(
  * types. It starts nothing on the host; creating the server asks in full
  * (see port-check.service).
  */
-export async function isPortAvailable(port: number): Promise<boolean> {
-  return (await findPortUse({ ports: [port], quick: true })) === null;
+export async function isPortAvailable(port: number, host?: string): Promise<boolean> {
+  return (await findPortUse({ ports: [port], quick: true, host })) === null;
 }
 
 export async function getRamRemaining(): Promise<{
