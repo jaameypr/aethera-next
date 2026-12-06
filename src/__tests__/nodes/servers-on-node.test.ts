@@ -695,6 +695,22 @@ describe("a report of what a node did alone, as the panel takes it", () => {
     expect(await ProjectLogModel.countDocuments({})).toBe(0);
   });
 
+  it("starts no compare for a report whose every item was taken already", async () => {
+    const server = await addServer({ host: nodeId, status: "stopped", containerId });
+    const item = crash(server.identifier, 1, Date.now());
+    const after = quiet();
+    await alone.takeReport(nodeId, [item], after, "session-1");
+    expect(after.compare).toHaveBeenCalledTimes(1);
+
+    // The runner did not hear that it was taken, and sends it again.
+    expect(await alone.takeReport(nodeId, [item, item], after, "session-1")).toEqual([ITEM(1), ITEM(1)]);
+    expect(after.compare).toHaveBeenCalledTimes(1);
+
+    // One new item among them: compared again.
+    await alone.takeReport(nodeId, [item, crash(server.identifier, 2, Date.now())], after, "session-1");
+    expect(after.compare).toHaveBeenCalledTimes(2);
+  });
+
   it("starts no compare for a report without items, and one boot start per session", async () => {
     const after = quiet();
     expect(await alone.takeReport(nodeId, [], after, "session-1")).toEqual([]);

@@ -188,10 +188,13 @@ export async function takeReport(
   sessionId: string,
 ): Promise<string[]> {
   if (items.length === 0) return [];
+  const s = state();
+  // Sent again because the runner did not hear that it was taken: nothing new,
+  // so no compare either.
+  if (items.every((item) => s.taken.has(item.id))) return items.map((item) => item.id);
   await connectDB();
   const node = await NodeModel.findById(nodeId).select("name").lean();
   const nodeName = node?.name ?? nodeId;
-  const s = state();
   let booted = false;
 
   await after.compare(nodeId);
