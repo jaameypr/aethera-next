@@ -148,7 +148,7 @@ describe("the modpack file of a new server", () => {
     expect(await readFile(theirs, "utf-8")).toBe("their pack");
   });
 
-  it("is kept when it could not be copied, for another try, and the server is created as before", async () => {
+  it("waits no longer when it could not be copied, and the server is created all the same", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const waiting = path.join(dataDir, ".mrpack-uploads", `pack-${ACTOR}-${UPLOAD_ID}.mrpack`);
     await mkdir(path.dirname(waiting), { recursive: true });
@@ -160,7 +160,7 @@ describe("the modpack file of a new server", () => {
 
     expect(await ServerModel.countDocuments({ _id: server._id })).toBe(1);
     expect(await exists(path.join(dir, "pack.mrpack"))).toBe(false);
-    expect(await readFile(waiting, "utf-8")).toBe("the pack");
+    expect(await exists(waiting)).toBe(false);
   });
 
   it("does not stop the server from being created when it is gone", async () => {

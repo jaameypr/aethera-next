@@ -736,6 +736,15 @@ describe("a server created on a node from an uploaded modpack file", () => {
     await until(() => gone(file));
   });
 
+  it("is not created when there is no uploaded file of that id any more, and says to upload it again", async () => {
+    const r = await nodeRunning();
+    const identifier = `pack${counter + 1}`;
+    await expect(create(r.nodeId)).rejects.toThrow(/uploaded modpack file is gone; upload it again/i);
+    await expect(create(r.nodeId)).rejects.not.toThrow(/kept/);
+    expect(await ServerModel.countDocuments({ projectKey: "proj", identifier })).toBe(0);
+    await expect(stat(path.join(r.data, "servers", `proj-${identifier}`))).rejects.toThrow();
+  });
+
   it("takes a slot kept for the panel's own work while users hold all of theirs", async () => {
     const r = await nodeRunning();
     const pack = randomBytes(MiB);

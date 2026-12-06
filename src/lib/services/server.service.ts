@@ -171,6 +171,8 @@ export async function getServer(serverId: string): Promise<IServer | null> {
 export const IMAGE_NOT_ALLOWED = "IMAGE_NOT_ALLOWED";
 /** A server on a node was not created: its uploaded modpack file could not be passed to the node. */
 export const PACK_NOT_ON_NODE = "PACK_NOT_ON_NODE";
+/** A server on a node was not created: there is no uploaded modpack file of the id it named (any more). */
+export const PACK_GONE = "PACK_GONE";
 
 /**
  * A new server, or a server's new image: itzg/minecraft-server, or a
@@ -312,27 +314,37 @@ export async function createServer(
   if (data.packReference?.mrpackUploadId) {
     const uploadId = data.packReference.mrpackUploadId;
     const packs = panelStore().packs;
+    let opened = false;
     try {
       // Streamed from the panel's store into the server's folder (on a node:
       // in checked pieces, as work the panel does itself, which may take a
       // transfer slot kept for it). Only a pack the creating user uploaded.
       const pack = await packs.open(uploadId, actorId);
       if (!pack) throw new Error(`No uploaded .mrpack file with the id ${uploadId}`);
+      opened = true;
       await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack, { panelWork: true });
-      // Only once it is there: until then it is kept, for another try.
       await packs.remove(uploadId, actorId).catch(() => {});
     } catch (err) {
       if (!server.host) {
-        // On this machine, as always: the server is created, the pack waits.
+        // On this machine the server is created all the same, and the
+        // panel's copy, which waited for this server only, goes.
         console.warn("[createServer] Could not copy .mrpack file:", err);
+        if (opened) await packs.remove(uploadId, actorId).catch(() => {});
       } else {
         // On a node, no server that would start without its pack: the record
-        // and its folder go again, and the pack is kept, so the user can try
-        // again with it (it expires as every upload does).
+        // and its folder go again. A pack that is there is kept, so the user
+        // can try again with it (it expires as every upload does).
         await hostFor(server)
           .serverDir.remove(serverRef(server))
           .catch((e) => console.warn("[createServer] Could not remove the folder on the node:", e));
         await ServerModel.deleteOne({ _id: server._id });
+        if (!opened) {
+          throw new HttpError(
+            410,
+            "The uploaded modpack file is gone; upload it again. The server was not created.",
+            PACK_GONE,
+          );
+        }
         throw new HttpError(
           502,
           `The modpack file could not be passed to the server's node (${publicErrorMessage(err, "it failed")}). ` +
