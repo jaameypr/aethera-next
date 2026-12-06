@@ -559,8 +559,6 @@ export const en = {
       free: "{free} free of {total}",
       unknown: "not reported yet",
       serverCount: "Servers: {count}",
-      onlyLocal: "A backup can go only to this machine for now.",
-      worldOnlyLocal: "A world from a backup cannot be restored on a node yet.",
       blueprintHost: "Runs on {name}",
       fromBlueprint: "The blueprint decides where the server runs.",
       onNode: "Node {name}",
@@ -573,7 +571,6 @@ export const en = {
       removedDesc:
         "The node was revoked: this server cannot be started or changed any more. Deleting it removes it from the panel only; its container stays on that machine until it is removed there.",
       noAction: "Not available while the node cannot be reached",
-      updateNotOnNode: "A version update of a server on a node is not available yet. Keep the current version for now.",
     },
     tabs: {
       overview: "Overview",
@@ -912,6 +909,10 @@ export const en = {
       asyncBadge: "Async backups active",
       sharingBadge: "Paperview sharing active",
       asyncLabel: "async",
+      downloadTitle: "Download",
+      downloadFailed: "Could not download the backup",
+      nodeAway: "Node {name} cannot be reached. The backup stays listed; its actions come back when the node connects again.",
+      nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
     },
     files: {
       loading: "Loading files…",

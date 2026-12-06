@@ -657,8 +657,6 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
               })}
             </DialogDescription>
           </DialogHeader>
-          {/* A version update makes a backup first: not on a node yet. */}
-          {server.node && <p className="text-sm text-muted-foreground">{t("servers.hosts.updateNotOnNode")}</p>}
           <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-end">
             <Button variant="outline" onClick={() => setUpdatePrompt(null)}>
               {t("servers.overview.updateCancel")}
@@ -666,11 +664,9 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
             <Button variant="secondary" onClick={() => answerUpdatePrompt("keep")}>
               {t("servers.overview.updateKeep")}
             </Button>
-            {!server.node && (
-              <Button variant="brand" onClick={() => answerUpdatePrompt("update")}>
-                {t("servers.overview.updateConfirm")}
-              </Button>
-            )}
+            <Button variant="brand" onClick={() => answerUpdatePrompt("update")}>
+              {t("servers.overview.updateConfirm")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

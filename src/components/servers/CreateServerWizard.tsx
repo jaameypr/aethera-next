@@ -656,12 +656,9 @@ function Step0({
 function Step1({
   state,
   dispatch,
-  nodeOnly = false,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
-  /** The server goes to a node it cannot leave (a blueprint's): no backup. */
-  nodeOnly?: boolean;
 }) {
   const { t } = useLocale();
   return (
@@ -701,14 +698,10 @@ function Step1({
       </div>
 
       <div className="border-t border-border pt-4">
-        {nodeOnly ? (
-          <p className="text-xs text-muted-foreground">{t("servers.hosts.onlyLocal")}</p>
-        ) : (
-          <BackupSelector
-            selection={state.backupSelection}
-            onSelectionChange={(sel) => dispatch({ type: "SET_BACKUP", selection: sel })}
-          />
-        )}
+        <BackupSelector
+          selection={state.backupSelection}
+          onSelectionChange={(sel) => dispatch({ type: "SET_BACKUP", selection: sel })}
+        />
       </div>
     </div>
   );
@@ -894,14 +887,12 @@ function Step3Resources({
   dispatch,
   maxRam = 32768,
   hosts,
-  localOnly,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
   maxRam?: number;
   /** The hosts open to the project; the choice is shown when there is more than one. */
   hosts: HostChoice[] | null;
-  localOnly: boolean;
 }) {
   const { t } = useLocale();
   return (
@@ -914,7 +905,6 @@ function Step3Resources({
           <HostPicker
             hosts={hosts}
             value={state.host}
-            localOnly={localOnly}
             onChange={(host) => dispatch({ type: "SET_FIELD", field: "host", value: host })}
           />
         </div>
@@ -1010,8 +1000,6 @@ function Step4Settings({
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
 }){
-  // A world goes to a node only by being made there, for now.
-  const onNode = state.host !== LOCAL_HOST;
   const { t } = useLocale();
   const isMinecraft = getRuntimeFromType(state.serverType) === "minecraft";
   const showWorld =
@@ -1097,13 +1085,11 @@ function Step4Settings({
             {(["generate", "import", "backup"] as WorldSource[]).map((src) => {
               const selected = state.worldSource === src;
               const SrcIcon = WORLD_SOURCE_ICON[src];
-              const unavailable = onNode && src === "backup";
               return (
                 <button
                   key={src}
                   type="button"
                   aria-pressed={selected}
-                  disabled={unavailable}
                   onClick={() => dispatch({ type: "SET_FIELD", field: "worldSource", value: src })}
                   className={cn(
                     "group relative flex flex-col items-center gap-1.5 overflow-hidden rounded-lg border px-3 py-3 text-sm font-medium",
@@ -1112,7 +1098,6 @@ function Step4Settings({
                     selected
                       ? "border-brand bg-brand-muted text-foreground shadow-glow-brand ring-1 ring-brand/40"
                       : "border-border bg-card text-foreground/80 hover:border-brand/40",
-                    unavailable && "cursor-not-allowed opacity-50 hover:translate-y-0 hover:shadow-none hover:border-border",
                   )}
                 >
                   <span
@@ -1133,10 +1118,6 @@ function Step4Settings({
               );
             })}
           </div>
-
-          {onNode && (
-            <p className="text-xs text-muted-foreground">{t("servers.hosts.worldOnlyLocal")}</p>
-          )}
 
           {state.worldSource === "generate" && (
             <div className="space-y-1.5">
@@ -1335,19 +1316,6 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
   useEffect(() => {
     if (fixedHost !== null && state.host !== fixedHost) dispatch({ type: "SET_FIELD", field: "host", value: fixedHost });
   }, [fixedHost, state.host]);
-  // A backup goes to this machine only, for now: on a node, neither a
-  // backup nor a world from one.
-  const localOnly = !!state.backupSelection;
-  useEffect(() => {
-    if (localOnly && fixedHost === null && state.host !== LOCAL_HOST) {
-      dispatch({ type: "SET_FIELD", field: "host", value: LOCAL_HOST });
-    }
-  }, [localOnly, fixedHost, state.host]);
-  useEffect(() => {
-    if (state.host !== LOCAL_HOST && state.worldSource === "backup") {
-      dispatch({ type: "SET_FIELD", field: "worldSource", value: "generate" });
-    }
-  }, [state.host, state.worldSource]);
 
   const checkPort = useCallback(async (port: number, host: string) => {
     if (port < 1024 || port > 65535) return;
@@ -1569,7 +1537,7 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
               className="p-6"
             >
               {state.step === 0 && <Step0 state={state} dispatch={dispatch} />}
-              {state.step === 1 && <Step1 state={state} dispatch={dispatch} nodeOnly={nodeOnly} />}
+              {state.step === 1 && <Step1 state={state} dispatch={dispatch} />}
               {state.step === 2 && <Step2Version state={state} dispatch={dispatch} />}
               {state.step === 3 && (
                 <Step3Resources
@@ -1577,7 +1545,6 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
                   dispatch={dispatch}
                   maxRam={maxRam ?? 32768}
                   hosts={hosts}
-                  localOnly={localOnly}
                 />
               )}
               {state.step === 4 && <Step4Settings state={state} dispatch={dispatch} />}
