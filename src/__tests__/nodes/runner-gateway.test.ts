@@ -294,6 +294,73 @@ describe("a flood of junk on the session routes", () => {
     expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
   }, 60_000);
 
+  it.each([["cf-connecting-ip"], ["x-forwarded-for"]])(
+    "keeps a node able to open a session while failing requests name its address in %s",
+    async (header) => {
+      const { key, nodeId } = await enrolled();
+      const own = { [header]: "203.0.113.30" };
+      const statuses: number[] = [];
+      const quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        for (let i = 0; i < 60; i++) {
+          const other = new mongoose.Types.ObjectId().toString();
+          const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId: other, nonce: NONCE }, own);
+          const s = await call(
+            routes.session,
+            "/api/runner/session",
+            { nodeId, nonce: NONCE, challenge: b64url(new Uint8Array(48)), signature: b64url(new Uint8Array(64)), runnerVersion: "1.0.0" },
+            own,
+          );
+          statuses.push(c.status, s.status);
+        }
+      } finally {
+        quiet.mockRestore();
+      }
+      // The failures are slowed down; the node is not.
+      expect(statuses.slice(0, 10).every((s) => s === 403 || s === 401)).toBe(true);
+      expect(statuses.at(-1)).toBe(429);
+      const token = await session(nodeId, key, own);
+      expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
+    },
+    60_000,
+  );
+
+  it("serves challenges to callers without a session from the list of active nodes, not from the database", async () => {
+    const { nodeId } = await enrolled();
+    const queries: string[] = [];
+    mongoose.set("debug", (collection: string, method: string) => {
+      queries.push(`${collection}.${method}`);
+    });
+    try {
+      for (let i = 0; i < 20; i++) {
+        const headers = { "x-forwarded-for": `198.18.0.${i}` };
+        expect((await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE }, headers)).status).toBe(200);
+        const other = new mongoose.Types.ObjectId().toString();
+        expect((await call(routes.challenge, "/api/runner/session/challenge", { nodeId: other, nonce: NONCE }, headers)).status).toBe(403);
+      }
+    } finally {
+      mongoose.set("debug", false);
+    }
+    // The list, once; nothing per request.
+    expect(queries.filter((q) => q.startsWith("nodes."))).toEqual(["nodes.find"]);
+    expect(queries.filter((q) => !q.startsWith("nodes."))).toEqual([]);
+  });
+
+  it("opens no session when the list of active nodes is behind the database", async () => {
+    const { key, nodeId } = await enrolled();
+    const c = await (await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE })).json();
+    // Changed behind the list's back: the list still says active.
+    await NodeModel.updateOne({ _id: nodeId }, { $set: { state: "revoked" } });
+    const res = await call(routes.session, "/api/runner/session", {
+      nodeId,
+      nonce: NONCE,
+      challenge: c.challenge,
+      signature: signBytes(key.privateKeyPem, statement("session", nodeId, NONCE, c.challenge, c.generation)),
+      runnerVersion: "1.0.0",
+    });
+    expect(res.status).toBe(401);
+  });
+
   it("counts a renewal against the node, not against the address it comes from", async () => {
     const { key, nodeId } = await enrolled();
     let token = await session(nodeId, key, { "x-forwarded-for": "192.0.2.7" });

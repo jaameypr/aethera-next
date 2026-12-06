@@ -5,7 +5,7 @@ import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { isNodeId, NODE_HEADER, ProtocolError } from "@/host/protocol/messages";
 import { PanelKeyUnreadable } from "./identity";
-import { GatewayError, limitNode, openingUnderPressure } from "./limits";
+import { GatewayError, limitNode, noteFailedOpening } from "./limits";
 import { findSession, type RunnerSession } from "./sessions";
 import { touch } from "./presence";
 
@@ -34,8 +34,9 @@ export function renewingNode(req: Request): string | null {
 
 /**
  * The nodes that are active, with their keys, from the database at most
- * once a minute: what the session routes look at while failed attempts flood
- * them, instead of a lookup per attempt.
+ * once a minute (and again after an enrollment or a revoke): what the session
+ * routes look at for callers without a session, instead of a lookup per
+ * request.
  */
 const ACTIVE_FOR_MS = 60_000;
 
@@ -60,15 +61,28 @@ export function activeNodes(now = Date.now()): Promise<Map<string, string>> {
 }
 
 /**
- * The key of an active node, for a session route: from the database, or
- * from the list above while failed attempts flood the routes (a caller
- * without a session only). Null for any other node.
+ * The key of an active node, for a session route. For a caller without a
+ * session, who can be anyone, from the list above: no database call per
+ * request. For a runner renewing its session, from the database. Null for
+ * any other node.
  */
 export async function activeNodeKey(nodeId: string, withoutSession: boolean): Promise<string | null> {
-  if (withoutSession && openingUnderPressure()) return (await activeNodes()).get(nodeId) ?? null;
+  if (withoutSession) return (await activeNodes()).get(nodeId) ?? null;
   await connectDB();
   const node = await NodeModel.findById(nodeId).select("state publicKey").lean();
   return node?.state === "active" && node.publicKey ? node.publicKey : null;
+}
+
+/**
+ * What a session route answers when opening a session without one failed:
+ * the failure itself, or 429 once the caller is past its failures (see
+ * `noteFailedOpening`). Only the caller's own failures (4xx, a request that
+ * is not well-formed) are counted; one of the panel's (500) is passed on.
+ */
+export function failedOpening(req: Request, err: unknown): unknown {
+  const callers = err instanceof ProtocolError || (err instanceof GatewayError && err.status < 500);
+  if (!callers) return err;
+  return noteFailedOpening(req) ? new GatewayError(429, "Too many requests") : err;
 }
 
 /** A node was enrolled or revoked: the next look asks the database. */

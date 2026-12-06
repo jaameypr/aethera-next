@@ -1,18 +1,18 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   limitNode,
-  limitOpeningAddress,
   limitUnauthenticated,
   MAX_TRACKED,
   noteFailedOpening,
-  openingUnderPressure,
   readBytes,
   resetRateLimits,
   RATES,
+  withinRate,
 } from "@/lib/nodes/limits";
 
 // Limits on what reaches the panel from outside: callers without a session
-// cannot crowd out the nodes that have one.
+// cannot crowd out the nodes that have one, and a window an address header
+// can be put into never refuses what would hold.
 
 function from(address: string): Request {
   return new Request("https://panel.example.com/api/runner/session/challenge", {
@@ -21,48 +21,44 @@ function from(address: string): Request {
   });
 }
 
+const fill = (count: number) => {
+  for (let i = 0; i < count; i++) {
+    withinRate("anonymous", `session-failed:10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`, 30, 60_000);
+  }
+};
+
 beforeEach(() => resetRateLimits());
 
 describe("rate limits", () => {
   it("keeps an enrolled node going while callers from made-up addresses flood the panel", () => {
-    for (let i = 0; i < 30_000; i++) {
-      try {
-        limitOpeningAddress(from(`198.51.${Math.floor(i / 250)}.${i % 250}`));
-      } catch {
-        // counted
-      }
-    }
+    for (let i = 0; i < 30_000; i++) noteFailedOpening(from(`198.51.${Math.floor(i / 250)}.${i % 250}`));
     expect(() => limitNode("65f0000000000000000000a1")).not.toThrow();
   });
 
-  it("still lets an address it has not seen open a session when the table of addresses is full", () => {
-    for (let i = 0; i < MAX_TRACKED + 10; i++) {
-      expect(() => limitOpeningAddress(from(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`))).not.toThrow();
-    }
-    expect(() => limitOpeningAddress(from("203.0.113.99"))).not.toThrow();
+  it("answers 429 to an address's failures only once there are more than it may have", () => {
+    const answers = Array.from({ length: RATES.session.failedPerAddress + 1 }, () => noteFailedOpening(from("192.0.2.5")));
+    expect(answers.slice(0, -1).every((tooMany) => !tooMany)).toBe(true);
+    expect(answers.at(-1)).toBe(true);
+    expect(noteFailedOpening(from("192.0.2.6"))).toBe(false);
   });
 
-  it("keeps its count of failed attempts while made-up addresses fill the table", () => {
-    for (let i = 0; i < RATES.session.failedOverall; i++) noteFailedOpening();
-    for (let i = 0; i < MAX_TRACKED * 2; i++) {
-      try {
-        limitOpeningAddress(from(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`));
-      } catch {
-        // counted
-      }
-    }
-    expect(openingUnderPressure()).toBe(true);
+  it("answers 429 to every failure once all callers together have failed too often", () => {
+    for (let i = 0; i < RATES.session.failedOverall; i++) noteFailedOpening(from(`198.18.${(i >> 8) & 255}.${i & 255}`));
+    expect(noteFailedOpening(from("203.0.113.99"))).toBe(true);
   });
 
-  it("counts only failed attempts over all callers", () => {
-    for (let i = 0; i < 1_000; i++) limitOpeningAddress(from(`198.18.${(i >> 8) & 255}.${i & 255}`));
-    expect(openingUnderPressure()).toBe(false);
-    for (let i = 0; i < RATES.session.failedOverall; i++) noteFailedOpening();
-    expect(openingUnderPressure()).toBe(true);
-    expect(openingUnderPressure(Date.now() + 61_000)).toBe(false);
+  it("keeps its count of failures over all callers while made-up addresses fill the table", () => {
+    for (let i = 0; i < RATES.session.failedOverall; i++) noteFailedOpening(from(`198.18.${(i >> 8) & 255}.${i & 255}`));
+    fill(MAX_TRACKED * 2);
+    expect(noteFailedOpening(from("203.0.113.99"))).toBe(true);
   });
 
-  it("refuses one address that keeps calling", () => {
+  it("still counts an address it has not seen when the table of addresses is full", () => {
+    fill(MAX_TRACKED + 10);
+    expect(noteFailedOpening(from("203.0.113.99"))).toBe(false);
+  });
+
+  it("refuses one address that keeps enrolling", () => {
     const statuses: number[] = [];
     for (let i = 0; i < RATES.enroll.perAddress + 2; i++) {
       try {

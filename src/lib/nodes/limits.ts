@@ -130,8 +130,10 @@ export function resetRateLimits(): void {
 
 /**
  * The caller's address as the proxy in front names it (Cloudflare, Caddy),
- * for rate limits only: it can be made up when there is no proxy, which only
- * moves the caller into another window.
+ * for rate limits only. A proxy that passes the header on as the client sent
+ * it, or no proxy, lets a caller name any address: its own calls then land
+ * in another window, also in someone else's. So an address window must never
+ * be what refuses a call that would hold (see `noteFailedOpening`).
  */
 export function clientAddress(req: Request): string {
   const named =
@@ -145,11 +147,13 @@ export const RATES = {
   enroll: { perAddress: 10, overall: 60 },
   /**
    * Opening a session without one (a runner after a restart of either side):
-   * per address, and failed attempts over all callers. Nothing per node: a
-   * window that anyone may use up in a node's name would keep that node out.
-   * A renewal counts as the node's (perNode).
+   * only attempts that fail count, per address and over all callers, and only
+   * failures past either are answered 429. An attempt that holds is never
+   * refused by them. Nothing per node: a window that anyone may use up in a
+   * node's name would keep that node out. A renewal counts as the node's
+   * (perNode).
    */
-  session: { perAddress: 30, failedOverall: 300 },
+  session: { failedPerAddress: 30, failedOverall: 300 },
   /** Calls with a session, per node (heartbeats, polls, answers, pieces). */
   perNode: 1200,
 } as const;
@@ -168,26 +172,23 @@ export function limitUnauthenticated(req: Request, kind: "enroll"): void {
   }
 }
 
-/** Opening a session without one: per address. */
-export function limitOpeningAddress(req: Request): void {
-  if (!withinRate("anonymous", `session:${clientAddress(req)}`, RATES.session.perAddress, 60_000)) {
-    throw new GatewayError(429, "Too many requests");
-  }
-}
-
 /**
- * A failed attempt to open a session (an unknown node, a challenge or proof
- * that does not hold). Only failures count over all callers: a runner that
- * opens its session never uses this up.
+ * Notes a failed attempt to open a session without one (a request that is
+ * not well-formed, an unknown or inactive node, a challenge or proof that
+ * does not hold), per address and over all callers. True once the caller's
+ * address or all callers together are past their failures this minute: the
+ * failure is then answered 429. An attempt that holds is never counted, and
+ * never refused by this.
  */
-export function noteFailedOpening(): void {
-  withinRate("shared", "session-failed:*", RATES.session.failedOverall, 60_000);
-}
-
-/** More attempts failed this minute than the panel looks up the database for. */
-export function openingUnderPressure(now = Date.now()): boolean {
-  const w = table("shared").get("session-failed:*");
-  return !!w && now - w.start < 60_000 && w.count >= RATES.session.failedOverall;
+export function noteFailedOpening(req: Request): boolean {
+  const overall = withinRate("shared", "session-failed:*", RATES.session.failedOverall, 60_000);
+  const address = withinRate(
+    "anonymous",
+    `session-failed:${clientAddress(req)}`,
+    RATES.session.failedPerAddress,
+    60_000,
+  );
+  return !overall || !address;
 }
 
 export function limitNode(nodeId: string): void {
