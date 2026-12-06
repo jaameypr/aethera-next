@@ -6,6 +6,10 @@ import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
 import type { FileNode } from "@/host/types";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import { badRequest } from "@/lib/api/errors";
+import { HostError } from "@/host/errors";
+import { isOnline } from "@/lib/nodes/presence";
+import { NODE_UNREACHABLE_MESSAGE } from "@/lib/nodes/remote-host";
+import { assertTransferRoom } from "@/lib/nodes/transfer";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -18,6 +22,8 @@ export interface FileTreeNode {
   size: number;
   modifiedAt: Date;
   children?: FileTreeNode[];
+  /** A folder not all of whose entries are listed. */
+  truncated?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -45,6 +51,7 @@ function toTreeNode(node: FileNode): FileTreeNode {
     size: node.size,
     modifiedAt: new Date(node.modifiedAt),
     ...(node.children ? { children: node.children.map(toTreeNode) } : {}),
+    ...(node.truncated ? { truncated: true } : {}),
   };
 }
 
@@ -97,9 +104,10 @@ export async function uploadFile(
   serverId: string,
   filepath: string,
   file: File,
+  userId?: string,
 ): Promise<void> {
   const { host, ref } = await filesOf(serverId);
-  await host.files.upload(ref, filepath, new Uint8Array(await file.arrayBuffer()));
+  await host.files.upload(ref, filepath, new Uint8Array(await file.arrayBuffer()), { userId });
 }
 
 export async function moveFile(
@@ -115,18 +123,37 @@ export async function moveFile(
 // Downloads
 // ---------------------------------------------------------------------------
 
+// On a node, a user has at most two downloads open at once, and so has a
+// server (transfer.ts): a download names its user.
+
+/**
+ * Whether a download of the server's files may start now, for this user:
+ * throws why not. Asks the node nothing and reserves nothing; on this
+ * machine a download always may.
+ */
+export async function checkDownload(serverId: string, userId: string): Promise<void> {
+  await connectDB();
+  const server = await ServerModel.findById(serverId);
+  if (!server) throw new Error("Server not found");
+  if (!server.host) return;
+  if (!isOnline(server.host)) throw new HostError("HOST_UNREACHABLE", NODE_UNREACHABLE_MESSAGE);
+  assertTransferRoom(server.host, { kind: "user-download", userId, serverId: serverRef(server).id });
+}
+
 export async function downloadFile(
   serverId: string,
   filepath: string,
+  userId?: string,
 ): Promise<{ stream: ReadableStream<Uint8Array>; filename: string; size: number }> {
   const { host, ref } = await filesOf(serverId);
-  return host.files.download(ref, filepath);
+  return host.files.download(ref, filepath, { userId });
 }
 
 export async function downloadFolderAsZip(
   serverId: string,
   folderPath: string,
+  userId?: string,
 ): Promise<{ stream: ReadableStream<Uint8Array>; filename: string }> {
   const { host, ref } = await filesOf(serverId);
-  return host.files.downloadZip(ref, folderPath);
+  return host.files.downloadZip(ref, folderPath, { userId });
 }

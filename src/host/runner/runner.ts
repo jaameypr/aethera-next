@@ -21,6 +21,7 @@ import { PanelClient, PanelError } from "./client";
 import { EventReporter } from "./events";
 import { OrderHandler } from "./orders";
 import { RunnerStreams } from "./streams";
+import { RunnerTransfers, type TransferTiming } from "./transfer";
 import { loadKey, loadState, StateStore, type RunnerState } from "./state";
 import { readEvents, StreamHeldBack } from "./stream";
 import { RUNNER_VERSION } from "./version";
@@ -185,6 +186,8 @@ export async function runRunner(options: {
   fetch?: typeof fetch;
   signal?: AbortSignal;
   timing?: Partial<Timing>;
+  /** How pieces of a transfer are tried again (transfer.ts); a test passes shorter pauses. */
+  transferTiming?: Partial<TransferTiming>;
   log?: (line: string) => void;
   /** The kernel's boot id (see autonomy.ts); a test passes its own. */
   bootId?: () => Promise<string | null>;
@@ -224,6 +227,7 @@ export async function runRunner(options: {
     host: options.host,
     streams,
     autonomy,
+    transfers: new RunnerTransfers(client, { ...options.transferTiming, signal }),
     log,
   });
   let mode: "stream" | "poll" = "stream";

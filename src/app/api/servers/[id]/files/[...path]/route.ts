@@ -9,6 +9,7 @@ import {
   uploadFile,
   downloadFile,
   downloadFolderAsZip,
+  checkDownload,
   moveFile,
 } from "@/lib/services/file.service";
 import { assertServerPermission } from "@/lib/services/server-access";
@@ -26,23 +27,33 @@ export const GET = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
     const filepath = extractFilepath(params);
     const url = new URL(req.url);
 
+    // Whether a download may start now: the page asks before it starts one,
+    // since the browser shows nothing of a refusal.
+    if (url.searchParams.get("download") === "check") {
+      await checkDownload(params.id, session.userId);
+      return Response.json({ ok: true });
+    }
+
     if (url.searchParams.get("download") === "true") {
       // Try file first, fall back to folder zip
       try {
-        const { stream, filename, size } = await downloadFile(params.id, filepath);
+        const { stream, filename, size } = await downloadFile(params.id, filepath, session.userId);
         return new Response(stream, {
           headers: {
             "Content-Type": "application/octet-stream",
             "Content-Disposition": `attachment; filename="${encodeURIComponent(filename)}"`,
             "Content-Length": String(size),
+            // What the server's files hold is never taken for a page or a script.
+            "X-Content-Type-Options": "nosniff",
           },
         });
       } catch {
-        const { stream, filename } = await downloadFolderAsZip(params.id, filepath);
+        const { stream, filename } = await downloadFolderAsZip(params.id, filepath, session.userId);
         return new Response(stream, {
           headers: {
             "Content-Type": "application/zip",
             "Content-Disposition": `attachment; filename="${encodeURIComponent(filename)}"`,
+            "X-Content-Type-Options": "nosniff",
           },
         });
       }
@@ -110,7 +121,7 @@ export const POST = withAuth<{ id: string; path: string[] }>(async (req: NextReq
       return Response.json({ error: "file is required" }, { status: 400 });
     }
 
-    await uploadFile(params.id, filepath, file);
+    await uploadFile(params.id, filepath, file, session.userId);
     return Response.json({ success: true }, { status: 201 });
   } catch (error) {
     return errorResponse(error);

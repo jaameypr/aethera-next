@@ -3,7 +3,8 @@ import "server-only";
 import { getServer, sendConsoleCommand } from "@/lib/services/server.service";
 import { readFile, writeFile } from "@/lib/services/file.service";
 import { resolveProfile, offlineUuid } from "@/lib/services/mojang.service";
-import { badRequest, notFound } from "@/lib/api/errors";
+import { badRequest, HttpError, notFound } from "@/lib/api/errors";
+import { isHostError } from "@/host/errors";
 
 /**
  * Whitelist + ops (operators) manager.
@@ -60,20 +61,48 @@ function isRunning(status: string): boolean {
   return status === "running";
 }
 
-/** Read + JSON-parse a server file; missing file or parse error → []. */
-async function readJsonArray<T>(serverId: string, file: string): Promise<T[]> {
-  let content: string;
+/** A file that is not there: what both hosts throw for it. */
+function isMissing(err: unknown): boolean {
+  return isHostError(err) && err.code === "NOT_FOUND";
+}
+
+/** A server file's text, or null if there is no such file. Every other failure is passed on. */
+async function readTextOrNull(serverId: string, file: string): Promise<string | null> {
   try {
-    ({ content } = await readFile(serverId, file));
-  } catch {
-    return [];
+    return (await readFile(serverId, file)).content;
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
   }
+}
+
+export const PLAYER_FILE_INVALID = "PLAYER_FILE_INVALID";
+
+/**
+ * A server's list of players. A file that is not there is an empty list; a
+ * file that cannot be read is an error, never an empty list, or it would be
+ * written over with one that lacks everyone in it. A file that is there but
+ * is not a list is shown as empty, and is not changed (`forChange`): the
+ * change is refused instead of writing over what is in it.
+ */
+async function readJsonArray<T>(serverId: string, file: string, forChange = false): Promise<T[]> {
+  const content = await readTextOrNull(serverId, file);
+  if (content === null) return [];
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(content);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
+    parsed = JSON.parse(content);
   } catch {
-    return [];
+    parsed = undefined;
   }
+  if (Array.isArray(parsed)) return parsed as T[];
+  if (forChange) {
+    throw new HttpError(
+      409,
+      `${file} is not a list of players. Fix or remove it in the file manager, then try again.`,
+      PLAYER_FILE_INVALID,
+    );
+  }
+  return [];
 }
 
 async function writeJson(
@@ -131,7 +160,7 @@ export async function addWhitelist(
   }
 
   const entry = await resolveOrOffline(name);
-  const list = await readJsonArray<WhitelistEntry>(serverId, WHITELIST_FILE);
+  const list = await readJsonArray<WhitelistEntry>(serverId, WHITELIST_FILE, true);
   const without = list.filter(
     (e) => e.name?.toLowerCase() !== name.toLowerCase(),
   );
@@ -151,7 +180,7 @@ export async function removeWhitelist(
     return;
   }
 
-  const list = await readJsonArray<WhitelistEntry>(serverId, WHITELIST_FILE);
+  const list = await readJsonArray<WhitelistEntry>(serverId, WHITELIST_FILE, true);
   const filtered = list.filter(
     (e) => e.name?.toLowerCase() !== name.toLowerCase(),
   );
@@ -179,7 +208,7 @@ export async function addOp(
   }
 
   const entry = await resolveOrOffline(name);
-  const list = await readJsonArray<OpsEntry>(serverId, OPS_FILE);
+  const list = await readJsonArray<OpsEntry>(serverId, OPS_FILE, true);
   const without = list.filter(
     (e) => e.name?.toLowerCase() !== name.toLowerCase(),
   );
@@ -201,7 +230,7 @@ export async function removeOp(serverId: string, name: string): Promise<void> {
     return;
   }
 
-  const list = await readJsonArray<OpsEntry>(serverId, OPS_FILE);
+  const list = await readJsonArray<OpsEntry>(serverId, OPS_FILE, true);
   const filtered = list.filter(
     (e) => e.name?.toLowerCase() !== name.toLowerCase(),
   );
@@ -228,7 +257,7 @@ export async function setOpLevel(
 
   await requireServer(serverId);
 
-  const list = await readJsonArray<OpsEntry>(serverId, OPS_FILE);
+  const list = await readJsonArray<OpsEntry>(serverId, OPS_FILE, true);
   const index = list.findIndex(
     (e) => e.name?.toLowerCase() === name.toLowerCase(),
   );
@@ -257,12 +286,8 @@ export async function setWhitelistEnabled(
     return;
   }
 
-  let content = "";
-  try {
-    ({ content } = await readFile(serverId, PROPERTIES_FILE));
-  } catch {
-    content = "";
-  }
+  // A file that is not there is made; one that cannot be read is not written over.
+  let content = (await readTextOrNull(serverId, PROPERTIES_FILE)) ?? "";
 
   const line = `white-list=${enabled ? "true" : "false"}`;
   if (/^white-list=.*$/m.test(content)) {
@@ -278,12 +303,8 @@ export async function setWhitelistEnabled(
 export async function isWhitelistEnabled(serverId: string): Promise<boolean> {
   await requireServer(serverId);
 
-  let content: string;
-  try {
-    ({ content } = await readFile(serverId, PROPERTIES_FILE));
-  } catch {
-    return false;
-  }
+  const content = await readTextOrNull(serverId, PROPERTIES_FILE);
+  if (content === null) return false;
 
   const match = content.match(/^white-list=(true|false)\s*$/m);
   return match ? match[1] === "true" : false;

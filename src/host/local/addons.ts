@@ -6,6 +6,7 @@ import {
   removeInside,
 } from "./contained-file";
 import { HostError } from "../errors";
+import { ADDONS_LIST_MAX, LISTING_MAX_BYTES } from "../limits";
 import { assertPlainName, assertServerRef } from "../paths";
 import type { AddonFile, AddonKind, HostAddons, ServerRef } from "../types";
 
@@ -40,33 +41,60 @@ function addonName(filename: unknown): string {
   return name;
 }
 
+/** The add-ons in one folder, at most `max` of them, and no more JSON than `bytes`. */
 async function listEntries(
   root: string,
   folder: readonly string[],
   enabled: boolean,
+  budget: { max: number; bytes: number },
 ): Promise<AddonFile[]> {
   const entries: AddonFile[] = [];
   let dirEntries;
   try {
     // Each name as what it is by itself: a link is not looked through.
-    dirEntries = await listDetailedInside(root, folder);
+    dirEntries = await listDetailedInside(
+      root,
+      folder,
+      (entry) => entry.name !== DISABLED && !entry.name.startsWith("."),
+      budget.max,
+    );
   } catch {
     return entries;
   }
   if (!dirEntries) return entries;
 
   for (const entry of dirEntries) {
-    if (entry.name === DISABLED || entry.name.startsWith(".")) continue;
-    entries.push({
+    const addon: AddonFile = {
       name: entry.name.replace(/\.[^.]+$/, ""),
       filename: entry.name,
       size: entry.kind === "file" ? entry.size : 0,
       modifiedAt: entry.modifiedAt,
       enabled,
-    });
+    };
+    const cost = Buffer.byteLength(JSON.stringify(addon)) + 1;
+    if (cost > budget.bytes) break;
+    budget.bytes -= cost;
+    entries.push(addon);
   }
 
   return entries;
+}
+
+/**
+ * The add-ons of the folder `active` (switched on) and of its ".disabled"
+ * (switched off): at most `max` together, and no more of either folder is
+ * read than that.
+ */
+export async function addonsWithin(
+  root: string,
+  active: readonly string[],
+  max = ADDONS_LIST_MAX,
+): Promise<AddonFile[]> {
+  const budget = { max, bytes: LISTING_MAX_BYTES - 2 };
+  const on = await listEntries(root, active, true, budget);
+  budget.max = max - on.length;
+  const off = budget.max > 0 ? await listEntries(root, [...active, DISABLED], false, budget) : [];
+  return [...on, ...off].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function createLocalAddons(deps: LocalHostDeps): HostAddons {
@@ -86,9 +114,7 @@ export function createLocalAddons(deps: LocalHostDeps): HostAddons {
   return {
     async list(server, kind) {
       const dir = addonDir(server, kind);
-      const active = await listEntries(dir.root, dir.active, true);
-      const disabled = await listEntries(dir.root, dir.disabled, false);
-      return [...active, ...disabled].sort((a, b) => a.name.localeCompare(b.name));
+      return addonsWithin(dir.root, dir.active);
     },
 
     async upload(server, kind, filename, data) {

@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { CA_FILE, NODE1, PANEL_PORT, REGISTRY, exec, execAsync, resetNode1, up, type Harness } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
 import type { LogLine } from "@/host/types";
@@ -18,6 +22,10 @@ import type { LogLine } from "@/host/types";
 // downloads the image and Minecraft and needs about 1.5 GB of free memory.
 //
 //   NODES_TEST_NODE1=1 NODES_TEST_ITZG=1 npx vitest run src/__tests__/nodes/servers-node1.docker.test.ts -t "real Minecraft"
+//
+// Files on the node as well: 200 MiB each way through the panel's https
+// handlers with a broken connection on the way, paths that would leave a
+// server's folder, and a server created from an uploaded modpack file.
 //
 // Not here: a reboot of the node. The stand-in shares the kernel (and its
 // boot id) with this machine; see the handoff for the steps on a real VM.
@@ -42,6 +50,7 @@ let servers: typeof import("@/lib/services/server.service");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
 
+const MiB = 1024 * 1024;
 const OWNER = new mongoose.Types.ObjectId().toString();
 const PROJECT = "proj";
 let nodeId = "";
@@ -114,6 +123,8 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     );
     if (!built.out.includes("built")) throw new Error(`stand-in image: ${built.out}`);
 
+    // The panel's own data folder: where an uploaded modpack file waits.
+    process.env.AETHERA_DATA_DIR = await mkdtemp(path.join(os.tmpdir(), "nodes-test-panel-"));
     await mongoose.disconnect();
     global.mongooseConnection = { conn: null, promise: null };
     mongo = await MongoMemoryServer.create();
@@ -171,6 +182,8 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     }
     await mongoose.disconnect();
     await mongo?.stop();
+    if (process.env.AETHERA_DATA_DIR) await rm(process.env.AETHERA_DATA_DIR, { recursive: true, force: true });
+    delete process.env.AETHERA_DATA_DIR;
   }, 180_000);
 
   it("creates a server on the node that runs there and is reached at the node's address and port", async () => {
@@ -301,6 +314,161 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     await servers.stopServer(serverId, OWNER);
     expect((await stored()).status).toBe("stopped");
   }, 400_000);
+
+  const DATA = "/home/.aethera/run";
+  const survival = () => ({ id: serverId, projectKey: PROJECT, identifier: "survival" });
+  const piece = (method: string, index: number) => (m: string, p: string) =>
+    m === method && new RegExp(`^/api/runner/bulk/[^/]+/${index}$`).test(p);
+
+  it("moves 200 MiB to a server on the node and back, whole, with a broken connection each way", async () => {
+    const host = hosts.hostFor({ host: nodeId });
+    const SIZE = 200 * MiB;
+    const block = randomBytes(MiB);
+    const sent = createHash("sha256");
+    let made = 0;
+    const source = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (made >= SIZE) return controller.close();
+        const chunk = Buffer.from(block);
+        chunk.writeUInt32BE(made / MiB, 0);
+        made += chunk.byteLength;
+        sent.update(chunk);
+        controller.enqueue(chunk);
+      },
+    });
+    // To the node: a piece lost before the panel sees the request, another
+    // after the panel handed it out.
+    panel.cutOnce(piece("GET", 3), "before");
+    panel.cutOnce(piece("GET", 7), "after");
+    await host.files.uploadStream(survival(), "big.bin", source);
+    const sum = sent.digest("hex");
+    expect(panel.cutsLeft).toBe(0);
+    expect(inNode1(`sha256sum ${DATA}/proj-survival/big.bin | cut -d' ' -f1`)).toBe(sum);
+
+    // From the node: a piece lost before the panel takes it, another after.
+    panel.cutOnce(piece("PUT", 5), "before");
+    panel.cutOnce(piece("PUT", 11), "after");
+    const down = await host.files.download(survival(), "big.bin");
+    expect(down).toMatchObject({ filename: "big.bin", size: SIZE });
+    const got = createHash("sha256");
+    let bytes = 0;
+    const reader = down.stream.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      got.update(value);
+      bytes += value.byteLength;
+    }
+    expect(panel.cutsLeft).toBe(0);
+    expect(bytes).toBe(SIZE);
+    expect(got.digest("hex")).toBe(sum);
+    await host.files.remove(survival(), "big.bin");
+  }, 15 * 60_000);
+
+  it("changes the players of a server on the node, stopped through its files and running through its console", async () => {
+    const players = await import("@/lib/services/minecraft-players.service");
+    inNode1(`echo '[{"uuid":"u-alice","name":"Alice"},{"uuid":"u-bob","name":"Bob"}]' > ${DATA}/proj-survival/whitelist.json; echo ok`);
+    expect((await players.listPlayers(serverId)).whitelist.map((p) => p.name)).toEqual(["Alice", "Bob"]);
+    await players.removeWhitelist(serverId, "Bob");
+    expect(JSON.parse(inNode1(`cat ${DATA}/proj-survival/whitelist.json`))).toEqual([{ uuid: "u-alice", name: "Alice" }]);
+
+    await servers.startServer(serverId, OWNER);
+    await until("running", async () => (await stored()).status === "running", 60_000);
+    await players.addWhitelist(serverId, "Carol");
+    await until(
+      "the console line reached the server",
+      async () => JSON.stringify(await servers.fetchLogs(serverId, 50)).includes("got: whitelist add Carol"),
+      30_000,
+    );
+    await servers.stopServer(serverId, OWNER);
+  }, 180_000);
+
+  it("refuses, on the node, every path that leaves the server's folder", async () => {
+    const host = hosts.hostFor({ host: nodeId });
+    // Next to the server's folder, in the runner's data folder: what a path
+    // out of it would reach.
+    inNode1(
+      [
+        `mkdir -p ${DATA}/outside && echo secret > ${DATA}/outside/secret.txt`,
+        `cd ${DATA}/proj-survival && echo 'a = 1' > a.toml`,
+        `ln -sfn ${DATA}/outside linked && ln -sfn ${DATA}/outside/secret.txt link.txt && ln -sfn /etc etc`,
+        "echo ok",
+      ].join(" && "),
+    );
+    const ref = survival();
+    for (const [what, call] of [
+      ["up and out", () => host.files.read(ref, "../outside/secret.txt")],
+      ["up and out on the way", () => host.files.read(ref, "config/../../outside/secret.txt")],
+      ["an absolute path", () => host.files.read(ref, `${DATA}/outside/secret.txt`)],
+      ["/etc/passwd", () => host.files.read(ref, "/etc/passwd")],
+      ["a link to a file", () => host.files.read(ref, "link.txt")],
+      ["through a link to a folder", () => host.files.read(ref, "linked/secret.txt")],
+      ["through a link out of the machine's folders", () => host.files.read(ref, "etc/passwd")],
+      ["a write through a link", () => host.files.write(ref, "linked/new.txt", "mine")],
+      ["a write up and out", () => host.files.write(ref, "../outside/new.txt", "mine")],
+      ["an upload through a link", () => host.files.upload(ref, "linked/new.bin", new Uint8Array([1, 2]))],
+      ["a download of a link", () => host.files.download(ref, "link.txt")],
+      ["a zip of a link", () => host.files.downloadZip(ref, "linked")],
+      ["a move out", () => host.files.move(ref, "a.toml", "../outside/a.toml")],
+      ["a move in from outside", () => host.files.move(ref, "linked/secret.txt", "stolen.txt")],
+      ["a removal through a link", () => host.files.remove(ref, "linked/secret.txt")],
+    ] as const) {
+      await expect(call(), what).rejects.toThrow();
+    }
+    expect(inNode1(`cat ${DATA}/outside/secret.txt`)).toBe("secret");
+    expect(inNode1(`ls ${DATA}/outside`)).toBe("secret.txt");
+    expect(inNode1(`ls ${DATA}/proj-survival/stolen.txt 2>&1 || true`)).toContain("No such file");
+    expect(inNode1(`cat ${DATA}/proj-survival/a.toml`)).toBe("a = 1");
+    // The links are listed as what they are, and their targets are not.
+    const tree = await host.files.tree(ref);
+    expect(tree.find((n) => n.name === "linked")).toMatchObject({ isDirectory: false });
+    expect(JSON.stringify(tree)).not.toContain("secret");
+    inNode1(`rm -rf ${DATA}/outside ${DATA}/proj-survival/linked ${DATA}/proj-survival/link.txt ${DATA}/proj-survival/etc; echo ok`);
+  }, 120_000);
+
+  it("creates a server on the node from an uploaded modpack file, which starts with the pack in its folder", async () => {
+    const UPLOAD_ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const pack = randomBytes(20 * MiB + 5);
+    const file = path.join(process.env.AETHERA_DATA_DIR!, ".mrpack-uploads", `pack-${OWNER}-${UPLOAD_ID}.mrpack`);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, pack);
+    // The connection breaks once as the node fetches the pack.
+    panel.cutOnce(piece("GET", 1), "after");
+    const packed = await servers.createServer(
+      PROJECT,
+      {
+        name: "Packed",
+        identifier: "packed",
+        runtime: "minecraft",
+        image: "nodes-test-mc",
+        tag: "stable",
+        port: 25571,
+        memory: 512,
+        version: "1.21.4",
+        serverType: "modrinth",
+        packSource: "modrinth",
+        packReference: { mrpackUploadId: UPLOAD_ID, mrpackUrl: "/data/pack.mrpack" },
+        host: nodeId,
+      } as Parameters<typeof servers.createServer>[1],
+      OWNER,
+    );
+    expect(panel.cutsLeft).toBe(0);
+    expect(inNode1(`sha256sum ${DATA}/proj-packed/pack.mrpack | cut -d' ' -f1`)).toBe(createHash("sha256").update(pack).digest("hex"));
+    await expect(stat(file)).rejects.toThrow();
+
+    const id = packed._id.toString();
+    await servers.startServer(id, OWNER);
+    const container = (await ServerModel.findById(id).lean())!.containerId!;
+    expect(runningOnNode1(container)).toBe(true);
+    // The image finds the pack where it looks for it.
+    expect(inNode1(`docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' ${container}`)).toContain(
+      "MODRINTH_MODPACK=/data/pack.mrpack",
+    );
+    expect(inNode1(`docker exec ${container} sha256sum /data/pack.mrpack | cut -d' ' -f1`)).toBe(
+      createHash("sha256").update(pack).digest("hex"),
+    );
+    await servers.stopServer(id, OWNER);
+  }, 300_000);
 
   it.skipIf(!ITZG)("runs the real Minecraft image on the node, answering a client at the node's address", async () => {
     const real = await servers.createServer(

@@ -5,7 +5,11 @@ import { amount, fail, list, object, ProtocolError, stringRecord, text, whole } 
 import {
   AETHERA_LABEL,
   nothing,
+  parseAddonFile,
+  parseAddonList,
   parseDeployed,
+  parseFileRead,
+  parseFileTree,
   parseFoundTextFiles,
   parseInspection,
   parseLogEntries,
@@ -106,6 +110,23 @@ export const RUNNER_ROUTES = {
 export const NODE_HEADER = "x-aethera-node";
 /** SHA-256 of a piece of bulk data, base64url. */
 export const PIECE_HASH_HEADER = "x-aethera-sha256";
+/** "1" on the last piece of a transfer. */
+export const PIECE_LAST_HEADER = "x-aethera-last";
+/** On the last piece: how many bytes the whole has, and its SHA-256 (base64url). */
+export const TOTAL_BYTES_HEADER = "x-aethera-total-bytes";
+export const TOTAL_HASH_HEADER = "x-aethera-total-sha256";
+/** On the first piece a node sends, where it knows: how many bytes will come. */
+export const DECLARED_SIZE_HEADER = "x-aethera-size";
+/**
+ * How long an order that moves a file may take at most. A transfer ends long
+ * before that when either side stops: a piece that is not asked for or a
+ * node that goes away ends it (see the transfer parts of panel and runner).
+ */
+export const TRANSFER_ORDER_TIMEOUT_MS = 6 * 60 * 60_000;
+/** Pieces of one transfer at most: 100 000 of 8 MiB are 781 GiB, more than a transfer will ever be. */
+export const TRANSFER_MAX_PIECES = 100_000;
+/** Bytes of one transfer at most, when nothing smaller is said. */
+export const TRANSFER_MAX_BYTES = TRANSFER_MAX_PIECES * PIECE_BYTES;
 /**
  * The order an answer is for, next to the answer's body: the panel knows
  * from it how large the body may be before it reads any of it.
@@ -148,6 +169,24 @@ export const ORDER_TYPES = [
   "textFiles.write",
   "textFiles.create",
   "textFiles.find",
+  /**
+   * The file manager. What is uploaded or downloaded moves as a transfer
+   * (bulk routes): the order names it, the runner fetches or sends its
+   * pieces, and answers once all of it went.
+   */
+  "files.tree",
+  "files.read",
+  "files.write",
+  "files.remove",
+  "files.move",
+  "files.upload",
+  "files.download",
+  "files.downloadZip",
+  "addons.list",
+  "addons.upload",
+  "addons.remove",
+  "addons.setEnabled",
+  "serverDir.remove",
 ] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
 
@@ -162,6 +201,9 @@ export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
   "textFiles.find": 2 * 1024 * 1024,
   "containers.list": 2 * 1024 * 1024,
   "containers.listRunningServers": 2 * 1024 * 1024,
+  "files.tree": ANSWER_MAX_BYTES,
+  "files.read": ANSWER_MAX_BYTES,
+  "addons.list": 2 * 1024 * 1024,
 };
 
 export function answerMaxBytes(type: OrderType): number {
@@ -195,6 +237,17 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
       return 2 * MINUTE;
     case "serverDir.size":
       return 5 * MINUTE;
+    case "files.tree":
+    case "files.move":
+      return 2 * MINUTE;
+    case "files.remove":
+    case "serverDir.remove":
+      return 10 * MINUTE;
+    case "files.upload":
+    case "files.download":
+    case "files.downloadZip":
+    case "addons.upload":
+      return TRANSFER_ORDER_TIMEOUT_MS;
     default:
       return ORDER_TIMEOUT_MS;
   }
@@ -550,6 +603,19 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "textFiles.write": parseTextFileWrite,
   "textFiles.create": nothing,
   "textFiles.find": parseFoundTextFiles,
+  "files.tree": parseFileTree,
+  "files.read": parseFileRead,
+  "files.write": nothing,
+  "files.remove": nothing,
+  "files.move": nothing,
+  "files.upload": nothing,
+  "files.download": nothing,
+  "files.downloadZip": nothing,
+  "addons.list": parseAddonList,
+  "addons.upload": parseAddonFile,
+  "addons.remove": nothing,
+  "addons.setEnabled": nothing,
+  "serverDir.remove": nothing,
 };
 
 // ---------------------------------------------------------------------------

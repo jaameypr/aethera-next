@@ -23,6 +23,28 @@ vi.mock("@/lib/docker/orchestrator", () => ({
   CONTAINER_PREFIX_MC: "aethera-mc-",
 }));
 
+// The copy into the server's folder fails when asked to: a full disk.
+const copy = vi.hoisted(() => ({ fails: false }));
+vi.mock("@/lib/hosts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/hosts")>();
+  return {
+    ...actual,
+    hostFor: (server: Parameters<typeof actual.hostFor>[0]) => {
+      const host = actual.hostFor(server);
+      if (!copy.fails) return host;
+      return {
+        ...host,
+        files: {
+          ...host.files,
+          uploadStream: async () => {
+            throw new Error("ENOSPC: no space left on device");
+          },
+        },
+      };
+    },
+  };
+});
+
 let svc: typeof import("@/lib/services/server.service");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 
@@ -59,6 +81,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  copy.fails = false;
   await ServerModel.deleteMany({});
   await rm(path.join(dataDir, ".mrpack-uploads"), { recursive: true, force: true });
   vi.restoreAllMocks();
@@ -123,6 +146,21 @@ describe("the modpack file of a new server", () => {
 
     expect(await exists(path.join(dir, "pack.mrpack"))).toBe(false);
     expect(await readFile(theirs, "utf-8")).toBe("their pack");
+  });
+
+  it("waits no longer when it could not be copied, and the server is created all the same", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const waiting = path.join(dataDir, ".mrpack-uploads", `pack-${ACTOR}-${UPLOAD_ID}.mrpack`);
+    await mkdir(path.dirname(waiting), { recursive: true });
+    await writeFile(waiting, "the pack");
+    copy.fails = true;
+
+    const { server, dir } = await create(UPLOAD_ID);
+    await settled();
+
+    expect(await ServerModel.countDocuments({ _id: server._id })).toBe(1);
+    expect(await exists(path.join(dir, "pack.mrpack"))).toBe(false);
+    expect(await exists(waiting)).toBe(false);
   });
 
   it("does not stop the server from being created when it is gone", async () => {

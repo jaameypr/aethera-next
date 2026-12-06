@@ -48,6 +48,8 @@ interface FileTreeNode {
   size: number;
   modifiedAt: string;
   children?: FileTreeNode[];
+  /** A folder not all of whose entries are listed. */
+  truncated?: boolean;
 }
 
 type PendingAction =
@@ -55,6 +57,9 @@ type PendingAction =
   | { type: "move"; from: string; to: string };
 
 const DRAG_TYPE = "application/x-aethera-path";
+
+/** Files that go up at the same time. */
+const UPLOADS_AT_ONCE = 2;
 
 /** Encode each path segment but keep slashes as separators */
 function encodePath(p: string): string {
@@ -270,10 +275,24 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
     }
   }
 
-  function handleDownload(filepath: string) {
+  async function handleDownload(filepath: string) {
+    const url = `/api/servers/${serverId}/files/${encodePath(filepath)}`;
+    // The browser shows nothing of a refusal (on a node, a download may have
+    // to wait for another to finish): asked first, and told why not.
+    try {
+      const res = await fetch(`${url}?download=check`);
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        toast.error(typeof body?.error === "string" ? body.error : t("servers.files.downloadFailed"));
+        return;
+      }
+    } catch {
+      toast.error(t("servers.files.downloadFailed"));
+      return;
+    }
     const filename = filepath.split("/").pop() ?? "download";
     const a = document.createElement("a");
-    a.href = `/api/servers/${serverId}/files/${encodePath(filepath)}?download=true`;
+    a.href = `${url}?download=true`;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
@@ -283,23 +302,39 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
   async function handleUploadFiles(files: FileList, targetPath = "") {
     const fileArray = Array.from(files);
     const count = fileArray.length;
-    const uploads = fileArray.map(async (file) => {
-      const uploadPath = targetPath ? `${targetPath}/${file.name}` : file.name;
-      const formData = new FormData();
-      formData.append("file", file);
-      const res = await fetch(`/api/servers/${serverId}/files/${encodePath(uploadPath)}`, {
-        method: "POST",
-        body: formData,
-      });
-      if (!res.ok) throw new Error(file.name);
-    });
-    try {
-      await Promise.all(uploads);
-      toast.success(count === 1 ? t("servers.files.uploaded") : t("servers.files.uploadedCount", { count }));
-      fetchTree();
-    } catch (err) {
-      toast.error(t("servers.files.uploadFailed", { name: err instanceof Error ? err.message : "" }));
+    const failures: { name: string; error: string }[] = [];
+    // A few at a time: on a node, each upload takes one of a few transfer slots.
+    let next = 0;
+    async function uploadNext(): Promise<void> {
+      while (next < fileArray.length) {
+        const file = fileArray[next++];
+        const uploadPath = targetPath ? `${targetPath}/${file.name}` : file.name;
+        const formData = new FormData();
+        formData.append("file", file);
+        try {
+          const res = await fetch(`/api/servers/${serverId}/files/${encodePath(uploadPath)}`, {
+            method: "POST",
+            body: formData,
+          });
+          if (!res.ok) {
+            const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+            failures.push({ name: file.name, error: typeof body?.error === "string" ? body.error : res.statusText });
+          }
+        } catch (err) {
+          failures.push({ name: file.name, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
     }
+    await Promise.all(Array.from({ length: Math.min(UPLOADS_AT_ONCE, count) }, uploadNext));
+
+    if (failures.length === 0) {
+      toast.success(count === 1 ? t("servers.files.uploaded") : t("servers.files.uploadedCount", { count }));
+    } else {
+      const [first] = failures;
+      const more = failures.length > 1 ? ` ${t("servers.files.uploadFailedMore", { count: failures.length - 1 })}` : "";
+      toast.error(`${t("servers.files.uploadFailedWith", { name: first.name, error: first.error })}${more}`);
+    }
+    if (failures.length < count) fetchTree();
   }
 
   function handleUploadInput(
@@ -727,6 +762,14 @@ function TreeNode({
                   onUploadInput={onUploadInput}
                 />
               ))}
+            {open && node.truncated && (
+              <p
+                className="px-1 py-1 text-xs italic text-muted-foreground"
+                style={{ paddingLeft: `${(depth + 1) * 12 + 16}px` }}
+              >
+                {t("servers.files.notAllShown")}
+              </p>
+            )}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>

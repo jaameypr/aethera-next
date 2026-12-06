@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
+import { HostError } from "@/host/errors";
 
 // ---------------------------------------------------------------------------
 // Mocks — file.service, server.service (console), mojang
@@ -78,6 +79,24 @@ async function seedServer(status: "running" | "stopped") {
   return String(server._id);
 }
 
+/** What a host throws for a file that is not there (this machine's and a node's alike). */
+const missing = () => new HostError("NOT_FOUND", "ENOENT: no such file or directory, 'whitelist.json'");
+
+/** Every way a read can fail other than the file not being there. */
+function unreadable(): [string, Error][] {
+  const system = (code: string) => Object.assign(new Error(`${code}: cannot read`), { code });
+  // As the remote host's NodeError: a code of the node's that is not the host's.
+  const node = (code: string, message: string) => Object.assign(new Error(message), { name: "NodeError", code });
+  return [
+    ["the node failed", node("FAILED", "The node could not do it")],
+    ["the node's answer was not one", node("MALFORMED_ANSWER", "The node's answer was not what was asked")],
+    ["the file is too large", new HostError("TOO_LARGE", "The file is larger than 5 MB")],
+    ["the node refused", new HostError("REFUSED", "Not a path")],
+    ["no permission on this machine", system("EACCES")],
+    ["a disk error on this machine", system("EIO")],
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // listPlayers
 // ---------------------------------------------------------------------------
@@ -95,7 +114,7 @@ describe("listPlayers", () => {
           ]),
           size: 1,
         };
-      throw new Error("not found");
+      throw missing();
     });
 
     const result = await svc.listPlayers(id);
@@ -106,12 +125,62 @@ describe("listPlayers", () => {
 
   it("returns empty arrays when the files are missing", async () => {
     const id = await seedServer("stopped");
-    mockReadFile.mockRejectedValue(new Error("ENOENT"));
+    mockReadFile.mockRejectedValue(missing());
 
     const result = await svc.listPlayers(id);
     expect(result.running).toBe(false);
     expect(result.whitelist).toEqual([]);
     expect(result.ops).toEqual([]);
+  });
+
+  it("does not take a host that cannot be reached for an empty list, nor write over the file", async () => {
+    const { HostError } = await import("@/host/errors");
+    const id = await seedServer("stopped");
+    mockReadFile.mockRejectedValue(new HostError("HOST_UNREACHABLE", "The node cannot be reached right now"));
+
+    await expect(svc.listPlayers(id)).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(svc.addWhitelist(id, "Alice")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(svc.removeWhitelist(id, "Alice")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(svc.addOp(id, "Alice")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(svc.removeOp(id, "Alice")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    expect(mockWriteFile).not.toHaveBeenCalled();
+  });
+
+  it.each(unreadable())("passes on a read that failed (%s), and changes nothing", async (_what, err) => {
+    const stopped = await seedServer("stopped");
+    mockReadFile.mockRejectedValue(err);
+
+    await expect(svc.listPlayers(stopped)).rejects.toBe(err);
+    await expect(svc.addWhitelist(stopped, "Alice")).rejects.toBe(err);
+    await expect(svc.removeWhitelist(stopped, "Alice")).rejects.toBe(err);
+    await expect(svc.addOp(stopped, "Alice")).rejects.toBe(err);
+    await expect(svc.removeOp(stopped, "Alice")).rejects.toBe(err);
+    await expect(svc.setOpLevel(stopped, "Alice", 2)).rejects.toBe(err);
+    await expect(svc.setWhitelistEnabled(stopped, true)).rejects.toBe(err);
+    await expect(svc.isWhitelistEnabled(stopped)).rejects.toBe(err);
+    expect(mockWriteFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not JSON", "{ not json"],
+    ["JSON but no list", JSON.stringify({ uuid: "u1", name: "Alice" })],
+  ])("refuses to change a list whose file is %s, and keeps the file", async (_what, content) => {
+    const id = await seedServer("stopped");
+    mockReadFile.mockResolvedValue({ content, size: content.length });
+
+    for (const [file, change] of [
+      ["whitelist.json", () => svc.addWhitelist(id, "Alice")],
+      ["whitelist.json", () => svc.removeWhitelist(id, "Alice")],
+      ["ops.json", () => svc.addOp(id, "Alice")],
+      ["ops.json", () => svc.removeOp(id, "Alice")],
+      ["ops.json", () => svc.setOpLevel(id, "Alice", 2)],
+    ] as const) {
+      await expect(change()).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringContaining(`${file} is not a list of players`),
+      });
+    }
+    expect(mockWriteFile).not.toHaveBeenCalled();
   });
 
   it("returns empty arrays when the JSON is corrupt", async () => {
@@ -145,7 +214,7 @@ describe("addWhitelist", () => {
       uuid: "069a79f4-44e9-4726-a5be-fca90e38aaf5",
       name: "Notch",
     });
-    mockReadFile.mockRejectedValue(new Error("ENOENT")); // no existing file
+    mockReadFile.mockRejectedValue(missing()); // no existing file
 
     await svc.addWhitelist(id, "Notch");
 
@@ -163,7 +232,7 @@ describe("addWhitelist", () => {
     const id = await seedServer("stopped");
     mockResolveProfile.mockResolvedValue(null);
     mockOfflineUuid.mockReturnValue("b50ad385-829d-3141-a216-7e7d7539ba7f");
-    mockReadFile.mockRejectedValue(new Error("ENOENT"));
+    mockReadFile.mockRejectedValue(missing());
 
     await svc.addWhitelist(id, "Notch");
 
@@ -243,7 +312,7 @@ describe("addOp", () => {
       uuid: "069a79f4-44e9-4726-a5be-fca90e38aaf5",
       name: "Notch",
     });
-    mockReadFile.mockRejectedValue(new Error("ENOENT"));
+    mockReadFile.mockRejectedValue(missing());
 
     await svc.addOp(id, "Notch", 3);
 
@@ -407,7 +476,7 @@ describe("setWhitelistEnabled / isWhitelistEnabled", () => {
 
   it("isWhitelistEnabled defaults to false when absent", async () => {
     const id = await seedServer("stopped");
-    mockReadFile.mockRejectedValue(new Error("ENOENT"));
+    mockReadFile.mockRejectedValue(missing());
     expect(await svc.isWhitelistEnabled(id)).toBe(false);
   });
 });

@@ -1,6 +1,13 @@
 import { answerMaxBytes, isOrderType, openOrder, type Answer, type OrderType } from "../protocol/messages";
 import type { Host } from "../types";
-import { answerError, createHandlers, type AutonomyApi, type Handlers, type RunnerStreamsApi } from "./handlers";
+import {
+  answerError,
+  createHandlers,
+  type AutonomyApi,
+  type Handlers,
+  type RunnerStreamsApi,
+  type RunnerTransfersApi,
+} from "./handlers";
 import type { StateStore } from "./state";
 
 /**
@@ -39,6 +46,9 @@ const READS = new Set<OrderType>([
   "serverDir.size",
   "textFiles.read",
   "textFiles.find",
+  "files.tree",
+  "files.read",
+  "addons.list",
 ]);
 
 type Kept = { answer: Answer; bytes: number } | { gone: true; bytes: 0 };
@@ -60,10 +70,16 @@ export class OrderHandler {
       host: Host;
       streams?: RunnerStreamsApi;
       autonomy?: AutonomyApi;
+      transfers?: RunnerTransfersApi;
       log?: (line: string) => void;
     },
   ) {
-    this.handlers = createHandlers({ host: ctx.host, streams: ctx.streams, autonomy: ctx.autonomy });
+    this.handlers = createHandlers({
+      host: ctx.host,
+      streams: ctx.streams,
+      autonomy: ctx.autonomy,
+      transfers: ctx.transfers,
+    });
   }
 
   /** The answer to send, or null for an order that is not carried out. */

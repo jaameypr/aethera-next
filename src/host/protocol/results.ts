@@ -11,12 +11,20 @@ import {
   text,
   whole,
 } from "./check";
-import { LOG_LINE_MAX_CHARS, LOG_TAIL_MAX_LINES, TEXT_FILE_MAX_BYTES } from "../limits";
+import {
+  ADDONS_LIST_MAX,
+  FILE_TREE_MAX_ENTRIES,
+  LOG_LINE_MAX_CHARS,
+  LOG_TAIL_MAX_LINES,
+  TEXT_FILE_MAX_BYTES,
+} from "../limits";
 import type {
+  AddonFile,
   ContainerInspection,
   ContainerMetrics,
   ContainerSummary,
   DeployedContainer,
+  FileNode,
   FoundTextFile,
   LogEntry,
   LogLine,
@@ -211,4 +219,83 @@ export function parseFoundTextFiles(value: unknown): { files: FoundTextFile[]; c
 export function parseUptime(value: unknown): { uptimeSeconds: number } {
   const o = object(value, ["uptimeSeconds"]);
   return { uptimeSeconds: amount(o.uptimeSeconds, "an uptime") };
+}
+
+// ---------------------------------------------------------------------------
+// Files and add-ons of a server on a node
+// ---------------------------------------------------------------------------
+
+/** Entries of a file tree a runner sends at most: the host reads no more (limits.ts). */
+export const FILE_TREE_MAX_NODES = FILE_TREE_MAX_ENTRIES;
+/** Levels of a file tree: the host lists five below the folder's own. */
+const FILE_TREE_MAX_DEPTH = 7;
+/** Add-ons of one kind a runner lists at most: the host reads no more (limits.ts). */
+export const ADDONS_MAX = ADDONS_LIST_MAX;
+const NAME_MAX = 255;
+
+/** One name of a folder's entry: not empty, not "." or "..", no slash, no NUL. */
+function entryName(value: unknown): string {
+  const name = text(value, NAME_MAX, "a file name");
+  if (!name || name === "." || name === ".." || /[/\u0000]/.test(name)) fail("Not a file name");
+  return name;
+}
+
+/**
+ * A server's file tree. Each path is its folder's path, a slash and its
+ * name: what the panel shows is what it names when it asks again, and the
+ * runner works out where that is itself.
+ */
+export function parseFileTree(value: unknown): FileNode[] {
+  let count = 0;
+  const level = (v: unknown, parent: string, depth: number): FileNode[] => {
+    if (depth > FILE_TREE_MAX_DEPTH) fail("A file tree too deep");
+    return list(v, FILE_TREE_MAX_NODES, "files").map((one) => {
+      if (++count > FILE_TREE_MAX_NODES) fail("A file tree too large");
+      const o = object(one, ["name", "path", "isDirectory", "size", "modifiedAt"], ["children", "truncated"]);
+      const name = entryName(o.name);
+      const path = text(o.path, 4096, "a path");
+      if (path !== (parent ? `${parent}/${name}` : name)) fail("A path that is not its folder's and its name");
+      const node: FileNode = {
+        name,
+        path,
+        isDirectory: bool(o.isDirectory, "a folder mark"),
+        size: amount(o.size, "a size"),
+        modifiedAt: amount(o.modifiedAt, "a time"),
+      };
+      if (o.children !== undefined) {
+        if (!node.isDirectory) fail("A file with entries");
+        node.children = level(o.children, path, depth + 1);
+      }
+      if (o.truncated !== undefined) {
+        const cut = bool(o.truncated, "a cut mark");
+        if (!node.isDirectory) fail("A file marked as listed in part");
+        if (cut) node.truncated = true;
+      }
+      return node;
+    });
+  };
+  return level(value, "", 0);
+}
+
+export function parseFileRead(value: unknown): { content: string; size: number } {
+  const o = object(value, ["content", "size"]);
+  return {
+    content: text(o.content, TEXT_FILE_MAX_BYTES, "a text file"),
+    size: whole(o.size, 0, TEXT_FILE_MAX_BYTES, "a size"),
+  };
+}
+
+export function parseAddonFile(value: unknown): AddonFile {
+  const o = object(value, ["name", "filename", "size", "modifiedAt", "enabled"]);
+  return {
+    name: text(o.name, NAME_MAX, "an add-on's name"),
+    filename: entryName(o.filename),
+    size: amount(o.size, "a size"),
+    modifiedAt: amount(o.modifiedAt, "a time"),
+    enabled: bool(o.enabled, "an add-on's state"),
+  };
+}
+
+export function parseAddonList(value: unknown): AddonFile[] {
+  return list(value, ADDONS_MAX, "add-ons").map(parseAddonFile);
 }

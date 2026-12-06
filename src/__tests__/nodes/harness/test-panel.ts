@@ -1,5 +1,5 @@
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { NextRequest } from "next/server";
 
@@ -54,22 +54,38 @@ export async function runnerRoutes(): Promise<Route[]> {
 }
 
 export class TestPanel {
-  private server: https.Server | null = null;
+  private server: http.Server | null = null;
   readonly requests: string[] = [];
+  private readonly toCut: { match: (method: string, path: string) => boolean; when: "before" | "after" }[] = [];
 
   constructor(
-    private readonly options: { host: string; port: number; cert: string; key: string; routes: Route[] },
+    /** Without a certificate, plain http: behind a tunnel that ends TLS itself. */
+    private readonly options: { host: string; port: number; cert?: string; key?: string; routes: Route[] },
   ) {}
 
   async start(): Promise<void> {
-    const server = https.createServer({ cert: this.options.cert, key: this.options.key }, (req, res) => {
-      void this.serve(req, res);
-    });
+    const { cert, key } = this.options;
+    const serve = (req: IncomingMessage, res: ServerResponse) => void this.serve(req, res);
+    const server = cert && key ? https.createServer({ cert, key }, serve) : http.createServer(serve);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(this.options.port, this.options.host, () => resolve());
     });
     this.server = server;
+  }
+
+  /**
+   * The next request that matches loses its connection, once: before the
+   * panel sees it, or after the panel handled it and before its answer goes
+   * out, as a connection that breaks on the way does.
+   */
+  cutOnce(match: (method: string, path: string) => boolean, when: "before" | "after"): void {
+    this.toCut.push({ match, when });
+  }
+
+  /** How many of the cuts asked for have not happened yet. */
+  get cutsLeft(): number {
+    return this.toCut.length;
   }
 
   /** Every connection cut at once, as when the panel's process ends. */
@@ -87,6 +103,12 @@ export class TestPanel {
     const route = this.options.routes.find((r) => r.method === req.method && r.pattern.test(url.pathname));
     if (!route) {
       res.writeHead(404).end();
+      return;
+    }
+    const cut = this.toCut.findIndex((c) => c.match(req.method ?? "", url.pathname));
+    const when = cut >= 0 ? this.toCut.splice(cut, 1)[0].when : null;
+    if (when === "before") {
+      req.socket.destroy();
       return;
     }
     const match = route.pattern.exec(url.pathname)!;
@@ -110,6 +132,11 @@ export class TestPanel {
       );
     } catch (err) {
       res.writeHead(500).end(String(err));
+      return;
+    }
+    if (when === "after") {
+      await response.arrayBuffer().catch(() => undefined);
+      req.socket.destroy();
       return;
     }
     res.writeHead(response.status, Object.fromEntries(response.headers));
