@@ -54,7 +54,7 @@ function noMarkupMade(container: HTMLElement) {
 describe("what a server says, shown as text", () => {
   it("a console line", async () => {
     const { ConsoleTab } = await import("@/components/servers/tabs/ConsoleTab");
-    const { container } = render(<ConsoleTab serverId="s1" serverStatus="running" />);
+    const { container } = render(<ConsoleTab serverId="s1" projectKey="proj" serverStatus="running" />);
     expect(screen.getAllByText((text) => text.includes('<img src=x onerror="window.__ran=1">')).length).toBeGreaterThan(0);
     noMarkupMade(container);
   });
