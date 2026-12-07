@@ -5,7 +5,9 @@ import { NodeModel } from "@/lib/db/models/node";
 import { NODE_OFFLINE_AFTER_MS } from "@/host/protocol/messages";
 import { failOrders, reachable, sendOrder } from "./outbox";
 import { endStreamsOf } from "./streams";
+import { forgetRunner, noteRunner, runnerFactsOf, servedNode } from "./runner-support";
 import type { NodeCapacity } from "@/lib/db/models/node";
+import { PROTOCOL_UNNAMED, type RunnerVersion } from "@/host/protocol/messages";
 
 /**
  * Whether a runner is there: every request it makes with a session counts
@@ -19,6 +21,11 @@ import type { NodeCapacity } from "@/lib/db/models/node";
  * is compared with the panel's records once it calls with it: whoever
  * registered with onNodeConnected is called. A node that goes offline fails
  * the orders waiting for it and ends its streams at once.
+ *
+ * A node whose runner the panel does not serve (too old or too new, see
+ * runner-support.ts) is connected but not online: nothing is given to it but
+ * questions of its version and capacity and the update, and nothing is
+ * compared when it connects.
  */
 
 const WRITE_EVERY_MS = 15_000;
@@ -26,6 +33,12 @@ const ASK_EVERY_MS = 60_000;
 const OFFLINE_CHECK_MS = 5_000;
 
 type ConnectedHook = (nodeId: string) => void | Promise<void>;
+/** What a runner said of itself, and what the panel had on record before. */
+type VersionHook = (
+  nodeId: string,
+  said: RunnerVersion,
+  before: { runnerVersion?: string; runnerImage?: string } | null,
+) => void | Promise<void>;
 
 interface State {
   seen: Map<string, number>;
@@ -34,6 +47,7 @@ interface State {
   /** Nodes with a new session that has not called yet. */
   fresh: Set<string>;
   hooks: Set<ConnectedHook>;
+  versionHooks: Set<VersionHook>;
   watchdog: ReturnType<typeof setInterval> | null;
 }
 
@@ -48,11 +62,13 @@ function state(): State {
     pollers: new Map(),
     fresh: new Set(),
     hooks: new Set(),
+    versionHooks: new Set(),
     watchdog: null,
   });
   // A state from before this module had these (a dev reload).
   s.fresh ??= new Set();
   s.hooks ??= new Set();
+  s.versionHooks ??= new Set();
   s.watchdog ??= null;
   return s;
 }
@@ -61,6 +77,12 @@ function state(): State {
 export function onNodeConnected(hook: ConnectedHook): () => void {
   state().hooks.add(hook);
   return () => state().hooks.delete(hook);
+}
+
+/** `hook` is called with what a node's runner says of itself, each time it is asked. */
+export function onRunnerVersion(hook: VersionHook): () => void {
+  state().versionHooks.add(hook);
+  return () => state().versionHooks.delete(hook);
 }
 
 /** A runner opened a session without one: a new connection. */
@@ -82,7 +104,7 @@ function wentOffline(nodeId: string): void {
 export function checkOffline(now = Date.now()): void {
   const s = state();
   for (const nodeId of new Set([...s.pollers.keys(), ...s.seen.keys()])) {
-    if (!isOnline(nodeId, undefined, now)) wentOffline(nodeId);
+    if (!isConnected(nodeId, undefined, now)) wentOffline(nodeId);
   }
 }
 
@@ -113,9 +135,15 @@ export function lastSeen(nodeId: string, recorded?: Date | null): number | null 
   return state().seen.get(nodeId) ?? recorded?.getTime() ?? null;
 }
 
-export function isOnline(nodeId: string, recorded?: Date | null, now = Date.now()): boolean {
+/** Whether its runner called within the last minute, whatever it runs. */
+export function isConnected(nodeId: string, recorded?: Date | null, now = Date.now()): boolean {
   const seen = lastSeen(nodeId, recorded);
   return seen !== null && now - seen < NODE_OFFLINE_AFTER_MS;
+}
+
+/** Whether the panel can give the node work now: connected, with a runner it serves. */
+export function isOnline(nodeId: string, recorded?: Date | null, now = Date.now()): boolean {
+  return isConnected(nodeId, recorded, now) && servedNode(nodeId);
 }
 
 async function ask(nodeId: string): Promise<void> {
@@ -124,14 +152,36 @@ async function ask(nodeId: string): Promise<void> {
     sendOrder(nodeId, "node.capacity", {}),
   ]);
   const set: Record<string, unknown> = {};
-  if (version.status === "fulfilled") set.runnerVersion = (version.value as { version: string }).version;
+  const $unset: Record<string, 1> = {};
+  let said: RunnerVersion | null = null;
+  if (version.status === "fulfilled") {
+    said = version.value as RunnerVersion;
+    const protocol = said.protocol ?? PROTOCOL_UNNAMED;
+    set.runnerVersion = said.version;
+    set.runnerProtocol = protocol;
+    if (said.image) set.runnerImage = said.image;
+    else $unset.runnerImage = 1;
+    // A version it answers outranks what it said at its session (the same, but with its image).
+    if (runnerFactsOf(nodeId)?.version === said.version) noteRunner(nodeId, { ...said, protocol });
+  }
   if (capacity.status === "fulfilled") {
     set.capacity = capacity.value as NodeCapacity;
     set.capacityAt = new Date();
   }
   if (Object.keys(set).length === 0) return;
   await connectDB();
-  await NodeModel.updateOne({ _id: nodeId, state: "active" }, { $set: set });
+  const before = await NodeModel.findOneAndUpdate(
+    { _id: nodeId, state: "active" },
+    { $set: set, ...(Object.keys($unset).length ? { $unset } : {}) },
+  )
+    .select("runnerVersion runnerImage")
+    .lean<{ runnerVersion?: string; runnerImage?: string }>();
+  if (!said || !before) return;
+  for (const hook of [...state().versionHooks]) {
+    void Promise.resolve()
+      .then(() => hook(nodeId, said, before))
+      .catch((err) => console.warn("[nodes] Noting a runner's version failed:", err));
+  }
 }
 
 /** A runner connected: ask it now, and every minute while it stays. */
@@ -140,7 +190,13 @@ export function connected(nodeId: string): void {
   if (s.fresh.delete(nodeId)) {
     // Its streams ended with its last connection.
     endStreamsOf(nodeId, "The node connected again");
-    for (const hook of [...s.hooks]) {
+    // A runner the panel does not serve is not compared: nothing is asked of
+    // it until it is updated (a new runner opens a new session).
+    const hooks = servedNode(nodeId) ? [...s.hooks] : [];
+    if (!hooks.length && s.hooks.size) {
+      console.warn(`[nodes] Node ${nodeId} connected with a runner this panel does not serve: it is not given work until it is updated.`);
+    }
+    for (const hook of hooks) {
       void Promise.resolve()
         .then(() => hook(nodeId))
         .catch((err) => console.warn("[nodes] Comparing a node that connected failed:", err));
@@ -151,7 +207,7 @@ export function connected(nodeId: string): void {
   const run = () =>
     void ask(nodeId).catch((err) => console.warn("[nodes] Could not ask a node for its capacity:", err));
   const timer = setInterval(() => {
-    if (!isOnline(nodeId)) {
+    if (!isConnected(nodeId)) {
       wentOffline(nodeId);
       return;
     }
@@ -170,6 +226,12 @@ export function forget(nodeId: string): void {
   s.pollers.delete(nodeId);
   s.seen.delete(nodeId);
   s.written.delete(nodeId);
+}
+
+/** A node that is gone for good (revoked, removed): what its runner said goes too. */
+export function forgetNode(nodeId: string): void {
+  forget(nodeId);
+  forgetRunner(nodeId);
 }
 
 export function forgetAll(): void {

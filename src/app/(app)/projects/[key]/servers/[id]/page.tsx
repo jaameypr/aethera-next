@@ -87,6 +87,8 @@ export default async function ServerDetailPage({ params }: Props) {
     hostId: server.host ?? "local",
     hostReachable: node ? node.reachable : true,
     hostRemoved: node ? node.removed : false,
+    /** Its node's runner is one this panel does not serve: it must be updated (or the panel). */
+    hostRunner: node?.runner ?? null,
   };
 
   return (

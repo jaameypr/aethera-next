@@ -155,3 +155,129 @@ describe("revoking a node", () => {
     await waitFor(() => expect(calls).toContain("POST /api/nodes/65f0000000000000000000a1/revoke"));
   });
 });
+
+describe("a runner that needs an update (design 6.13)", () => {
+  const behind = { ...NODE, online: true, connected: true, runnerSupport: "update" as const, updatesItself: true };
+
+  it("says so on the row and over the list, and orders the update", async () => {
+    routes["POST /api/nodes/65f0000000000000000000a1/update"] = () => ({ status: 202, body: { state: "running" } });
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[behind]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row")[1];
+    expect(within(row).getByText("Update available")).toBeTruthy();
+    expect(screen.getByTestId("runner-banner").textContent).toContain("Runners on 1 nodes need an update");
+    fireEvent.click(within(row).getByRole("button", { name: "Update berlin" }));
+    await waitFor(() => expect(calls).toContain("POST /api/nodes/65f0000000000000000000a1/update"));
+  });
+
+  it("updates every runner that can be updated from the header", async () => {
+    routes["POST /api/nodes/update"] = () => ({ status: 202, body: { started: [NODE.id], skipped: [] } });
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[behind]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Update all runners" }));
+    await waitFor(() => expect(calls).toContain("POST /api/nodes/update"));
+  });
+
+  it("shows the command for a runner from before, which cannot update itself", () => {
+    const old = { ...behind, online: false, runnerSupport: "too-old" as const, updatesItself: false };
+    render(
+      <NodesPanel
+        initialLocal={LOCAL}
+        initialNodes={[old]}
+        setup={{ ready: true }}
+        updateCommand="curl -fsSL https://panel.example/api/nodes/install.sh | sudo sh -s -- --update"
+      />,
+    );
+    const row = screen.getAllByTestId("node-row")[1];
+    expect(within(row).getByText("Update needed")).toBeTruthy();
+    expect(within(row).getByText(/too old for this panel/)).toBeTruthy();
+    // Nothing the panel could order: no "update all".
+    expect(screen.queryByRole("button", { name: "Update all runners" })).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Update berlin" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/sudo sh -s -- --update/)).toBeTruthy();
+    expect(calls).not.toContain("POST /api/nodes/65f0000000000000000000a1/update");
+  });
+
+  it("says a runner newer than the panel needs the panel updated, and offers no update of the runner", () => {
+    const ahead = { ...behind, online: false, runnerSupport: "too-new" as const };
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[ahead]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row")[1];
+    expect(within(row).getByText("Newer than this panel")).toBeTruthy();
+    expect(screen.getByTestId("runner-banner").textContent).toContain("update the panel first");
+    expect(within(row).queryByRole("button", { name: "Update berlin" })).toBeNull();
+  });
+
+  it("shows an update under way, and one that failed with its reason", () => {
+    const running = { ...behind, update: { state: "running" as const, at: new Date().toISOString(), error: null } };
+    const failed = {
+      ...behind,
+      id: "65f0000000000000000000a2",
+      name: "paris",
+      update: { state: "failed" as const, at: new Date().toISOString(), error: "The new runner did not reach the panel" },
+    };
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[running, failed]} setup={{ ready: true }} />);
+    const rows = screen.getAllByTestId("node-row");
+    expect(within(rows[1]).getByText("Updating…")).toBeTruthy();
+    expect((within(rows[1]).getByRole("button", { name: "Update berlin" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(rows[2]).getByTestId("node-update-failed").textContent).toContain(
+      "The new runner did not reach the panel",
+    );
+  });
+
+  it("shows nothing for a runner of the panel's own version", () => {
+    render(
+      <NodesPanel
+        initialLocal={LOCAL}
+        initialNodes={[{ ...NODE, connected: true, runnerSupport: "current", updatesItself: true }]}
+        setup={{ ready: true }}
+      />,
+    );
+    expect(screen.queryByTestId("runner-banner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update berlin" })).toBeNull();
+  });
+});
+
+describe("removing a node", () => {
+  const removed = {
+    servers: 0,
+    backups: 0,
+    uninstall: "curl -fsSL https://panel.example/api/nodes/install.sh | sudo sh -s -- --uninstall",
+    purge: "curl -fsSL https://panel.example/api/nodes/install.sh | sudo sh -s -- --uninstall --purge",
+  };
+
+  it("removes an empty node and shows the commands that uninstall its runner", async () => {
+    routes["GET /api/nodes/65f0000000000000000000a1/remove"] = () => ({ status: 200, body: { servers: 0, backups: 0 } });
+    let sent: unknown = null;
+    routes["POST /api/nodes/65f0000000000000000000a1/remove"] = (init) => {
+      sent = JSON.parse(String(init?.body));
+      return { status: 200, body: removed };
+    };
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove berlin" }));
+    const dialog = screen.getByRole("dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    await waitFor(() => expect(confirm.disabled).toBe(false));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(screen.getByText(/sudo sh -s -- --uninstall --purge/)).toBeTruthy());
+    expect(sent).toEqual({ leaveData: false });
+    expect(screen.getByText(/sudo sh -s -- --uninstall$/)).toBeTruthy();
+  });
+
+  it("removes a node that still holds servers only once their data is left there on purpose", async () => {
+    routes["GET /api/nodes/65f0000000000000000000a1/remove"] = () => ({ status: 200, body: { servers: 2, backups: 3 } });
+    let sent: unknown = null;
+    routes["POST /api/nodes/65f0000000000000000000a1/remove"] = (init) => {
+      sent = JSON.parse(String(init?.body));
+      return { status: 200, body: { ...removed, servers: 2, backups: 3 } };
+    };
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove berlin" }));
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByText(/2 servers and 3 backups/)).toBeTruthy());
+    const confirm = within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    await waitFor(() => expect(confirm.disabled).toBe(false));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(sent).toEqual({ leaveData: true }));
+  });
+});

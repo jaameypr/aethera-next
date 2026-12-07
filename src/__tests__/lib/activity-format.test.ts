@@ -119,4 +119,25 @@ describe("formatActivityLabel for moves", () => {
       "bob updated server mc-1 from local to 1.21",
     );
   });
+
+  it("says how a runner's update ended: done, failed, or done by hand on the node", () => {
+    expect(
+      formatActivityLabel(t, "NODE_UPDATED", "alice", { nodeName: "berlin", result: "updated", from: "1.2.0", to: "1.3.0" }),
+    ).toBe("alice updated the runner of node berlin from 1.2.0 to 1.3.0");
+    expect(
+      formatActivityLabel(t, "NODE_UPDATED", "alice", { nodeName: "berlin", result: "failed", from: "1.2.0", error: "x" }),
+    ).toBe("alice tried to update the runner of node berlin from 1.2.0: the update failed");
+    expect(
+      formatActivityLabel(t, "NODE_UPDATED", "alice", {
+        nodeName: "berlin",
+        result: "updated",
+        byHand: true,
+        from: "",
+        to: "1.3.0",
+      }),
+    ).toBe("The runner of node berlin was updated on the node from ? to 1.3.0");
+    expect(formatActivityLabel(buildT(de), "NODE_REMOVED", "alice", { nodeName: "berlin" })).toBe(
+      "alice hat den Node berlin entfernt",
+    );
+  });
 });

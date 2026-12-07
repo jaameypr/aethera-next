@@ -77,6 +77,14 @@ export async function register() {
       console.error("[instrumentation] startPanelMoveAnnouncer failed:", error);
     }
 
+    // Runners that come back after an update the panel ordered, or one done by hand.
+    try {
+      const { watchRunnerUpdates } = await import("@/lib/nodes/node-update.service");
+      watchRunnerUpdates();
+    } catch (error) {
+      console.error("[instrumentation] watchRunnerUpdates failed:", error);
+    }
+
     // Restarts that were planned before the panel went down: the plans are
     // on record, the timers that carry them out are not.
     try {

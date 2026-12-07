@@ -54,6 +54,8 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "NODE_REVOKED",
       "NODE_CHANGED",
       "NODE_ENROLL_REFUSED",
+      "NODE_UPDATED",
+      "NODE_REMOVED",
       "HOST_EMPTIED",
       "PANEL_MOVE_PREPARED",
       "PANEL_MAINTENANCE_ENDED",

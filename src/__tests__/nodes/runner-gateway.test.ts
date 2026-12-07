@@ -4,7 +4,7 @@ import mongoose from "mongoose";
 import { NextRequest } from "next/server";
 import { generateKeyPair, signBytes, verifyBytes, type KeyPair } from "@/host/protocol/keys";
 import { b64url, sha256, sha256Hex } from "@/host/protocol/codec";
-import { openOrder, statement, PIECE_HASH_HEADER } from "@/host/protocol/messages";
+import { openOrder, statement, PIECE_HASH_HEADER, PROTOCOL } from "@/host/protocol/messages";
 
 // Every route a runner calls authenticates the runner itself and refuses
 // when in doubt. Everything a runner sends is untrusted input.
@@ -129,8 +129,17 @@ async function enrolled(name = "node-a") {
   return { key, nodeId: body.nodeId as string, enrollment: body };
 }
 
-/** A session for the node; `headers` to renew with one it holds, or to call from an address of its own. */
-async function session(nodeId: string, key: KeyPair, headers: Record<string, string> = {}): Promise<string> {
+/**
+ * A session for the node; `headers` to renew with one it holds, or to call
+ * from an address of its own. A runner of this version says its protocol
+ * (`protocol`: what it says instead, or null for a runner from before).
+ */
+async function session(
+  nodeId: string,
+  key: KeyPair,
+  headers: Record<string, string> = {},
+  protocol: number | null = PROTOCOL,
+): Promise<string> {
   const c = await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE }, headers);
   expect(c.status).toBe(200);
   const { challenge, generation } = await c.json();
@@ -138,7 +147,7 @@ async function session(nodeId: string, key: KeyPair, headers: Record<string, str
   const s = await call(
     routes.session,
     "/api/runner/session",
-    { nodeId, nonce: NONCE, challenge, signature, runnerVersion: "1.0.1" },
+    { nodeId, nonce: NONCE, challenge, signature, runnerVersion: "1.0.1", ...(protocol === null ? {} : { protocol }) },
     headers,
   );
   expect(s.status).toBe(200);
@@ -383,6 +392,80 @@ describe("when a node is online", () => {
     expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
     expect(await nodes.nodeState(nodeId)).toEqual({ state: "active", online: true });
     expect((await nodes.listNodes()).find((n) => n.id === nodeId)?.online).toBe(true);
+  });
+});
+
+describe("a runner the panel does not serve (design 6.13)", () => {
+  it("records what a runner speaks, and serves one of its own protocol", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
+    expect(await NodeModel.findById(nodeId).lean()).toMatchObject({ runnerVersion: "1.0.1", runnerProtocol: PROTOCOL });
+    expect(presence.isOnline(nodeId)).toBe(true);
+    expect((await nodes.nodeViews([nodeId])).get(nodeId)).not.toHaveProperty("runner");
+  });
+
+  it("keeps a runner from before the protocol connected, but gives it no work, and says why", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key, {}, null);
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
+    expect(await NodeModel.findById(nodeId).lean()).toMatchObject({ runnerProtocol: 1 });
+    expect(presence.isConnected(nodeId)).toBe(true);
+    expect(presence.isOnline(nodeId)).toBe(false);
+    expect(await nodes.nodeState(nodeId)).toEqual({ state: "active", online: false });
+
+    // Work is refused before it is handed out, with the way out in the message.
+    await expect(outbox.sendOrder(nodeId, "containers.list", {}, 1000)).rejects.toMatchObject({
+      code: "UNREACHABLE",
+      message: expect.stringMatching(/too old.*update it.*or revoke/i),
+    });
+    const host = (await import("@/lib/nodes/remote-host")).createRemoteHost(nodeId);
+    await expect(host.containers.list()).rejects.toThrow(/too old/i);
+    // A server's page says what to do, not only "cannot be reached".
+    expect((await nodes.nodeViews([nodeId])).get(nodeId)).toMatchObject({ reachable: false, runner: "too-old" });
+
+    // Its version and its update are still asked of it.
+    const asked = outbox.sendOrder(nodeId, "node.version", {}, 5000);
+    const poll = await call(routes.orders, "/api/runner/orders", { after: 0 }, as(token, nodeId));
+    const order = openOrder(((await poll.json()).orders as unknown[])[0], (await identity.getPanelIdentity()).publicKey, nodeId);
+    expect(order.type).toBe("node.version");
+    await call(routes.answer, "/api/runner/answer", { orderId: order.id, ok: true, result: { version: "1.0.1" } }, as(token, nodeId));
+    expect(await asked).toEqual({ version: "1.0.1" });
+  });
+
+  it("does not compare a node whose runner it does not serve when it connects", async () => {
+    const { key, nodeId } = await enrolled();
+    const hook = vi.fn();
+    const off = presence.onNodeConnected(hook);
+    try {
+      vi.mocked(presence.connected).mockImplementation((await vi.importActual<typeof import("@/lib/nodes/presence")>("@/lib/nodes/presence")).connected);
+      const token = await session(nodeId, key, {}, PROTOCOL + 1);
+      expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(hook).not.toHaveBeenCalled();
+      expect(presence.isOnline(nodeId)).toBe(false);
+      await expect(outbox.sendOrder(nodeId, "containers.list", {}, 1000)).rejects.toThrow(/newer than this panel/);
+    } finally {
+      off();
+      vi.mocked(presence.connected).mockReset();
+      presence.forgetAll();
+    }
+  });
+
+  it("refuses a protocol that is not a number in range", async () => {
+    const { key, nodeId } = await enrolled();
+    for (const protocol of [0, -1, 1.5, "2", 1001, null]) {
+      const c = await (await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE })).json();
+      const res = await call(routes.session, "/api/runner/session", {
+        nodeId,
+        nonce: NONCE,
+        challenge: c.challenge,
+        signature: signBytes(key.privateKeyPem, statement("session", nodeId, NONCE, c.challenge, c.generation)),
+        runnerVersion: "1.0.0",
+        protocol,
+      });
+      expect(res.status).toBe(400);
+    }
   });
 });
 

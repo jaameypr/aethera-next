@@ -33,6 +33,7 @@ import { NodeModel } from "@/lib/db/models/node";
 import { onNodeEvent } from "./node-events";
 import { OrderError, sendOrder } from "./outbox";
 import { isOnline } from "./presence";
+import { notServedMessage } from "./runner-support";
 import { closeStream, openStream, streamCount } from "./streams";
 import { receiveForOrder, sendForOrder, type TransferPurpose } from "./transfer";
 
@@ -94,8 +95,9 @@ export class NodeError extends Error {
   }
 }
 
-function unreachable(): HostError {
-  return new HostError("HOST_UNREACHABLE", NODE_UNREACHABLE_MESSAGE);
+/** The node cannot be given work: away, or its runner is one the panel does not serve (said so). */
+function unreachable(nodeId?: string): HostError {
+  return new HostError("HOST_UNREACHABLE", (nodeId && notServedMessage(nodeId)) || NODE_UNREACHABLE_MESSAGE);
 }
 
 function notYet(): never {
@@ -131,7 +133,7 @@ async function nodeName(nodeId: string): Promise<string> {
 
 async function fromOrder(nodeId: string, err: unknown): Promise<Error> {
   if (!(err instanceof OrderError)) return err instanceof Error ? err : new Error(String(err));
-  if (UNREACHABLE.has(err.code)) return unreachable();
+  if (UNREACHABLE.has(err.code)) return unreachable(nodeId);
   if (err.code === "BUSY") return new HostError("HOST_UNREACHABLE", "The node has too many orders waiting");
   const message = err.detail ?? err.message;
   if (HOST_CODES.has(err.code as HostErrorCode)) return new HostError(err.code as HostErrorCode, message);
@@ -183,7 +185,7 @@ export function movePurpose(by: TransferFor | undefined): TransferPurpose {
  * a restore it goes on with although the panel could not wait for it.
  */
 export async function runningBackupJobs(nodeId: string): Promise<{ restores: string[]; creates: string[] }> {
-  if (!isOnline(nodeId)) throw unreachable();
+  if (!isOnline(nodeId)) throw unreachable(nodeId);
   try {
     return (await sendOrder(nodeId, "backups.running", {}, orderTimeoutMs("backups.running", {}))) as {
       restores: string[];
@@ -196,7 +198,7 @@ export async function runningBackupJobs(nodeId: string): Promise<{ restores: str
 
 export function createRemoteHost(nodeId: string): Host {
   async function call<T>(type: OrderType, args: Record<string, unknown> = {}): Promise<T> {
-    if (!isOnline(nodeId)) throw unreachable();
+    if (!isOnline(nodeId)) throw unreachable(nodeId);
     try {
       return (await sendOrder(nodeId, type, args, orderTimeoutMs(type, args))) as T;
     } catch (err) {
@@ -226,7 +228,7 @@ export function createRemoteHost(nodeId: string): Host {
   ): Promise<T> {
     if (!isOnline(nodeId)) {
       if (!(source instanceof Uint8Array)) await source.cancel().catch(() => {});
-      throw unreachable();
+      throw unreachable(nodeId);
     }
     return sendForOrder(nodeId, source, purpose(server, by, "upload"), (transfer) =>
       call<T>(type, { ...args, server: ref(server), ...transfer }),
@@ -243,7 +245,7 @@ export function createRemoteHost(nodeId: string): Host {
     args: Record<string, unknown>,
     by: TransferFor | undefined,
   ): Promise<{ stream: ReadableStream<Uint8Array>; size: number | null }> {
-    if (!isOnline(nodeId)) throw unreachable();
+    if (!isOnline(nodeId)) throw unreachable(nodeId);
     return receiveForOrder(nodeId, purpose(server, by, "download"), { maxBytes: TRANSFER_MAX_BYTES }, (transfer) =>
       call<void>(type, { ...args, server: ref(server), ...transfer }),
     );
@@ -255,7 +257,7 @@ export function createRemoteHost(nodeId: string): Host {
     args: Record<string, unknown>,
     sink: Parameters<typeof openStream>[1],
   ): Promise<StreamHandle> {
-    if (!isOnline(nodeId)) throw unreachable();
+    if (!isOnline(nodeId)) throw unreachable(nodeId);
     const stream = openStream(nodeId, sink);
     try {
       await call(type, { stream, ...args });
@@ -409,7 +411,7 @@ export function createRemoteHost(nodeId: string): Host {
       size: (location) => call<number | null>("backups.size", { location }),
       read: async () => refused(READ_WHOLE),
       open: async (location, by) => {
-        if (!isOnline(nodeId)) throw unreachable();
+        if (!isOnline(nodeId)) throw unreachable(nodeId);
         const { stream, size } = await receiveForOrder(
           nodeId,
           archivePurpose(location, by, "download"),
@@ -425,7 +427,7 @@ export function createRemoteHost(nodeId: string): Host {
       receive: async (location, stream, options) => {
         if (!isOnline(nodeId)) {
           await stream.cancel().catch(() => {});
-          throw unreachable();
+          throw unreachable(nodeId);
         }
         return sendForOrder(nodeId, stream, archivePurpose(location, options?.by, "upload"), (transfer) =>
           call<BackupArchive>("backups.receive", {
@@ -446,7 +448,7 @@ export function createRemoteHost(nodeId: string): Host {
       sweepStaged: async () => 0,
       runJob: async (job, sink) => {
         const args = jobArgs(job);
-        if (!isOnline(nodeId)) throw unreachable();
+        if (!isOnline(nodeId)) throw unreachable(nodeId);
         // How far it is comes on a stream of its own; the answer is the result.
         // What the runner pushed last may come just after its answer: the
         // stream is let go of when the runner ends it, or a little later.
@@ -479,7 +481,7 @@ export function createRemoteHost(nodeId: string): Host {
       receiveServer: async (moveId, stream, options) => {
         if (!isOnline(nodeId)) {
           await stream.cancel().catch(() => {});
-          throw unreachable();
+          throw unreachable(nodeId);
         }
         const expect = { entries: options.expect.entries, bytes: options.expect.bytes };
         // Only the transfer's id: the runner takes no size for a folder.
@@ -501,11 +503,11 @@ export function createRemoteHost(nodeId: string): Host {
 
     system: {
       ping: async () => {
-        if (!isOnline(nodeId)) throw unreachable();
+        if (!isOnline(nodeId)) throw unreachable(nodeId);
       },
       uptimeSeconds: async () => (await call<{ uptimeSeconds: number }>("node.uptime")).uptimeSeconds,
       health: async () => {
-        if (!isOnline(nodeId)) throw unreachable();
+        if (!isOnline(nodeId)) throw unreachable(nodeId);
         return { daemon: "connected", circuit: "closed", activeStreams: streamCount(nodeId), pendingOperations: 0 };
       },
       memory: async () => (await call<HostCapacity>("node.capacity")).memory,

@@ -4,6 +4,7 @@ import { verifyBytes } from "@/host/protocol/keys";
 import {
   HEARTBEAT_EVERY_MS,
   parseSessionRequest,
+  PROTOCOL,
   SESSION_RENEW_MS,
   SESSION_TTL_MS,
   statement,
@@ -12,6 +13,7 @@ import { activeNodeKey, failedOpening, renewingNode, runnerJson, runnerRoute } f
 import { peekPanelIdentity } from "@/lib/nodes/identity";
 import { clientAddress, GatewayError, readJson } from "@/lib/nodes/limits";
 import { freshSession } from "@/lib/nodes/presence";
+import { noteRunner } from "@/lib/nodes/runner-support";
 import { checkChallenge, openSession, spendChallenge } from "@/lib/nodes/sessions";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +46,9 @@ export const POST = runnerRoute(async (req) => {
     const { token } = openSession(request.nodeId, key, request.nonce);
     // Online only once the runner calls with the session (heartbeat, channel).
     await connectDB();
-    const set: Record<string, unknown> = { runnerVersion: request.runnerVersion };
+    // What it speaks decides whether the panel gives it work (runner-support.ts).
+    noteRunner(request.nodeId, { version: request.runnerVersion, protocol: request.protocol });
+    const set: Record<string, unknown> = { runnerVersion: request.runnerVersion, runnerProtocol: request.protocol };
     if (!renewing) {
       // A new connection: compared once it calls (see presence).
       freshSession(request.nodeId);
@@ -59,6 +63,8 @@ export const POST = runnerRoute(async (req) => {
       expiresInMs: SESSION_TTL_MS,
       renewInMs: SESSION_RENEW_MS,
       heartbeatMs: HEARTBEAT_EVERY_MS,
+      // What this panel speaks: a runner may say so in its log (it is not checked there).
+      protocol: PROTOCOL,
     });
   } catch (err) {
     throw renewing ? err : failedOpening(req, err);

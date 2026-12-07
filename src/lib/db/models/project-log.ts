@@ -26,6 +26,10 @@ export const PROJECT_LOG_ACTIONS = [
   "NODE_REVOKED",
   "NODE_CHANGED",
   "NODE_ENROLL_REFUSED",
+  /** A node's runner was updated, by the panel or by hand on the node, or its update failed (`result`). */
+  "NODE_UPDATED",
+  /** An admin removed a node from the panel (its key revoked first). */
+  "NODE_REMOVED",
   /** An admin prepared a move of the panel to another machine: maintenance began. */
   "PANEL_MOVE_PREPARED",
   /** An admin ended the panel's maintenance (a cancelled move, or after a restore). */

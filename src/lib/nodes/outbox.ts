@@ -14,6 +14,14 @@ import {
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { getPanelIdentity, reserveOrderIds } from "./identity";
+import { notServedMessage } from "./runner-support";
+
+/**
+ * The orders a runner the panel does not serve (too old or too new,
+ * runner-support.ts) is still given: what it is, and its update. Nothing
+ * else: it may not understand an order, or answer it as the panel expects.
+ */
+const FOR_UNSERVED = new Set<OrderType>(["node.version", "node.capacity", "node.update"]);
 
 /**
  * Orders waiting for a node, in the panel's memory.
@@ -153,6 +161,8 @@ export function sendOrder(
       // between has marked the node by now.
       if (!active || s.revoked.has(nodeId)) throw new OrderError("The node is not active", "NOT_ACTIVE");
       if (s.offline?.has(nodeId)) throw new OrderError("The node cannot be reached", "UNREACHABLE");
+      const notServed = FOR_UNSERVED.has(type) ? null : notServedMessage(nodeId);
+      if (notServed) throw new OrderError(notServed, "UNREACHABLE");
       const b = box(nodeId);
       if (b.pending.size >= MAX_PENDING) throw new OrderError("Too many orders wait for this node", "BUSY");
       const order: Omit<Order, "session"> = {

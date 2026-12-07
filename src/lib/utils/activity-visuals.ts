@@ -55,6 +55,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NODE_REVOKED: { Icon: ServerOff, className: "text-destructive" },
   NODE_CHANGED: { Icon: ServerCog, className: "text-warning" },
   NODE_ENROLL_REFUSED: { Icon: ShieldAlert, className: "text-destructive" },
+  NODE_UPDATED: { Icon: ServerCog, className: "text-info" },
+  NODE_REMOVED: { Icon: ServerOff, className: "text-muted-foreground" },
   PANEL_MOVE_PREPARED: { Icon: Truck, className: "text-warning" },
   PANEL_MAINTENANCE_ENDED: { Icon: Wrench, className: "text-brand" },
   HOST_EMPTIED: { Icon: ArrowRightLeft, className: "text-info" },

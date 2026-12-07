@@ -2013,8 +2013,10 @@ export async function activeMoveCount(): Promise<number> {
  */
 export async function movesAwaitingConfirmation(): Promise<number> {
   await connectDB();
-  // A run of a node that was revoked since has nothing left there to remove.
-  const revoked = (await NodeModel.find({ state: "revoked" }).select("_id").lean()).map((n) => n._id.toString());
+  // A run of a node that was revoked (or removed) since has nothing left there to remove.
+  const revoked = (await NodeModel.find({ state: { $in: ["revoked", "removed"] } }).select("_id").lean()).map((n) =>
+    n._id.toString(),
+  );
   const [moves, runs] = await Promise.all([
     ServerMoveModel.countDocuments({
       $or: [{ state: "confirming" }, ...AWAITING.$or, { pending: { $ne: [] } }],

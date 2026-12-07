@@ -1,0 +1,167 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { AlertTriangle, Loader2, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { CopyableField } from "@/components/ui/copyable-field";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { useLocale } from "@/context/locale-context";
+
+interface Left {
+  servers: number;
+  backups: number;
+}
+
+interface Removed extends Left {
+  uninstall: string | null;
+  purge: string | null;
+}
+
+/**
+ * Removing a node: what is still on it, the choice to leave that data
+ * there, and once removed the commands that uninstall its runner.
+ */
+export function NodeRemoveDialog({
+  node,
+  onClose,
+}: {
+  node: { id: string; name: string } | null;
+  onClose: (changed: boolean) => void;
+}) {
+  const { t } = useLocale();
+  const [left, setLeft] = useState<Left | null>(null);
+  const [leaveData, setLeaveData] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [removed, setRemoved] = useState<Removed | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  const nodeId = node?.id;
+  useEffect(() => {
+    setLeft(null);
+    setLeaveData(false);
+    setRemoved(null);
+    setFailed(false);
+    if (!nodeId) return;
+    let live = true;
+    fetch(`/api/nodes/${nodeId}/remove`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        const body = (await res.json()) as Left;
+        if (live) setLeft(body);
+      })
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [nodeId]);
+
+  const close = () => onClose(!!removed);
+  const holds = !!left && (left.servers > 0 || left.backups > 0);
+
+  const remove = async () => {
+    if (!node) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/nodes/${node.id}/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leaveData }),
+      });
+      const body = (await res.json().catch(() => null)) as (Removed & { error?: string }) | null;
+      if (!res.ok || !body) throw new Error(body?.error ?? String(res.status));
+      toast.success(t("admin.nodes.removal.removedToast", { name: node.name }));
+      setRemoved(body);
+    } catch (err) {
+      toast.error(t("admin.nodes.errors.remove"), { description: err instanceof Error ? err.message : undefined });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={!!node} onOpenChange={(next) => !next && close()}>
+      <DialogContent>
+        {removed ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>{t("admin.nodes.removal.removedTitle", { name: node?.name ?? "" })}</DialogTitle>
+              <DialogDescription>{t("admin.nodes.removal.uninstallDesc")}</DialogDescription>
+            </DialogHeader>
+            {removed.uninstall && removed.purge ? (
+              <div className="space-y-3">
+                <CopyableField value={removed.uninstall} label={t("admin.nodes.removal.uninstall")} />
+                <CopyableField value={removed.purge} label={t("admin.nodes.removal.purge")} />
+                <p className="text-xs text-muted-foreground">{t("admin.nodes.removal.purgeHint")}</p>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">{t("admin.nodes.removal.noCommand")}</p>
+            )}
+            <DialogFooter>
+              <Button onClick={close}>{t("admin.nodes.close")}</Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>{t("admin.nodes.removal.title", { name: node?.name ?? "" })}</DialogTitle>
+              <DialogDescription>{t("admin.nodes.removal.desc")}</DialogDescription>
+            </DialogHeader>
+            {!left && !failed && (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {t("admin.nodes.removal.checking")}
+              </p>
+            )}
+            {failed && <p className="text-sm text-destructive">{t("admin.nodes.errors.load")}</p>}
+            {holds && (
+              <div className="space-y-3 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
+                <p className="flex items-start gap-2 text-foreground">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                  <span>
+                    {t("admin.nodes.removal.left", {
+                      servers: String(left?.servers ?? 0),
+                      backups: String(left?.backups ?? 0),
+                    })}
+                  </span>
+                </p>
+                <div className="flex items-start gap-2">
+                  <Checkbox
+                    id="node-remove-leave-data"
+                    checked={leaveData}
+                    onCheckedChange={(v) => setLeaveData(v === true)}
+                  />
+                  <Label htmlFor="node-remove-leave-data" className="text-sm font-normal leading-snug">
+                    {t("admin.nodes.removal.leaveData")}
+                  </Label>
+                </div>
+              </div>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={close}>
+                {t("admin.nodes.cancel")}
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={busy || !left || (holds && !leaveData)}
+                onClick={() => void remove()}
+              >
+                {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Trash2 className="mr-1 h-4 w-4" />}
+                {t("admin.nodes.removal.action")}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
