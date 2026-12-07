@@ -40,6 +40,9 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *   {"t":"progress","percent":40,"message":"Packing… (200 files)"}
  *   {"t":"result","result":{...}}        once, at the end, exit code 0
  *   {"t":"error","message":"..."}        once, at the end, exit code 1
+ *
+ * A create's result says the SHA-256 of the archive as it was written
+ * (`sha256`), which the panel keeps with the backup.
  */
 
 const IMPORT_FOLDER = "imports";
@@ -147,7 +150,7 @@ async function runCreate(dirs: Dirs, job: Extract<BackupJob, { type: "backup:cre
   const archive = path.join(destDir, job.filename);
 
   setProgress(5, "Building archive…");
-  const size = await packArchive(
+  const { size, sha256 } = await packArchive(
     from,
     archive,
     job.components,
@@ -155,7 +158,7 @@ async function runCreate(dirs: Dirs, job: Extract<BackupJob, { type: "backup:cre
       setProgress(Math.min(85, 5 + Math.floor(count / 20)), `Packing… (${count} files)`),
     ),
   );
-  return { type: "backup:create" as const, location: locationOf(dirs.backup, archive), size };
+  return { type: "backup:create" as const, location: locationOf(dirs.backup, archive), size, sha256 };
 }
 
 async function runRestore(dirs: Dirs, job: Extract<BackupJob, { type: "backup:restore" }>, folder: unknown) {

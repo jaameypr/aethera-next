@@ -10,7 +10,8 @@ import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.se
 import { issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
 import { hostFor, isLocalHost, LOCAL_HOST_ID, localBackupPath, recordPath, type BackupPlace } from "@/lib/hosts";
 import { HostError } from "@/host/errors";
-import { copyForRestore } from "@/lib/services/backup-copy";
+import { assertArchiveUnchanged, checksumOf, copyForRestore } from "@/lib/services/backup-copy";
+import { isSha256Hex } from "@/lib/utils/backup-checksum";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 import {
   assertContainerStopped,
@@ -87,6 +88,12 @@ export async function dispatchBackupJob(
 export interface JobOptions {
   /** Called once a restore's copy has ended (copied or not), or the job without one. */
   copyDone?: () => void;
+  /**
+   * For a restore: the checksum the backup's record keeps. The archive is
+   * checked against it before anything is unpacked (a copy as it is made).
+   * None for a record of before: nothing is checked.
+   */
+  sha256?: string;
 }
 
 async function runJob(
@@ -147,8 +154,11 @@ async function runJobOnce(
       // The first half of the way is the copy, the second the restore.
       let copy;
       try {
-        copy = await copyForRestore(from as BackupPlace, targetId, (percent) =>
-          progress({ percent: Math.floor(percent / 2), message: COPYING }),
+        copy = await copyForRestore(
+          from as BackupPlace,
+          targetId,
+          (percent) => progress({ percent: Math.floor(percent / 2), message: COPYING }),
+          options.sha256,
         );
       } finally {
         options.copyDone?.();
@@ -162,6 +172,14 @@ async function runJobOnce(
         await copy.remove();
       }
     } else {
+      if (type === "backup:restore") {
+        // The archive on the server's host, as that host hashes it: nothing
+        // is unpacked from one that is not the one that was made.
+        await assertArchiveUnchanged(
+          { ...(targetId ? { host: targetId } : {}), location: String(fields.location) },
+          options.sha256,
+        );
+      }
       restoreSent = type === "backup:restore";
       result = await host.backups.runJob({ type, ...fields } as BackupJob, { onProgress: progress });
     }
@@ -174,7 +192,8 @@ async function runJobOnce(
       // The restore may go on there, and the node holds the server back
       // until it has ended; so does the panel (backup-settle gives it free).
       leftToNode = restoreSent;
-      failure = restoreSent ? NODE_AWAY_RESTORING : NODE_AWAY_COPYING;
+      if (restoreSent) failure = NODE_AWAY_RESTORING;
+      else if (workerPayload.from) failure = NODE_AWAY_COPYING;
     }
     console.error(`[backup-runner] Job ${jobId} failed:`, failure);
     if (type === "backup:create" && !(await removePartialArchive(workerPayload)) && onNode) {
@@ -266,12 +285,19 @@ async function recordResult(jobId: string, type: AsyncJobType, result: BackupJob
     // Only the record this job was made for, on the host it ran on.
     const written = await BackupModel.updateOne(
       { _id: backupId, jobId, host: hostId ?? null },
-      { status: "completed", path: recordPath(hostId, result.location), size: sizeOf(result.size) },
+      {
+        status: "completed",
+        path: recordPath(hostId, result.location),
+        size: sizeOf(result.size),
+        // As the host hashed the archive while it wrote it; a host of before says none.
+        ...(isSha256Hex(result.sha256) ? { sha256: result.sha256 } : {}),
+      },
     );
     if (written.matchedCount !== 1) throw new Error("The backup this job was making is gone");
     jobResult = { backupId };
   } else if (result.type === "backup:import") {
     const storedFilename = sanitizeBackupFilename(result.storedFilename);
+    const sha256 = await checksumOf({ location: result.location });
     const backup = await BackupModel.create({
       serverId: new mongoose.Types.ObjectId("000000000000000000000000"),
       name: storedFilename.replace(/\.(tar\.gz|tgz|zip)$/i, ""),
@@ -279,6 +305,7 @@ async function recordResult(jobId: string, type: AsyncJobType, result: BackupJob
       path: localBackupPath(result.location),
       size: sizeOf(result.size),
       components: COMPONENTS.filter((c) => result.components?.includes(c)),
+      ...(sha256 ? { sha256 } : {}),
       status: "completed",
       strategy: "import",
       createdBy: new mongoose.Types.ObjectId(String(meta.actorId)),

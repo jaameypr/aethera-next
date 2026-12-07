@@ -415,7 +415,11 @@ export type BackupJob =
   | { type: "backup:import"; staged: string; filename: string };
 
 export type BackupJobResult =
-  | ({ type: "backup:create" } & BackupArchive)
+  /**
+   * `sha256`: SHA-256 (lowercase hex) of the archive's bytes as the job
+   * wrote them. A host of before says none.
+   */
+  | ({ type: "backup:create"; sha256?: string } & BackupArchive)
   | { type: "backup:restore" }
   | ({ type: "backup:import" } & ImportedArchive);
 

@@ -1440,6 +1440,7 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             restored: t("servers.create.backupRestored"),
             failed: t("servers.create.backupRestoreFailed"),
             unknown: t("servers.create.unknownError"),
+            archiveChanged: t("servers.backups.archiveChanged"),
           });
         }
 
@@ -1470,6 +1471,7 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             restored: t("servers.create.worldBackupRestored"),
             failed: t("servers.create.worldBackupRestoreFailed"),
             unknown: t("servers.create.unknownError"),
+            archiveChanged: t("servers.backups.archiveChanged"),
           });
         }
 

@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
 
 /**
  * A restore is a job: the panel answers when it is queued, and the job says
@@ -64,6 +65,8 @@ export interface RestoreToastText {
   restored: string;
   failed: string;
   unknown: string;
+  /** Said for a backup archive that is not the one that was made (the job says it in English). */
+  archiveChanged?: string;
 }
 
 /**
@@ -84,7 +87,8 @@ export async function restoreInToast(
       }
     });
     if (ended.status === "error") {
-      toast.error(`${text.failed}: ${ended.error || text.unknown}`, { id });
+      const reason = ended.error === ARCHIVE_CHANGED && text.archiveChanged ? text.archiveChanged : ended.error;
+      toast.error(`${text.failed}: ${reason || text.unknown}`, { id });
       return false;
     }
     toast.success(text.restored, { id });

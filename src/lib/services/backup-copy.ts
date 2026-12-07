@@ -1,9 +1,11 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { restoreCopyLocation } from "@/host/paths";
 import type { TransferFor } from "@/host/types";
 import { backupPlaces, hostFor, isLocalHost, readablePlace, type BackupPlace, type BackupRecordPlaces } from "@/lib/hosts";
 import { HttpError } from "@/lib/api/errors";
+import { ARCHIVE_CHANGED, ARCHIVE_CHANGED_CODE } from "@/lib/utils/backup-checksum";
 
 export const ONE_COPY_PER_USER =
   "You have a backup being copied for a restore already. Wait until it has been copied, then restore this one.";
@@ -92,15 +94,100 @@ export function readInOrder(stream: ReadableStream<Uint8Array>): {
   };
 }
 
+// ---------------------------------------------------------------------------
+// The checksum of an archive
+//
+// A backup's record keeps the SHA-256 of its archive as it was made. A node
+// could hand out an altered copy of its own archive: whatever passes through
+// the panel (a copy to another host, a download, a share) is hashed on the
+// way, and an archive is checked on its host before a restore unpacks it. A
+// record of before has no checksum, and nothing is checked for it.
+// ---------------------------------------------------------------------------
+
+/** What a copy, a download or a restore of an archive that is not the one that was made fails with. */
+export function archiveChanged(): HttpError {
+  return new HttpError(409, ARCHIVE_CHANGED, ARCHIVE_CHANGED_CODE);
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * An archive's bytes as `stream` gives them, checked against `sha256`, the
+ * checksum its record keeps: they are hashed as they pass, and the last
+ * piece is held back until the end. When the bytes are not those the archive
+ * was made of, the stream ends with ARCHIVE_CHANGED in place of that piece,
+ * so whoever takes them (a host, a browser, Paperview) never has the whole of
+ * it; `onChanged` hears it first. Without a checksum, the stream as it is.
+ */
+export function checkedArchive(
+  stream: ReadableStream<Uint8Array>,
+  sha256: string | null | undefined,
+  onChanged?: () => void,
+): ReadableStream<Uint8Array> {
+  if (!sha256) return stream;
+  const hash = createHash("sha256");
+  let held: Uint8Array | null = null;
+  return stream.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        hash.update(chunk);
+        if (held) controller.enqueue(held);
+        held = chunk;
+      },
+      flush(controller) {
+        if (hash.digest("hex") !== sha256) {
+          onChanged?.();
+          throw archiveChanged();
+        }
+        if (held) controller.enqueue(held);
+      },
+    }),
+  );
+}
+
+/**
+ * Refuses (ARCHIVE_CHANGED) the archive at `place` when its bytes, as its
+ * host hashes them, are not those its record's checksum was made of: asked
+ * before a restore unpacks it there. Without a checksum, nothing to compare.
+ */
+export async function assertArchiveUnchanged(place: BackupPlace, sha256: string | null | undefined): Promise<void> {
+  if (!sha256) return;
+  const sum = await hostFor(place).transfer.checksumArchive(place.location);
+  if (sum.sha256 !== sha256) throw archiveChanged();
+}
+
+/**
+ * The SHA-256 of the archive at `place` as its host hashes it, for a record
+ * of an archive that was made without one being said (by the async-backups
+ * module, by an import, in the panel's own process). Undefined, and logged,
+ * when it cannot be had: the backup is kept without one.
+ */
+export async function checksumOf(place: BackupPlace): Promise<string | undefined> {
+  try {
+    return (await hostFor(place).transfer.checksumArchive(place.location)).sha256;
+  } catch (err) {
+    console.warn(
+      `[backups] Could not work out the checksum of the archive ${place.location}; the backup is kept without one:`,
+      messageOf(err),
+    );
+    return undefined;
+  }
+}
+
 /**
  * Copies the archive at `from` to the host `to` (none: the panel's machine),
  * saying how much of it is there in percent. Resolves with where the copy is
- * and how to remove it; nothing is left behind when it fails.
+ * and how to remove it; nothing is left behind when it fails. With `sha256`
+ * (the checksum the backup's record keeps), the bytes are checked as they
+ * pass: a copy of other bytes fails (ARCHIVE_CHANGED) and is not kept.
  */
 export async function copyForRestore(
   from: BackupPlace,
   to: string | null | undefined,
   onPercent?: (percent: number) => void,
+  sha256?: string | null,
 ): Promise<{ location: string; remove(): Promise<void> }> {
   const source = hostFor(from);
   const target = hostFor({ host: to });
@@ -136,12 +223,16 @@ export async function copyForRestore(
     });
   };
 
+  let changed = false;
+  const checked = checkedArchive(counted, sha256, () => (changed = true));
+
   try {
-    await target.backups.receive(location, counted, { size: opened.size, by: PANEL_WORK });
+    await target.backups.receive(location, checked, { size: opened.size, by: PANEL_WORK });
   } catch (err) {
-    await counted.cancel().catch(() => {});
+    await checked.cancel().catch(() => {});
     await remove();
-    throw err;
+    // The host that took the bytes says it in words of its own.
+    throw changed ? archiveChanged() : err;
   }
   return { location, remove };
 }

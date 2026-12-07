@@ -26,6 +26,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ImportBackupDialog } from "@/components/backups/import-backup-dialog";
+import { backupReason } from "@/components/backups/backup-reason";
 import { useLocale } from "@/context/locale-context";
 import {
   BackupHostLabel,
@@ -115,7 +116,7 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
         ? `/api/backups/${backupId}/share?force=true`
         : `/api/backups/${backupId}/share`;
       const res = await fetch(url, { method: "POST" });
-      if (!res.ok) throw new Error((await res.json()).error);
+      if (!res.ok) throw new Error(backupReason((await res.json()).error ?? "", t));
       const data = await res.json();
 
       setBackups((prev) =>

@@ -1350,6 +1350,7 @@ export const en = {
       downloadFailed: "Could not download the backup",
       nodeAway: "Node {name} cannot be reached. The backup stays listed; its actions come back when the node connects again.",
       nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
+      archiveChanged: "The backup archive is not the one that was made: its checksum differs",
     },
     files: {
       loading: "Loading files…",

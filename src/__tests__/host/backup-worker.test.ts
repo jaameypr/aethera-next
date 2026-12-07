@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -180,6 +181,8 @@ describe("the worker creating a backup", () => {
       type: "backup:create",
       location: `${s.server.id}/first.tar.gz`,
       size: (await stat(archive)).size,
+      // Of the bytes as they were written.
+      sha256: createHash("sha256").update(await readFile(archive)).digest("hex"),
     });
     expect(await readTarGz(archive)).toEqual({
       "world/level.dat": "level",

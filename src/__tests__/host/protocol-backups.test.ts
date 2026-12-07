@@ -143,6 +143,28 @@ describe("the result of a backup job on a runner", () => {
   ])("is refused when it is %s", (_what, value) => {
     expect(() => parseBackupJobResult(value)).toThrow();
   });
+
+  it("carries the SHA-256 of the archive a create made, where the runner says it", () => {
+    const made = { type: "backup:create", location: `${SERVER}/a.tar.gz`, size: 3, sha256: "0a".repeat(32) };
+    expect(parseBackupJobResult(made)).toEqual(made);
+    expect(ORDER_RESULTS["backups.runJob"](made)).toEqual(made);
+  });
+
+  it.each([
+    ["in capitals", "0A".repeat(32)],
+    ["too short", "0a".repeat(31)],
+    ["too long", "0a".repeat(33)],
+    ["not hex", "zz".repeat(32)],
+    ["a number", 7],
+    ["null", null],
+    ["empty", ""],
+  ])("is refused with a SHA-256 %s", (_what, sha256) => {
+    expect(() => parseBackupJobResult({ type: "backup:create", location: `${SERVER}/a.tar.gz`, size: 3, sha256 })).toThrow();
+  });
+
+  it("takes no SHA-256 with a restore", () => {
+    expect(() => parseBackupJobResult({ type: "backup:restore", sha256: "0a".repeat(32) })).toThrow();
+  });
 });
 
 describe("the backup jobs a runner says it has under way", () => {

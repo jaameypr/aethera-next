@@ -55,6 +55,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ImportBackupDialog } from "@/components/backups/import-backup-dialog";
 import { RestoreBackupDialog } from "@/components/backups/restore-backup-dialog";
+import { backupReason } from "@/components/backups/backup-reason";
 import {
   BackupHostLabel,
   BackupNodeNote,
@@ -312,7 +313,7 @@ export function ServerBackupsTab({
         ? `/api/backups/${backupId}/share?force=true`
         : `/api/backups/${backupId}/share`;
       const res = await fetch(url, { method: "POST" });
-      if (!res.ok) throw new Error((await res.json()).error);
+      if (!res.ok) throw new Error(backupReason((await res.json()).error ?? "", t));
       const data = await res.json();
       toast.success(force ? t("servers.backups.reshared") : t("servers.backups.shareCreated"));
       fetchBackups();

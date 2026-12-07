@@ -1,4 +1,5 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
+import { SHA256_HEX } from "@/lib/utils/backup-checksum";
 
 export type BackupComponent = "world" | "config" | "mods" | "plugins" | "datapacks";
 export type BackupStatus = "pending" | "in_progress" | "completed" | "failed";
@@ -33,6 +34,13 @@ export interface IBackup extends Document {
    * removes every one (lib/hosts, backupPlaces). Nothing writes it yet.
    */
   copies?: BackupCopy[];
+  /**
+   * SHA-256 (64 lowercase hex) of the archive as it was made or imported.
+   * Every copy to another host, every download and every restore checks the
+   * archive's bytes against it. A record of before has none, and nothing is
+   * checked for it.
+   */
+  sha256?: string;
   jobId?: string;
   shareUrl?: string;
   shareId?: string;
@@ -84,6 +92,7 @@ const BackupSchema = new Schema<IBackup>({
     // A record without copies has no field at all, as before.
     default: undefined,
   },
+  sha256: { type: String, match: SHA256_HEX },
   jobId: { type: String },
   shareUrl: { type: String },
   shareId: { type: String },
