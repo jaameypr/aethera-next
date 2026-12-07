@@ -62,6 +62,24 @@ export { ProtocolError };
 // Numbers both sides keep to
 // ---------------------------------------------------------------------------
 
+/**
+ * What runner and panel speak, as one number: raised whenever an order, an
+ * answer or a message changes so that the other side must know of it. A
+ * runner says its own when it opens a session; one that says none is from
+ * before there was a number, protocol 1.
+ */
+export const PROTOCOL = 2;
+/**
+ * The oldest protocol a panel serves. A panel serves runners of its own
+ * version and the one before (design 6.13): a release that changes the
+ * protocol keeps the one of the release before here, unless that runner
+ * cannot do what the panel asks of every node (then it is "too old", and
+ * shown with the way out: update it, or revoke the node).
+ */
+export const PROTOCOL_MIN = 2;
+/** The protocol of a runner that names none: every runner before PROTOCOL 2. */
+export const PROTOCOL_UNNAMED = 1;
+
 /** A session lives this long unless the runner opens a new one. */
 export const SESSION_TTL_MS = 5 * 60_000;
 /** The runner opens a new session this often. */
@@ -228,6 +246,14 @@ export const ORDER_TYPES = [
    */
   "node.announce",
   /**
+   * The runner replaces itself with the image the panel names (design 6.13):
+   * `{ image }`, the panel's runner image pinned by digest, of the same
+   * repository as the runner's own. It pulls it and starts a helper from it
+   * that replaces the runner's container; the servers' containers are not
+   * touched. Answers once the helper started, or that it runs that image.
+   */
+  "node.update",
+  /**
    * A server's folder on its way to another node (a move): marked for the
    * move and listed on the first, sent from one and received on the other as
    * a transfer each, put in place there, and set aside on the first. A move
@@ -295,6 +321,8 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
   switch (type) {
     case "containers.deploy":
     case "containers.pullImage":
+    // The new runner image is pulled before the answer.
+    case "node.update":
       return 20 * MINUTE;
     case "containers.stop":
       return (seconds(a.timeoutSeconds) + 60) * 1000;
@@ -616,17 +644,32 @@ export interface SessionRequest {
   /** The runner's signature over statement("session", node id, nonce, challenge, generation). */
   signature: string;
   runnerVersion: string;
+  /** What the runner speaks; PROTOCOL_UNNAMED when it names none (a runner from before). */
+  protocol: number;
 }
 
 export function parseSessionRequest(body: unknown): SessionRequest {
-  const o = object(body, ["nodeId", "nonce", "challenge", "signature", "runnerVersion"]);
+  const o = object(body, ["nodeId", "nonce", "challenge", "signature", "runnerVersion"], ["protocol"]);
   return {
     nodeId: nodeId(o.nodeId),
     nonce: bytesOf(o.nonce, 32, "a nonce"),
     challenge: bytesOf(o.challenge, 48, "a challenge"),
     signature: bytesOf(o.signature, 64, "a signature"),
     runnerVersion: version(o.runnerVersion),
+    protocol: o.protocol === undefined ? PROTOCOL_UNNAMED : protocolOf(o.protocol),
   };
+}
+
+function protocolOf(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > 1000) fail("Not a protocol");
+  return value as number;
+}
+
+/** A runner image as the runner says it runs: a reference pinned by digest. */
+const RUNNER_IMAGE = /^[a-z0-9][a-z0-9._:/-]{0,255}@sha256:[a-f0-9]{64}$/;
+
+export function isPinnedImage(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 400 && RUNNER_IMAGE.test(value);
 }
 
 export interface Answer {
@@ -683,9 +726,42 @@ export function parseCapacity(value: unknown): HostCapacity {
   };
 }
 
-export function parseVersion(value: unknown): { version: string } {
-  const o = object(value, ["version"]);
-  return { version: version(o.version) };
+/**
+ * What a runner says of itself: its version, the protocol it speaks (none
+ * from a runner before PROTOCOL 2) and the image its container runs, pinned
+ * by digest (none when it cannot tell, such as outside a container).
+ */
+export interface RunnerVersion {
+  version: string;
+  /** None from a runner before PROTOCOL 2 (PROTOCOL_UNNAMED). */
+  protocol?: number;
+  image?: string;
+  /** Its last update failed, and why (the helper went back to the runner before). */
+  updateFailed?: { image: string; error: string };
+}
+
+export function parseVersion(value: unknown): RunnerVersion {
+  const o = object(value, ["version"], ["protocol", "image", "updateFailed"]);
+  const said: RunnerVersion = { version: version(o.version) };
+  if (o.protocol !== undefined) said.protocol = protocolOf(o.protocol);
+  if (o.image !== undefined && o.image !== null) {
+    if (!isPinnedImage(o.image)) fail("Not a pinned image");
+    said.image = o.image;
+  }
+  if (o.updateFailed !== undefined) {
+    const f = object(o.updateFailed, ["image", "error"]);
+    if (!isPinnedImage(f.image)) fail("Not a pinned image");
+    if (typeof f.error !== "string" || f.error.length > 300) fail("Not an error");
+    said.updateFailed = { image: f.image, error: printable(f.error) };
+  }
+  return said;
+}
+
+/** What a runner answers to `node.update`: nothing to do, or a helper started that replaces it. */
+export function parseUpdateStarted(value: unknown): { state: "current" | "updating" } {
+  const o = object(value, ["state"]);
+  if (o.state !== "current" && o.state !== "updating") fail("Not an update state");
+  return { state: o.state };
 }
 
 /** What an order of each type answers, checked. */
@@ -738,6 +814,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.receive": parseBackupArchive,
   "backups.runJob": parseBackupJobResult,
   "node.announce": nothing,
+  "node.update": parseUpdateStarted,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,

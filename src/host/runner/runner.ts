@@ -9,6 +9,7 @@ import {
   LONG_POLL_HOLD_MS,
   ORDER_HEADER,
   READ_TIMEOUT_MS,
+  PROTOCOL,
   RUNNER_ROUTES,
   SESSION_RENEW_MS,
   STREAM_ALIVE_EVERY_MS,
@@ -27,6 +28,7 @@ import {
 import { Autonomy } from "./autonomy";
 import { PanelClient, PanelError } from "./client";
 import { EventReporter } from "./events";
+import type { UpdaterApi } from "./handlers";
 import { OrderHandler } from "./orders";
 import { RunnerStreams } from "./streams";
 import { RunnerTransfers, type TransferTiming } from "./transfer";
@@ -68,6 +70,8 @@ export interface Timing {
   answerBusyMs: number;
   /** Attempts at the panel's address that failed in a row before its other addresses are tried. */
   switchAfterFailures: number;
+  /** How long a runner that is stopped waits for the orders it is carrying out (a pull may hang). */
+  stopWaitMs: number;
 }
 
 const DEFAULT_TIMING: Timing = {
@@ -85,6 +89,7 @@ const DEFAULT_TIMING: Timing = {
   reportEveryMs: 60_000,
   answerBusyMs: 1_000,
   switchAfterFailures: 3,
+  stopWaitMs: 10_000,
 };
 
 /** How often an answer is sent again while the panel has no room for it: about half a minute. */
@@ -210,8 +215,15 @@ export async function runRunner(options: {
   log?: (line: string) => void;
   /** The kernel's boot id (see autonomy.ts); a test passes its own. */
   bootId?: () => Promise<string | null>;
+  /** Its own image and its update (self-update.ts): none outside a container, nor in a test. */
+  updater?: UpdaterApi;
+  /** Called once the panel took a session: the new runner of an update says it is up (self-update.ts). */
+  onSession?: () => Promise<void>;
 }): Promise<void> {
   const t = { ...DEFAULT_TIMING, ...options.timing };
+  const onSession = options.onSession;
+  /** What a session set off that writes to the state folder: waited for when the runner stops. */
+  let afterSessions: Promise<unknown> = Promise.resolve();
   const signal = options.signal ?? new AbortController().signal;
   const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`));
 
@@ -239,7 +251,7 @@ export async function runRunner(options: {
   });
   // After a boot of the node, the servers on the list are started, whether
   // the panel can be reached or not; the panel hears of it at the next connection.
-  void autonomy.bootStart().catch((err) => log(`Going through the list after the boot failed: ${message(err)}`));
+  const booting = autonomy.bootStart().catch((err) => log(`Going through the list after the boot failed: ${message(err)}`));
   // The sessions of the connection now: an order handed to one of them is taken.
   let held: string[] = [];
   const handler = new OrderHandler({
@@ -252,6 +264,7 @@ export async function runRunner(options: {
     autonomy,
     jobs,
     transfers: new RunnerTransfers(client, { ...options.transferTiming, signal }),
+    updater: options.updater,
     log,
   });
   let mode: "stream" | "poll" = "stream";
@@ -260,6 +273,19 @@ export async function runRunner(options: {
    * againstAddress). At `switchAfterFailures` its other addresses are tried.
    */
   let failed = 0;
+  /** The panel's protocol as last said in the log: said again only when it changes. */
+  let panelProtocol: unknown = PROTOCOL;
+  /** A panel that speaks another protocol serves this runner or not; the panel shows which, the log says why. */
+  function notePanelProtocol(said: unknown): void {
+    if (said === undefined || said === panelProtocol) return;
+    panelProtocol = said;
+    if (!Number.isSafeInteger(said)) return;
+    log(
+      (said as number) < PROTOCOL
+        ? `The panel speaks protocol ${String(said)}, this runner ${PROTOCOL}: update the panel, it gives this runner no work until then.`
+        : `The panel speaks protocol ${String(said)}, this runner ${PROTOCOL}: the panel asks for an update of this runner.`,
+    );
+  }
 
   /**
    * A session for this node, from a challenge the pinned key signed for this
@@ -320,12 +346,19 @@ export async function runRunner(options: {
         challenge: c.challenge,
         signature: signBytes(privateKeyPem!, statement("session", store.state.nodeId, nonce, c.challenge, generation)),
         runnerVersion: RUNNER_VERSION,
+        // Never another field here: a newer runner must reach an older panel to be told it is too new.
+        protocol: PROTOCOL,
       },
       { auth: renew, signal },
-    )) as { token?: unknown; expiresInMs?: unknown };
+    )) as { token?: unknown; expiresInMs?: unknown; protocol?: unknown };
     const lasts = s.expiresInMs;
     if (typeof s.token !== "string" || !Number.isSafeInteger(lasts) || (lasts as number) < 1 || (lasts as number) > 3600_000) {
       throw new Error("The panel's session is not well-formed");
+    }
+    notePanelProtocol(s.protocol);
+    if (onSession) {
+      const said = onSession().catch((err: unknown) => log(`Saying the update is done failed: ${message(err)}`));
+      afterSessions = afterSessions.then(() => said);
     }
     // Counted from when the runner asked, so it never outlasts the panel's.
     return { id: nonce, token: s.token, deadline: asked + (lasts as number), generation };
@@ -682,4 +715,10 @@ export async function runRunner(options: {
       await sleep(pause, signal);
     }
   }
+  // Stopped: what it began is done before it returns, so nothing writes to
+  // its state folder after (a test removes the folder then).
+  await handler.idle(t.stopWaitMs);
+  await Promise.allSettled([booting, afterSessions]);
+  await store.settled();
+  await autonomy.settled();
 }

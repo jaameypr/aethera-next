@@ -361,8 +361,9 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const r of running.splice(0)) {
     r.stop.abort();
-    await new Promise((res) => setTimeout(res, 30));
-    await rm(r.stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    // Once it returned, nothing of it writes there any more.
+    await r.done?.catch(() => {});
+    await rm(r.stateDir, { recursive: true, force: true });
   }
   presence.forgetAll();
   outbox.dropAll();

@@ -121,6 +121,8 @@ afterAll(async () => {
 
 let stateDir: string;
 let stop: AbortController;
+/** The runners a test started: each resolves once it stopped and left nothing behind. */
+let running: Promise<void>[] = [];
 let logs: string[];
 
 beforeEach(async () => {
@@ -135,11 +137,26 @@ beforeEach(async () => {
   stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-move-"));
   stop = new AbortController();
   logs = [];
+  running = [];
 });
 
-afterEach(async () => {
+/** Stops the runners and waits until they are done: nothing of theirs writes to the state folder after. */
+async function stopRunners(): Promise<void> {
   stop.abort();
-  await new Promise((r) => setTimeout(r, 50));
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const hung = new Promise<never>((_, reject) => {
+    late = setTimeout(() => reject(new Error("A runner did not stop")), 15_000);
+  });
+  try {
+    await Promise.race([Promise.allSettled(running), hung]);
+  } finally {
+    clearTimeout(late);
+  }
+  running = [];
+}
+
+afterEach(async () => {
+  await stopRunners();
   presence.forgetAll();
   outbox.dropAll();
   await setGeneration(1);
@@ -164,7 +181,7 @@ async function enrolled(name = "node-a") {
 }
 
 function start() {
-  void runner.runRunner({
+  const run = runner.runRunner({
     stateDir,
     host,
     fetch: routedFetch,
@@ -172,6 +189,8 @@ function start() {
     timing: TIMING,
     log: (line) => logs.push(line),
   });
+  running.push(run);
+  run.catch(() => {});
 }
 
 async function until<T>(check: () => Promise<T | undefined | false> | T | undefined | false, ms = 8_000): Promise<T> {
@@ -474,8 +493,7 @@ describe("an address the node was pointed to (point.json)", () => {
     await expect(version(nodeId)).resolves.toBeTruthy();
 
     // Started again: from its state, at the internal address.
-    stop.abort();
-    await new Promise((r) => setTimeout(r, 100));
+    await stopRunners();
     stop = new AbortController();
     logs = [];
     asked = [];

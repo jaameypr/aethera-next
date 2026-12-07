@@ -3,7 +3,7 @@ import { HostError, errorCode } from "../errors";
 import { checkAddonUpload } from "../guard";
 import { ADDON_MAX_BYTES, LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
 import { withoutHostPaths } from "../paths";
-import { ANSWER_MAX_BYTES, isStreamId, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
+import { ANSWER_MAX_BYTES, isStreamId, PROTOCOL, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
 import { ADDONS_MAX, AETHERA_LABEL, FILE_TREE_MAX_NODES } from "../protocol/results";
 import type {
   BackupJob,
@@ -57,6 +57,13 @@ export interface RunnerTransfersApi {
   ): { stream: ReadableStream<Uint8Array>; done: Promise<unknown>; abort?: () => void };
   /** Sends `source` under `id`; resolves once the panel took all of it. */
   send(id: string, source: ReadableStream<Uint8Array>, options: { maxBytes: number; size?: number }): Promise<unknown>;
+}
+
+/** The runner's image and its update (self-update.ts). */
+export interface UpdaterApi {
+  selfImage(): Promise<string | null>;
+  update(image: string): Promise<{ state: "current" | "updating" }>;
+  lastFailure(): Promise<{ image: string; error: string } | null>;
 }
 
 export interface AutonomyApi {
@@ -232,6 +239,8 @@ export function createHandlers(ctx: {
   jobs?: RunningJobs;
   /** The runner's state: where an address the panel announces is kept (address.ts). */
   store?: StateStore;
+  /** Its own image, and replacing itself with another (self-update.ts); none outside a container. */
+  updater?: UpdaterApi;
   log?: (line: string) => void;
 }): Handlers {
   const { host } = ctx;
@@ -258,7 +267,22 @@ export function createHandlers(ctx: {
   return {
     "node.version": async (a) => {
       args(a, []);
-      return { version: RUNNER_VERSION };
+      const [image, failed] = await Promise.all([
+        ctx.updater?.selfImage().catch(() => null) ?? null,
+        ctx.updater?.lastFailure().catch(() => null) ?? null,
+      ]);
+      return {
+        version: RUNNER_VERSION,
+        protocol: PROTOCOL,
+        ...(image ? { image } : {}),
+        ...(failed ? { updateFailed: failed } : {}),
+      };
+    },
+    "node.update": async (a) => {
+      const o = args(a, ["image"]);
+      if (!ctx.updater) refuse("This runner cannot update itself: update it by hand (the install command with --update)");
+      if (typeof o.image !== "string") refuse("Not an image");
+      return ctx.updater.update(o.image);
     },
     "node.capacity": async (a) => {
       args(a, []);

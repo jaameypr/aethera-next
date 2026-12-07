@@ -75,10 +75,17 @@ describe.skipIf(!shell)("the install script, run", () => {
         'echo "docker $* TOKEN_ENV=${AETHERA_INSTALL_TOKEN:+set}" >> "$STUB_DIR/docker.log"',
         'case "$1" in',
         '  info) exit 0 ;;',
-        '  ps) printf "%b" "${STUB_PS:-}" ;;',
+        '  ps) case "$*" in *--filter*) printf "%b" "${STUB_SERVERS:-}" ;; *) printf "%b" "${STUB_PS:-}" ;; esac ;;',
         '  volume) [ -n "${STUB_VOLUME:-}" ] ;;',
-        '  inspect) echo "running 0" ;;',
-        '  run) case "$*" in *" enroll "*) echo "[aethera] Enrolled as node x."; echo "[aethera] Key fingerprint: SHA256:${STUB_FP:-AbC_d-9}" ;; esac ;;',
+        // The runner's container, when a test has one: its image, its settings, a helper under way.
+        '  inspect) case "$*" in',
+        '    *State.Running*) [ -n "${STUB_HELPER:-}" ] && echo true ;;',
+        '    *Config.Image*) [ -n "${STUB_RUNNER:-}" ] && echo "${STUB_RUNNER_IMAGE:-ghcr.io/jaameypr/aethera-runner@sha256:0000}" ;;',
+        '    *Config.Env*) [ -n "${STUB_RUNNER:-}" ] && printf "PATH=/bin\\nAETHERA_DATA_DIR=%s\\nAETHERA_BACKUP_DIR=%s\\n" "${STUB_DATA:-}" "${STUB_BACKUP:-}" ;;',
+        '    *-f*) echo "running 0" ;;',
+        '    *) [ -n "${STUB_RUNNER:-}" ] ;;',
+        '  esac ;;',
+        '  run) case "$*" in *" enroll "*) echo "[aethera] Enrolled as node x."; echo "[aethera] Key fingerprint: SHA256:${STUB_FP:-AbC_d-9}" ;; *" update-helper "*) exit "${STUB_HELPER_EXIT:-0}" ;; esac ;;',
         '  *) exit 0 ;;',
         "esac",
       ].join("\n"),
@@ -175,6 +182,110 @@ describe.skipIf(!shell)("the install script, run", () => {
       expect(parsed.out).toMatch(/runs the Aethera panel/);
     },
   );
+
+  describe("updating the runner (--update)", () => {
+    it("refuses without a runner, with an option of the install, and with --purge", () => {
+      for (const [args, env, message] of [
+        [["--update"], {}, /no runner on this machine to update/],
+        [["--update", "--token", TOKEN], { STUB_RUNNER: "1" }, /--token is for installing/],
+        [["--update", "--purge"], { STUB_RUNNER: "1" }, /--purge goes with --uninstall only/],
+        [["--update", "--uninstall"], { STUB_RUNNER: "1" }, /one of --update and --uninstall/],
+        [["--update"], { STUB_RUNNER: "1", STUB_HELPER: "1" }, /under way/],
+      ] as [string[], Record<string, string>, RegExp][]) {
+        const { status, out } = run(args, env);
+        expect(status).not.toBe(0);
+        expect(out).toMatch(message);
+        expect(log()).not.toMatch(/docker (pull|run)/);
+      }
+    });
+
+    it("pulls the panel's image and lets its helper replace the runner; no server is touched", () => {
+      const { status, out } = run(["--update"], { STUB_RUNNER: "1", STUB_SERVERS: "abc123\n" });
+      expect(out).toMatch(/servers keep running/);
+      expect(status).toBe(0);
+      const calls = log();
+      expect(calls).toContain(`docker pull ${IMAGE}`);
+      expect(calls).toMatch(
+        new RegExp(
+          `docker run --rm --name aethera-runner-update --label aethera.type=runner-update --network none ` +
+            `-v /var/run/docker.sock:/var/run/docker.sock -v aethera-runner:/var/lib/aethera-runner ` +
+            `${IMAGE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} update-helper --container aethera-runner --image `,
+        ),
+      );
+      expect(calls).not.toMatch(/docker (stop|rm -f abc123|volume rm)/);
+    });
+
+    it("does nothing when the runner runs that image already", () => {
+      const { status, out } = run(["--update"], { STUB_RUNNER: "1", STUB_RUNNER_IMAGE: `ghcr.io/jaameypr/aethera-runner@${IMAGE.split("@")[1]}` });
+      expect(status).toBe(0);
+      expect(out).toMatch(/runs .* already/);
+      expect(log()).not.toMatch(/docker (pull|run)/);
+    });
+
+    it("says the runner from before runs again when the helper failed", () => {
+      const { status, out } = run(["--update"], { STUB_RUNNER: "1", STUB_HELPER_EXIT: "1" });
+      expect(status).not.toBe(0);
+      expect(out).toMatch(/runner from before runs again/);
+    });
+  });
+
+  describe("removing the runner (--uninstall)", () => {
+    const folders = () => {
+      const data = path.join(dir, "node", "run");
+      const backup = path.join(dir, "node", "backup");
+      mkdirSync(data, { recursive: true });
+      mkdirSync(backup, { recursive: true });
+      writeFileSync(path.join(data, "world.dat"), "x");
+      return { data, backup, env: { STUB_RUNNER: "1", STUB_VOLUME: "1", STUB_DATA: data, STUB_BACKUP: backup, STUB_SERVERS: "abc123\ndef456\n" } };
+    };
+
+    it("asks first, and removes nothing when there is nobody to ask", () => {
+      const { data, env } = folders();
+      const { status, out } = run(["--uninstall"], env);
+      expect(status).not.toBe(0);
+      expect(out).toMatch(/nobody to ask/);
+      expect(log()).not.toMatch(/docker (rm|volume rm)/);
+      expect(existsSync(path.join(data, "world.dat"))).toBe(true);
+    });
+
+    it("removes the runner, its key and the servers' containers, and leaves their files", () => {
+      const { data, env } = folders();
+      const { status, out } = run(["--uninstall", "--yes"], env);
+      expect(status).toBe(0);
+      expect(out).toMatch(/files stay/);
+      const calls = log();
+      for (const removed of ["rm -f aethera-runner-update", "rm -f aethera-runner ", "rm -f aethera-runner-old", "rm -f abc123", "rm -f def456", "volume rm aethera-runner"]) {
+        expect(calls).toContain(`docker ${removed}`);
+      }
+      expect(existsSync(path.join(data, "world.dat"))).toBe(true);
+    });
+
+    it("deletes the data and the backup directory with --purge", () => {
+      const { data, backup, env } = folders();
+      const { status, out } = run(["--uninstall", "--purge", "--yes"], env);
+      expect(status).toBe(0);
+      expect(out).toMatch(/Deleted/);
+      expect(existsSync(data)).toBe(false);
+      expect(existsSync(backup)).toBe(false);
+    });
+
+    it("refuses --purge when the runner does not say its folders, or names a system folder", () => {
+      const missing = run(["--uninstall", "--purge", "--yes"], { STUB_RUNNER: "1", STUB_VOLUME: "1" });
+      expect(missing.status).not.toBe(0);
+      expect(missing.out).toMatch(/does not say its data and backup directories/);
+      const system = run(["--uninstall", "--purge", "--yes"], { STUB_RUNNER: "1", STUB_DATA: "/var/lib/docker", STUB_BACKUP: "/srv/b" });
+      expect(system.status).not.toBe(0);
+      expect(log()).not.toMatch(/docker (rm|volume rm)/);
+    });
+
+    it("refuses on the panel's own machine, whose servers are the panel's", () => {
+      const { env } = folders();
+      const { status, out } = run(["--uninstall", "--yes"], { ...env, STUB_PS: "aethera-app ghcr.io/jaameypr/aethera-next:1.3.0\n" });
+      expect(status).not.toBe(0);
+      expect(out).toMatch(/runs the Aethera panel/);
+      expect(log()).not.toMatch(/docker (rm|volume rm)/);
+    });
+  });
 
   it("ends with the node key's fingerprint, as the panel shows it", () => {
     const { status, out } = run(good());

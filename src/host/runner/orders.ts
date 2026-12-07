@@ -8,6 +8,7 @@ import {
   type Handlers,
   type RunnerStreamsApi,
   type RunnerTransfersApi,
+  type UpdaterApi,
 } from "./handlers";
 import type { StateStore } from "./state";
 
@@ -76,6 +77,7 @@ export class OrderHandler {
       autonomy?: AutonomyApi;
       transfers?: RunnerTransfersApi;
       jobs?: RunningJobs;
+      updater?: UpdaterApi;
       log?: (line: string) => void;
     },
   ) {
@@ -86,8 +88,30 @@ export class OrderHandler {
       transfers: ctx.transfers,
       jobs: ctx.jobs,
       store: ctx.store,
+      updater: ctx.updater,
       log: ctx.log,
     });
+  }
+
+  /**
+   * Resolves once no order is being carried out (the runner stops: nothing
+   * of it is left behind), or after `maxMs`: an order that hangs (a pull
+   * that never ends) is not waited for longer.
+   */
+  async idle(maxMs: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, maxMs);
+      timer.unref?.();
+    });
+    const done = (async () => {
+      while (this.running.size) await Promise.allSettled([...this.running.values()]);
+    })();
+    try {
+      await Promise.race([done, late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** The answer to send, or null for an order that is not carried out. */

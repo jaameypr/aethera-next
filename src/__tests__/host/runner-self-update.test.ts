@@ -1,0 +1,385 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  confirmUpdate,
+  HELPER_NAME,
+  lastUpdateFailure,
+  nextRunnerConfig,
+  pinnedOf,
+  repositoryOf,
+  RunnerUpdater,
+  runUpdateHelper,
+  UPDATE_FILE,
+  UPDATE_OK_FILE,
+  UPDATE_RESULT_FILE,
+  type ContainerInfo,
+  type ImageInfo,
+  type UpdateDocker,
+} from "@/host/runner/self-update";
+
+const OLD_DIGEST = `sha256:${"1".repeat(64)}`;
+const NEW_DIGEST = `sha256:${"2".repeat(64)}`;
+const REPO = "ghcr.io/jaameypr/aethera-runner";
+const OLD_IMAGE = `${REPO}@${OLD_DIGEST}`;
+const NEW_IMAGE = `${REPO}@${NEW_DIGEST}`;
+const RUNNER_ID = "a1b2c3d4e5f6".padEnd(64, "0");
+const SERVER_ID = "fedcba987654".padEnd(64, "9");
+
+function runnerInfo(over: Partial<ContainerInfo> = {}): ContainerInfo {
+  return {
+    Id: RUNNER_ID,
+    Name: "/aethera-runner",
+    Image: "sha256:oldimageid",
+    Config: {
+      Image: OLD_IMAGE,
+      Hostname: RUNNER_ID.slice(0, 12),
+      Env: [
+        "PATH=/usr/local/bin:/usr/bin",
+        "NODE_VERSION=20.1.0",
+        "AETHERA_DATA_DIR=/srv/aethera",
+        "AETHERA_BACKUP_DIR=/srv/aethera-backups",
+        "AETHERA_ALLOWED_IMAGES=example/img",
+      ],
+      Cmd: ["run"],
+      Labels: { "aethera.type": "runner", "org.opencontainers.image.version": "1.2.0" },
+    },
+    HostConfig: {
+      Binds: [
+        "aethera-runner:/var/lib/aethera-runner",
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "/srv/aethera:/srv/aethera",
+      ],
+      RestartPolicy: { Name: "unless-stopped", MaximumRetryCount: 0 },
+      LogConfig: { Type: "json-file", Config: { "max-size": "10m", "max-file": "3" } },
+      NetworkMode: "aethera-net",
+      Privileged: false,
+      PortBindings: {},
+      ShmSize: 67108864,
+    },
+    NetworkSettings: {
+      Networks: {
+        "aethera-net": { Aliases: ["aethera-runner", RUNNER_ID.slice(0, 12)] },
+        "panel-net": { Aliases: ["runner", RUNNER_ID.slice(0, 12)] },
+      },
+    },
+    Mounts: [
+      { Type: "volume", Name: "aethera-runner", Source: "/var/lib/docker/volumes/aethera-runner/_data", Destination: "/var/lib/aethera-runner" },
+      { Type: "bind", Source: "/var/run/docker.sock", Destination: "/var/run/docker.sock" },
+      { Type: "bind", Source: "/srv/aethera", Destination: "/srv/aethera" },
+    ],
+    State: { Running: true },
+    ...over,
+  };
+}
+
+const oldImageInfo: ImageInfo = {
+  Id: "sha256:oldimageid",
+  RepoDigests: [OLD_IMAGE],
+  Config: {
+    Env: ["PATH=/usr/local/bin:/usr/bin", "NODE_VERSION=20.1.0"],
+    Labels: { "org.opencontainers.image.version": "1.2.0" },
+  },
+};
+
+/** A Docker of a few containers in memory, with every call written down. */
+class FakeDocker implements UpdateDocker {
+  containers = new Map<string, ContainerInfo>();
+  images = new Map<string, ImageInfo>();
+  calls: string[] = [];
+  created: Record<string, unknown>[] = [];
+  connected: { network: string; id: string; aliases: string[] }[] = [];
+  /** What happens when a container is started: the new runner says it is up, or dies. */
+  onStart: (id: string) => void | Promise<void> = () => {};
+  failPull = false;
+  next = 0;
+
+  find(ref: string): ContainerInfo | undefined {
+    for (const c of this.containers.values()) {
+      if (c.Id === ref || c.Name === `/${ref}` || (ref.length >= 12 && c.Id.startsWith(ref))) return c;
+    }
+    return undefined;
+  }
+  async inspect(ref: string) {
+    this.calls.push(`inspect ${ref}`);
+    const c = this.find(ref);
+    return c ? structuredClone(c) : null;
+  }
+  async imageInfo(ref: string) {
+    return this.images.get(ref) ?? null;
+  }
+  async pull(image: string) {
+    this.calls.push(`pull ${image}`);
+    if (this.failPull) throw new Error("pull failed");
+    this.images.set(image, { Id: "sha256:newimageid", RepoDigests: [image], Config: { Env: ["PATH=/usr/local/bin:/usr/bin", "NODE_VERSION=20.9.0"], Labels: {} } });
+  }
+  async create(options: Record<string, unknown>) {
+    const id = `${String(++this.next).padStart(12, "c")}`.padEnd(64, "e");
+    this.calls.push(`create ${String(options.name)}`);
+    this.created.push(options);
+    const net = options.NetworkingConfig as { EndpointsConfig?: Record<string, { Aliases?: string[] }> } | undefined;
+    this.containers.set(id, {
+      Id: id,
+      Name: `/${String(options.name)}`,
+      Image: "sha256:newimageid",
+      Config: { Image: String(options.Image), Env: options.Env as string[], Cmd: options.Cmd as string[], Labels: options.Labels as Record<string, string> },
+      HostConfig: options.HostConfig as ContainerInfo["HostConfig"],
+      NetworkSettings: { Networks: { ...(net?.EndpointsConfig ?? {}) } },
+      State: { Running: false },
+    });
+    return id;
+  }
+  async start(id: string) {
+    this.calls.push(`start ${this.find(id)?.Name ?? id}`);
+    const c = this.find(id)!;
+    c.State = { Running: true };
+    await this.onStart(c.Id);
+  }
+  async stop(id: string) {
+    this.calls.push(`stop ${this.find(id)?.Name ?? id}`);
+    this.find(id)!.State = { Running: false };
+  }
+  async rename(id: string, name: string) {
+    this.calls.push(`rename ${this.find(id)?.Name} ${name}`);
+    this.find(id)!.Name = `/${name}`;
+  }
+  async remove(id: string) {
+    const c = this.find(id);
+    this.calls.push(`remove ${c?.Name ?? id}`);
+    if (c) this.containers.delete(c.Id);
+  }
+  async connect(network: string, id: string, aliases: string[]) {
+    this.calls.push(`connect ${network}`);
+    this.connected.push({ network, id, aliases });
+  }
+}
+
+let dir: string;
+let docker: FakeDocker;
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "self-update-"));
+  docker = new FakeDocker();
+  docker.containers.set(RUNNER_ID, runnerInfo());
+  docker.containers.set(SERVER_ID, {
+    Id: SERVER_ID,
+    Name: "/mc-survival",
+    Image: "sha256:itzg",
+    Config: { Image: "itzg/minecraft-server:stable", Labels: { "aethera.type": "minecraft" } },
+    HostConfig: {},
+    State: { Running: true },
+  });
+  docker.images.set("sha256:oldimageid", oldImageInfo);
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe("the images a runner tells apart", () => {
+  it("reads the repository of a reference, with or without tag and digest", () => {
+    expect(repositoryOf(NEW_IMAGE)).toBe(REPO);
+    expect(repositoryOf(`${REPO}:1.3.0`)).toBe(REPO);
+    expect(repositoryOf(`${REPO}:1.3.0@${NEW_DIGEST}`)).toBe(REPO);
+    expect(repositoryOf("registry:5000/aethera-runner:1.3.0")).toBe("registry:5000/aethera-runner");
+    expect(repositoryOf("registry:5000/aethera-runner")).toBe("registry:5000/aethera-runner");
+  });
+
+  it("says the image it runs, pinned: the reference it was started with, or the digest of that repository", () => {
+    expect(pinnedOf(runnerInfo(), oldImageInfo)).toBe(OLD_IMAGE);
+    const tagged = runnerInfo({ Config: { ...runnerInfo().Config, Image: `${REPO}:1.2.0` } });
+    expect(pinnedOf(tagged, oldImageInfo)).toBe(OLD_IMAGE);
+    expect(pinnedOf(tagged, { ...oldImageInfo, RepoDigests: [`other/repo@${OLD_DIGEST}`] })).toBeNull();
+    expect(pinnedOf(tagged, null)).toBeNull();
+  });
+});
+
+describe("the new runner's container: the old one's, on the new image", () => {
+  it("keeps what was set for it and leaves out what came with the old image", () => {
+    const { create, connect } = nextRunnerConfig(runnerInfo(), oldImageInfo, NEW_IMAGE, "aethera-runner");
+    expect(create.name).toBe("aethera-runner");
+    expect(create.Image).toBe(NEW_IMAGE);
+    expect(create.Cmd).toEqual(["run"]);
+    expect(create.Env).toEqual([
+      "AETHERA_DATA_DIR=/srv/aethera",
+      "AETHERA_BACKUP_DIR=/srv/aethera-backups",
+      "AETHERA_ALLOWED_IMAGES=example/img",
+    ]);
+    expect(create.Labels).toEqual({ "aethera.type": "runner" });
+    const host = create.HostConfig as Record<string, unknown>;
+    expect(host.Binds).toEqual(runnerInfo().HostConfig.Binds);
+    expect(host.RestartPolicy).toEqual({ Name: "unless-stopped", MaximumRetryCount: 0 });
+    expect(host.LogConfig).toEqual(runnerInfo().HostConfig.LogConfig);
+    expect(host.NetworkMode).toBe("aethera-net");
+    // Not copied: a runner is never given more than the install command gives it.
+    expect(host).not.toHaveProperty("Privileged");
+    expect(host).not.toHaveProperty("PortBindings");
+    // Every network it was in, with its names there; not the old container's own id.
+    expect(create.NetworkingConfig).toEqual({ EndpointsConfig: { "aethera-net": { Aliases: ["aethera-runner"] } } });
+    expect(connect).toEqual([{ network: "panel-net", aliases: ["runner"] }]);
+  });
+
+  it("joins no network by name when it ran on the host's network", () => {
+    const hostNet = runnerInfo({
+      HostConfig: { ...runnerInfo().HostConfig, NetworkMode: "host" },
+      NetworkSettings: { Networks: { host: { Aliases: null } } },
+    });
+    const a = nextRunnerConfig(hostNet, oldImageInfo, NEW_IMAGE, "aethera-runner");
+    expect(a.create.NetworkingConfig).toBeUndefined();
+    expect(a.connect).toEqual([]);
+  });
+
+  it("starts on the default bridge, and joins again the network it was connected to later (the panel's own machine)", () => {
+    const panelMachine = runnerInfo({
+      HostConfig: { ...runnerInfo().HostConfig, NetworkMode: "bridge" },
+      NetworkSettings: {
+        Networks: { bridge: { Aliases: null }, "aethera-net": { Aliases: [RUNNER_ID.slice(0, 12), "aethera-runner"] } },
+      },
+    });
+    const b = nextRunnerConfig(panelMachine, oldImageInfo, NEW_IMAGE, "aethera-runner");
+    expect(b.create.NetworkingConfig).toBeUndefined();
+    expect((b.create.HostConfig as Record<string, unknown>).NetworkMode).toBe("bridge");
+    expect(b.connect).toEqual([{ network: "aethera-net", aliases: ["aethera-runner"] }]);
+  });
+});
+
+describe("the runner starts its update (the order node.update)", () => {
+  function updater() {
+    // The state folder as the runner sees it in its container (update() writes nothing there).
+    return new RunnerUpdater({ docker, stateDir: "/var/lib/aethera-runner", hostname: () => RUNNER_ID.slice(0, 12) });
+  }
+
+  it("says the image it runs, pinned by digest", async () => {
+    expect(await updater().selfImage()).toBe(OLD_IMAGE);
+  });
+
+  it("refuses an image not pinned by digest, or of another repository", async () => {
+    await expect(updater().update(`${REPO}:1.3.0`)).rejects.toThrow(/pinned/);
+    await expect(updater().update(`evil.example/aethera-runner@${NEW_DIGEST}`)).rejects.toThrow(/repository/);
+    expect(docker.calls.filter((c) => c.startsWith("pull"))).toEqual([]);
+  });
+
+  it("does nothing when it runs that image already", async () => {
+    expect(await updater().update(OLD_IMAGE)).toEqual({ state: "current" });
+    expect(docker.created).toEqual([]);
+  });
+
+  it("pulls the image and starts a helper from it that only sees Docker and the runner's state", async () => {
+    expect(await updater().update(NEW_IMAGE)).toEqual({ state: "updating" });
+    expect(docker.calls).toContain(`pull ${NEW_IMAGE}`);
+    const helper = docker.created[0];
+    expect(helper.name).toBe(HELPER_NAME);
+    expect(helper.Image).toBe(NEW_IMAGE);
+    expect(helper.Cmd).toEqual(["update-helper", "--container", RUNNER_ID, "--image", NEW_IMAGE]);
+    expect(helper.HostConfig).toMatchObject({
+      AutoRemove: true,
+      NetworkMode: "none",
+      Binds: ["aethera-runner:/var/lib/aethera-runner", "/var/run/docker.sock:/var/run/docker.sock"],
+    });
+    expect(docker.calls).toContain(`start /${HELPER_NAME}`);
+    // Nothing else is touched: not the runner, not a server.
+    expect(docker.calls.some((c) => c.startsWith("stop") || c.startsWith("remove") || c.startsWith("rename"))).toBe(false);
+  });
+
+  it("refuses while an update is under way", async () => {
+    await docker.create({ name: HELPER_NAME, Image: NEW_IMAGE });
+    docker.find(HELPER_NAME)!.State = { Running: true };
+    await expect(updater().update(NEW_IMAGE)).rejects.toThrow(/under way/);
+  });
+
+  it("refuses when it cannot find its own container", async () => {
+    docker.containers.delete(RUNNER_ID);
+    await expect(updater().update(NEW_IMAGE)).rejects.toThrow(/by hand/);
+  });
+});
+
+describe("the helper replaces the runner's container", () => {
+  /** The new runner opens a session: it confirms the update as runner.ts does. */
+  function newRunnerComesUp() {
+    docker.onStart = async (id) => {
+      const c = docker.find(id)!;
+      if (c.Name === "/aethera-runner" && c.Config.Image === NEW_IMAGE) await confirmUpdate(dir, NEW_IMAGE);
+    };
+  }
+
+  const run = () =>
+    runUpdateHelper({ docker, stateDir: dir, container: RUNNER_ID, image: NEW_IMAGE, startDelayMs: 0, waitMs: 2_000, pollMs: 10 });
+
+  it("starts the new runner under the old name, in the old networks, then removes the old one; no server is touched", async () => {
+    newRunnerComesUp();
+    expect(await run()).toBe(0);
+    const runner = docker.find("aethera-runner")!;
+    expect(runner.Config.Image).toBe(NEW_IMAGE);
+    expect(runner.Id).not.toBe(RUNNER_ID);
+    expect(docker.find(RUNNER_ID)).toBeUndefined();
+    expect(docker.connected).toEqual([{ network: "panel-net", id: runner.Id, aliases: ["runner"] }]);
+    expect(docker.calls.filter((c) => c.includes("mc-survival") || c.includes(SERVER_ID))).toEqual([]);
+    expect(docker.find(SERVER_ID)!.State).toEqual({ Running: true });
+    const result = JSON.parse(await readFile(path.join(dir, UPDATE_RESULT_FILE), "utf8"));
+    expect(result).toMatchObject({ to: NEW_IMAGE, ok: true });
+    expect(await lastUpdateFailure(dir)).toBeNull();
+    // The old one was out of the way before the new one took its name.
+    const order = docker.calls.filter((c) => /^(rename|stop|create|start|remove)/.test(c));
+    expect(order).toEqual([
+      "rename /aethera-runner aethera-runner-old",
+      "stop /aethera-runner-old",
+      "create aethera-runner",
+      "start /aethera-runner",
+      "remove /aethera-runner-old",
+    ]);
+  });
+
+  it("goes back to the old runner when the new one stops", async () => {
+    docker.onStart = (id) => {
+      const c = docker.find(id)!;
+      if (c.Config.Image === NEW_IMAGE) c.State = { Running: false, ExitCode: 1 };
+    };
+    expect(await run()).toBe(1);
+    const runner = docker.find("aethera-runner")!;
+    expect(runner.Id).toBe(RUNNER_ID);
+    expect(runner.State?.Running).toBe(true);
+    expect([...docker.containers.values()].filter((c) => c.Config.Image === NEW_IMAGE)).toEqual([]);
+    expect(await lastUpdateFailure(dir)).toEqual({ image: NEW_IMAGE, error: expect.stringMatching(/stopped/) });
+  });
+
+  it("goes back to the old runner when the new one never reaches the panel", async () => {
+    expect(await run()).toBe(1);
+    expect(docker.find("aethera-runner")!.Id).toBe(RUNNER_ID);
+    expect(docker.find(RUNNER_ID)!.State?.Running).toBe(true);
+    expect(await lastUpdateFailure(dir)).toEqual({ image: NEW_IMAGE, error: expect.stringMatching(/panel/) });
+  });
+
+  it("goes back to the old runner when the new container cannot be made", async () => {
+    docker.create = async () => {
+      throw new Error("no such image");
+    };
+    expect(await run()).toBe(1);
+    expect(docker.find("aethera-runner")!.Id).toBe(RUNNER_ID);
+    expect(docker.find(RUNNER_ID)!.State?.Running).toBe(true);
+  });
+
+  it("finds a runner an update stopped half-way under its old-name", async () => {
+    docker.find(RUNNER_ID)!.Name = "/aethera-runner-old";
+    docker.find(RUNNER_ID)!.State = { Running: false };
+    newRunnerComesUp();
+    const code = await runUpdateHelper({ docker, stateDir: dir, container: "aethera-runner", image: NEW_IMAGE, startDelayMs: 0, waitMs: 2_000, pollMs: 10 });
+    expect(code).toBe(0);
+    expect(docker.find("aethera-runner")!.Config.Image).toBe(NEW_IMAGE);
+  });
+});
+
+describe("a runner says it is up after an update", () => {
+  it("only the runner of the image the update is for", async () => {
+    await writeFile(path.join(dir, UPDATE_FILE), JSON.stringify({ nonce: "n".repeat(22), to: NEW_IMAGE, name: "aethera-runner" }));
+    await confirmUpdate(dir, OLD_IMAGE);
+    await expect(readFile(path.join(dir, UPDATE_OK_FILE), "utf8")).rejects.toThrow();
+    await confirmUpdate(dir, NEW_IMAGE);
+    expect(await readFile(path.join(dir, UPDATE_OK_FILE), "utf8")).toBe("n".repeat(22));
+  });
+
+  it("does nothing without an update under way", async () => {
+    await confirmUpdate(dir, NEW_IMAGE);
+    await expect(readFile(path.join(dir, UPDATE_OK_FILE), "utf8")).rejects.toThrow();
+  });
+});

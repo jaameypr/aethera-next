@@ -140,6 +140,14 @@ export class Autonomy {
     }
   }
 
+  /** Resolves once every change asked for so far is on disk (or failed). */
+  async settled(): Promise<void> {
+    for (let at = this.saving; ; at = this.saving) {
+      await at.catch(() => {});
+      if (at === this.saving) return;
+    }
+  }
+
   private save(): Promise<void> {
     const text = `${JSON.stringify(this.kept, null, 2)}\n`;
     const saved = this.saving.then(() => writeWhole(this.options.dir, FILE, text));
