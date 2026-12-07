@@ -11,6 +11,7 @@ import {
   type ContainerMetrics as LibraryMetrics,
 } from "@pruefertit/docker-orchestrator";
 import { lstat } from "node:fs/promises";
+import path from "node:path";
 import { CONTAINER_PREFIX_MC } from "../container-spec";
 import { followContainerLog } from "./log-follow";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
@@ -101,10 +102,22 @@ export function containerConfig(
   return config as unknown as ContainerConfig;
 }
 
+async function isThere(file: string): Promise<boolean> {
+  return lstat(file).then(
+    () => true,
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT" || err.code === "ENOTDIR") return false;
+      throw err;
+    },
+  );
+}
+
 /**
- * Refuses to start a server that has no folder here while a move set its
- * files aside here (".aethera-left-<move id>", marked for the server): the
- * start would make an empty folder, a new world over the one set aside.
+ * Refuses to start a server that has no folder here while its files may be
+ * elsewhere here: set aside by a move (".aethera-left-<move id>", marked for
+ * the server), or in a folder of the older naming that another server could
+ * claim as well. The start would make an empty folder, a new world beside
+ * the one that is there.
  */
 async function refuseOverSetAside(deps: LocalHostDeps, server: ServerRef): Promise<void> {
   const dir = await deps.storage.resolveServerDataPath(
@@ -112,16 +125,23 @@ async function refuseOverSetAside(deps: LocalHostDeps, server: ServerRef): Promi
     server.identifier,
     olderFolderCheck(deps, server),
   );
-  const there = await lstat(dir).then(
-    () => true,
-    (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT" || err.code === "ENOTDIR") return false;
-      throw err;
-    },
-  );
-  if (there) return;
+  if (await isThere(dir)) return;
   if (await setAsideByMove(deps.storage.getDataDir(), server)) {
     throw new HostError("REFUSED", "The server's files were set aside by a move; confirm the move or go back first");
+  }
+  // Which server the folder is, an admin says by giving it that server's name.
+  const rival = deps.olderFolderRival && (await isThere(path.join(deps.storage.getDataDir(), server.identifier)))
+    ? await deps.olderFolderRival(server)
+    : null;
+  if (rival) {
+    const folder = `${server.projectKey}-${server.identifier}`;
+    throw new HostError(
+      "REFUSED",
+      `The folder "${server.identifier}" of the older naming could be this server's or server ` +
+        `${rival.projectKey}/${rival.identifier}'s, so the server is not started (it would start with a new, ` +
+        `empty world). If the folder is this server's, rename it to "${folder}"; if it is not, make an empty ` +
+        "folder of that name.",
+    );
   }
 }
 

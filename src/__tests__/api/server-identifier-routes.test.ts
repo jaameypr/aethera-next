@@ -509,3 +509,43 @@ describe("servers that already share a name", () => {
     expect(await ServerModel.countDocuments({})).toBe(2);
   });
 });
+
+describe("a folder of the older naming that two servers could claim", () => {
+  it("keeps both servers from starting, and no new, empty world is made", async () => {
+    const old = await legacy("old", "smp");
+    // Another server of the older naming with the same identifier: the folder
+    // "smp" could be either's.
+    await legacy("q", "smp");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { getLocalHost } = await import("@/lib/hosts");
+
+    try {
+      await expect(
+        getLocalHost().containers.deploy({ id: old, projectKey: "old", identifier: "smp" }, { image: "x" } as never),
+      ).rejects.toMatchObject({
+        code: "REFUSED",
+        message: expect.stringMatching(/"smp" of the older naming could be this server's or server q\/smp's/),
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(await exists(path.join(run, "old-smp"))).toBe(false);
+    expect(await readdir(run)).toEqual(["smp"]);
+    expect(await world("smp")).toBe("world of q/smp");
+  });
+
+  it("lets the server start once an admin gave the folder its new name", async () => {
+    const old = await legacy("old", "smp");
+    await legacy("q", "smp");
+    const { rename } = await import("node:fs/promises");
+    await rename(path.join(run, "smp"), path.join(run, "old-smp"));
+    const { getLocalHost } = await import("@/lib/hosts");
+
+    // Past the folder: the stand-in for Docker here cannot deploy.
+    await expect(
+      getLocalHost().containers.deploy({ id: old, projectKey: "old", identifier: "smp" }, { image: "x" } as never),
+    ).rejects.not.toMatchObject({ code: "REFUSED" });
+    expect(await world("old-smp")).toBe("world of q/smp");
+  });
+});

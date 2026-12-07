@@ -49,6 +49,8 @@ export function getLocalHost(): Host {
     // the older naming. Loaded when asked: the rule needs the hosts too.
     olderFolder: async (server) =>
       (await import("@/lib/services/server-folders.service")).mayUseOlderFolder(server),
+    olderFolderRival: async (server) =>
+      (await import("@/lib/services/server-folders.service")).olderFolderRival(server),
   }));
 }
 

@@ -194,11 +194,40 @@ const CREATED_BEFORE_THE_CHANGE = {
  * Whether a server may use the folder of the older naming, `<identifier>`.
  * Only a stored server created before the naming changed can claim one, and
  * only when it is the one such server with that identifier on the host and
- * the folder is no server's current folder. Otherwise a warning names the
- * servers and the folder is left where it is.
+ * the folder is no server's current folder. When another server could claim
+ * it as well, a warning names both and the folder is left where it is; the
+ * server is not started then (see olderFolderRival).
  */
 export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
-  if (!mongoose.isValidObjectId(ref.id)) return false;
+  const claim = await olderFolderClaim(ref);
+  if (claim === "own" || claim === "none") return claim === "own";
+  console.warn(
+    `[server-folders] The folder "${ref.identifier}" of the older naming could belong to server ` +
+      `${ref.projectKey}/${ref.identifier} or to server ${claim.projectKey}/${claim.identifier}: ` +
+      "neither uses it, and it is left where it is",
+  );
+  return false;
+}
+
+/**
+ * The other server that could claim the server's folder of the older naming
+ * as well, when the server could claim it itself; otherwise null. Such a
+ * server is not started (see LocalHostDeps.olderFolderRival).
+ */
+export async function olderFolderRival(ref: ServerRef): Promise<{ projectKey: string; identifier: string } | null> {
+  const claim = await olderFolderClaim(ref);
+  return claim === "own" || claim === "none" ? null : claim;
+}
+
+/**
+ * Whose the folder of the older naming, `<identifier>`, may be: the
+ * server's own, none of its business (created after the change, or not a
+ * stored server), or another server's as well (that server).
+ */
+async function olderFolderClaim(
+  ref: ServerRef,
+): Promise<"own" | "none" | { projectKey: string; identifier: string }> {
+  if (!mongoose.isValidObjectId(ref.id)) return "none";
   await connectDB();
 
   const own = await ServerModel.findOne({
@@ -208,9 +237,9 @@ export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
   })
     .select("host createdAt")
     .lean<{ host?: string | null; createdAt?: Date | null }>();
-  if (!own) return false;
+  if (!own) return "none";
   // Created after the change: it never had such a folder.
-  if (own.createdAt && new Date(own.createdAt) >= OLDER_NAMING_UNTIL) return false;
+  if (own.createdAt && new Date(own.createdAt) >= OLDER_NAMING_UNTIL) return "none";
 
   const other = await ServerModel.findOne({
     _id: { $ne: new mongoose.Types.ObjectId(ref.id) },
@@ -224,15 +253,7 @@ export async function mayUseOlderFolder(ref: ServerRef): Promise<boolean> {
   })
     .select("projectKey identifier")
     .lean<{ projectKey: string; identifier: string }>();
-  if (other) {
-    console.warn(
-      `[server-folders] The folder "${ref.identifier}" of the older naming could belong to server ` +
-        `${ref.projectKey}/${ref.identifier} or to server ${other.projectKey}/${other.identifier}: ` +
-        "neither uses it, and it is left where it is",
-    );
-    return false;
-  }
-  return true;
+  return other ? { projectKey: other.projectKey, identifier: other.identifier } : "own";
 }
 
 /**

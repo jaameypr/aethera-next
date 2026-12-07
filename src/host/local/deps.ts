@@ -38,6 +38,13 @@ export interface LocalHostDeps {
    * folder.
    */
   olderFolder?: (server: ServerRef) => Promise<boolean>;
+  /**
+   * The other server that could claim the server's folder of the older
+   * naming as well, when the server could claim it itself; otherwise null.
+   * The host does not start a server whose folder that may be: the start
+   * would make a new, empty folder beside it. Left out, nothing is refused.
+   */
+  olderFolderRival?: (server: ServerRef) => Promise<{ projectKey: string; identifier: string } | null>;
 }
 
 /** The check the storage functions take, for one server. */
