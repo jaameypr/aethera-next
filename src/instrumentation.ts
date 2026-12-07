@@ -61,6 +61,16 @@ export async function register() {
       console.error("[instrumentation] reportSharedServerFolders failed:", error);
     }
 
+    // Each server's folder key (one folder name per host, kept by the
+    // database): filled in for the servers that do not share their name,
+    // left out for those that do. Renames nothing.
+    try {
+      const { assignFolderKeys } = await import("@/lib/services/server-folders.service");
+      await assignFolderKeys();
+    } catch (error) {
+      console.error("[instrumentation] assignFolderKeys failed:", error);
+    }
+
     try {
       const { startEventListener } = await import("@/lib/docker/event-listener");
       await startEventListener();

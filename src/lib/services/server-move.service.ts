@@ -34,7 +34,12 @@ import { isOnline, onNodeConnected } from "@/lib/nodes/presence";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { syncAutonomy } from "@/lib/nodes/alone";
 import { assertPortsFree } from "@/lib/services/port-check.service";
-import { assertMoveNamesFree, withServerNamesLock } from "@/lib/services/server-folders.service";
+import {
+  assertMoveNamesFree,
+  folderKeyOf,
+  isFolderKeyTaken,
+  withServerNamesLock,
+} from "@/lib/services/server-folders.service";
 import { resolveProjectRole, assertProjectAdmin } from "@/lib/services/project-access";
 import { checkPermission } from "@/lib/services/permission-check";
 import { logAction } from "@/lib/services/project.service";
@@ -285,6 +290,29 @@ function toHost(id: string, more: { set?: Record<string, unknown>; unset?: Recor
     ...(Object.keys(set).length ? { $set: set } : {}),
     ...(Object.keys(unset).length ? { $unset: unset } : {}),
   };
+}
+
+/**
+ * Puts the server's record (as `filter` finds it) on a host, with the folder
+ * key it has there. Should another server's record hold that key (the two
+ * shared the name before keys existed), the record goes there without one
+ * rather than not at all: a move, or going back, never fails on it, and the
+ * panel's start lists such pairs.
+ */
+async function serverToHost(
+  filter: Record<string, unknown>,
+  id: string,
+  move: Pick<IServerMove, "projectKey" | "identifier">,
+  more: { set?: Record<string, unknown>; unset?: Record<string, 1> } = {},
+) {
+  const folderKey = folderKeyOf({ projectKey: move.projectKey, identifier: move.identifier, host: id });
+  try {
+    return await ServerModel.updateOne(filter, toHost(id, { ...more, set: { ...more.set, folderKey } }));
+  } catch (err) {
+    if (!isFolderKeyTaken(err)) throw err;
+    console.warn(`[move] The folder key ${folderKey} is another server's: the server is put there without one`);
+    return ServerModel.updateOne(filter, toHost(id, { ...more, unset: { ...more.unset, folderKey: 1 } }));
+  }
 }
 
 function unreachable(err: unknown): boolean {
@@ -973,9 +1001,11 @@ async function stepSwitch(move: IServerMove): Promise<void> {
   }
   if (hostIdOf(server) === move.from) {
     // The one write everything else follows: from here on the server is on the target.
-    await ServerModel.updateOne(
+    await serverToHost(
       { _id: move.serverId, "move.id": move._id, ...onHost(move.from) },
-      toHost(move.to, { ...(move.port ? { set: { port: move.port } } : {}), unset: { nodeReports: 1 } }),
+      move.to,
+      move,
+      { ...(move.port ? { set: { port: move.port } } : {}), unset: { nodeReports: 1 } },
     );
     if (!(await switched(move))) throw moveFailure("The server's record could not be switched", "MOVE_SWITCH_FAILED");
   }
@@ -1309,13 +1339,10 @@ async function finishReturn(move: IServerMove): Promise<void> {
   }
 
   // The record back: the server, then each archive.
-  await ServerModel.updateOne(
-    { _id: move.serverId, "move.id": move._id, ...onHost(move.to) },
-    toHost(move.from, {
-      set: { status: "stopped", ...(move.previousPort ? { port: move.previousPort } : {}) },
-      unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1 },
-    }),
-  );
+  await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.to) }, move.from, move, {
+    set: { status: "stopped", ...(move.previousPort ? { port: move.previousPort } : {}) },
+    unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1 },
+  });
   await switchBackups(move, "back");
 
   // The target's folder: once in place it is set aside there for the
@@ -1491,13 +1518,10 @@ async function revertStep(move: IServerMove): Promise<void> {
       return;
     }
     case "revertSwitching":
-      await ServerModel.updateOne(
-        { _id: move.serverId, "move.id": move._id, ...onHost(move.to) },
-        toHost(move.from, {
-          ...(move.previousPort ? { set: { port: move.previousPort } } : {}),
-          unset: { nodeReports: 1 },
-        }),
-      );
+      await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.to) }, move.from, move, {
+        ...(move.previousPort ? { set: { port: move.previousPort } } : {}),
+        unset: { nodeReports: 1 },
+      });
       await switchBackups(move, "back");
       await save(move, { step: "revertRestoring" });
       return;
@@ -1716,9 +1740,11 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
         .transfer.setAside(id, taken.sourceFolder)
         .catch((err) => console.warn(`[move] ${id}: the source's folder could not be set aside again:`, messageOf(err)));
     }
-    await ServerModel.updateOne(
+    await serverToHost(
       { _id: taken.serverId, "move.id": taken._id, ...onHost(taken.from) },
-      toHost(taken.to, { ...(taken.port ? { set: { port: taken.port } } : {}), unset: { nodeReports: 1 } }),
+      taken.to,
+      taken,
+      { ...(taken.port ? { set: { port: taken.port } } : {}), unset: { nodeReports: 1 } },
     );
     await switchBackups(taken, "forward");
     // The move stands: why going back failed is no reason shown for it (the audit keeps it).

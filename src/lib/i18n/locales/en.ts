@@ -134,6 +134,10 @@ export const en = {
         restored: "In maintenance: the report of the restore waits to be checked.",
         resumed: "In maintenance: the panel was started again after a move.",
       },
+      sharedFolders: "Servers that share a folder name",
+      sharedFoldersDesc:
+        "These servers of one host have the same folder name, from before the panel refused that. Nothing was renamed. Move or delete all but one of each; from its next start the panel keeps that name unique.",
+      sharedFoldersOn: "on {host}",
     },
     users: {
       title: "Users",

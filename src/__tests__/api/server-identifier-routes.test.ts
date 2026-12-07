@@ -485,8 +485,10 @@ describe("the warning at the panel's start", () => {
 describe("servers that already share a name", () => {
   it("are left as they are, and named in a warning at the panel's start", async () => {
     await existing("a", "b-c");
+    // A record from before the rule has no folder key (the database refuses a second one).
+    const { folderKey: _key, ...first } = (await ServerModel.collection.findOne({ projectKey: "a" }))!;
     await ServerModel.collection.insertOne({
-      ...(await ServerModel.collection.findOne({ projectKey: "a" }))!,
+      ...first,
       _id: new mongoose.Types.ObjectId(),
       projectKey: "a-b",
       identifier: "c",

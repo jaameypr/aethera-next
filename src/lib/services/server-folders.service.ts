@@ -44,6 +44,21 @@ export function normaliseIdentifier(value: unknown): string {
 const folderOf = (server: { projectKey: string; identifier: string }) =>
   `${server.projectKey}-${server.identifier}`;
 
+/**
+ * A server's folder on its host as one text, `<host>:<folder name>`, with
+ * "local" for the panel's machine. The database keeps it unique (the index
+ * on `folderKey`): no two servers of a host have one folder.
+ */
+export function folderKeyOf(server: { projectKey: string; identifier: string; host?: string | null }): string {
+  return `${server.host || LOCAL_HOST_ID}:${folderOf(server)}`;
+}
+
+/** Whether an error is the database refusing a second server with a folder key. */
+export function isFolderKeyTaken(err: unknown): boolean {
+  const e = err as { code?: number; keyPattern?: Record<string, unknown>; message?: string } | null;
+  return e?.code === 11000 && (!!e.keyPattern?.folderKey || /folderKey/.test(e.message ?? ""));
+}
+
 /** The folder name of a stored server, worked out by the database. */
 const STORED_FOLDER = { $concat: ["$projectKey", "-", "$identifier"] };
 
@@ -104,7 +119,8 @@ const nameLocks = (lockState.__aetheraServerNameLocks ??= new Map());
  * Runs `work` alone among the creates of servers on one host: the check of
  * the names, the insert and the new folder happen as one step. The panel is
  * one process (on globalThis, so copies of this module in several bundles
- * share it). A guarantee in the database itself is for a later stage.
+ * share it). Behind it, the database refuses a second server with the same
+ * folder on a host (the unique folder key).
  */
 export async function withServerNamesLock<T>(
   host: string | null | undefined,
@@ -259,6 +275,135 @@ export async function reportSharedServerFolders(): Promise<void> {
         `"${name.slice(name.indexOf(":") + 1)}". Nothing was changed.`,
     );
   }
+}
+
+/** Servers of one host that share a folder name, as Admin → System lists them. */
+export interface SharedFolderName {
+  /** The host's id ("local" for the panel's machine). */
+  host: string;
+  folder: string;
+  servers: { id: string; name: string; projectKey: string; identifier: string }[];
+}
+
+interface KeyedServer {
+  _id: mongoose.Types.ObjectId;
+  name?: string;
+  projectKey: string;
+  identifier: string;
+  host?: string | null;
+  folderKey?: string | null;
+}
+
+/** The stored servers, by the folder key each should have. */
+async function serversByFolderKey(): Promise<Map<string, KeyedServer[]>> {
+  const servers = await ServerModel.find({})
+    .select("name projectKey identifier host folderKey")
+    .lean<KeyedServer[]>();
+  const byKey = new Map<string, KeyedServer[]>();
+  for (const server of servers) {
+    const key = folderKeyOf(server);
+    byKey.set(key, [...(byKey.get(key) ?? []), server]);
+  }
+  return byKey;
+}
+
+function sharedOf(byKey: Map<string, KeyedServer[]>): SharedFolderName[] {
+  const shared: SharedFolderName[] = [];
+  for (const list of byKey.values()) {
+    if (list.length < 2) continue;
+    shared.push({
+      host: list[0].host || LOCAL_HOST_ID,
+      folder: folderOf(list[0]),
+      servers: list.map((server) => ({
+        id: server._id.toString(),
+        name: server.name ?? "",
+        projectKey: server.projectKey,
+        identifier: server.identifier,
+      })),
+    });
+  }
+  return shared;
+}
+
+/** The folder names more than one server of a host has now (Admin → System). */
+export async function sharedFolderNames(): Promise<SharedFolderName[]> {
+  await connectDB();
+  return sharedOf(await serversByFolderKey());
+}
+
+/**
+ * Gives each stored server the folder key it should have. Run when the panel
+ * starts: it brings servers stored before the key existed, or whose key no
+ * longer fits them, under the unique index.
+ *
+ * Servers that share a folder name on a host (from before the rule against
+ * it) get no key: they are said in the log and listed in Admin → System, and
+ * nothing is renamed or moved. Once one of them is moved or deleted, the
+ * other gets its key at the next start. A write that fails is logged and the
+ * others go on.
+ */
+export async function assignFolderKeys(): Promise<{ assigned: number; shared: SharedFolderName[] }> {
+  await connectDB();
+  const byKey = await serversByFolderKey();
+  const failed = (server: KeyedServer, err: unknown) =>
+    console.error(
+      `[server-folders] The folder key of server ${server.projectKey}/${server.identifier} could not be written:`,
+      err,
+    );
+
+  // First the keys that do not fit, and those of shared names, go: none of
+  // them is then in the way of a key written below.
+  for (const [key, list] of byKey) {
+    const wanted = list.length === 1 ? key : undefined;
+    for (const server of list) {
+      if (server.folderKey === undefined || server.folderKey === wanted) continue;
+      try {
+        await ServerModel.updateOne(
+          { _id: server._id, folderKey: server.folderKey },
+          { $unset: { folderKey: 1 } },
+        );
+        server.folderKey = undefined;
+      } catch (err) {
+        failed(server, err);
+      }
+    }
+  }
+
+  // The index itself, in case it could not be built while such keys were there.
+  try {
+    await ServerModel.createIndexes();
+  } catch (err) {
+    console.error("[server-folders] The index of folder keys could not be built:", err);
+  }
+
+  let assigned = 0;
+  for (const [key, list] of byKey) {
+    const [server] = list;
+    if (list.length !== 1 || server.folderKey === key) continue;
+    try {
+      // A server created meanwhile has its key already: the index refuses the clash.
+      await ServerModel.updateOne(
+        { _id: server._id, folderKey: { $exists: false } },
+        { $set: { folderKey: key } },
+      );
+      assigned++;
+    } catch (err) {
+      failed(server, err);
+    }
+  }
+
+  const shared = sharedOf(byKey);
+  if (shared.length > 0) {
+    console.warn(
+      `[server-folders] ${shared.length} folder name(s) are shared by more than one server of a host: ` +
+        shared
+          .map((s) => `"${s.folder}" on ${s.host} (${s.servers.map((x) => `${x.projectKey}/${x.identifier}`).join(", ")})`)
+          .join("; ") +
+        ". Nothing was renamed; these servers get no folder key until all but one of each are moved or deleted. " +
+        "Admin → System lists them.",
+    );
+  }
+  return { assigned, shared };
 }
 
 /**

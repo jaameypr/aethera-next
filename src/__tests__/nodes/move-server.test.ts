@@ -2193,3 +2193,52 @@ describe("a confirmed move", () => {
     expect(b.calls).not.toContain("unmarkServer");
   }, 60_000);
 });
+
+describe("the folder key of a moved server", () => {
+  // One folder name per host is kept by the database (the unique folder key,
+  // `<host>:<folder>`): a move puts the record on its new host with the key
+  // it has there, and going back with the source's.
+  it("is the target's after the move, and the source's again after going back", async () => {
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn("local");
+    const folder = `${server.projectKey}-${server.identifier}`;
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    expect((await ServerModel.findById(id).lean())?.folderKey).toBe(`${b.nodeId}:${folder}`);
+
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    expect((await ServerModel.findById(id).lean())?.folderKey).toBe(`local:${folder}`);
+  }, 60_000);
+
+  it("is left out where another server's record holds it, and the move goes on", async () => {
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn("local");
+    const folder = `${server.projectKey}-${server.identifier}`;
+    // A record that holds the key without having that folder name.
+    await ServerModel.collection.insertOne({
+      name: "other",
+      projectKey: "proj",
+      identifier: `other-${server.identifier}`,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: port++,
+      memory: 1024,
+      status: "stopped",
+      host: b.nodeId,
+      folderKey: `${b.nodeId}:${folder}`,
+      access: [],
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+
+    expect((await finished(id)).state).toBe("moved");
+    const moved = (await ServerModel.findById(id).lean())!;
+    expect(moved.host).toBe(b.nodeId);
+    expect(moved.folderKey).toBeUndefined();
+    warn.mockRestore();
+  }, 60_000);
+});

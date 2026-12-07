@@ -137,6 +137,10 @@ export const de = {
         restored: "In Wartung: Der Bericht der Wiederherstellung wartet auf Prüfung.",
         resumed: "In Wartung: Das Panel wurde nach einem Umzug wieder gestartet.",
       },
+      sharedFolders: "Server mit demselben Ordnernamen",
+      sharedFoldersDesc:
+        "Diese Server eines Hosts haben denselben Ordnernamen, aus der Zeit, bevor das Panel das verhindert hat. Es wurde nichts umbenannt. Verschiebe oder lösche alle bis auf einen; ab seinem nächsten Start hält das Panel diesen Namen eindeutig.",
+      sharedFoldersOn: "auf {host}",
     },
     users: {
       title: "Benutzer",
