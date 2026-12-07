@@ -381,6 +381,7 @@ export async function updateModule(
  */
 export async function reinstallModule(
   moduleId: string,
+  options: ModuleImageOptions & { onImage?: (how: ModuleImageWay) => void } = {},
 ): Promise<InstalledModuleResponse> {
   await connectDB();
 
@@ -427,7 +428,7 @@ export async function reinstallModule(
     doc.internalUrl = undefined;
 
     // Redeploy: config is untouched, port is reused for public modules.
-    await deployDockerModule(doc, manifest, existingPort);
+    await deployDockerModule(doc, manifest, existingPort, options);
 
     doc.status = "running";
     doc.errorMessage = undefined;
@@ -568,10 +569,81 @@ function scheduleApiKeyProvisioning(moduleId: string): void {
 /*  Internal: Docker deployment                                        */
 /* ------------------------------------------------------------------ */
 
+/** How a module's container got its image: see resolveModuleImage. */
+export type ModuleImageWay = "image" | "rebuilt" | "pulled";
+
+export interface ModuleImageOptions {
+  /**
+   * After a move of the panel: a module takes the image that came in the
+   * bundle when it is on this machine. A module built here
+   * (`aethera-mod-<id>:<version>`) is rebuilt from its repository only when
+   * it is not; a module that names its image is pulled only then.
+   */
+  reuseLocalImage?: boolean;
+}
+
+/**
+ * The ref the container of a module that names its image is made from: the
+ * one the orchestrator makes of name and tag (its buildContainerConfig takes
+ * the name up to the first colon). Its deploy pulls the image only when this
+ * ref is not here.
+ */
+export function pulledImageRef(image: string, tag: string): string {
+  return `${image.includes(":") ? image.split(":")[0] : image}:${tag}`;
+}
+
+/**
+ * The image a module's container is made from: the one the manifest names
+ * (pulled when the container is made, if it is not here), or one built here
+ * from the module's repository. With `reuseLocalImage` an image that is here
+ * already is taken as it is.
+ */
+export async function resolveModuleImage(
+  manifest: ModuleManifest,
+  options: ModuleImageOptions,
+  docker: {
+    has: (ref: string) => Promise<boolean>;
+    build: (imageName: string, imageTag: string, build: NonNullable<NonNullable<ModuleManifest["docker"]>["build"]>) => Promise<void>;
+  },
+): Promise<{ imageName: string; imageTag: string; builtLocally: boolean; how: ModuleImageWay }> {
+  const config = manifest.docker;
+  if (config?.image) {
+    const imageTag = "latest";
+    const ref = pulledImageRef(config.image, imageTag);
+    if (options.reuseLocalImage && (await docker.has(ref))) {
+      console.log(`[module-manager] Using the image ${ref} that is here for ${manifest.id}`);
+      return { imageName: config.image, imageTag, builtLocally: false, how: "image" };
+    }
+    return { imageName: config.image, imageTag, builtLocally: false, how: "pulled" };
+  }
+  if (config?.build) {
+    const imageName = `aethera-mod-${manifest.id}`;
+    const imageTag = manifest.version;
+    if (options.reuseLocalImage && (await docker.has(`${imageName}:${imageTag}`))) {
+      console.log(`[module-manager] Using the image ${imageName}:${imageTag} that is here for ${manifest.id}`);
+      return { imageName, imageTag, builtLocally: true, how: "image" };
+    }
+    await docker.build(imageName, imageTag, config.build);
+    return { imageName, imageTag, builtLocally: true, how: "rebuilt" };
+  }
+  throw new Error("Module manifest must specify docker.image or docker.build");
+}
+
+async function hasLocalImage(ref: string): Promise<boolean> {
+  try {
+    const docker = await getDockerClient();
+    await (docker as unknown as { getImage(ref: string): { inspect(): Promise<unknown> } }).getImage(ref).inspect();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function deployDockerModule(
   doc: IInstalledModule,
   manifest: ModuleManifest,
   existingPort?: number,
+  options: ModuleImageOptions & { onImage?: (how: ModuleImageWay) => void } = {},
 ): Promise<void> {
   if (!manifest.docker) {
     throw new Error("Docker config missing in manifest");
@@ -583,20 +655,11 @@ async function deployDockerModule(
   const exposure = manifest.exposure ?? "internal";
 
   // Resolve image: either pre-built or build from source
-  let imageName: string;
-  let imageTag = "latest";
-  let builtLocally = false;
-
-  if (docker.image) {
-    imageName = docker.image;
-  } else if (docker.build) {
-    imageName = `aethera-mod-${manifest.id}`;
-    imageTag = manifest.version;
-    await buildImageFromRepo(imageName, imageTag, docker.build);
-    builtLocally = true;
-  } else {
-    throw new Error("Module manifest must specify docker.image or docker.build");
-  }
+  const { imageName, imageTag, builtLocally, how } = await resolveModuleImage(manifest, options, {
+    has: hasLocalImage,
+    build: buildImageFromRepo,
+  });
+  options.onImage?.(how);
 
   // Only allocate a host port for public modules (those with a web UI)
   let hostPort: number | undefined;

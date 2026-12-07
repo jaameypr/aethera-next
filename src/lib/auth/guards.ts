@@ -6,6 +6,7 @@ import { UserModel } from "../db/models/user";
 import { RoleModel } from "../db/models/role";
 import { hasPermission } from "../permissions";
 import { unauthorized, forbidden, HttpError, errorResponse } from "../api/errors";
+import { maintenanceResponse } from "../services/maintenance";
 import type { NextRequest } from "next/server";
 
 export interface Session {
@@ -74,11 +75,24 @@ export async function requirePermission(permissionName: string): Promise<Session
 // API route wrappers
 type RouteParams = Record<string, string | string[]>;
 
+export interface RouteOptions {
+  /**
+   * The route changes something but must work while the panel is in
+   * maintenance (the move's own routes). Every other request that is not a
+   * read is refused then (see services/maintenance).
+   */
+  duringMaintenance?: boolean;
+}
+
+/** Requests that only read: let through while the panel is in maintenance. */
+const READS = new Set(["GET", "HEAD", "OPTIONS"]);
+
 export function withAuth<P extends RouteParams = Record<string, string>>(
   handler: (
     req: NextRequest,
     context: { session: Session; params: P },
   ) => Promise<Response>,
+  options: RouteOptions = {},
 ) {
   return async (req: NextRequest, segmentData: { params: Promise<P> }) => {
     const accessToken = req.cookies.get("access_token")?.value;
@@ -92,6 +106,11 @@ export function withAuth<P extends RouteParams = Record<string, string>>(
       session = { userId: payload.sub, roles: payload.roles };
     } catch {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    if (!options.duringMaintenance && !READS.has(req.method.toUpperCase())) {
+      const refused = maintenanceResponse();
+      if (refused) return refused;
     }
 
     const params = await segmentData.params;
@@ -113,6 +132,7 @@ export function withPermission<P extends RouteParams = Record<string, string>>(
     req: NextRequest,
     context: { session: Session; params: P },
   ) => Promise<Response>,
+  options: RouteOptions = {},
 ) {
   return withAuth<P>(async (req, context) => {
     await connectDB();
@@ -130,6 +150,12 @@ export function withPermission<P extends RouteParams = Record<string, string>>(
       throw forbidden("Insufficient permissions");
     }
 
+    // Who may not do it is told so first; who may is told to wait.
+    if (!options.duringMaintenance && !READS.has(req.method.toUpperCase())) {
+      const refused = maintenanceResponse();
+      if (refused) return refused;
+    }
+
     return handler(req, context);
-  });
+  }, { duringMaintenance: true });
 }

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireSession } from "@/lib/auth/guards";
+import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import {
   createProject,
   getProject,
@@ -26,6 +27,7 @@ export async function createProjectAction(data: {
   name: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     await createProject({ key: data.key, name: data.name, owner: session.userId });
@@ -42,6 +44,7 @@ export async function renameProjectAction(data: {
   name: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     await renameProject(data.projectKey, data.name);
@@ -61,6 +64,7 @@ export async function deleteProjectAction(data: {
   confirmationName: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     const project = await getProject(data.projectKey);
@@ -82,6 +86,7 @@ export async function addProjectMemberAction(data: {
   role: ProjectMemberRole;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     await addMember(data.projectKey, data.userId, data.role);
@@ -102,6 +107,7 @@ export async function updateProjectMemberRoleAction(data: {
   role: ProjectMemberRole;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     await updateMemberRole(data.projectKey, data.userId, data.role);
@@ -121,6 +127,7 @@ export async function removeProjectMemberAction(data: {
   userId: string;
 }): Promise<void> {
   const session = await requireSession();
+  assertNotInMaintenance();
 
   try {
     await removeMember(data.projectKey, data.userId);

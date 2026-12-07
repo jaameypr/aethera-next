@@ -26,6 +26,10 @@ export const PROJECT_LOG_ACTIONS = [
   "NODE_REVOKED",
   "NODE_CHANGED",
   "NODE_ENROLL_REFUSED",
+  /** An admin prepared a move of the panel to another machine: maintenance began. */
+  "PANEL_MOVE_PREPARED",
+  /** An admin ended the panel's maintenance (a cancelled move, or after a restore). */
+  "PANEL_MAINTENANCE_ENDED",
   /** A server moved to another host, or failed to, or went back (who, from, to, result). */
   "SERVER_MOVED",
   /** The copy a move left on a host was deleted after a user confirmed the move. */

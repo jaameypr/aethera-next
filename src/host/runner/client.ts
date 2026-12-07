@@ -2,9 +2,12 @@ import { NODE_HEADER, RUNNER_ROUTES } from "../protocol/messages";
 import { RUNNER_VERSION } from "./version";
 
 /**
- * The runner's way to the panel: HTTPS to the one address it enrolled with.
- * It follows no redirect (an address that sends it elsewhere is not the
- * panel's), and names itself, so a Cloudflare rule can let it through.
+ * The runner's way to the panel: HTTPS to the address it enrolled with, until
+ * it switches to another one of the panel's (runner.ts sets `panelUrl`), or
+ * plain HTTP to the panel's address in its own Docker network
+ * (INTERNAL_PANEL_URL). It follows no redirect (an address that sends it
+ * elsewhere is not the panel's), and names itself, so a Cloudflare rule can
+ * let it through.
  */
 
 export class PanelError extends Error {

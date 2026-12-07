@@ -1,12 +1,16 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
+  ArrowRight,
   Server,
   HardDrive,
   RefreshCw,
   Circle,
+  Truck,
 } from "lucide-react";
 import {
   Card,
@@ -22,6 +26,7 @@ import { useLocale } from "@/context/locale-context";
 import SystemMetricsCharts from "@/components/admin/SystemMetricsCharts";
 import { HostFigures, type HostCapacityView } from "@/components/hosts/host-figures";
 import { StatusBadge } from "@/components/ui/status-badge";
+import type { MaintenanceNotice } from "@/lib/panel-move/types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -280,7 +285,51 @@ function HostsCard({ hosts }: { hosts: HostRowView[] }) {
   );
 }
 
-export function AdminDashboardClient({ data, hosts = [] }: { data: SystemData; hosts?: HostRowView[] }) {
+/** Admin → System: the way to the page that moves this panel to another machine. */
+function MovePanelCard({ maintenance }: { maintenance: MaintenanceNotice | null }) {
+  const { t } = useLocale();
+  return (
+    <Card data-testid="move-panel-card">
+      <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
+        <div className="flex min-w-0 items-start gap-3">
+          <Truck className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+          <div className="min-w-0 space-y-1">
+            <CardTitle className="text-base">{t("admin.dashboard.movePanel")}</CardTitle>
+            <p className="text-xs text-muted-foreground">{t("admin.dashboard.movePanelDesc")}</p>
+          </div>
+        </div>
+        <Button asChild variant="outline" size="sm" className="shrink-0">
+          <Link href="/admin/panel-move">
+            {t("admin.dashboard.movePanelOpen")}
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </Button>
+      </CardHeader>
+      {maintenance && (
+        <CardContent>
+          <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm text-foreground">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+            {t(`admin.dashboard.movePanelMaintenance.${maintenance.reason}`)}
+          </p>
+        </CardContent>
+      )}
+    </Card>
+  );
+}
+
+export function AdminDashboardClient({
+  data,
+  hosts = [],
+  canMovePanel = false,
+  maintenance = null,
+}: {
+  data: SystemData;
+  hosts?: HostRowView[];
+  /** `admin.system`: may move the panel to another machine. */
+  canMovePanel?: boolean;
+  /** The maintenance in force, if any (a move prepared, or a restore to check). */
+  maintenance?: MaintenanceNotice | null;
+}) {
   const [systemData, setSystemData] = useState<SystemData>(data);
   const [refreshing, setRefreshing] = useState(false);
   const { t } = useLocale();
@@ -451,6 +500,8 @@ export function AdminDashboardClient({ data, hosts = [] }: { data: SystemData; h
           <ContainerTable containers={systemData.containers} />
         </CardContent>
       </Card>
+
+      {canMovePanel && <MovePanelCard maintenance={maintenance} />}
     </div>
   );
 }

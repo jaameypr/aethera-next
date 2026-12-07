@@ -9,6 +9,8 @@ import { getModuleSidebarItems } from "@/lib/services/module-manager.service";
 import { redirect } from "next/navigation";
 import { AppShell } from "@/components/layout/app-shell";
 import { TokenRefresher } from "@/components/auth/token-refresher";
+import { MaintenanceBanner } from "@/components/layout/maintenance-banner";
+import { getMaintenanceNotice } from "@/lib/services/maintenance";
 import { hasAnyPermission, hasPermission } from "@/lib/permissions";
 import type { CurrentUserResponse, PermissionEntry } from "@/lib/api/types";
 
@@ -40,6 +42,8 @@ export default async function AppLayout({
     "admin.system",
   );
   const canManageNodes = hasPermission(user.permissions, rolePermissions, "nodes.manage");
+  // While the panel moves (or a restore waits to be checked) every page says so.
+  const maintenance = getMaintenanceNotice();
 
   const moduleSidebar = isAdmin ? await getModuleSidebarItems().catch(() => []) : [];
   const projects = projectDocs.map((p) => ({
@@ -84,6 +88,7 @@ export default async function AppLayout({
         canManageNodes={canManageNodes}
       >
         <TokenRefresher />
+        <MaintenanceBanner notice={maintenance} canManage={canViewAuditLog} />
         {children}
       </AppShell>
     </Fragment>

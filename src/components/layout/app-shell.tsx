@@ -601,7 +601,9 @@ function Breadcrumbs({
         users: t("nav.users"),
         roles: t("nav.roles"),
         modules: t("nav.modules"),
+        nodes: t("nav.nodes"),
         "audit-log": t("nav.auditLog"),
+        "panel-move": t("nav.panelMove"),
       };
       if (a) out.push({ label: sub[a] ?? a, href: `/admin/${a}` });
       if (a === "modules" && b) out.push({ label: labels[b] ?? b });

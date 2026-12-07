@@ -221,6 +221,13 @@ export const ORDER_TYPES = [
   "backups.runJob",
   "backups.running",
   /**
+   * A new address of the panel (moving it, design 6.9), signed with its key:
+   * `{ announcement: SignedAnnouncement }`. The runner keeps it as another
+   * address to try when the one it talks to stops answering; it does not
+   * switch to it there and then.
+   */
+  "node.announce",
+  /**
    * A server's folder on its way to another node (a move): marked for the
    * move and listed on the first, sent from one and received on the other as
    * a transfer each, put in place there, and set aside on the first. A move
@@ -476,6 +483,18 @@ export function isPanelUrl(text: unknown): text is string {
   }
 }
 
+/**
+ * The panel's address in its own Docker network. A runner on the panel's own
+ * machine talks to it there; it is the only address without https a runner
+ * takes, and only exactly this one. Enrollment and announcements stay https.
+ */
+export const INTERNAL_PANEL_URL = "http://aethera-app:3000";
+
+/** An address a runner may talk to: an https one (isPanelUrl), or exactly INTERNAL_PANEL_URL. */
+export function isRunnerPanelUrl(text: unknown): text is string {
+  return isPanelUrl(text) || text === INTERNAL_PANEL_URL;
+}
+
 export function signAnnouncement(privateKey: string | KeyObject, announcement: Announcement): SignedAnnouncement {
   const json = JSON.stringify(announcement);
   return { announcement: b64url(encoder.encode(json)), sig: signBytes(privateKey, signed("address", json)) };
@@ -715,6 +734,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.send": nothing,
   "backups.receive": parseBackupArchive,
   "backups.runJob": parseBackupJobResult,
+  "node.announce": nothing,
   "transfer.markServer": nothing,
   "transfer.listServer": parseFolderListing,
   "transfer.sendServer": nothing,

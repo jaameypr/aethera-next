@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { getServer, sendConsoleCommand } from "@/lib/services/server.service";
 import { verifyDiscordModuleApiKey } from "@/lib/services/discord-module.service";
 import { badRequest } from "@/lib/api/errors";
+import { maintenanceResponse } from "@/lib/services/maintenance";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,10 @@ export async function POST(req: NextRequest) {
   if (!authorized) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
+
+  // A command changes the server: not while the panel is in maintenance.
+  const refused = maintenanceResponse();
+  if (refused) return refused;
 
   let body: { serverId?: string; command?: string };
   try {

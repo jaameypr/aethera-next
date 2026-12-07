@@ -28,7 +28,7 @@ import { endSessions } from "./sessions";
 import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
 import { forget, isOnline } from "./presence";
-import { getLocalHost, LOCAL_HOST_ID } from "@/lib/hosts";
+import { getLocalHost, LOCAL_HOST_ID, localHostOff } from "@/lib/hosts";
 import { APP_VERSION } from "@/lib/version";
 
 /** An install token is good for this long, once. */
@@ -381,7 +381,10 @@ export async function hostsOpenTo(projectKey: string): Promise<HostChoice[]> {
     .catch(() => null);
   const docs = await NodeModel.find({ state: "active" }).sort({ name: 1 }).lean<INode[]>();
   return [
-    { id: LOCAL_HOST_ID, name: null, online: true, address: null, capacity: local, capacityAt: null },
+    // Not when a runner on this machine is its host (see localHostOff).
+    ...(localHostOff()
+      ? []
+      : [{ id: LOCAL_HOST_ID, name: null, online: true, address: null, capacity: local, capacityAt: null }]),
     ...docs
       .filter((n) => isOpenTo(n, projectKey))
       .map((n) => {
@@ -398,6 +401,9 @@ export async function hostsOpenTo(projectKey: string): Promise<HostChoice[]> {
   ];
 }
 
+/** A new server is placed on the panel's own host while it is switched off. */
+export const LOCAL_HOST_OFF = "LOCAL_HOST_OFF";
+
 /**
  * The host a new server of the project goes to: the local one (no value),
  * or an active node open to the project. Refused for a node that is not
@@ -409,7 +415,12 @@ export async function placementFor(
   host: unknown,
   options: { mustBeOnline?: boolean } = {},
 ): Promise<string | undefined> {
-  if (host === undefined || host === null || host === "" || host === LOCAL_HOST_ID) return undefined;
+  if (host === undefined || host === null || host === "" || host === LOCAL_HOST_ID) {
+    if (localHostOff()) {
+      throw new HttpError(409, "This machine's servers are on the node that runs on it: choose a node", LOCAL_HOST_OFF);
+    }
+    return undefined;
+  }
   if (typeof host !== "string" || !/^[a-f0-9]{24}$/.test(host)) throw badRequest("Not a host");
   await connectDB();
   const node = await NodeModel.findOne({ _id: host, state: "active" }).select("allowedProjects").lean<INode>();

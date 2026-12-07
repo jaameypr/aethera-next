@@ -9,6 +9,7 @@ import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 import { getServerT } from "@/lib/i18n/server";
 import { PageHeader } from "@/components/layout/page-header";
 import { listNodes, localHostRow } from "@/lib/nodes/node.service";
+import { getMaintenanceNotice } from "@/lib/services/maintenance";
 
 export default async function AdminDashboardPage() {
   const session = await requireSession();
@@ -28,6 +29,9 @@ export default async function AdminDashboardPage() {
     hasPermission(user.permissions, rolePermissions, "admin.users");
 
   if (!canSystem) redirect("/unauthorized");
+
+  // Moving the panel is for system admins only (the page and its routes need it too).
+  const canMovePanel = hasPermission(user.permissions, rolePermissions, "admin.system");
 
   // Gather system data server-side
   let dockerHealth = null;
@@ -78,7 +82,12 @@ export default async function AdminDashboardPage() {
   return (
     <div className="space-y-8">
       <PageHeader title={t("admin.title")} description={t("admin.subtitle")} />
-      <AdminDashboardClient data={systemData} hosts={hosts} />
+      <AdminDashboardClient
+        data={systemData}
+        hosts={hosts}
+        canMovePanel={canMovePanel}
+        maintenance={canMovePanel ? getMaintenanceNotice() : null}
+      />
     </div>
   );
 }
