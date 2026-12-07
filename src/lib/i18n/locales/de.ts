@@ -619,7 +619,7 @@ export const de = {
         steps: "Nächste Schritte",
         stepExport: "Auf dieser Maschine, im Installationsordner:",
         stepExportHint:
-          "Das stoppt das Panel und fragt nach einer Passphrase. Bewahre die Passphrase auf: Die Wiederherstellung fragt danach.",
+          "Das stoppt das Panel und fragt nach einer Passphrase. Drücke dort Enter oder hänge --generate-passphrase an, um dir eine starke erzeugen zu lassen: Sie wird nur einmal angezeigt. Bewahre die Passphrase auf: Die Wiederherstellung fragt danach.",
         stepCopy: "Kopiere das Bundle auf eigenem Weg auf die neue Maschine (zum Beispiel mit scp).",
         stepRestore: "Auf der neuen Maschine:",
         stepRestoreHint:

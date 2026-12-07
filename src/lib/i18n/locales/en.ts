@@ -612,7 +612,7 @@ export const en = {
         steps: "Next steps",
         stepExport: "On this machine, in the install folder:",
         stepExportHint:
-          "It stops the panel and asks for a passphrase. Keep the passphrase: the restore asks for it.",
+          "It stops the panel and asks for a passphrase. Press Enter there, or add --generate-passphrase, to have a strong one made for you: it is shown only once. Keep the passphrase: the restore asks for it.",
         stepCopy: "Copy the bundle to the new machine, by your own means (for example with scp).",
         stepRestore: "On the new machine:",
         stepRestoreHint:

@@ -5,13 +5,15 @@ umask 077
 # ─────────────────────────────────────────────
 # Aethera — move the panel to another machine
 #
-#   sudo bash aethera-migrate.sh export [--include-local-servers] [--out FILE]
+#   sudo bash aethera-migrate.sh export [--include-local-servers] [--out FILE] [--generate-passphrase]
 #       On the old machine, after the move was prepared in
 #       Admin → System → Move this panel. Checks that everything can travel
 #       before it stops anything; then stops the panel, its database, its
 #       modules and its tunnel, and writes one bundle, encrypted with a
-#       passphrase it asks for. Nothing is deleted; the old panel stays
-#       stopped. Servers on nodes keep running.
+#       passphrase it asks for. Enter at that prompt, or --generate-passphrase,
+#       makes one instead: shown once, on the terminal, to be written down.
+#       Nothing is deleted; the old panel stays stopped. Servers on nodes keep
+#       running.
 #
 #   sudo bash install.sh --restore BUNDLE      (runs: aethera-migrate.sh restore BUNDLE)
 #       On the new machine. install.sh runs only the aethera-migrate.sh that
@@ -83,25 +85,61 @@ ASSUME_YES=0
 confirm() { # confirm "question" → 0 = yes
   [ "$ASSUME_YES" = 1 ] && return 0
   have_tty || die "This asks before it goes on: run it on a terminal"
-  local __a=""
-  ask __a "$1 [y/N] " || true
-  case "$__a" in [Yy]|[Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac
+  # Not named __a: ask writes into the variable it is given by name, and its
+  # own local __a would take the answer instead.
+  local answer=""
+  ask answer "$1 [y/N] " || true
+  case "$answer" in [Yy]|[Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac
+}
+
+# A passphrase made here: 32 characters of base32 (A-Z, 2-7), 160 bits from
+# /dev/urandom. 256 is a multiple of 32, so each byte gives each character
+# the same chance. Plain POSIX tools.
+generate_passphrase() {
+  od -An -N32 -tu1 /dev/urandom |
+    awk '{ for (i = 1; i <= NF; i++) printf "%s", substr("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", $i % 32 + 1, 1) }'
+}
+
+NO_TERMINAL_FOR_GENERATED="A passphrase made here is shown on the terminal only: run this on a terminal"
+
+# Makes the passphrase of a new bundle and shows it once. On the terminal
+# only, not on the output, which may be written into a log.
+make_passphrase() {
+  local p
+  have_tty || die "$NO_TERMINAL_FOR_GENERATED"
+  p="$(generate_passphrase)" || die "Could not make a passphrase"
+  [[ "$p" =~ ^[A-Z2-7]{32}$ ]] || die "Could not make a passphrase"
+  printf '\n  The passphrase of the bundle:\n\n      %s\n\n  Write it down now: it is shown only this once, and the restore asks for it.\n\n' "$p" >/dev/tty
+  confirm "Written it down?" || die "Nothing was changed"
+  PASSPHRASE="$p"
 }
 
 # The passphrase: asked at the prompt (twice when a bundle is written), or
 # read from the descriptor AETHERA_PASSPHRASE_FD. Kept in this shell only.
+# For a new bundle, Enter at the prompt or --generate-passphrase makes one.
 PASSPHRASE=""
+GENERATE_PASSPHRASE=0
 read_passphrase() { # read_passphrase new(0|1)
   local new="$1" a="" b=""
+  if [ "$new" = 1 ] && [ "$GENERATE_PASSPHRASE" = 1 ]; then
+    make_passphrase
+    return
+  fi
   if [ -n "${AETHERA_PASSPHRASE_FD:-}" ]; then
     case "$AETHERA_PASSPHRASE_FD" in *[!0-9]*) die "AETHERA_PASSPHRASE_FD must be a file descriptor number" ;; esac
     IFS= read -r -u "$AETHERA_PASSPHRASE_FD" a || true
   else
     have_tty || die "The passphrase is asked at a prompt: run this on a terminal"
-    ask_secret a "  Passphrase of the bundle: " || true
     if [ "$new" = 1 ]; then
+      ask_secret a "  Passphrase of the bundle (Enter: one is made for you): " || true
+      if [ -z "$a" ]; then
+        make_passphrase
+        return
+      fi
       ask_secret b "  The same passphrase again: " || true
       [ "$a" = "$b" ] || die "The two passphrases differ"
+    else
+      ask_secret a "  Passphrase of the bundle: " || true
     fi
   fi
   [ -n "$a" ] || die "No passphrase given"
@@ -605,9 +643,16 @@ cmd_export() {
       --include-local-servers) include_local=1 ;;
       --out) out="${1:-}"; shift || true ;;
       --yes) ASSUME_YES=1 ;;
+      --generate-passphrase) GENERATE_PASSPHRASE=1 ;;
       *) die "Unknown option: $a" ;;
     esac
   done
+  if [ "$GENERATE_PASSPHRASE" = 1 ]; then
+    # Said now, before anything is checked or stopped.
+    [ -z "${AETHERA_PASSPHRASE_FD:-}" ] ||
+      die "--generate-passphrase makes the passphrase: do not give one through AETHERA_PASSPHRASE_FD as well"
+    have_tty || die "$NO_TERMINAL_FOR_GENERATED"
+  fi
   require_root "sudo bash aethera-migrate.sh export"
   local self; self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || true)"
   [ -n "$self" ] && [ -f "$self" ] || die "Run this script from its file: sudo bash aethera-migrate.sh export"
@@ -679,7 +724,11 @@ cmd_export() {
   echo ""
   step "The export"
   echo "  • stops the panel, its database, its modules$( [ -f "$TUNNEL_FILE" ] && printf ', its tunnel')$( [ "$include_local" = 1 ] && printf ' and the servers of this machine')"
-  echo "  • writes one bundle, encrypted with a passphrase you choose: $out"
+  if [ "$GENERATE_PASSPHRASE" = 1 ]; then
+    echo "  • writes one bundle, encrypted with a passphrase made for you (shown once, write it down): $out"
+  else
+    echo "  • writes one bundle, encrypted with a passphrase you choose (or Enter: one is made for you): $out"
+  fi
   echo "  • deletes nothing; this panel stays stopped (to go back: sudo bash aethera-migrate.sh resume)"
   echo "  • servers on nodes keep running"
   confirm "Go on?" || die "Nothing was changed"
@@ -1329,7 +1378,7 @@ case "${1:-}" in
   restore) shift; cmd_restore "$@" ;;
   resume) shift; cmd_resume "$@" ;;
   *)
-    echo "Usage: sudo bash aethera-migrate.sh export [--include-local-servers] [--out FILE]"
+    echo "Usage: sudo bash aethera-migrate.sh export [--include-local-servers] [--out FILE] [--generate-passphrase]"
     echo "       sudo bash install.sh --restore BUNDLE"
     echo "       sudo bash aethera-migrate.sh resume [--above N]"
     exit 1 ;;
