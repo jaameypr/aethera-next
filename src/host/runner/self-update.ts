@@ -6,6 +6,7 @@ import { HostError } from "../errors";
 import { isPinnedImage, printable } from "../protocol/messages";
 import type { DockerClient } from "../local/docker-client";
 import { writeWhole } from "./state";
+import { RUNNER_VERSION } from "./version";
 
 /**
  * A runner replaces itself with a new image (design 6.13), without touching
@@ -38,6 +39,9 @@ const RUNNER_NAME = "aethera-runner";
 const OLD_SUFFIX = "-old";
 const SOCKET = "/var/run/docker.sock";
 const TYPE_LABEL = "aethera.type";
+/** Where an image says which runner it holds, before anything of it runs with Docker. */
+const VERSION_NAME = `${HELPER_NAME}-version`;
+const VERSION_WAIT_MS = 60_000;
 
 export interface ContainerInfo {
   Id: string;
@@ -76,6 +80,12 @@ export interface UpdateDocker {
   rename(id: string, name: string): Promise<void>;
   remove(id: string): Promise<void>;
   connect(network: string, id: string, aliases: string[]): Promise<void>;
+  /**
+   * The runner version an image holds, as its own `version` command says it:
+   * run with nothing (no network, no folder, no Docker, no privileges) and
+   * removed again. Null when it says nothing a version could be read from.
+   */
+  versionOf(image: string): Promise<string | null>;
 }
 
 function refuse(message: string): never {
@@ -92,6 +102,26 @@ export function repositoryOf(reference: string): string {
 
 function digestOf(reference: string): string | null {
   return /@(sha256:[a-f0-9]{64})$/.exec(reference)?.[1] ?? null;
+}
+
+const VERSION = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z.-]{1,64}))?$/;
+
+/**
+ * Compares two versions (major.minor.patch, a pre-release below its
+ * release); null when either is not one.
+ */
+export function compareVersions(a: string, b: string): number | null {
+  const x = VERSION.exec(a);
+  const y = VERSION.exec(b);
+  if (!x || !y) return null;
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(x[i]) - Number(y[i]);
+    if (d !== 0) return Math.sign(d);
+  }
+  if (x[4] === y[4]) return 0;
+  if (x[4] === undefined) return 1;
+  if (y[4] === undefined) return -1;
+  return x[4] < y[4] ? -1 : 1;
 }
 
 /** A pinned reference as Docker is given it: repository and digest, without a tag. */
@@ -223,6 +253,8 @@ export class RunnerUpdater {
       stateDir: string;
       hostname?: () => string;
       log?: (line: string) => void;
+      /** The version of this runner; RUNNER_VERSION. */
+      version?: string;
     },
   ) {}
 
@@ -246,6 +278,10 @@ export class RunnerUpdater {
     const image = canonical(given);
     const own = await ownContainer(docker, this.hostname());
     if (!own) refuse("This runner does not find its own container: update it by hand (the install command with --update)");
+    // A container started from an image's id names no repository to stay in.
+    if (/^(?:sha256:)?[a-f0-9]{64}$/.test(own.Config.Image) || !repositoryOf(own.Config.Image)) {
+      refuse("This runner's container names no image repository: update it by hand (the install command with --update)");
+    }
     if (repositoryOf(image) !== repositoryOf(own.Config.Image)) {
       refuse(`The image is not of this runner's repository (${repositoryOf(own.Config.Image).slice(0, 200)})`);
     }
@@ -262,6 +298,21 @@ export class RunnerUpdater {
 
     await docker.pull(image);
     if (!(await docker.imageInfo(image))) refuse("The image was not there after it was pulled");
+    // The panel only takes a runner forward: an older runner (with what it
+    // lacks) is put back by hand on the node, if at all.
+    const mine = this.options.version ?? RUNNER_VERSION;
+    const theirs = (await docker.versionOf(image).catch(() => null)) ?? "";
+    const order = compareVersions(theirs, mine);
+    if (order === null) {
+      refuse(
+        `The image does not say which runner version it holds (${printable(theirs.slice(0, 64)) || "nothing"}): update this runner by hand (the install command with --update)`,
+      );
+    }
+    if (order !== null && order < 0) {
+      refuse(
+        `The image holds runner ${theirs}, older than this runner (${mine}): the panel does not take a runner back; do it by hand on the node if you mean to`,
+      );
+    }
     // How the last update ended is not this one's: the panel would take it for this one's.
     await unlink(path.join(stateDir, UPDATE_RESULT_FILE)).catch(() => {});
     const id = await docker.create({
@@ -454,5 +505,61 @@ export function dockerForUpdate(docker: DockerClient, pull: (image: string) => P
     async connect(network, id, aliases) {
       await docker.getNetwork(network).connect({ Container: id, EndpointConfig: { Aliases: aliases } });
     },
+    async versionOf(image) {
+      await docker
+        .getContainer(VERSION_NAME)
+        .remove({ force: true })
+        .catch(() => {});
+      const container = await docker.createContainer({
+        name: VERSION_NAME,
+        Image: image,
+        Cmd: ["version"],
+        Labels: { [TYPE_LABEL]: "runner-update" },
+        HostConfig: {
+          NetworkMode: "none",
+          CapDrop: ["ALL"],
+          SecurityOpt: ["no-new-privileges:true"],
+          ReadonlyRootfs: true,
+          Memory: 256 * 1024 * 1024,
+        },
+      });
+      try {
+        await container.start();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), VERSION_WAIT_MS);
+        });
+        const ended = await Promise.race([container.wait(), late]).finally(() => clearTimeout(timer));
+        if (!ended || (ended as { StatusCode?: number }).StatusCode !== 0) return null;
+        const logs = (await container.logs({ stdout: true, stderr: false, follow: false })) as unknown as Buffer;
+        return versionInLogs(Buffer.from(logs));
+      } finally {
+        await container.remove({ force: true }).catch(() => {});
+      }
+    },
   };
+}
+
+/**
+ * The first line a container wrote to its output, from Docker's log stream
+ * (frames of an 8-byte header and their bytes, when it has no terminal);
+ * null for anything that is not a short line.
+ */
+export function versionInLogs(logs: Buffer): string | null {
+  let text = "";
+  let at = 0;
+  // Framed: [stream, 0, 0, 0, size (4 bytes, big-endian)] then the bytes.
+  if (logs.length >= 8 && (logs[0] === 1 || logs[0] === 2) && logs[1] === 0 && logs[2] === 0 && logs[3] === 0) {
+    while (at + 8 <= logs.length && text.length < 4096) {
+      const stream = logs[at];
+      const size = logs.readUInt32BE(at + 4);
+      const body = logs.subarray(at + 8, at + 8 + size);
+      if (stream === 1) text += body.toString("utf-8");
+      at += 8 + size;
+    }
+  } else {
+    text = logs.subarray(0, 4096).toString("utf-8");
+  }
+  const line = text.split("\n")[0].trim();
+  return line.length > 0 && line.length <= 64 ? line : null;
 }

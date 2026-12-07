@@ -106,13 +106,26 @@ class FakeDocker implements UpdateDocker {
     const c = this.find(ref);
     return c ? structuredClone(c) : null;
   }
+  /** What the `version` command of an image it pulled says; null: nothing readable. */
+  pulledVersion: string | null = "1.3.0";
+  async versionOf(image: string) {
+    this.calls.push(`version ${image}`);
+    return this.pulledVersion;
+  }
   async imageInfo(ref: string) {
     return this.images.get(ref) ?? null;
   }
   async pull(image: string) {
     this.calls.push(`pull ${image}`);
     if (this.failPull) throw new Error("pull failed");
-    this.images.set(image, { Id: "sha256:newimageid", RepoDigests: [image], Config: { Env: ["PATH=/usr/local/bin:/usr/bin", "NODE_VERSION=20.9.0"], Labels: {} } });
+    this.images.set(image, {
+      Id: "sha256:newimageid",
+      RepoDigests: [image],
+      Config: {
+        Env: ["PATH=/usr/local/bin:/usr/bin", "NODE_VERSION=20.9.0"],
+        Labels: {},
+      },
+    });
   }
   async create(options: Record<string, unknown>) {
     const id = `${String(++this.next).padStart(12, "c")}`.padEnd(64, "e");
@@ -247,7 +260,12 @@ describe("the new runner's container: the old one's, on the new image", () => {
 describe("the runner starts its update (the order node.update)", () => {
   function updater() {
     // The state folder as the runner sees it in its container (update() writes nothing there).
-    return new RunnerUpdater({ docker, stateDir: "/var/lib/aethera-runner", hostname: () => RUNNER_ID.slice(0, 12) });
+    return new RunnerUpdater({
+      docker,
+      stateDir: "/var/lib/aethera-runner",
+      hostname: () => RUNNER_ID.slice(0, 12),
+      version: "1.2.0",
+    });
   }
 
   it("says the image it runs, pinned by digest", async () => {
@@ -280,6 +298,28 @@ describe("the runner starts its update (the order node.update)", () => {
     expect(docker.calls).toContain(`start /${HELPER_NAME}`);
     // Nothing else is touched: not the runner, not a server.
     expect(docker.calls.some((c) => c.startsWith("stop") || c.startsWith("remove") || c.startsWith("rename"))).toBe(false);
+  });
+
+  it("refuses an image of an older runner, or one that does not say its version, before any helper runs", async () => {
+    // Asked of the image itself, run with nothing: see versionInLogs and dockerForUpdate.
+    docker.pulledVersion = "1.1.9";
+    await expect(updater().update(NEW_IMAGE)).rejects.toThrow(/older than this runner \(1\.2\.0\)/);
+    docker.pulledVersion = "1.2.0-rc.1";
+    await expect(updater().update(NEW_IMAGE)).rejects.toThrow(/older/);
+    docker.pulledVersion = null;
+    await expect(updater().update(NEW_IMAGE)).rejects.toThrow(/does not say which runner version/);
+    docker.pulledVersion = "edge";
+    await expect(updater().update(NEW_IMAGE)).rejects.toThrow(/does not say which runner version/);
+    expect(docker.created).toEqual([]);
+    // The same version (a rebuild of it) is taken.
+    docker.pulledVersion = "1.2.0";
+    expect(await updater().update(NEW_IMAGE)).toEqual({ state: "updating" });
+  });
+
+  it("refuses when its own container was started from an image's id, naming no repository", async () => {
+    docker.find(RUNNER_ID)!.Config.Image = `sha256:${"a".repeat(64)}`;
+    await expect(updater().update(`sha256@sha256:${"b".repeat(64)}`)).rejects.toThrow(/names no image repository/);
+    expect(docker.calls.filter((c) => c.startsWith("pull"))).toEqual([]);
   });
 
   it("refuses while an update is under way", async () => {
@@ -381,5 +421,36 @@ describe("a runner says it is up after an update", () => {
   it("does nothing without an update under way", async () => {
     await confirmUpdate(dir, NEW_IMAGE);
     await expect(readFile(path.join(dir, UPDATE_OK_FILE), "utf8")).rejects.toThrow();
+  });
+});
+
+describe("an image's version, as its own output says it", () => {
+  it("reads the first line of Docker's framed log stream, or of plain output", async () => {
+    const { versionInLogs } = await import("@/host/runner/self-update");
+    const frame = (stream: number, text: string) => {
+      const body = Buffer.from(text);
+      const head = Buffer.alloc(8);
+      head[0] = stream;
+      head.writeUInt32BE(body.length, 4);
+      return Buffer.concat([head, body]);
+    };
+    expect(versionInLogs(Buffer.concat([frame(2, "warning\n"), frame(1, "1.3.0\n")]))).toBe("1.3.0");
+    expect(versionInLogs(Buffer.from("1.2.0\n"))).toBe("1.2.0");
+    expect(versionInLogs(Buffer.from(""))).toBeNull();
+    expect(versionInLogs(Buffer.from("x".repeat(100)))).toBeNull();
+  });
+});
+
+describe("versions compared", () => {
+  it("orders major, minor and patch, a pre-release below its release, and names what is not a version", async () => {
+    const { compareVersions } = await import("@/host/runner/self-update");
+    expect(compareVersions("1.3.0", "1.2.9")).toBe(1);
+    expect(compareVersions("1.10.0", "1.9.0")).toBe(1);
+    expect(compareVersions("1.3.0", "1.3.0")).toBe(0);
+    expect(compareVersions("1.3.0-rc.1", "1.3.0")).toBe(-1);
+    expect(compareVersions("1.3.0", "1.3.0-rc.1")).toBe(1);
+    expect(compareVersions("2.0.0", "10.0.0")).toBe(-1);
+    expect(compareVersions("edge", "1.3.0")).toBeNull();
+    expect(compareVersions("", "1.3.0")).toBeNull();
   });
 });

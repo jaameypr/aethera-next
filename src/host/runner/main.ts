@@ -53,6 +53,7 @@ function updateDocker(): UpdateDocker {
     rename: async (id, name) => (await docker()).rename(id, name),
     remove: async (id) => (await docker()).remove(id),
     connect: async (network, id, aliases) => (await docker()).connect(network, id, aliases),
+    versionOf: async (image) => (await docker()).versionOf(image),
   };
 }
 

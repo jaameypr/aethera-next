@@ -197,7 +197,7 @@ uninstall_runner() {
     2) fail "There is nobody to ask. Add --yes to remove it without asking." ;;
     *) fail "Nothing was removed." ;;
   esac
-  for name in "$HELPER_NAME" "$RUNNER_NAME" "$RUNNER_NAME-old"; do
+  for name in "$HELPER_NAME" "$HELPER_NAME-version" "$RUNNER_NAME" "$RUNNER_NAME-old"; do
     docker rm -f "$name" >/dev/null 2>&1 || true
   done
   for id in $SERVERS; do
