@@ -938,6 +938,7 @@ function ReportSection({
             <p className="font-medium">{t(`${K}.report.afterMove`)}</p>
             <p>{t(`${K}.report.afterMoveOld`)}</p>
             <p>{t(`${K}.report.afterMoveTunnel`)}</p>
+            <p>{t(`${K}.report.afterMoveBundle`)}</p>
           </Note>
         </CardContent>
       </Card>

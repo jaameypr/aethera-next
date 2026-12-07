@@ -816,6 +816,7 @@ tar --numeric-owner --format=posix --hard-dereference --no-unquote --verbatim-fi
   echo "  2. There, run the restore command Admin → System → Move this panel showed (install.sh of version ${PANEL_VERSION:-this}, with --restore <bundle>)."
   echo "     The installation is restored to the same path as here: $INSTALL_DIR"
   echo "  3. To go back instead (only while the whole new installation is stopped): sudo bash aethera-migrate.sh resume"
+  echo "  4. Delete the bundle, or keep it offline, once the move is done or given up: restored again later, it would take the nodes (its generation comes from the clock)."
 }
 
 # ══════════════════════════════════════════════
@@ -866,6 +867,51 @@ db.panelmoves.updateOne({ key: "panel" }, { $set: {
 } });
 print("ADDRESS " + (address || "-"));
 print("GENERATION " + from + " " + to);
+'
+
+# An image tar of the bundle, before it is loaded: plain member names, each
+# once; a manifest.json with exactly one image and no names; an index.json
+# with one image (and maybe artifacts about it) and no names; no names in
+# repositories. Prints OK, NAMED, or what else is wrong. Loading it must then
+# say exactly the one image id: that is the check that stops any name.
+IMAGE_CHECK_SCRIPT='set -eu
+t="/img/$AETHERA_IMAGE_FILE"
+tar -tf "$t" > /tmp/names
+if grep -Ev "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*/?$" /tmp/names | grep -q .; then echo BADNAME; exit 0; fi
+if LC_ALL=C sort /tmp/names | uniq -d | grep -q .; then echo DUPLICATE; exit 0; fi
+grep -qx manifest.json /tmp/names || { echo NOMANIFEST; exit 0; }
+tar -xOf "$t" manifest.json > /tmp/manifest.json
+if grep -qx index.json /tmp/names; then tar -xOf "$t" index.json > /tmp/index.json; fi
+if grep -qx repositories /tmp/names; then tar -xOf "$t" repositories > /tmp/repositories; fi
+exec mongosh --nodb --quiet --norc --eval "$AETHERA_JS"'
+
+IMAGE_CHECK_JS='
+const fs = require("fs");
+const read = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : null);
+const named = (tags) => tags !== undefined && tags !== null && !(Array.isArray(tags) && tags.length === 0);
+let verdict = "OK";
+try {
+  const m = read("/tmp/manifest.json");
+  if (!Array.isArray(m) || m.length !== 1) verdict = "NOTONE";
+  for (const e of Array.isArray(m) ? m : []) if (named(e && e.RepoTags)) verdict = "NAMED";
+  const ix = read("/tmp/index.json");
+  if (ix !== null) {
+    const list = ix && Array.isArray(ix.manifests) ? ix.manifests : null;
+    // Besides the image, Docker may write artifacts about it (a build
+    // attestation, marked by artifactType): they are no image of their own.
+    const images = (list || []).filter((d) => !(d && typeof d.artifactType === "string" && d.artifactType !== ""));
+    if (!list || images.length !== 1) { if (verdict === "OK") verdict = "NOTONE"; }
+    for (const d of list || []) {
+      const a = (d && d.annotations) || {};
+      if (a["io.containerd.image.name"] || a["org.opencontainers.image.ref.name"]) verdict = "NAMED";
+    }
+  }
+  const r = read("/tmp/repositories");
+  if (r !== null && (typeof r !== "object" || Object.keys(r).length > 0)) verdict = "NAMED";
+} catch (e) {
+  verdict = "BROKEN";
+}
+print(verdict);
 '
 
 # A module image name the restore takes: the module's own built name, or a
@@ -1064,8 +1110,12 @@ cmd_restore() {
 set -eu
 mkdir -p /dst/meta-tmp/x && cd /dst
 tar -xpf - --numeric-owner --keep-old-files --transform="s,^meta/,meta-tmp/x/meta/," --transform="s,^install/,meta-tmp/x/install/,"
-sed -e "s,  meta/,  meta-tmp/x/meta/," -e "s,  install/,  meta-tmp/x/install/," /dst/meta-tmp/x/meta/SHA256SUMS > /tmp/sums
-sha256sum -c /tmp/sums 2>/dev/null | awk -F": " "\$2 != \"OK\" { print \$1 }" | sed "s/^\\\\//" > /tmp/bad || true
+sed -e "s,^\([0-9a-f]\{64\}  \)meta/,\1meta-tmp/x/meta/," -e "s,^\([0-9a-f]\{64\}  \)install/,\1meta-tmp/x/install/," /dst/meta-tmp/x/meta/SHA256SUMS > /tmp/sums
+# Every file checksummed again and compared with the list, line by line:
+# no parsing of "name: OK", so a name may hold anything but a line break.
+cut -c67- /tmp/sums | tr "\n" "\0" | xargs -0 -r sha256sum -z 2>/dev/null | tr "\0" "\n" | LC_ALL=C sort > /tmp/got || true
+LC_ALL=C sort /tmp/sums > /tmp/want
+LC_ALL=C comm -23 /tmp/want /tmp/got | cut -c67- > /tmp/bad
 while read -r piece files bytes; do
   case "$piece" in
     volume:*) prefix="vol/${piece#volume:}/" ;;
@@ -1073,11 +1123,12 @@ while read -r piece files bytes; do
     install) prefix="meta-tmp/x/install/" ;;
     *) prefix="$piece/" ;;
   esac
-  missing=$(grep -c -F "$prefix" /tmp/bad || true)
+  missing=$(awk -v p="$prefix" "index(\$0, p) == 1 { n++ } END { print n + 0 }" /tmp/bad)
   echo "PIECE $piece $files $bytes $missing"
 done < /dst/meta-tmp/x/meta/PIECES
+echo "BAD $(wc -l < /tmp/bad)"
 ')" || die "Unpacking the bundle failed."
-  local pieces="" missing_total=0 piece files bytes missing
+  local pieces="" missing_total=0 piece files bytes missing bad_total=""
   while IFS= read -r line; do
     case "$line" in PIECE\ *)
       read -r piece files bytes missing <<< "${line#PIECE }"
@@ -1085,9 +1136,12 @@ done < /dst/meta-tmp/x/meta/PIECES
         die "The unpacked bundle's list of pieces is damaged"
       pieces+="$piece $files $bytes $missing"$'\n'
       missing_total=$(( missing_total + missing )) ;;
+    BAD\ *) bad_total="${line#BAD }" ;;
     esac
   done <<< "$result"
-  [ "$missing_total" = 0 ] || die "$missing_total file(s) of the bundle are not in place as they were: the panel is not started."
+  [[ "$bad_total" =~ ^[0-9]+$ ]] || die "The unpacked bundle could not be checked"
+  [ "$bad_total" -ge "$missing_total" ] || bad_total="$missing_total"
+  [ "$bad_total" = 0 ] || die "$bad_total file(s) of the bundle are not in place as they were: the panel is not started."
 
   # Module images: saved by id at the export, so they carry no names. One
   # that carries names could replace another image of this machine: refused
@@ -1097,15 +1151,19 @@ done < /dst/meta-tmp/x/meta/PIECES
     read -r a iid ref <<< "$line"
     tarfile="$images/$a.tar"
     if [ ! -f "$tarfile" ]; then warn "The image of module $a is not in the bundle: the panel pulls or rebuilds it, and its version may change"; continue; fi
-    if tar -xOf "$tarfile" manifest.json 2>/dev/null | grep -Eq '"RepoTags":\[ *"' ||
-       tar -xOf "$tarfile" index.json 2>/dev/null | grep -Eq '"(io\.containerd\.image\.name|org\.opencontainers\.image\.ref\.name)"'; then
-      die "The image of module $a in the bundle carries names (it could replace another image on this machine): refused."
-    fi
+    local verdict
+    verdict="$(helper -v "$images:/img:ro" -e "AETHERA_IMAGE_FILE=$a.tar" -e "AETHERA_JS=$IMAGE_CHECK_JS" -- "$IMAGE_CHECK_SCRIPT" 2>/dev/null | tail -n 1)" || true
+    case "$verdict" in
+      OK) : ;;
+      NAMED) die "The image of module $a in the bundle carries names (it could replace another image on this machine): refused." ;;
+      *) die "The image of module $a in the bundle is not one image without names, as an export saves it (${verdict:-unreadable}): refused." ;;
+    esac
     step "Loading the image of module $a..."
-    loaded="$(docker load -i "$tarfile" 2>/dev/null | sed -n 's/^Loaded image ID: //p; s/^Loaded image: \(sha256:.*\)$/\1/p')"
-    [[ "$loaded" =~ ^sha256:[a-f0-9]{64}$ ]] || die "The image of module $a did not load as one image"
-    [ "$loaded" = "$iid" ] || die "The image of module $a is not the one the bundle names (${loaded}): refused."
-    docker tag "$loaded" "$ref"
+    loaded="$(docker load -q -i "$tarfile" 2>&1)" || die "The image of module $a did not load: $loaded"
+    if [ "$loaded" != "Loaded image ID: $iid" ] && [ "$loaded" != "Loaded image: $iid" ]; then
+      die "Loading the image of module $a gave more than, or other than, the image $iid the bundle names (docker said: $(printf '%s' "$loaded" | tr '\n' ' ')): refused. Check the images named there on this machine (docker image ls)."
+    fi
+    docker tag "$iid" "$ref"
     images_list="${images_list:+$images_list }$a"
   done
 
@@ -1158,6 +1216,7 @@ done < /dst/meta-tmp/x/meta/PIECES
   info "✅  The panel is restored and runs in maintenance."
   info "    Open Admin → System → Move this panel: the report compares everything with the bundle."
   info "    Only an admin ends maintenance there."
+  info "    Delete the bundle, or keep it offline, once the move is done or given up: restored again later, it would take the nodes (its generation comes from the clock)."
   if [ -n "$address" ]; then
     info "    The panel's address is now $address: point that name at this machine."
     info "    Nodes switch to it on their own once the old panel no longer answers. A node that does not:"
@@ -1238,6 +1297,8 @@ cmd_resume() {
   echo "    (without a tunnel: leave out the tunnel file); nodes come back here only once it no longer answers"
   echo "  • after a move with --include-local-servers$( [ "$servers" = include-local ] && printf ' (this one was)'), stop the servers on the new machine too:"
   echo "    two copies of a world would differ"
+  echo "  • Delete the bundle, or keep it offline: restored again later, it would take the nodes from this panel"
+  echo "    (its generation comes from the clock)"
   echo "  • this panel starts with a generation above the new one's, in maintenance; end it in Admin → System"
   echo "    (--above N: the generation the new panel's report shows; without it this machine's clock decides)"
   if [ -z "$above" ] && [ "$ASSUME_YES" != 1 ] && have_tty; then

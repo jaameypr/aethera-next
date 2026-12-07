@@ -209,6 +209,7 @@ See `.env.example` for the full list.
 3. Copy the bundle to the new machine yourself, into a folder only root can write (for example `/root`), then run the restore command the page showed (`sudo AETHERA_REF=<version> bash install.sh --restore <bundle>`). It runs only the `aethera-migrate.sh` that wrote the bundle, refuses a changed bundle, a wrong passphrase and a bundle it cannot run, proves the database is the bundle's before the panel starts, writes a new address into `.env`, and starts the panel in maintenance. The report on the same page compares everything with the bundle; an admin ends maintenance there.
 4. Nodes move over by themselves once the old panel stops answering, and refuse the old panel from then on. Afterwards, wipe the old machine's data or keep it switched off, and rotate the tunnel token (the bundle holds it).
 5. To go back instead: stop the whole new installation, its tunnel included, then run `sudo bash aethera-migrate.sh resume` on the old machine. Changes made on the new panel are not on the old one.
+6. Once the move is done, or given up and the old panel resumed, delete the bundle or keep it offline. Restored again later, it would take the nodes from the panel that runs then: its generation comes from the clock.
 
 ---
 

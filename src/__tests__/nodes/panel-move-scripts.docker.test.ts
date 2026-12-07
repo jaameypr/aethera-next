@@ -30,6 +30,8 @@ const UPLOAD = "/app/.aethera/world_upload";
 const NEW_URL = "https://new.panel.test";
 const PULLED = `${REGISTRY_ADDRESS}/nodes-test-pulled`;
 const SPACED = "imports/my world (1).tar.gz";
+/** A file name with ": " in it, as `sha256sum -c` writes its answers. */
+const COLON = "a: b.dat";
 const MONGO_VOLUME = "aethera_mongo-data";
 const MIGRATE = "/harness/src/aethera-migrate.sh";
 
@@ -249,6 +251,7 @@ describe.skipIf(!ENABLED)("moving the panel: the scripts, on two stand-in machin
         "set -e",
         `mkdir -p ${DATA}/gone-1/world ${DATA}/gone-2 ${BACKUP}/imports ${UPLOAD}`,
         `echo level > ${DATA}/gone-1/world/level.dat`,
+        `echo colon > '${DATA}/gone-1/world/${COLON}'`,
         `echo stays > ${DATA}/gone-2/file`,
         `printf 'old-archive!' > ${BACKUP}/old.tar.gz`,
         `printf 'import!' > ${BACKUP}/imports/imp.tar.gz`,
@@ -579,6 +582,41 @@ describe.skipIf(!ENABLED)("moving the panel: the scripts, on two stand-in machin
     }
   }, 30 * 60_000);
 
+  it("refuses an image that carries a tagged second image, however its list is written, and changes no image here", () => {
+    const before = imageId(VM_NEW, "mongo:7");
+    try {
+      expect(before).toMatch(/^sha256:/);
+      const evil = crafted(
+        "evil.aeb",
+        [
+          "mkdir -p image && tar -xf /root/craft.tar image/stats.tar",
+          "id=$(docker load -i image/stats.tar | sed -n 's/^Loaded image ID: //p') && test -n \"$id\"",
+          "docker tag alpine:3.20 nodes-test-evil:1",
+          "rm -rf /root/evil && mkdir /root/evil && docker save \"$id\" nodes-test-evil:1 | tar -xf - -C /root/evil",
+          "docker rmi nodes-test-evil:1 >/dev/null && { docker rmi \"$id\" >/dev/null 2>&1 || true; }",
+          // Only manifest.json names the second image, as mongo:7, with a space after "RepoTags":.
+          "cd /root/evil && rm -f index.json oci-layout repositories",
+          `sed -i 's/"nodes-test-evil:1"/"mongo:7"/; s/"RepoTags":\\[/"RepoTags": [/g' manifest.json`,
+          "grep -q '\"RepoTags\": \\[\"mongo:7\"' manifest.json",
+          "tar -cf /root/craft/image/stats.tar * && cd /root/craft && rm -rf /root/evil",
+          "tar --delete -f /root/craft.tar image/stats.tar && tar -rf /root/craft.tar image/stats.tar",
+          "tar -xf /root/craft.tar meta/SHA256SUMS",
+          `h=$(sha256sum image/stats.tar | cut -c1-64) && awk -v h="$h" 'index($0, "  image/stats.tar") == 65 { $0 = h substr($0, 65) } { print }' meta/SHA256SUMS > sums && mv sums meta/SHA256SUMS`,
+          "tar --delete -f /root/craft.tar meta/SHA256SUMS && tar -rf /root/craft.tar meta/SHA256SUMS",
+        ].join("\n"),
+      );
+      const run = restore(evil);
+      expect(run.status, run.out).not.toBe(0);
+      expect(run.out).toMatch(/carries names/);
+      expect(imageId(VM_NEW, "mongo:7")).toBe(before);
+      expect(bash(VM_NEW, "docker inspect aethera-app >/dev/null 2>&1").status).not.toBe(0);
+    } finally {
+      wipeNew();
+      // A restore that let the second image through took mongo:7: the next tests need it back.
+      if (before) bash(VM_NEW, `docker tag ${before} mongo:7`);
+    }
+  }, 30 * 60_000);
+
   it("restores: same settings, database, modules and files at the same paths, the new address, a higher generation, in maintenance", () => {
     // A runner of a node runs on this machine already (a stand-in container).
     ok(VM_NEW, "docker run -d --name aethera-runner alpine:3.20 sh -c 'while :; do sleep 3600; done' >/dev/null");
@@ -589,6 +627,7 @@ describe.skipIf(!ENABLED)("moving the panel: the scripts, on two stand-in machin
     expect(Number(to)).toBeGreaterThan(exportedGeneration);
     expect(Number(to)).toBeGreaterThanOrEqual(1_700_000_000);
     expect(run.out).toContain(NEW_URL);
+    expect(run.out).toMatch(/Delete the bundle, or keep it offline/);
 
     expect(running(VM_NEW, "aethera-app")).toBe(true);
     const same = "grep -v -e '^AETHERA_LOCAL_HOST=' -e '^APP_PUBLIC_URL=' " + `${DIR}/.env | sha256sum`;
@@ -600,7 +639,7 @@ describe.skipIf(!ENABLED)("moving the panel: the scripts, on two stand-in machin
 
     ok(
       VM_NEW,
-      `test -f ${DATA}/gone-1/world/level.dat && test -f ${BACKUP}/old.tar.gz && test -f ${BACKUP}/imports/imp.tar.gz && test -f '${BACKUP}/${SPACED}' && test -f ${UPLOAD}/upload-1`,
+      `test -f ${DATA}/gone-1/world/level.dat && test -f '${DATA}/gone-1/world/${COLON}' && test -f ${BACKUP}/old.tar.gz && test -f ${BACKUP}/imports/imp.tar.gz && test -f '${BACKUP}/${SPACED}' && test -f ${UPLOAD}/upload-1`,
     );
     expect(bash(VM_NEW, `test -e ${DATA}/gone-2`).status).not.toBe(0);
     expect(bash(VM_NEW, `test -e ${BACKUP}/stray.tar.gz`).status).not.toBe(0);
@@ -653,6 +692,7 @@ describe.skipIf(!ENABLED)("moving the panel: the scripts, on two stand-in machin
     const run = bash(VM_OLD, `cd /root && bash ${MIGRATE} resume --above ${newGeneration} --yes`, { timeoutMs: 600_000 });
     expect(run.status, run.out).toBe(0);
     expect(run.out).toMatch(/not on this panel/);
+    expect(run.out).toMatch(/Delete the bundle, or keep it offline/);
     expect(run.out).toMatch(/tunnel/);
     expect(run.out).toMatch(/--include-local-servers/);
     for (const name of ["aethera-app", "aethera-mod-stats", "aethera-mod-pulled"]) expect(running(VM_OLD, name)).toBe(true);

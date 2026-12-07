@@ -588,6 +588,8 @@ export const en = {
           "Wipe the old machine's data, or keep it switched off. It still holds everything the panel held, secrets included.",
         afterMoveTunnel:
           "If a Cloudflare tunnel is used: the bundle holds its token. Rotate the token in Cloudflare and put the new one into .env on this machine (TUNNEL_TOKEN).",
+        afterMoveBundle:
+          "Delete the bundle, or keep it offline. Restored again later, it would take the nodes from this panel, because its generation comes from the clock.",
         differences: "Differences",
         differencesSome: "Not as the bundle says: {count}",
         noDifferences: "No differences",

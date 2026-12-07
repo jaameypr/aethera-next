@@ -514,6 +514,7 @@ describe("the report of a restore", () => {
     const note = await screen.findByTestId("after-move");
     expect(within(note).getByText(/Wipe the old machine's data, or keep it switched off/)).toBeTruthy();
     expect(within(note).getByText(/Cloudflare tunnel.*the bundle holds its token/)).toBeTruthy();
+    expect(within(note).getByText(/Delete the bundle, or keep it offline/)).toBeTruthy();
   });
 
   it("notes that the panel's own host is off when a node runs on this machine", async () => {

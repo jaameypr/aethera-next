@@ -596,6 +596,8 @@ export const de = {
           "Lösche die Daten der alten Maschine oder lass sie ausgeschaltet. Sie enthält noch alles, was das Panel hatte, auch die Geheimnisse.",
         afterMoveTunnel:
           "Falls ein Cloudflare-Tunnel genutzt wird: Das Bundle enthält sein Token. Erneuere das Token in Cloudflare und trage das neue in die .env auf dieser Maschine ein (TUNNEL_TOKEN).",
+        afterMoveBundle:
+          "Lösche das Bundle oder bewahre es offline auf. Später noch einmal wiederhergestellt, würde es diesem Panel die Nodes wegnehmen, denn seine Generation kommt aus der Uhrzeit.",
         differences: "Abweichungen",
         differencesSome: "Nicht so, wie das Bundle sagt: {count}",
         noDifferences: "Keine Abweichungen",
