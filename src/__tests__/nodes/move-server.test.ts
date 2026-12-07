@@ -1095,6 +1095,35 @@ describe("emptying a host", () => {
     );
   }, 120_000);
 
+  it("writes down who moved what and who deleted the copies left on the source (design 6.5)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const kept = await serverOn(a, { backups: 1 });
+    const gone = await serverOn(a, { backups: 1 });
+    await ServerModel.deleteOne({ _id: gone.id });
+
+    await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+    expect((await runOf(a.nodeId)).state).toBe("done");
+    const moved = await ProjectLogModel.findOne({ action: "SERVER_MOVED" }).lean();
+    expect(String(moved?.actor)).toBe(OWNER);
+    expect(moved?.details).toMatchObject({ from: "node-a", to: "node-b", result: "moved" });
+    expect(String((await ProjectLogModel.findOne({ action: "HOST_EMPTIED" }).lean())?.actor)).toBe(OWNER);
+
+    await empty.confirmHostEmptying(a.nodeId, OWNER);
+    expect((await runOf(a.nodeId)).state).toBe("confirmed");
+    const deleted = await ProjectLogModel.find({ action: "SERVER_MOVE_SOURCE_DELETED" }).lean();
+    // The moved server's copy, and the archive of the deleted server the run moved.
+    expect(deleted.map((d) => String(d.actor))).toEqual([OWNER, OWNER]);
+    expect(deleted.map((d) => d.details)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ host: "node-a", backups: 1, runId: expect.any(String) }),
+        expect.objectContaining({ host: "node-a" }),
+      ]),
+    );
+    expect(await exists(path.join(backupsDir(a), gone.archives[0].location))).toBe(false);
+    expect(await exists(path.join(backupsDir(a), kept.archives[0].location))).toBe(false);
+  }, 120_000);
+
   it("goes on when the target goes away between two servers", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");

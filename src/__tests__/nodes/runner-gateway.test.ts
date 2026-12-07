@@ -1107,6 +1107,29 @@ describe("bulk pieces", () => {
   });
 });
 
+describe("a runner's session outside the runner routes (design 6.5)", () => {
+  it("opens no route of a user: not as a bearer token, not as the login cookie", async () => {
+    const { key, nodeId } = await enrolled();
+    const token = await session(nodeId, key);
+    // It works where it belongs.
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, as(token, nodeId))).status).toBe(200);
+
+    const userRoutes: [string, Handler, string, Record<string, string>][] = [
+      ["GET", (await import("@/app/api/nodes/route")).GET as unknown as Handler, "/api/nodes", {}],
+      ["POST", (await import("@/app/api/nodes/[id]/revoke/route")).POST as unknown as Handler, `/api/nodes/${nodeId}/revoke`, { id: nodeId }],
+      ["POST", (await import("@/app/api/nodes/[id]/update/route")).POST as unknown as Handler, `/api/nodes/${nodeId}/update`, { id: nodeId }],
+      ["POST", (await import("@/app/api/nodes/[id]/remove/route")).POST as unknown as Handler, `/api/nodes/${nodeId}/remove`, { id: nodeId }],
+    ];
+    for (const [method, handler, path, params] of userRoutes) {
+      for (const headers of [as(token, nodeId), { cookie: `access_token=${token}` }]) {
+        const res = await call(handler, path, method === "GET" ? undefined : { leaveData: true }, headers, { method, params });
+        expect(res.status, `${method} ${path}`).toBe(401);
+      }
+    }
+    expect((await NodeModel.findById(nodeId).lean())?.state).toBe("active");
+  });
+});
+
 describe("the middleware", () => {
   it("leaves runner routes and the install script to themselves", async () => {
     const { middleware, config } = await import("@/middleware");
