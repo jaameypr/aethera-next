@@ -87,7 +87,7 @@ async function moveHoldsName(
         from: id,
         $and: [
           { $or: [{ $expr: { $eq: [STORED_FOLDER, folder] } }, { sourceFolder: folder }] },
-          { $or: [underWay, { pending: { $in: ["setAside", "restartOnSource"] } }] },
+          { $or: [underWay, { pending: { $in: ["setAside", "restartOnSource", "restoreAsideOnSource"] } }] },
         ],
       },
     ],

@@ -2,7 +2,18 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Ban, Check, CheckCircle2, Clock, Loader2, RotateCcw, TriangleAlert, Undo2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Ban,
+  Check,
+  CheckCircle2,
+  Clock,
+  FolderInput,
+  Loader2,
+  RotateCcw,
+  TriangleAlert,
+  Undo2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -17,20 +28,21 @@ import { useLocale } from "@/context/locale-context";
 import { formatBytes } from "@/lib/formatters";
 import type { MoveView } from "@/lib/moves/types";
 import { cn } from "@/lib/utils";
-import { backupCount, hostName, readError, reasonText, toastError, type Reason } from "./move-text";
+import { backupCount, hostName, LOCAL_HOST, readError, reasonText, toastError, type Reason } from "./move-text";
 import { useServerMove } from "./server-move-context";
 
-type Action = "confirm" | "revert" | "giveUp";
+type Action = "confirm" | "revert" | "giveUp" | "markAgain";
 
 /** Where each action is sent, and what is said when it fails. */
 const ACTIONS: Record<Action, { path: string; failed: string }> = {
   confirm: { path: "confirm", failed: "servers.move.confirmFailed" },
   revert: { path: "revert", failed: "servers.move.revertFailed" },
   giveUp: { path: "give-up", failed: "servers.move.giveUpFailed" },
+  markAgain: { path: "mark-again", failed: "servers.move.markAgainFailed" },
 };
 
 /** Cleanups (see MOVE_CLEANUPS) owed to the host the server came from; the others are owed to the target. */
-const ON_SOURCE = new Set(["restartOnSource", "setAside"]);
+const ON_SOURCE = new Set(["restartOnSource", "setAside", "restoreAsideOnSource"]);
 
 /** The copy waiting for a confirmation is the target's: the newer data, after going back. */
 function leftOnTarget(move: MoveView): boolean {
@@ -41,7 +53,8 @@ function leftOnTarget(move: MoveView): boolean {
  * The server's move at the top of its page: how far it is while it goes,
  * why it failed or is stuck, or what it left behind and what can be done
  * with that (confirm: delete the copy; go back to the state before the
- * move; give up a confirmation or a going back that keeps failing).
+ * move; give up a confirmation or a going back that keeps failing; set the
+ * target's folder aside anyway once it lost the move's mark).
  */
 export function MoveStatus() {
   const ctx = useServerMove();
@@ -90,7 +103,9 @@ export function MoveStatus() {
           ? t("servers.move.confirmedToast", { host: leftHost ?? from })
           : action === "revert"
             ? t("servers.move.revertStarted", { host: from })
-            : t("servers.move.givenUpToast"),
+            : action === "markAgain"
+              ? t("servers.move.markedAgainToast", { host: to })
+              : t("servers.move.givenUpToast"),
       );
       close();
       ctx.refreshPage();
@@ -110,6 +125,12 @@ export function MoveStatus() {
         <li className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
           {t("servers.move.pendingRestart", { host: from })}
+        </li>
+      )}
+      {move.pending.includes("restoreAsideOnSource") && (
+        <li className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          {t("servers.move.pendingRestoreAside", { host: from })}
         </li>
       )}
       {waitsFor.map((host) => (
@@ -133,8 +154,11 @@ export function MoveStatus() {
     );
   }
 
-  // Why it failed, or why going back or the confirmation is stuck.
-  const reason = reasonText(move.errorCode, move.errorParams, move.error, t);
+  // Why it failed, or why going back or the confirmation is stuck. A host
+  // the reason names is the panel's own machine in the words used for it.
+  const params =
+    move.errorParams?.host === LOCAL_HOST ? { ...move.errorParams, host: t("servers.hosts.local") } : move.errorParams;
+  const reason = reasonText(move.errorCode, params, move.error, t);
   const going = move.state === "moving" || move.state === "reverting" || move.state === "confirming";
 
   return (
@@ -171,12 +195,20 @@ export function MoveStatus() {
             </p>
           )}
           <ReasonLines reason={reason} />
-          {move.canGiveUp && (
-            <div>
-              <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setOpen("giveUp")}>
-                <Ban className="mr-1 h-4 w-4" />
-                {t("servers.move.giveUp")}
-              </Button>
+          {(move.canMarkAgain || move.canGiveUp) && (
+            <div className="flex flex-wrap gap-2">
+              {move.canMarkAgain && (
+                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setOpen("markAgain")}>
+                  <FolderInput className="mr-1 h-4 w-4" />
+                  {t("servers.move.markAgain")}
+                </Button>
+              )}
+              {move.canGiveUp && (
+                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setOpen("giveUp")}>
+                  <Ban className="mr-1 h-4 w-4" />
+                  {t("servers.move.giveUp")}
+                </Button>
+              )}
             </div>
           )}
           {pending}
@@ -300,6 +332,28 @@ export function MoveStatus() {
             <Button variant="destructive" onClick={() => void act("giveUp")} disabled={busy !== null}>
               {busy === "giveUp" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Ban className="mr-1 h-4 w-4" />}
               {t("servers.move.giveUp")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={open === "markAgain"} onOpenChange={(next) => !next && close()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("servers.move.markAgainTitle")}</DialogTitle>
+            <DialogDescription>{t("servers.move.markAgainDesc", { host: to })}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={close} disabled={busy !== null}>
+              {t("servers.move.cancel")}
+            </Button>
+            <Button onClick={() => void act("markAgain")} disabled={busy !== null}>
+              {busy === "markAgain" ? (
+                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+              ) : (
+                <FolderInput className="mr-1 h-4 w-4" />
+              )}
+              {t("servers.move.markAgain")}
             </Button>
           </DialogFooter>
         </DialogContent>

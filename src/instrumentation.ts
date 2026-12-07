@@ -90,12 +90,15 @@ export async function register() {
     // ended in a known state, and their cleanups done once a host is back.
     // Not awaited: a server a move had stopped is started again on its
     // source, which takes a while; the boot start leaves a moved server alone.
+    // The moves are watched first (settled now, and whenever a node
+    // connects): ending the runs of "empty this host" waits for that same
+    // settling, and never holds up a node that connects meanwhile.
     void (async () => {
-      const { settleRuns } = await import("@/lib/services/host-empty.service");
-      await settleRuns();
       const { watchMoves } = await import("@/lib/services/server-move.service");
       watchMoves();
-    })().catch((error) => console.error("[instrumentation] watchMoves failed:", error));
+      const { settleRuns } = await import("@/lib/services/host-empty.service");
+      await settleRuns();
+    })().catch((error) => console.error("[instrumentation] settling moves and runs failed:", error));
 
     // Not awaited: starting servers takes a while, and the panel is not
     // ready to serve requests until this function has returned.

@@ -19,6 +19,7 @@ import {
 } from "@/lib/db/models/server-move";
 import { HttpError, badRequest, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { HostError, isHostError } from "@/host/errors";
+import { saysMarkLost } from "@/host/rules/move-mark";
 import type { FolderListing, Host, ServerRef, TransferFor } from "@/host/types";
 import {
   getLocalHost,
@@ -40,6 +41,7 @@ import { logAction } from "@/lib/services/project.service";
 import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
 import { syncServerStatus } from "@/lib/docker/status-sync";
+import { passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
 import type { MoveHostView, MoveView } from "@/lib/moves/types";
 
 /**
@@ -106,7 +108,7 @@ const PRE_SWITCH: readonly MoveStep[] = ["queued", "marked", "stopping", "listin
 /** Steps in which a move holds a slot on its nodes (MOVES_PER_NODE). */
 const HOLDS_SLOT: readonly MoveStep[] = ["marked", "stopping", "listing", "copying", "verifying", "backups"];
 /** Cleanups that keep the server marked: it must not be started meanwhile. */
-const HOLDS_MARK: readonly MoveCleanup[] = ["restartOnSource", "removeTargetContainer"];
+const HOLDS_MARK: readonly MoveCleanup[] = ["restartOnSource", "removeTargetContainer", "restoreAsideOnSource"];
 
 const PANEL_WORK: TransferFor = { panelWork: true };
 
@@ -196,6 +198,7 @@ const MOVE_CODES = new Set([
   "MOVE_START_FAILED",
   "MOVE_NOT_READY",
   "MOVE_MARK_LOST",
+  "MOVE_MARK_MISSING",
   "MOVE_SWITCH_FAILED",
   "HOST_UNREACHABLE",
   "TARGET_REVOKED",
@@ -855,14 +858,25 @@ async function stepList(move: IServerMove): Promise<void> {
 async function stepCopy(move: IServerMove): Promise<void> {
   const listing = move.listing!;
   const sent = await hostOf(move.from).transfer.sendServer(refOf(move), PANEL_WORK);
+  // Read as it passes: what the target will say it got is not taken on its
+  // word alone, and what the source sends must be what it listed.
+  const passing = passFolder(sent.stream);
   try {
-    await hostOf(move.to).transfer.receiveServer(move._id.toString(), sent.stream, {
+    await hostOf(move.to).transfer.receiveServer(move._id.toString(), passing.stream, {
       expect: { entries: listing.files + listing.folders + listing.links, bytes: listing.bytes },
       by: PANEL_WORK,
     });
   } catch (err) {
-    await sent.stream.cancel().catch(() => {});
-    throw err;
+    await passing.stop();
+    const failure = passing.failure();
+    throw failure ? new HttpError(409, failure, MOVE_VERIFY_FAILED) : err;
+  }
+  const passed = passing.seen();
+  const difference = passed
+    ? listingDifference(listing, passed, "as it passed through the panel")
+    : "it did not pass through the panel whole";
+  if (difference) {
+    throw new HttpError(409, `What the source sent is not what it listed: ${difference}`, MOVE_VERIFY_FAILED);
   }
   await save(move, { step: "verifying" });
 }
@@ -870,7 +884,8 @@ async function stepCopy(move: IServerMove): Promise<void> {
 /** What differs between the source's listing and the target's, in words; null when nothing does. */
 export function listingDifference(
   want: Pick<FolderListing, "digest" | "files" | "folders" | "links" | "bytes" | "parts">,
-  got: FolderListing,
+  got: Pick<FolderListing, "digest" | "files" | "folders" | "links" | "bytes" | "parts">,
+  gotWhere = "on the target",
 ): string | null {
   if (
     want.digest === got.digest &&
@@ -889,7 +904,7 @@ export function listingDifference(
   ];
   const counts =
     `${want.files} files, ${want.folders} folders, ${want.links} links, ${want.bytes} bytes on the source; ` +
-    `${got.files}, ${got.folders}, ${got.links}, ${got.bytes} on the target`;
+    `${got.files}, ${got.folders}, ${got.links}, ${got.bytes} ${gotWhere}`;
   return differing.length
     ? `${counts}; differing: ${differing.slice(0, 10).join(", ")}${differing.length > 10 ? ", …" : ""}`
     : counts;
@@ -926,14 +941,15 @@ async function stepBackups(move: IServerMove): Promise<void> {
     // known by it later, and removed (removeCopies).
     await save(move, { [`backups.${i}.size`]: sum.size, [`backups.${i}.sha256`]: sum.sha256 });
     const opened = await source.backups.open(from, PANEL_WORK);
+    // Hashed as it passes: the target's checksum alone is not taken on its word.
+    const passing = passArchive(opened.stream);
     try {
-      await target.backups.receive(to, opened.stream, { size: opened.size, by: PANEL_WORK });
+      await target.backups.receive(to, passing.stream, { size: opened.size, by: PANEL_WORK });
     } catch (err) {
-      await opened.stream.cancel().catch(() => {});
+      await passing.stop();
       throw err;
     }
-    const got = await target.transfer.checksumArchive(to);
-    if (got.sha256 !== sum.sha256 || got.size !== sum.size) {
+    if (!sameArchive(passing.seen(), sum) || !sameArchive(await target.transfer.checksumArchive(to), sum)) {
       // What just arrived is the move's own: receive never writes over an archive.
       await target.backups.remove(to).catch(() => {});
       throw new MoveError(
@@ -1151,6 +1167,23 @@ async function putBackAside(move: IServerMove): Promise<void> {
 }
 
 /**
+ * Puts the source's folder back (putBackAside) for a server that is not
+ * started there again; says whether that is still owed: the source is away,
+ * or putting it back failed. One whose folder is not there at all is owed
+ * nothing.
+ */
+async function putBackNowOrOwe(move: IServerMove): Promise<boolean> {
+  if (!reachable(move.from)) return true;
+  try {
+    await putBackAside(move);
+    return false;
+  } catch (err) {
+    console.warn(`[move] ${move._id}: the source's folder could not be put back yet:`, messageOf(err));
+    return !(err instanceof MoveError);
+  }
+}
+
+/**
  * Starts the server on its source again; says whether that is still owed.
  * What the server does there is looked at first: one that still runs (a
  * restart came during the chat warning) is left running, and a stop that a
@@ -1326,11 +1359,10 @@ async function finishReturn(move: IServerMove): Promise<void> {
         error += ` (it could not be started again: ${restarted.error})`;
       }
     }
-  } else if (reachable(move.from)) {
-    // Not started again, but its folder back in any case.
-    await putBackAside(move).catch((err) =>
-      console.warn(`[move] ${move._id}: the source's folder could not be put back:`, messageOf(err)),
-    );
+  } else if (!(await hostRevoked(move.from)) && (await putBackNowOrOwe(move))) {
+    // Not started again, but its folder back in any case: owed until it is,
+    // with the server held meanwhile (HOLDS_MARK).
+    pending.add("restoreAsideOnSource");
   }
 
   await save(move, {
@@ -1475,7 +1507,16 @@ async function revertStep(move: IServerMove): Promise<void> {
       return;
     case "revertSettingAside": {
       const target = hostOf(move.to);
-      await target.transfer.setAside(id, targetFolder(move));
+      try {
+        await target.transfer.setAside(id, targetFolder(move));
+      } catch (err) {
+        // The server's own folder, which lost the move's mark: an admin may
+        // have it marked again and set aside (markMoveAgain).
+        if (isHostError(err) && err.code === "REFUSED" && saysMarkLost(err.message)) {
+          throw moveFailure(err.message, MOVE_MARK_MISSING, { host: await hostName(move.to) });
+        }
+        throw err;
+      }
       const folder = (await target.transfer.asideSize(id).catch(() => null)) ?? 0;
       const archives = move.backups.filter((b) => b.copied).reduce((sum, b) => sum + (b.size ?? 0), 0);
       await save(move, { step: "revertStarting", asideOnTarget: true, leftBytes: folder + archives });
@@ -1570,11 +1611,30 @@ async function leftArchives(move: IServerMove, hostId: string): Promise<{ host: 
   return out;
 }
 
+/**
+ * Takes the move's mark out of the server's folder on the host it runs on
+ * now, once the move is confirmed. A host that is away is owed nothing: the
+ * mark that stays names a move that is over.
+ */
+async function unmarkLive(move: IServerMove): Promise<void> {
+  const server = await ServerModel.findById(move.serverId).select("host").lean<Pick<IServer, "host">>();
+  if (!server) return;
+  const hostId = hostIdOf(server);
+  if (!reachable(hostId)) {
+    console.log(`[move] ${move._id}: its mark stays in the server's folder on ${await hostName(hostId)}, which is away`);
+    return;
+  }
+  await hostOf(hostId)
+    .transfer.unmarkServer(move._id.toString(), refOf(move))
+    .catch((err) => console.warn(`[move] ${move._id}: its mark could not be taken out of the server's folder:`, messageOf(err)));
+}
+
 async function removeLeftCopy(move: IServerMove): Promise<void> {
   const hostId = leftOn(move);
   if (await hostRevoked(hostId)) {
     // Nothing of the panel's is on a revoked node: nothing to remove.
     await save(move, { state: "confirmed", step: "done" }, { $unset: { error: 1, errorCode: 1, errorParams: 1 } });
+    await unmarkLive(move);
     return;
   }
   const host = hostOf(hostId);
@@ -1599,6 +1659,7 @@ async function removeLeftCopy(move: IServerMove): Promise<void> {
     hostId,
     bytes: move.leftBytes ?? null,
   }).catch((err) => console.error("[move] Could not write the audit log:", err));
+  await unmarkLive(move);
 }
 
 // ---------------------------------------------------------------------------
@@ -1692,6 +1753,49 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
 }
 
 // ---------------------------------------------------------------------------
+// A going back whose folder on the target lost the move's mark
+// ---------------------------------------------------------------------------
+
+export const MOVE_MARK_MISSING = "MOVE_MARK_MISSING";
+export const NOTHING_TO_MARK = "NOTHING_TO_MARK";
+
+function waitsForMark(move: Pick<IServerMove, "state" | "step" | "errorCode">): boolean {
+  return move.state === "reverting" && move.step === "revertSettingAside" && move.errorCode === MOVE_MARK_MISSING;
+}
+
+/**
+ * An admin's way on (nodes.manage) for a going back that stopped because the
+ * server's folder on the target lost the move's mark (MOVE_MARK_MISSING):
+ * the folder is marked for the move again, and going back goes on, which
+ * sets it aside there for the confirmation.
+ */
+export async function markMoveAgain(serverId: string, userId: string): Promise<MoveView> {
+  await connectDB();
+  if (!(await checkPermission(userId, "nodes.manage"))) throw new HttpError(403, "Forbidden");
+  const move = await latestMove(serverId);
+  if (!move || !waitsForMark(move)) {
+    throw new HttpError(409, "There is no going back that waits for the folder's mark", NOTHING_TO_MARK);
+  }
+  assertReachable(move.to);
+  // Driven on by this process: a loop of another that wakes up meanwhile writes nothing (save).
+  const driver = moves().driver;
+  const taken = await ServerMoveModel.findOneAndUpdate(
+    { _id: move._id, state: "reverting", step: "revertSettingAside", errorCode: MOVE_MARK_MISSING },
+    { $set: { driver } },
+    { returnDocument: "after" },
+  );
+  if (!taken) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_MARK);
+  const id = taken._id.toString();
+  await hostOf(taken.to).transfer.markServer(id, refOf(taken));
+  // Going back goes on: the reason it stopped for is gone.
+  await ServerMoveModel.updateOne({ _id: taken._id, driver, step: "revertSettingAside" }, { $unset: NO_REASON });
+  console.log(`[move] ${id}: the server's folder on ${await hostName(taken.to)} was marked again by ${userId}`);
+  // After a try that runs now, if any: the next one finds the mark.
+  void (moves().driving.get(id) ?? Promise.resolve()).then(() => drive(id));
+  return (await viewOf(taken._id, userId))!;
+}
+
+// ---------------------------------------------------------------------------
 // After a restart, and when a host is back
 // ---------------------------------------------------------------------------
 
@@ -1716,7 +1820,7 @@ async function runPending(move: IServerMove): Promise<void> {
     }
   }
   if (await hostRevoked(move.from)) {
-    for (const cleanup of ["setAside", "restartOnSource"] as const) pending.delete(cleanup);
+    for (const cleanup of ["setAside", "restartOnSource", "restoreAsideOnSource"] as const) pending.delete(cleanup);
   }
   await tryOn("removeTargetContainer", move.to, () =>
     removeServerContainers(hostOf(move.to), ref, move.targetContainerId),
@@ -1740,6 +1844,15 @@ async function runPending(move: IServerMove): Promise<void> {
     }
   }
   let aside = move.asideOnSource;
+  await tryOn("restoreAsideOnSource", move.from, async () => {
+    try {
+      await putBackAside(move);
+    } catch (err) {
+      // Nothing of it there to put back: nothing is owed any more.
+      if (!(err instanceof MoveError)) throw err;
+    }
+    aside = false;
+  });
   await tryOn("setAside", move.from, async () => {
     await hostOf(move.from).transfer.setAside(id, move.sourceFolder!);
     aside = true;
@@ -1822,6 +1935,7 @@ async function settleAll(): Promise<boolean> {
     );
     if (confirmed.modifiedCount) {
       console.log(`[move] ${move._id}: its copy was on a revoked node; nothing is left to remove`);
+      await unmarkLive(move);
     }
   }
 
@@ -1958,6 +2072,7 @@ async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: string):
     canConfirm: waiting && may && move.pending.length === 0 && (leftOn(move) === move.from ? from : to).online,
     canRevert: move.state === "moved" && may && move.pending.length === 0 && move.asideOnSource && from.online && to.online,
     canGiveUp: stuck && (await checkPermission(userId, "nodes.manage")),
+    canMarkAgain: waitsForMark(move) && to.online && (await checkPermission(userId, "nodes.manage")),
     givenUp: move.givenUp
       ? { host: await hostView(move.givenUp.host), folder: move.givenUp.folder ?? null, archives: move.givenUp.archives }
       : null,

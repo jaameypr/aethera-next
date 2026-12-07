@@ -5,6 +5,7 @@ import path from "node:path";
 import { holdFolderInside, NotAPlainFileError, readTextAtMost } from "./contained-file";
 import { HostError } from "../errors";
 import { ASIDE_PREFIX, isPlainName, MOVE_ID, MOVE_MARKER, MOVE_MARKER_MAX_BYTES } from "../paths";
+import { NOT_THE_MOVES_FOLDER, WHY_NOT_THE_MOVES_FOLDER } from "../rules/move-mark";
 import type { ServerRef } from "../types";
 
 /**
@@ -33,9 +34,6 @@ export interface MoveMarker {
   project: string;
   identifier: string;
 }
-
-/** The start of the refusal of a folder that is not the move's: the panel matches on it. */
-export const NOT_THE_MOVES_FOLDER = "The folder is not this move's: ";
 
 const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 const NOCTTY = fsConstants.O_NOCTTY ?? 0;
@@ -147,6 +145,22 @@ export async function writeMoveMarker(dir: string, marker: MoveMarker): Promise<
   }
 }
 
+/**
+ * Takes the mark of move `moveId` out of the server's folder `dir` again,
+ * once the move is over: only a plain file that holds exactly that move's
+ * mark, naming `server`. Another move's mark, a mark that is not one, and
+ * anything else of its name (a link, a folder) are left as they are; a
+ * folder without a mark, or no folder at all, is nothing to do.
+ */
+export async function removeMoveMarker(dir: string, moveId: string, server: ServerRef): Promise<void> {
+  const seen = await readMoveMarker(dir);
+  if (seen.status !== "ok" || seen.marker.move !== moveId || !namesOwner(seen.marker, { server })) return;
+  // A name, never what it may point to: unlink does not follow a link.
+  await unlink(path.join(dir, MOVE_MARKER)).catch((err) => {
+    if (!isMissing(err)) throw err;
+  });
+}
+
 /** Why a folder is not a move's, or the mark it carries. */
 export type MarkerRead =
   | { status: "ok"; marker: MoveMarker }
@@ -191,14 +205,7 @@ export async function readMoveMarker(dir: string): Promise<MarkerRead> {
   }
 }
 
-const WHY_NOT: Record<Exclude<MarkerRead["status"], "ok">, string> = {
-  "no-folder": "it is not there",
-  "not-a-folder": "it is not a folder",
-  missing: "it holds no mark of a move",
-  "not-plain": "its mark of a move is not a plain file",
-  "too-large": "its mark of a move is larger than a mark can be",
-  invalid: "its mark of a move is not one",
-};
+const WHY_NOT: Record<Exclude<MarkerRead["status"], "ok">, string> = WHY_NOT_THE_MOVES_FOLDER;
 
 /** Whose folder the mark must name: the server itself, or one whose folder has this name. */
 export type MarkOwner = { server: ServerRef } | { folder: string };
@@ -221,10 +228,10 @@ export async function assertMovesFolder(dir: string, moveId: string, owner: Mark
   const seen = await readMoveMarker(dir);
   if (seen.status !== "ok") throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}${WHY_NOT[seen.status]}`);
   if (seen.marker.move !== moveId) {
-    throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}it is marked for another move`);
+    throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}${WHY_NOT_THE_MOVES_FOLDER["other-move"]}`);
   }
   if (!namesOwner(seen.marker, owner)) {
-    throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}its mark names another server`);
+    throw new HostError("REFUSED", `${NOT_THE_MOVES_FOLDER}${WHY_NOT_THE_MOVES_FOLDER["other-server"]}`);
   }
 }
 

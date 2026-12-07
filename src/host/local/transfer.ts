@@ -5,8 +5,9 @@ import { locateArchive } from "./backups";
 import { removeInside, sizeInside } from "./contained-file";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { hashOpened, listFolder, receiveFolder, sendFolder } from "./folder-transfer";
-import { assertMovesFolder, writeMoveMarker } from "./move-marker";
+import { assertMovesFolder, removeMoveMarker, writeMoveMarker } from "./move-marker";
 import { HostError } from "../errors";
+import { cappedToTar, receiveExpect } from "../move-limits";
 import { ASIDE_PREFIX, assertFolderName, assertMoveId, assertServerRef, STAGING_PREFIX } from "../paths";
 import type { HostTransfer, ServerRef } from "../types";
 
@@ -42,13 +43,6 @@ async function lstatOrNull(file: string): Promise<Stats | null> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
-}
-
-function count(value: unknown): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new HostError("REFUSED", "Not what a listing says a folder holds");
-  }
-  return value;
 }
 
 /**
@@ -90,21 +84,27 @@ export function createLocalTransfer(deps: LocalHostDeps, options: LocalTransferO
       await writeMoveMarker(dir, { move, project: server.projectKey, identifier: server.identifier });
     },
 
+    async unmarkServer(moveId, server) {
+      const move = assertMoveId(moveId);
+      await removeMoveMarker(await serverDir(server), move, server);
+    },
+
     listServer: async (server) => listFolder(await serverDir(server)),
 
     sendServer: async (server) => ({ stream: await sendFolder(await serverDir(server)), size: null }),
 
-    async receiveServer(moveId, stream, { expect }) {
+    async receiveServer(moveId, stream, options) {
       let target: string;
       let checked: { entries: number; bytes: number };
       try {
         target = receivedDir(moveId);
-        checked = { entries: count(expect?.entries), bytes: count(expect?.bytes) };
+        // As a node's guard checks it: this machine as a move's target has none.
+        checked = receiveExpect(options);
       } catch (err) {
         await stream.cancel().catch(() => {});
         throw err;
       }
-      return receiveFolder(target, stream, { expect: checked, freeBytes });
+      return receiveFolder(target, cappedToTar(stream, checked), { expect: checked, freeBytes });
     },
 
     listReceived: async (moveId) => listFolder(receivedDir(moveId)),

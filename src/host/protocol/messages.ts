@@ -236,6 +236,8 @@ export const ORDER_TYPES = [
    * carries the move's mark.
    */
   "transfer.markServer",
+  /** Once the move is confirmed: its mark taken out of the server's folder, if it is still the move's own. */
+  "transfer.unmarkServer",
   "transfer.listServer",
   "transfer.sendServer",
   "transfer.receiveServer",
@@ -339,8 +341,9 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "transfer.discardReceived":
     case "transfer.removeAside":
       return 30 * MINUTE;
-    // A folder is renamed, or a small file written in one step.
+    // A folder is renamed, or a small file written (or removed) in one step.
     case "transfer.markServer":
+    case "transfer.unmarkServer":
     case "transfer.placeReceived":
     case "transfer.setAside":
     case "transfer.restoreAside":
@@ -736,6 +739,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.runJob": parseBackupJobResult,
   "node.announce": nothing,
   "transfer.markServer": nothing,
+  "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,
   "transfer.sendServer": nothing,
   "transfer.receiveServer": parseReceivedFolder,

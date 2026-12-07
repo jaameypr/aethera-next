@@ -62,8 +62,9 @@ export interface MoveView {
    * MOVE_UNCOPYABLE {count}, NOT_ENOUGH_DISK {gib}, MOVE_VERIFY_FAILED,
    * MOVE_FOREIGN_OWNER {count}, BACKUP_VERIFY_FAILED {name}, BACKUP_RUNNING,
    * MOVE_START_FAILED, MOVE_NOT_READY, MOVE_MARK_LOST, MOVE_SWITCH_FAILED,
-   * HOST_UNREACHABLE, TARGET_REVOKED, NOT_THE_MOVES_FOLDER, MOVE_GIVEN_UP,
-   * REVERT_NOT_STARTED, MOVE_HOST_ERROR (a host's own words in `error`),
+   * HOST_UNREACHABLE, TARGET_REVOKED, NOT_THE_MOVES_FOLDER, MOVE_MARK_MISSING
+   * {host} (going back: the folder on that host lost the move's mark; see
+   * canMarkAgain), MOVE_GIVEN_UP, REVERT_NOT_STARTED, MOVE_HOST_ERROR (a host's own words in `error`),
    * MOVE_FAILED (anything else, `error` says what).
    */
   errorCode: string | null;
@@ -82,8 +83,8 @@ export interface MoveView {
   left: { host: MoveHostView; bytes: number | null; backups: number } | null;
   /**
    * Cleanups that wait for a host to be reachable, by kind (MoveCleanup in
-   * db/models/server-move): "restartOnSource" and "setAside" are the
-   * source's, the others ("discardStaging", "setAsideOnTarget", "removeCopies",
+   * db/models/server-move): "restartOnSource", "setAside" and
+   * "restoreAsideOnSource" are the source's, the others ("discardStaging", "setAsideOnTarget", "removeCopies",
    * "removeTargetContainer") the target's.
    */
   pending: string[];
@@ -96,6 +97,12 @@ export interface MoveView {
    * keeps failing (POST /api/servers/<id>/move/give-up).
    */
   canGiveUp: boolean;
+  /**
+   * The user (nodes.manage) may have the folder on the target set aside
+   * anyway, after a going back stopped as it lost the move's mark
+   * (MOVE_MARK_MISSING): POST /api/servers/<id>/move/mark-again.
+   */
+  canMarkAgain: boolean;
   /** What a given-up confirmation left on a host, for an admin to remove by hand. */
   givenUp: { host: MoveHostView; folder: string | null; archives: string[] } | null;
   /** Part of an "empty this host" run. */

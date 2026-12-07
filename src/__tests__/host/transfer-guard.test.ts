@@ -42,6 +42,7 @@ beforeEach(() => {
   const fn = () => vi.fn(async () => undefined as never);
   transfer = {
     markServer: fn(),
+    unmarkServer: fn(),
     listServer: fn(),
     sendServer: vi.fn(async () => ({ stream: streamOf(1), size: null })),
     receiveServer: vi.fn(async (_id: string, stream: ReadableStream<Uint8Array>) => ({ entries: 0, bytes: await drain(stream) })),
@@ -106,6 +107,20 @@ describe("a guarded host's moves", () => {
       }
     }
     for (const fn of Object.values(transfer)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("unmarks a server's folder only for a move id and a server reference that names a folder", async () => {
+    const host = guardHost(inner).transfer;
+    await host.unmarkServer(MOVE, SERVER);
+    expect(transfer.unmarkServer).toHaveBeenCalledWith(MOVE, SERVER);
+
+    for (const id of ["", "../x", "65F0000000000000000000B2", 1, null]) {
+      await expect(host.unmarkServer(id as string, SERVER)).rejects.toMatchObject(refused);
+    }
+    for (const ref of [{ ...SERVER, identifier: "../x" }, { ...SERVER, projectKey: ".hidden" }, null]) {
+      await expect(host.unmarkServer(MOVE, ref as typeof SERVER)).rejects.toMatchObject({ code: "INVALID_SERVER_REF" });
+    }
+    expect(transfer.unmarkServer).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a folder that is not a server's: hidden, a path, or not a name", async () => {

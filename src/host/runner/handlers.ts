@@ -496,6 +496,10 @@ export function createHandlers(ctx: {
       const o = args(a, ["moveId", "server"]);
       await host.transfer.markServer(o.moveId as string, o.server as never);
     },
+    "transfer.unmarkServer": async (a) => {
+      const o = args(a, ["moveId", "server"]);
+      await host.transfer.unmarkServer(o.moveId as string, o.server as never);
+    },
     "transfer.listServer": async (a) => host.transfer.listServer(args(a, ["server"]).server as never),
     "transfer.sendServer": async (a) => {
       const o = args(a, ["server", "transfer"]);

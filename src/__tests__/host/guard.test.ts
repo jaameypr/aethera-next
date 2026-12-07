@@ -68,6 +68,7 @@ function fakeHost(): Host {
     },
     transfer: {
       markServer: fn(),
+      unmarkServer: fn(),
       listServer: fn(),
       sendServer: fn(),
       receiveServer: fn(),
