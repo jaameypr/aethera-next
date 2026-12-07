@@ -46,7 +46,7 @@ import { logAction } from "@/lib/services/project.service";
 import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
 import { syncServerStatus } from "@/lib/docker/status-sync";
-import { passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
+import { archiveToCopy, passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
 import type { MoveHostView, MoveView } from "@/lib/moves/types";
 
 /**
@@ -199,6 +199,7 @@ const MOVE_CODES = new Set([
   "MOVE_VERIFY_FAILED",
   "MOVE_FOREIGN_OWNER",
   "BACKUP_VERIFY_FAILED",
+  "BACKUP_CHECKSUM_DIFFERS",
   "BACKUP_RUNNING",
   "MOVE_START_FAILED",
   "MOVE_NOT_READY",
@@ -964,7 +965,19 @@ async function stepBackups(move: IServerMove): Promise<void> {
     if (backup.copied) continue;
     const from = placeLocation(backup.fromHost, backup.fromPath);
     const to = placeLocation(backup.toHost, backup.toPath);
-    const sum = await source.transfer.checksumArchive(from);
+    // The source's sum, which the copy (as it passes and on the target) must
+    // match, is the checksum written down when the backup was made, if any.
+    const name = path.posix.basename(from);
+    const stored = await BackupModel.findById(backup.backupId).select("sha256").lean<{ sha256?: string }>();
+    const sum = archiveToCopy(await source.transfer.checksumArchive(from), stored?.sha256);
+    if (!sum) {
+      throw new MoveError(
+        409,
+        `The backup ${name} on the source is not the one that was made: its checksum differs`,
+        "BACKUP_CHECKSUM_DIFFERS",
+        { name },
+      );
+    }
     // Kept before the copy: a copy that arrived but was not marked can be
     // known by it later, and removed (removeCopies).
     await save(move, { [`backups.${i}.size`]: sum.size, [`backups.${i}.sha256`]: sum.sha256 });
@@ -982,9 +995,9 @@ async function stepBackups(move: IServerMove): Promise<void> {
       await target.backups.remove(to).catch(() => {});
       throw new MoveError(
         409,
-        `The copy of the backup ${path.posix.basename(from)} on the target is not the same as the source`,
+        `The copy of the backup ${name} on the target is not the same as the source`,
         "BACKUP_VERIFY_FAILED",
-        { name: path.posix.basename(from) },
+        { name },
       );
     }
     await save(move, { [`backups.${i}.copied`]: true });
@@ -1815,7 +1828,16 @@ export async function markMoveAgain(serverId: string, userId: string): Promise<M
   await hostOf(taken.to).transfer.markServer(id, refOf(taken));
   // Going back goes on: the reason it stopped for is gone.
   await ServerMoveModel.updateOne({ _id: taken._id, driver, step: "revertSettingAside" }, { $unset: NO_REASON });
-  console.log(`[move] ${id}: the server's folder on ${await hostName(taken.to)} was marked again by ${userId}`);
+  const host = await hostName(taken.to);
+  console.log(`[move] ${id}: the server's folder on ${host} was marked again by ${userId}`);
+  // The admin vouched that the folder is the server's own: written down.
+  await logAction(taken.projectKey, "SERVER_MOVE_MARKED_AGAIN", userId, {
+    serverId: taken.serverId.toString(),
+    name: taken.serverName,
+    host,
+    hostId: taken.to,
+    moveId: id,
+  }).catch((err) => console.error("[move] Could not write the audit log:", err));
   // After a try that runs now, if any: the next one finds the mark.
   void (moves().driving.get(id) ?? Promise.resolve()).then(() => drive(id));
   return (await viewOf(taken._id, userId))!;

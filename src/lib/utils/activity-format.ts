@@ -2,7 +2,7 @@ import type { TFunction } from "@/lib/i18n/index";
 import { formatBytes } from "@/lib/formatters";
 
 /** Moves and "empty this host": their details name hosts, the panel's machine as "local". */
-const MOVE_ACTIONS = new Set(["SERVER_MOVED", "SERVER_MOVE_SOURCE_DELETED", "HOST_EMPTIED"]);
+const MOVE_ACTIONS = new Set(["SERVER_MOVED", "SERVER_MOVE_SOURCE_DELETED", "SERVER_MOVE_MARKED_AGAIN", "HOST_EMPTIED"]);
 
 /** SERVER_MOVED's `result`, when it is not "moved": the label that says what happened instead. */
 const MOVE_RESULTS: Record<string, string> = {

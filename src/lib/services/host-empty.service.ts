@@ -33,7 +33,7 @@ import {
   leftOn,
   settleMoves,
 } from "@/lib/services/server-move.service";
-import { passArchive, sameArchive } from "@/lib/moves/pass-through";
+import { archiveToCopy, passArchive, sameArchive } from "@/lib/moves/pass-through";
 import type { EmptyItemStateView, EmptyRunItemView, EmptyRunView, MoveHostView } from "@/lib/moves/types";
 
 /**
@@ -337,7 +337,17 @@ async function moveBackupItem(
   const source = hostOf(run.from);
   const target = hostOf(run.to);
 
-  const sum = await source.transfer.checksumArchive(from);
+  // The source's sum, which the copy (as it passes and on the target) must
+  // match, is the checksum written down when the backup was made, if any.
+  const sum = archiveToCopy(await source.transfer.checksumArchive(from), backup.sha256);
+  if (!sum) {
+    return outcome(
+      "failed",
+      "BACKUP_CHECKSUM_DIFFERS",
+      "The backup on this host is not the one that was made: its checksum differs",
+      { name: path.posix.basename(from) },
+    );
+  }
   await setItem(run, index, { fromPath: backup.path, toPath, size: sum.size, sha256: sum.sha256 });
   const opened = await source.backups.open(from, PANEL_WORK);
   // Hashed as it passes: the target's checksum alone is not taken on its word.

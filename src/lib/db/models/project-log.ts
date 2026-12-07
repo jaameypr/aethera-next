@@ -38,6 +38,8 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_MOVED",
   /** The copy a move left on a host was deleted after a user confirmed the move. */
   "SERVER_MOVE_SOURCE_DELETED",
+  /** An admin marked a server's folder for its move again, so going back went on (who, server, host, move). */
+  "SERVER_MOVE_MARKED_AGAIN",
   /** A run of "empty this host" ended (in the nodes log). */
   "HOST_EMPTIED",
 ] as const;

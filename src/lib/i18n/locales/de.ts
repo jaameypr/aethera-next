@@ -1054,6 +1054,8 @@ export const de = {
         MOVE_VERIFY_FAILED: "Die Kopie auf dem Ziel stimmt nicht mit dem Original überein.",
         MOVE_FOREIGN_OWNER: "Einige Einträge der Kopie gehören nicht dem Benutzer des Spiels ({count}).",
         BACKUP_VERIFY_FAILED: "Die Kopie des Backups {name} stimmt nicht mit dem Original überein.",
+        BACKUP_CHECKSUM_DIFFERS:
+          "Das Backup {name} auf der Quelle ist nicht das, das erstellt wurde: Seine Prüfsumme weicht ab. Es wurde nichts kopiert.",
         BACKUP_RUNNING: "Es wurde gerade ein Backup des Servers erstellt.",
         MOVE_START_FAILED: "Der Server ließ sich auf dem Ziel nicht starten.",
         MOVE_NOT_READY: "Der Server hat auf dem Ziel nicht rechtzeitig gemeldet, dass er läuft.",
@@ -1939,6 +1941,8 @@ export const de = {
       SERVER_MOVED_REVERTED: "{actor} hat Server {server} von {from} zurück nach {to} geholt, auf den Stand vor seinem Umzug",
       SERVER_MOVED_GIVEN_UP: "{actor} hat den Umzug des Servers {server} von {from} nach {to} aufgegeben",
       SERVER_MOVE_SOURCE_DELETED: "{actor} hat gelöscht, was ein Umzug auf {host} gelassen hat ({size})",
+      SERVER_MOVE_MARKED_AGAIN:
+        "{actor} hat den Ordner des Servers {server} auf {host} wieder für seinen Umzug markiert, die Rückkehr ging weiter",
       HOST_EMPTIED: "{actor} hat {from} nach {to} geleert: umgezogen {moved}, fehlgeschlagen {failed}, übersprungen {skipped}",
     },
     /** {size} of an entry whose size was not known. */
@@ -2029,6 +2033,7 @@ export const de = {
         PANEL_MAINTENANCE_ENDED: "Wartung beendet",
         SERVER_MOVED: "Server umgezogen",
         SERVER_MOVE_SOURCE_DELETED: "Umzugskopie gelöscht",
+        SERVER_MOVE_MARKED_AGAIN: "Umzugsordner wieder markiert",
         HOST_EMPTIED: "Host geleert",
       },
       nodesLog: "Nodes",

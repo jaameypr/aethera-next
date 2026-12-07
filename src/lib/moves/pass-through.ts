@@ -216,3 +216,14 @@ export function passArchive(source: ReadableStream<Uint8Array>): Passing<Archive
 export function sameArchive(got: ArchiveSum | null, want: ArchiveSum): boolean {
   return !!got && got.size === want.size && got.sha256 === want.sha256;
 }
+
+/**
+ * What the copy of a backup archive must be: the source's sum, which must
+ * be the checksum written down when the backup was made, when there is one
+ * (older backups have none). Null when the source's archive is not the one
+ * that was made: then nothing is copied.
+ */
+export function archiveToCopy(source: ArchiveSum, stored: string | null | undefined): ArchiveSum | null {
+  if (stored && source.sha256 !== stored) return null;
+  return source;
+}

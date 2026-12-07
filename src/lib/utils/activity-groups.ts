@@ -26,6 +26,7 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "SERVER_HALTED_BY_NODE",
       "SERVER_MOVED",
       "SERVER_MOVE_SOURCE_DELETED",
+      "SERVER_MOVE_MARKED_AGAIN",
     ],
   },
   {

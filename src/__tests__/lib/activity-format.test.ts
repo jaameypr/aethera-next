@@ -141,3 +141,16 @@ describe("formatActivityLabel for moves", () => {
     );
   });
 });
+
+describe("an admin who had a move's folder set aside anyway", () => {
+  const details = { serverId: "s1", name: "mc-1", host: "berlin", hostId: "n1", moveId: "m1" };
+
+  it("is named with the server and the host, in both languages", () => {
+    expect(formatActivityLabel(t, "SERVER_MOVE_MARKED_AGAIN", "alice", details)).toBe(
+      "alice marked the folder of server mc-1 on berlin for its move again, and going back went on",
+    );
+    expect(formatActivityLabel(buildT(de), "SERVER_MOVE_MARKED_AGAIN", "alice", { ...details, host: "local" })).toBe(
+      "alice hat den Ordner des Servers mc-1 auf Diese Maschine wieder für seinen Umzug markiert, die Rückkehr ging weiter",
+    );
+  });
+});

@@ -2242,3 +2242,101 @@ describe("the folder key of a moved server", () => {
     warn.mockRestore();
   }, 60_000);
 });
+
+describe("a backup whose checksum was written down when it was made", () => {
+  // Its copy to another host must be that archive: the source's sum, what
+  // passed through the panel and the target's sum all equal the stored one.
+  const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+  it("travels with a move when the archive is the one that was made", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, archives } = await serverOn(a, { backups: 1 });
+    await BackupModel.updateOne({ _id: archives[0].id }, { $set: { sha256: sha256(archives[0].bytes) } });
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+
+    expect((await finished(id)).state).toBe("moved");
+    expect(await BackupModel.findById(archives[0].id).lean()).toMatchObject({ host: b.nodeId });
+  }, 60_000);
+
+  it("fails the move when the source's archive is not the one that was made, and touches nothing", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, dir, archives } = await serverOn(a, { backups: 1 });
+    const before = await treeOf(dir);
+    // The archive changed after it was made (or the record's checksum is another's).
+    await BackupModel.updateOne({ _id: archives[0].id }, { $set: { sha256: "f".repeat(64) } });
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+
+    expect(move.state).toBe("failed");
+    expect(move.errorCode).toBe("BACKUP_CHECKSUM_DIFFERS");
+    expect(move.errorParams).toMatchObject({ name: "backup-0.tar.gz" });
+    expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
+    expect(await BackupModel.findById(archives[0].id).lean()).toMatchObject({ host: a.nodeId });
+    expect(await treeOf(dir)).toEqual(before);
+    expect(await readFile(path.join(backupsDir(a), archives[0].location))).toEqual(archives[0].bytes);
+    expect(await exists(path.join(backupsDir(b), archives[0].location))).toBe(false);
+    expect(a.calls.filter((c) => /remove|discard|withdraw|setAside/i.test(c))).toEqual([]);
+  }, 60_000);
+
+  it("is not moved by emptying a host when its archive is not the one that was made", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    // A backup of a server that was deleted.
+    const gone = await serverOn(a, { backups: 1 });
+    await ServerModel.deleteOne({ _id: gone.id });
+    await BackupModel.updateOne({ _id: gone.archives[0].id }, { $set: { sha256: "f".repeat(64) } });
+
+    await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+    await until(async () => {
+      const run = await HostEmptyRunModel.findOne({ from: a.nodeId }).lean();
+      return run && !["running", "stopping", "confirming"].includes(run.state) ? run : null;
+    }, 30_000);
+
+    const view = (await empty.emptyRunView(a.nodeId))!;
+    expect(view.items.find((i) => i.name === `${gone.server.name} (backup-0.tar.gz)`)).toMatchObject({
+      state: "failed",
+      reasonCode: "BACKUP_CHECKSUM_DIFFERS",
+    });
+    expect(await BackupModel.findById(gone.archives[0].id).lean()).toMatchObject({ host: a.nodeId });
+    expect(await readFile(path.join(backupsDir(a), gone.archives[0].location))).toEqual(gone.archives[0].bytes);
+    expect(await exists(path.join(backupsDir(b), gone.archives[0].location))).toBe(false);
+  }, 60_000);
+});
+
+describe("an admin who has a move's folder set aside anyway", () => {
+  it("is written down: who, which server, which move", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move.state).toBe("moved");
+    await rm(path.join(serversDir(b), `proj-${server.identifier}`, MARKER));
+    await moves.revertMove(id, OWNER, { understood: true });
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && now.errorCode === "MOVE_MARK_MISSING" ? now : null;
+    });
+    const admin = await nodesAdmin();
+
+    await moves.markMoveAgain(id, admin);
+
+    const entry = await ProjectLogModel.findOne({ action: "SERVER_MOVE_MARKED_AGAIN" }).lean();
+    expect(entry).toMatchObject({
+      projectKey: "proj",
+      details: {
+        serverId: id,
+        name: server.name,
+        host: "node-b",
+        hostId: b.nodeId,
+        moveId: move._id.toString(),
+      },
+    });
+    expect(String(entry?.actor)).toBe(admin);
+    expect((await finished(id)).state).toBe("reverted");
+  }, 60_000);
+});

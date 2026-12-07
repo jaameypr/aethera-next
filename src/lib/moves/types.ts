@@ -60,7 +60,8 @@ export interface MoveView {
   /**
    * Why it failed, as a code the page translates: PANEL_RESTARTED, SERVER_GONE,
    * MOVE_UNCOPYABLE {count}, NOT_ENOUGH_DISK {gib}, MOVE_VERIFY_FAILED,
-   * MOVE_FOREIGN_OWNER {count}, BACKUP_VERIFY_FAILED {name}, BACKUP_RUNNING,
+   * MOVE_FOREIGN_OWNER {count}, BACKUP_VERIFY_FAILED {name}, BACKUP_CHECKSUM_DIFFERS
+   * {name} (the archive on the source is not the one its record's checksum names), BACKUP_RUNNING,
    * MOVE_START_FAILED, MOVE_NOT_READY, MOVE_MARK_LOST, MOVE_SWITCH_FAILED,
    * HOST_UNREACHABLE, TARGET_REVOKED, NOT_THE_MOVES_FOLDER, MOVE_MARK_MISSING
    * {host} (going back: the folder on that host lost the move's mark; see

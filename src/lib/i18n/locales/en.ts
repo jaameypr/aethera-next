@@ -1046,6 +1046,8 @@ export const en = {
         MOVE_VERIFY_FAILED: "The copy on the target is not the same as the source.",
         MOVE_FOREIGN_OWNER: "Some entries of the copy do not belong to the game's user ({count}).",
         BACKUP_VERIFY_FAILED: "The copy of backup {name} is not the same as the source.",
+        BACKUP_CHECKSUM_DIFFERS:
+          "Backup {name} on the source is not the one that was made: its checksum differs. Nothing was copied.",
         BACKUP_RUNNING: "A backup of the server was being made.",
         MOVE_START_FAILED: "The server could not be started on the target.",
         MOVE_NOT_READY: "The server did not report running on the target in time.",
@@ -1928,6 +1930,8 @@ export const en = {
       SERVER_MOVED_REVERTED: "{actor} took server {server} back from {from} to {to}, to the state before its move",
       SERVER_MOVED_GIVEN_UP: "{actor} gave up the move of server {server} from {from} to {to}",
       SERVER_MOVE_SOURCE_DELETED: "{actor} deleted what a move left on {host} ({size})",
+      SERVER_MOVE_MARKED_AGAIN:
+        "{actor} marked the folder of server {server} on {host} for its move again, and going back went on",
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
     },
     /** {size} of an entry whose size was not known. */
@@ -2018,6 +2022,7 @@ export const en = {
         PANEL_MAINTENANCE_ENDED: "Maintenance ended",
         SERVER_MOVED: "Server moved",
         SERVER_MOVE_SOURCE_DELETED: "Move copy deleted",
+        SERVER_MOVE_MARKED_AGAIN: "Move folder marked again",
         HOST_EMPTIED: "Host emptied",
       },
       nodesLog: "Nodes",
