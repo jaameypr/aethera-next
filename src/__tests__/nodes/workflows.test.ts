@@ -114,3 +114,60 @@ describe("the edge image", () => {
     );
   });
 });
+
+// A build of master or experimental reports a pre-release of its own
+// (.github/scripts/version.mjs), below the release it leads to: a runner of a
+// release never takes it for the same version or a newer one. A release
+// reports package.json's version, which its tag must name.
+
+// Whole lines: a step's text (steps()) ends without its last line break.
+const EDGE_VERSION_STEP = /^ +run: node \.github\/scripts\/version\.mjs edge >> "\$GITHUB_OUTPUT"$/m;
+const EDGE_VERSION_ARG = /^ +AETHERA_RUNTIME_VERSION=\$\{\{ steps\.edge\.outputs\.version \}\}$/m;
+const CHECK_TAG_STEP = /^ +run: node \.github\/scripts\/version\.mjs check-tag$/m;
+const isRunnerBuild = (s: string) => s.includes("uses: docker/build-push-action") && s.includes("file: Dockerfile.runner");
+const isPanelBuild = (s: string) => s.includes("uses: docker/build-push-action") && !s.includes("file: ");
+
+describe("an edge build", () => {
+  const all = steps(jobs(read(".github/workflows/ci.yml")).image ?? "");
+  const edge = all.findIndex((s) => s.includes("id: edge\n"));
+  const runner = all.findIndex(isRunnerBuild);
+
+  it("names its version before it builds the runner", () => {
+    expect(edge).toBeGreaterThanOrEqual(0);
+    expect(all[edge]).toMatch(EDGE_VERSION_STEP);
+    expect(runner).toBeGreaterThan(edge);
+  });
+
+  it("builds the runner with that version", () => {
+    expect(all[runner]).toContain("push: true\n");
+    expect(all[runner]).toMatch(EDGE_VERSION_ARG);
+  });
+
+  it("leaves the panel's own version to package.json (its Dockerfile takes no version)", () => {
+    const panel = all.findIndex(isPanelBuild);
+    expect(panel).toBeGreaterThan(runner);
+    expect(all[panel]).not.toContain("AETHERA_RUNTIME_VERSION");
+    expect(read("Dockerfile")).not.toMatch(/\nARG AETHERA_RUNTIME_VERSION/);
+  });
+});
+
+describe("a release", () => {
+  const all = steps(read(".github/workflows/release.yml"));
+  const check = all.findIndex((s) => CHECK_TAG_STEP.test(s));
+
+  it("first checks that its tag is package.json's version, right after the checkout", () => {
+    expect(check).toBeGreaterThanOrEqual(0);
+    expect(all[check - 1]).toMatch(/uses: actions\/checkout@/);
+    // Nothing is set up, logged in, built or published before it.
+    expect(all.slice(0, check).every((s) => /uses: actions\/checkout@/.test(s))).toBe(true);
+    expect(all.findIndex(isRunnerBuild)).toBeGreaterThan(check);
+    expect(all.findIndex(isPanelBuild)).toBeGreaterThan(check);
+  });
+
+  it("builds both images with package.json's version, not an edge one", () => {
+    expect(all.some((s) => s.includes("version.mjs edge"))).toBe(false);
+    for (const build of all.filter((s) => isRunnerBuild(s) || isPanelBuild(s))) {
+      expect(build).not.toContain("AETHERA_RUNTIME_VERSION");
+    }
+  });
+});

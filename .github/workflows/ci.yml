@@ -136,6 +136,13 @@ jobs:
             type=raw,value=experimental,enable=${{ github.ref == 'refs/heads/experimental' }}
             type=sha,prefix=experimental-,format=short,enable=${{ github.ref == 'refs/heads/experimental' }}
 
+      # The runner of an edge build reports a pre-release below the release it
+      # leads to (<package.json version>-edge.<run>.g<commit>), so a runner of
+      # a release never takes it for the same version or a newer one.
+      - name: Name the edge version
+        id: edge
+        run: node .github/scripts/version.mjs edge >> "$GITHUB_OUTPUT"
+
       # First the runner: the panel is built with its digest.
       - name: Build and push the runner image
         id: runner
@@ -147,6 +154,8 @@ jobs:
           push: true
           tags: ${{ steps.runner-meta.outputs.tags }}
           labels: ${{ steps.runner-meta.outputs.labels }}
+          build-args: |
+            AETHERA_RUNTIME_VERSION=${{ steps.edge.outputs.version }}
 
       - name: Build and push image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2

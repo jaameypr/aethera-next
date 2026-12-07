@@ -131,6 +131,42 @@ describe.each(WORKFLOWS)("the workflow %s", (file) => {
   });
 });
 
+describe("the pins", () => {
+  // A pin does not move by itself: Dependabot asks for each newer one.
+  interface Update {
+    ecosystem: string;
+    directory?: string;
+    interval?: string;
+  }
+
+  function updates(config: string): Update[] {
+    return config
+      .split(/\n\s*-\s+package-ecosystem:\s*/)
+      .slice(1)
+      .map((entry) => ({
+        ecosystem: entry.split("\n")[0].trim().replace(/^["']|["']$/g, ""),
+        directory: /\n\s+directory:\s*["']?([^"'\s]+)/.exec(entry)?.[1],
+        interval: /\n\s+interval:\s*["']?(\w+)/.exec(entry)?.[1],
+      }));
+  }
+
+  it("get an update request every week, for the base image of both Dockerfiles and for the actions", () => {
+    const config = read(".github/dependabot.yml");
+    expect(config).toMatch(/^version: 2$/m);
+    // Both Dockerfiles are at the top of the repository (see DOCKERFILES).
+    expect(updates(config)).toEqual(
+      expect.arrayContaining([
+        { ecosystem: "docker", directory: "/", interval: "weekly" },
+        { ecosystem: "github-actions", directory: "/", interval: "weekly" },
+      ]),
+    );
+  });
+
+  it("are not looked for in Dependabot's settings, which are no workflow", () => {
+    expect(WORKFLOWS).not.toContain(".github/dependabot.yml");
+  });
+});
+
 describe("the check of a workflow", () => {
   const sha = "0123456789abcdef0123456789abcdef01234567";
   const pinned = (text: string) =>
