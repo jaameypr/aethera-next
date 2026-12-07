@@ -285,6 +285,20 @@ describe("running", () => {
     expect((await runnerState.loadState(stateDir))?.highestGeneration).toBe(5);
   });
 
+  it("says a panel older than itself must be updated first, and does not keep knocking (design 6.13)", async () => {
+    await enrolled();
+    // A panel of before the protocol number refuses the field it does not know.
+    let opened = 0;
+    between = async (url, init, pass) => {
+      if (url.pathname !== "/api/runner/session") return pass();
+      opened++;
+      return json({ error: 'Unexpected field "protocol"' }, 400);
+    };
+    start({ refusedWaitMs: 60_000 });
+    await until(() => logs.some((l) => /older than this runner.*Update the panel first\. Trying again in 60 s\./.test(l)));
+    expect(opened).toBe(1);
+  });
+
   it("takes a higher generation and keeps it", async () => {
     const nodeId = await enrolled();
     await PanelIdentityModel.updateOne({}, { generation: 3 });

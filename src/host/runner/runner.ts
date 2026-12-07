@@ -138,6 +138,15 @@ function againstAddress(err: unknown): boolean {
 }
 
 /**
+ * Whether the panel refused the session for a field it does not know: a
+ * panel of before the protocol number (PROTOCOL 2) refuses the `protocol`
+ * this runner sends.
+ */
+export function olderPanel(err: unknown): boolean {
+  return err instanceof PanelError && err.status === 400 && /Unexpected field "protocol"/.test(err.message);
+}
+
+/**
  * How the generation a panel shows is held against the highest this runner
  * has seen: at its own address it is not lower, and a higher one is kept; at
  * another address it is higher, or the runner does not switch there (one of
@@ -700,6 +709,13 @@ export async function runRunner(options: {
       if (err instanceof PanelRefused) {
         pause = t.refusedWaitMs;
         log(`${err.message} Trying again in ${Math.round(pause / 1000)} s.`);
+      } else if (olderPanel(err)) {
+        // It answers, but does not know what this runner sends: trying often changes nothing.
+        pause = t.refusedWaitMs;
+        log(
+          `The panel at ${store.state.panelUrl} is older than this runner (${RUNNER_VERSION}): it does not take this runner's session. ` +
+            `Update the panel first. Trying again in ${Math.round(pause / 1000)} s.`,
+        );
       } else if (err instanceof PanelError && err.status === 403) {
         pause = t.refusedWaitMs;
         log(`The panel refuses this node (revoked?): ${err.message}. Trying again in ${Math.round(pause / 1000)} s.`);
