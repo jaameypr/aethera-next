@@ -133,8 +133,30 @@ export async function writeWhole(dir: string, name: string, text: string): Promi
   } finally {
     await file.close();
   }
-  await rename(tmp, path.join(dir, name));
+  await replace(tmp, path.join(dir, name));
   await syncFolder(dir);
+}
+
+/**
+ * Windows refuses to replace a file while another process has it open (a
+ * reader of the state, a virus scanner): tried again for up to two seconds,
+ * after pauses of random length, so as not to keep meeting a reader that
+ * comes back at a steady pace. Elsewhere such an error is a real one and is
+ * not waited on.
+ */
+async function replace(from: string, to: string): Promise<void> {
+  const until = Date.now() + 2000;
+  for (;;) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const busy = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      if (process.platform !== "win32" || !busy || Date.now() > until) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 1 + Math.floor(Math.random() * 20)));
+    }
+  }
 }
 
 /**
