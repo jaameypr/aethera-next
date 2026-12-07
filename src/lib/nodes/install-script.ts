@@ -30,6 +30,9 @@ const TEMPLATE = `#!/bin/sh
 #                       images servers on this node may run besides
 #                       itzg/minecraft-server, comma-separated (for example
 #                       ghcr.io/me/mc); the runner refuses every other image
+#   --server-hardening  create the servers' containers with fewer rights
+#                       (no-new-privileges, only the capabilities a Minecraft
+#                       server needs); experimental, see AETHERA_SERVER_HARDENING
 #   --update            replace the runner with the panel's runner image; it keeps
 #                       its key, its settings and its networks, the servers keep
 #                       running (the panel does the same from Admin > Nodes)
@@ -59,6 +62,7 @@ TOKEN=
 CA_CERT=
 ASSUME_YES=
 ALLOWED_IMAGES=
+SERVER_HARDENING=
 MODE=install
 PURGE=
 INSTALL_OPTION=
@@ -225,6 +229,7 @@ while [ $# -gt 0 ]; do
     --backup-dir) need_value "$@"; BACKUP_DIR=$2; INSTALL_OPTION=$1; shift 2 ;;
     --ca-cert) need_value "$@"; CA_CERT=$2; INSTALL_OPTION=$1; shift 2 ;;
     --allowed-images) need_value "$@"; ALLOWED_IMAGES=$2; INSTALL_OPTION=$1; shift 2 ;;
+    --server-hardening) SERVER_HARDENING=1; INSTALL_OPTION=$1; shift ;;
     --yes | -y) ASSUME_YES=1; shift ;;
     --update) [ "$MODE" = install ] || fail "Give one of --update and --uninstall"; MODE=update; shift ;;
     --uninstall) [ "$MODE" = install ] || fail "Give one of --update and --uninstall"; MODE=uninstall; shift ;;
@@ -351,6 +356,9 @@ esac
 say "Starting the runner..."
 if [ -n "$ALLOWED_IMAGES" ]; then
   set -- "$@" -e "AETHERA_ALLOWED_IMAGES=$ALLOWED_IMAGES"
+fi
+if [ -n "$SERVER_HARDENING" ]; then
+  set -- "$@" -e AETHERA_SERVER_HARDENING=true
 fi
 docker run -d --name "$RUNNER_NAME" --restart unless-stopped \\
   --label aethera.type=runner \\

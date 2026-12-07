@@ -15,6 +15,7 @@ import { CONTAINER_PREFIX_MC } from "../container-spec";
 import { followContainerLog } from "./log-follow";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import type { DockerClient } from "./docker-client";
+import { hardenedSecurity, serverHardening } from "./hardening";
 import { setAsideByMove } from "./move-marker";
 import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
@@ -77,12 +78,14 @@ export function serverContainerName(server: ServerRef): string {
  * asked for, under the server's name, with the server's own folder as its
  * only mount and the labels that say whose container it is. A spec cannot
  * ask for another mount, for privileges or for the host's network: those
- * fields are not taken over.
+ * fields are not taken over. Hardened (AETHERA_SERVER_HARDENING, see
+ * hardening.ts), the host also drops capabilities and new privileges.
  */
 export function containerConfig(
   server: ServerRef,
   spec: ContainerSpec,
   serverDir: string,
+  options: { hardened?: boolean } = {},
 ): ContainerConfig {
   const config: Record<string, unknown> = { ...toContainerSpec(spec) };
 
@@ -94,6 +97,7 @@ export function containerConfig(
     "aethera.identifier": server.identifier,
     "aethera.project": server.projectKey,
   };
+  if (options.hardened) config.security = hardenedSecurity();
   return config as unknown as ContainerConfig;
 }
 
@@ -156,7 +160,7 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
         olderFolderCheck(deps, server),
       );
 
-      const config = containerConfig(server, spec, serverDir);
+      const config = containerConfig(server, spec, serverDir, { hardened: serverHardening() });
       const deployed = (result: { containerId: string; status: string }) => ({
         containerId: result.containerId,
         status: result.status,

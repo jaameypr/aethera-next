@@ -357,4 +357,12 @@ describe.skipIf(!shell)("the install script, run", () => {
     expect(bad.status).not.toBe(0);
     expect(bad.out).toMatch(/--allowed-images/);
   });
+
+  it("hardens the servers' containers only when asked (AETHERA_SERVER_HARDENING)", () => {
+    expect(run(good()).status).toBe(0);
+    expect(log().split("\n").find((l) => l.startsWith("docker run -d"))).not.toContain("AETHERA_SERVER_HARDENING");
+    expect(run([...good(), "--server-hardening"]).status).toBe(0);
+    const start = log().split("\n").reverse().find((l) => l.startsWith("docker run -d"))!;
+    expect(start).toContain("-e AETHERA_SERVER_HARDENING=true");
+  });
 });
