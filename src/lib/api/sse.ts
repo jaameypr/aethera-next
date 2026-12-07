@@ -16,7 +16,7 @@
 const HEARTBEAT_MS = 15_000;
 /** What the stream itself queues for the client, in bytes. */
 const QUEUE_BYTES = 64 * 1024;
-/** Events held back beyond that queue for a slow client, at most, in bytes. */
+/** Events held back beyond that queue for a slow client, at most, in bytes (unless a route says otherwise). */
 const BACKLOG_BYTES = 1024 * 1024;
 const TOO_SLOW = "The client reads too slowly";
 
@@ -44,10 +44,21 @@ export const SSE_HEADERS = {
   "X-Accel-Buffering": "no",
 } as const;
 
+export interface SseOptions {
+  /**
+   * Events held back beyond the queue for a slow client, at most, in bytes.
+   * A stream whose single events can be larger than the usual limit (a
+   * runner's orders) needs room for its largest one.
+   */
+  backlogBytes?: number;
+}
+
 export function sseResponse(
   signal: AbortSignal,
   setup: (channel: SseChannel) => void | Promise<void>,
+  options: SseOptions = {},
 ): Response {
+  const backlogLimit = options.backlogBytes ?? BACKLOG_BYTES;
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
   let closed = false;
@@ -86,7 +97,7 @@ export function sseResponse(
     }
     backlog.push(chunk);
     backlogBytes += chunk.byteLength;
-    if (backlogBytes > BACKLOG_BYTES) tooSlow();
+    if (backlogBytes > backlogLimit) tooSlow();
   };
 
   /**

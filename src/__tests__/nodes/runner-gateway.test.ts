@@ -1164,3 +1164,46 @@ describe("the middleware", () => {
     expect(matcher.test("/favicon.ico")).toBe(false);
   });
 });
+
+describe("the order channel to a runner that reads slowly", () => {
+  it("gets an order of the largest size through, behind one that filled what the stream queues", async () => {
+    const { ORDER_MAX_CHARS } = await import("@/host/protocol/messages");
+    const { key, nodeId, enrollment } = await enrolled();
+    const token = await session(nodeId, key);
+    const ac = new AbortController();
+    const stream = await call(routes.channel, "/api/runner/channel", {}, as(token, nodeId), { signal: ac.signal });
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    expect(decoder.decode((await reader.read()).value).startsWith(":")).toBe(true);
+
+    // The runner reads nothing while both come: the first fills the stream's
+    // queue, the second (as large as an order may travel) waits behind it.
+    void outbox.sendOrder(nodeId, "node.capacity", { padding: "a".repeat(256 * 1024) }).catch(() => {});
+    // Base64 makes four characters of three bytes; the rest of the order is less than 1 KiB.
+    const padding = "b".repeat(Math.floor((ORDER_MAX_CHARS * 3) / 4) - 1024);
+    void outbox.sendOrder(nodeId, "node.version", { padding }).catch(() => {});
+    for (let i = 0; i < 200 && outbox.pendingCount(nodeId) < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(outbox.pendingCount(nodeId)).toBe(2);
+
+    let text = "";
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 5));
+      const next = await reader.read();
+      if (next.done) break;
+      text += decoder.decode(next.value, { stream: true });
+      if ((text.match(/event: order\n/g) ?? []).length === 2 && text.endsWith("\n\n")) break;
+    }
+    ac.abort();
+
+    expect(text).not.toContain("event: end");
+    const orders = text
+      .split("\n")
+      .filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice(6)) as { order: string });
+    expect(orders).toHaveLength(2);
+    expect(orders[1].order.length).toBeGreaterThan(ORDER_MAX_CHARS - 4096);
+    const big = openOrder(orders[1], enrollment.panelPublicKey, nodeId);
+    expect(big.type).toBe("node.version");
+    expect((big.args as { padding: string }).padding).toHaveLength(padding.length);
+  }, 60_000);
+});

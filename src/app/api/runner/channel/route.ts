@@ -1,3 +1,4 @@
+import { ORDER_MAX_CHARS } from "@/host/protocol/messages";
 import { sseResponse } from "@/lib/api/sse";
 import { authenticateRunner, runnerRoute } from "@/lib/nodes/gateway";
 import { GatewayError, readJson } from "@/lib/nodes/limits";
@@ -6,6 +7,15 @@ import { connected } from "@/lib/nodes/presence";
 import { isOpen } from "@/lib/nodes/sessions";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * What the stream holds back for a runner that reads slower than orders
+ * come, at most: four of the largest orders as they travel (the order, its
+ * signature and the event around it). A browser's stream holds back far
+ * less, and one order may be larger than that. A runner further behind has
+ * its stream ended; the next one it opens carries every unanswered order.
+ */
+const ORDER_BACKLOG_BYTES = 4 * (ORDER_MAX_CHARS + 64 * 1024);
 
 /**
  * POST /api/runner/channel — the event stream of orders. Opened by the
@@ -35,5 +45,5 @@ export const POST = runnerRoute(async (req) => {
       clearTimeout(expiry);
     });
     connected(nodeId);
-  });
+  }, { backlogBytes: ORDER_BACKLOG_BYTES });
 });
