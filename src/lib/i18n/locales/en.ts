@@ -376,7 +376,15 @@ export const en = {
         bannerNewer: "A runner is newer than this panel: update the panel first.",
         started: "The update of node {name} started",
         allStarted: "Updates started on {count} nodes",
-        allSkipped: "{count} nodes were left out: offline, updated by hand, or updating already",
+        allSkipped: "{count} nodes were left out: {list}",
+        skipReasons: {
+          NODE_BUSY: "backups or moves run on it",
+          NODE_UNREACHABLE: "offline",
+          UPDATE_BY_HAND: "to be updated by hand on the node",
+          UPDATE_RUNNING: "updating already",
+          RUNNER_TOO_NEW: "newer than this panel",
+          FAILED: "could not be started",
+        },
         noneStarted: "No runner can be updated from here right now",
         byHandTitle: "Update the runner of {name} on the node",
         byHandDesc:

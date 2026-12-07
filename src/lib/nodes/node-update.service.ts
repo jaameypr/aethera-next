@@ -4,6 +4,10 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel, type INode, type NodeUpdate } from "@/lib/db/models/node";
 import { ProjectLogModel } from "@/lib/db/models/project-log";
+import { AsyncJobModel } from "@/lib/db/models/async-job";
+import { ServerModel } from "@/lib/db/models/server";
+import { MOVES_IN_FLIGHT, ServerMoveModel } from "@/lib/db/models/server-move";
+import { HostEmptyRunModel } from "@/lib/db/models/host-empty-run";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { HttpError, notFound } from "@/lib/api/errors";
 import { orderTimeoutMs, PROTOCOL_UNNAMED, type RunnerVersion } from "@/host/protocol/messages";
@@ -53,6 +57,37 @@ function timedOut(update: NodeUpdate, now = Date.now()): boolean {
   return now - new Date(update.at).getTime() > UPDATE_TIMEOUT_MS;
 }
 
+/**
+ * Work on a node that replacing its runner would cut (the backup worker runs
+ * in the runner's container, and files move through it): backup jobs of its
+ * servers, restores into them, moves from or to it, and runs of "empty this
+ * host" from or to it. Null when there is none, otherwise what runs.
+ */
+export async function workOnNode(nodeId: string): Promise<string | null> {
+  const servers = await ServerModel.find({ host: nodeId }).select("_id restoringSince").lean<
+    { _id: mongoose.Types.ObjectId; restoringSince?: Date | null }[]
+  >();
+  const ids = servers.map((server) => server._id.toString());
+  const [jobs, moves, runs] = await Promise.all([
+    ids.length > 0
+      ? AsyncJobModel.countDocuments({ status: { $in: ["pending", "running"] }, "payload.serverId": { $in: ids } })
+      : 0,
+    ServerMoveModel.countDocuments({ ...MOVES_IN_FLIGHT, $or: [{ from: nodeId }, { to: nodeId }] }),
+    HostEmptyRunModel.countDocuments({
+      state: { $in: ["running", "stopping", "confirming"] },
+      $or: [{ from: nodeId }, { to: nodeId }],
+    }),
+  ]);
+  const restores = servers.filter((server) => server.restoringSince).length;
+  const parts = [
+    jobs > 0 ? `${jobs} backup job(s)` : null,
+    restores > 0 ? `${restores} restore(s)` : null,
+    moves > 0 ? `${moves} move(s) of a server` : null,
+    runs > 0 ? `${runs} run(s) of "empty this host"` : null,
+  ].filter((part): part is string => part !== null);
+  return parts.length > 0 ? parts.join(", ") : null;
+}
+
 /** Ends the update of a node as failed, once: logged with why. */
 async function failUpdate(nodeId: string, at: Date, error: string): Promise<void> {
   const node = await NodeModel.findOneAndUpdate(
@@ -97,6 +132,14 @@ export async function startRunnerUpdate(nodeId: string, actorId: string): Promis
   }
   if (recordedSupport(node) === "too-new") {
     throw new HttpError(409, "The runner on this node is newer than this panel: update the panel first", "RUNNER_TOO_NEW");
+  }
+  const busy = await workOnNode(nodeId);
+  if (busy) {
+    throw new HttpError(
+      409,
+      `Work runs on this node (${busy}): its runner is updated once that has ended, so nothing is cut off`,
+      "NODE_BUSY",
+    );
   }
   const at = new Date();
   const update: NodeUpdate = {
@@ -211,7 +254,8 @@ export async function noteRunnerVersion(
   // Updated by hand on the node: its image changed without an update the panel ordered.
   const was = imageDigest(before?.runnerImage);
   if (was && now && was !== now) {
-    await audit(node.createdBy, {
+    // Done on the node, by whoever is root there: no user of the panel.
+    await audit(node._id, {
       nodeId,
       nodeName: node.name,
       result: "updated",

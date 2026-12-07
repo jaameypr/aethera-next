@@ -176,6 +176,29 @@ describe("a runner that needs an update (design 6.13)", () => {
     await waitFor(() => expect(calls).toContain("POST /api/nodes/update"));
   });
 
+  it("names each node update-all left out, and why (review P1)", async () => {
+    const { toast } = await import("sonner");
+    const second = { ...behind, id: "65f0000000000000000000a2", name: "paris" };
+    routes["POST /api/nodes/update"] = () => ({
+      status: 202,
+      body: {
+        started: [],
+        skipped: [
+          { nodeId: NODE.id, reason: "NODE_BUSY" },
+          { nodeId: second.id, reason: "NODE_UNREACHABLE" },
+        ],
+      },
+    });
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[behind, second]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Update all runners" }));
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled());
+    const [title, options] = vi.mocked(toast.error).mock.calls.at(-1)!;
+    expect(String(title)).toMatch(/No runner can be updated/);
+    const why = String((options as { description?: string } | undefined)?.description);
+    expect(why).toContain("berlin: backups or moves run on it");
+    expect(why).toContain("paris: offline");
+  });
+
   it("shows the command for a runner from before, which cannot update itself", () => {
     const old = { ...behind, online: false, runnerSupport: "too-old" as const, updatesItself: false };
     render(

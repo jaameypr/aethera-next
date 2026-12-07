@@ -204,7 +204,9 @@ describe("updating a node's runner", () => {
     await updates.noteRunnerVersion(nodeId, { version: "1.3.0", protocol: PROTOCOL, image: NEW_IMAGE }, { runnerVersion: "1.2.0", runnerImage: OLD_IMAGE });
     const log = await ProjectLogModel.findOne({ action: "NODE_UPDATED" }).lean();
     expect(log?.details).toMatchObject({ byHand: true, from: "1.2.0", to: "1.3.0" });
-    expect(log?.actor.toString()).toBe(owner);
+    // Done on the node, not by whoever added it (review P8): the node is named, no user.
+    expect(log?.actor.toString()).toBe(nodeId);
+    expect(log?.actor.toString()).not.toBe(owner);
     // The same image again: nothing more.
     await updates.noteRunnerVersion(nodeId, { version: "1.3.0", protocol: PROTOCOL, image: NEW_IMAGE }, { runnerImage: NEW_IMAGE });
     expect(await ProjectLogModel.countDocuments({ action: "NODE_UPDATED" })).toBe(1);
@@ -220,6 +222,56 @@ describe("updating a node's runner", () => {
     await flush();
     expect(sent.map((s) => s.nodeId)).toEqual([a]);
     expect(b).toBeTruthy();
+  });
+});
+
+describe("a runner is not updated while work runs on its node (review P1)", () => {
+  it("refuses while a backup job, a restore, a move or a run of empty this host touches the node, and update-all says why", async () => {
+    const { AsyncJobModel } = await import("@/lib/db/models/async-job");
+    const { ServerMoveModel } = await import("@/lib/db/models/server-move");
+    const { HostEmptyRunModel } = await import("@/lib/db/models/host-empty-run");
+    await AsyncJobModel.deleteMany({});
+    await ServerMoveModel.collection.deleteMany({});
+    await HostEmptyRunModel.collection.deleteMany({});
+    const nodeId = await activeNode();
+    const elsewhere = await activeNode();
+    const { insertedId: serverId } = await ServerModel.collection.insertOne({ name: "s", host: nodeId, status: "stopped" });
+    const busy = () => updates.startRunnerUpdate(nodeId, admin.toString());
+
+    // A backup job of one of its servers, pending or running.
+    const job = await AsyncJobModel.create({ type: "backup:create", status: "pending", payload: { serverId: serverId.toString() } });
+    await expect(busy()).rejects.toMatchObject({ statusCode: 409, code: "NODE_BUSY" });
+    await AsyncJobModel.updateOne({ _id: job._id }, { $set: { status: "running" } });
+    await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
+    await AsyncJobModel.updateOne({ _id: job._id }, { $set: { status: "done" } });
+
+    // A restore into one of its servers.
+    await ServerModel.collection.updateOne({ _id: serverId }, { $set: { restoringSince: new Date() } });
+    await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
+    await ServerModel.collection.updateOne({ _id: serverId }, { $set: { restoringSince: null } });
+
+    // A move from or to it, and a run of "empty this host" from it.
+    const move = await ServerMoveModel.collection.insertOne({ state: "moving", from: "local", to: nodeId, waitingFor: null, error: null });
+    await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
+    await ServerMoveModel.collection.updateOne({ _id: move.insertedId }, { $set: { state: "done" } });
+    const run = await HostEmptyRunModel.collection.insertOne({ state: "running", from: nodeId, to: elsewhere });
+    await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
+
+    // Update all: this node and the run's target are left out, with why.
+    const all = await updates.startAllRunnerUpdates(admin.toString());
+    expect(all.skipped).toEqual([
+      { nodeId, reason: "NODE_BUSY" },
+      { nodeId: elsewhere, reason: "NODE_BUSY" },
+    ]);
+    expect(all.started).toEqual([]);
+    expect(sent).toEqual([]);
+
+    // Work on another node holds nothing back here.
+    await HostEmptyRunModel.collection.updateOne({ _id: run.insertedId }, { $set: { state: "done" } });
+    await AsyncJobModel.create({ type: "backup:create", status: "running", payload: { serverId: new mongoose.Types.ObjectId().toString() } });
+    expect(await busy()).toEqual({ state: "updating" });
+    await flush();
+    expect(sent.map((s) => s.type)).toEqual(["node.update"]);
   });
 });
 

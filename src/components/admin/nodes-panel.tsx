@@ -398,15 +398,25 @@ export function NodesPanel({
       const res = await fetch("/api/nodes/update", { method: "POST" });
       if (!res.ok) throw new Error(String(res.status));
       const body = (await res.json()) as { started: string[]; skipped: { nodeId: string; reason: string }[] };
+      // Each node left out, by name, with why.
+      const SKIP_REASONS = ["NODE_BUSY", "NODE_UNREACHABLE", "UPDATE_BY_HAND", "UPDATE_RUNNING", "RUNNER_TOO_NEW"];
+      const list = body.skipped
+        .map(({ nodeId, reason }) => {
+          const name = nodes.find((n) => n.id === nodeId)?.name ?? nodeId;
+          const why = t(`admin.nodes.runner.skipReasons.${SKIP_REASONS.includes(reason) ? reason : "FAILED"}`);
+          return `${name}: ${why}`;
+        })
+        .join("; ");
+      const skipped =
+        body.skipped.length > 0
+          ? t("admin.nodes.runner.allSkipped", { count: String(body.skipped.length), list })
+          : undefined;
       if (body.started.length > 0) {
         toast.success(t("admin.nodes.runner.allStarted", { count: String(body.started.length) }), {
-          description:
-            body.skipped.length > 0
-              ? t("admin.nodes.runner.allSkipped", { count: String(body.skipped.length) })
-              : undefined,
+          description: skipped,
         });
       } else {
-        toast.error(t("admin.nodes.runner.noneStarted"));
+        toast.error(t("admin.nodes.runner.noneStarted"), { description: skipped });
       }
       await load(true);
     } catch {

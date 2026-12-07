@@ -380,7 +380,15 @@ export const de = {
         bannerNewer: "Ein Runner ist neuer als dieses Panel: aktualisiere zuerst das Panel.",
         started: "Das Update von Node {name} wurde gestartet",
         allStarted: "Updates auf {count} Nodes gestartet",
-        allSkipped: "{count} Nodes wurden ausgelassen: offline, von Hand zu aktualisieren oder schon im Update",
+        allSkipped: "{count} Nodes wurden ausgelassen: {list}",
+        skipReasons: {
+          NODE_BUSY: "dort laufen Backups oder Umzüge",
+          NODE_UNREACHABLE: "offline",
+          UPDATE_BY_HAND: "von Hand auf dem Node zu aktualisieren",
+          UPDATE_RUNNING: "wird schon aktualisiert",
+          RUNNER_TOO_NEW: "neuer als dieses Panel",
+          FAILED: "konnte nicht gestartet werden",
+        },
         noneStarted: "Gerade lässt sich kein Runner von hier aus aktualisieren",
         byHandTitle: "Runner von {name} auf dem Node aktualisieren",
         byHandDesc:
