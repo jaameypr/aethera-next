@@ -544,3 +544,127 @@ describe("after the panel itself was restarted", () => {
     expect(await storedPlan(serverId)).toBeUndefined();
   });
 });
+
+describe("a plan whose time comes while the panel is in maintenance", () => {
+  // Nothing changes while the panel is in maintenance (a move of the panel is
+  // under way), and a restart is a change on a server too.
+  let maintenance: typeof import("@/lib/services/maintenance");
+  /** The looks the plan asks to take again later, in the order asked. */
+  let lookAgain: { delay: number; run: () => void }[];
+  let timeoutSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeAll(async () => {
+    maintenance = await import("@/lib/services/maintenance");
+  });
+
+  beforeEach(() => {
+    lookAgain = [];
+    const realSetTimeout = globalThis.setTimeout;
+    timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      delay?: number,
+      ...rest: unknown[]
+    ) => {
+      if (delay === MINUTE) lookAgain.push({ delay, run });
+      return realSetTimeout(run, delay, ...rest);
+    }) as typeof setTimeout);
+  });
+
+  afterEach(async () => {
+    timeoutSpy.mockRestore();
+    await maintenance.setMaintenance(null);
+    maintenance.forgetMaintenance();
+  });
+
+  /** Takes the look the plan asked for, as its clock would a minute later. */
+  async function nextLook() {
+    const look = lookAgain.shift();
+    expect(look).toBeDefined();
+    look!.run();
+    await wait(150);
+  }
+
+  it("is kept, and looked at again a minute later", async () => {
+    const at = new Date(Date.now() - 1000);
+    const serverId = await seedServer("running", { at });
+    await maintenance.setMaintenance({ reason: "move", by: null });
+
+    await svc.runScheduledRestart(serverId, at);
+
+    expect(mockRestart).not.toHaveBeenCalled();
+    expect((await storedPlan(serverId))?.at).toEqual(at);
+    expect(lookAgain).toHaveLength(1);
+  });
+
+  it("keeps waiting while maintenance goes on", async () => {
+    const at = new Date(Date.now() - 1000);
+    const serverId = await seedServer("running", { at });
+    await maintenance.setMaintenance({ reason: "move", by: null });
+    await svc.runScheduledRestart(serverId, at);
+
+    await nextLook();
+
+    expect(mockRestart).not.toHaveBeenCalled();
+    expect((await storedPlan(serverId))?.at).toEqual(at);
+    expect(lookAgain).toHaveLength(1);
+  });
+
+  it("is carried out when maintenance ends within 5 minutes of its time", async () => {
+    const at = new Date(Date.now() - 1000);
+    const serverId = await seedServer("running", { at });
+    await maintenance.setMaintenance({ reason: "move", by: null });
+    await svc.runScheduledRestart(serverId, at);
+
+    await maintenance.setMaintenance(null);
+    await nextLook();
+
+    expect(mockRestart).toHaveBeenCalledWith(serverId, ACTOR);
+    expect(await storedPlan(serverId)).toBeUndefined();
+  });
+
+  it("is dropped, with a line in the log, when maintenance ends later than that", async () => {
+    // A restart out of the blue, long after the time the players were told.
+    const at = new Date(Date.now() - 6 * MINUTE);
+    const serverId = await seedServer("running", { at, announce: true });
+    await maintenance.setMaintenance({ reason: "move", by: null });
+    await svc.runScheduledRestart(serverId, at);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    await maintenance.setMaintenance(null);
+    await nextLook();
+
+    expect(mockRestart).not.toHaveBeenCalled();
+    expect(mockRecreate).not.toHaveBeenCalled();
+    expect(await storedPlan(serverId)).toBeUndefined();
+    expect(info.mock.calls.map((call) => String(call[0])).join("\n")).toMatch(
+      new RegExp(`Dropped the restart of ${serverId}.*maintenance`),
+    );
+    expect(mockSend).toHaveBeenCalledWith(serverId, "say The planned restart was cancelled.");
+    expect(lookAgain).toHaveLength(0);
+    info.mockRestore();
+  });
+
+  it("waits too while the panel cannot tell whether it is in maintenance", async () => {
+    const at = new Date(Date.now() - 1000);
+    const serverId = await seedServer("running", { at });
+    globalThis.aetheraMaintenance = { loaded: false, value: null, unknown: true };
+
+    await svc.runScheduledRestart(serverId, at);
+
+    expect(mockRestart).not.toHaveBeenCalled();
+    expect((await storedPlan(serverId))?.at).toEqual(at);
+  });
+
+  it("does not come back once it was cancelled while it waited", async () => {
+    const at = new Date(Date.now() - 1000);
+    const serverId = await seedServer("running", { at });
+    await maintenance.setMaintenance({ reason: "move", by: null });
+    await svc.runScheduledRestart(serverId, at);
+
+    await svc.cancelScheduledRestart(serverId);
+    await maintenance.setMaintenance(null);
+    await nextLook();
+
+    expect(mockRestart).not.toHaveBeenCalled();
+  });
+});
