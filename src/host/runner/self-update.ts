@@ -105,15 +105,52 @@ function digestOf(reference: string): string | null {
 }
 
 const VERSION = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z.-]{1,64}))?$/;
+/** One part of a pre-release: a number without leading zeros, or letters, digits and dashes. */
+const NUMERIC = /^(?:0|[1-9]\d*)$/;
+const WORD = /^[0-9A-Za-z-]+$/;
+
+/** Two numbers of any length, given as digits without leading zeros. */
+function compareDigits(a: string, b: string): number {
+  if (a.length !== b.length) return Math.sign(a.length - b.length);
+  return a === b ? 0 : a < b ? -1 : 1;
+}
 
 /**
- * Compares two versions (major.minor.patch, a pre-release below its
- * release); null when either is not one.
+ * Two pre-releases as semver orders them: part by part, numbers as numbers
+ * and below words, words by their characters, and a shorter list below a
+ * longer one that starts the same. Null when either is not a pre-release.
+ */
+function comparePrerelease(a: string, b: string): number | null {
+  const x = a.split(".");
+  const y = b.split(".");
+  const valid = (part: string) => WORD.test(part) && (!/^\d+$/.test(part) || NUMERIC.test(part));
+  if (!x.every(valid) || !y.every(valid)) return null;
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const p = NUMERIC.test(x[i]);
+    const q = NUMERIC.test(y[i]);
+    if (p && q) {
+      const d = compareDigits(x[i], y[i]);
+      if (d !== 0) return d;
+    } else if (p !== q) {
+      return p ? -1 : 1;
+    } else if (x[i] !== y[i]) {
+      return x[i] < y[i] ? -1 : 1;
+    }
+  }
+  return Math.sign(x.length - y.length);
+}
+
+/**
+ * Compares two versions as semver does (major.minor.patch, a pre-release
+ * below its release, pre-releases part by part); null when either is not
+ * one. Build metadata (`+…`) is not taken.
  */
 export function compareVersions(a: string, b: string): number | null {
   const x = VERSION.exec(a);
   const y = VERSION.exec(b);
   if (!x || !y) return null;
+  if (x[4] !== undefined && comparePrerelease(x[4], x[4]) === null) return null;
+  if (y[4] !== undefined && comparePrerelease(y[4], y[4]) === null) return null;
   for (let i = 1; i <= 3; i++) {
     const d = Number(x[i]) - Number(y[i]);
     if (d !== 0) return Math.sign(d);
@@ -121,7 +158,7 @@ export function compareVersions(a: string, b: string): number | null {
   if (x[4] === y[4]) return 0;
   if (x[4] === undefined) return 1;
   if (y[4] === undefined) return -1;
-  return x[4] < y[4] ? -1 : 1;
+  return comparePrerelease(x[4], y[4]);
 }
 
 /** A pinned reference as Docker is given it: repository and digest, without a tag. */
@@ -313,6 +350,13 @@ export class RunnerUpdater {
         `The image holds runner ${theirs}, older than this runner (${mine}): the panel does not take a runner back; do it by hand on the node if you mean to`,
       );
     }
+    // Its own image was answered above ("current"); another image of the
+    // same version is another build of it, which a release never is.
+    if (order === 0) {
+      refuse(
+        `The image holds runner ${theirs}, the same version as this runner (${mine}), but another build: a runner is updated to a newer version only; do it by hand on the node if you mean to`,
+      );
+    }
     // How the last update ended is not this one's: the panel would take it for this one's.
     await unlink(path.join(stateDir, UPDATE_RESULT_FILE)).catch(() => {});
     const id = await docker.create({
@@ -427,10 +471,25 @@ export async function runUpdateHelper(options: {
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     log(`The new runner did not come up (${why}): the old one is started again.`);
-    if (newId) await docker.remove(newId).catch(() => {});
-    await docker.rename(old.Id, name);
-    await docker.start(old.Id);
-    await result(false, why);
+    // Each step on its own: the old runner must run again even when one fails.
+    const problems: string[] = [];
+    if (newId) {
+      await docker.remove(newId).catch((e) => problems.push(`the new container could not be removed (${String(e)})`));
+    }
+    let named = name;
+    await docker.rename(old.Id, name).catch((e) => {
+      named = `${name}${OLD_SUFFIX}`;
+      problems.push(`the old runner could not take its name back and runs as "${named}" (${String(e)})`);
+    });
+    await docker.start(old.Id).catch((e) => problems.push(`the old runner could not be started (${String(e)})`));
+    if (problems.length > 0) {
+      log(
+        `Going back was not clean: ${problems.join("; ")}. On the node, as root, run the install command with --update to put the runner right.`,
+      );
+    }
+    await result(false, problems.length > 0 ? `${why}; ${problems.join("; ")}` : why).catch((e) =>
+      log(`How the update ended could not be written: ${String(e)}`),
+    );
     return 1;
   }
   await docker.remove(old.Id).catch((err) => log(`The old runner's container is left: ${String(err)}`));
@@ -506,14 +565,17 @@ export function dockerForUpdate(docker: DockerClient, pull: (image: string) => P
       await docker.getNetwork(network).connect({ Container: id, EndpointConfig: { Aliases: aliases } });
     },
     async versionOf(image) {
+      // With its anonymous volume (the image declares one): nothing is left.
       await docker
         .getContainer(VERSION_NAME)
-        .remove({ force: true })
+        .remove({ force: true, v: true })
         .catch(() => {});
       const container = await docker.createContainer({
         name: VERSION_NAME,
         Image: image,
         Cmd: ["version"],
+        // Not root: the command only prints its version.
+        User: "65534:65534",
         Labels: { [TYPE_LABEL]: "runner-update" },
         HostConfig: {
           NetworkMode: "none",
@@ -521,6 +583,9 @@ export function dockerForUpdate(docker: DockerClient, pull: (image: string) => P
           SecurityOpt: ["no-new-privileges:true"],
           ReadonlyRootfs: true,
           Memory: 256 * 1024 * 1024,
+          PidsLimit: 32,
+          // What it may write, and so what is read back, is small.
+          LogConfig: { Type: "json-file", Config: { "max-size": "64k", "max-file": "1" } },
         },
       });
       try {
@@ -531,10 +596,10 @@ export function dockerForUpdate(docker: DockerClient, pull: (image: string) => P
         });
         const ended = await Promise.race([container.wait(), late]).finally(() => clearTimeout(timer));
         if (!ended || (ended as { StatusCode?: number }).StatusCode !== 0) return null;
-        const logs = (await container.logs({ stdout: true, stderr: false, follow: false })) as unknown as Buffer;
+        const logs = (await container.logs({ stdout: true, stderr: false, follow: false, tail: 5 })) as unknown as Buffer;
         return versionInLogs(Buffer.from(logs));
       } finally {
-        await container.remove({ force: true }).catch(() => {});
+        await container.remove({ force: true, v: true }).catch(() => {});
       }
     },
   };

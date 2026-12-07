@@ -311,8 +311,18 @@ describe("the runner starts its update (the order node.update)", () => {
     docker.pulledVersion = "edge";
     await expect(updater().update(NEW_IMAGE)).rejects.toThrow(/does not say which runner version/);
     expect(docker.created).toEqual([]);
-    // The same version (a rebuild of it) is taken.
+  });
+
+  it("refuses another build of its own version: only its own image has that version, and that is nothing to do (review P3)", async () => {
     docker.pulledVersion = "1.2.0";
+    await expect(updater().update(NEW_IMAGE)).rejects.toThrow(/same version as this runner \(1\.2\.0\), but another build/);
+    expect(docker.created).toEqual([]);
+    // Its own image: nothing to do, nothing pulled.
+    docker.calls = [];
+    expect(await updater().update(OLD_IMAGE)).toEqual({ state: "current" });
+    expect(docker.calls.filter((c) => c.startsWith("pull"))).toEqual([]);
+    // A newer one, also a newer build of a pre-release, is taken.
+    docker.pulledVersion = "1.2.1-edge.g0123abc";
     expect(await updater().update(NEW_IMAGE)).toEqual({ state: "updating" });
   });
 
@@ -452,5 +462,152 @@ describe("versions compared", () => {
     expect(compareVersions("2.0.0", "10.0.0")).toBe(-1);
     expect(compareVersions("edge", "1.3.0")).toBeNull();
     expect(compareVersions("", "1.3.0")).toBeNull();
+  });
+
+  it("orders pre-releases as semver does: numeric parts as numbers and below words, a shorter list first (review P2)", async () => {
+    const { compareVersions } = await import("@/host/runner/self-update");
+    expect(compareVersions("1.3.0-experimental.10", "1.3.0-experimental.9")).toBe(1);
+    expect(compareVersions("1.3.0-experimental.9", "1.3.0-experimental.10")).toBe(-1);
+    expect(compareVersions("1.3.0-beta.2", "1.3.0-beta.11")).toBe(-1);
+    expect(compareVersions("1.3.0-edge.g0123abc", "1.3.0")).toBe(-1);
+    expect(compareVersions("1.3.0", "1.3.0-edge.g0123abc")).toBe(1);
+    expect(compareVersions("1.3.0-edge.g0123abc", "1.2.0")).toBe(1);
+    expect(compareVersions("1.3.0-alpha", "1.3.0-alpha.1")).toBe(-1);
+    expect(compareVersions("1.3.0-alpha.1", "1.3.0-alpha.beta")).toBe(-1);
+    expect(compareVersions("1.3.0-1", "1.3.0-alpha")).toBe(-1);
+    expect(compareVersions("1.3.0-rc.1", "1.3.0-beta.11")).toBe(1);
+    expect(compareVersions("1.3.0-edge.g0123abc", "1.3.0-edge.g0123abc")).toBe(0);
+    expect(compareVersions("1.3.0-edge.123456789012345678901", "1.3.0-edge.99")).toBe(1);
+    // Not versions: an empty part, a part with a leading zero, a dangling dash.
+    expect(compareVersions("1.3.0-a..b", "1.3.0")).toBeNull();
+    expect(compareVersions("1.3.0-rc.01", "1.3.0")).toBeNull();
+    expect(compareVersions("1.3.0-", "1.3.0")).toBeNull();
+  });
+});
+
+describe("a runner does not update itself while work runs on it (review P1)", () => {
+  it("refuses node.update while a backup job runs or a transfer is open, and updates once they ended", async () => {
+    const { createHandlers } = await import("@/host/runner/handlers");
+    const { RunningJobs } = await import("@/host/runner/jobs");
+    const jobs = new RunningJobs();
+    const transfers = {
+      count: 0,
+      receive: () => {
+        throw new Error("not used");
+      },
+      send: async () => {
+        throw new Error("not used");
+      },
+    };
+    const asked: string[] = [];
+    const handlers = createHandlers({
+      host: {} as never,
+      jobs,
+      transfers,
+      updater: {
+        selfImage: async () => OLD_IMAGE,
+        lastFailure: async () => null,
+        update: async (image: string) => {
+          asked.push(image);
+          return { state: "updating" as const };
+        },
+      },
+    });
+    const update = () => handlers["node.update"]({ image: NEW_IMAGE });
+
+    const restore = jobs.begin("restore", { id: "s1", projectKey: "p", identifier: "a" });
+    await expect(update()).rejects.toThrow(/backup is being restored or made/);
+    restore();
+    const create = jobs.begin("create", { id: "s2", projectKey: "p", identifier: "b" });
+    await expect(update()).rejects.toThrow(/backup is being restored or made/);
+    create();
+    transfers.count = 1;
+    await expect(update()).rejects.toThrow(/Files are being copied/);
+    expect(asked).toEqual([]);
+
+    transfers.count = 0;
+    expect(await update()).toEqual({ state: "updating" });
+    expect(asked).toEqual([NEW_IMAGE]);
+  });
+});
+
+describe("the version of a new image is asked in a locked-down container (review P8)", () => {
+  it("runs as nobody, with few processes, a capped log and no network, and removes it with its volume", async () => {
+    const { dockerForUpdate } = await import("@/host/runner/self-update");
+    const removed: Record<string, unknown>[] = [];
+    let created: Record<string, unknown> | null = null;
+    let logsAsked: Record<string, unknown> | null = null;
+    const line = Buffer.from("1.3.0\n");
+    const framed = Buffer.concat([Buffer.from([1, 0, 0, 0, 0, 0, 0, line.length]), line]);
+    const container = {
+      start: async () => {},
+      wait: async () => ({ StatusCode: 0 }),
+      logs: async (options: Record<string, unknown>) => {
+        logsAsked = options;
+        return framed;
+      },
+      remove: async (options: Record<string, unknown>) => {
+        removed.push(options);
+      },
+    };
+    const client = {
+      getContainer: () => ({ remove: async (options: Record<string, unknown>) => removed.push(options) }),
+      createContainer: async (options: Record<string, unknown>) => {
+        created = options;
+        return container;
+      },
+    };
+    const updating = dockerForUpdate(client as never, async () => {});
+    expect(await updating.versionOf(NEW_IMAGE)).toBe("1.3.0");
+
+    const host = (created as unknown as { HostConfig: Record<string, unknown> }).HostConfig;
+    expect((created as unknown as Record<string, unknown>).User).toBe("65534:65534");
+    expect(host).toMatchObject({
+      NetworkMode: "none",
+      CapDrop: ["ALL"],
+      ReadonlyRootfs: true,
+      PidsLimit: 32,
+      LogConfig: { Type: "json-file", Config: { "max-size": "64k", "max-file": "1" } },
+    });
+    expect(host.SecurityOpt).toEqual(["no-new-privileges:true"]);
+    expect(logsAsked).toMatchObject({ stdout: true, stderr: false, tail: 5 });
+    // The one before it (if any) and this one, each with its anonymous volume.
+    expect(removed.length).toBe(2);
+    for (const options of removed) expect(options).toMatchObject({ force: true, v: true });
+  });
+});
+
+describe("the helper's way back is guarded (review P8)", () => {
+  it("still starts the old runner and says what happened when putting its name back fails", async () => {
+    docker.onStart = (id) => {
+      const c = docker.find(id)!;
+      if (c.Config.Image === NEW_IMAGE) c.State = { Running: false, ExitCode: 1 };
+    };
+    const rename = docker.rename.bind(docker);
+    docker.rename = async (id: string, name: string) => {
+      // Taking its old name back fails: the name is still held.
+      if (name === "aethera-runner") throw new Error("Conflict. The container name is already in use");
+      return rename(id, name);
+    };
+    const lines: string[] = [];
+    const code = await runUpdateHelper({
+      docker,
+      stateDir: dir,
+      container: RUNNER_ID,
+      image: NEW_IMAGE,
+      startDelayMs: 0,
+      waitMs: 2_000,
+      pollMs: 10,
+      log: (line) => lines.push(line),
+    });
+    expect(code).toBe(1);
+    // It runs, under the name it had during the update.
+    const old = docker.find(RUNNER_ID)!;
+    expect(old.Name).toBe("/aethera-runner-old");
+    expect(old.State?.Running).toBe(true);
+    const failure = await lastUpdateFailure(dir);
+    expect(failure?.error).toMatch(/stopped/);
+    expect(failure?.error).toMatch(/aethera-runner-old/);
+    expect(lines.join("\n")).toMatch(/--update/);
   });
 });

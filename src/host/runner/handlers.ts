@@ -57,6 +57,8 @@ export interface RunnerTransfersApi {
   ): { stream: ReadableStream<Uint8Array>; done: Promise<unknown>; abort?: () => void };
   /** Sends `source` under `id`; resolves once the panel took all of it. */
   send(id: string, source: ReadableStream<Uint8Array>, options: { maxBytes: number; size?: number }): Promise<unknown>;
+  /** How many transfers are open now. */
+  readonly count?: number;
 }
 
 /** The runner's image and its update (self-update.ts). */
@@ -282,6 +284,17 @@ export function createHandlers(ctx: {
       const o = args(a, ["image"]);
       if (!ctx.updater) refuse("This runner cannot update itself: update it by hand (the install command with --update)");
       if (typeof o.image !== "string") refuse("Not an image");
+      // Replacing the runner's container ends what runs in it: a backup
+      // worker half-way through a restore, or files half-way copied.
+      const jobs = ctx.jobs?.list() ?? { restores: [], creates: [] };
+      if (jobs.restores.length + jobs.creates.length > 0) {
+        refuse(
+          `A backup is being restored or made on this node (${jobs.restores.length + jobs.creates.length}): update the runner once it has ended`,
+        );
+      }
+      if ((ctx.transfers?.count ?? 0) > 0) {
+        refuse("Files are being copied to or from this node (a move, a backup copy or a download): update the runner once that has ended");
+      }
       return ctx.updater.update(o.image);
     },
     "node.capacity": async (a) => {

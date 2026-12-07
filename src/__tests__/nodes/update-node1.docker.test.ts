@@ -14,6 +14,7 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 
 const ENABLED = process.env.NODES_TEST_NODE1 === "1";
 const VERSION = (JSON.parse(readFileSync("package.json", "utf-8")) as { version: string }).version;
+const NEXT_VERSION = VERSION.replace(/^(\d+)\.(\d+)\.(\d+).*$/, (_all, major, minor, patch) => `${major}.${minor}.${Number(patch) + 1}`);
 /** A server's container as the runner leaves it alone: nothing but the label. */
 const STANDIN = "standin-server";
 
@@ -45,12 +46,15 @@ function inspect(name: string): { Id: string; Config: { Image: string }; State: 
   return run.status === 0 ? JSON.parse(run.out)[0] : null;
 }
 
-/** The same runner, of the same version, under another digest. */
+/**
+ * The same runner as the next patch version, under another digest: a runner
+ * takes a newer version only, not another build of its own (review P3).
+ */
 function buildNextImage(): string {
-  const tag = `${REGISTRY_ADDRESS}/aethera-runner:${VERSION}-next`;
+  const tag = `${REGISTRY_ADDRESS}/aethera-runner:${NEXT_VERSION}`;
   const build = exec(
     NODE1.name,
-    `docker build -q --label nodes-test.build=${Date.now()} -f /harness/src/Dockerfile.runner -t ${tag} /harness/src && docker push -q ${tag}`,
+    `docker build -q --build-arg AETHERA_RUNTIME_VERSION=${NEXT_VERSION} --label nodes-test.build=${Date.now()} -f /harness/src/Dockerfile.runner -t ${tag} /harness/src && docker push -q ${tag}`,
     { timeoutMs: 900_000 },
   );
   if (build.status !== 0) throw new Error(`Building the next runner image failed: ${build.out}`);
@@ -152,7 +156,7 @@ describe.skipIf(!ENABLED)("a runner updated and a node removed, on a stand-in VM
     expect(inspect(STANDIN)).toMatchObject({ Id: server.Id, State: { Running: true, StartedAt: server.State.StartedAt } });
     expect((await nodes.nodeState(nodeId))?.online).toBe(true);
     const logged = await ProjectLogModel.findOne({ action: "NODE_UPDATED", "details.nodeId": nodeId }).lean();
-    expect(logged?.details).toMatchObject({ result: "updated", from: VERSION, to: VERSION });
+    expect(logged?.details).toMatchObject({ result: "updated", from: VERSION, to: NEXT_VERSION });
     expect(String(logged?.actor)).toBe(admin);
   }, 600_000);
 
