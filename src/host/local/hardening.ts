@@ -1,7 +1,11 @@
 /**
  * AETHERA_SERVER_HARDENING: whether a server's container is created with
- * fewer rights. Off unless it is `true` or `1`; it has not been proven yet
- * with every kind of server the itzg image runs.
+ * fewer rights. Off unless it is `true` or `1`. Tried with the real
+ * itzg/minecraft-server image: vanilla, Paper with a plugin, a world made
+ * without it and a folder owned by root all start, stop and keep their world.
+ * It breaks the image's autopause (ENABLE_AUTOPAUSE, which a server's own
+ * environment can set): its knockd gains NET_RAW through file capabilities,
+ * which no-new-privileges refuses. So it stays off by default.
  *
  * On, the container gets no new privileges (a setuid program in it cannot
  * gain any) and keeps only the capabilities the image's start needs: it sets
