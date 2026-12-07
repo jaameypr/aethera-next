@@ -430,9 +430,31 @@ export async function finalizeJob(jobId: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 const RESTARTED = "Server restarted while backup was in progress";
+const NEVER_STARTED = "The panel restarted before the job started. Nothing was done.";
+
+/**
+ * When this process started. A job is started by the process that made it,
+ * right after it was made; one made before was made by a panel that is gone.
+ */
+function processStart(): Date {
+  return new Date(Date.now() - process.uptime() * 1000);
+}
 
 export async function resetStuckJobs(): Promise<void> {
   await connectDB();
+
+  // A job that waited to be started when the panel stopped: nobody starts it
+  // any more, and left "pending" it would hold every update back (it counts
+  // as work in flight). Not one made since this process started: that one is
+  // this panel's own. What it held is given back below (a restore's claim on
+  // its server, a backup's record and save-off mark).
+  const waiting = await AsyncJobModel.updateMany(
+    { status: "pending", createdAt: { $lt: processStart() } },
+    { status: "error", error: NEVER_STARTED },
+  );
+  if (waiting.modifiedCount > 0) {
+    console.warn(`[backup-runner] ${waiting.modifiedCount} job(s) were never started; set to error status`);
+  }
 
   // No restore of the process before is under way any more on this
   // machine; one on a node may be, and its server stays held back.

@@ -530,3 +530,51 @@ describe("after the panel was restarted", () => {
     expect((await BackupModel.findById(done._id).lean())?.status).toBe("completed");
   });
 });
+
+describe("after the panel was restarted, a job that waited to be started", () => {
+  // When this test's process started: a job made before was made by a panel
+  // that is gone, as after a restart.
+  const before = () => new Date(Date.now() - process.uptime() * 1000 - 1000);
+
+  async function waitingJob(fields: Record<string, unknown>) {
+    const { insertedId } = await AsyncJobModel.collection.insertOne({
+      type: "backup:restore",
+      status: "pending",
+      progress: 0,
+      message: "Queued",
+      payload: {},
+      ...fields,
+    });
+    return insertedId;
+  }
+
+  it("is an error, gives back the server it held, and no longer holds an update back", async () => {
+    const { countInFlight } = await import("@/lib/services/app-update.service");
+    const server = await seedServer({ "a.txt": "a" }, { restoringSince: new Date() });
+    const id = await waitingJob({
+      payload: { serverId: server.id },
+      createdAt: before(),
+      updatedAt: before(),
+    });
+    expect(await countInFlight()).toBe(1);
+    expect((await ServerModel.findById(server.id).lean())?.restoringSince).toBeInstanceOf(Date);
+
+    await runner.resetStuckJobs();
+
+    expect(await AsyncJobModel.findById(id).lean()).toMatchObject({
+      status: "error",
+      error: "The panel restarted before the job started. Nothing was done.",
+    });
+    expect(await ServerModel.exists({ _id: server.id })).toBeTruthy();
+    expect((await ServerModel.findById(server.id).lean())?.restoringSince).toBeFalsy();
+    expect(await countInFlight()).toBe(0);
+  });
+
+  it("made by this panel since it started is left to be started", async () => {
+    const id = await waitingJob({ createdAt: new Date(), updatedAt: new Date() });
+
+    await runner.resetStuckJobs();
+
+    expect((await AsyncJobModel.findById(id).lean())?.status).toBe("pending");
+  });
+});
