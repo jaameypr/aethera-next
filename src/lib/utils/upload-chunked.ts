@@ -4,19 +4,189 @@ export interface UploadProgress {
   percent: number;
 }
 
-const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB
+export const PIECE_BYTES = 5 * 1024 * 1024;
+
+const TRIES_WITHOUT_PROGRESS = 10;
+const PIECE_TIMEOUT_MS = 120_000;
+
+export type UploadFailure = "gaveUp" | "refused" | "cancelled";
+
+export class UploadError extends Error {
+  readonly kind: UploadFailure;
+  readonly status?: number;
+
+  constructor(kind: UploadFailure, message: string = kind, status?: number) {
+    super(message);
+    this.name = "UploadError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+export interface UploadTarget {
+  url: string;
+  method: "PUT" | "POST";
+  uploadId: string;
+  headers?: Record<string, string>;
+}
+
+export interface SendOptions {
+  onProgress?: (p: UploadProgress) => void;
+  signal?: AbortSignal;
+  /** Milliseconds to wait before try number `attempt` (0-based) after a failure. */
+  waitMs?: (attempt: number) => number;
+}
+
+type PieceResult =
+  | { type: "ok"; size?: number }
+  | { type: "offset"; size: number }
+  | { type: "retry" }
+  | { type: "refused"; status: number; message: string };
+
+function defaultWaitMs(attempt: number): number {
+  return Math.min(1000 * 2 ** attempt, 30_000);
+}
+
+function parseBody(text: string): { error?: unknown; code?: unknown; size?: unknown } {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function sendPiece(
+  piece: Blob,
+  offset: number,
+  total: number,
+  target: UploadTarget,
+  signal: AbortSignal | undefined,
+  onBytes: (loaded: number) => void,
+): Promise<PieceResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(target.method, target.url);
+    xhr.timeout = PIECE_TIMEOUT_MS;
+    for (const [k, v] of Object.entries(target.headers ?? {})) xhr.setRequestHeader(k, v);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Upload-Id", target.uploadId);
+    xhr.setRequestHeader("X-Upload-Offset", String(offset));
+    xhr.setRequestHeader("X-Upload-Size", String(total));
+
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const done = () => signal?.removeEventListener("abort", onAbort);
+
+    xhr.upload.addEventListener("progress", (e) => {
+      if (e.lengthComputable) onBytes(e.loaded);
+    });
+    xhr.onload = () => {
+      done();
+      const body = parseBody(xhr.responseText);
+      const size = typeof body.size === "number" ? body.size : undefined;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve({ type: "ok", size });
+      } else if (xhr.status === 409 && body.code === "UPLOAD_OFFSET" && size !== undefined) {
+        resolve({ type: "offset", size });
+      } else if (xhr.status >= 500) {
+        resolve({ type: "retry" });
+      } else {
+        const message = typeof body.error === "string" ? body.error : `Upload refused (${xhr.status})`;
+        resolve({ type: "refused", status: xhr.status, message });
+      }
+    };
+    xhr.onerror = () => {
+      done();
+      resolve({ type: "retry" });
+    };
+    xhr.ontimeout = () => {
+      done();
+      resolve({ type: "retry" });
+    };
+    xhr.onabort = () => {
+      done();
+      reject(new UploadError("cancelled"));
+    };
+    xhr.send(piece);
+  });
+}
 
 /**
- * Uploads a file in 5 MB chunks to the given chunk endpoint, then calls
- * the finalize endpoint.  Returns the finalize response as { status, body }.
+ * Sends a file to the target in pieces, each at the offset where the upload
+ * stands. A dropped piece is sent again after a wait; the size the panel
+ * answers decides where to go on.
+ */
+export async function sendInPieces(
+  file: Blob,
+  target: UploadTarget,
+  options: SendOptions = {},
+): Promise<void> {
+  const { onProgress, signal } = options;
+  const waitMs = options.waitMs ?? defaultWaitMs;
+  const total = file.size;
+  let offset = 0;
+  let failures = 0;
+
+  const report = (loaded: number) =>
+    onProgress?.({
+      loaded,
+      total,
+      percent: total === 0 ? 100 : Math.round((loaded / total) * 100),
+    });
+
+  do {
+    if (signal?.aborted) throw new UploadError("cancelled");
+
+    const piece = file.slice(offset, offset + PIECE_BYTES);
+    const result = await sendPiece(piece, offset, total, target, signal, (loaded) =>
+      report(Math.min(total, offset + loaded)),
+    );
+
+    if (result.type === "refused") {
+      throw new UploadError("refused", result.message, result.status);
+    }
+
+    if (result.type === "ok" || result.type === "offset") {
+      const next = result.size ?? offset + piece.size;
+      failures = next > offset ? 0 : failures + 1;
+      offset = next;
+      report(Math.min(offset, total));
+      if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp");
+      continue;
+    }
+
+    failures++;
+    if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp");
+    await new Promise<void>((resolve) => setTimeout(resolve, waitMs(failures - 1)));
+  } while (offset < total);
+}
+
+/** Text to show for a failed upload: the client's own texts go through i18n. */
+export function uploadErrorText(
+  err: unknown,
+  t: (key: string) => string,
+  fallback: string,
+): string {
+  if (err instanceof UploadError) {
+    if (err.kind === "gaveUp") return t("uploads.gaveUp");
+    if (err.kind === "cancelled") return t("uploads.cancelled");
+    return err.message;
+  }
+  return fallback;
+}
+
+/**
+ * Uploads a file in pieces to the given chunk endpoint, then calls the
+ * finalize endpoint.  Returns the finalize response as { status, body }.
  *
  * @param file          The File (or Blob) to upload
- * @param chunkUrl      POST endpoint that receives each chunk
- * @param finalizeUrl   POST endpoint called after all chunks are uploaded
+ * @param chunkUrl      POST endpoint that receives each piece
+ * @param finalizeUrl   POST endpoint called after all pieces are uploaded
  * @param finalizeBody  Extra fields merged into the finalize JSON body
- * @param onProgress    Progress callback invoked after each chunk
+ * @param onProgress    Progress callback invoked while pieces are sent
  */
-export function uploadChunked(
+export async function uploadChunked(
   file: File,
   chunkUrl: string,
   finalizeUrl: string,
@@ -24,59 +194,15 @@ export function uploadChunked(
   onProgress: (p: UploadProgress) => void,
 ): Promise<{ status: number; body: string }> {
   const uploadId = crypto.randomUUID();
-  const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-  let completedBytes = 0;
 
-  function sendChunk(index: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const start = index * CHUNK_SIZE;
-      const end = Math.min(start + CHUNK_SIZE, file.size);
-      const chunk = file.slice(start, end);
-      const chunkSize = end - start;
+  await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, { onProgress });
+  onProgress({ loaded: file.size, total: file.size, percent: 100 });
 
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", chunkUrl);
-      xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      xhr.setRequestHeader("X-Upload-Id", uploadId);
-      xhr.setRequestHeader("X-Chunk-Index", String(index));
+  const res = await fetch(finalizeUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ uploadId, filename: file.name, ...finalizeBody }),
+  });
 
-      xhr.upload.addEventListener("progress", (e) => {
-        if (e.lengthComputable) {
-          onProgress({
-            loaded: completedBytes + e.loaded,
-            total: file.size,
-            percent: Math.round(((completedBytes + e.loaded) / file.size) * 100),
-          });
-        }
-      });
-
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          completedBytes += chunkSize;
-          resolve();
-        } else {
-          reject(new Error(`Chunk ${index} fehlgeschlagen (${xhr.status})`));
-        }
-      };
-
-      xhr.onerror = () => reject(new Error("Upload fehlgeschlagen"));
-      xhr.send(chunk);
-    });
-  }
-
-  return (async () => {
-    for (let i = 0; i < totalChunks; i++) {
-      await sendChunk(i);
-    }
-
-    onProgress({ loaded: file.size, total: file.size, percent: 100 });
-
-    const res = await fetch(finalizeUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uploadId, filename: file.name, ...finalizeBody }),
-    });
-
-    return { status: res.status, body: await res.text() };
-  })();
+  return { status: res.status, body: await res.text() };
 }

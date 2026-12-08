@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback } from "react";
 import { toast } from "sonner";
 import { useLocale } from "@/context/locale-context";
+import { uploadChunked, uploadErrorText, UploadError, type UploadProgress } from "@/lib/utils/upload-chunked";
 import {
   Upload,
   Link2,
@@ -37,80 +38,11 @@ interface ImportResult {
   components: string[];
 }
 
-interface UploadProgress {
-  loaded: number;
-  total: number;
-  percent: number;
-}
-
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-}
-
-const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB
-
-function uploadChunked(
-  file: File,
-  onProgress: (p: UploadProgress) => void,
-): Promise<{ status: number; body: string }> {
-  const uploadId = crypto.randomUUID();
-  const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-  let completedBytes = 0;
-
-  function sendChunk(index: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const start = index * CHUNK_SIZE;
-      const end = Math.min(start + CHUNK_SIZE, file.size);
-      const chunk = file.slice(start, end);
-      const chunkSize = end - start;
-
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/backups/import/chunk");
-      xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      xhr.setRequestHeader("X-Upload-Id", uploadId);
-      xhr.setRequestHeader("X-Chunk-Index", String(index));
-
-      xhr.upload.addEventListener("progress", (e) => {
-        if (e.lengthComputable) {
-          onProgress({
-            loaded: completedBytes + e.loaded,
-            total: file.size,
-            percent: Math.round(((completedBytes + e.loaded) / file.size) * 100),
-          });
-        }
-      });
-
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          completedBytes += chunkSize;
-          resolve();
-        } else {
-          reject(new Error(`Chunk ${index} failed (${xhr.status})`));
-        }
-      };
-
-      xhr.onerror = () => reject(new Error("Upload failed"));
-      xhr.send(chunk);
-    });
-  }
-
-  return (async () => {
-    for (let i = 0; i < totalChunks; i++) {
-      await sendChunk(i);
-    }
-
-    // Finalize
-    const res = await fetch("/api/backups/import", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uploadId, filename: file.name }),
-    });
-
-    return { status: res.status, body: await res.text() };
-  })();
 }
 
 interface ImportBackupDialogProps {
@@ -222,7 +154,13 @@ export function ImportBackupDialog({
           return;
         }
 
-        const { status, body } = await uploadChunked(file, (p) => setProgress(p));
+        const { status, body } = await uploadChunked(
+          file,
+          "/api/backups/import/chunk",
+          "/api/backups/import",
+          {},
+          (p) => setProgress(p),
+        );
         setProgress(null);
 
         if (status < 200 || status >= 300) {
@@ -240,7 +178,9 @@ export function ImportBackupDialog({
       onImported?.(backup);
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : t("backupDialogs.import.importFailed"),
+        err instanceof UploadError
+          ? uploadErrorText(err, t, t("backupDialogs.import.importFailed"))
+          : err instanceof Error ? err.message : t("backupDialogs.import.importFailed"),
       );
     } finally {
       setLoading(false);
