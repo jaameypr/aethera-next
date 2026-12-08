@@ -356,9 +356,9 @@ describe("an archive that is uploaded", () => {
 
   it("arrives in pieces: the first starts the file, the others are added", async () => {
     await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([1, 2, 3]), OWNER);
-    const second = await host.backups.stageChunk(UPLOAD, 1, new Uint8Array([4, 5]), OWNER);
+    const second = await host.backups.stageChunk(UPLOAD, 3, new Uint8Array([4, 5]), OWNER);
 
-    expect(second).toEqual({ staged: `imports/upload-${OWNER}-${UPLOAD}.tmp` });
+    expect(second).toEqual({ staged: `imports/upload-${OWNER}-${UPLOAD}.tmp`, size: 5 });
     expect(await host.backups.stagedUpload(UPLOAD, OWNER)).toEqual({
       staged: `imports/upload-${OWNER}-${UPLOAD}.tmp`,
       size: 5,
@@ -440,7 +440,7 @@ describe("an archive that is uploaded", () => {
     process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
     try {
       await host.backups.stageChunk(id, 0, new Uint8Array(8), OWNER);
-      expect(await codeOf(host.backups.stageChunk(id, 1, new Uint8Array(8), OWNER))).toBe("TOO_LARGE");
+      expect(await codeOf(host.backups.stageChunk(id, 8, new Uint8Array(8), OWNER))).toBe("TOO_LARGE");
       expect(await host.backups.stagedUpload(id, OWNER)).toBeNull();
       expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(11), OWNER))).toBe("TOO_LARGE");
     } finally {
@@ -455,7 +455,7 @@ describe("an archive that is uploaded", () => {
     const bob = "65f0000000000000000000b2";
     await host.backups.stageChunk(id, 0, new Uint8Array([1, 2]), alice);
 
-    expect(await codeOf(host.backups.stageChunk(id, 1, new Uint8Array([9]), bob))).toBe("NOT_FOUND");
+    expect(await codeOf(host.backups.stageChunk(id, 2, new Uint8Array([9]), bob))).toBe("NOT_FOUND");
     expect(await host.backups.stagedUpload(id, bob)).toBeNull();
     expect((await host.backups.stagedUpload(id, alice))?.size).toBe(2);
   });

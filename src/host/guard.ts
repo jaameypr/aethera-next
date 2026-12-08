@@ -676,11 +676,11 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         text(filename, 512, "A file name");
         return host.backups.importArchive(staged, filename);
       },
-      stageChunk: async (uploadId, index, bytes, owner) => {
+      stageChunk: async (uploadId, offset, bytes, owner) => {
         if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) refuse("Not an upload id");
-        whole(index, 0, 1_000_000, "A piece number");
+        whole(offset, 0, Number.MAX_SAFE_INTEGER, "An offset");
         if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not an owner");
-        return host.backups.stageChunk(uploadId, index, data(bytes, PIECE_MAX_BYTES, "A piece"), owner);
+        return host.backups.stageChunk(uploadId, offset, data(bytes, PIECE_MAX_BYTES, "A piece"), owner);
       },
       stagedUpload: async (uploadId, owner) => {
         if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) refuse("Not an upload id");

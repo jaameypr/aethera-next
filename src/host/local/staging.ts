@@ -1,30 +1,36 @@
 import path from "node:path";
 import { appendFile, lstat, readdir, stat, unlink, writeFile } from "node:fs/promises";
-import { HostError } from "../errors";
-import { uploadMaxBytes } from "../limits";
+import { HostError, UploadOffsetError } from "../errors";
 
 /**
  * Files that arrive in pieces (chunked uploads), in a folder of the host's
  * own (never a server's folder).
  */
 
-/**
- * Adds piece `index` of an upload to `file`: piece 0 starts the file anew,
- * every other one is added to its end. An upload that would grow beyond
- * uploadMaxBytes() is refused (TOO_LARGE) and what had arrived of it removed.
- * A piece after the first for an upload that is not there is refused
- * (NOT_FOUND).
- */
-export async function appendChunk(file: string, index: number, data: Uint8Array): Promise<void> {
-  if (!Number.isSafeInteger(index) || index < 0) {
-    throw new HostError("INVALID_NAME", "Not a piece of an upload");
-  }
-  const max = uploadMaxBytes();
+export { UploadOffsetError };
 
-  if (index === 0) {
+/**
+ * Adds a piece to `file` at `offset`: offset 0 starts the file anew, any other
+ * offset must be the size the file has. Says the size after the piece. A piece
+ * for another place is refused with an UploadOffsetError that tells the size.
+ * An upload that would grow beyond `max` is refused (TOO_LARGE) and what had
+ * arrived of it removed. A piece after the first for an upload that is not
+ * there is refused (NOT_FOUND).
+ */
+export async function appendAt(
+  file: string,
+  offset: number,
+  data: Uint8Array,
+  max: number,
+): Promise<number> {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new HostError("INVALID_NAME", "Not a place in an upload");
+  }
+
+  if (offset === 0) {
     if (data.byteLength > max) throw tooLarge(max);
     await writeFile(file, data);
-    return;
+    return data.byteLength;
   }
 
   const size = await stat(file).then(
@@ -32,11 +38,13 @@ export async function appendChunk(file: string, index: number, data: Uint8Array)
     () => null,
   );
   if (size === null) throw new HostError("NOT_FOUND", "The upload has not been started");
+  if (offset !== size) throw new UploadOffsetError(size);
   if (size + data.byteLength > max) {
     await unlink(file).catch(() => {});
     throw tooLarge(max);
   }
   await appendFile(file, data);
+  return size + data.byteLength;
 }
 
 /** A user an upload belongs to, as part of a file name: a plain id. */

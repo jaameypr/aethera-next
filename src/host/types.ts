@@ -462,17 +462,19 @@ export interface HostBackups {
    */
   importArchive(staged: string, filename: string): Promise<ImportedArchive>;
   /**
-   * One piece of an archive that is uploaded in pieces. Piece 0 starts the
-   * file anew, every other one is added to its end. `uploadId` is a UUID.
-   * TOO_LARGE beyond the size an upload may have (AETHERA_MAX_UPLOAD_BYTES).
+   * One piece of an archive that is uploaded in pieces, at `offset`. Offset 0
+   * starts the file anew, any other offset must be the size the file has
+   * (UploadOffsetError otherwise). Says the size after the piece. `uploadId`
+   * is a UUID. TOO_LARGE beyond the size an upload may have
+   * (AETHERA_MAX_UPLOAD_BYTES).
    */
   stageChunk(
     uploadId: string,
-    index: number,
+    offset: number,
     data: Uint8Array,
     /** The user it belongs to: another user's piece under the same id is an upload of their own. */
     owner: string,
-  ): Promise<{ staged: string }>;
+  ): Promise<{ staged: string; size: number }>;
   /** The user's upload as far as it has arrived, or null if there is none. */
   stagedUpload(uploadId: string, owner: string): Promise<{ staged: string; size: number } | null>;
   /** Stores a whole archive that arrives as one stream, under a name of the host's choosing. */
@@ -688,10 +690,12 @@ export interface PanelStore {
   /** Modpack files, each under the id of its upload (a UUID). */
   packs: {
     /**
-     * One piece of a file. Piece 0 starts the file anew, the others are added
-     * to its end. TOO_LARGE beyond the size an upload may have.
+     * One piece of a file, at `offset`. Offset 0 starts the file anew, any
+     * other offset must be the size the file has (UploadOffsetError
+     * otherwise). Says the size after the piece. TOO_LARGE beyond the size an
+     * upload may have.
      */
-    stageChunk(uploadId: string, index: number, data: Uint8Array, owner: string): Promise<void>;
+    stageChunk(uploadId: string, offset: number, data: Uint8Array, owner: string): Promise<number>;
     /** Removes files older than `maxAgeMs`, finished or not. Says how many. */
     sweepStaged(maxAgeMs: number): Promise<number>;
     /**

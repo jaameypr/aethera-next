@@ -3,10 +3,11 @@ import { mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import yauzl from "yauzl";
 import { HostError } from "../errors";
 import { assertPlainName } from "../paths";
+import { uploadMaxBytes } from "../limits";
 import type { PanelStore } from "../types";
 import type { LocalHostDeps } from "./deps";
 import { nodeStreamToWeb } from "./files";
-import { appendChunk, assertUploadOwner, sweepOld } from "./staging";
+import { appendAt, assertUploadOwner, sweepOld } from "./staging";
 
 /**
  * The panel's own store on this machine: user uploads in the upload
@@ -147,10 +148,10 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
     },
 
     packs: {
-      async stageChunk(uploadId, index, data, owner) {
+      async stageChunk(uploadId, offset, data, owner) {
         const file = stagedFile(uploadId, owner);
         await mkdir(packDir(), { recursive: true });
-        await appendChunk(file, index, data);
+        return appendAt(file, offset, data, uploadMaxBytes());
       },
 
       async sweepStaged(maxAgeMs) {

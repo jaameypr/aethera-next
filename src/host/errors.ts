@@ -57,3 +57,16 @@ export function isContainerNotFound(err: unknown): boolean {
     e?.code === "CONTAINER_NOT_FOUND"
   );
 }
+
+/**
+ * A piece of an upload was sent for a place other than where the file stands
+ * (it was sent again, or one before it is missing). `size` is what the file
+ * has. It lives here so the panel can name it without the host code that
+ * throws it.
+ */
+export class UploadOffsetError extends Error {
+  constructor(readonly size: number) {
+    super(`The upload stands at ${size} bytes`);
+    this.name = "UploadOffsetError";
+  }
+}

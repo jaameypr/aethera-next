@@ -34,16 +34,18 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function chunk(route: string, user: string, index: number, bytes: number[]) {
+async function chunk(route: string, user: string, offset: number | null, bytes: number[] | Uint8Array) {
   currentUser = user;
   const mod =
     route === "backup"
       ? await import("@/app/api/backups/import/chunk/route")
       : await import("@/app/api/servers/mrpack/chunk/route");
+  const headers: Record<string, string> = { "x-upload-id": ID };
+  if (offset !== null) headers["x-upload-offset"] = String(offset);
   return mod.POST(
     new NextRequest("http://localhost/chunk", {
       method: "POST",
-      headers: { "x-upload-id": ID, "x-chunk-index": String(index) },
+      headers,
       body: new Uint8Array(bytes),
     }),
     {} as never,
@@ -63,5 +65,39 @@ describe.each(["backup", "mrpack"])("a %s upload in pieces", (route) => {
     const files = await readdir(dir);
     expect(files).toEqual([`upload-${ALICE}-${ID}.tmp`]);
     expect([...(await readFile(path.join(dir, files[0])))]).toEqual([1, 2]);
+  });
+
+  it("refuses a piece without an offset, and answers a repeated piece with the size it has", async () => {
+    expect((await chunk(route, ALICE, null, [1, 2])).status).toBe(400);
+    const first = await chunk(route, ALICE, 0, [1, 2]);
+    expect(await first.json()).toEqual({ size: 2 });
+    const second = await chunk(route, ALICE, 2, [3]);
+    expect(await second.json()).toEqual({ size: 3 });
+    const repeated = await chunk(route, ALICE, 2, [3]); // its answer was lost; the browser sends it again
+    expect(repeated.status).toBe(409);
+    expect(await repeated.json()).toMatchObject({ code: "UPLOAD_OFFSET", size: 3 });
+  });
+
+  it("refuses a piece above 8 MiB before reading it whole (413)", async () => {
+    const over = new Uint8Array(8 * 1024 * 1024 + 1);
+    const answer = await chunk(route, ALICE, 0, over);
+    expect(answer.status).toBe(413);
+  });
+
+  it("refuses a streamed piece above 8 MiB without a content-length (413)", async () => {
+    currentUser = ALICE;
+    const { readPiece } = await import("@/lib/api/upload-pieces");
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1024 * 1024;
+        controller.enqueue(new Uint8Array(1024 * 1024));
+        if (pulled > 64 * 1024 * 1024) controller.close();
+      },
+    });
+    const req = new Request("http://localhost/chunk", { method: "POST", body, duplex: "half" } as RequestInit);
+    req.headers.delete("content-length");
+    await expect(readPiece(req)).rejects.toMatchObject({ code: "TOO_LARGE" });
+    expect(pulled).toBeLessThan(32 * 1024 * 1024);
   });
 });

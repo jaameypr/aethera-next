@@ -16,7 +16,7 @@ import {
 } from "./backup-archives";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { nodeStreamToWeb } from "./files";
-import { appendChunk, assertUploadOwner, sweepOld, tooLarge } from "./staging";
+import { appendAt, assertUploadOwner, sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
 import { HostError } from "../errors";
 import {
@@ -306,11 +306,11 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       };
     },
 
-    async stageChunk(uploadId, index, data, owner) {
+    async stageChunk(uploadId, offset, data, owner) {
       const file = uploadFile(uploadId, owner);
       await mkdir(importDir(), { recursive: true });
-      await appendChunk(file, index, data);
-      return { staged: locationOf(file) };
+      const size = await appendAt(file, offset, data, uploadMaxBytes());
+      return { staged: locationOf(file), size };
     },
 
     async sweepStaged(maxAgeMs) {
