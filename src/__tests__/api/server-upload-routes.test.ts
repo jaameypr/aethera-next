@@ -1,0 +1,539 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { NextRequest } from "next/server";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import os from "node:os";
+import path from "node:path";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+
+// A server's file arrives in pieces in the panel's staging and is put in
+// place by a job once all of it is there. Every request checks the user's
+// permission on the server before anything else; an upload of another user
+// or of another server is answered as one that is not there. A hand-over that
+// fails for a reason a later finish can mend keeps the staged file; one that
+// no finish can mend removes it.
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
+let currentUser = "";
+vi.mock("@/lib/auth/guards", () => ({
+  requireSession: async () => ({ userId: currentUser, roles: [] }),
+  withAuth:
+    (handler: (req: NextRequest, ctx: { session: { userId: string }; params: Record<string, string> }) => unknown) =>
+    (req: NextRequest, params: Record<string, string>) =>
+      handler(req, { session: { userId: currentUser }, params }),
+}));
+
+/** Owns the project: may do everything. */
+const ALICE = new mongoose.Types.ObjectId().toString();
+/** May handle the files of both servers. */
+const BOB = new mongoose.Types.ObjectId().toString();
+/** May use the console of server A, not its files. */
+const CAROL = new mongoose.Types.ObjectId().toString();
+const MiB = 1024 * 1024;
+
+type Handler = (req: NextRequest, params: never) => Promise<Response>;
+let uploadRoute: { PUT: Handler; GET: Handler; DELETE: Handler };
+let finishRoute: { POST: Handler };
+let jobRoute: { GET: Handler };
+let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
+let AsyncJobModel: typeof import("@/lib/db/models/async-job").AsyncJobModel;
+let uploads: typeof import("@/lib/services/server-uploads.service");
+let mongo: MongoMemoryServer;
+let root: string;
+let staging: string;
+let serverA: string;
+let serverB: string;
+let folderA: string;
+let folderB: string;
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  root = await mkdtemp(path.join(os.tmpdir(), "aethera-server-uploads-"));
+  process.env.AETHERA_DATA_DIR = path.join(root, "run");
+  staging = path.join(root, "run", ".uploads-in-pieces");
+  folderA = path.join(root, "run", "proj-mc");
+  folderB = path.join(root, "run", "proj-mc2");
+
+  await (await import("@/lib/db/connection")).connectDB();
+  ServerModel = (await import("@/lib/db/models/server")).ServerModel;
+  AsyncJobModel = (await import("@/lib/db/models/async-job")).AsyncJobModel;
+  const { ProjectModel } = await import("@/lib/db/models/project");
+  await ProjectModel.collection.insertOne({
+    name: "P",
+    key: "proj",
+    owner: new mongoose.Types.ObjectId(ALICE),
+    members: [],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  uploadRoute = (await import("@/app/api/servers/[id]/uploads/[uploadId]/route")) as never;
+  finishRoute = (await import("@/app/api/servers/[id]/uploads/[uploadId]/finish/route")) as never;
+  jobRoute = (await import("@/app/api/jobs/[jobId]/route")) as never;
+  uploads = await import("@/lib/services/server-uploads.service");
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+  await rm(root, { recursive: true, force: true });
+  delete process.env.AETHERA_DATA_DIR;
+});
+
+beforeEach(async () => {
+  await ServerModel.deleteMany({});
+  await AsyncJobModel.deleteMany({});
+  await rm(staging, { recursive: true, force: true });
+  for (const folder of [folderA, folderB]) {
+    await rm(folder, { recursive: true, force: true });
+    await mkdir(folder, { recursive: true });
+  }
+  const base = {
+    name: "S",
+    projectKey: "proj",
+    runtime: "minecraft",
+    image: "itzg/minecraft-server",
+    tag: "stable",
+    memory: 1024,
+    status: "stopped",
+    access: [
+      { userId: new mongoose.Types.ObjectId(BOB), permissions: ["server.files"] },
+      { userId: new mongoose.Types.ObjectId(CAROL), permissions: ["server.console"] },
+    ],
+  };
+  serverA = String((await ServerModel.create({ ...base, identifier: "mc", port: 25565 }))._id);
+  serverB = String((await ServerModel.create({ ...base, identifier: "mc2", port: 25566 }))._id);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  // Every hand-over has ended and let go of its upload.
+  await vi.waitFor(() => expect(uploads.openHandOvers()).toBe(0));
+});
+
+// ---------------------------------------------------------------------------
+// Requests as the browser makes them
+// ---------------------------------------------------------------------------
+
+const url = (server: string, id: string, rest = "") => `http://localhost/api/servers/${server}/uploads/${id}${rest}`;
+
+function piece(
+  user: string,
+  server: string,
+  id: string,
+  offset: number,
+  body: Uint8Array | ReadableStream<Uint8Array>,
+  size: number,
+  headers: Record<string, string | null> = {},
+): Promise<Response> {
+  currentUser = user;
+  const all: Record<string, string> = {
+    "content-type": "application/octet-stream",
+    "x-upload-offset": String(offset),
+    "x-upload-size": String(size),
+    "x-upload-purpose": "file",
+  };
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === null) delete all[name];
+    else all[name] = value;
+  }
+  const req = new NextRequest(url(server, id), { method: "PUT", headers: all, body, duplex: "half" } as never);
+  return uploadRoute.PUT(req, { id: server, uploadId: id } as never);
+}
+
+function state(user: string, server: string, id: string): Promise<Response> {
+  currentUser = user;
+  return uploadRoute.GET(new NextRequest(url(server, id)), { id: server, uploadId: id } as never);
+}
+
+function cancel(user: string, server: string, id: string): Promise<Response> {
+  currentUser = user;
+  return uploadRoute.DELETE(new NextRequest(url(server, id), { method: "DELETE" }), { id: server, uploadId: id } as never);
+}
+
+function finish(user: string, server: string, id: string, body: unknown = { path: "big.bin" }): Promise<Response> {
+  currentUser = user;
+  const req = new NextRequest(url(server, id, "/finish"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return finishRoute.POST(req, { id: server, uploadId: id } as never);
+}
+
+interface Job {
+  type: string;
+  status: string;
+  progress: number;
+  message: string;
+  result: Record<string, unknown> | null;
+  error: string | null;
+}
+
+async function jobOf(user: string, jobId: string): Promise<Job> {
+  currentUser = user;
+  const res = await jobRoute.GET(new NextRequest(`http://localhost/api/jobs/${jobId}`), { jobId } as never);
+  expect(res.status).toBe(200);
+  return (await res.json()) as Job;
+}
+
+/** The job once it has ended, as its user sees it. */
+async function ended(user: string, jobId: string): Promise<Job> {
+  const until = Date.now() + 20_000;
+  for (;;) {
+    const job = await jobOf(user, jobId);
+    if (job.status === "done" || job.status === "error") return job;
+    if (Date.now() > until) throw new Error(`job ${jobId} still ${job.status}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+/** Sends the whole of `data` in pieces of 5 MiB, each taken. */
+async function send(user: string, server: string, id: string, data: Uint8Array): Promise<void> {
+  let offset = 0;
+  do {
+    const part = data.subarray(offset, offset + 5 * MiB);
+    const res = await piece(user, server, id, offset, part, data.byteLength);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ size: offset + part.byteLength });
+    offset += part.byteLength;
+  } while (offset < data.byteLength);
+}
+
+async function startFinish(user: string, server: string, id: string, body?: unknown): Promise<string> {
+  const res = await finish(user, server, id, body);
+  expect(res.status).toBe(202);
+  const { jobId } = (await res.json()) as { jobId: string };
+  expect(typeof jobId).toBe("string");
+  return jobId;
+}
+
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+/** Every file in the staging folder with what it holds. */
+async function staged(): Promise<Record<string, string>> {
+  const names = await readdir(staging).catch(() => [] as string[]);
+  const all: Record<string, string> = {};
+  for (const name of names) all[name] = sha(await readFile(path.join(staging, name)));
+  return all;
+}
+
+async function stagedOf(user: string, id: string): Promise<string[]> {
+  return Object.keys(await staged()).filter((name) => name.startsWith(`upload-${user}-${id}`));
+}
+
+async function stagedBytes(user: string, id: string): Promise<number> {
+  return (await readFile(path.join(staging, `upload-${user}-${id}.tmp`))).byteLength;
+}
+
+/** Holds the next hand-over to a host until `release` is called. */
+async function holdHandOver() {
+  const { getLocalHost } = await import("@/lib/hosts");
+  const files = getLocalHost().files;
+  const original = files.uploadStream.bind(files);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let reach!: () => void;
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  vi.spyOn(files, "uploadStream").mockImplementationOnce(async (...args) => {
+    reach();
+    await gate;
+    return original(...args);
+  });
+  return { release, reached };
+}
+
+// ---------------------------------------------------------------------------
+
+describe("a server upload in pieces", () => {
+  it("takes the pieces of a 12 MiB file and puts it in place on finish, with the same SHA-256", async () => {
+    const data = randomBytes(12 * MiB);
+    const id = randomUUID();
+    await send(ALICE, serverA, id, data);
+    expect(await (await state(ALICE, serverA, id)).json()).toEqual({ size: 12 * MiB });
+
+    const jobId = await startFinish(ALICE, serverA, id, { path: "world/big.bin" });
+    const job = await ended(ALICE, jobId);
+
+    expect(job).toMatchObject({ type: "upload:finish", status: "done", progress: 100, result: { path: "world/big.bin" } });
+    expect(sha(await readFile(path.join(folderA, "world", "big.bin")))).toBe(sha(data));
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    const record = await AsyncJobModel.findById(jobId).lean();
+    expect(record!.payload).toEqual({ actorId: ALICE, serverId: serverA, uploadId: id, purpose: "file" });
+  });
+
+  it("puts an empty file in place", async () => {
+    const id = randomUUID();
+    const first = await piece(ALICE, serverA, id, 0, new Uint8Array(0), 0);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ size: 0 });
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { path: "empty.txt" }));
+
+    expect(job).toMatchObject({ status: "done", result: { path: "empty.txt" } });
+    expect((await readFile(path.join(folderA, "empty.txt"))).byteLength).toBe(0);
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
+  it("refuses a piece, GET, DELETE and finish of a user without server.files (403), on every piece", async () => {
+    const id = randomUUID();
+    const data = randomBytes(10);
+    // Bob may handle the files when the upload starts ...
+    expect((await piece(BOB, serverA, id, 0, data.subarray(0, 4), 10)).status).toBe(200);
+    // ... and not any more for its next piece.
+    await ServerModel.updateOne(
+      { _id: serverA },
+      { $set: { access: [{ userId: new mongoose.Types.ObjectId(BOB), permissions: ["server.console"] }] } },
+    );
+
+    for (const user of [BOB, CAROL]) {
+      let pulled = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            controller.enqueue(data.subarray(4));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const answer = await piece(user, serverA, id, 4, body, 10);
+      expect(answer.status).toBe(403);
+      expect(pulled).toBe(0); // nothing of the body was read
+      expect((await state(user, serverA, id)).status).toBe(403);
+      expect((await cancel(user, serverA, id)).status).toBe(403);
+      expect((await finish(user, serverA, id)).status).toBe(403);
+    }
+
+    expect(await stagedBytes(BOB, id)).toBe(4);
+    expect(await AsyncJobModel.countDocuments()).toBe(0);
+  });
+
+  it("answers 404 for another user's upload id and for the upload of another server, and changes nothing", async () => {
+    const open = randomUUID(); // half sent
+    const whole = randomUUID(); // all sent
+    const data = randomBytes(10);
+    expect((await piece(ALICE, serverA, open, 0, data.subarray(0, 4), 10)).status).toBe(200);
+    await send(ALICE, serverA, whole, data);
+    const before = await staged();
+    expect(Object.keys(before)).toHaveLength(4);
+
+    const noSuchUpload = async (res: Response) => {
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ error: "No such upload" });
+    };
+    for (const id of [open, whole]) {
+      // Bob, who may handle the files of both servers, under Alice's ids.
+      await noSuchUpload(await state(BOB, serverA, id));
+      await noSuchUpload(await cancel(BOB, serverA, id));
+      await noSuchUpload(await finish(BOB, serverA, id));
+      // Alice, under the other server.
+      await noSuchUpload(await state(ALICE, serverB, id));
+      await noSuchUpload(await cancel(ALICE, serverB, id));
+      await noSuchUpload(await finish(ALICE, serverB, id));
+    }
+    // A piece goes to Bob's own uploads, where there is none of that id.
+    expect((await piece(BOB, serverA, open, 4, data.subarray(4), 10)).status).toBe(404);
+    // A piece of Alice's upload under the other server is refused by the staging.
+    expect((await piece(ALICE, serverB, open, 4, data.subarray(4), 10)).status).toBe(400);
+
+    expect(await staged()).toEqual(before);
+    expect(await AsyncJobModel.countDocuments()).toBe(0);
+    expect(await readdir(folderB)).toEqual([]);
+    expect(await (await state(ALICE, serverA, open)).json()).toEqual({ size: 4 });
+  });
+
+  it("refuses a finish before all pieces arrived", async () => {
+    const id = randomUUID();
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(4), 10)).status).toBe(200);
+
+    const res = await finish(ALICE, serverA, id);
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "Not all of the upload has arrived" });
+    expect(await AsyncJobModel.countDocuments()).toBe(0);
+    expect(await stagedBytes(ALICE, id)).toBe(4);
+  });
+
+  it("refuses a finish without a path of 1 to 4096 characters (400), and keeps the upload", async () => {
+    const id = randomUUID();
+    await send(ALICE, serverA, id, randomBytes(10));
+
+    for (const body of [{}, { path: "" }, { path: 7 }, { path: "a".repeat(4097) }, null]) {
+      expect((await finish(ALICE, serverA, id, body)).status).toBe(400);
+    }
+
+    expect(await AsyncJobModel.countDocuments()).toBe(0);
+    expect(await stagedBytes(ALICE, id)).toBe(10);
+  });
+
+  it("returns the running job for a second finish, and 404 after the first succeeded", async () => {
+    const id = randomUUID();
+    const data = randomBytes(1000);
+    await send(ALICE, serverA, id, data);
+    const hold = await holdHandOver();
+
+    // Two at once start one hand-over.
+    const [first, second] = await Promise.all([finish(ALICE, serverA, id), finish(ALICE, serverA, id)]);
+    expect([first.status, second.status]).toEqual([202, 202]);
+    const { jobId } = (await first.json()) as { jobId: string };
+    expect(await second.json()).toEqual({ jobId });
+    await hold.reached;
+    expect(await startFinish(ALICE, serverA, id)).toBe(jobId);
+    expect(await AsyncJobModel.countDocuments({ type: "upload:finish" })).toBe(1);
+
+    hold.release();
+    expect(await ended(ALICE, jobId)).toMatchObject({ status: "done" });
+
+    const after = await finish(ALICE, serverA, id);
+    expect(after.status).toBe(404);
+    expect(await after.json()).toMatchObject({ error: "No such upload" });
+    expect(sha(await readFile(path.join(folderA, "big.bin")))).toBe(sha(data));
+  });
+
+  it("keeps the staged file when the hand-over fails for a moving server, and finishes it on a second finish", async () => {
+    const { SERVER_MOVING_MESSAGE } = await import("@/lib/services/server-move-gate");
+    const id = randomUUID();
+    const data = randomBytes(3 * MiB);
+    await send(ALICE, serverA, id, data);
+    await ServerModel.updateOne(
+      { _id: serverA },
+      { $set: { move: { id: new mongoose.Types.ObjectId(), to: new mongoose.Types.ObjectId().toString(), since: new Date() } } },
+    );
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id));
+
+    expect(failed).toMatchObject({ status: "error", error: SERVER_MOVING_MESSAGE, result: { canRetry: true } });
+    expect(await stagedBytes(ALICE, id)).toBe(data.byteLength);
+    expect(await (await state(ALICE, serverA, id)).json()).toEqual({ size: data.byteLength });
+    expect(await readdir(folderA)).toEqual([]);
+
+    await ServerModel.updateOne({ _id: serverA }, { $unset: { move: 1 } });
+    const done = await ended(ALICE, await startFinish(ALICE, serverA, id));
+
+    expect(done).toMatchObject({ status: "done", result: { path: "big.bin" } });
+    expect(sha(await readFile(path.join(folderA, "big.bin")))).toBe(sha(data));
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
+  it("removes the staged file when the host refuses the name (a path leading out)", async () => {
+    const id = randomUUID();
+    await send(ALICE, serverA, id, randomBytes(100));
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { path: "../outside.bin" }));
+
+    expect(job).toMatchObject({ status: "error", result: { canRetry: false } });
+    expect(job.error).toBeTruthy();
+    expect(job.error).not.toContain(root);
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect((await state(ALICE, serverA, id)).status).toBe(404);
+    expect(await readdir(path.join(root, "run"))).not.toContain("outside.bin");
+  });
+
+  it("removes the staged file of a server deleted before finish, with a clear message", async () => {
+    const id = randomUUID();
+    await send(ALICE, serverA, id, randomBytes(100));
+    // The server is deleted after the finish was let in, before its hand-over.
+    const create = AsyncJobModel.create.bind(AsyncJobModel);
+    vi.spyOn(AsyncJobModel, "create").mockImplementationOnce((async (doc: unknown) => {
+      await ServerModel.deleteOne({ _id: serverA });
+      return create(doc as never);
+    }) as never);
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id));
+
+    expect(job).toMatchObject({ status: "error", error: "Server not found", result: { canRetry: false } });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
+  it("refuses pieces and DELETE while the upload is being finished", async () => {
+    const id = randomUUID();
+    const data = randomBytes(1000);
+    await send(ALICE, serverA, id, data);
+    const hold = await holdHandOver();
+    const jobId = await startFinish(ALICE, serverA, id);
+    await hold.reached;
+
+    for (const res of [
+      await piece(ALICE, serverA, id, 0, data, 1000),
+      await piece(ALICE, serverA, id, 1000, new Uint8Array(0), 1000),
+      await cancel(ALICE, serverA, id),
+    ]) {
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: "This upload is being finished" });
+    }
+    expect(await (await state(ALICE, serverA, id)).json()).toEqual({ size: 1000 });
+
+    hold.release();
+    expect(await ended(ALICE, jobId)).toMatchObject({ status: "done" });
+    expect(sha(await readFile(path.join(folderA, "big.bin")))).toBe(sha(data));
+  });
+
+  it("removes the staged upload on DELETE", async () => {
+    const id = randomUUID();
+    const data = randomBytes(10);
+    expect((await piece(ALICE, serverA, id, 0, data.subarray(0, 4), 10)).status).toBe(200);
+
+    expect((await cancel(ALICE, serverA, id)).status).toBe(204);
+
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect((await state(ALICE, serverA, id)).status).toBe(404);
+    expect((await piece(ALICE, serverA, id, 4, data.subarray(4), 10)).status).toBe(404);
+  });
+
+  it("clears on DELETE the user's own upload whose record cannot be read, so it can start again", async () => {
+    const id = randomUUID();
+    await mkdir(staging, { recursive: true });
+    await writeFile(path.join(staging, `upload-${ALICE}-${id}.tmp`), randomBytes(4));
+    await writeFile(path.join(staging, `upload-${ALICE}-${id}.json`), "{not json");
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(4), 10)).status).toBe(400);
+
+    const res = await cancel(ALICE, serverA, id);
+
+    expect(res.status).toBe(404);
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(4), 10)).status).toBe(200);
+  });
+
+  it("refuses a piece without a valid offset, size, purpose or id (400), and one larger than an upload may be (413)", async () => {
+    const id = randomUUID();
+    const bytes = randomBytes(4);
+    const refused = async (res: Response, status = 400) => expect(res.status).toBe(status);
+
+    await refused(await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-offset": null }));
+    for (const size of [null, "", "-1", "1.5", "abc", "99999999999999999"]) {
+      await refused(await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-size": size }));
+    }
+    for (const purpose of [null, "", "nonsense"]) {
+      await refused(await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-purpose": purpose }));
+    }
+    for (const purpose of ["mod", "plugin", "datapack", "world"]) {
+      const res = await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-purpose": purpose });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: "This kind of upload is not available" });
+    }
+    // On some file systems an id in capitals names the same file as the lowercase one.
+    const upper = "ABCDEF00-0000-4000-8000-00000000000A";
+    await refused(await piece(ALICE, serverA, upper, 0, bytes, 4));
+    await refused(await state(ALICE, serverA, upper));
+    await refused(await cancel(ALICE, serverA, upper));
+    await refused(await finish(ALICE, serverA, upper));
+    expect(await staged()).toEqual({});
+
+    process.env.AETHERA_MAX_UPLOAD_BYTES = "100";
+    try {
+      await refused(await piece(ALICE, serverA, id, 0, bytes, 101), 413);
+      expect(await staged()).toEqual({});
+      expect((await piece(ALICE, serverA, id, 0, bytes, 100)).status).toBe(200);
+    } finally {
+      delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+    }
+    expect(Object.keys(await staged()).sort()).toEqual([`upload-${ALICE}-${id}.json`, `upload-${ALICE}-${id}.tmp`]);
+  });
+});

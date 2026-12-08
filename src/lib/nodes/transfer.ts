@@ -75,6 +75,11 @@ class NoRoom extends HostError {
   }
 }
 
+/** Whether a refusal is for want of a free slot, which may be free in a moment. */
+export function isNoRoom(err: unknown): boolean {
+  return err instanceof NoRoom;
+}
+
 function purposeOf(value: unknown): TransferPurpose {
   return (value as TransferPurpose | undefined) ?? PANEL_WORK;
 }
