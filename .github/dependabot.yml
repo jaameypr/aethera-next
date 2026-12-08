@@ -1,0 +1,19 @@
+# Update requests for what the images and workflows are built from. Both are
+# pinned (src/__tests__/build/pinned.test.ts); a pin does not move by itself.
+version: 2
+updates:
+  # The base image of Dockerfile and Dockerfile.runner (node:<tag>@sha256:…).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+
+  # The actions of the workflows (owner/action@<commit> # vX.Y.Z).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci

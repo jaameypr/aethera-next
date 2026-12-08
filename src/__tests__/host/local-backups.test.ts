@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import os from "node:os";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
@@ -545,6 +546,7 @@ describe("a backup job in a process of its own", () => {
       type: "backup:create",
       location: `${s.server.id}/job.tar.gz`,
       size: (await stat(file)).size,
+      sha256: createHash("sha256").update(await readFile(file)).digest("hex"),
     });
     expect(progress.length).toBeGreaterThan(0);
     expect(progress[0]).toEqual({ percent: 5, message: "Building archive…" });

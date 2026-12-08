@@ -373,15 +373,20 @@ export function parseBackupContents(value: unknown): BackupContents {
 }
 
 /**
- * What came of a backup job on a runner: the archive a create made, nothing
- * for a restore. An import never runs on a node (imported archives are kept
- * on the panel's machine).
+ * What came of a backup job on a runner: the archive a create made (with
+ * its SHA-256, which a runner of before does not say), nothing for a
+ * restore. An import never runs on a node (imported archives are kept on the
+ * panel's machine).
  */
 export function parseBackupJobResult(value: unknown): BackupJobResult {
   const type = (value as { type?: unknown } | null)?.type;
   if (type === "backup:create") {
-    const o = object(value, ["type", "location", "size"]);
-    return { type, ...parseBackupArchive({ location: o.location, size: o.size }) };
+    const o = object(value, ["type", "location", "size"], ["sha256"]);
+    return {
+      type,
+      ...parseBackupArchive({ location: o.location, size: o.size }),
+      ...(o.sha256 !== undefined ? { sha256: sha256Hex(o.sha256, "a SHA-256") } : {}),
+    };
   }
   if (type === "backup:restore") {
     object(value, ["type"]);

@@ -134,6 +134,10 @@ export const en = {
         restored: "In maintenance: the report of the restore waits to be checked.",
         resumed: "In maintenance: the panel was started again after a move.",
       },
+      sharedFolders: "Servers that share a folder name",
+      sharedFoldersDesc:
+        "These servers of one host have the same folder name, from before the panel refused that. Nothing was renamed. Move or delete all but one of each; from its next start the panel keeps that name unique.",
+      sharedFoldersOn: "on {host}",
     },
     users: {
       title: "Users",
@@ -313,6 +317,8 @@ export const en = {
       revokeArmed: "This cannot be undone.",
       revokeServers:
         "Servers on this node: {count}. They stay in the panel, marked as on a removed node, and can only be deleted; deleting one removes it from the panel only. Their containers stay on that machine as they are until they are removed there.",
+      revokeMoves:
+        "A server that was being moved to this node goes back to where it came from. A copy of its world that had already started here keeps running on that machine until it is stopped there.",
       revokedToast: "Node {name} revoked",
       cancel: "Cancel",
       close: "Close",
@@ -350,6 +356,57 @@ export const en = {
         add: "Could not add the node",
         revoke: "Could not revoke the node",
         save: "Could not save the settings",
+        update: "The update could not be started",
+        remove: "Could not remove the node",
+      },
+      runner: {
+        available: "Update available",
+        tooOld: "Update needed",
+        tooNew: "Newer than this panel",
+        updating: "Updating…",
+        update: "Update",
+        updateAll: "Update all runners",
+        failed: "The last update failed: {error}",
+        failedNoReason: "The last update failed",
+        tooOldHint:
+          "The runner on this node is too old for this panel. Its servers keep running, but the panel does nothing on this node until its runner is updated.",
+        tooNewHint:
+          "The runner on this node is newer than this panel. Update the panel first; the servers on this node keep running meanwhile.",
+        banner: "Runners on {count} nodes need an update. Their servers keep running while they are updated.",
+        bannerNewer: "A runner is newer than this panel: update the panel first.",
+        started: "The update of node {name} started",
+        allStarted: "Updates started on {count} nodes",
+        allSkipped: "{count} nodes were left out: {list}",
+        skipReasons: {
+          NODE_BUSY: "backups or moves run on it",
+          NODE_UNREACHABLE: "offline",
+          UPDATE_BY_HAND: "to be updated by hand on the node",
+          UPDATE_RUNNING: "updating already",
+          RUNNER_TOO_NEW: "newer than this panel",
+          FAILED: "could not be started",
+        },
+        noneStarted: "No runner can be updated from here right now",
+        byHandTitle: "Update the runner of {name} on the node",
+        byHandDesc:
+          "This runner is from before runners could update themselves. Run this on the node as root; its servers keep running:",
+        noCommand: "The panel has no public https address, so no command can be shown here.",
+      },
+      removal: {
+        action: "Remove",
+        title: "Remove node {name}?",
+        desc: "Its key is revoked, if it is not already, and the node leaves this list. The runner stays on the machine until it is uninstalled there.",
+        checking: "Checking what is still on the node…",
+        left: "On this node: {servers} servers and {backups} backups. Move them off first (Empty this host), or leave their data on that machine.",
+        leaveData:
+          "Leave their data on that machine. The servers and backups stay in the panel, marked as on a removed node, and can only be deleted here.",
+        removedToast: "Node {name} removed",
+        removedTitle: "Node {name} was removed",
+        uninstallDesc: "To take the runner off the machine, run one of these there as root.",
+        uninstall: "Uninstall the runner and its server containers; the data stays",
+        purge: "Uninstall, and delete the server data and backups as well",
+        purgeHint: "Both ask before they remove anything. What the second deletes cannot be brought back.",
+        noCommand:
+          "The panel has no public https address, so no command can be shown here. On the node, run the install script with --uninstall.",
       },
       cores: "CPU cores: {count}",
       serverCount: "Servers: {count}",
@@ -563,7 +620,7 @@ export const en = {
         steps: "Next steps",
         stepExport: "On this machine, in the install folder:",
         stepExportHint:
-          "It stops the panel and asks for a passphrase. Keep the passphrase: the restore asks for it.",
+          "It stops the panel and asks for a passphrase. Press Enter there, or add --generate-passphrase, to have a strong one made for you: it is shown only once. Keep the passphrase: the restore asks for it.",
         stepCopy: "Copy the bundle to the new machine, by your own means (for example with scp).",
         stepRestore: "On the new machine:",
         stepRestoreHint:
@@ -864,6 +921,10 @@ export const en = {
       unreachableDesc:
         "The server keeps the state it last had. Its actions come back as soon as the node connects again.",
       unreachableBadge: "Node unreachable",
+      runnerTooOldTitle: "The runner on node {name} must be updated",
+      runnerTooNewTitle: "The runner on node {name} is newer than this panel: update the panel",
+      runnerDesc:
+        "The server keeps running as it is. Its actions come back once the runner and the panel are of the same version again (Admin → Nodes).",
       removedTitle: "Node {name} was removed",
       removedDesc:
         "The node was revoked: this server cannot be started or changed any more. Deleting it removes it from the panel only; its container stays on that machine until it is removed there.",
@@ -933,6 +994,7 @@ export const en = {
       logLines: "Last log lines ({count})",
       pending: "Cleanup waits for {host} to be reachable.",
       pendingRestart: "The server starts again on {host} as soon as it can be reached.",
+      pendingRestoreAside: "The server's folder on {host} is put back as soon as {host} can be reached.",
       movedTitle: "Moved from {from} to {to}.",
       movedTitlePort: "Moved from {from} to {to}, on port {port}.",
       revertedTitle: "Back on {host}.",
@@ -965,6 +1027,12 @@ export const en = {
       giveUpRevertDesc: "The panel stops going back to {host}. The move stays as it was before going back started.",
       givenUpToast: "The move was given up",
       giveUpFailed: "Could not give up the move",
+      markAgain: "Set aside anyway",
+      markAgainTitle: "Set the folder aside anyway?",
+      markAgainDesc:
+        "The server's folder on {host} is marked for this move again, and going back goes on: the folder is set aside there and kept until you confirm. Only do this if it is the server's own folder.",
+      markedAgainToast: "The folder on {host} is set aside",
+      markAgainFailed: "Could not set the folder aside",
       givenUpTitle: "The confirmation of the move was given up.",
       givenUpLeft: "Left on {host} until an admin removes it by hand:",
       givenUpFolder: "Folder",
@@ -978,10 +1046,14 @@ export const en = {
         MOVE_VERIFY_FAILED: "The copy on the target is not the same as the source.",
         MOVE_FOREIGN_OWNER: "Some entries of the copy do not belong to the game's user ({count}).",
         BACKUP_VERIFY_FAILED: "The copy of backup {name} is not the same as the source.",
+        BACKUP_CHECKSUM_DIFFERS:
+          "Backup {name} on the source is not the one that was made: its checksum differs. Nothing was copied.",
         BACKUP_RUNNING: "A backup of the server was being made.",
         MOVE_START_FAILED: "The server could not be started on the target.",
         MOVE_NOT_READY: "The server did not report running on the target in time.",
         MOVE_MARK_LOST: "The server was no longer marked for this move.",
+        MOVE_MARK_MISSING:
+          "The server's folder on {host} no longer carries this move's mark (taken out by hand, by a plugin or by restoring an older backup), so it is not set aside.",
         MOVE_SWITCH_FAILED: "The server's record could not be switched to the target.",
         HOST_UNREACHABLE: "A host could not be reached.",
         TARGET_REVOKED: "The target node was revoked, so the server went back to the host it came from.",
@@ -1350,6 +1422,8 @@ export const en = {
       downloadFailed: "Could not download the backup",
       nodeAway: "Node {name} cannot be reached. The backup stays listed; its actions come back when the node connects again.",
       nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
+      archiveChanged: "The backup archive is not the one that was made: its checksum differs",
+      notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
     },
     files: {
       loading: "Loading files…",
@@ -1846,6 +1920,10 @@ export const en = {
       NODE_REVOKED: "{actor} revoked node {node}",
       NODE_CHANGED: "{actor} changed the settings of node {node}",
       NODE_ENROLL_REFUSED: "A runner was refused as node {node}",
+      NODE_UPDATED: "{actor} updated the runner of node {node} from {from} to {to}",
+      NODE_UPDATED_FAILED: "{actor} tried to update the runner of node {node} from {from}: the update failed",
+      NODE_UPDATED_BY_HAND: "The runner of node {node} was updated on the node from {from} to {to}",
+      NODE_REMOVED: "{actor} removed node {node}",
       PANEL_MOVE_PREPARED: "{actor} prepared a move of the panel",
       PANEL_MAINTENANCE_ENDED: "{actor} ended the panel's maintenance",
       SERVER_MOVED: "{actor} moved server {server} from {from} to {to}",
@@ -1853,6 +1931,8 @@ export const en = {
       SERVER_MOVED_REVERTED: "{actor} took server {server} back from {from} to {to}, to the state before its move",
       SERVER_MOVED_GIVEN_UP: "{actor} gave up the move of server {server} from {from} to {to}",
       SERVER_MOVE_SOURCE_DELETED: "{actor} deleted what a move left on {host} ({size})",
+      SERVER_MOVE_MARKED_AGAIN:
+        "{actor} marked the folder of server {server} on {host} for its move again, and going back went on",
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
     },
     /** {size} of an entry whose size was not known. */
@@ -1937,10 +2017,13 @@ export const en = {
         NODE_REVOKED: "Node revoked",
         NODE_CHANGED: "Node changed",
         NODE_ENROLL_REFUSED: "Enrollment refused",
+        NODE_UPDATED: "Runner updated",
+        NODE_REMOVED: "Node removed",
         PANEL_MOVE_PREPARED: "Panel move prepared",
         PANEL_MAINTENANCE_ENDED: "Maintenance ended",
         SERVER_MOVED: "Server moved",
         SERVER_MOVE_SOURCE_DELETED: "Move copy deleted",
+        SERVER_MOVE_MARKED_AGAIN: "Move folder marked again",
         HOST_EMPTIED: "Host emptied",
       },
       nodesLog: "Nodes",

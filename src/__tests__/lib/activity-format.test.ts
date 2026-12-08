@@ -119,4 +119,38 @@ describe("formatActivityLabel for moves", () => {
       "bob updated server mc-1 from local to 1.21",
     );
   });
+
+  it("says how a runner's update ended: done, failed, or done by hand on the node", () => {
+    expect(
+      formatActivityLabel(t, "NODE_UPDATED", "alice", { nodeName: "berlin", result: "updated", from: "1.2.0", to: "1.3.0" }),
+    ).toBe("alice updated the runner of node berlin from 1.2.0 to 1.3.0");
+    expect(
+      formatActivityLabel(t, "NODE_UPDATED", "alice", { nodeName: "berlin", result: "failed", from: "1.2.0", error: "x" }),
+    ).toBe("alice tried to update the runner of node berlin from 1.2.0: the update failed");
+    expect(
+      formatActivityLabel(t, "NODE_UPDATED", "alice", {
+        nodeName: "berlin",
+        result: "updated",
+        byHand: true,
+        from: "",
+        to: "1.3.0",
+      }),
+    ).toBe("The runner of node berlin was updated on the node from ? to 1.3.0");
+    expect(formatActivityLabel(buildT(de), "NODE_REMOVED", "alice", { nodeName: "berlin" })).toBe(
+      "alice hat den Node berlin entfernt",
+    );
+  });
+});
+
+describe("an admin who had a move's folder set aside anyway", () => {
+  const details = { serverId: "s1", name: "mc-1", host: "berlin", hostId: "n1", moveId: "m1" };
+
+  it("is named with the server and the host, in both languages", () => {
+    expect(formatActivityLabel(t, "SERVER_MOVE_MARKED_AGAIN", "alice", details)).toBe(
+      "alice marked the folder of server mc-1 on berlin for its move again, and going back went on",
+    );
+    expect(formatActivityLabel(buildT(de), "SERVER_MOVE_MARKED_AGAIN", "alice", { ...details, host: "local" })).toBe(
+      "alice hat den Ordner des Servers mc-1 auf Diese Maschine wieder für seinen Umzug markiert, die Rückkehr ging weiter",
+    );
+  });
 });

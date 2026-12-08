@@ -297,6 +297,63 @@ describe("confirming a move and going back", () => {
     expect((await ServerMoveModel.findById(record._id).lean())?.state).toBe("confirming");
   });
 
+  it("has the folder on the target set aside anyway only with nodes.manage, and only after it lost the move's mark", async () => {
+    const markAgain = () => import("@/app/api/servers/[id]/move/mark-again/route");
+    const post = (who?: { headers: Record<string, string> }) =>
+      markAgain().then((r) => r.POST(req(`/api/servers/${serverId}/move/mark-again`, "POST", who?.headers), ctx({ id: serverId })));
+    // Going back from the panel's machine stopped there: its folder lost the move's mark.
+    const record = await movedRecord(owner.id);
+    await ServerMoveModel.updateOne(
+      { _id: record._id },
+      {
+        $set: {
+          from: nodeId,
+          to: "local",
+          state: "reverting",
+          step: "revertSettingAside",
+          asideOnSource: false,
+          error: "The folder is not this move's: it holds no mark of a move",
+          errorCode: "MOVE_MARK_MISSING",
+          errorParams: { host: "local" },
+        },
+      },
+    );
+    const local = (await import("@/lib/hosts")).getLocalHost().transfer;
+    const marked = vi.spyOn(local, "markServer").mockResolvedValue(undefined);
+    const setAside = vi.spyOn(local, "setAside").mockResolvedValue(undefined);
+    const asideSize = vi.spyOn(local, "asideSize").mockResolvedValue(1);
+    try {
+      expect((await post()).status).toBe(401);
+      for (const who of [owner, admin]) expect((await post(who)).status).toBe(403);
+      expect(marked).not.toHaveBeenCalled();
+
+      const manage = await userWith([{ name: "nodes.manage", allow: true }]);
+      const missing = new mongoose.Types.ObjectId().toString();
+      expect(
+        (await (await markAgain()).POST(req(`/api/servers/${missing}/move/mark-again`, "POST", manage.headers), ctx({ id: missing })))
+          .status,
+      ).toBe(404);
+      // Not for another reason, nor while the target cannot be reached.
+      await ServerMoveModel.updateOne({ _id: record._id }, { $set: { errorCode: "NOT_THE_MOVES_FOLDER" } });
+      expect((await post(manage)).status).toBe(409);
+      await ServerMoveModel.updateOne({ _id: record._id }, { $set: { errorCode: "MOVE_MARK_MISSING", to: nodeId } });
+      expect((await post(manage)).status).toBe(503);
+      expect(marked).not.toHaveBeenCalled();
+
+      await ServerMoveModel.updateOne({ _id: record._id }, { $set: { to: "local" } });
+      const res = await post(manage);
+      expect(res.status).toBe(202);
+      expect((await res.json()).move).toMatchObject({ state: "reverting", step: "revertSettingAside" });
+      expect(marked).toHaveBeenCalledWith(record._id.toString(), { id: serverId, projectKey: "proj", identifier: "mc" });
+      // Going back goes on: the folder is set aside, and it ends.
+      await until(async () => (await ServerMoveModel.findById(record._id).lean())?.state === "reverted");
+      expect(setAside).toHaveBeenCalledWith(record._id.toString(), "proj-mc");
+      expect((await post(manage)).status).toBe(409);
+    } finally {
+      for (const spy of [marked, setAside, asideSize]) spy.mockRestore();
+    }
+  });
+
   it("goes back only when the user said they understood", async () => {
     await movedRecord(owner.id);
     for (const body of [undefined, {}, { understood: "yes" }]) {

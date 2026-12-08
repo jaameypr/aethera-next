@@ -95,6 +95,29 @@ describe("the tabs of a server", () => {
     expect(screen.getByText("Node berlin cannot be reached")).toBeTruthy();
   });
 
+  it("of a node whose runner the panel does not serve say which of the two to update", () => {
+    const { unmount } = render(
+      <ServerDetailTabs
+        server={{ ...SERVER, node: { name: "berlin" }, hostReachable: false, hostRunner: "too-old" }}
+        projectKey="proj"
+        isOwner
+        userPermissions={[]}
+      />,
+    );
+    expect(screen.getByText("The runner on node berlin must be updated")).toBeTruthy();
+    expect(screen.queryByText("Node berlin cannot be reached")).toBeNull();
+    unmount();
+    render(
+      <ServerDetailTabs
+        server={{ ...SERVER, node: { name: "berlin" }, hostReachable: false, hostRunner: "too-new" }}
+        projectKey="proj"
+        isOwner
+        userPermissions={[]}
+      />,
+    );
+    expect(screen.getByText(/newer than this panel: update the panel/)).toBeTruthy();
+  });
+
   it("on a node offer files, add-ons, players and backups, and keep the rest", () => {
     render(
       <ServerDetailTabs

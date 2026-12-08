@@ -33,6 +33,7 @@ import {
   leftOn,
   settleMoves,
 } from "@/lib/services/server-move.service";
+import { archiveToCopy, passArchive, sameArchive } from "@/lib/moves/pass-through";
 import type { EmptyItemStateView, EmptyRunItemView, EmptyRunView, MoveHostView } from "@/lib/moves/types";
 
 /**
@@ -336,17 +337,28 @@ async function moveBackupItem(
   const source = hostOf(run.from);
   const target = hostOf(run.to);
 
-  const sum = await source.transfer.checksumArchive(from);
+  // The source's sum, which the copy (as it passes and on the target) must
+  // match, is the checksum written down when the backup was made, if any.
+  const sum = archiveToCopy(await source.transfer.checksumArchive(from), backup.sha256);
+  if (!sum) {
+    return outcome(
+      "failed",
+      "BACKUP_CHECKSUM_DIFFERS",
+      "The backup on this host is not the one that was made: its checksum differs",
+      { name: path.posix.basename(from) },
+    );
+  }
   await setItem(run, index, { fromPath: backup.path, toPath, size: sum.size, sha256: sum.sha256 });
   const opened = await source.backups.open(from, PANEL_WORK);
+  // Hashed as it passes: the target's checksum alone is not taken on its word.
+  const passing = passArchive(opened.stream);
   try {
-    await target.backups.receive(to, opened.stream, { size: opened.size, by: PANEL_WORK });
+    await target.backups.receive(to, passing.stream, { size: opened.size, by: PANEL_WORK });
   } catch (err) {
-    await opened.stream.cancel().catch(() => {});
+    await passing.stop();
     throw err;
   }
-  const got = await target.transfer.checksumArchive(to);
-  if (got.sha256 !== sum.sha256 || got.size !== sum.size) {
+  if (!sameArchive(passing.seen(), sum) || !sameArchive(await target.transfer.checksumArchive(to), sum)) {
     await target.backups.remove(to).catch(() => {});
     return outcome("failed", "BACKUP_VERIFY_FAILED", "The copy on the target is not the same as the source", {
       name: path.posix.basename(from),

@@ -4,8 +4,9 @@ import { listAllRoles } from "@/lib/services/role.service";
 import { hasPermission } from "@/lib/permissions";
 import { redirect } from "next/navigation";
 import type { PermissionEntry } from "@/lib/api/types";
-import { getLocalHost } from "@/lib/hosts";
-import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
+import { getLocalHost, LOCAL_HOST_ID } from "@/lib/hosts";
+import { AdminDashboardClient, type SharedFolderView } from "@/components/admin/admin-dashboard";
+import { sharedFolderNames } from "@/lib/services/server-folders.service";
 import { getServerT } from "@/lib/i18n/server";
 import { PageHeader } from "@/components/layout/page-header";
 import { listNodes, localHostRow } from "@/lib/nodes/node.service";
@@ -59,7 +60,8 @@ export default async function AdminDashboardPage() {
   };
 
   // What each host has: shown once there are nodes besides this machine.
-  const nodes = (await listNodes()).filter((n) => n.state === "active");
+  const allNodes = await listNodes();
+  const nodes = allNodes.filter((n) => n.state === "active");
   const hosts = nodes.length
     ? [
         await localHostRow().then((l) => ({
@@ -79,6 +81,22 @@ export default async function AdminDashboardPage() {
       ]
     : [];
 
+  // Servers of one host that share a folder name, from before the panel
+  // refused that: for system admins, who can move or delete them.
+  let sharedFolders: SharedFolderView[] = [];
+  if (canMovePanel) {
+    try {
+      const nodeNames = new Map(allNodes.map((n) => [n.id, n.name]));
+      sharedFolders = (await sharedFolderNames()).map((entry) => ({
+        hostName: entry.host === LOCAL_HOST_ID ? null : (nodeNames.get(entry.host) ?? entry.host),
+        folder: entry.folder,
+        servers: entry.servers.map((s) => `${s.projectKey}/${s.identifier}`),
+      }));
+    } catch (err) {
+      console.warn("[admin] The servers that share a folder name could not be read:", err);
+    }
+  }
+
   return (
     <div className="space-y-8">
       <PageHeader title={t("admin.title")} description={t("admin.subtitle")} />
@@ -87,6 +105,7 @@ export default async function AdminDashboardPage() {
         hosts={hosts}
         canMovePanel={canMovePanel}
         maintenance={canMovePanel ? getMaintenanceNotice() : null}
+        sharedFolders={sharedFolders}
       />
     </div>
   );

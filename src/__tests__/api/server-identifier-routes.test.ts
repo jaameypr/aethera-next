@@ -485,8 +485,10 @@ describe("the warning at the panel's start", () => {
 describe("servers that already share a name", () => {
   it("are left as they are, and named in a warning at the panel's start", async () => {
     await existing("a", "b-c");
+    // A record from before the rule has no folder key (the database refuses a second one).
+    const { folderKey: _key, ...first } = (await ServerModel.collection.findOne({ projectKey: "a" }))!;
     await ServerModel.collection.insertOne({
-      ...(await ServerModel.collection.findOne({ projectKey: "a" }))!,
+      ...first,
       _id: new mongoose.Types.ObjectId(),
       projectKey: "a-b",
       identifier: "c",
@@ -505,5 +507,90 @@ describe("servers that already share a name", () => {
     }
     expect(await world("a-b-c")).toBe("world of a/b-c");
     expect(await ServerModel.countDocuments({})).toBe(2);
+  });
+});
+
+describe("a folder of the older naming that two servers could claim", () => {
+  it("keeps both servers from starting, and no new, empty world is made", async () => {
+    const old = await legacy("old", "smp");
+    // Another server of the older naming with the same identifier: the folder
+    // "smp" could be either's.
+    await legacy("q", "smp");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { getLocalHost } = await import("@/lib/hosts");
+
+    try {
+      await expect(
+        getLocalHost().containers.deploy({ id: old, projectKey: "old", identifier: "smp" }, { image: "x" } as never),
+      ).rejects.toMatchObject({
+        code: "REFUSED",
+        message: expect.stringMatching(/"smp" of the older naming could be this server's or server q\/smp's/),
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(await exists(path.join(run, "old-smp"))).toBe(false);
+    expect(await readdir(run)).toEqual(["smp"]);
+    expect(await world("smp")).toBe("world of q/smp");
+  });
+
+  it("lets the server start once an admin gave the folder its new name", async () => {
+    const old = await legacy("old", "smp");
+    await legacy("q", "smp");
+    const { rename } = await import("node:fs/promises");
+    await rename(path.join(run, "smp"), path.join(run, "old-smp"));
+    const { getLocalHost } = await import("@/lib/hosts");
+
+    // Past the folder: the stand-in for Docker here cannot deploy.
+    await expect(
+      getLocalHost().containers.deploy({ id: old, projectKey: "old", identifier: "smp" }, { image: "x" } as never),
+    ).rejects.not.toMatchObject({ code: "REFUSED" });
+    expect(await world("old-smp")).toBe("world of q/smp");
+  });
+});
+
+describe("the warning at the panel's start, for a folder that is one server's and another's older one", () => {
+  async function said(): Promise<string[]> {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { reportSharedServerFolders } = await import("@/lib/services/server-folders.service");
+    try {
+      await reportSharedServerFolders();
+      return warn.mock.calls.map((call) => call.join(" "));
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it("says that only the folder's name is shared, not a container's", async () => {
+    // alpha/beta-r was made before the change: its folder of the older naming
+    // is "beta-r", the folder beta/r has now. Their containers are
+    // aethera-mc-alpha-beta-r and aethera-mc-beta-r.
+    await legacy("alpha", "beta-r");
+    await ServerModel.collection.insertOne({
+      ...(await ServerModel.collection.findOne({ projectKey: "alpha" }))!,
+      _id: new mongoose.Types.ObjectId(),
+      projectKey: "beta",
+      identifier: "r",
+      port: ++port,
+      createdAt: new Date(),
+    });
+
+    const lines = await said();
+
+    expect(lines).toEqual([
+      '[server-folders] The folder "beta-r" of server beta/r is named like the folder of the older naming ' +
+        "(the identifier alone) that server alpha/beta-r may have; they share no container name. Nothing was changed.",
+    ]);
+  });
+
+  it("still says it as before when servers share the folder and container name", async () => {
+    await existing("a", "b-c");
+    const { folderKey: _key, ...first } = (await ServerModel.collection.findOne({ projectKey: "a" }))!;
+    await ServerModel.collection.insertOne({ ...first, _id: new mongoose.Types.ObjectId(), projectKey: "a-b", identifier: "c", port: ++port });
+
+    expect(await said()).toEqual([
+      '[server-folders] Servers a/b-c, a-b/c share the folder and container name "a-b-c". Nothing was changed.',
+    ]);
   });
 });

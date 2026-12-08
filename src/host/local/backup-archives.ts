@@ -1,9 +1,11 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, open as fsOpen, rename, rm, stat } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import path from "node:path";
 import { createGzip, createGunzip } from "node:zlib";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import yauzl from "yauzl";
@@ -175,15 +177,16 @@ async function addToTar(
 
 /**
  * Packs the chosen components of `serverDir` into the .tar.gz `archivePath`
- * (whose folder must exist) and says how large the archive is. A failure
- * leaves no archive.
+ * (whose folder must exist) and says how large the archive is and the
+ * SHA-256 (hex) of its bytes, as they were written. A failure leaves no
+ * archive.
  */
 export async function packArchive(
   serverDir: string,
   archivePath: string,
   components: BackupComponent[],
   progress?: ArchiveProgress,
-): Promise<number> {
+): Promise<{ size: number; sha256: string }> {
   assertComponents(components);
   const pack = tar.pack();
   const addAll = async () => {
@@ -195,8 +198,16 @@ export async function packArchive(
     pack.finalize();
   };
 
-  // Packed and written at the same time: the archive is not held in memory.
-  const written = pipeline(pack, createGzip(), createWriteStream(archivePath));
+  // Packed, hashed and written at the same time: the archive is not held in
+  // memory, nor read again for its checksum.
+  const hash = createHash("sha256");
+  const hashed = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      hash.update(chunk);
+      done(null, chunk);
+    },
+  });
+  const written = pipeline(pack, createGzip(), hashed, createWriteStream(archivePath));
   try {
     await Promise.all([addAll(), written]);
   } catch (err) {
@@ -207,7 +218,7 @@ export async function packArchive(
     await rm(archivePath, { force: true });
     throw err;
   }
-  return (await stat(archivePath)).size;
+  return { size: (await stat(archivePath)).size, sha256: hash.digest("hex") };
 }
 
 // ---------------------------------------------------------------------------

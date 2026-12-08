@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   ArrowRightLeft,
+  ArrowUpCircle,
   Check,
   CheckCircle2,
   Copy,
@@ -16,6 +17,7 @@ import {
   Settings2,
   ShieldAlert,
   ShieldOff,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -39,6 +41,15 @@ import { HostFigures } from "@/components/hosts/host-figures";
 import { NodeSettingsDialog, type ProjectOption } from "./node-settings-dialog";
 import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
 import { EmptyHostRun } from "./empty-host-run";
+import { NodeRemoveDialog } from "./node-remove-dialog";
+import {
+  canUpdateFromHere,
+  RunnerBadge,
+  RunnerBanner,
+  RunnerNote,
+  RunnerUpdateButton,
+  type RunnerSupportView,
+} from "./node-runner";
 
 type Space = { total: number; free: number } | null;
 
@@ -59,7 +70,7 @@ export interface LocalHostView {
 export interface NodeView {
   id: string;
   name: string;
-  state: "pending" | "active" | "revoked";
+  state: "pending" | "active" | "revoked" | "removed";
   online: boolean;
   runnerVersion: string | null;
   hostname: string | null;
@@ -73,6 +84,12 @@ export interface NodeView {
   seenAddress?: string | null;
   allowedProjects?: string[] | null;
   serverCount?: number;
+  /** Its runner called within the last minute, whether this panel serves it or not. */
+  connected?: boolean;
+  runnerSupport?: RunnerSupportView | null;
+  /** The panel can order its update (else it is done by hand on the node). */
+  updatesItself?: boolean;
+  update?: { state: "running" | "failed"; at: string; error: string | null } | null;
 }
 
 export type SetupView = { ready: true } | { ready: false; reason: "missing" | "not-https" | "no-runner-image" };
@@ -306,6 +323,7 @@ export function NodesPanel({
   setup,
   projects = [],
   pollMs = 2_000,
+  updateCommand: initialUpdateCommand = null,
 }: {
   initialLocal: LocalHostView;
   initialNodes: NodeView[];
@@ -314,6 +332,8 @@ export function NodesPanel({
   projects?: ProjectOption[];
   /** How often the add dialog asks whether the node came online. */
   pollMs?: number;
+  /** The command that updates a runner by hand on its node; null without the panel's https address. */
+  updateCommand?: string | null;
 }) {
   const { t } = useLocale();
   const [local, setLocal] = useState(initialLocal);
@@ -324,6 +344,9 @@ export function NodesPanel({
   const [editing, setEditing] = useState<NodeView | null>(null);
   const [armed, setArmed] = useState(false);
   const [revokeBusy, setRevokeBusy] = useState(false);
+  const [removing, setRemoving] = useState<NodeView | null>(null);
+  const [updateCommand, setUpdateCommand] = useState(initialUpdateCommand);
+  const [updatingAll, setUpdatingAll] = useState(false);
   // "Empty this host": the host chosen, a run going on per host, and a tick that makes the rows ask again.
   const [emptying, setEmptying] = useState<EmptySource | null>(null);
   const [emptyBusy, setEmptyBusy] = useState<Record<string, boolean>>({});
@@ -340,10 +363,15 @@ export function NodesPanel({
       try {
         const res = await fetch("/api/nodes");
         if (!res.ok) throw new Error(String(res.status));
-        const body = (await res.json()) as { local: LocalHostView; nodes: NodeView[] };
+        const body = (await res.json()) as {
+          local: LocalHostView;
+          nodes: NodeView[];
+          updateCommand?: string | null;
+        };
         if (!mounted.current) return;
         setLocal(body.local);
         setNodes(body.nodes);
+        if (body.updateCommand !== undefined) setUpdateCommand(body.updateCommand);
       } catch {
         if (!quiet) toast.error(t("admin.nodes.errors.load"));
       } finally {
@@ -353,15 +381,50 @@ export function NodesPanel({
     [t],
   );
 
-  // Online or not changes on its own: look again now and then.
+  // Online or not changes on its own: look again now and then, more often while a runner updates.
+  const updating = nodes.some((n) => n.update?.state === "running");
   useEffect(() => {
     mounted.current = true;
-    const timer = setInterval(() => void load(true), 15_000);
+    const timer = setInterval(() => void load(true), updating ? 3_000 : 15_000);
     return () => {
       mounted.current = false;
       clearInterval(timer);
     };
-  }, [load]);
+  }, [load, updating]);
+
+  const updateAll = async () => {
+    setUpdatingAll(true);
+    try {
+      const res = await fetch("/api/nodes/update", { method: "POST" });
+      if (!res.ok) throw new Error(String(res.status));
+      const body = (await res.json()) as { started: string[]; skipped: { nodeId: string; reason: string }[] };
+      // Each node left out, by name, with why.
+      const SKIP_REASONS = ["NODE_BUSY", "NODE_UNREACHABLE", "UPDATE_BY_HAND", "UPDATE_RUNNING", "RUNNER_TOO_NEW"];
+      const list = body.skipped
+        .map(({ nodeId, reason }) => {
+          const name = nodes.find((n) => n.id === nodeId)?.name ?? nodeId;
+          const why = t(`admin.nodes.runner.skipReasons.${SKIP_REASONS.includes(reason) ? reason : "FAILED"}`);
+          return `${name}: ${why}`;
+        })
+        .join("; ");
+      const skipped =
+        body.skipped.length > 0
+          ? t("admin.nodes.runner.allSkipped", { count: String(body.skipped.length), list })
+          : undefined;
+      if (body.started.length > 0) {
+        toast.success(t("admin.nodes.runner.allStarted", { count: String(body.started.length) }), {
+          description: skipped,
+        });
+      } else {
+        toast.error(t("admin.nodes.runner.noneStarted"), { description: skipped });
+      }
+      await load(true);
+    } catch {
+      toast.error(t("admin.nodes.errors.update"));
+    } finally {
+      setUpdatingAll(false);
+    }
+  };
 
   const revoke = async () => {
     if (!revoking) return;
@@ -389,6 +452,16 @@ export function NodesPanel({
         description={t("admin.nodes.subtitle")}
         actions={
           <div className="flex items-center gap-2">
+            {nodes.some(canUpdateFromHere) && (
+              <Button variant="outline" size="sm" onClick={() => void updateAll()} disabled={updatingAll}>
+                {updatingAll ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <ArrowUpCircle className="mr-2 h-4 w-4" />
+                )}
+                {t("admin.nodes.runner.updateAll")}
+              </Button>
+            )}
             <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
               <RefreshCw className={cn("mr-2 h-4 w-4", loading && "animate-spin")} />
               {t("admin.nodes.refresh")}
@@ -410,6 +483,8 @@ export function NodesPanel({
           </div>
         </div>
       )}
+
+      <RunnerBanner nodes={nodes} t={t} />
 
       <div className="space-y-2">
         <Card data-testid="node-row" className="animate-fade-in">
@@ -477,6 +552,7 @@ export function NodesPanel({
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="font-medium">{node.name}</p>
                   {stateBadge(node, t)}
+                  <RunnerBadge node={node} t={t} />
                   {node.hostname && <span className="font-mono text-xs text-muted-foreground">{node.hostname}</span>}
                 </div>
                 {node.runnerVersion && (
@@ -503,7 +579,9 @@ export function NodesPanel({
                 {node.state !== "pending" && (
                   <HostFigures capacity={node.capacity} serverCount={node.serverCount} className="mt-1" />
                 )}
+                <RunnerNote node={node} t={t} />
               </div>
+              <RunnerUpdateButton node={node} updateCommand={updateCommand} onStarted={() => void load(true)} />
               {node.state === "active" && (
                 <Button
                   variant="ghost"
@@ -542,6 +620,16 @@ export function NodesPanel({
                   {t("admin.nodes.revoke")}
                 </Button>
               )}
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={`${t("admin.nodes.removal.action")} ${node.name}`}
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => setRemoving(node)}
+              >
+                <Trash2 className="mr-1 h-4 w-4" />
+                {t("admin.nodes.removal.action")}
+              </Button>
             </CardContent>
             {node.state === "active" && (
               <EmptyHostRun
@@ -563,6 +651,14 @@ export function NodesPanel({
         onClose={(started) => {
           setEmptying(null);
           if (started) setEmptyTick((n) => n + 1);
+        }}
+      />
+
+      <NodeRemoveDialog
+        node={removing}
+        onClose={(changed) => {
+          setRemoving(null);
+          if (changed) void load(true);
         }}
       />
 
@@ -603,6 +699,7 @@ export function NodesPanel({
               {t("admin.nodes.revokeServers", { count: String(revoking?.serverCount ?? 0) })}
             </p>
           )}
+          <p className="text-sm text-muted-foreground">{t("admin.nodes.revokeMoves")}</p>
           {armed && (
             <div className="flex animate-shake items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-sm text-destructive">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

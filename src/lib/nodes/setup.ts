@@ -42,6 +42,17 @@ export function nodeSetup(): NodeSetup {
   return { ready: true, panelUrl: address.url, runnerImage: image };
 }
 
+/** The install script of this panel, run on a node as root with `flags`. */
+export function scriptCommand(url: string, flags: string): string {
+  return `curl -fsSL ${url}/api/nodes/install.sh | sudo sh -s -- ${flags}`;
+}
+
 export function installCommand(url: string, token: string): string {
-  return `curl -fsSL ${url}/api/nodes/install.sh | sudo sh -s -- --token ${token}`;
+  return scriptCommand(url, `--token ${token}`);
+}
+
+/** The command that updates a node's runner by hand; null while the panel has no https address. */
+export function updateCommand(): string | null {
+  const url = panelUrl();
+  return url.ok ? scriptCommand(url.url, "--update") : null;
 }

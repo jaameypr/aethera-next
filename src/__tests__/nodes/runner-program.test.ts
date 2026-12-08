@@ -99,6 +99,8 @@ afterAll(async () => {
 let stateDir: string;
 let stop: AbortController;
 let logs: string[];
+/** The runners a test started: each resolves once it stopped and left nothing behind. */
+let running: Promise<void>[] = [];
 
 beforeEach(async () => {
   await NodeModel.deleteMany({});
@@ -111,11 +113,30 @@ beforeEach(async () => {
   stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-"));
   stop = new AbortController();
   logs = [];
+  running = [];
 });
 
-afterEach(async () => {
+/**
+ * Stops the runners and waits until they are done: a runner returns once
+ * nothing it began writes to its state folder any more, so the folder is
+ * removed after, not while a write is under way (a wait of a few ms raced it).
+ */
+async function stopRunners(): Promise<void> {
   stop.abort();
-  await new Promise((r) => setTimeout(r, 50));
+  const stopped = Promise.allSettled(running);
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const hung = new Promise<never>((_, reject) => {
+    late = setTimeout(() => reject(new Error(`A runner did not stop. It said:\n${logs.join("\n")}`)), 15_000);
+  });
+  try {
+    await Promise.race([stopped, hung]);
+  } finally {
+    clearTimeout(late);
+  }
+}
+
+afterEach(async () => {
+  await stopRunners();
   presence.forgetAll();
   outbox.dropAll();
   await rm(stateDir, { recursive: true, force: true });
@@ -138,7 +159,7 @@ async function enrolled(name = "node-a") {
 }
 
 function start(timing: Partial<typeof TIMING & { renewMs: number }> = {}) {
-  void runner.runRunner({
+  const run = runner.runRunner({
     stateDir,
     host,
     fetch: routedFetch,
@@ -146,6 +167,9 @@ function start(timing: Partial<typeof TIMING & { renewMs: number }> = {}) {
     timing: { ...TIMING, ...timing },
     log: (line) => logs.push(line),
   });
+  running.push(run);
+  // A runner that throws ends the test that started it with its error, at the end.
+  run.catch(() => {});
 }
 
 const json = (body: unknown, status: number) =>
@@ -261,6 +285,20 @@ describe("running", () => {
     expect((await runnerState.loadState(stateDir))?.highestGeneration).toBe(5);
   });
 
+  it("says a panel older than itself must be updated first, and does not keep knocking (design 6.13)", async () => {
+    await enrolled();
+    // A panel of before the protocol number refuses the field it does not know.
+    let opened = 0;
+    between = async (url, init, pass) => {
+      if (url.pathname !== "/api/runner/session") return pass();
+      opened++;
+      return json({ error: 'Unexpected field "protocol"' }, 400);
+    };
+    start({ refusedWaitMs: 60_000 });
+    await until(() => logs.some((l) => /older than this runner.*Update the panel first\. Trying again in 60 s\./.test(l)));
+    expect(opened).toBe(1);
+  });
+
   it("takes a higher generation and keeps it", async () => {
     const nodeId = await enrolled();
     await PanelIdentityModel.updateOne({}, { generation: 3 });
@@ -274,31 +312,49 @@ describe("running", () => {
 });
 
 describe("a way to the panel that keeps failing", () => {
-  const count = async (answer: () => Response) => {
-    let channels = 0;
+  /**
+   * The pauses the runner says it takes between attempts at the order
+   * stream, and the time between the attempts as the panel sees them. An
+   * attempt waits at least its pause, so a measured gap is only ever longer,
+   * never too short by chance (a count of attempts in a fixed time was).
+   */
+  const pauses = async (answer: () => Response) => {
+    const at: number[] = [];
     between = async (url, _init, pass) => {
       if (url.pathname !== "/api/runner/channel") return pass();
-      channels++;
+      at.push(performance.now());
       return answer();
     };
     await enrolled();
     start({ backoffMaxMs: 400 });
-    await new Promise((r) => setTimeout(r, 1_200));
-    return channels;
+    await until(() => at.length >= 5);
+    const said = logs
+      .map((l) => /(?:Trying again|Opening it again) in ([\d.]+) s\./.exec(l)?.[1])
+      .filter((x): x is string => x !== undefined)
+      .map((x) => Number(x) * 1000);
+    return { said, gaps: at.slice(1).map((t, i) => t - at[i]) };
+  };
+
+  const waitsLonger = ({ said, gaps }: { said: number[]; gaps: number[] }) => {
+    // 50 ms at first, then twice as long up to 400 ms, each ±25 %; said to a tenth of a second.
+    expect(said.length).toBeGreaterThanOrEqual(4);
+    expect(said[0]).toBeLessThanOrEqual(100);
+    expect(said[3]).toBeGreaterThanOrEqual(300);
+    // It never tries again at once, and waits longer as it goes on.
+    for (const gap of gaps.slice(0, 4)) expect(gap).toBeGreaterThanOrEqual(30);
+    expect(gaps[3]).toBeGreaterThanOrEqual(290);
   };
 
   it("waits, and longer each time, when the order stream ends at once", async () => {
-    const channels = await count(
-      () => new Response(": connected\n\n", { status: 200, headers: { "content-type": "text/event-stream" } }),
+    waitsLonger(
+      await pauses(
+        () => new Response(": connected\n\n", { status: 200, headers: { "content-type": "text/event-stream" } }),
+      ),
     );
-    expect(channels).toBeGreaterThan(1);
-    expect(channels).toBeLessThanOrEqual(12);
   });
 
   it("waits, and longer each time, when the order stream is refused", async () => {
-    const channels = await count(() => json({ error: "Bad gateway" }, 502));
-    expect(channels).toBeGreaterThan(1);
-    expect(channels).toBeLessThanOrEqual(12);
+    waitsLonger(await pauses(() => json({ error: "Bad gateway" }, 502)));
   });
 });
 
@@ -388,9 +444,13 @@ describe("a renewal that comes back late", () => {
     let late: string | null = null;
     let cut = false;
     const usedAfter = new Set<string>();
+    let callsAfter = 0;
     between = async (url, init, pass) => {
       const auth = new Headers(init?.headers).get("authorization");
-      if (late && auth) usedAfter.add(auth.replace(/^Bearer /, ""));
+      if (late && auth) {
+        usedAfter.add(auth.replace(/^Bearer /, ""));
+        callsAfter++;
+      }
       if (url.pathname === "/api/runner/session" && auth && !release) {
         await new Promise<void>((r) => (release = r));
         const res = await pass();
@@ -407,8 +467,8 @@ describe("a renewal that comes back late", () => {
     await until(() => logs.filter((l) => /^Connected to/.test(l)).length >= 2);
     release!();
     await until(() => late !== null);
-    await new Promise((r) => setTimeout(r, 500));
-    expect(usedAfter.size).toBeGreaterThan(0);
+    // Enough calls after it came back that the late session would be among them.
+    await until(() => callsAfter >= 5);
     expect(usedAfter.has(late!)).toBe(false);
   });
 });

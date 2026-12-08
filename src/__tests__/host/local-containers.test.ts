@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
 import os from "node:os";
 import path from "node:path";
-import { lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { IServer } from "@/lib/db/models/server";
 
 // The local host's container calls against a stand-in for Docker: which
@@ -32,7 +32,7 @@ function notFound(): Error {
   return Object.assign(new Error("no such container"), { statusCode: 404 });
 }
 
-function setup() {
+function setup(more: { olderFolderRival?: (server: typeof SERVER) => Promise<{ projectKey: string; identifier: string } | null> } = {}) {
   const container = {
     inspect: vi.fn(),
     stop: vi.fn().mockResolvedValue(undefined),
@@ -74,6 +74,7 @@ function setup() {
     // These tests are about a program that runs on the host itself (see
     // port-probe.test.ts for one in a container), wherever they are run.
     portProbe: { image: async () => null },
+    ...more,
   });
   return { host, docker, container, orchestrator, storage };
 }
@@ -217,8 +218,8 @@ describe("starting a server whose files a move set aside", () => {
   });
 
   /** The local host on a data directory on disk. */
-  function onDisk() {
-    const parts = setup();
+  function onDisk(more: Parameters<typeof setup>[0] = {}) {
+    const parts = setup(more);
     const dirOf = (projectKey: string, identifier: string) => path.join(dataDir, `${projectKey}-${identifier}`);
     parts.storage.getDataDir.mockImplementation(() => dataDir);
     parts.storage.getServerDataPath.mockImplementation(dirOf);
@@ -283,6 +284,44 @@ describe("starting a server whose files a move set aside", () => {
     await expect(host.containers.deploy(SERVER, { image: "x" })).resolves.toEqual({ containerId: "c-1", status: "running" });
     expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
     expect(await exists(dirOf("proj", "mc"))).toBe(true);
+  });
+
+  it("is refused as well when the start writes the server's settings first, and that makes no empty folder (review P5)", async () => {
+    // A start writes server.properties from the record before it deploys
+    // (applyPropertiesBeforeStart): that write must not make the folder the
+    // refusal looks for.
+    const { host, orchestrator, dirOf } = onDisk();
+    await setAside(host, dirOf("proj", "mc"), SERVER);
+
+    await expect(host.textFiles.create(SERVER, "server.properties", "motd=new\n")).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "The server's files were set aside by a move; confirm the move or go back first",
+    });
+    expect(await exists(dirOf("proj", "mc"))).toBe(false);
+    await expect(host.containers.deploy(SERVER, { image: "x" })).rejects.toMatchObject({ code: "REFUSED" });
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+    expect(await readdir(dataDir)).toEqual([`.aethera-left-${MOVE}`]);
+  });
+
+  it("refuses the settings written first for a folder of the older naming that another server could claim (review P5)", async () => {
+    const rival = { projectKey: "q", identifier: "mc" };
+    const { host, orchestrator, dirOf } = onDisk({ olderFolderRival: async () => rival });
+    await mkdir(path.join(dataDir, "mc"));
+    await writeFile(path.join(dataDir, "mc", "level.dat"), "a world");
+
+    await expect(host.textFiles.create(SERVER, "server.properties", "motd=new\n")).rejects.toMatchObject({
+      code: "REFUSED",
+      message: expect.stringMatching(/"mc" of the older naming could be this server's or server q\/mc's/),
+    });
+    expect(await exists(dirOf("proj", "mc"))).toBe(false);
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+    expect(await readdir(dataDir)).toEqual(["mc"]);
+  });
+
+  it("writes the settings of a server whose folder is not there yet when nothing speaks against it", async () => {
+    const { host, dirOf } = onDisk({ olderFolderRival: async () => null });
+    await host.textFiles.create(SERVER, "server.properties", "motd=new\n");
+    expect(await readFile(path.join(dirOf("proj", "mc"), "server.properties"), "utf-8")).toBe("motd=new\n");
   });
 
   it("goes ahead when the server's folder is there, whatever a move set aside", async () => {

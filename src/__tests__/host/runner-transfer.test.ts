@@ -19,7 +19,7 @@ import { parseChecksum, parseFolderListing, parsePlacedFolder, parseReceivedFold
 import { LISTING_PARTS_MAX, STAGING_PREFIX } from "@/host/paths";
 import type { FolderListing, Host, ServerRef } from "@/host/types";
 
-// A move as a node's runner takes it: thirteen orders, each with exactly its
+// A move as a node's runner takes it: fourteen orders, each with exactly its
 // fields, each a call of the host's transfer group behind the guard. A
 // server's folder leaves the node as a transfer and arrives on another as
 // one; what a runner answers is checked by the panel field by field.
@@ -31,6 +31,7 @@ const SERVER: ServerRef = { id: "65f0000000000000000000a1", projectKey: "proj", 
 
 const TRANSFER_ORDERS = [
   "transfer.markServer",
+  "transfer.unmarkServer",
   "transfer.listServer",
   "transfer.sendServer",
   "transfer.receiveServer",
@@ -99,7 +100,7 @@ function listingOf(overrides: Partial<FolderListing> = {}): FolderListing {
 }
 
 describe("the orders of a move", () => {
-  it("are the thirteen calls of the transfer group, at the end of the list", () => {
+  it("are the fourteen calls of the transfer group, at the end of the list", () => {
     expect(ORDER_TYPES.slice(-TRANSFER_ORDERS.length)).toEqual([...TRANSFER_ORDERS]);
     for (const type of TRANSFER_ORDERS) expect(typeof ORDER_RESULTS[type]).toBe("function");
   });
@@ -110,6 +111,7 @@ describe("the orders of a move", () => {
     const minutes = (n: number) => n * 60_000;
     expect(timeouts).toEqual({
       "transfer.markServer": minutes(2),
+      "transfer.unmarkServer": minutes(2),
       "transfer.listServer": hours(2),
       "transfer.sendServer": TRANSFER_ORDER_TIMEOUT_MS,
       "transfer.receiveServer": TRANSFER_ORDER_TIMEOUT_MS,
@@ -153,6 +155,7 @@ describe("a runner's handlers of a move", () => {
       });
     const transfer = {
       markServer: record("markServer"),
+      unmarkServer: record("unmarkServer"),
       listServer: record("listServer", listingOf()),
       sendServer: record("sendServer", { stream: new Blob(["tar"]).stream(), size: null }),
       receiveServer: record("receiveServer", { entries: 3, bytes: 10 }),
@@ -171,6 +174,7 @@ describe("a runner's handlers of a move", () => {
 
   const EXACT: Record<(typeof TRANSFER_ORDERS)[number], { args: Record<string, unknown>; call: unknown[] }> = {
     "transfer.markServer": { args: { moveId: MOVE, server: SERVER }, call: [MOVE, SERVER] },
+    "transfer.unmarkServer": { args: { moveId: MOVE, server: SERVER }, call: [MOVE, SERVER] },
     "transfer.listServer": { args: { server: SERVER }, call: [SERVER] },
     "transfer.sendServer": { args: { server: SERVER, transfer: TRANSFER }, call: [SERVER] },
     "transfer.receiveServer": {
@@ -324,6 +328,18 @@ describe("a move between two runners' hosts", () => {
     expect(ORDER_RESULTS["transfer.asideSize"](await source["transfer.asideSize"]({ moveId: MOVE }))).toBeGreaterThan(70_000);
     await source["transfer.removeAside"]({ moveId: MOVE });
     expect(await source["transfer.asideSize"]({ moveId: MOVE })).toBeNull();
+  });
+
+  it("takes the move's mark out of the folder put in place once the move is confirmed, and answers nothing", async () => {
+    const placed = path.join(root, "b", "run", "proj-smp");
+    expect(await readFile(path.join(placed, ".aethera-move"), "utf-8")).toContain(MOVE);
+    // Another move's id leaves it as it is.
+    await target["transfer.unmarkServer"]({ moveId: "65f0000000000000000000d6", server: SERVER });
+    expect(await readFile(path.join(placed, ".aethera-move"), "utf-8")).toContain(MOVE);
+
+    expect(ORDER_RESULTS["transfer.unmarkServer"](await target["transfer.unmarkServer"]({ moveId: MOVE, server: SERVER }))).toBeUndefined();
+    await expect(readFile(path.join(placed, ".aethera-move"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(path.join(placed, "server.properties"), "utf-8")).toBe("motd=moved\n");
   });
 
   it("does not set aside a folder that is not the move's, nor take one out", async () => {

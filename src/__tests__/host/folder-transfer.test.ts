@@ -22,7 +22,8 @@ import {
 } from "node:fs/promises";
 import tar from "tar-stream";
 import { createLocalTransfer } from "@/host/local/transfer";
-import { ASIDE_PREFIX, LISTING_PARTS_MAX, STAGING_PREFIX } from "@/host/paths";
+import { MOVE_MAX_ENTRIES } from "@/host/guard";
+import { ASIDE_PREFIX, LISTING_PARTS_MAX, STAGING_PREFIX, tarBytesAtMost } from "@/host/paths";
 import type { FolderListing, HostTransfer, ServerRef } from "@/host/types";
 
 // A server's folder from one host to another: listed the same way on both
@@ -618,6 +619,37 @@ describe("what arrives for a move", () => {
     expect(again).toEqual({ entries: 2, bytes: MiB + 1 });
   });
 
+  // The panel's own machine as a move's target takes the same limits as a
+  // node's runner (guard.ts): its local host is not guarded.
+  it("is refused once more arrives than a tar of what the listing said can hold, and leaves no folder", async () => {
+    const expected = { entries: 1, bytes: 1 };
+    const tarred = await tarOf([{ header: { name: "a.txt" }, body: "a" }]);
+    // What follows is blocks of nothing, which a tar reader passes over.
+    const data = Buffer.concat([tarred, Buffer.alloc(tarBytesAtMost(expected) + 512 - tarred.length)]);
+    const id = moveId();
+
+    const result = await refusal(transfer.receiveServer(id, streamOf(data), { expect: expected }));
+
+    expect(result.code).toBe("TOO_LARGE");
+    expect(await exists(staging(id))).toBe(false);
+  });
+
+  it("is refused for more entries than a move takes, and for what it is asked with beyond the two counts", async () => {
+    const data = await tarOf([{ header: { name: "a.txt" }, body: "a" }]);
+    for (const [expected, options] of [
+      [{ entries: MOVE_MAX_ENTRIES + 1, bytes: 1 }, {}],
+      [{ entries: 1, bytes: 1, more: 1 }, {}],
+      [{ entries: 1, bytes: 1 }, { more: 1 }],
+    ] as const) {
+      const id = moveId();
+      const result = await refusal(
+        transfer.receiveServer(id, streamOf(data), { expect: expected, ...options } as never),
+      );
+      expect([expected, options, result.code]).toEqual([expected, options, "REFUSED"]);
+      expect(await exists(staging(id))).toBe(false);
+    }
+  });
+
   it("is refused before anything is written when the disk has not room for it", async () => {
     free = 300 * MiB;
     const id = moveId();
@@ -821,6 +853,76 @@ describe("a server's folder marked for a move", () => {
 
     expect(listing.parts.map((part) => part.name)).toEqual([MARK, "a.txt"]);
     expect(await readFile(path.join(staging(id), MARK), "utf-8")).toBe(markOf(id, server));
+  });
+});
+
+// Once a move is confirmed its mark has done its work: it is taken out of
+// the server's live folder again, as far as it is still the move's own.
+describe("a server's folder unmarked after its move", () => {
+  it("loses the move's own mark, and nothing else", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    const id = moveId();
+    await transfer.markServer(id, server);
+
+    await transfer.unmarkServer(id, server);
+
+    expect(await readdir(dir)).toEqual(["a.txt"]);
+  });
+
+  it("keeps another move's mark, and a mark that is not one", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    const id = moveId();
+    const other = moveId();
+    await transfer.markServer(other, server);
+
+    await transfer.unmarkServer(id, server);
+    expect(await readFile(path.join(dir, MARK), "utf-8")).toBe(markOf(other, server));
+
+    // The move's id in it, but not as a mark is written.
+    const notAMark = `${markOf(id, server)} and more`;
+    await writeFile(path.join(dir, MARK), notAMark);
+    await transfer.unmarkServer(id, server);
+    expect(await readFile(path.join(dir, MARK), "utf-8")).toBe(notAMark);
+  });
+
+  it("keeps a folder that has the mark's name, and what is in it", async () => {
+    const { server, dir } = await seed({ "a.txt": "a", [`${MARK}/kept.txt`]: "kept" });
+
+    await transfer.unmarkServer(moveId(), server);
+
+    expect(await readFile(path.join(dir, MARK, "kept.txt"), "utf-8")).toBe("kept");
+  });
+
+  it.skipIf(!POSIX)("keeps a link that has the mark's name, and what it points to", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    const id = moveId();
+    const target = path.join(outside, `unmark-${id}.txt`);
+    await writeFile(target, markOf(id, server));
+    await symlink(target, path.join(dir, MARK));
+
+    await transfer.unmarkServer(id, server);
+
+    expect((await lstat(path.join(dir, MARK))).isSymbolicLink()).toBe(true);
+    expect(await readFile(target, "utf-8")).toBe(markOf(id, server));
+  });
+
+  it("is no error for a folder without a mark, nor for a server without a folder (none is made)", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    await transfer.unmarkServer(moveId(), server);
+    expect(await readdir(dir)).toEqual(["a.txt"]);
+
+    const none = newServer();
+    await transfer.unmarkServer(moveId(), none);
+    expect(await exists(folderOf(none))).toBe(false);
+  });
+
+  it("refuses a move id that is not one, and removes nothing", async () => {
+    const { server, dir } = await seed({ "a.txt": "a" });
+    await transfer.markServer(moveId(), server);
+    for (const bad of ["../x", "", "65F000000000000000000000"]) {
+      expect([bad, (await refusal(transfer.unmarkServer(bad, server))).code]).toEqual([bad, "REFUSED"]);
+    }
+    expect((await readdir(dir)).sort()).toEqual([MARK, "a.txt"]);
   });
 });
 

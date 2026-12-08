@@ -69,6 +69,7 @@ function view(over: Partial<MoveView>): MoveView {
     canConfirm: false,
     canRevert: false,
     canGiveUp: false,
+    canMarkAgain: false,
     givenUp: null,
     runId: null,
     ...over,
@@ -787,6 +788,76 @@ describe("why a move stopped, and the ways out", () => {
     fireEvent.click(screen.getByRole("button", { name: "Give up" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Give up" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The move goes on already"));
+  });
+
+  it("says that going back stopped as the folder on the target lost the move's mark, and sets it aside anyway", async () => {
+    const stalled = (over: Partial<MoveView>) =>
+      view({
+        state: "reverting",
+        step: "revertSettingAside",
+        errorCode: "MOVE_MARK_MISSING",
+        errorParams: { host: "berlin" },
+        error: "The folder is not this move's: it holds no mark of a move",
+        canGiveUp: true,
+        ...over,
+      });
+    let move = stalled({ canMarkAgain: true });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/mark-again"] = () => {
+      move = stalled({ errorCode: null, errorParams: null, error: null, canGiveUp: false });
+      return { status: 202, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "The server's folder on berlin no longer carries this move's mark (taken out by hand, by a plugin or by restoring an older backup), so it is not set aside.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByText(/^Details:/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Set aside anyway" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Set the folder aside anyway?")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "The server's folder on berlin is marked for this move again, and going back goes on: the folder is set aside there and kept until you confirm. Only do this if it is the server's own folder.",
+      ),
+    ).toBeTruthy();
+    expect(posts()).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set aside anyway" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/mark-again", body: undefined }]),
+    );
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("The folder on berlin is set aside"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Set aside anyway" })).toBeNull());
+  });
+
+  it("offers to set the folder aside anyway only to who may, and names the panel's machine in its words", async () => {
+    await showMove(
+      view({
+        state: "reverting",
+        step: "revertSettingAside",
+        from: ON_BERLIN,
+        to: LOCAL,
+        errorCode: "MOVE_MARK_MISSING",
+        errorParams: { host: "local" },
+        canMarkAgain: false,
+      }),
+      "The server's folder on This machine no longer carries this move's mark (taken out by hand, by a plugin or by restoring an older backup), so it is not set aside.",
+    );
+    expect(screen.queryByRole("button", { name: "Set aside anyway" })).toBeNull();
+  });
+
+  it("says that the server's folder is put back once the host it came from can be reached", async () => {
+    await showMove(
+      view({ state: "failed", step: "returning", errorCode: "TARGET_REVOKED", from: ON_BERLIN, to: LOCAL, pending: ["restoreAsideOnSource"] }),
+      "Moving from berlin to This machine failed",
+    );
+    expect(screen.getByText("The server's folder on berlin is put back as soon as berlin can be reached.")).toBeTruthy();
+    expect(screen.getByText("Cleanup waits for berlin to be reachable.")).toBeTruthy();
+    expect(screen.queryByText("Cleanup waits for This machine to be reachable.")).toBeNull();
   });
 
   it("lists what a given-up confirmation left on a host, for an admin to remove by hand", async () => {

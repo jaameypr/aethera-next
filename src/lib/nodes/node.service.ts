@@ -18,6 +18,7 @@ import { badRequest, conflict, HttpError, notFound } from "@/lib/api/errors";
 import { HostError } from "@/host/errors";
 import { ProjectModel } from "@/lib/db/models/project";
 import { ServerModel } from "@/lib/db/models/server";
+import { BackupModel } from "@/lib/db/models/backup";
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement } from "@/host/protocol/messages";
@@ -27,8 +28,11 @@ import { GatewayError } from "./limits";
 import { endSessions } from "./sessions";
 import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
-import { forget, isOnline } from "./presence";
+import { forgetNode, isConnected, isOnline } from "./presence";
 import { getLocalHost, LOCAL_HOST_ID, localHostOff } from "@/lib/hosts";
+import { panelUrl, scriptCommand } from "./setup";
+import { recordedSupport, settleRunnerUpdates, updatesItself } from "./node-update.service";
+import { supportOf, type RunnerSupport } from "./runner-support";
 import { APP_VERSION } from "@/lib/version";
 
 /** An install token is good for this long, once. */
@@ -249,12 +253,77 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
   dropNode(nodeId, "The node was revoked", true);
   forgetActiveNodeIds();
   closeTransfersOf(nodeId);
-  forget(nodeId);
+  forgetNode(nodeId);
   await audit("NODE_REVOKED", actorId, {
     nodeId,
     nodeName: node.name,
     ...(node.keyFingerprint ? { keyFingerprint: node.keyFingerprint } : {}),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Removing
+// ---------------------------------------------------------------------------
+
+/** What is left on a node: its servers, and backups kept there. */
+export async function leftOnNode(nodeId: string): Promise<{ servers: number; backups: number }> {
+  if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
+  await connectDB();
+  const [servers, backups] = await Promise.all([
+    ServerModel.countDocuments({ host: nodeId }),
+    BackupModel.countDocuments({ $or: [{ host: nodeId }, { "copies.host": nodeId }] }),
+  ]);
+  return { servers, backups };
+}
+
+export interface NodeRemoval {
+  servers: number;
+  backups: number;
+  /** What removes the runner and its key on the node; null when the panel has no https address. */
+  uninstall: string | null;
+  /** The same, and the node's data and backup folders with it. */
+  purge: string | null;
+}
+
+/**
+ * Removes a node from the panel (design 6.13): only when no server and no
+ * backup is left on it, or when the admin says to leave them there. Its key
+ * is revoked first; its record stays as "removed", so the key is never
+ * enrolled again and what was left on it is shown as on a removed node. On
+ * the node, the uninstall command removes the runner and its key; the data
+ * stays unless it is told to purge.
+ */
+export async function removeNode(
+  nodeId: string,
+  actorId: string,
+  options: { leaveData: boolean },
+): Promise<NodeRemoval> {
+  const left = await leftOnNode(nodeId);
+  const node = await NodeModel.findById(nodeId).select("name state").lean<Pick<INode, "name" | "state">>();
+  if (!node || node.state === "removed") throw notFound("Node not found");
+  if ((left.servers > 0 || left.backups > 0) && !options.leaveData) {
+    throw new HttpError(
+      409,
+      `${left.servers} servers and ${left.backups} backups are on this node: move them, or leave them there`,
+      "NODE_NOT_EMPTY",
+    );
+  }
+  if (node.state === "pending" || node.state === "active") await revokeNode(nodeId, actorId);
+  const removed = await NodeModel.findOneAndUpdate(
+    { _id: nodeId, state: "revoked" },
+    { $set: { state: "removed", removedAt: new Date(), removedBy: actorId }, $unset: { update: 1 } },
+  );
+  if (!removed) throw conflict("The node changed meanwhile");
+  forgetNode(nodeId);
+  await audit("NODE_REMOVED", actorId, {
+    nodeId,
+    nodeName: node.name,
+    servers: left.servers,
+    backups: left.backups,
+  });
+  const url = panelUrl();
+  const command = (flags: string) => (url.ok ? scriptCommand(url.url, flags) : null);
+  return { ...left, uninstall: command("--uninstall"), purge: command("--uninstall --purge") };
 }
 
 // ---------------------------------------------------------------------------
@@ -281,15 +350,25 @@ export interface NodeRow {
   /** The projects that may place servers on it; null for all. */
   allowedProjects: string[] | null;
   serverCount: number;
+  /** Whether its runner called within the last minute, served by this panel or not. */
+  connected: boolean;
+  /** Whether the panel serves its runner (design 6.13); null before the runner said its version. */
+  runnerSupport: RunnerSupport | null;
+  /** Whether the panel can order its update, or it is done by hand on the node (a runner from before). */
+  updatesItself: boolean;
+  /** An update the panel ordered, until the runner is back with it, or that failed. */
+  update: { state: "running" | "failed"; at: string; error: string | null } | null;
 }
 
 export async function listNodes(): Promise<NodeRow[]> {
   await connectDB();
+  // An update whose runner never came back is shown as failed.
+  await settleRunnerUpdates().catch((err) => console.warn("[nodes] Settling runner updates failed:", err));
   const [docs, counts] = await Promise.all([
     NodeModel.find().sort({ state: 1, name: 1 }).lean<INode[]>(),
     serverCountsByHost(),
   ]);
-  const order: Record<NodeState, number> = { active: 0, pending: 1, revoked: 2 };
+  const order: Record<NodeState, number> = { active: 0, pending: 1, revoked: 2, removed: 3 };
   return docs
     .map((n) => {
       const id = n._id.toString();
@@ -298,6 +377,7 @@ export async function listNodes(): Promise<NodeRow[]> {
         name: n.name,
         state: n.state,
         online: n.state === "active" && isOnline(id, n.lastSeenAt),
+        connected: n.state === "active" && isConnected(id, n.lastSeenAt),
         runnerVersion: n.runnerVersion ?? null,
         hostname: n.hostname ?? null,
         keyFingerprint: n.keyFingerprint ?? null,
@@ -310,8 +390,14 @@ export async function listNodes(): Promise<NodeRow[]> {
         seenAddress: n.seenAddress ?? null,
         allowedProjects: n.allowedProjects ?? null,
         serverCount: counts[id] ?? 0,
+        runnerSupport: n.state === "active" ? recordedSupport(n) : null,
+        updatesItself: updatesItself(n),
+        update: n.update
+          ? { state: n.update.state, at: new Date(n.update.at).toISOString(), error: n.update.error ?? null }
+          : null,
       };
     })
+    .filter((n) => n.state !== "removed")
     .sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name));
 }
 
@@ -521,8 +607,10 @@ export interface ServerHostView {
   name: string;
   address: string | null;
   reachable: boolean;
-  /** Revoked, or no longer known to the panel: it never comes back. */
+  /** Revoked, removed, or no longer known to the panel: it never comes back. */
   removed: boolean;
+  /** Its runner calls, but this panel does not serve its version (design 6.13); absent otherwise. */
+  runner?: "too-old" | "too-new";
 }
 
 /**
@@ -534,7 +622,7 @@ export async function isRemovedNode(nodeId: string): Promise<boolean> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) return true;
   await connectDB();
   const node = await NodeModel.findById(nodeId).select("state").lean<Pick<INode, "state">>();
-  return !node || node.state === "revoked";
+  return !node || node.state === "revoked" || node.state === "removed";
 }
 
 /** The nodes among these hosts ("local", none, or a node's id), by id. */
@@ -546,12 +634,14 @@ export async function nodeViews(hostIds: (string | null | undefined)[]): Promise
   const docs = await NodeModel.find({ _id: { $in: ids } }).select("name address state").lean<INode[]>();
   for (const n of docs) {
     const id = n._id.toString();
+    const support = n.state === "active" ? supportOf(id) : null;
     views.set(id, {
       id,
       name: n.name,
       address: n.address ?? null,
       reachable: n.state === "active" && isOnline(id),
-      removed: n.state === "revoked",
+      removed: n.state === "revoked" || n.state === "removed",
+      ...(support === "too-old" || support === "too-new" ? { runner: support } : {}),
     });
   }
   // A node the panel no longer has a record of: shown, never reachable.

@@ -26,6 +26,10 @@ export const PROJECT_LOG_ACTIONS = [
   "NODE_REVOKED",
   "NODE_CHANGED",
   "NODE_ENROLL_REFUSED",
+  /** A node's runner was updated, by the panel or by hand on the node, or its update failed (`result`). */
+  "NODE_UPDATED",
+  /** An admin removed a node from the panel (its key revoked first). */
+  "NODE_REMOVED",
   /** An admin prepared a move of the panel to another machine: maintenance began. */
   "PANEL_MOVE_PREPARED",
   /** An admin ended the panel's maintenance (a cancelled move, or after a restore). */
@@ -34,6 +38,8 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_MOVED",
   /** The copy a move left on a host was deleted after a user confirmed the move. */
   "SERVER_MOVE_SOURCE_DELETED",
+  /** An admin marked a server's folder for its move again, so going back went on (who, server, host, move). */
+  "SERVER_MOVE_MARKED_AGAIN",
   /** A run of "empty this host" ended (in the nodes log). */
   "HOST_EMPTIED",
 ] as const;

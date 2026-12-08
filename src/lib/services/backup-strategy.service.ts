@@ -11,6 +11,7 @@ import { ServerModel } from "@/lib/db/models/server";
 import { createBackup as createSyncBackup, assertBackupQuota } from "@/lib/services/backup.service";
 import { uploadBackupToShare, isPaperviewReady } from "@/lib/services/paperview.service";
 import {
+  backupLocation,
   hostFor,
   isLocalHost,
   localBackupDir,
@@ -24,7 +25,15 @@ import { dispatchBackupJob } from "@/lib/workers/backup-runner";
 import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
-import { holdRestoreCopy, needsCopy, readInOrder, restoreSource } from "@/lib/services/backup-copy";
+import {
+  assertRestorable,
+  checkedArchive,
+  checksumOf,
+  holdRestoreCopy,
+  needsCopy,
+  readInOrder,
+  restoreSource,
+} from "@/lib/services/backup-copy";
 import { isInsideDir } from "@/lib/utils/backup-paths";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
@@ -83,6 +92,18 @@ export async function createBackupWithStrategy(
 
   // Worker path: create backup off the main thread
   return createBackupViaWorker(serverId, components, actorId, caps.sharing, opts.bypassStateGuard);
+}
+
+/**
+ * Sends save-on for a backup that turned auto-save off, and clears the
+ * backup's mark only when it got through. While it did not, the mark stays:
+ * the panel's start, and for a node the node's next connect, send it again
+ * (backup-runner, backup-settle). Says whether it got through.
+ */
+async function saveOnAgain(serverId: string, backupId: mongoose.Types.ObjectId): Promise<boolean> {
+  const through = await issueMinecraftSaveOn(serverId);
+  if (through) await BackupModel.findByIdAndUpdate(backupId, { saveOffIssued: false });
+  return through;
 }
 
 /* ------------------------------------------------------------------ */
@@ -245,10 +266,7 @@ async function createAsyncBackup(
     return (await BackupModel.findById(backup._id).lean()) as IBackup;
   } catch (err) {
     // Re-enable saves if we disabled them but the backup was never dispatched.
-    if (saveOffIssued && !dispatched) {
-      await issueMinecraftSaveOn(serverId);
-      await BackupModel.findByIdAndUpdate(backup._id, { saveOffIssued: false });
-    }
+    if (saveOffIssued && !dispatched) await saveOnAgain(serverId, backup._id);
     await BackupModel.findByIdAndUpdate(backup._id, {
       status: "failed",
       errorMessage: err instanceof Error ? err.message : "Unknown error",
@@ -354,10 +372,12 @@ export async function completeAsyncBackup(
 
   // Re-enable auto-save now that the backup outcome is persisted.
   // This runs for both success and failure so saves are never left disabled.
-  if (backup.saveOffIssued) {
-    await issueMinecraftSaveOn(backup.serverId.toString());
-    await BackupModel.findByIdAndUpdate(backup._id, { saveOffIssued: false });
+  if (backup.saveOffIssued && (await saveOnAgain(backup.serverId.toString(), backup._id))) {
+    backup.saveOffIssued = false;
   }
+
+  // The module says no checksum: it is worked out from the archive here.
+  if (backup.status === "completed") await keepModuleChecksum(backup);
 
   const server = await ServerModel.findById(backup.serverId);
   if (server) {
@@ -386,6 +406,25 @@ export async function completeAsyncBackup(
   }
 
   return backup.toObject() as IBackup;
+}
+
+/**
+ * Keeps the checksum of an archive the async-backups module made, worked out
+ * on this machine through its host after the module reported it. One that
+ * cannot be worked out leaves the backup without one (and is logged).
+ */
+async function keepModuleChecksum(backup: IBackup): Promise<void> {
+  let location: string;
+  try {
+    location = backupLocation(backup);
+  } catch {
+    console.warn(`[backup-strategy] Backup ${backup._id}: its file is not in the backup folder; no checksum is kept`);
+    return;
+  }
+  const sha256 = await checksumOf({ location });
+  if (!sha256) return;
+  await BackupModel.updateOne({ _id: backup._id, path: backup.path }, { $set: { sha256 } });
+  backup.sha256 = sha256;
 }
 
 /* ------------------------------------------------------------------ */
@@ -420,7 +459,8 @@ export async function shareBackup(
     read = (offset, length) => host.backups.read(place.location, offset, length);
   } else {
     const opened = await host.backups.open(place.location, userId !== undefined ? { userId } : undefined);
-    const reader = readInOrder(opened.stream);
+    // Checked as it comes: a node's archive that is not the one that was made is not shared.
+    const reader = readInOrder(checkedArchive(opened.stream, backup.sha256));
     size = opened.size;
     read = reader.read;
     done = reader.cancel;
@@ -558,10 +598,7 @@ async function createBackupViaWorker(
     dispatched = true;
     return (await BackupModel.findById(backup._id).lean()) as IBackup;
   } catch (err) {
-    if (saveOffIssued && !dispatched) {
-      await issueMinecraftSaveOn(serverId);
-      await BackupModel.findByIdAndUpdate(backup._id, { saveOffIssued: false });
-    }
+    if (saveOffIssued && !dispatched) await saveOnAgain(serverId, backup._id);
     await BackupModel.findByIdAndUpdate(backup._id, {
       status: "failed",
       errorMessage: err instanceof Error ? err.message : "Unknown error",
@@ -587,6 +624,7 @@ export async function restoreBackupViaWorker(
 
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
+  assertRestorable(backup);
 
   // An archive is unpacked on the server's host; one kept elsewhere is copied
   // there first, in the job. Neither host may be away.
@@ -631,7 +669,7 @@ export async function restoreBackupViaWorker(
       components,
       ...(server.host ? { host: server.host } : {}),
     },
-    { copyDone },
+    { copyDone, ...(backup.sha256 ? { sha256: backup.sha256 } : {}) },
   ).catch((err) => {
     console.error(`[backup-strategy] Failed to dispatch backup:restore job ${jobId}:`, err);
     copyDone();

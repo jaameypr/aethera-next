@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import os from "node:os";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -150,6 +151,7 @@ describe("a backup job on a node", () => {
       type: "backup:create",
       location: `${s.server.id}/made.tar.gz`,
       size: (await stat(path.join(backupDir, s.server.id, "made.tar.gz"))).size,
+      sha256: createHash("sha256").update(await readFile(path.join(backupDir, s.server.id, "made.tar.gz"))).digest("hex"),
     });
     expect(progress.length).toBeGreaterThan(0);
     for (const p of progress) {

@@ -11,6 +11,7 @@ import {
 } from "./contained-file";
 import { TEXT_FILE_MAX_BYTES } from "../limits";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
+import { refuseNewServerFolder } from "./new-folder-guard";
 import { HostError } from "../errors";
 import { assertPlainName, assertServerRef, isVisibleName } from "../paths";
 import type {
@@ -169,6 +170,9 @@ export function createLocalTextFiles(deps: LocalHostDeps): HostTextFiles {
     async create(server, name, text, owner) {
       assertPlainName(name, "File name");
       const root = await serverDir(server);
+      // The first file of a server that has no folder makes it: not while its
+      // files may be elsewhere here (a start writes server.properties first).
+      await refuseNewServerFolder(deps, server);
       await mkdir(root, { recursive: true });
       await createFileInside(root, name, text, owner);
     },

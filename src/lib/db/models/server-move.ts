@@ -72,6 +72,12 @@ export const MOVE_CLEANUPS = [
   "restartOnSource",
   /** Set the source's folder aside (the move ended while the source was away). */
   "setAside",
+  /**
+   * Put the source's folder back from aside (the move went back after it was
+   * set aside, and the source was away or putting it back failed). Keeps the
+   * server marked meanwhile: nothing makes an empty folder in its place.
+   */
+  "restoreAsideOnSource",
 ] as const;
 export type MoveCleanup = (typeof MOVE_CLEANUPS)[number];
 

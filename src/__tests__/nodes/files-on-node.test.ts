@@ -161,6 +161,8 @@ interface Running {
   data: string;
   stop: AbortController;
   logs: string[];
+  /** Resolves once the runner stopped and nothing of it writes to its state folder. */
+  done?: Promise<unknown>;
 }
 
 const running: Running[] = [];
@@ -197,7 +199,7 @@ async function nodeRunning(name = "node-a"): Promise<Running> {
   await mkdir(data, { recursive: true });
   const r: Running = { nodeId, stateDir, data, stop: new AbortController(), logs: [] };
   running.push(r);
-  void runner.runRunner({
+  r.done = runner.runRunner({
     stateDir,
     host: nodeHost(data),
     fetch: routedFetch,
@@ -272,9 +274,9 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const r of running.splice(0)) {
     r.stop.abort();
-    await new Promise((res) => setTimeout(res, 30));
-    // A runner that was just stopped may still put a file there: removed again until it is gone.
-    await rm(r.stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    // Once it returned, nothing of it writes there any more.
+    await r.done?.catch(() => {});
+    await rm(r.stateDir, { recursive: true, force: true });
   }
   presence.forgetAll();
   outbox.dropAll();

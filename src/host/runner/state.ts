@@ -176,6 +176,14 @@ export class StateStore {
     return this.current;
   }
 
+  /** Resolves once every change asked for so far is on disk (or failed). */
+  async settled(): Promise<void> {
+    for (let at = this.saving; ; at = this.saving) {
+      await at;
+      if (at === this.saving) return;
+    }
+  }
+
   /** Resolves once this change is on disk. */
   update(change: (state: RunnerState) => RunnerState): Promise<void> {
     this.current = change(this.current);

@@ -3,7 +3,7 @@ import { HostError, errorCode } from "../errors";
 import { checkAddonUpload } from "../guard";
 import { ADDON_MAX_BYTES, LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
 import { withoutHostPaths } from "../paths";
-import { ANSWER_MAX_BYTES, isStreamId, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
+import { ANSWER_MAX_BYTES, isStreamId, PROTOCOL, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
 import { ADDONS_MAX, AETHERA_LABEL, FILE_TREE_MAX_NODES } from "../protocol/results";
 import type {
   BackupJob,
@@ -57,6 +57,15 @@ export interface RunnerTransfersApi {
   ): { stream: ReadableStream<Uint8Array>; done: Promise<unknown>; abort?: () => void };
   /** Sends `source` under `id`; resolves once the panel took all of it. */
   send(id: string, source: ReadableStream<Uint8Array>, options: { maxBytes: number; size?: number }): Promise<unknown>;
+  /** How many transfers are open now. */
+  readonly count?: number;
+}
+
+/** The runner's image and its update (self-update.ts). */
+export interface UpdaterApi {
+  selfImage(): Promise<string | null>;
+  update(image: string): Promise<{ state: "current" | "updating" }>;
+  lastFailure(): Promise<{ image: string; error: string } | null>;
 }
 
 export interface AutonomyApi {
@@ -232,6 +241,8 @@ export function createHandlers(ctx: {
   jobs?: RunningJobs;
   /** The runner's state: where an address the panel announces is kept (address.ts). */
   store?: StateStore;
+  /** Its own image, and replacing itself with another (self-update.ts); none outside a container. */
+  updater?: UpdaterApi;
   log?: (line: string) => void;
 }): Handlers {
   const { host } = ctx;
@@ -258,7 +269,33 @@ export function createHandlers(ctx: {
   return {
     "node.version": async (a) => {
       args(a, []);
-      return { version: RUNNER_VERSION };
+      const [image, failed] = await Promise.all([
+        ctx.updater?.selfImage().catch(() => null) ?? null,
+        ctx.updater?.lastFailure().catch(() => null) ?? null,
+      ]);
+      return {
+        version: RUNNER_VERSION,
+        protocol: PROTOCOL,
+        ...(image ? { image } : {}),
+        ...(failed ? { updateFailed: failed } : {}),
+      };
+    },
+    "node.update": async (a) => {
+      const o = args(a, ["image"]);
+      if (!ctx.updater) refuse("This runner cannot update itself: update it by hand (the install command with --update)");
+      if (typeof o.image !== "string") refuse("Not an image");
+      // Replacing the runner's container ends what runs in it: a backup
+      // worker half-way through a restore, or files half-way copied.
+      const jobs = ctx.jobs?.list() ?? { restores: [], creates: [] };
+      if (jobs.restores.length + jobs.creates.length > 0) {
+        refuse(
+          `A backup is being restored or made on this node (${jobs.restores.length + jobs.creates.length}): update the runner once it has ended`,
+        );
+      }
+      if ((ctx.transfers?.count ?? 0) > 0) {
+        refuse("Files are being copied to or from this node (a move, a backup copy or a download): update the runner once that has ended");
+      }
+      return ctx.updater.update(o.image);
     },
     "node.capacity": async (a) => {
       args(a, []);
@@ -495,6 +532,10 @@ export function createHandlers(ctx: {
     "transfer.markServer": async (a) => {
       const o = args(a, ["moveId", "server"]);
       await host.transfer.markServer(o.moveId as string, o.server as never);
+    },
+    "transfer.unmarkServer": async (a) => {
+      const o = args(a, ["moveId", "server"]);
+      await host.transfer.unmarkServer(o.moveId as string, o.server as never);
     },
     "transfer.listServer": async (a) => host.transfer.listServer(args(a, ["server"]).server as never),
     "transfer.sendServer": async (a) => {

@@ -6,9 +6,8 @@ import {
   assertServerRef,
   isPlainName,
   isRestoreCopyLocation,
-  tarBytesAtMost,
 } from "./paths";
-import { TRANSFER_MAX_BYTES } from "./protocol/messages";
+import { cappedToTar, receiveExpect } from "./move-limits";
 import { IMAGE_MAX_LENGTH, isAllowedImage, isImageReference } from "./rules/images";
 import type {
   AddonKind,
@@ -55,8 +54,8 @@ export const UPLOAD_WHOLE_MAX_BYTES = 256 * 1024 * 1024;
 export const PATH_MAX_CHARS = 4096;
 export const CONSOLE_LINE_MAX_CHARS = 4096;
 export const STOP_TIMEOUT_MAX_SECONDS = 600;
-/** Entries a server's folder that is moved may hold. */
-export const MOVE_MAX_ENTRIES = 10_000_000;
+/** Entries a server's folder that is moved may hold (move-limits.ts). */
+export { MOVE_MAX_ENTRIES } from "./move-limits";
 
 /** The presets a container may be made from. */
 export const PRESETS = ["minecraft"] as const;
@@ -190,39 +189,11 @@ function data(value: unknown, max: number, what: string): Uint8Array {
 // A server's folder on its way between hosts
 // ---------------------------------------------------------------------------
 
-/** What a move's source listed: how many entries, how many bytes in its files. */
-function moveExpect(value: unknown): { entries: number; bytes: number } {
-  const o = plainObject(value, "What is expected");
-  if (Object.keys(o).some((key) => key !== "entries" && key !== "bytes")) refuse("What is expected says more than two counts");
-  return {
-    entries: whole(o.entries, 0, MOVE_MAX_ENTRIES, "A number of entries"),
-    bytes: whole(o.bytes, 0, TRANSFER_MAX_BYTES, "A number of bytes"),
-  };
-}
-
-/**
- * The stream, passed on until it has brought more than a tar of the folder
- * the source listed can be (tarBytesAtMost); then it fails with TOO_LARGE.
- */
-function cappedTo(stream: ReadableStream<Uint8Array>, max: number): ReadableStream<Uint8Array> {
-  let seen = 0;
-  return stream.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        seen += chunk.byteLength;
-        if (seen > max) {
-          controller.error(new HostError("TOO_LARGE", `The server's folder takes at most ${max} bytes`));
-          return;
-        }
-        controller.enqueue(chunk);
-      },
-    }),
-  );
-}
-
 /**
  * A receive of a move, checked: its id, what is expected, and the options
- * (nothing but those two). A stream that is refused is let go of unread.
+ * (nothing but those two); no more of the stream is let through than a tar
+ * of what is expected can hold (move-limits.ts). A stream that is refused is
+ * let go of unread.
  */
 function guardedReceive(host: Host): HostTransfer["receiveServer"] {
   return async (moveId, stream, options) => {
@@ -230,14 +201,12 @@ function guardedReceive(host: Host): HostTransfer["receiveServer"] {
     let expected: { entries: number; bytes: number };
     try {
       assertMoveId(moveId);
-      const o = plainObject(options, "The options");
-      if (Object.keys(o).some((key) => key !== "expect" && key !== "by")) refuse("Options a receive does not take");
-      expected = moveExpect(o.expect);
+      expected = receiveExpect(options);
     } catch (err) {
       await stream.cancel().catch(() => {});
       throw err;
     }
-    return host.transfer.receiveServer(moveId, cappedTo(stream, tarBytesAtMost(expected)), options);
+    return host.transfer.receiveServer(moveId, cappedToTar(stream, expected), options);
   };
 }
 
@@ -730,6 +699,10 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
       markServer: async (moveId, ref) => {
         assertMoveId(moveId);
         return host.transfer.markServer(moveId, server(ref));
+      },
+      unmarkServer: async (moveId, ref) => {
+        assertMoveId(moveId);
+        return host.transfer.unmarkServer(moveId, server(ref));
       },
       listServer: async (ref) => host.transfer.listServer(server(ref)),
       sendServer: async (ref, by) => host.transfer.sendServer(server(ref), by),

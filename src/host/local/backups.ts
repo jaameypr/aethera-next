@@ -143,7 +143,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       await mkdir(destDir, { recursive: true });
       const filePath = path.join(destDir, filename);
 
-      const size = await packArchive(from, filePath, components);
+      const { size } = await packArchive(from, filePath, components);
       return { location: locationOf(filePath), size };
     },
 

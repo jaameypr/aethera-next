@@ -3,10 +3,20 @@ import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { guardHost } from "../guard";
 import { parseAllowedImages } from "../rules/images";
 import { createLocalHost } from "../local";
+import { getDockerClient } from "../local/docker-client";
+import { pullImage } from "@pruefertit/docker-orchestrator";
 import { INTERNAL_PANEL_URL, isRunnerPanelUrl } from "../protocol/messages";
 import { removePoint, withoutTrailingSlashes, writePoint } from "./address";
 import { enroll } from "./enroll";
 import { runRunner } from "./runner";
+import {
+  confirmUpdate,
+  dockerForUpdate,
+  lastUpdateFailure,
+  RunnerUpdater,
+  runUpdateHelper,
+  type UpdateDocker,
+} from "./self-update";
 import { loadKey, loadState, stateDir } from "./state";
 import { keepBackupFolderClean } from "./sweep";
 import { RUNNER_VERSION } from "./version";
@@ -18,11 +28,34 @@ import { RUNNER_VERSION } from "./version";
  *   run                          keep the connection to the panel (the container's command)
  *   point <url>                  the panel's new address, to try at the next connection
  *                                attempt (the panel moved, and this node was not told)
+ *   update-helper --container <name or id> --image <image@sha256:…>
+ *                                replace the runner's container with one of the image
+ *                                (self-update.ts); run from the new image, by the runner
+ *                                or by the install command's --update
  *   version                      print the version
  *
  * The orders it carries out act on this machine through a host that checks
  * every argument itself (guard.ts).
  */
+
+/** Docker for an update, reached at its first use (a runner that is not enrolled stops before). */
+function updateDocker(): UpdateDocker {
+  let real: Promise<UpdateDocker> | null = null;
+  const docker = () =>
+    (real ??= getDockerClient().then((client) => dockerForUpdate(client, (image) => pullImage(client, image))));
+  return {
+    inspect: async (ref) => (await docker()).inspect(ref),
+    imageInfo: async (ref) => (await docker()).imageInfo(ref),
+    pull: async (image) => (await docker()).pull(image),
+    create: async (options) => (await docker()).create(options),
+    start: async (id) => (await docker()).start(id),
+    stop: async (id, seconds) => (await docker()).stop(id, seconds),
+    rename: async (id, name) => (await docker()).rename(id, name),
+    remove: async (id) => (await docker()).remove(id),
+    connect: async (network, id, aliases) => (await docker()).connect(network, id, aliases),
+    versionOf: async (image) => (await docker()).versionOf(image),
+  };
+}
 
 function option(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
@@ -57,8 +90,26 @@ export async function main(args: string[]): Promise<number> {
     if (allowedImages.length) console.log(`[aethera] Images allowed besides itzg/minecraft-server: ${allowedImages.join(", ")}`);
     const host = guardHost(createLocalHost(), { allowedImages });
     keepBackupFolderClean(host, { signal: stop.signal });
-    await runRunner({ stateDir: stateDir(), host, signal: stop.signal });
+    const docker = updateDocker();
+    const updater = new RunnerUpdater({ docker, stateDir: stateDir(), log: (line) => console.log(`[aethera] ${line}`) });
+    await runRunner({
+      stateDir: stateDir(),
+      host,
+      signal: stop.signal,
+      updater: {
+        selfImage: () => updater.selfImage(),
+        update: (image) => updater.update(image),
+        lastFailure: () => lastUpdateFailure(stateDir()),
+      },
+      onSession: async () => confirmUpdate(stateDir(), await updater.selfImage()),
+    });
     return 0;
+  }
+  if (command === "update-helper") {
+    const container = option(rest, "--container");
+    const image = option(rest, "--image");
+    if (!container || !image) throw new Error("update-helper needs --container <runner container> --image <image@sha256:…>");
+    return runUpdateHelper({ docker: updateDocker(), stateDir: stateDir(), container, image });
   }
   if (command === "point") {
     // Run beside `run` (docker exec): it writes a file the running runner
@@ -83,7 +134,9 @@ export async function main(args: string[]): Promise<number> {
     );
     return 0;
   }
-  console.error("Usage: aethera-runner enroll --panel <url> | run | point <url> | version");
+  console.error(
+    "Usage: aethera-runner enroll --panel <url> | run | point <url> | update-helper --container <c> --image <i> | version",
+  );
   return 2;
 }
 

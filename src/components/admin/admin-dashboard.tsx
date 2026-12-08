@@ -285,6 +285,54 @@ function HostsCard({ hosts }: { hosts: HostRowView[] }) {
   );
 }
 
+/** A folder name that more than one server of a host has, as Admin → System lists it. */
+export interface SharedFolderView {
+  /** The node's name; null for this machine. */
+  hostName: string | null;
+  folder: string;
+  /** `<project>/<identifier>` of each server. */
+  servers: string[];
+}
+
+/**
+ * Admin → System: servers of one host that share a folder name, from before
+ * the panel refused that. Nothing was renamed; an admin moves or deletes all
+ * but one of each.
+ */
+function SharedFoldersCard({ shared }: { shared: SharedFolderView[] }) {
+  const { t } = useLocale();
+  return (
+    <Card data-testid="shared-folders-card">
+      <CardHeader className="space-y-0">
+        <div className="flex min-w-0 items-start gap-3">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+          <div className="min-w-0 space-y-1">
+            <CardTitle className="text-base">{t("admin.dashboard.sharedFolders")}</CardTitle>
+            <p className="text-xs text-muted-foreground">{t("admin.dashboard.sharedFoldersDesc")}</p>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="divide-y divide-border/60">
+        {shared.map((entry) => (
+          <div
+            key={`${entry.hostName ?? ""}:${entry.folder}`}
+            data-testid="shared-folder-row"
+            className="space-y-0.5 py-2 text-sm first:pt-0 last:pb-0"
+          >
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <span className="font-mono">{entry.folder}</span>
+              <span className="text-xs text-muted-foreground">
+                {t("admin.dashboard.sharedFoldersOn", { host: entry.hostName ?? t("servers.hosts.local") })}
+              </span>
+            </div>
+            <p className="font-mono text-xs text-muted-foreground">{entry.servers.join(", ")}</p>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Admin → System: the way to the page that moves this panel to another machine. */
 function MovePanelCard({ maintenance }: { maintenance: MaintenanceNotice | null }) {
   const { t } = useLocale();
@@ -322,6 +370,7 @@ export function AdminDashboardClient({
   hosts = [],
   canMovePanel = false,
   maintenance = null,
+  sharedFolders = [],
 }: {
   data: SystemData;
   hosts?: HostRowView[];
@@ -329,6 +378,8 @@ export function AdminDashboardClient({
   canMovePanel?: boolean;
   /** The maintenance in force, if any (a move prepared, or a restore to check). */
   maintenance?: MaintenanceNotice | null;
+  /** Folder names more than one server of a host has (for `admin.system`). */
+  sharedFolders?: SharedFolderView[];
 }) {
   const [systemData, setSystemData] = useState<SystemData>(data);
   const [refreshing, setRefreshing] = useState(false);
@@ -478,6 +529,8 @@ export function AdminDashboardClient({
       })()}
 
       {hosts.length > 0 && <HostsCard hosts={hosts} />}
+
+      {sharedFolders.length > 0 && <SharedFoldersCard shared={sharedFolders} />}
 
       {/* Container list */}
       <Card>

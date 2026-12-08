@@ -20,6 +20,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
 import { restoreAndFollow, type FollowedJob } from "@/components/backups/follow-job";
+import { backupReason } from "@/components/backups/backup-reason";
 import {
   Dialog,
   DialogContent,
@@ -138,13 +139,14 @@ export function RestoreBackupDialog({
       // Queued first; restored only when its job is done.
       const ended = await restoreAndFollow(backupId, serverId, selectedComponents, setJob);
       if (ended.status === "error") {
-        throw new Error(ended.error || t("backupDialogs.restore.failed"));
+        throw new Error(ended.error ? backupReason(ended.error, t) : t("backupDialogs.restore.failed"));
       }
       toast.success(t("backupDialogs.restore.success"));
       onOpenChange(false);
       onRestored?.();
     } catch (err) {
-      const message = err instanceof Error && err.message ? err.message : t("backupDialogs.restore.errorRestore");
+      const message =
+        err instanceof Error && err.message ? backupReason(err.message, t) : t("backupDialogs.restore.errorRestore");
       setFailure(message);
       toast.error(message);
     } finally {

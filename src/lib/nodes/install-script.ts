@@ -17,17 +17,30 @@ const TEMPLATE = `#!/bin/sh
 # install token comes from the command the panel shows once.
 #
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token>
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --update
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --uninstall [--purge]
 #
 # Options:
 #   --token <token>     the install token (required)
 #   --data-dir <dir>    where servers' files live  (default /home/.aethera/run)
 #   --backup-dir <dir>  where backups are kept     (default /home/.aethera/backup)
-#   --yes               install Docker without asking, if it is missing
+#   --yes               do not ask: install Docker if it is missing, or uninstall
 #   --ca-cert <file>    trust this CA for the panel (a test setup with its own CA)
 #   --allowed-images <repositories>
 #                       images servers on this node may run besides
 #                       itzg/minecraft-server, comma-separated (for example
 #                       ghcr.io/me/mc); the runner refuses every other image
+#   --server-hardening  create the servers' containers with fewer rights
+#                       (no-new-privileges, only the capabilities a Minecraft
+#                       server needs); experimental, see AETHERA_SERVER_HARDENING
+#   --update            replace the runner with the panel's runner image; it keeps
+#                       its key, its settings and its networks, the servers keep
+#                       running (the panel does the same from Admin > Nodes)
+#   --uninstall         remove the runner, its key and the servers' containers
+#                       (after the node was removed in the panel); the servers'
+#                       files and the backups stay
+#   --purge             with --uninstall: delete the data and the backup
+#                       directory too, with every server's files and backup
 #
 # It checks that this is Linux on amd64 or arm64, run as root, and not the
 # panel's own machine; installs Docker if it is missing (after asking);
@@ -40,6 +53,7 @@ set -eu
 PANEL_URL='__PANEL_URL__'
 RUNNER_IMAGE='__RUNNER_IMAGE__'
 RUNNER_NAME=aethera-runner
+HELPER_NAME=aethera-runner-update
 STATE_VOLUME=aethera-runner
 
 DATA_DIR=/home/.aethera/run
@@ -48,6 +62,10 @@ TOKEN=
 CA_CERT=
 ASSUME_YES=
 ALLOWED_IMAGES=
+SERVER_HARDENING=
+MODE=install
+PURGE=
+INSTALL_OPTION=
 
 say() { printf '[aethera] %s\\n' "$*"; }
 fail() {
@@ -105,17 +123,117 @@ ask_yes() {
   esac
 }
 
+panel_machine() {
+  docker ps -a --format '{{.Names}} {{.Image}}' | grep -Eq '^aethera-app |ghcr\\.io/jaameypr/aethera-next'
+}
+
+# ── Updating the runner ─────────────────────────────────────────────────────
+
+# The runner's own helper replaces its container (the same the panel orders):
+# the new one gets the old one's mounts, settings and networks, and the old
+# one runs again if the new one does not reach the panel.
+update_runner() {
+  if ! docker inspect "$RUNNER_NAME" >/dev/null 2>&1 && ! docker inspect "$RUNNER_NAME-old" >/dev/null 2>&1; then
+    fail "There is no runner on this machine to update. Install it with the command the panel shows."
+  fi
+  if [ "$(docker inspect -f '{{.State.Running}}' "$HELPER_NAME" 2>/dev/null || true)" = true ]; then
+    fail "An update of the runner is under way. Wait a few minutes, then look again (docker ps)."
+  fi
+  current=$(docker inspect -f '{{.Config.Image}}' "$RUNNER_NAME" 2>/dev/null || true)
+  case "$current" in
+    *"@\${RUNNER_IMAGE##*@}")
+      say "The runner runs $RUNNER_IMAGE already."
+      return 0
+      ;;
+  esac
+  docker rm -f "$HELPER_NAME" >/dev/null 2>&1 || true
+  say "Fetching the runner ($RUNNER_IMAGE)..."
+  docker pull "$RUNNER_IMAGE" >/dev/null || fail "Could not fetch the runner image $RUNNER_IMAGE"
+  say "Replacing the runner. The servers keep running."
+  docker run --rm --name "$HELPER_NAME" --label aethera.type=runner-update --network none \\
+    -v /var/run/docker.sock:/var/run/docker.sock -v "$STATE_VOLUME:/var/lib/aethera-runner" \\
+    "$RUNNER_IMAGE" update-helper --container "$RUNNER_NAME" --image "$RUNNER_IMAGE" ||
+    fail "The runner could not be updated (see above). The runner from before runs again."
+  say "The runner runs $RUNNER_IMAGE. The panel shows the node's new version within a minute."
+}
+
+# ── Removing the runner ─────────────────────────────────────────────────────
+
+# A setting the runner's container was started with.
+runner_env() {
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$RUNNER_NAME" 2>/dev/null | sed -n "s/^$1=//p" | head -n 1
+}
+
+uninstall_runner() {
+  if panel_machine; then
+    fail "This machine runs the Aethera panel; its servers' containers are the panel's. Remove only the runner: docker rm -f $RUNNER_NAME; docker volume rm $STATE_VOLUME"
+  fi
+  has_runner=
+  docker inspect "$RUNNER_NAME" >/dev/null 2>&1 && has_runner=1
+  DATA=
+  BACKUP=
+  if [ -n "$has_runner" ]; then
+    DATA=$(runner_env AETHERA_DATA_DIR)
+    BACKUP=$(runner_env AETHERA_BACKUP_DIR)
+  fi
+  SERVERS=$(docker ps -aq --filter label=aethera.type=minecraft | tr '\\n' ' ')
+  if [ -z "$has_runner" ] && [ -z "$SERVERS" ] && ! docker volume inspect "$STATE_VOLUME" >/dev/null 2>&1; then
+    [ -z "$PURGE" ] || fail "There is no runner on this machine to say which folders are its own: nothing is deleted."
+    say "There is no runner on this machine."
+    return 0
+  fi
+  count=$(printf '%s' "$SERVERS" | wc -w | tr -d ' ')
+  if [ -n "$PURGE" ]; then
+    [ -n "$DATA" ] && [ -n "$BACKUP" ] ||
+      fail "The runner does not say its data and backup directories: nothing is removed. Run --uninstall without --purge, and delete them by hand."
+    check_dir "The data directory" "$DATA"
+    check_dir "The backup directory" "$BACKUP"
+    question="Remove the runner, its key and the containers of $count servers, and DELETE $DATA and $BACKUP with every server's files and every backup in them?"
+  else
+    question="Remove the runner, its key and the containers of $count servers? The servers' files and the backups stay\${DATA:+ (in $DATA and $BACKUP)}."
+  fi
+  set +e
+  ask_yes "$question"
+  asked=$?
+  set -e
+  case $asked in
+    0) ;;
+    2) fail "There is nobody to ask. Add --yes to remove it without asking." ;;
+    *) fail "Nothing was removed." ;;
+  esac
+  for name in "$HELPER_NAME" "$HELPER_NAME-version" "$RUNNER_NAME" "$RUNNER_NAME-old"; do
+    docker rm -f "$name" >/dev/null 2>&1 || true
+  done
+  for id in $SERVERS; do
+    docker rm -f "$id" >/dev/null || fail "Could not remove the server container $id"
+  done
+  if docker volume inspect "$STATE_VOLUME" >/dev/null 2>&1; then
+    docker volume rm "$STATE_VOLUME" >/dev/null || fail "Could not remove the runner's key: docker volume rm $STATE_VOLUME"
+  fi
+  if [ -n "$PURGE" ]; then
+    rm -rf -- "$DATA" "$BACKUP"
+    say "Deleted $DATA and $BACKUP."
+  elif [ -n "$DATA" ]; then
+    say "The servers' files stay in $DATA, the backups in $BACKUP."
+  fi
+  say "The runner and its key are removed from this machine."
+}
+
 # Everything runs from here, after the whole script was read: a download
 # that was cut short runs nothing.
 main() {
 while [ $# -gt 0 ]; do
   case "$1" in
-    --token) need_value "$@"; TOKEN=$2; shift 2 ;;
-    --data-dir) need_value "$@"; DATA_DIR=$2; shift 2 ;;
-    --backup-dir) need_value "$@"; BACKUP_DIR=$2; shift 2 ;;
-    --ca-cert) need_value "$@"; CA_CERT=$2; shift 2 ;;
-    --allowed-images) need_value "$@"; ALLOWED_IMAGES=$2; shift 2 ;;
+    --token) need_value "$@"; TOKEN=$2; INSTALL_OPTION=$1; shift 2 ;;
+    --data-dir) need_value "$@"; DATA_DIR=$2; INSTALL_OPTION=$1; shift 2 ;;
+    --backup-dir) need_value "$@"; BACKUP_DIR=$2; INSTALL_OPTION=$1; shift 2 ;;
+    --ca-cert) need_value "$@"; CA_CERT=$2; INSTALL_OPTION=$1; shift 2 ;;
+    --allowed-images) need_value "$@"; ALLOWED_IMAGES=$2; INSTALL_OPTION=$1; shift 2 ;;
+    --server-hardening) SERVER_HARDENING=1; INSTALL_OPTION=$1; shift ;;
     --yes | -y) ASSUME_YES=1; shift ;;
+    --update) [ "$MODE" = install ] || fail "Give one of --update and --uninstall"; MODE=update; shift ;;
+    --uninstall) [ "$MODE" = install ] || fail "Give one of --update and --uninstall"; MODE=uninstall; shift ;;
+    --purge) PURGE=1; shift ;;
     *) fail "Unknown option: $1" ;;
   esac
 done
@@ -128,6 +246,15 @@ case "$(uname -m)" in
   *) fail "A node is amd64 or arm64. This machine is $(uname -m)." ;;
 esac
 [ "$(id -u)" = 0 ] || fail "Run this as root: ... | sudo sh -s -- --token <token>"
+
+[ -z "$PURGE" ] || [ "$MODE" = uninstall ] || fail "--purge goes with --uninstall only."
+if [ "$MODE" != install ]; then
+  [ -z "$INSTALL_OPTION" ] || fail "$INSTALL_OPTION is for installing a runner, not with --$MODE."
+  command -v docker >/dev/null 2>&1 || fail "Docker is not installed: there is no runner on this machine."
+  docker info >/dev/null 2>&1 || fail "Docker does not answer. Is it running? (systemctl start docker)"
+  if [ "$MODE" = update ]; then update_runner; else uninstall_runner; fi
+  return 0
+fi
 
 printf '%s' "$TOKEN" | grep -Eq '^[A-Za-z0-9_-]{43}$' ||
   fail "No install token given, or not one the panel makes. Copy the command from the panel again."
@@ -186,7 +313,7 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done
 
-if docker ps -a --format '{{.Names}} {{.Image}}' | grep -Eq '^aethera-app |ghcr\\.io/jaameypr/aethera-next'; then
+if panel_machine; then
   fail "This machine runs the Aethera panel. A node is a machine of its own: run this command on that machine."
 fi
 if docker ps -a --format '{{.Names}}' | grep -qx "$RUNNER_NAME" ||
@@ -229,6 +356,9 @@ esac
 say "Starting the runner..."
 if [ -n "$ALLOWED_IMAGES" ]; then
   set -- "$@" -e "AETHERA_ALLOWED_IMAGES=$ALLOWED_IMAGES"
+fi
+if [ -n "$SERVER_HARDENING" ]; then
+  set -- "$@" -e AETHERA_SERVER_HARDENING=true
 fi
 docker run -d --name "$RUNNER_NAME" --restart unless-stopped \\
   --label aethera.type=runner \\

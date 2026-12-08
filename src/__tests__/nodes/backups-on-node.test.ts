@@ -15,6 +15,7 @@ import { createLocalHost } from "@/host/local";
 import { sizeInside } from "@/host/local/contained-file";
 import { restoreCopyLocation } from "@/host/paths";
 import type { BackupProgress, Host, ServerRef } from "@/host/types";
+import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
 
 // Backups of a server on a node, with the runner program, the panel's real
 // routes (bulk pieces included), the real backup worker and real folders on
@@ -360,8 +361,9 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const r of running.splice(0)) {
     r.stop.abort();
-    await new Promise((res) => setTimeout(res, 30));
-    await rm(r.stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    // Once it returned, nothing of it writes there any more.
+    await r.done?.catch(() => {});
+    await rm(r.stateDir, { recursive: true, force: true });
   }
   presence.forgetAll();
   outbox.dropAll();
@@ -383,6 +385,7 @@ describe("a node's host, for backups", () => {
       type: "backup:create",
       location: `${ref.id}/made.tar.gz`,
       size: (await stat(path.join(r.backups, ref.id, "made.tar.gz"))).size,
+      sha256: sha(await readFile(path.join(r.backups, ref.id, "made.tar.gz"))),
     });
     expect(await filesIn(panelBackups)).toEqual([]);
     await pipeline(
@@ -1331,5 +1334,230 @@ describe("a node that goes away while a job runs on it", () => {
     // The mark goes once the archive is gone.
     await until(async () => !(await BackupModel.findById(started._id).lean())?.archiveLeft, 15_000);
     expect(await filesIn(path.join(r.backups, id))).toEqual([]);
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// The checksum of a node's backup: kept when it is made, checked on every
+// copy between hosts, every download and share, and before every restore
+// ---------------------------------------------------------------------------
+
+describe("the checksum of a backup with a node", () => {
+  beforeAll(async () => {
+    const { UserModel } = await import("@/lib/db/models/user");
+    await UserModel.updateOne(
+      { _id: OWNER },
+      { $setOnInsert: { username: "owner", email: "owner@example.test", passwordHash: "x", roles: [], permissions: [] } },
+      { upsert: true },
+    );
+  });
+
+  afterEach(async () => {
+    session.userId = "";
+    await BackupModel.deleteMany({});
+    await ServerModel.deleteMany({});
+    await AsyncJobModel.deleteMany({});
+    await InstalledModuleModel.deleteMany({});
+  });
+
+  /** Another whole archive in the place of the backup's own, as a taken-over node could put there. */
+  async function alter(file: string) {
+    await rm(file);
+    await writeTarGz(file, { "world/level.dat": "altered" });
+  }
+
+  it("is the one the runner says it wrote, for a backup made on the node", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+
+    const backup = await madeBackup(id);
+
+    expect(backup.sha256).toBe(sha(await readFile(path.join(r.backups, id, backup.filename))));
+  }, 60_000);
+
+  it("fails the copy of a node's archive that changed into a server on the panel's machine: nothing is restored or kept", async () => {
+    const r = await nodeRunning();
+    const onNode = await serverRecord(r, { "world/level.dat": "from the node" });
+    const local = await serverRecord(null, { "world/level.dat": "local" });
+    const backup = await madeBackup(onNode.id);
+    await alter(path.join(r.backups, onNode.id, backup.filename));
+
+    const job = await restored(backup._id.toString(), local.id);
+
+    expect(job.status).toBe("error");
+    expect(job.error).toBe(ARCHIVE_CHANGED);
+    expect(await readFile(path.join(local.dir, "world", "level.dat"), "utf-8")).toBe("local");
+    expect(await filesIn(path.join(panelBackups, "restores"))).toEqual([]);
+    expect((await ServerModel.findById(local.id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
+
+  it("fails the copy of a node's archive that changed into a server on another node", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const onA = await serverRecord(a, { "world/level.dat": "from a" });
+    const onB = await serverRecord(b, { "world/level.dat": "b" });
+    const backup = await madeBackup(onA.id);
+    await alter(path.join(a.backups, onA.id, backup.filename));
+
+    const job = await restored(backup._id.toString(), onB.id);
+
+    expect(job.status).toBe("error");
+    expect(job.error).toBe(ARCHIVE_CHANGED);
+    expect(await readFile(path.join(onB.dir, "world", "level.dat"), "utf-8")).toBe("b");
+    await until(async () => (await filesIn(path.join(b.backups, "restores"))).length === 0);
+    expect((await ServerModel.findById(onB.id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
+
+  it("fails the copy of an archive of the panel's machine that changed into a server on a node", async () => {
+    const r = await nodeRunning();
+    const local = await serverRecord(null, { "world/level.dat": "from the panel" });
+    const onNode = await serverRecord(r, { "world/level.dat": "node" });
+    const backup = await madeBackup(local.id);
+    await alter(backup.path);
+
+    const job = await restored(backup._id.toString(), onNode.id);
+
+    expect(job.status).toBe("error");
+    expect(job.error).toBe(ARCHIVE_CHANGED);
+    expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("node");
+    await until(async () => (await filesIn(path.join(r.backups, "restores"))).length === 0);
+  }, 60_000);
+
+  it("does not restore on the node from its archive that changed there: nothing is unpacked, the server is free", async () => {
+    const r = await nodeRunning();
+    const { id, dir } = await serverRecord(r, { "world/level.dat": "made" });
+    const backup = await madeBackup(id);
+    await alter(path.join(r.backups, id, backup.filename));
+    await writeFile(path.join(dir, "world", "level.dat"), "current");
+
+    const job = await restored(backup._id.toString(), id);
+
+    expect(job.status).toBe("error");
+    expect(job.error).toBe(ARCHIVE_CHANGED);
+    expect(await readFile(path.join(dir, "world", "level.dat"), "utf-8")).toBe("current");
+    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
+
+  it("gives the server free, with nothing unpacked, when the node goes away while it checks its archive", async () => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    let entered = false;
+    const r = await nodeRunning("node-a", (host) => ({
+      ...host,
+      transfer: {
+        ...host.transfer,
+        checksumArchive: async (location: string) => {
+          entered = true;
+          await opened;
+          return host.transfer.checksumArchive(location);
+        },
+      },
+    }));
+    const { id, dir } = await serverRecord(r, { "world/level.dat": "made" });
+    const backup = await madeBackup(id);
+    await writeFile(path.join(dir, "world", "level.dat"), "current");
+    const job = await strategy.restoreBackupViaWorker(backup._id.toString(), id, ["world"], OWNER);
+    await until(() => entered);
+
+    goAway(r.nodeId);
+    const failed = await jobEnded(job._id.toString());
+    down = false;
+    open();
+
+    expect(failed.status).toBe("error");
+    // Neither a copy nor a restore was under way: nothing of either is said.
+    expect(failed.error).not.toMatch(/copied|partly restored/);
+    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeFalsy();
+    expect(await readFile(path.join(dir, "world", "level.dat"), "utf-8")).toBe("current");
+  }, 60_000);
+
+  it("ends the download of a node's archive that changed with an error, short of its last bytes", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": randomBytes(MiB).toString("base64") });
+    const backup = await madeBackup(id);
+    const file = path.join(r.backups, id, backup.filename);
+    await rm(file);
+    await writeTarGz(file, { "world/level.dat": randomBytes(MiB).toString("base64") });
+    const b = backup._id.toString();
+    session.userId = OWNER;
+    const rt = await routes();
+
+    const res = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+    expect(res.status).toBe(200);
+    const parts: Uint8Array[] = [];
+    const reader = res.body!.getReader();
+    let failed: unknown = null;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+      }
+    } catch (err) {
+      failed = err;
+    }
+
+    expect(failed).toMatchObject({ message: ARCHIVE_CHANGED });
+    expect(Buffer.concat(parts).byteLength).toBeLessThan(Number(res.headers.get("content-length")));
+  }, 60_000);
+
+  it("does not share a node's archive that changed through Paperview", async () => {
+    const r = await nodeRunning();
+    const { id } = await serverRecord(r, { "world/level.dat": randomBytes(MiB).toString("base64") });
+    const backup = await madeBackup(id);
+    await alter(path.join(r.backups, id, backup.filename));
+    const b = backup._id.toString();
+    await InstalledModuleModel.create({
+      moduleId: "paperview",
+      name: "Paperview",
+      version: "1.0.0",
+      type: "docker",
+      status: "running",
+      internalUrl: "http://paperview.test",
+      config: [{ key: "__API_KEY", value: "k" }],
+      installedBy: OWNER,
+    } as never);
+    const asked: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("http://paperview.test/")) {
+        asked.push(url);
+        return url.endsWith("/api/shares") ? Response.json({ share: { _id: "share-1", title: "t" } }) : new Response("{}");
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    session.userId = OWNER;
+    const rt = await routes();
+    let res: Response;
+    try {
+      res = await rt.share.POST(post(`/api/backups/${b}/share`), routeCtx({ backupId: b }));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: ARCHIVE_CHANGED, code: "ARCHIVE_CHANGED" });
+    expect(asked).not.toContain("http://paperview.test/api/shares");
+    expect((await BackupModel.findById(b).lean())?.shareUrl).toBeUndefined();
+  }, 60_000);
+
+  it("restores and downloads a node's backup without a checksum (made by a runner of before) as before", async () => {
+    const r = await nodeRunning();
+    const onNode = await serverRecord(r, { "world/level.dat": "from the node" });
+    const local = await serverRecord(null, { "world/level.dat": "local" });
+    const backup = await madeBackup(onNode.id);
+    await BackupModel.updateOne({ _id: backup._id }, { $unset: { sha256: 1 } });
+    const b = backup._id.toString();
+
+    const job = await restored(b, local.id);
+    expect(job.status).toBe("done");
+    expect(await readFile(path.join(local.dir, "world", "level.dat"), "utf-8")).toBe("from the node");
+
+    session.userId = OWNER;
+    const rt = await routes();
+    const res = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+    expect(res.status).toBe(200);
+    expect(sha(Buffer.from(await res.arrayBuffer()))).toBe(sha(await readFile(path.join(r.backups, onNode.id, backup.filename))));
   }, 60_000);
 });

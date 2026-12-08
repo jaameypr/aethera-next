@@ -64,6 +64,8 @@ interface ServerPlain {
   hostReachable?: boolean;
   /** The node was revoked: the server can only be deleted. */
   hostRemoved?: boolean;
+  /** The node's runner calls, but this panel does not serve it: one of the two must be updated. */
+  hostRunner?: "too-old" | "too-new" | null;
 }
 
 interface Props {
@@ -227,9 +229,18 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions,
             <ServerOff className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
             <div className="min-w-0">
               <p className="font-medium text-foreground">
-                {t("servers.hosts.unreachableTitle", { name: server.node?.name ?? "" })}
+                {t(
+                  server.hostRunner === "too-old"
+                    ? "servers.hosts.runnerTooOldTitle"
+                    : server.hostRunner === "too-new"
+                      ? "servers.hosts.runnerTooNewTitle"
+                      : "servers.hosts.unreachableTitle",
+                  { name: server.node?.name ?? "" },
+                )}
               </p>
-              <p className="text-muted-foreground">{t("servers.hosts.unreachableDesc")}</p>
+              <p className="text-muted-foreground">
+                {t(server.hostRunner ? "servers.hosts.runnerDesc" : "servers.hosts.unreachableDesc")}
+              </p>
             </div>
           </div>
         )}

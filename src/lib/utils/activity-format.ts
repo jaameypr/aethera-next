@@ -2,7 +2,7 @@ import type { TFunction } from "@/lib/i18n/index";
 import { formatBytes } from "@/lib/formatters";
 
 /** Moves and "empty this host": their details name hosts, the panel's machine as "local". */
-const MOVE_ACTIONS = new Set(["SERVER_MOVED", "SERVER_MOVE_SOURCE_DELETED", "HOST_EMPTIED"]);
+const MOVE_ACTIONS = new Set(["SERVER_MOVED", "SERVER_MOVE_SOURCE_DELETED", "SERVER_MOVE_MARKED_AGAIN", "HOST_EMPTIED"]);
 
 /** SERVER_MOVED's `result`, when it is not "moved": the label that says what happened instead. */
 const MOVE_RESULTS: Record<string, string> = {
@@ -44,9 +44,15 @@ export function formatActivityLabel(
     skipped: String(details.skipped ?? 0),
   };
   // A move that failed, went back to the state before it, or was given up says so.
-  const key =
+  let key =
     action === "SERVER_MOVED" && typeof details.result === "string" && Object.hasOwn(MOVE_RESULTS, details.result)
       ? MOVE_RESULTS[details.result]
       : action;
+  // A runner's update that failed, or one done by hand on the node.
+  if (action === "NODE_UPDATED") {
+    if (details.result === "failed") key = "NODE_UPDATED_FAILED";
+    else if (details.byHand === true) key = "NODE_UPDATED_BY_HAND";
+    if (!vars.from) vars.from = "?";
+  }
   return t(`activity.actions.${key}`, vars);
 }

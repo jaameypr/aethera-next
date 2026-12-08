@@ -10,15 +10,15 @@ import {
   type ContainerConfig,
   type ContainerMetrics as LibraryMetrics,
 } from "@pruefertit/docker-orchestrator";
-import { lstat } from "node:fs/promises";
 import { CONTAINER_PREFIX_MC } from "../container-spec";
 import { followContainerLog } from "./log-follow";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import type { DockerClient } from "./docker-client";
-import { setAsideByMove } from "./move-marker";
+import { hardenedSecurity, serverHardening } from "./hardening";
+import { refuseNewServerFolder } from "./new-folder-guard";
 import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
-import { HostError, isContainerNotFound } from "../errors";
+import { isContainerNotFound } from "../errors";
 import { assertServerRef } from "../paths";
 import type {
   ContainerMetrics,
@@ -77,12 +77,14 @@ export function serverContainerName(server: ServerRef): string {
  * asked for, under the server's name, with the server's own folder as its
  * only mount and the labels that say whose container it is. A spec cannot
  * ask for another mount, for privileges or for the host's network: those
- * fields are not taken over.
+ * fields are not taken over. Hardened (AETHERA_SERVER_HARDENING, see
+ * hardening.ts), the host also drops capabilities and new privileges.
  */
 export function containerConfig(
   server: ServerRef,
   spec: ContainerSpec,
   serverDir: string,
+  options: { hardened?: boolean } = {},
 ): ContainerConfig {
   const config: Record<string, unknown> = { ...toContainerSpec(spec) };
 
@@ -94,31 +96,8 @@ export function containerConfig(
     "aethera.identifier": server.identifier,
     "aethera.project": server.projectKey,
   };
+  if (options.hardened) config.security = hardenedSecurity();
   return config as unknown as ContainerConfig;
-}
-
-/**
- * Refuses to start a server that has no folder here while a move set its
- * files aside here (".aethera-left-<move id>", marked for the server): the
- * start would make an empty folder, a new world over the one set aside.
- */
-async function refuseOverSetAside(deps: LocalHostDeps, server: ServerRef): Promise<void> {
-  const dir = await deps.storage.resolveServerDataPath(
-    server.projectKey,
-    server.identifier,
-    olderFolderCheck(deps, server),
-  );
-  const there = await lstat(dir).then(
-    () => true,
-    (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT" || err.code === "ENOTDIR") return false;
-      throw err;
-    },
-  );
-  if (there) return;
-  if (await setAsideByMove(deps.storage.getDataDir(), server)) {
-    throw new HostError("REFUSED", "The server's files were set aside by a move; confirm the move or go back first");
-  }
 }
 
 function toMetrics(metrics: LibraryMetrics): ContainerMetrics {
@@ -146,7 +125,7 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
     async deploy(server, spec) {
       assertServerRef(server);
       // Before anything makes the server's folder.
-      await refuseOverSetAside(deps, server);
+      await refuseNewServerFolder(deps, server);
 
       const orch = await orchestrator();
       const serverDir = deps.storage.getServerDataPath(server.projectKey, server.identifier);
@@ -156,7 +135,7 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
         olderFolderCheck(deps, server),
       );
 
-      const config = containerConfig(server, spec, serverDir);
+      const config = containerConfig(server, spec, serverDir, { hardened: serverHardening() });
       const deployed = (result: { containerId: string; status: string }) => ({
         containerId: result.containerId,
         status: result.status,

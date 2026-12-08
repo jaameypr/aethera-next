@@ -115,6 +115,63 @@ describe("sseResponse", () => {
     channel.close();
   });
 
+  it("keeps every event, in order, for a client that reads late but keeps up", async () => {
+    const { response, channel } = await open(new AbortController().signal);
+    const cleanup = vi.fn();
+    channel.onClose(cleanup);
+
+    // About 500 KiB sent before the client reads anything.
+    const filler = "x".repeat(10 * 1024);
+    for (let i = 0; i < 50; i++) channel.send("line", { i, filler });
+
+    const first = await readAvailable(response);
+    const seen = [...first.matchAll(/"i":(\d+)/g)].map((m) => Number(m[1]));
+    expect(seen).toEqual(Array.from({ length: 50 }, (_, i) => i));
+    expect(channel.closed).toBe(false);
+    expect(cleanup).not.toHaveBeenCalled();
+
+    // What was held back while the client was slow is gone; new events flow.
+    channel.send("line", { i: 50 });
+    expect(await readAvailable(response)).toContain('"i":50');
+    channel.close();
+  });
+
+  it("ends the stream and runs cleanup when the client reads too slowly", async () => {
+    // A browser tab that stops reading used to make the panel hold every
+    // event for it, without a limit.
+    const { response, channel } = await open(new AbortController().signal);
+    const cleanup = vi.fn();
+    channel.onClose(cleanup);
+
+    // About 2 MiB, nothing read.
+    const filler = "x".repeat(64 * 1024);
+    for (let i = 0; i < 32; i++) channel.send("line", { i, filler });
+
+    expect(channel.closed).toBe(true);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+
+    const text = await readAvailable(response);
+    expect(text.endsWith('event: end\ndata: {"reason":"The client reads too slowly"}\n\n')).toBe(true);
+    // The panel did not keep the whole 2 MiB for this client.
+    expect(text.length).toBeLessThan(1024 * 1024);
+    // Sending after the end is ignored.
+    channel.send("line", { late: true });
+    expect(await readAvailable(response)).toBe("");
+  });
+
+  it("still delivers what it held back when the route ends the stream", async () => {
+    const { response, channel } = await open(new AbortController().signal);
+
+    const filler = "x".repeat(64 * 1024);
+    for (let i = 0; i < 4; i++) channel.send("line", { i, filler });
+    channel.send("end", { reason: "no container" });
+    channel.close();
+
+    const text = await readAvailable(response);
+    expect([...text.matchAll(/"i":(\d+)/g)].map((m) => Number(m[1]))).toEqual([0, 1, 2, 3]);
+    expect(text.endsWith('event: end\ndata: {"reason":"no container"}\n\n')).toBe(true);
+  });
+
   it("ends the stream with a reason when setup fails", async () => {
     const response = sseResponse(new AbortController().signal, async () => {
       throw new Error("docker unreachable");

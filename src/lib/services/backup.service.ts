@@ -31,7 +31,16 @@ import { isOnline } from "@/lib/nodes/presence";
 import { isRemovedNode } from "@/lib/nodes/node.service";
 import { archivePurpose } from "@/lib/nodes/remote-host";
 import { assertTransferRoom } from "@/lib/nodes/transfer";
-import { copyForRestore, holdRestoreCopy, needsCopy, restoreSource } from "@/lib/services/backup-copy";
+import {
+  assertArchiveUnchanged,
+  assertRestorable,
+  checkedArchive,
+  checksumOf,
+  copyForRestore,
+  holdRestoreCopy,
+  needsCopy,
+  restoreSource,
+} from "@/lib/services/backup-copy";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 import { assertBackupNotMoving } from "@/lib/services/server-move-gate";
 
@@ -100,7 +109,9 @@ function backupFilename(name: string): string {
 /**
  * Restores a backup into a server, on the server's host: from the archive
  * there, or from a copy of one kept on another host (made first, removed
- * after). Nothing starts the server until the restore has ended.
+ * after). Nothing starts the server until the restore has ended. Nothing is
+ * unpacked from an archive that is not the one that was made, or of a backup
+ * that was not completed (backup-copy).
  */
 async function restoreInto(
   backup: IBackup,
@@ -108,6 +119,7 @@ async function restoreInto(
   components?: BackupComponent[],
   userId?: string,
 ): Promise<IServer> {
+  assertRestorable(backup);
   const found = await ServerModel.findById(serverId).select("host").lean();
   if (!found) throw new Error("Server not found");
   assertHostReachable(found);
@@ -116,7 +128,7 @@ async function restoreInto(
   // A user copies one backup at a time (backup-copy).
   const copyDone = needsCopy(source, found) && userId ? holdRestoreCopy(userId) : () => {};
   try {
-    return await restoreClaimed(source, serverId, components);
+    return await restoreClaimed(source, serverId, components, backup.sha256);
   } finally {
     copyDone();
   }
@@ -126,6 +138,7 @@ async function restoreClaimed(
   source: ReturnType<typeof restoreSource>,
   serverId: string,
   components?: BackupComponent[],
+  sha256?: string,
 ): Promise<IServer> {
   const server = await claimRestore(serverId);
   // Whether the restore was sent to the server's host: from then on, it may write into its folder.
@@ -133,7 +146,8 @@ async function restoreClaimed(
   try {
     const host = hostFor(server);
     if (needsCopy(source, server)) {
-      const copy = await copyForRestore(source, server.host);
+      // The copy checks the bytes as they pass.
+      const copy = await copyForRestore(source, server.host, undefined, sha256);
       try {
         sent = true;
         await host.backups.restore(serverRef(server), copy.location, components);
@@ -141,6 +155,7 @@ async function restoreClaimed(
         await copy.remove();
       }
     } else {
+      await assertArchiveUnchanged(source, sha256);
       sent = true;
       await host.backups.restore(serverRef(server), source.location, components);
     }
@@ -184,6 +199,7 @@ export async function createBackup(
   if (archive.location !== `${serverId}/${filename}`) {
     throw new Error("The host reported another archive than it was asked for");
   }
+  const sha256 = await checksumOf({ ...(server.host ? { host: server.host } : {}), location: archive.location });
 
   const backup = await BackupModel.create({
     serverId: server._id,
@@ -191,6 +207,7 @@ export async function createBackup(
     filename,
     path: recordPath(server.host, archive.location),
     size: archive.size,
+    ...(sha256 ? { sha256 } : {}),
     components,
     status: "completed",
     strategy: "sync",
@@ -356,6 +373,7 @@ export async function importBackup(
   const filename = sanitizeBackupFilename(requestedFilename);
 
   const imported = await getLocalHost().backups.importArchive(staged, filename);
+  const sha256 = await checksumOf({ location: imported.location });
 
   const backup = await BackupModel.create({
     serverId: new mongoose.Types.ObjectId("000000000000000000000000"),
@@ -363,6 +381,7 @@ export async function importBackup(
     filename: imported.storedFilename,
     path: localBackupPath(imported.location),
     size: imported.size,
+    ...(sha256 ? { sha256 } : {}),
     components: imported.components,
     status: "completed",
     strategy: "import",
@@ -407,14 +426,18 @@ export async function checkBackupDownload(backupId: string, userId: string): Pro
   if (place.host) assertTransferRoom(place.host, archivePurpose(place.location, { userId }, "download"));
 }
 
-/** A backup's archive to download, from the first place the panel can read it. */
+/**
+ * A backup's archive to download, from the first place the panel can read
+ * it. Its bytes are checked as they stream: an archive that is not the one
+ * that was made ends with an error, never as a whole download (backup-copy).
+ */
 export async function openBackupDownload(
   backupId: string,
   userId: string,
 ): Promise<{ stream: ReadableStream<Uint8Array>; size: number; filename: string }> {
   const { backup, place } = await downloadable(backupId);
   const opened = await hostFor(place).backups.open(place.location, { userId });
-  return { ...opened, filename: backup.filename };
+  return { stream: checkedArchive(opened.stream, backup.sha256), size: opened.size, filename: backup.filename };
 }
 
 export async function publishBackup(

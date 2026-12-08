@@ -8,6 +8,7 @@ import {
   sendConsoleCommand,
 } from "@/lib/services/server.service";
 import { assertServerPermission } from "@/lib/services/server-access";
+import { MaintenanceError, assertNotInMaintenance } from "@/lib/services/maintenance";
 import { HttpError, badRequest, forbidden, notFound } from "@/lib/api/errors";
 import { resolveLocale } from "@/lib/i18n/index";
 import {
@@ -35,10 +36,20 @@ import {
  * something: a plan of someone who may no longer restart the server is void,
  * and a message of their own is only said in the game while they may use the
  * server's console.
+ *
+ * Nothing changes while the panel is in maintenance, a restart neither. A
+ * plan whose time comes then is kept and looked at again every minute; once
+ * maintenance is over it is carried out if its time passed at most a few
+ * minutes ago, and dropped otherwise.
  */
 
-/** After a panel restart, a plan this far past its time is still carried out. */
+/**
+ * After a panel restart, or after maintenance, a plan this far past its time
+ * is still carried out.
+ */
 const OVERDUE_GRACE_MS = 5 * 60 * 1000;
+/** While the panel is in maintenance, a plan whose time came is looked at again this often. */
+const MAINTENANCE_RECHECK_MS = 60 * 1000;
 /** A time given by the clock must lie at least this far ahead. */
 const MIN_AHEAD_MS = 5_000;
 
@@ -259,13 +270,75 @@ export async function cancelScheduledRestart(serverId: string): Promise<void> {
 // Carrying it out
 // ---------------------------------------------------------------------------
 
+/** Whether the panel refuses changes now: in maintenance, or not knowing whether it is. */
+function inMaintenance(): boolean {
+  try {
+    assertNotInMaintenance();
+    return false;
+  } catch (err) {
+    if (err instanceof MaintenanceError) return true;
+    throw err;
+  }
+}
+
+/** Looks at the plan for `at` again in a minute, as maintenance holds it back. */
+function lookAgainLater(serverId: string, at: Date): void {
+  const timer = setTimeout(() => void carryOut(serverId, at, true), MAINTENANCE_RECHECK_MS);
+  timer.unref?.();
+  // With the plan's own timers: cancelling or replacing the plan stops it.
+  timersByServer.set(serverId, [...(timersByServer.get(serverId) ?? []), timer]);
+}
+
 /**
- * Restarts the server if it still has a restart planned for exactly `at`.
- * Called by the plan's timer. Never throws.
+ * Restarts the server if it still has a restart planned for exactly `at`,
+ * or, during maintenance, waits for its end. Called by the plan's timer.
+ * Never throws.
  */
 export async function runScheduledRestart(serverId: string, at: Date): Promise<void> {
+  await carryOut(serverId, at, false);
+}
+
+/** `waited`: the plan's time came during maintenance, and this is a later look. */
+async function carryOut(serverId: string, at: Date, waited: boolean): Promise<void> {
   try {
+    if (inMaintenance()) {
+      // The plan stays on record; whether it is still wanted is decided once
+      // maintenance is over. A plan cancelled or replaced meanwhile is not
+      // looked at again (when the database cannot be asked, it is).
+      const planned = await connectDB()
+        .then(() => ServerModel.exists({ _id: serverId, "scheduledRestart.at": at }))
+        .then(Boolean, () => true);
+      if (!planned) return;
+      if (!waited) {
+        console.info(
+          `[scheduled-restart] The panel is in maintenance: the restart of ${serverId} planned for ${at.toISOString()} waits until it ends`,
+        );
+      }
+      lookAgainLater(serverId, at);
+      return;
+    }
+
     await connectDB();
+
+    if (waited && Date.now() > at.getTime() + OVERDUE_GRACE_MS) {
+      // Maintenance lasted past the plan's time. A restart out of the blue,
+      // long after the time the players were told, is not what was planned.
+      const before = await ServerModel.findOneAndUpdate(
+        { _id: serverId, "scheduledRestart.at": at },
+        { $unset: { scheduledRestart: 1 } },
+        { returnDocument: "before" },
+      )
+        .select("scheduledRestart")
+        .lean<IServer>();
+      const plan = before?.scheduledRestart;
+      if (!plan) return;
+      disarm(serverId);
+      console.info(
+        `[scheduled-restart] Dropped the restart of ${serverId} planned for ${at.toISOString()}: its time passed while the panel was in maintenance`,
+      );
+      if (plan.announce) await say(serverId, cancellationText(plan.locale ?? "en"));
+      return;
+    }
 
     // Taking the plan off the record is what entitles to carry it out: it
     // can be done once, and not for a plan that was replaced or cancelled.

@@ -89,6 +89,11 @@ Pack-driven servers resolve Minecraft version, loader, and loader version automa
 - **API key provisioning** — modules that declare `auth.strategy: api_key` receive an auto-generated key in their config
 - **Paperview** — built-in integration for the Paperview file viewer module
 
+### 🌐 Nodes
+- Run servers on other Linux machines through a small runner, added with one command (see [Nodes](#nodes-servers-on-other-machines))
+- Move a server, or empty a whole host, with its backups; checked before the switch, the old copy kept until you confirm
+- Update runners from the panel, remove nodes cleanly, and move the panel itself to another machine
+
 ### 🛡️ Admin Panel
 - **User management** — create, enable/disable, and manage users
 - **Role management** — define custom roles with granular permission sets
@@ -190,22 +195,57 @@ On first run, the setup wizard will guide you through creating the admin account
 | Variable | Description |
 |----------|-------------|
 | `MONGO_PASS` | MongoDB root password |
+| `APP_PUBLIC_URL` | *(Optional)* The panel's public address. Nodes need it, as an `https://` address: their runners talk to the panel there |
 | `JWT_SECRET` | Secret used to sign all JWTs. It also seals the panel's key that nodes pin (Admin → Nodes): keep it when the panel moves, since with another one no node can connect |
 | `AETHERA_DATA_DIR` | Host path for server data volumes |
 | `AETHERA_BACKUP_DIR` | Host path for backup storage |
 | `AETHERA_MAX_UPLOAD_BYTES` | *(Optional)* Most one chunked upload (backup import, modpack) may hold, in bytes (default: 20 GiB). Uploads not finished within a day are removed. |
 | `AETHERA_MINECRAFT_IMAGE` | Docker image for Minecraft servers (default: `itzg/minecraft-server`). A claimed blueprint gets it too, if it is allowed |
 | `AETHERA_ALLOWED_IMAGES` | *(Optional)* Images a new server, or a server's new image, may use besides `itzg/minecraft-server`: comma-separated repositories in lowercase, any tag or digest (e.g. `ghcr.io/me/mc`). Any other image is refused; existing servers keep theirs. A node checks its own list, given at install with `--allowed-images` |
+| `AETHERA_SERVER_HARDENING` | *(Optional, experimental, default off)* `true` or `1`: a server's container is created with `no-new-privileges` and only the capabilities the itzg image needs (CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL; all others dropped). Applies to containers created while it is on; an existing server gets it when its container is next made anew (for example after a change of its settings). A node reads its own, set with the install command's `--server-hardening`. Do not use it with the image's autopause (`ENABLE_AUTOPAUSE` in a server's environment): its knockd needs privileges this takes away, and the server then never pauses |
 | `DISCORD_BOT_TOKEN` | *(Optional)* Enable Discord integration |
 | `CURSEFORGE_API_KEY` | *(Optional)* Enable CurseForge pack support |
 | `MODULE_REGISTRY_URL` | *(Optional)* Hub base URL for the module registry (panel appends `/{version}`). Legacy Paperview `/shares/{id}` URLs still work. |
 
 See `.env.example` for the full list.
 
+### Nodes: servers on other machines
+
+A node is another Linux machine with Docker whose servers the panel runs through a small program on it, the runner (`aethera-runner`). Servers keep running when the panel is down; the panel talks to a runner only over https. A machine without nodes works exactly as before.
+
+**Adding a node.** The panel needs an https address first (`APP_PUBLIC_URL`). Then **Admin → Nodes → Add node**: give it a name, and run the command the page shows on the new machine, as root. The command holds a token that works once and for 15 minutes. It installs Docker if it is missing (it asks first), starts the runner with no published port, and the node comes online on the page. The runner gets the machine's Docker socket, which is root on that machine: use a machine meant only for Aethera servers. Options of the install command: `--data-dir`, `--backup-dir`, `--allowed-images` (images its servers may run besides `itzg/minecraft-server`), `--server-hardening` (see `AETHERA_SERVER_HARDENING`; experimental).
+
+**Moving a server.** On the server's page, **Move to another host → Move to…**. A running server is stopped, copied with its backups, checked against the source, and started on the new host; it is down only while it is copied. If anything fails, it stays on (or goes back to) its source, running again if it ran before. The copy on the old host stays until you **Confirm move** at the top of the server's page.
+
+**Emptying a host.** **Admin → Nodes → Empty this host** moves the servers of a node, or of this machine, one after another to the hosts you choose, and ends with one confirmation for all of them. A server that fails or is skipped does not stop the run.
+
+**Updating runners.** Runner and panel carry the same version. The panel serves runners of its own version and the release before it; any other runner stays connected, its servers keep running, and it is shown as "Update needed" (or "Newer than this panel": then update the panel). Always update the panel first, then the runners: **Admin → Nodes → Update** on a node, or **Update all runners**. The runner pulls the panel's runner image by its digest and replaces its own container through a short-lived helper; no server stops, and if the new runner does not reach the panel, the old one runs again and the page says why. A runner is updated only while no backup, restore, move or run of "empty this host" touches its node: replacing it would cut them off. **Update all runners** leaves such nodes out and says why. By hand on the node, as root: the install command with `--update` instead of `--token` (`curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --update`). The panel never takes a runner back to an older version, nor to another build of the version it has; that is done by hand, if at all. If an update was cut off half-way and the node shows a stopped container `aethera-runner-old` (or none named `aethera-runner`), run that `--update` command on the node: it finds the runner under either name and puts it right.
+
+**Removing a node.** **Admin → Nodes → Remove**. While servers or backups are on the node, move them first (Empty this host), or tick "leave their data on that machine": they then stay in the panel, marked as on a removed node, and can only be deleted. The node's key is revoked, and the page shows two commands to run on the machine as root: `--uninstall` removes the runner, its key and its servers' containers (their files and backups stay), `--uninstall --purge` also deletes the data and backup folders the runner was given. Both ask before they remove anything (`--yes` skips the question). **Revoke** alone cuts a node off at once and for good, without removing it from the list.
+
+### Upgrading to 1.3.0
+
+1.3.0 brings nodes; they are optional. An installation without them keeps working as before, with these changes:
+
+- **Allowed images.** A new server, or a server's new image, must be `itzg/minecraft-server` (any tag) or a repository listed in `AETHERA_ALLOWED_IMAGES`. Existing servers keep the image they have.
+- **Folders of deleted servers.** A new server never starts in a folder a deleted server left behind: that folder is moved aside to `.orphaned-<folder>-<time>` in the data directory and logged. Nothing is deleted.
+- **Folders of the older naming.** A server that still uses a folder named only after its identifier, where another server could claim that folder too, is not started: the message says to rename the folder to `<project>-<identifier>` if it is this server's, or to make an empty folder of that name if not. Before, it would have started with a new, empty world.
+- **Backups.** Backups can be downloaded from the server's backup tab. Backups made from now on carry a checksum that every copy and restore checks; older backups have none and work as before. Backups that 1.2 and earlier made without the async-backups module were never marked finished (they showed as in progress, or as failed after a restart): at the first start of 1.3.0 each one whose job ended and whose archive is in the backup folder is marked completed, so it can be restored and downloaded again. A backup that was not completed is no longer restored, not even through the API. A backup whose recorded file lies outside the backup folder (because the folder was moved) can no longer be restored, downloaded or shared: its record and file are kept, and the panel lists such backups in its log at start.
+- **Server hardening** (`AETHERA_SERVER_HARDENING`) is new and off by default: containers are created as before.
+- **Maintenance.** While the panel is being moved to another machine (Admin → System → Move this panel), it is in maintenance: pages can be read, nothing can be changed, and planned restarts wait (one that ends up more than five minutes behind its time is dropped, with a line in the log).
+- **Database.** The changes to the database are made at startup. A problem with one is logged and left as it is; it never stops the panel from starting. From 1.3.0 the database keeps one folder name per host: servers that already share one from before are named in the log and listed on Admin → System, nothing is renamed, and once all but one of them are moved or deleted the name is kept unique from the next start.
+
+To update:
+
+1. Update the panel as before: the self-update, or by hand. By hand, first set `AETHERA_TAG=1.3.0` in `.env` (the installer pins the tag there; without the change `pull` fetches the old version again), then `docker compose -f docker-compose.prod.yml pull` and `docker compose -f docker-compose.prod.yml up -d`.
+2. Before the first node is added: the runner image `ghcr.io/jaameypr/aethera-runner` must be public, since a node pulls it without logging in.
+3. If you ran nodes on a pre-release build, their runners are older than the protocol of 1.3.0 and are shown as "Update needed". They cannot update themselves yet: run the `--update` command the page shows on each node, once. From 1.3.0 on, **Update all runners** does it from the panel.
+4. Always the panel first, then the runners. A runner newer than its panel waits (its log says "Update the panel first") until the panel is updated.
+
 ### Moving the panel to another machine
 
 1. **Admin → System → Move this panel**: choose whether the address stays (a Cloudflare tunnel) or changes, and how the servers of this machine travel (on nodes already, or packed with `--include-local-servers`). Preparing puts the panel in maintenance: nothing can be changed, nodes stay connected and learn a new address, servers on nodes keep running.
-2. On the old machine, run the export command that page shows (`sudo bash aethera-migrate.sh export`, as root). It first checks that everything can travel and that the disk has room; only then does it stop the panel, its database, modules and tunnel, and write one bundle encrypted with a passphrase it asks for (never an argument). Nothing is deleted. If it fails after the stop, it says how to go back.
+2. On the old machine, run the export command that page shows (`sudo bash aethera-migrate.sh export`, as root). It first checks that everything can travel and that the disk has room; only then does it stop the panel, its database, modules and tunnel, and write one bundle encrypted with a passphrase it asks for (never an argument). Press Enter at that prompt, or add `--generate-passphrase`, to have a strong one made: it is shown once, on the terminal only, and the export goes on only after you say you wrote it down. Nothing is deleted. If it fails after the stop, it says how to go back.
 3. Copy the bundle to the new machine yourself, into a folder only root can write (for example `/root`), then run the restore command the page showed (`sudo AETHERA_REF=<version> bash install.sh --restore <bundle>`). It runs only the `aethera-migrate.sh` that wrote the bundle, refuses a changed bundle, a wrong passphrase and a bundle it cannot run, proves the database is the bundle's before the panel starts, writes a new address into `.env`, and starts the panel in maintenance. The report on the same page compares everything with the bundle; an admin ends maintenance there.
 4. Nodes move over by themselves once the old panel stops answering, and refuse the old panel from then on. Afterwards, wipe the old machine's data or keep it switched off, and rotate the tunnel token (the bundle holds it).
 5. To go back instead: stop the whole new installation, its tunnel included, then run `sudo bash aethera-migrate.sh resume` on the old machine. Changes made on the new panel are not on the old one.
@@ -230,3 +270,11 @@ npm run dev       # start dev server at http://localhost:3000
 npm run build     # production build
 npm test          # run Vitest test suite
 ```
+
+### Updating the pinned base image and actions
+
+The images and workflows are built from pinned inputs: `node:20-slim` by its digest in `Dockerfile` and `Dockerfile.runner`, and every GitHub Action by its commit (`uses: owner/action@<sha> # vX.Y.Z`). A tag can be moved to other content; a digest or a commit cannot. `src/__tests__/build/pinned.test.ts` fails for anything unpinned.
+
+- **Base image:** run `docker buildx imagetools inspect node:20-slim` and take the `Digest:` at the top (the multi-platform index, not one platform's manifest). Put it into every `FROM` of both Dockerfiles; all of them carry the same one.
+- **An action:** pick the release (e.g. `v4.5.0`) and run `gh api repos/<owner>/<action>/git/ref/tags/<tag> --jq '.object.type + " " + .object.sha'`. If the type is `tag` (an annotated tag), resolve it to its commit with `gh api repos/<owner>/<action>/git/tags/<sha> --jq .object.sha`. Write `uses: <owner>/<action>@<commit> # <tag>` on every line that uses it, in both workflows.
+- Run `npx vitest run src/__tests__/build/pinned.test.ts src/__tests__/nodes/workflows.test.ts`, then let CI build both images.

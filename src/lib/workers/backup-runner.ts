@@ -8,9 +8,18 @@ import { logAction } from "@/lib/services/project.service";
 import { ServerModel } from "@/lib/db/models/server";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
-import { hostFor, isLocalHost, LOCAL_HOST_ID, localBackupPath, recordPath, type BackupPlace } from "@/lib/hosts";
+import {
+  hostFor,
+  isLocalHost,
+  LOCAL_HOST_ID,
+  localBackupPath,
+  placeLocation,
+  recordPath,
+  type BackupPlace,
+} from "@/lib/hosts";
 import { HostError } from "@/host/errors";
-import { copyForRestore } from "@/lib/services/backup-copy";
+import { assertArchiveUnchanged, checksumOf, copyForRestore } from "@/lib/services/backup-copy";
+import { isSha256Hex } from "@/lib/utils/backup-checksum";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 import {
   assertContainerStopped,
@@ -87,6 +96,12 @@ export async function dispatchBackupJob(
 export interface JobOptions {
   /** Called once a restore's copy has ended (copied or not), or the job without one. */
   copyDone?: () => void;
+  /**
+   * For a restore: the checksum the backup's record keeps. The archive is
+   * checked against it before anything is unpacked (a copy as it is made).
+   * None for a record of before: nothing is checked.
+   */
+  sha256?: string;
 }
 
 async function runJob(
@@ -147,8 +162,11 @@ async function runJobOnce(
       // The first half of the way is the copy, the second the restore.
       let copy;
       try {
-        copy = await copyForRestore(from as BackupPlace, targetId, (percent) =>
-          progress({ percent: Math.floor(percent / 2), message: COPYING }),
+        copy = await copyForRestore(
+          from as BackupPlace,
+          targetId,
+          (percent) => progress({ percent: Math.floor(percent / 2), message: COPYING }),
+          options.sha256,
         );
       } finally {
         options.copyDone?.();
@@ -162,6 +180,14 @@ async function runJobOnce(
         await copy.remove();
       }
     } else {
+      if (type === "backup:restore") {
+        // The archive on the server's host, as that host hashes it: nothing
+        // is unpacked from one that is not the one that was made.
+        await assertArchiveUnchanged(
+          { ...(targetId ? { host: targetId } : {}), location: String(fields.location) },
+          options.sha256,
+        );
+      }
       restoreSent = type === "backup:restore";
       result = await host.backups.runJob({ type, ...fields } as BackupJob, { onProgress: progress });
     }
@@ -174,7 +200,8 @@ async function runJobOnce(
       // The restore may go on there, and the node holds the server back
       // until it has ended; so does the panel (backup-settle gives it free).
       leftToNode = restoreSent;
-      failure = restoreSent ? NODE_AWAY_RESTORING : NODE_AWAY_COPYING;
+      if (restoreSent) failure = NODE_AWAY_RESTORING;
+      else if (workerPayload.from) failure = NODE_AWAY_COPYING;
     }
     console.error(`[backup-runner] Job ${jobId} failed:`, failure);
     if (type === "backup:create" && !(await removePartialArchive(workerPayload)) && onNode) {
@@ -266,12 +293,19 @@ async function recordResult(jobId: string, type: AsyncJobType, result: BackupJob
     // Only the record this job was made for, on the host it ran on.
     const written = await BackupModel.updateOne(
       { _id: backupId, jobId, host: hostId ?? null },
-      { status: "completed", path: recordPath(hostId, result.location), size: sizeOf(result.size) },
+      {
+        status: "completed",
+        path: recordPath(hostId, result.location),
+        size: sizeOf(result.size),
+        // As the host hashed the archive while it wrote it; a host of before says none.
+        ...(isSha256Hex(result.sha256) ? { sha256: result.sha256 } : {}),
+      },
     );
     if (written.matchedCount !== 1) throw new Error("The backup this job was making is gone");
     jobResult = { backupId };
   } else if (result.type === "backup:import") {
     const storedFilename = sanitizeBackupFilename(result.storedFilename);
+    const sha256 = await checksumOf({ location: result.location });
     const backup = await BackupModel.create({
       serverId: new mongoose.Types.ObjectId("000000000000000000000000"),
       name: storedFilename.replace(/\.(tar\.gz|tgz|zip)$/i, ""),
@@ -279,6 +313,7 @@ async function recordResult(jobId: string, type: AsyncJobType, result: BackupJob
       path: localBackupPath(result.location),
       size: sizeOf(result.size),
       components: COMPONENTS.filter((c) => result.components?.includes(c)),
+      ...(sha256 ? { sha256 } : {}),
       status: "completed",
       strategy: "import",
       createdBy: new mongoose.Types.ObjectId(String(meta.actorId)),
@@ -403,9 +438,102 @@ export async function finalizeJob(jobId: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 const RESTARTED = "Server restarted while backup was in progress";
+const NEVER_STARTED = "The panel restarted before the job started. Nothing was done.";
+
+/**
+ * When this process started. A job is started by the process that made it,
+ * right after it was made; one made before was made by a panel that is gone.
+ */
+function processStart(): Date {
+  return new Date(Date.now() - process.uptime() * 1000);
+}
+
+/**
+ * Up to v1.2.0 the dispatch replaced a job's payload, so the worker never
+ * found the backup it was making: its job ended "done" with the archive
+ * whole, but the record stayed "in progress" (size 0), and a restart marked
+ * it failed (RESTARTED). Such a record on this machine is completed here when
+ * its job is a create that is done and its archive is there in the backup
+ * folder, not empty. No checksum is made for it (an archive can be gigabytes): it
+ * is a backup of before, which has none. Anything else is left as it is.
+ */
+async function repairBackupsLeftUnfinished(): Promise<void> {
+  const records = await BackupModel.find({
+    strategy: "sync",
+    host: { $in: [null, LOCAL_HOST_ID] },
+    jobId: { $type: "string" },
+    $or: [{ status: "in_progress" }, { status: "failed", errorMessage: RESTARTED }],
+  })
+    .select("_id status path jobId")
+    .lean<{ _id: mongoose.Types.ObjectId; status: string; path: string; jobId: string }[]>();
+  let repaired = 0;
+  for (const backup of records) {
+    try {
+      if (await repairBackupLeftUnfinished(backup)) repaired++;
+    } catch (err) {
+      console.error(`[backup-runner] Could not look at backup ${backup._id} that may be left unfinished:`, err);
+    }
+  }
+  if (repaired > 0) {
+    console.warn(`[backup-runner] Repaired ${repaired} backup(s) that v1.2 and earlier left unfinished`);
+  }
+}
+
+async function repairBackupLeftUnfinished(backup: {
+  _id: mongoose.Types.ObjectId;
+  status: string;
+  path: string;
+  jobId: string;
+}): Promise<boolean> {
+  // The link is the record's jobId: the job's payload names no backup.
+  if (!/^[0-9a-f]{24}$/i.test(backup.jobId)) return false;
+  const job = await AsyncJobModel.findById(backup.jobId).select("type status").lean();
+  if (job?.type !== "backup:create" || job.status !== "done") return false;
+  let location: string;
+  try {
+    location = placeLocation(LOCAL_HOST_ID, backup.path);
+  } catch {
+    // Not in the backup folder: nothing reads it, and it stays as it is.
+    return false;
+  }
+  // Asked of the host the archive is on, as every other reader does.
+  const size = await hostFor({ host: LOCAL_HOST_ID }).backups.size(location);
+  if (size === null || size <= 0) return false;
+  // Only while the record is as it was read.
+  const done = await BackupModel.updateOne(
+    {
+      _id: backup._id,
+      status: backup.status,
+      path: backup.path,
+      ...(backup.status === "failed" ? { errorMessage: RESTARTED } : {}),
+    },
+    { $set: { status: "completed", size }, $unset: { errorMessage: 1 } },
+  );
+  return done.modifiedCount === 1;
+}
 
 export async function resetStuckJobs(): Promise<void> {
   await connectDB();
+
+  // Before anything below marks a backup failed. Never in the way of the rest.
+  try {
+    await repairBackupsLeftUnfinished();
+  } catch (err) {
+    console.error("[backup-runner] Repairing backups left unfinished failed:", err);
+  }
+
+  // A job that waited to be started when the panel stopped: nobody starts it
+  // any more, and left "pending" it would hold every update back (it counts
+  // as work in flight). Not one made since this process started: that one is
+  // this panel's own. What it held is given back below (a restore's claim on
+  // its server, a backup's record and save-off mark).
+  const waiting = await AsyncJobModel.updateMany(
+    { status: "pending", createdAt: { $lt: processStart() } },
+    { status: "error", error: NEVER_STARTED },
+  );
+  if (waiting.modifiedCount > 0) {
+    console.warn(`[backup-runner] ${waiting.modifiedCount} job(s) were never started; set to error status`);
+  }
 
   // No restore of the process before is under way any more on this
   // machine; one on a node may be, and its server stays held back.

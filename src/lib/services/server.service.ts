@@ -46,7 +46,9 @@ import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-c
 import { PORT_IN_USE_STATUS, saysPortInUse } from "@/host/rules/ports";
 import {
   assertServerNamesFree,
+  folderKeyOf,
   IDENTIFIER_TAKEN,
+  isFolderKeyTaken,
   normaliseIdentifier,
   withServerNamesLock,
 } from "@/lib/services/server-folders.service";
@@ -276,6 +278,8 @@ export async function createServer(
       created = await ServerModel.create({
         ...named,
         projectKey,
+        // The database refuses a second server with this folder on the host.
+        folderKey: folderKeyOf({ projectKey, identifier: named.identifier, host }),
         // The wizard's values go into server.properties at the first start,
         // also over a file that a restore puts there before it.
         seedProperties: true,
@@ -285,6 +289,16 @@ export async function createServer(
         access: [],
       });
     } catch (err) {
+      // Another server of the host has the folder, created where the check
+      // above could not see it.
+      if (isFolderKeyTaken(err)) {
+        throw new HttpError(
+          409,
+          `The identifier "${named.identifier}" cannot be used in this project: ` +
+            "another server of the host has a folder of that name",
+          IDENTIFIER_TAKEN,
+        );
+      }
       // Two creates with the same identifier in one project at once.
       if ((err as { code?: number }).code === 11000) {
         throw new HttpError(

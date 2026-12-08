@@ -162,6 +162,13 @@ export interface IServer extends Document {
    * the panel runs on.
    */
   host?: string;
+  /**
+   * `<host>:<folder name>` ("local" for the panel's machine), unique: no two
+   * servers of a host have one folder. Written when a server is created or
+   * moves; filled in when the panel starts. Not set for servers that share a
+   * folder name from before (see server-folders.service).
+   */
+  folderKey?: string;
   containerId?: string;
   containerStatus?: string;
   crash?: IServerCrash;
@@ -329,6 +336,7 @@ const ServerSchema = new Schema<IServer>(
     excludedPackMods: { type: [ExcludedPackModSchema], default: [] },
     javaVersion: { type: String },
     host: { type: String },
+    folderKey: { type: String },
     containerId: { type: String },
     containerStatus: { type: String },
     crash: { type: ServerCrashSchema },
@@ -367,6 +375,12 @@ const ServerSchema = new Schema<IServer>(
 
 // identifier must be unique within a project, not globally
 ServerSchema.index({ projectKey: 1, identifier: 1 }, { unique: true });
+// One folder name per host. Only where the key is set: servers that shared a
+// name before this index existed have none and are left as they are.
+ServerSchema.index(
+  { folderKey: 1 },
+  { unique: true, partialFilterExpression: { folderKey: { $exists: true } } },
+);
 
 export const ServerModel: Model<IServer> =
   mongoose.models.Server || mongoose.model<IServer>("Server", ServerSchema);

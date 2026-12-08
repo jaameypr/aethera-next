@@ -137,6 +137,10 @@ export const de = {
         restored: "In Wartung: Der Bericht der Wiederherstellung wartet auf Prüfung.",
         resumed: "In Wartung: Das Panel wurde nach einem Umzug wieder gestartet.",
       },
+      sharedFolders: "Server mit demselben Ordnernamen",
+      sharedFoldersDesc:
+        "Diese Server eines Hosts haben denselben Ordnernamen, aus der Zeit, bevor das Panel das verhindert hat. Es wurde nichts umbenannt. Verschiebe oder lösche alle bis auf einen; ab seinem nächsten Start hält das Panel diesen Namen eindeutig.",
+      sharedFoldersOn: "auf {host}",
     },
     users: {
       title: "Benutzer",
@@ -316,6 +320,8 @@ export const de = {
       revokeArmed: "Das lässt sich nicht rückgängig machen.",
       revokeServers:
         "Server auf diesem Node: {count}. Sie bleiben im Panel, als Server eines entfernten Nodes markiert, und können nur noch gelöscht werden; Löschen entfernt sie nur aus dem Panel. Ihre Container bleiben unverändert auf der Maschine, bis sie dort entfernt werden.",
+      revokeMoves:
+        "Ein Server, der gerade auf diesen Node verschoben wurde, geht zurück, woher er kam. Eine Kopie seiner Welt, die hier schon gestartet war, läuft auf jener Maschine weiter, bis sie dort gestoppt wird.",
       revokedToast: "Node {name} gesperrt",
       cancel: "Abbrechen",
       close: "Schließen",
@@ -354,6 +360,57 @@ export const de = {
         add: "Node konnte nicht hinzugefügt werden",
         revoke: "Node konnte nicht gesperrt werden",
         save: "Einstellungen konnten nicht gespeichert werden",
+        update: "Das Update konnte nicht gestartet werden",
+        remove: "Node konnte nicht entfernt werden",
+      },
+      runner: {
+        available: "Update verfügbar",
+        tooOld: "Update nötig",
+        tooNew: "Neuer als dieses Panel",
+        updating: "Wird aktualisiert…",
+        update: "Aktualisieren",
+        updateAll: "Alle Runner aktualisieren",
+        failed: "Das letzte Update ist fehlgeschlagen: {error}",
+        failedNoReason: "Das letzte Update ist fehlgeschlagen",
+        tooOldHint:
+          "Der Runner auf diesem Node ist zu alt für dieses Panel. Seine Server laufen weiter, aber das Panel tut auf diesem Node nichts, bis sein Runner aktualisiert ist.",
+        tooNewHint:
+          "Der Runner auf diesem Node ist neuer als dieses Panel. Aktualisiere zuerst das Panel; die Server auf diesem Node laufen so lange weiter.",
+        banner: "Runner auf {count} Nodes brauchen ein Update. Ihre Server laufen weiter, während sie aktualisiert werden.",
+        bannerNewer: "Ein Runner ist neuer als dieses Panel: aktualisiere zuerst das Panel.",
+        started: "Das Update von Node {name} wurde gestartet",
+        allStarted: "Updates auf {count} Nodes gestartet",
+        allSkipped: "{count} Nodes wurden ausgelassen: {list}",
+        skipReasons: {
+          NODE_BUSY: "dort laufen Backups oder Umzüge",
+          NODE_UNREACHABLE: "offline",
+          UPDATE_BY_HAND: "von Hand auf dem Node zu aktualisieren",
+          UPDATE_RUNNING: "wird schon aktualisiert",
+          RUNNER_TOO_NEW: "neuer als dieses Panel",
+          FAILED: "konnte nicht gestartet werden",
+        },
+        noneStarted: "Gerade lässt sich kein Runner von hier aus aktualisieren",
+        byHandTitle: "Runner von {name} auf dem Node aktualisieren",
+        byHandDesc:
+          "Dieser Runner stammt aus der Zeit, bevor Runner sich selbst aktualisieren konnten. Führe das auf dem Node als root aus; seine Server laufen weiter:",
+        noCommand: "Das Panel hat keine öffentliche https-Adresse, daher kann hier kein Befehl angezeigt werden.",
+      },
+      removal: {
+        action: "Entfernen",
+        title: "Node {name} entfernen?",
+        desc: "Sein Schlüssel wird gesperrt, falls er es noch nicht ist, und der Node verschwindet aus dieser Liste. Der Runner bleibt auf der Maschine, bis er dort deinstalliert wird.",
+        checking: "Prüfe, was noch auf dem Node liegt…",
+        left: "Auf diesem Node: {servers} Server und {backups} Backups. Verschiebe sie zuerst (Host leeren) oder lass ihre Daten auf jener Maschine.",
+        leaveData:
+          "Ihre Daten auf jener Maschine lassen. Server und Backups bleiben im Panel, als auf einem entfernten Node markiert, und lassen sich hier nur noch löschen.",
+        removedToast: "Node {name} entfernt",
+        removedTitle: "Node {name} wurde entfernt",
+        uninstallDesc: "Um den Runner von der Maschine zu nehmen, führe dort einen dieser Befehle als root aus.",
+        uninstall: "Runner und seine Server-Container deinstallieren; die Daten bleiben",
+        purge: "Deinstallieren und auch Serverdaten und Backups löschen",
+        purgeHint: "Beide fragen, bevor sie etwas entfernen. Was der zweite löscht, lässt sich nicht zurückholen.",
+        noCommand:
+          "Das Panel hat keine öffentliche https-Adresse, daher kann hier kein Befehl angezeigt werden. Führe auf dem Node das Installationsskript mit --uninstall aus.",
       },
       cores: "CPU-Kerne: {count}",
       serverCount: "Server: {count}",
@@ -570,7 +627,7 @@ export const de = {
         steps: "Nächste Schritte",
         stepExport: "Auf dieser Maschine, im Installationsordner:",
         stepExportHint:
-          "Das stoppt das Panel und fragt nach einer Passphrase. Bewahre die Passphrase auf: Die Wiederherstellung fragt danach.",
+          "Das stoppt das Panel und fragt nach einer Passphrase. Drücke dort Enter oder hänge --generate-passphrase an, um dir eine starke erzeugen zu lassen: Sie wird nur einmal angezeigt. Bewahre die Passphrase auf: Die Wiederherstellung fragt danach.",
         stepCopy: "Kopiere das Bundle auf eigenem Weg auf die neue Maschine (zum Beispiel mit scp).",
         stepRestore: "Auf der neuen Maschine:",
         stepRestoreHint:
@@ -872,6 +929,10 @@ export const de = {
       unreachableDesc:
         "Der Server behält den Zustand, den er zuletzt hatte. Seine Aktionen kommen zurück, sobald sich der Node wieder verbindet.",
       unreachableBadge: "Node nicht erreichbar",
+      runnerTooOldTitle: "Der Runner auf Node {name} muss aktualisiert werden",
+      runnerTooNewTitle: "Der Runner auf Node {name} ist neuer als dieses Panel: aktualisiere das Panel",
+      runnerDesc:
+        "Der Server läuft unverändert weiter. Seine Aktionen kommen zurück, sobald Runner und Panel wieder dieselbe Version haben (Admin → Nodes).",
       removedTitle: "Node {name} wurde entfernt",
       removedDesc:
         "Der Node wurde gesperrt: Dieser Server kann nicht mehr gestartet oder geändert werden. Löschen entfernt ihn nur aus dem Panel; sein Container bleibt auf jener Maschine, bis er dort entfernt wird.",
@@ -941,6 +1002,7 @@ export const de = {
       logLines: "Letzte Logzeilen ({count})",
       pending: "Das Aufräumen wartet, bis {host} erreichbar ist.",
       pendingRestart: "Der Server startet wieder auf {host}, sobald er erreichbar ist.",
+      pendingRestoreAside: "Der Ordner des Servers auf {host} wird zurückgelegt, sobald {host} erreichbar ist.",
       movedTitle: "Von {from} nach {to} umgezogen.",
       movedTitlePort: "Von {from} nach {to} umgezogen, auf Port {port}.",
       revertedTitle: "Wieder auf {host}.",
@@ -973,6 +1035,12 @@ export const de = {
       giveUpRevertDesc: "Das Panel geht nicht weiter nach {host} zurück. Der Umzug bleibt so, wie er vor dem Zurückgehen war.",
       givenUpToast: "Der Umzug wurde aufgegeben",
       giveUpFailed: "Der Umzug konnte nicht aufgegeben werden",
+      markAgain: "Trotzdem beiseitelegen",
+      markAgainTitle: "Den Ordner trotzdem beiseitelegen?",
+      markAgainDesc:
+        "Der Ordner des Servers auf {host} wird wieder für diesen Umzug markiert, und das Zurückgehen geht weiter: Der Ordner wird dort beiseitegelegt und bleibt, bis du bestätigst. Tu das nur, wenn es der eigene Ordner des Servers ist.",
+      markedAgainToast: "Der Ordner auf {host} wird beiseitegelegt",
+      markAgainFailed: "Der Ordner konnte nicht beiseitegelegt werden",
       givenUpTitle: "Die Bestätigung des Umzugs wurde aufgegeben.",
       givenUpLeft: "Bleibt auf {host}, bis ein Admin es von Hand entfernt:",
       givenUpFolder: "Ordner",
@@ -986,10 +1054,14 @@ export const de = {
         MOVE_VERIFY_FAILED: "Die Kopie auf dem Ziel stimmt nicht mit dem Original überein.",
         MOVE_FOREIGN_OWNER: "Einige Einträge der Kopie gehören nicht dem Benutzer des Spiels ({count}).",
         BACKUP_VERIFY_FAILED: "Die Kopie des Backups {name} stimmt nicht mit dem Original überein.",
+        BACKUP_CHECKSUM_DIFFERS:
+          "Das Backup {name} auf der Quelle ist nicht das, das erstellt wurde: Seine Prüfsumme weicht ab. Es wurde nichts kopiert.",
         BACKUP_RUNNING: "Es wurde gerade ein Backup des Servers erstellt.",
         MOVE_START_FAILED: "Der Server ließ sich auf dem Ziel nicht starten.",
         MOVE_NOT_READY: "Der Server hat auf dem Ziel nicht rechtzeitig gemeldet, dass er läuft.",
         MOVE_MARK_LOST: "Der Server war nicht mehr für diesen Umzug vorgemerkt.",
+        MOVE_MARK_MISSING:
+          "Der Ordner des Servers auf {host} trägt die Markierung dieses Umzugs nicht mehr (von Hand, von einem Plugin oder durch das Wiederherstellen eines älteren Backups entfernt) und wird deshalb nicht beiseitegelegt.",
         MOVE_SWITCH_FAILED: "Der Eintrag des Servers ließ sich nicht auf das Ziel umstellen.",
         HOST_UNREACHABLE: "Ein Host war nicht erreichbar.",
         TARGET_REVOKED: "Der Ziel-Node wurde gesperrt, deshalb ist der Server auf den Host zurückgegangen, von dem er kam.",
@@ -1359,6 +1431,8 @@ export const de = {
       downloadFailed: "Das Backup konnte nicht heruntergeladen werden",
       nodeAway: "Node {name} ist nicht erreichbar. Das Backup bleibt aufgeführt; seine Aktionen kommen zurück, sobald der Node sich wieder verbindet.",
       nodeRemoved: "Node {name} wurde entfernt. Sein Archiv bleibt auf jener Maschine; hier lässt sich nur der Eintrag löschen.",
+      archiveChanged: "Das Backup-Archiv ist nicht das, das erstellt wurde: seine Prüfsumme weicht ab",
+      notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
     },
     files: {
       loading: "Lade Dateien…",
@@ -1855,6 +1929,10 @@ export const de = {
       PROJECT_UPDATED: "{actor} hat das Projekt aktualisiert",
       NODE_ADDED: "{actor} hat den Node {node} hinzugefügt",
       NODE_REVOKED: "{actor} hat den Node {node} gesperrt",
+      NODE_UPDATED: "{actor} hat den Runner von Node {node} von {from} auf {to} aktualisiert",
+      NODE_UPDATED_FAILED: "{actor} wollte den Runner von Node {node} ({from}) aktualisieren: das Update ist fehlgeschlagen",
+      NODE_UPDATED_BY_HAND: "Der Runner von Node {node} wurde auf dem Node von {from} auf {to} aktualisiert",
+      NODE_REMOVED: "{actor} hat den Node {node} entfernt",
       NODE_CHANGED: "{actor} hat die Einstellungen des Nodes {node} geändert",
       NODE_ENROLL_REFUSED: "Ein Runner wurde als Node {node} abgewiesen",
       PANEL_MOVE_PREPARED: "{actor} hat einen Umzug des Panels vorbereitet",
@@ -1864,6 +1942,8 @@ export const de = {
       SERVER_MOVED_REVERTED: "{actor} hat Server {server} von {from} zurück nach {to} geholt, auf den Stand vor seinem Umzug",
       SERVER_MOVED_GIVEN_UP: "{actor} hat den Umzug des Servers {server} von {from} nach {to} aufgegeben",
       SERVER_MOVE_SOURCE_DELETED: "{actor} hat gelöscht, was ein Umzug auf {host} gelassen hat ({size})",
+      SERVER_MOVE_MARKED_AGAIN:
+        "{actor} hat den Ordner des Servers {server} auf {host} wieder für seinen Umzug markiert, die Rückkehr ging weiter",
       HOST_EMPTIED: "{actor} hat {from} nach {to} geleert: umgezogen {moved}, fehlgeschlagen {failed}, übersprungen {skipped}",
     },
     /** {size} of an entry whose size was not known. */
@@ -1946,12 +2026,15 @@ export const de = {
         PROJECT_UPDATED: "Projekt aktualisiert",
         NODE_ADDED: "Node hinzugefügt",
         NODE_REVOKED: "Node gesperrt",
+        NODE_UPDATED: "Runner aktualisiert",
+        NODE_REMOVED: "Node entfernt",
         NODE_CHANGED: "Node geändert",
         NODE_ENROLL_REFUSED: "Anmeldung abgewiesen",
         PANEL_MOVE_PREPARED: "Panel-Umzug vorbereitet",
         PANEL_MAINTENANCE_ENDED: "Wartung beendet",
         SERVER_MOVED: "Server umgezogen",
         SERVER_MOVE_SOURCE_DELETED: "Umzugskopie gelöscht",
+        SERVER_MOVE_MARKED_AGAIN: "Umzugsordner wieder markiert",
         HOST_EMPTIED: "Host geleert",
       },
       nodesLog: "Nodes",

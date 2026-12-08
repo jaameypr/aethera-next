@@ -207,3 +207,55 @@ describe("the install script", () => {
     expect(res.status).toBe(503);
   });
 });
+
+describe("updating and removing a node", () => {
+  it("is refused without a session, and without nodes.manage, also to another admin", async () => {
+    const node = await NodeModel.create({ name: "berlin", state: "active", createdBy: new mongoose.Types.ObjectId() });
+    const id = node._id.toString();
+    const update = await import("@/app/api/nodes/[id]/update/route");
+    const updateAll = await import("@/app/api/nodes/update/route");
+    const remove = await import("@/app/api/nodes/[id]/remove/route");
+    const none = { "content-type": "application/json" };
+    expect((await update.POST(req(`/api/nodes/${id}/update`, "POST", none), ctx({ id }))).status).toBe(401);
+    expect((await remove.POST(req(`/api/nodes/${id}/remove`, "POST", none, {}), ctx({ id }))).status).toBe(401);
+    const other = await headersFor(OTHER_ADMIN);
+    expect((await update.POST(req(`/api/nodes/${id}/update`, "POST", other), ctx({ id }))).status).toBe(403);
+    expect((await updateAll.POST(req(`/api/nodes/update`, "POST", other), ctx())).status).toBe(403);
+    expect((await remove.GET(req(`/api/nodes/${id}/remove`, "GET", other), ctx({ id }))).status).toBe(403);
+    expect((await remove.POST(req(`/api/nodes/${id}/remove`, "POST", other, { leaveData: true }), ctx({ id }))).status).toBe(403);
+    expect((await NodeModel.findById(id).lean())?.state).toBe("active");
+  });
+
+  it("refuses to update a node that cannot be reached, and one it does not know", async () => {
+    const node = await NodeModel.create({ name: "berlin", state: "active", createdBy: new mongoose.Types.ObjectId() });
+    const id = node._id.toString();
+    const update = await import("@/app/api/nodes/[id]/update/route");
+    const manager = await headersFor(MANAGER);
+    const away = await update.POST(req(`/api/nodes/${id}/update`, "POST", manager), ctx({ id }));
+    expect(away.status).toBe(409);
+    expect((await away.json()).code).toBe("NODE_UNREACHABLE");
+    const unknown = new mongoose.Types.ObjectId().toString();
+    expect((await update.POST(req(`/api/nodes/${unknown}/update`, "POST", manager), ctx({ id: unknown }))).status).toBe(404);
+  });
+
+  it("removes a node only when nothing is left on it, or when told to leave it there", async () => {
+    const node = await NodeModel.create({ name: "berlin", state: "revoked", createdBy: new mongoose.Types.ObjectId() });
+    const id = node._id.toString();
+    await mongoose.connection.collection("servers").insertOne({ name: "s", host: id });
+    const remove = await import("@/app/api/nodes/[id]/remove/route");
+    const manager = await headersFor(MANAGER);
+    expect(await (await remove.GET(req(`/api/nodes/${id}/remove`, "GET", manager), ctx({ id }))).json()).toEqual({
+      servers: 1,
+      backups: 0,
+    });
+    const refused = await remove.POST(req(`/api/nodes/${id}/remove`, "POST", manager, {}), ctx({ id }));
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).code).toBe("NODE_NOT_EMPTY");
+    expect((await remove.POST(req(`/api/nodes/${id}/remove`, "POST", manager, { leaveData: "yes" }), ctx({ id }))).status).toBe(400);
+    const done = await remove.POST(req(`/api/nodes/${id}/remove`, "POST", manager, { leaveData: true }), ctx({ id }));
+    expect(done.status).toBe(200);
+    expect(await done.json()).toMatchObject({ servers: 1, uninstall: expect.stringContaining("--uninstall") });
+    expect((await NodeModel.findById(id).lean())?.state).toBe("removed");
+    await mongoose.connection.collection("servers").deleteMany({});
+  });
+});

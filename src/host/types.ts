@@ -415,7 +415,11 @@ export type BackupJob =
   | { type: "backup:import"; staged: string; filename: string };
 
 export type BackupJobResult =
-  | ({ type: "backup:create" } & BackupArchive)
+  /**
+   * `sha256`: SHA-256 (lowercase hex) of the archive's bytes as the job
+   * wrote them. A host of before says none.
+   */
+  | ({ type: "backup:create"; sha256?: string } & BackupArchive)
   | { type: "backup:restore" }
   | ({ type: "backup:import" } & ImportedArchive);
 
@@ -545,6 +549,13 @@ export interface HostTransfer {
    * is made); REFUSED if something that is not a plain file has the mark's name.
    */
   markServer(moveId: string, server: ServerRef): Promise<void>;
+  /**
+   * Takes the mark of move `moveId` out of the server's folder again, once
+   * the move is confirmed: only a plain file that holds that move's own mark
+   * (naming the server). Another move's mark, or anything else of the mark's
+   * name, is left as it is. No folder, or no mark in it: not an error.
+   */
+  unmarkServer(moveId: string, server: ServerRef): Promise<void>;
   /** Lists the server's folder (move step 3). NOT_FOUND if there is none. */
   listServer(server: ServerRef): Promise<FolderListing>;
   /**

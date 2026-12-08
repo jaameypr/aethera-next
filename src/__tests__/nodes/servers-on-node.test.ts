@@ -117,6 +117,8 @@ interface Running {
   fake: ReturnType<typeof fakeHost>;
   stop: AbortController;
   logs: string[];
+  /** Resolves once the runner stopped and nothing of it writes to its state folder. */
+  done?: Promise<unknown>;
 }
 
 const running: Running[] = [];
@@ -132,7 +134,7 @@ async function enrolledNode(name: string, fake = fakeHost(name)): Promise<Runnin
 
 function startRunner(r: Running, host: Host = guardHost(r.fake.host)) {
   r.stop = new AbortController();
-  void runner.runRunner({
+  r.done = runner.runRunner({
     stateDir: r.stateDir,
     host,
     fetch: routedFetch,
@@ -193,9 +195,9 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const r of running.splice(0)) {
     r.stop.abort();
-    await new Promise((res) => setTimeout(res, 30));
-    // A runner that was just stopped may still put a file there: removed again until it is gone.
-    await rm(r.stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    // Once it returned, nothing of it writes there any more.
+    await r.done?.catch(() => {});
+    await rm(r.stateDir, { recursive: true, force: true });
   }
   presence.forgetAll();
   outbox.dropAll();
