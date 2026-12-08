@@ -24,9 +24,12 @@ afterAll(async () => {
 async function seedOld() {
   const imports = path.join(root, "backup", "imports");
   const packs = path.join(root, "run", ".mrpack-uploads");
+  const pieces = path.join(root, "run", ".uploads-in-pieces");
   await mkdir(imports, { recursive: true });
   await mkdir(packs, { recursive: true });
+  await mkdir(pieces, { recursive: true });
   old = [
+    path.join(pieces, "upload-aaaaaaaa-dddddddd-0000-0000-0000-000000000003.tmp"),
     path.join(imports, "upload-dddddddd-0000-0000-0000-000000000001.tmp"),
     path.join(packs, "upload-dddddddd-0000-0000-0000-000000000002.tmp"),
   ];
@@ -44,11 +47,11 @@ const gone = async (file: string) =>
   );
 
 describe("staged uploads", () => {
-  it("are swept from the import folder and from the modpack folder", async () => {
+  it("are swept from the import folder, the modpack folder and the folder of uploads in pieces", async () => {
     await seedOld();
     const { sweepStagedUploads } = await import("@/lib/services/staged-uploads");
 
-    expect(await sweepStagedUploads()).toBe(2);
+    expect(await sweepStagedUploads()).toBe(3);
 
     for (const file of old) expect(await gone(file)).toBe(true);
   });
@@ -64,7 +67,7 @@ describe("staged uploads", () => {
 
       await seedOld();
       await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
-      await vi.waitFor(async () => expect(await gone(old[1])).toBe(true));
+      await vi.waitFor(async () => expect(await gone(old[2])).toBe(true));
       stop();
     } finally {
       vi.useRealTimers();

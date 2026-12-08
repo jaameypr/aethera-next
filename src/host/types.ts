@@ -670,6 +670,47 @@ export interface Host {
 // The panel's own store
 // ---------------------------------------------------------------------------
 
+export interface PieceUploadRecord {
+  /** What the upload is for; the core knows nothing of its kinds. */
+  target: { kind: string; id: string };
+  purpose: string;
+  /** The declared total size in bytes. */
+  size: number;
+}
+
+/**
+ * Files that arrive in pieces, each under the id of its upload (a UUID) and the
+ * user it belongs to. The first piece fixes target, purpose and size.
+ */
+export interface PieceUploads {
+  /**
+   * One piece at `offset` (offset 0 starts the upload; any other offset must be
+   * the size the file has, else UploadOffsetError). Says the size after the
+   * piece. TooManyUploadsError for a new upload when the user has `maxOpen`
+   * open (uploads of `alsoOpen` count too); TOO_LARGE beyond the declared size
+   * or when that is beyond `max`; REFUSED if `record` differs from the first
+   * piece's; NOT_FOUND for a later piece of an upload that is not there.
+   */
+  append(
+    owner: string,
+    uploadId: string,
+    offset: number,
+    data: Uint8Array,
+    record: PieceUploadRecord,
+    limits: { max: number; maxOpen: number; idleMs: number; alsoOpen: readonly string[] },
+  ): Promise<number>;
+  /** The record and what has arrived; null if there is no such upload. */
+  get(owner: string, uploadId: string): Promise<(PieceUploadRecord & { arrived: number }) | null>;
+  /** The staged file as a stream. NOT_FOUND if there is none. */
+  open(owner: string, uploadId: string): Promise<ReadableStream<Uint8Array>>;
+  /** The staged file's plain name in its folder (for the backup worker). */
+  fileName(owner: string, uploadId: string): string;
+  /** Removing what is gone is fine. */
+  remove(owner: string, uploadId: string): Promise<void>;
+  /** Removes uploads older than `maxAgeMs`, finished or not. Says how many files. */
+  sweepStaged(maxAgeMs: number): Promise<number>;
+}
+
 /**
  * What the panel keeps on its own machine without it belonging to a server:
  * the files users upload, and modpack files on their way into a new server.
@@ -687,6 +728,8 @@ export interface PanelStore {
     /** Removing what is gone is fine. */
     remove(name: string): Promise<void>;
   };
+  /** Uploads that arrive in pieces, for any target; see PieceUploads. */
+  pieceUploads: PieceUploads;
   /** Modpack files, each under the id of its upload (a UUID). */
   packs: {
     /**

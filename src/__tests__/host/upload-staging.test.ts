@@ -1,0 +1,253 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import {
+  createPieceUploads,
+  openUploadChains,
+  PIECE_UPLOAD_FILE,
+  PIECE_UPLOAD_FOLDER,
+  TooManyUploadsError,
+} from "@/host/local/upload-staging";
+import { UploadOffsetError } from "@/host/local/staging";
+import type { PieceUploadRecord, PieceUploads } from "@/host/types";
+
+// Uploads that arrive in pieces: one record and one file per upload, a cap on
+// the uploads a user has open, and pieces that run one after the other.
+
+const A = "64b0f0f0f0f0f0f0f0f0f0a1";
+const B = "64b0f0f0f0f0f0f0f0f0f0b2";
+const id = (n: number) => `aaaaaaaa-0000-0000-0000-${String(n).padStart(12, "0")}`;
+const ID = id(1);
+const bytes = (n: number, v = 1) => new Uint8Array(n).fill(v);
+const rec: PieceUploadRecord = { target: { kind: "server", id: "s1" }, purpose: "world", size: 100 };
+const limits = { max: 1000, maxOpen: 3, idleMs: 60_000, alsoOpen: [] as string[] };
+
+let dir: string;
+let store: PieceUploads;
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "aethera-pieces-"));
+  store = createPieceUploads(() => dir);
+});
+afterEach(() => rm(dir, { recursive: true, force: true }));
+
+const tmpOf = (owner: string, uploadId: string) => path.join(dir, `upload-${owner}-${uploadId}.tmp`);
+const jsonOf = (owner: string, uploadId: string) => path.join(dir, `upload-${owner}-${uploadId}.json`);
+
+/** The chains drop their entry a moment after the last call ends. */
+const idle = () => new Promise((resolve) => setImmediate(resolve));
+
+async function codeOf(p: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await p;
+  } catch (e) {
+    return (e as { code?: string }).code;
+  }
+  return undefined;
+}
+
+describe("piece uploads", () => {
+  it("names its folder and its files", () => {
+    expect(PIECE_UPLOAD_FOLDER).toBe(".uploads-in-pieces");
+    expect(PIECE_UPLOAD_FILE.test(`upload-${A}-${ID}.tmp`)).toBe(true);
+    expect(PIECE_UPLOAD_FILE.test(`upload-${A}-${ID.toUpperCase()}.tmp`)).toBe(false);
+    expect(PIECE_UPLOAD_FILE.test(`upload-${A.toUpperCase()}-${ID}.tmp`)).toBe(false);
+    expect(PIECE_UPLOAD_FILE.test(`upload-${A}-${ID}.json`)).toBe(false);
+    expect(store.fileName(A, ID)).toBe(`upload-${A}-${ID}.tmp`);
+  });
+
+  it("fixes target, purpose and size with the first piece and refuses another", async () => {
+    expect(await store.append(A, ID, 0, bytes(10), rec, limits)).toBe(10);
+    expect(await store.get(A, ID)).toEqual({ ...rec, arrived: 10 });
+    expect(await store.append(A, ID, 10, bytes(5), rec, limits)).toBe(15);
+
+    for (const other of [
+      { ...rec, target: { ...rec.target, kind: "node" } },
+      { ...rec, target: { ...rec.target, id: "s2" } },
+      { ...rec, purpose: "mods" },
+      { ...rec, size: 99 },
+    ]) {
+      expect(await codeOf(store.append(A, ID, 15, bytes(1), other, limits))).toBe("REFUSED");
+      expect(await codeOf(store.append(A, ID, 0, bytes(1), other, limits))).toBe("REFUSED");
+    }
+    expect((await store.get(A, ID))!.arrived).toBe(15);
+  });
+
+  it("appends two pieces sent at the same offset at once only once; the other is answered with the size", async () => {
+    await store.append(A, ID, 0, bytes(10), rec, limits);
+    const [a, b] = await Promise.allSettled([
+      store.append(A, ID, 10, bytes(5), rec, limits),
+      store.append(A, ID, 10, bytes(5), rec, limits),
+    ]);
+    expect([a.status, b.status].sort()).toEqual(["fulfilled", "rejected"]);
+    const failed = (b.status === "rejected" ? b : (a as PromiseRejectedResult)).reason;
+    expect(failed).toBeInstanceOf(UploadOffsetError);
+    expect(failed.size).toBe(15);
+    expect((await store.get(A, ID))!.arrived).toBe(15);
+  });
+
+  it("refuses a fourth open upload of a user, also when four first pieces come at once", async () => {
+    for (const n of [1, 2, 3]) await store.append(A, id(n), 0, bytes(1), rec, limits);
+    await expect(store.append(A, id(4), 0, bytes(1), rec, limits)).rejects.toBeInstanceOf(TooManyUploadsError);
+    await expect(store.append(A, id(4), 0, bytes(1), rec, limits)).rejects.toThrow(
+      "You have 3 uploads open already; wait until one has finished",
+    );
+    expect(await store.get(A, id(4))).toBeNull();
+    // An upload that is open goes on, and another user is not held back.
+    expect(await store.append(A, id(1), 1, bytes(1), rec, limits)).toBe(2);
+    expect(await store.append(B, id(4), 0, bytes(1), rec, limits)).toBe(1);
+
+    const results = await Promise.allSettled(
+      [11, 12, 13, 14].map((n) => store.append(B, id(n), 0, bytes(1), rec, limits)),
+    );
+    // B had one open already: two more fit.
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(2);
+    await idle();
+    expect(openUploadChains()).toBe(0);
+  });
+
+  it("lets four first pieces at once pass only three", async () => {
+    const results = await Promise.allSettled(
+      [1, 2, 3, 4].map((n) => store.append(A, id(n), 0, bytes(1), rec, limits)),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(3);
+    const failed = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(failed.reason).toBeInstanceOf(TooManyUploadsError);
+  });
+
+  it("counts an upload whose last piece is older than idleMs no longer, and one handing over (alsoOpen) still", async () => {
+    for (const n of [1, 2, 3]) await store.append(A, id(n), 0, bytes(1), rec, limits);
+    const long = new Date(Date.now() - 120_000);
+    await utimes(tmpOf(A, id(1)), long, long);
+    expect(await store.append(A, id(4), 0, bytes(1), rec, limits)).toBe(1);
+
+    // id(2) and id(3) and id(4) are fresh: three. A hand-over makes four.
+    await expect(
+      store.append(A, id(5), 0, bytes(1), rec, { ...limits, alsoOpen: [id(1)] }),
+    ).rejects.toBeInstanceOf(TooManyUploadsError);
+    // An id counted in both places counts once.
+    await utimes(tmpOf(A, id(2)), long, long);
+    await utimes(tmpOf(A, id(3)), long, long);
+    expect(await store.append(A, id(5), 0, bytes(1), rec, { ...limits, alsoOpen: [id(2), id(2)] })).toBe(1);
+  });
+
+  it("refuses a piece beyond the declared size, and a declared size beyond max", async () => {
+    await store.append(A, ID, 0, bytes(98), rec, limits);
+    expect(await codeOf(store.append(A, ID, 98, bytes(3), rec, limits))).toBe("TOO_LARGE");
+    expect((await store.get(A, ID))!.arrived).toBe(98);
+    expect(await store.append(A, ID, 98, bytes(2), rec, limits)).toBe(100);
+
+    const big = { ...rec, size: 1001 };
+    expect(await codeOf(store.append(A, id(2), 0, bytes(1), big, limits))).toBe("TOO_LARGE");
+    expect(await store.get(A, id(2))).toBeNull();
+    expect(await codeOf(store.append(A, id(3), 0, bytes(101), rec, limits))).toBe("TOO_LARGE");
+    expect(await store.get(A, id(3))).toBeNull();
+    expect((await readdir(dir)).filter((n) => n.includes(id(2)) || n.includes(id(3)))).toEqual([]);
+  });
+
+  it("keeps another user's upload under the same id apart", async () => {
+    await store.append(A, ID, 0, bytes(10), rec, limits);
+    await store.append(B, ID, 0, bytes(4), { ...rec, purpose: "mods" }, limits);
+    expect(await store.get(A, ID)).toEqual({ ...rec, arrived: 10 });
+    expect(await store.get(B, ID)).toEqual({ ...rec, purpose: "mods", arrived: 4 });
+    expect(await store.get(B, id(9))).toBeNull();
+    expect(await codeOf(store.append(B, ID, 10, bytes(1), rec, limits))).toBe("REFUSED");
+  });
+
+  it("refuses a piece after the first for an upload that is not there, and ids that are not plain", async () => {
+    expect(await codeOf(store.append(A, ID, 5, bytes(1), rec, limits))).toBe("NOT_FOUND");
+    expect(await store.get(A, ID)).toBeNull();
+    expect(await codeOf(store.append(A, ID.toUpperCase(), 0, bytes(1), rec, limits))).toBe("INVALID_NAME");
+    expect(await codeOf(store.append(A, "../x", 0, bytes(1), rec, limits))).toBe("INVALID_NAME");
+    expect(await codeOf(store.append("A/..", ID, 0, bytes(1), rec, limits))).toBe("INVALID_NAME");
+    expect(await codeOf(store.append(A.toUpperCase(), ID, 0, bytes(1), rec, limits))).toBe("INVALID_NAME");
+    expect(await codeOf(store.append(A, ID, -1, bytes(1), rec, limits))).toBe("INVALID_NAME");
+    expect(await store.get(A, ID.toUpperCase())).toBeNull();
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("leaves no record behind when the first piece fails, and a failing call does not break the chains", async () => {
+    expect(await codeOf(store.append(A, ID, 0, bytes(1), { ...rec, size: -1 }, limits))).toBeDefined();
+    expect(await readdir(dir)).toEqual([]);
+    expect(await store.append(A, ID, 0, bytes(1), rec, limits)).toBe(1);
+    await idle();
+    expect(openUploadChains()).toBe(0);
+  });
+
+  it("writes the record whole: no temporary file stays, and a record that does not parse is no upload", async () => {
+    await store.append(A, ID, 0, bytes(3), rec, limits);
+    expect(JSON.parse(await readFile(jsonOf(A, ID), "utf-8"))).toEqual(rec);
+    expect((await readdir(dir)).sort()).toEqual([`upload-${A}-${ID}.json`, `upload-${A}-${ID}.tmp`]);
+
+    for (const text of ["{\"target\":{\"kind\":\"server\"", "null", JSON.stringify({ ...rec, size: "100" }), JSON.stringify({ ...rec, target: 1 })]) {
+      await writeFile(jsonOf(A, ID), text);
+      expect(await store.get(A, ID)).toBeNull();
+      expect(await codeOf(store.append(A, ID, 3, bytes(1), rec, limits))).toBe("NOT_FOUND");
+      // The file of that upload is there: the record is not replaced.
+      expect(await codeOf(store.append(A, ID, 0, bytes(1), rec, limits))).toBe("REFUSED");
+    }
+    // Without a file, the broken record is replaced by a new upload.
+    await rm(tmpOf(A, ID));
+    expect(await store.append(A, ID, 0, bytes(2), rec, limits)).toBe(2);
+    expect(await store.get(A, ID)).toEqual({ ...rec, arrived: 2 });
+  });
+
+  it("opens, names and removes what arrived", async () => {
+    await store.append(A, ID, 0, bytes(4, 7), rec, limits);
+    const chunks: Uint8Array[] = [];
+    const reader = (await store.open(A, ID)).getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    expect(Buffer.concat(chunks)).toEqual(Buffer.from(bytes(4, 7)));
+    expect(await codeOf(store.open(B, ID))).toBe("NOT_FOUND");
+
+    await store.remove(A, ID);
+    await store.remove(A, ID);
+    expect(await store.get(A, ID)).toBeNull();
+    expect(await readdir(dir)).toEqual([]);
+    expect(await codeOf(store.append(A, ID, 4, bytes(1), rec, limits))).toBe("NOT_FOUND");
+    await idle();
+    expect(openUploadChains()).toBe(0);
+  });
+
+  it("sweeps a pair only when both files are old, and lone old files", async () => {
+    const day = 24 * 3600_000;
+    const old = new Date(Date.now() - 2 * day);
+    const set = (f: string, t: Date) => utimes(f, t, t);
+    const now = new Date();
+    for (const n of [1, 2, 3, 4, 5]) await store.append(A, id(n), 0, bytes(1), rec, { ...limits, maxOpen: 9 });
+    // 1: both old. 2: only the file old. 3: only the record old. 4: both new.
+    await set(tmpOf(A, id(1)), old);
+    await set(jsonOf(A, id(1)), old);
+    await set(tmpOf(A, id(2)), old);
+    await set(jsonOf(A, id(2)), now);
+    await set(tmpOf(A, id(3)), now);
+    await set(jsonOf(A, id(3)), old);
+    // 5: a lone old file and a lone old record of other uploads.
+    await rm(jsonOf(A, id(5)));
+    await set(tmpOf(A, id(5)), old);
+    await writeFile(jsonOf(B, id(6)), JSON.stringify(rec));
+    await set(jsonOf(B, id(6)), old);
+    await writeFile(path.join(dir, "other.txt"), "x");
+    await set(path.join(dir, "other.txt"), old);
+
+    expect(await store.sweepStaged(day)).toBe(4);
+    expect((await readdir(dir)).sort()).toEqual(
+      [
+        "other.txt",
+        `upload-${A}-${id(2)}.json`,
+        `upload-${A}-${id(2)}.tmp`,
+        `upload-${A}-${id(3)}.json`,
+        `upload-${A}-${id(3)}.tmp`,
+        `upload-${A}-${id(4)}.json`,
+        `upload-${A}-${id(4)}.tmp`,
+      ].sort(),
+    );
+    expect((await stat(dir)).isDirectory()).toBe(true);
+  });
+});

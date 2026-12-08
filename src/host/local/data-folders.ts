@@ -3,8 +3,8 @@ import path from "node:path";
 import { sizeInside } from "./contained-file";
 import { getDataDir } from "./storage";
 
-/** Where the panel keeps modpack files on their way into a server (see panel-store). */
-const PANEL_FOLDERS = new Set([".mrpack-uploads"]);
+/** Where the panel keeps files on their way into a server (see panel-store). */
+const PANEL_FOLDERS = new Set([".mrpack-uploads", ".uploads-in-pieces"]);
 
 export interface DataFolder {
   name: string;

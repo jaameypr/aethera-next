@@ -13,11 +13,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Removes what waited too long. Says how many files went. */
 export async function sweepStagedUploads(): Promise<number> {
-  const [imports, packs] = await Promise.all([
+  const [imports, packs, pieces] = await Promise.all([
     getLocalHost().backups.sweepStaged(STAGED_MAX_AGE_MS),
     panelStore().packs.sweepStaged(STAGED_MAX_AGE_MS),
+    panelStore().pieceUploads.sweepStaged(STAGED_MAX_AGE_MS),
   ]);
-  const removed = imports + packs;
+  const removed = imports + packs + pieces;
   if (removed > 0) {
     console.info(`[staged-uploads] Removed ${removed} upload(s) that waited more than a day`);
   }

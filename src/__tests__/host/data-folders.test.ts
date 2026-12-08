@@ -30,6 +30,7 @@ describe("the folders of the data folder", () => {
     await mkdir(path.join(dir, ".orphaned-beta-gone-2026-01-01T00-00-00-000Z"));
     await writeFile(path.join(dir, ".orphaned-beta-gone-2026-01-01T00-00-00-000Z", "b"), "z".repeat(7));
     await mkdir(path.join(dir, ".mrpack-uploads"));
+    await mkdir(path.join(dir, ".uploads-in-pieces"));
     await writeFile(path.join(dir, "loose-file"), "not a folder");
 
     const found = await listDataFolders(new Set(["alpha-survival"]));
