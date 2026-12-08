@@ -13,6 +13,7 @@ export interface FollowedJob {
   progress?: number;
   message?: string;
   error?: string | null;
+  result?: Record<string, unknown> | null;
 }
 
 /** How often a job is asked, and how many failed asks in a row end the following. */

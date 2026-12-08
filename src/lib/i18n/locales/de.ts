@@ -1472,6 +1472,9 @@ export const de = {
       notAllShown: "Nicht alle Einträge werden angezeigt",
       downloadFailed: "Der Download konnte nicht starten",
       uploadFailedMore: "({count} weitere fehlgeschlagen)",
+      uploadProgress: "{name}: {percent} %",
+      uploadCancel: "Upload abbrechen",
+      uploadFinishing: "{name}: wird abgeschlossen…",
       loadingProperties: "Lade Eigenschaften…",
     },
     access: {

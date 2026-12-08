@@ -43,11 +43,13 @@ type PieceResult =
   | { type: "retry" }
   | { type: "refused"; status: number; message: string };
 
-function defaultWaitMs(attempt: number): number {
+/** The wait before try number `attempt` (0-based): 1 s, 2 s, 4 s ... at most 30 s. */
+export function defaultWaitMs(attempt: number): number {
   return Math.min(1000 * 2 ** attempt, 30_000);
 }
 
-function wait(ms: number, signal?: AbortSignal): Promise<void> {
+/** Waits `ms`, or throws a cancelled error as soon as the signal aborts. */
+export function wait(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new UploadError("cancelled"));

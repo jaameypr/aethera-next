@@ -1463,6 +1463,9 @@ export const en = {
       notAllShown: "Not all entries are shown",
       downloadFailed: "The download could not start",
       uploadFailedMore: "({count} more failed)",
+      uploadProgress: "{name}: {percent}%",
+      uploadCancel: "Cancel upload",
+      uploadFinishing: "{name}: finishing…",
       loadingProperties: "Loading properties…",
     },
     access: {
