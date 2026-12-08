@@ -26,7 +26,7 @@ export const POST = withAuth(async (req: NextRequest, { session }) => {
     } else if (body.uploadId) {
       // Finalize a chunked upload
       const uploadId = body.uploadId;
-      if (typeof uploadId !== "string" || !/^[a-f0-9-]{36}$/i.test(uploadId)) {
+      if (typeof uploadId !== "string" || !/^[a-f0-9-]{36}$/.test(uploadId)) {
         throw badRequest("Invalid uploadId");
       }
 

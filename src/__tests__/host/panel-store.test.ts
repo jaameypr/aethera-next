@@ -85,7 +85,7 @@ describe("a modpack file that is still arriving", () => {
     process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
     try {
       await store.packs.stageChunk(id, 0, new Uint8Array(8), OWNER);
-      expect(await codeOf(store.packs.stageChunk(id, 1, new Uint8Array(8), OWNER))).toBe("TOO_LARGE");
+      expect(await codeOf(store.packs.stageChunk(id, 8, new Uint8Array(8), OWNER))).toBe("TOO_LARGE");
       expect(await exists(path.join(dataDir, ".mrpack-uploads", `upload-${OWNER}-${id}.tmp`))).toBe(false);
     } finally {
       if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
@@ -99,7 +99,7 @@ describe("a modpack file that is still arriving", () => {
     const bob = "65f0000000000000000000b2";
     await store.packs.stageChunk(id, 0, new Uint8Array([1, 2]), alice);
 
-    expect(await codeOf(store.packs.stageChunk(id, 1, new Uint8Array([9]), bob))).toBe("NOT_FOUND");
+    expect(await codeOf(store.packs.stageChunk(id, 2, new Uint8Array([9]), bob))).toBe("NOT_FOUND");
     expect(await store.packs.stagedIndex(id, bob)).toBeNull();
     await store.packs.keep(id, alice);
     expect(await store.packs.open(id, bob)).toBeNull();
@@ -153,7 +153,7 @@ describe("a modpack file on its way into a new server", () => {
 
   it("arrives in pieces: the first starts the file, the others are added", async () => {
     await store.packs.stageChunk(ID, 0, new Uint8Array([1, 2]), OWNER);
-    await store.packs.stageChunk(ID, 1, new Uint8Array([3]), OWNER);
+    await store.packs.stageChunk(ID, 2, new Uint8Array([3]), OWNER);
 
     expect([...(await readFile(staged()))]).toEqual([1, 2, 3]);
 
@@ -204,7 +204,7 @@ describe("a modpack file on its way into a new server", () => {
     expect(await store.packs.open(unknown, OWNER)).toBeNull();
   });
 
-  it.each(["../../victim", "x/../../victim", "not-a-uuid", "", `${ID}/../x`])(
+  it.each(["../../victim", "x/../../victim", "not-a-uuid", "", `${ID}/../x`, ID.toUpperCase()])(
     "cannot be given the id %j",
     async (id) => {
       await mkdir(dataDir, { recursive: true });

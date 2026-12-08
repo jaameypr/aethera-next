@@ -69,7 +69,7 @@ import {
   BackupSelector,
   type BackupSelection,
 } from "@/components/backups/backup-selector";
-import { uploadChunked, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
 import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
@@ -503,7 +503,7 @@ function StepTyp({
                       }
                       if (result.data.packName && !state.identifierEdited) dispatch({ type: "SET_NAME", value: result.data.packName });
                     } catch (err) {
-                      dispatch({ type: "SET_ERRORS", errors: { pack: err instanceof Error ? err.message : t("servers.create.uploadFailed") } });
+                      dispatch({ type: "SET_ERRORS", errors: { pack: uploadErrorText(err, t, t("servers.create.uploadFailed")) } });
                     } finally {
                       dispatch({ type: "SET_PACK_RESOLVING", value: false });
                       dispatch({ type: "SET_UPLOAD_PROGRESS", progress: null });

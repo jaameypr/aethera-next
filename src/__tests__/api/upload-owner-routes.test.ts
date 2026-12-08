@@ -34,16 +34,18 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function chunk(route: string, user: string, index: number, bytes: number[]) {
+async function chunk(route: string, user: string, offset: number | null, bytes: number[] | Uint8Array, id = ID) {
   currentUser = user;
   const mod =
     route === "backup"
       ? await import("@/app/api/backups/import/chunk/route")
       : await import("@/app/api/servers/mrpack/chunk/route");
+  const headers: Record<string, string> = { "x-upload-id": id };
+  if (offset !== null) headers["x-upload-offset"] = String(offset);
   return mod.POST(
     new NextRequest("http://localhost/chunk", {
       method: "POST",
-      headers: { "x-upload-id": ID, "x-chunk-index": String(index) },
+      headers,
       body: new Uint8Array(bytes),
     }),
     {} as never,
@@ -63,5 +65,81 @@ describe.each(["backup", "mrpack"])("a %s upload in pieces", (route) => {
     const files = await readdir(dir);
     expect(files).toEqual([`upload-${ALICE}-${ID}.tmp`]);
     expect([...(await readFile(path.join(dir, files[0])))]).toEqual([1, 2]);
+  });
+
+  it("refuses a piece without an offset, and answers a repeated piece with the size it has", async () => {
+    expect((await chunk(route, ALICE, null, [1, 2])).status).toBe(400);
+    const first = await chunk(route, ALICE, 0, [1, 2]);
+    expect(await first.json()).toEqual({ size: 2 });
+    const second = await chunk(route, ALICE, 2, [3]);
+    expect(await second.json()).toEqual({ size: 3 });
+    const repeated = await chunk(route, ALICE, 2, [3]); // its answer was lost; the browser sends it again
+    expect(repeated.status).toBe(409);
+    expect(await repeated.json()).toMatchObject({ code: "UPLOAD_OFFSET", size: 3 });
+  });
+
+  it("refuses an upload id in capitals (400): on some file systems it names the same file as the lowercase one", async () => {
+    const answer = await chunk(route, ALICE, 0, [1], ID.replace(/c/g, "C").replace(/a/g, "A"));
+    expect(answer.status).toBe(400);
+    expect((await chunk(route, ALICE, 0, [1], "CCCCCCCC-0000-0000-0000-000000000001")).status).toBe(400);
+  });
+
+  it("refuses a piece above 8 MiB before reading it whole (413)", async () => {
+    const over = new Uint8Array(8 * 1024 * 1024 + 1);
+    const answer = await chunk(route, ALICE, 0, over);
+    expect(answer.status).toBe(413);
+  });
+
+  it("refuses a streamed piece above 8 MiB without a content-length (413)", async () => {
+    currentUser = ALICE;
+    const { readPiece } = await import("@/lib/api/upload-pieces");
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1024 * 1024;
+        controller.enqueue(new Uint8Array(1024 * 1024));
+        if (pulled > 64 * 1024 * 1024) controller.close();
+      },
+    });
+    const req = new Request("http://localhost/chunk", { method: "POST", body, duplex: "half" } as RequestInit);
+    req.headers.delete("content-length");
+    await expect(readPiece(req)).rejects.toMatchObject({ code: "TOO_LARGE" });
+    expect(pulled).toBeLessThan(32 * 1024 * 1024);
+  });
+});
+
+describe("readPiece", () => {
+  function streamed(parts: Uint8Array[], headers: Record<string, string> = {}) {
+    let i = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (i < parts.length) controller.enqueue(parts[i++]);
+        else controller.close();
+      },
+    });
+    const req = new Request("http://localhost/chunk", { method: "POST", body, duplex: "half", headers } as RequestInit);
+    req.headers.delete("content-length");
+    for (const [k, v] of Object.entries(headers)) req.headers.set(k, v);
+    return req;
+  }
+
+  it("returns the exact bytes of a body streamed as 100,000 one-byte chunks", async () => {
+    const { readPiece } = await import("@/lib/api/upload-pieces");
+    const parts = Array.from({ length: 100_000 }, (_, i) => new Uint8Array([i % 251]));
+    const piece = await readPiece(streamed(parts));
+    expect(piece.byteLength).toBe(100_000);
+    expect(piece.every((b, i) => b === i % 251)).toBe(true);
+  });
+
+  it("returns the exact bytes when more arrives than content-length declared", async () => {
+    const { readPiece } = await import("@/lib/api/upload-pieces");
+    const piece = await readPiece(streamed([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6, 7])], { "content-length": "3" }));
+    expect([...piece]).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("returns fewer bytes than declared as they are", async () => {
+    const { readPiece } = await import("@/lib/api/upload-pieces");
+    const piece = await readPiece(streamed([new Uint8Array([1, 2])], { "content-length": "10" }));
+    expect([...piece]).toEqual([1, 2]);
   });
 });

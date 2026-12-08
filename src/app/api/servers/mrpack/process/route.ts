@@ -16,7 +16,7 @@ export const POST = withAuth(async (req: NextRequest, { session }) => {
     const body = await req.json() as { uploadId?: string; filename?: string };
     const { uploadId } = body;
 
-    if (!uploadId || !/^[a-f0-9-]{36}$/i.test(uploadId)) {
+    if (!uploadId || !/^[a-f0-9-]{36}$/.test(uploadId)) {
       throw badRequest("Valid uploadId required");
     }
 
