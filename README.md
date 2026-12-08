@@ -273,8 +273,11 @@ npm test          # run Vitest test suite
 
 ### Updating the pinned base image and actions
 
-The images and workflows are built from pinned inputs: `node:20-slim` by its digest in `Dockerfile` and `Dockerfile.runner`, and every GitHub Action by its commit (`uses: owner/action@<sha> # vX.Y.Z`). A tag can be moved to other content; a digest or a commit cannot. `src/__tests__/build/pinned.test.ts` fails for anything unpinned.
+The images and workflows are built from pinned inputs: `node:26-slim` by its digest in `Dockerfile` and `Dockerfile.runner`, and every GitHub Action by its commit (`uses: owner/action@<sha> # vX.Y.Z`). A tag can be moved to other content; a digest or a commit cannot. `src/__tests__/build/pinned.test.ts` fails for anything unpinned.
 
-- **Base image:** run `docker buildx imagetools inspect node:20-slim` and take the `Digest:` at the top (the multi-platform index, not one platform's manifest). Put it into every `FROM` of both Dockerfiles; all of them carry the same one.
+Dependabot asks for each newer pin once a week (`.github/dependabot.yml`), one pull request per image or action. Check each on its own: read the release notes of a new major version, and let CI run on it before you merge it.
+
+- **Base image:** run `docker buildx imagetools inspect node:26-slim` and take the `Digest:` at the top (the multi-platform index, not one platform's manifest). Put it into every `FROM` of both Dockerfiles; all of them carry the same one.
+- **Another Node release line:** stay on a Node LTS line that is supported ([release schedule](https://github.com/nodejs/release#release-schedule)). Moving to another one changes more than the `FROM` lines a Dependabot request touches: the `node-version` of the jobs in `.github/workflows/ci.yml`, the `target` in `scripts/build-runtime.mjs` and `@types/node` in `package.json` take the same major version. `pinned.test.ts` fails while one of them differs.
 - **An action:** pick the release (e.g. `v4.5.0`) and run `gh api repos/<owner>/<action>/git/ref/tags/<tag> --jq '.object.type + " " + .object.sha'`. If the type is `tag` (an annotated tag), resolve it to its commit with `gh api repos/<owner>/<action>/git/tags/<sha> --jq .object.sha`. Write `uses: <owner>/<action>@<commit> # <tag>` on every line that uses it, in both workflows.
 - Run `npx vitest run src/__tests__/build/pinned.test.ts src/__tests__/nodes/workflows.test.ts`, then let CI build both images.

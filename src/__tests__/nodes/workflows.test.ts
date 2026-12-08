@@ -60,10 +60,34 @@ describe("the panel's image", () => {
 describe("pull requests", () => {
   it("build the runner image and run the program in it", () => {
     const ci = read(".github/workflows/ci.yml");
-    const job = ci.split(/\n {2}runner-image:\n/)[1]?.split(/\n {2}\w[\w-]*:\n/)[0] ?? "";
+    const job = jobs(ci).images ?? "";
     expect(job).toContain("file: Dockerfile.runner");
     expect(job).toContain("docker run --rm aethera-runner:ci version");
-    expect(ci).toMatch(/\n {2}image:\n[\s\S]*needs: \[lint, ci, build, runner-image\]/);
+    expect(ci).toMatch(/\n {2}image:\n[\s\S]*needs: \[lint, ci, build, images\]/);
+  });
+
+  it("build both images for each platform of a release, on a machine of that platform, and run them", () => {
+    const job = jobs(read(".github/workflows/ci.yml")).images ?? "";
+    // Each platform the release publishes, on its own machine: not emulated.
+    const release = /platforms: (linux\/\S+)\n/.exec(read(".github/workflows/release.yml"))?.[1].split(",") ?? [];
+    const matrix = [...job.matchAll(/- platform: (\S+)\n\s+machine: (\S+)\n/g)].map((m) => [m[1], m[2]]);
+    expect(release.length).toBeGreaterThan(0);
+    expect(matrix.map(([platform]) => platform).sort()).toEqual([...release].sort());
+    expect(new Set(matrix.map(([, machine]) => machine)).size).toBe(matrix.length);
+    expect(job).toContain("runs-on: ${{ matrix.machine }}\n");
+
+    const all = steps(job);
+    const builds = all.filter((s) => s.includes("uses: docker/build-push-action"));
+    expect(builds.map((s) => (s.includes("file: Dockerfile.runner") ? "runner" : "panel"))).toEqual(["runner", "panel"]);
+    for (const build of builds) {
+      expect(build).toContain("platforms: ${{ matrix.platform }}\n");
+      expect(build).toContain("load: true\n");
+      expect(build).not.toContain("push: true");
+    }
+    const smoke = all.findIndex((s) =>
+      /^ +run: sh \.github\/scripts\/smoke-images\.sh aethera-next:ci aethera-runner:ci mongo:7@sha256:[0-9a-f]{64}$/m.test(s),
+    );
+    expect(smoke).toBeGreaterThan(all.indexOf(builds[1]));
   });
 
   it("lint, test and build the panel, side by side", () => {

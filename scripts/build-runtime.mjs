@@ -48,7 +48,7 @@ export async function buildRuntime({ outdir = path.join(REPO, "dist", "runtime")
       outfile,
       bundle: true,
       platform: "node",
-      target: "node20",
+      target: "node26",
       format: "cjs",
       sourcemap: false,
       legalComments: "none",

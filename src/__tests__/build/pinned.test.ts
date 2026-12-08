@@ -5,7 +5,7 @@ import path from "node:path";
 // What the images and the workflows are built from is pinned: a base image by
 // its digest, an action by its commit. A tag can be moved to other content by
 // whoever controls it; a digest or a commit cannot. The tag stays beside the
-// pin (`node:20-slim@sha256:…`, `uses: owner/action@<sha> # v4.4.0`) so a
+// pin (`node:26-slim@sha256:…`, `uses: owner/action@<sha> # v4.4.0`) so a
 // person sees what it stands for and knows what to update it to.
 
 const read = (file: string) => readFileSync(file, "utf-8").replace(/\r\n/g, "\n");
@@ -79,6 +79,43 @@ describe("the Dockerfiles", () => {
     expect(images.length).toBeGreaterThan(0);
     const unpinned = images.filter(({ ref }) => !PINNED_IMAGE.test(ref)).map(({ line, ref }) => `${file}:${line} ${ref}`);
     expect(unpinned).toEqual([]);
+  });
+});
+
+describe("the Node version", () => {
+  // One Node release line for all: the images, the jobs that test and build
+  // them, the bundles built for the images, and the types the code is checked
+  // against. A base image moved on its own (as an update request of Dependabot
+  // does) would leave the tests on another Node than the images run.
+  const nodeImages = DOCKERFILES.flatMap((file) =>
+    pulledImages(read(file))
+      .map(({ ref }) => ref)
+      .filter((ref) => /^node:/.test(ref)),
+  );
+  const major = /^node:(\d+)-/.exec(nodeImages[0] ?? "")?.[1];
+
+  it("is one image, by one digest, in every Dockerfile", () => {
+    expect(nodeImages.length).toBeGreaterThan(0);
+    expect(new Set(nodeImages).size).toBe(1);
+    expect(major).toMatch(/^\d+$/);
+  });
+
+  it("is the one the workflows set up", () => {
+    const versions = WORKFLOWS.flatMap((file) =>
+      [...read(file).matchAll(/^\s+node-version:\s*["']?([^"'\s#]+)/gm)].map((m) => `${file}: ${m[1]}`),
+    );
+    expect(versions.length).toBeGreaterThan(0);
+    expect(versions.filter((v) => !v.endsWith(`: ${major}`))).toEqual([]);
+  });
+
+  it("is the one the bundles of the images are built for", () => {
+    const targets = [...read("scripts/build-runtime.mjs").matchAll(/\btarget:\s*["']([^"']+)["']/g)].map((m) => m[1]);
+    expect(targets).toEqual([`node${major}`]);
+  });
+
+  it("is the one the code is type-checked against", () => {
+    const pkg = JSON.parse(read("package.json")) as { devDependencies?: Record<string, string> };
+    expect(pkg.devDependencies?.["@types/node"]).toBe(`^${major}`);
   });
 });
 
