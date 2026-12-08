@@ -549,3 +549,48 @@ describe("a folder of the older naming that two servers could claim", () => {
     expect(await world("old-smp")).toBe("world of q/smp");
   });
 });
+
+describe("the warning at the panel's start, for a folder that is one server's and another's older one", () => {
+  async function said(): Promise<string[]> {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { reportSharedServerFolders } = await import("@/lib/services/server-folders.service");
+    try {
+      await reportSharedServerFolders();
+      return warn.mock.calls.map((call) => call.join(" "));
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it("says that only the folder's name is shared, not a container's", async () => {
+    // alpha/beta-r was made before the change: its folder of the older naming
+    // is "beta-r", the folder beta/r has now. Their containers are
+    // aethera-mc-alpha-beta-r and aethera-mc-beta-r.
+    await legacy("alpha", "beta-r");
+    await ServerModel.collection.insertOne({
+      ...(await ServerModel.collection.findOne({ projectKey: "alpha" }))!,
+      _id: new mongoose.Types.ObjectId(),
+      projectKey: "beta",
+      identifier: "r",
+      port: ++port,
+      createdAt: new Date(),
+    });
+
+    const lines = await said();
+
+    expect(lines).toEqual([
+      '[server-folders] The folder "beta-r" of server beta/r is named like the folder of the older naming ' +
+        "(the identifier alone) that server alpha/beta-r may have; they share no container name. Nothing was changed.",
+    ]);
+  });
+
+  it("still says it as before when servers share the folder and container name", async () => {
+    await existing("a", "b-c");
+    const { folderKey: _key, ...first } = (await ServerModel.collection.findOne({ projectKey: "a" }))!;
+    await ServerModel.collection.insertOne({ ...first, _id: new mongoose.Types.ObjectId(), projectKey: "a-b", identifier: "c", port: ++port });
+
+    expect(await said()).toEqual([
+      '[server-folders] Servers a/b-c, a-b/c share the folder and container name "a-b-c". Nothing was changed.',
+    ]);
+  });
+});

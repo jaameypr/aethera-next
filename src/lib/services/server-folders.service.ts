@@ -269,32 +269,43 @@ export async function reportSharedServerFolders(): Promise<void> {
       { projectKey: string; identifier: string; host?: string | null; createdAt?: Date | null }[]
     >();
 
-  const byName = new Map<string, string[]>();
-  const add = (name: string, who: string) => {
-    const list = byName.get(name) ?? [];
-    if (!list.includes(who)) list.push(who);
-    byName.set(name, list);
-  };
+  // By "<host>:<folder>": the servers whose folder it is, and those whose
+  // folder of the older naming it may be (their containers are named the new
+  // way: they share only the folder's name).
+  const byName = new Map<string, { current: string[]; older: string[] }>();
   for (const server of servers) {
     const host = server.host || LOCAL_HOST_ID;
-    const who = `${server.projectKey}/${server.identifier}`;
-    add(`${host}:${folderOf(server)}`, who);
+    const name = `${host}:${folderOf(server)}`;
+    const entry = byName.get(name) ?? { current: [], older: [] };
+    entry.current.push(`${server.projectKey}/${server.identifier}`);
+    byName.set(name, entry);
   }
   // A folder of the older naming counts only where a server's folder has its
   // name, and only for a server made before the naming changed.
   for (const server of servers) {
     if (server.createdAt && new Date(server.createdAt) >= OLDER_NAMING_UNTIL) continue;
     const host = server.host || LOCAL_HOST_ID;
-    const name = `${host}:${server.identifier}`;
-    if (byName.has(name)) add(name, `${server.projectKey}/${server.identifier}`);
+    const entry = byName.get(`${host}:${server.identifier}`);
+    const who = `${server.projectKey}/${server.identifier}`;
+    if (entry && !entry.current.includes(who) && !entry.older.includes(who)) entry.older.push(who);
   }
 
-  for (const [name, who] of byName) {
-    if (who.length < 2) continue;
-    console.warn(
-      `[server-folders] Servers ${who.join(", ")} share the folder and container name ` +
-        `"${name.slice(name.indexOf(":") + 1)}". Nothing was changed.`,
-    );
+  for (const [name, { current, older }] of byName) {
+    const folder = name.slice(name.indexOf(":") + 1);
+    if (current.length > 1) {
+      console.warn(
+        `[server-folders] Servers ${current.join(", ")} share the folder and container name ` +
+          `"${folder}". Nothing was changed.`,
+      );
+    }
+    if (older.length > 0) {
+      console.warn(
+        `[server-folders] The folder "${folder}" of ${current.length > 1 ? "servers" : "server"} ${current.join(", ")} ` +
+          "is named like the folder of the older naming (the identifier alone) that " +
+          `${older.length > 1 ? "servers" : "server"} ${older.join(", ")} may have; they share no container name. ` +
+          "Nothing was changed.",
+      );
+    }
   }
 }
 
