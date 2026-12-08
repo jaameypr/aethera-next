@@ -134,6 +134,22 @@ describe("sendInPieces", () => {
     expect(sent).toHaveLength(10);
   });
 
+  it("stops at once when cancelled during a wait", async () => {
+    vi.useFakeTimers();
+    const ctrl = new AbortController();
+    script = [{ status: 503 }];
+    const result = sendInPieces(file(10), target, { signal: ctrl.signal }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sent).toHaveLength(1);
+    ctrl.abort();
+    const err = await result;
+    expect(err).toBeInstanceOf(UploadError);
+    expect(err.kind).toBe("cancelled");
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toHaveLength(1);
+  });
+
   it("retries after a timeout", async () => {
     script = ["timeout", { status: 200 }];
     await sendInPieces(file(10), target, { waitMs: () => 0 });

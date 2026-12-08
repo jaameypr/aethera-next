@@ -47,6 +47,20 @@ function defaultWaitMs(attempt: number): number {
   return Math.min(1000 * 2 ** attempt, 30_000);
 }
 
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new UploadError("cancelled"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function parseBody(text: string): { error?: unknown; code?: unknown; size?: unknown } {
   try {
     const v = JSON.parse(text);
@@ -158,7 +172,7 @@ export async function sendInPieces(
 
     failures++;
     if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp");
-    await new Promise<void>((resolve) => setTimeout(resolve, waitMs(failures - 1)));
+    await wait(waitMs(failures - 1), signal);
   } while (offset < total);
 }
 
