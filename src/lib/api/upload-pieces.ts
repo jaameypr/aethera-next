@@ -19,26 +19,34 @@ export async function readPiece(req: Request): Promise<Uint8Array> {
   if (declared !== null && Number(declared) > PIECE_MAX_BYTES) throw pieceTooLarge();
 
   if (!req.body) return new Uint8Array(0);
-  const reader = req.body.getReader();
-  const parts: Uint8Array[] = [];
+  // Each chunk is copied into one buffer as it arrives and not kept. With a
+  // valid declared length the buffer has that size; otherwise it starts small
+  // and doubles up to PIECE_MAX_BYTES. It grows the same way if more arrives
+  // than was declared, so nothing is written past its end.
+  const size = Number(declared);
+  let buffer = new Uint8Array(
+    declared !== null && Number.isInteger(size) && size > 0 ? size : 64 * 1024,
+  );
   let total = 0;
+  const reader = req.body.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    total += value.byteLength;
-    if (total > PIECE_MAX_BYTES) {
+    if (total + value.byteLength > PIECE_MAX_BYTES) {
       await reader.cancel().catch(() => {});
       throw pieceTooLarge();
     }
-    parts.push(value);
+    if (total + value.byteLength > buffer.byteLength) {
+      let next = buffer.byteLength * 2;
+      while (next < total + value.byteLength) next *= 2;
+      const grown = new Uint8Array(Math.min(next, PIECE_MAX_BYTES));
+      grown.set(buffer.subarray(0, total));
+      buffer = grown;
+    }
+    buffer.set(value, total);
+    total += value.byteLength;
   }
-  const piece = new Uint8Array(total);
-  let at = 0;
-  for (const part of parts) {
-    piece.set(part, at);
-    at += part.byteLength;
-  }
-  return piece;
+  return buffer.subarray(0, total);
 }
 
 /** The X-Upload-Offset header: a whole number from 0. */
