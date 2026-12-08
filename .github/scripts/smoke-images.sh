@@ -40,10 +40,10 @@ docker run -d --name "$NAME-panel" --network "$NAME" -p "127.0.0.1:$PORT:3000" \
   -e ADMIN_USERNAME=admin -e ADMIN_EMAIL=admin@example.test -e ADMIN_PASSWORD="$PASSWORD" \
   -e APP_PUBLIC_URL="http://localhost:$PORT" -e AETHERA_SELF_UPDATE=false \
   "$PANEL_IMAGE" >/dev/null
-docker exec "$NAME-panel" node -v
+docker exec "$NAME-panel" node -v || fail "The panel is not running"
 
 login() {
-  curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+  curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
     -d "{\"usernameOrEmail\":\"admin\",\"password\":\"$1\"}" "http://127.0.0.1:$PORT/api/auth/login"
 }
 
@@ -57,11 +57,11 @@ done
 [ "$status" = 200 ] || fail "The seeded admin was not signed in (last answer: $status)"
 echo "admin signed in"
 
-status=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/login")
+status=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/login" || true)
 [ "$status" = 200 ] || fail "The login page answered $status"
 echo "login page served"
 
-status=$(login wrong-password)
+status=$(login wrong-password || true)
 [ "$status" = 401 ] || fail "A wrong password answered $status, not 401"
 echo "wrong password refused"
 

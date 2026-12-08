@@ -79,6 +79,7 @@ jobs:
           - platform: linux/arm64
             machine: ubuntu-24.04-arm
     name: images (${{ matrix.platform }})
+    timeout-minutes: 30
     runs-on: ${{ matrix.machine }}
 
     steps:
