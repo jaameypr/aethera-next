@@ -13,6 +13,8 @@ function pieceTooLarge(): HostError {
  * arrived passes the limit: the rest is not read.
  */
 export async function readPiece(req: Request): Promise<Uint8Array> {
+  // A missing, non-numeric or negative content-length skips this early check;
+  // the count while streaming below still bounds the read.
   const declared = req.headers.get("content-length");
   if (declared !== null && Number(declared) > PIECE_MAX_BYTES) throw pieceTooLarge();
 

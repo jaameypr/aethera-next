@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { appendAt, UploadOffsetError } from "@/host/local/staging";
+import { appendAt, openAppendQueues, UploadOffsetError } from "@/host/local/staging";
 
 // A piece is added only where the file stands: a piece that is sent again or
 // one that skips ahead is refused and tells the size the file has.
@@ -59,5 +59,24 @@ describe("appendAt", () => {
     for (const offset of [-1, 1.5, NaN]) {
       expect(await codeOf(appendAt(f, offset, bytes(1), MAX))).toBe("INVALID_NAME");
     }
+  });
+
+  it("runs two pieces for the same offset one after the other; the second is told the new size", async () => {
+    await appendAt(f, 0, bytes(5), MAX);
+    const results = await Promise.allSettled([appendAt(f, 5, bytes(4, 2), MAX), appendAt(f, 5, bytes(4, 3), MAX)]);
+    const ok = results.filter((r) => r.status === "fulfilled");
+    const refused = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(ok).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    expect(refused[0].reason).toBeInstanceOf(UploadOffsetError);
+    expect(refused[0].reason.size).toBe(9);
+    expect((await readFile(f)).length).toBe(9);
+  });
+
+  it("keeps no entry for a file once its pieces are done", async () => {
+    await appendAt(f, 0, bytes(2), MAX);
+    await appendAt(f, 9, bytes(2), MAX).catch(() => {});
+    await new Promise((r) => setTimeout(r, 0));
+    expect(openAppendQueues()).toBe(0);
   });
 });

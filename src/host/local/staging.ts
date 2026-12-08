@@ -17,12 +17,29 @@ export { UploadOffsetError };
  * arrived of it removed. A piece after the first for an upload that is not
  * there is refused (NOT_FOUND).
  */
-export async function appendAt(
-  file: string,
-  offset: number,
-  data: Uint8Array,
-  max: number,
-): Promise<number> {
+export function appendAt(file: string, offset: number, data: Uint8Array, max: number): Promise<number> {
+  // Pieces for one file run one after the other, so two that arrive together
+  // cannot both see the same size; the second is told the new one.
+  const key = path.resolve(file);
+  const run = (queues.get(key) ?? Promise.resolve()).then(() => appendNow(file, offset, data, max));
+  const tail = run.then(
+    () => {},
+    () => {},
+  );
+  queues.set(key, tail);
+  void tail.then(() => {
+    if (queues.get(key) === tail) queues.delete(key);
+  });
+  return run;
+}
+
+/** The files with a piece being added or waiting (for tests: empty when idle). */
+const queues = new Map<string, Promise<void>>();
+export function openAppendQueues(): number {
+  return queues.size;
+}
+
+async function appendNow(file: string, offset: number, data: Uint8Array, max: number): Promise<number> {
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new HostError("INVALID_NAME", "Not a place in an upload");
   }
