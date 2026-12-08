@@ -578,3 +578,162 @@ describe("after the panel was restarted, a job that waited to be started", () =>
     expect((await AsyncJobModel.findById(id).lean())?.status).toBe("pending");
   });
 });
+
+describe("a backup that v1.2 and earlier left unfinished", () => {
+  // Up to v1.2.0 the dispatch replaced the job's payload, so the worker never
+  // found the record to mark as completed: its job is done and its archive
+  // whole, but the record stayed "in progress" (size 0, no checksum), and a
+  // restart then marked it failed.
+  const ABANDONED = "Server restarted while backup was in progress";
+
+  /** A record and its job as v1.2.0 left them; `archive` is written where the record says. */
+  async function leftByOldPanel(options: {
+    status: "in_progress" | "failed";
+    job?: "done" | "error" | "running" | null;
+    archive?: string | null;
+    path?: string;
+    host?: string;
+    strategy?: "sync" | "async";
+  }) {
+    const serverId = new mongoose.Types.ObjectId();
+    const filename = `2026-05-01T10-00-00-000Z-Server_${++counter}.tar.gz`;
+    const file = options.path ?? path.join(backupDir, serverId.toString(), filename);
+    let jobId: string | undefined;
+    if (options.job !== null) {
+      const { insertedId } = await AsyncJobModel.collection.insertOne({
+        type: "backup:create",
+        status: options.job ?? "done",
+        progress: 100,
+        message: "Done",
+        // Replaced by the dispatch: no backupId in it.
+        payload: { serverDir: "/data/run/proj-mc", destDir: path.dirname(file), filename, components: ["world"] },
+        result: {},
+        ...(options.job === "error" ? { error: "tar failed" } : {}),
+        createdAt: new Date("2026-05-01T10:00:00Z"),
+        updatedAt: new Date("2026-05-01T10:00:05Z"),
+      });
+      jobId = insertedId.toString();
+    }
+    if (options.archive != null) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, options.archive);
+    }
+    const { insertedId } = await BackupModel.collection.insertOne({
+      serverId,
+      name: "Server",
+      filename,
+      path: file,
+      size: 0,
+      components: ["world"],
+      status: options.status,
+      strategy: options.strategy ?? "sync",
+      ...(options.host ? { host: options.host } : {}),
+      saveOffIssued: false,
+      createdBy: new mongoose.Types.ObjectId(ACTOR),
+      createdAt: new Date("2026-05-01T10:00:00Z"),
+      ...(jobId ? { jobId } : {}),
+      ...(options.status === "failed" ? { errorMessage: ABANDONED } : {}),
+    });
+    return insertedId;
+  }
+
+  const record = (id: mongoose.Types.ObjectId) => BackupModel.collection.findOne({ _id: id });
+
+  async function reset(): Promise<string[]> {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await runner.resetStuckJobs();
+      return [...warn.mock.calls, ...log.mock.calls].map((call) => call.join(" "));
+    } finally {
+      warn.mockRestore();
+      log.mockRestore();
+    }
+  }
+
+  it("is completed with its archive's size when its job is done and the archive is there", async () => {
+    const id = await leftByOldPanel({ status: "in_progress", archive: "a whole archive" });
+
+    const said = await reset();
+
+    const after = await record(id);
+    expect(after).toMatchObject({ status: "completed", size: "a whole archive".length });
+    expect(after?.errorMessage).toBeUndefined();
+    // No checksum is made for it at the start: it is handled as a backup of before.
+    expect(after?.sha256).toBeUndefined();
+    expect(said).toContain("[backup-runner] Repaired 1 backup(s) that v1.2 and earlier left unfinished");
+  });
+
+  it("is completed as well when a restart before already marked it failed", async () => {
+    const id = await leftByOldPanel({ status: "failed", archive: "a whole archive" });
+
+    await reset();
+
+    const after = await record(id);
+    expect(after).toMatchObject({ status: "completed", size: "a whole archive".length });
+    expect(after?.errorMessage).toBeUndefined();
+  });
+
+  it("stays failed when its archive is not there, or empty", async () => {
+    const missing = await leftByOldPanel({ status: "in_progress", archive: null });
+    const empty = await leftByOldPanel({ status: "failed", archive: "" });
+
+    const said = await reset();
+
+    expect(await record(missing)).toMatchObject({ status: "failed", errorMessage: ABANDONED });
+    expect(await record(empty)).toMatchObject({ status: "failed", errorMessage: ABANDONED, size: 0 });
+    expect(said.some((line) => line.includes("Repaired"))).toBe(false);
+  });
+
+  it("stays failed when its job is not done, or there is none", async () => {
+    const failedJob = await leftByOldPanel({ status: "in_progress", job: "error", archive: "part of an archive" });
+    const runningJob = await leftByOldPanel({ status: "in_progress", job: "running", archive: "part of an archive" });
+    const noJob = await leftByOldPanel({ status: "failed", job: null, archive: "an archive" });
+
+    await reset();
+
+    for (const id of [failedJob, runningJob, noJob]) {
+      expect(await record(id)).toMatchObject({ status: "failed", errorMessage: ABANDONED, size: 0 });
+    }
+  });
+
+  it("is left as it is when its archive is outside the backup folder", async () => {
+    const outside = path.join(root, "elsewhere", "b.tar.gz");
+    const id = await leftByOldPanel({ status: "failed", archive: "an archive", path: outside });
+    const before = await record(id);
+
+    await reset();
+
+    expect(await record(id)).toEqual(before);
+  });
+
+  it("is not touched when it is a node's backup or the module's", async () => {
+    const node = new mongoose.Types.ObjectId().toString();
+    const onNode = await leftByOldPanel({ status: "failed", archive: "an archive", host: node });
+    const byModule = await leftByOldPanel({ status: "failed", archive: "an archive", strategy: "async" });
+    const before = [await record(onNode), await record(byModule)];
+
+    await reset();
+
+    expect([await record(onNode), await record(byModule)]).toEqual(before);
+  });
+
+  it("does not keep the rest of the start's cleanup from running when the repair fails", async () => {
+    const id = await leftByOldPanel({ status: "in_progress", archive: "a whole archive" });
+    const running = await AsyncJobModel.create({ type: "backup:restore", status: "running", payload: {} });
+    const find = vi.spyOn(AsyncJobModel, "findById").mockImplementation(() => {
+      throw new Error("the database went away");
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await reset();
+    } finally {
+      find.mockRestore();
+      error.mockRestore();
+    }
+
+    expect((await AsyncJobModel.findById(running._id).lean())?.status).toBe("error");
+    expect(await record(id)).toMatchObject({ status: "failed", errorMessage: ABANDONED });
+  });
+});

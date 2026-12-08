@@ -8,7 +8,15 @@ import { logAction } from "@/lib/services/project.service";
 import { ServerModel } from "@/lib/db/models/server";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
-import { hostFor, isLocalHost, LOCAL_HOST_ID, localBackupPath, recordPath, type BackupPlace } from "@/lib/hosts";
+import {
+  hostFor,
+  isLocalHost,
+  LOCAL_HOST_ID,
+  localBackupPath,
+  placeLocation,
+  recordPath,
+  type BackupPlace,
+} from "@/lib/hosts";
 import { HostError } from "@/host/errors";
 import { assertArchiveUnchanged, checksumOf, copyForRestore } from "@/lib/services/backup-copy";
 import { isSha256Hex } from "@/lib/utils/backup-checksum";
@@ -440,8 +448,79 @@ function processStart(): Date {
   return new Date(Date.now() - process.uptime() * 1000);
 }
 
+/**
+ * Up to v1.2.0 the dispatch replaced a job's payload, so the worker never
+ * found the backup it was making: its job ended "done" with the archive
+ * whole, but the record stayed "in progress" (size 0), and a restart marked
+ * it failed (RESTARTED). Such a record on this machine is completed here when
+ * its job is a create that is done and its archive is there in the backup
+ * folder, not empty. No checksum is made for it (an archive can be gigabytes): it
+ * is a backup of before, which has none. Anything else is left as it is.
+ */
+async function repairBackupsLeftUnfinished(): Promise<void> {
+  const records = await BackupModel.find({
+    strategy: "sync",
+    host: { $in: [null, LOCAL_HOST_ID] },
+    jobId: { $type: "string" },
+    $or: [{ status: "in_progress" }, { status: "failed", errorMessage: RESTARTED }],
+  })
+    .select("_id status path jobId")
+    .lean<{ _id: mongoose.Types.ObjectId; status: string; path: string; jobId: string }[]>();
+  let repaired = 0;
+  for (const backup of records) {
+    try {
+      if (await repairBackupLeftUnfinished(backup)) repaired++;
+    } catch (err) {
+      console.error(`[backup-runner] Could not look at backup ${backup._id} that may be left unfinished:`, err);
+    }
+  }
+  if (repaired > 0) {
+    console.warn(`[backup-runner] Repaired ${repaired} backup(s) that v1.2 and earlier left unfinished`);
+  }
+}
+
+async function repairBackupLeftUnfinished(backup: {
+  _id: mongoose.Types.ObjectId;
+  status: string;
+  path: string;
+  jobId: string;
+}): Promise<boolean> {
+  // The link is the record's jobId: the job's payload names no backup.
+  if (!/^[0-9a-f]{24}$/i.test(backup.jobId)) return false;
+  const job = await AsyncJobModel.findById(backup.jobId).select("type status").lean();
+  if (job?.type !== "backup:create" || job.status !== "done") return false;
+  let location: string;
+  try {
+    location = placeLocation(LOCAL_HOST_ID, backup.path);
+  } catch {
+    // Not in the backup folder: nothing reads it, and it stays as it is.
+    return false;
+  }
+  // Asked of the host the archive is on, as every other reader does.
+  const size = await hostFor({ host: LOCAL_HOST_ID }).backups.size(location);
+  if (size === null || size <= 0) return false;
+  // Only while the record is as it was read.
+  const done = await BackupModel.updateOne(
+    {
+      _id: backup._id,
+      status: backup.status,
+      path: backup.path,
+      ...(backup.status === "failed" ? { errorMessage: RESTARTED } : {}),
+    },
+    { $set: { status: "completed", size }, $unset: { errorMessage: 1 } },
+  );
+  return done.modifiedCount === 1;
+}
+
 export async function resetStuckJobs(): Promise<void> {
   await connectDB();
+
+  // Before anything below marks a backup failed. Never in the way of the rest.
+  try {
+    await repairBackupsLeftUnfinished();
+  } catch (err) {
+    console.error("[backup-runner] Repairing backups left unfinished failed:", err);
+  }
 
   // A job that waited to be started when the panel stopped: nobody starts it
   // any more, and left "pending" it would hold every update back (it counts
