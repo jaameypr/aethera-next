@@ -2097,7 +2097,6 @@ export const en = {
   uploads: {
     gaveUp: "The upload could not be completed. Check your connection and try again.",
     cancelled: "The upload was cancelled.",
-    progress: "{name}: {percent}%",
   },
 } as const;
 

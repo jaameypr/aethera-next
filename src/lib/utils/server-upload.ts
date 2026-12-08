@@ -13,6 +13,8 @@ export interface ServerUploadOptions {
   onProgress?: (p: UploadProgress) => void;
   /** Hears the job that hands the file to its host, on every poll. */
   onFinishing?: (job: FollowedJob) => void;
+  /** Called once the panel has accepted the finish: from here on the upload cannot be taken back. */
+  onJobAccepted?: () => void;
   signal?: AbortSignal;
   /** Milliseconds to wait before try number `attempt` (0-based) after a failure. */
   waitMs?: (attempt: number) => number;
@@ -20,22 +22,6 @@ export interface ServerUploadOptions {
 
 /** How many times the hand-over is asked for in all. */
 const FINISHES = 5;
-
-/** Follows the job, but stops waiting for it as soon as the signal aborts. */
-function followUntilCancelled(
-  jobId: string,
-  onUpdate: ((job: FollowedJob) => void) | undefined,
-  signal: AbortSignal | undefined,
-): Promise<FollowedJob> {
-  const following = followJob(jobId, onUpdate);
-  if (!signal) return following;
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(new UploadError("cancelled"));
-    if (signal.aborted) return onAbort();
-    signal.addEventListener("abort", onAbort, { once: true });
-    following.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
-}
 
 /**
  * Uploads a blob to a server in pieces, then has the panel hand it to its
@@ -48,11 +34,13 @@ export async function uploadToServer(
   finishBody: Record<string, unknown>,
   options: ServerUploadOptions = {},
 ): Promise<FollowedJob> {
-  const { onProgress, onFinishing, signal } = options;
+  const { onProgress, onFinishing, onJobAccepted, signal } = options;
   const waitMs = options.waitMs ?? defaultWaitMs;
   const uploadId = crypto.randomUUID();
   const base = `/api/servers/${encodeURIComponent(serverId)}/uploads/${uploadId}`;
   let ended = false;
+  // While a job runs, the hand-over cannot be taken back.
+  let jobRunning = false;
 
   // The upload's pieces are dropped by the panel when the tab goes away.
   const onPageHide = () => {
@@ -69,34 +57,53 @@ export async function uploadToServer(
 
     for (let attempt = 0; attempt < FINISHES; attempt++) {
       if (signal?.aborted) throw new UploadError("cancelled");
-      const res = await fetch(`${base}/finish`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(finishBody),
-        signal,
-      });
-      const body = (await res.json().catch(() => ({}))) as { jobId?: unknown; error?: unknown };
-      if (!res.ok || typeof body.jobId !== "string") {
-        const message = typeof body.error === "string" ? body.error : `Upload refused (${res.status})`;
-        throw new UploadError("refused", message, res.status);
+      let failure: UploadError | null = null;
+      try {
+        const res = await fetch(`${base}/finish`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(finishBody),
+          signal,
+        });
+        const body = (await res.json().catch(() => ({}))) as { jobId?: unknown; error?: unknown };
+        if (res.status >= 500) {
+          failure = new UploadError("gaveUp", `Upload not finished (${res.status})`, res.status);
+        } else if (!res.ok || typeof body.jobId !== "string") {
+          const message = typeof body.error === "string" ? body.error : `Upload refused (${res.status})`;
+          throw new UploadError("refused", message, res.status);
+        } else {
+          jobRunning = true;
+          onJobAccepted?.();
+          const job = await followJob(body.jobId, onFinishing, signal);
+          if (job.status === "done") {
+            ended = true;
+            return job;
+          }
+          jobRunning = false;
+          const message = job.error || "The upload could not be finished";
+          if (job.result?.canRetry !== true) throw new UploadError("refused", message);
+          failure = new UploadError("refused", message);
+        }
+      } catch (err) {
+        // A request that did not get through is tried again; anything else ends it.
+        if (err instanceof UploadError || signal?.aborted) throw err;
+        if (jobRunning) throw err;
+        failure = new UploadError("gaveUp", err instanceof Error ? err.message : String(err));
       }
-
-      const job = await followUntilCancelled(body.jobId, onFinishing, signal);
-      if (job.status === "done") {
-        ended = true;
-        return job;
-      }
-      const message = job.error || "The upload could not be finished";
-      if (job.result?.canRetry !== true) throw new UploadError("refused", message);
-      if (attempt === FINISHES - 1) throw new UploadError("refused", message);
+      if (attempt === FINISHES - 1) throw failure;
       await wait(waitMs(attempt), signal);
     }
     throw new UploadError("gaveUp");
   } catch (caught) {
     // A request cut off by the signal says so in its own way.
-    const err = signal?.aborted && !(caught instanceof UploadError) ? new UploadError("cancelled") : caught;
-    if (err instanceof UploadError && err.kind === "cancelled") {
-      // A 409 means the hand-over already runs: nothing to take back then.
+    const err =
+      caught instanceof UploadError
+        ? caught
+        : signal?.aborted
+          ? new UploadError("cancelled")
+          : new UploadError("gaveUp", caught instanceof Error ? caught.message : String(caught));
+    if (err instanceof UploadError && err.kind === "cancelled" && !jobRunning) {
+      // Once a job runs, the file is handed over whatever the user says.
       await fetch(base, { method: "DELETE" }).catch(() => {});
     }
     throw err;

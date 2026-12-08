@@ -31,6 +31,7 @@ let most = 0;
 let requests: { method: string; url: string; headers: Record<string, string>; body?: string }[] = [];
 const names = new Map<string, string>();
 const everyMs = jobPolling.everyMs;
+let jobGate: Promise<void> | null = null;
 
 class FakeXhr {
   timeout = 0;
@@ -79,6 +80,7 @@ beforeEach(() => {
   open = 0;
   most = 0;
   held = [];
+  jobGate = null;
   requests = [];
   names.clear();
   jobPolling.everyMs = 0;
@@ -97,7 +99,10 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       const u = String(url);
-      if (u.startsWith("/api/jobs/")) return Response.json({ status: "done", result: {} });
+      if (u.startsWith("/api/jobs/")) {
+        await jobGate;
+        return Response.json({ status: "done", result: {} });
+      }
       if (u.endsWith("/finish")) {
         requests.push({ method: "POST", url: u, headers: {}, body: String(init?.body) });
         return Response.json({ jobId: "j" }, { status: 202 });
@@ -187,16 +192,30 @@ describe("files chosen to upload", () => {
     expect(getByText("b.txt: 0%")).toBeTruthy();
 
     await act(async () => {
-      fireEvent.click(getAllByLabelText("Cancel upload")[0]);
+      fireEvent.click(getAllByLabelText(/^Cancel upload/)[0]);
     });
     await waitFor(() => expect(queryByText("a.txt: 0%")).toBeNull());
     expect(requests).toContainEqual(expect.objectContaining({ method: "DELETE", url: `/api/servers/s1/uploads/${idOf(1)}` }));
     // The other goes on.
     expect(getByText("b.txt: 0%")).toBeTruthy();
     await letGo(held[1]);
-    await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    expect(vi.mocked(toast.error).mock.calls[0][0]).toContain("a.txt");
-    expect(vi.mocked(toast.error).mock.calls[0][0]).toContain("The upload was cancelled.");
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
+    // A cancel the user asked for is not an error.
+    expect(toast.error).not.toHaveBeenCalled();
     await waitFor(() => expect(queryByText("b.txt: 0%")).toBeNull());
+  });
+
+  it("offers no cancel once the panel is finishing the file", async () => {
+    let open!: () => void;
+    jobGate = new Promise<void>((resolve) => (open = resolve));
+    const { container, getByText, queryByLabelText } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, [new File(["x"], "a.txt")]);
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(queryByLabelText("Cancel upload: a.txt")).toBeTruthy();
+    await letGo(held[0]);
+    await waitFor(() => expect(getByText("a.txt: finishing…")).toBeTruthy());
+    expect(queryByLabelText("Cancel upload: a.txt")).toBeNull();
+    await act(async () => open());
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
   });
 });

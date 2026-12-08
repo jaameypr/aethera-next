@@ -2108,6 +2108,5 @@ export const de = {
   uploads: {
     gaveUp: "Der Upload konnte nicht abgeschlossen werden. Prüfe deine Verbindung und versuche es erneut.",
     cancelled: "Der Upload wurde abgebrochen.",
-    progress: "{name}: {percent}%",
   },
 } satisfies TranslationDict;
