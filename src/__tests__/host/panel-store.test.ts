@@ -204,7 +204,7 @@ describe("a modpack file on its way into a new server", () => {
     expect(await store.packs.open(unknown, OWNER)).toBeNull();
   });
 
-  it.each(["../../victim", "x/../../victim", "not-a-uuid", "", `${ID}/../x`])(
+  it.each(["../../victim", "x/../../victim", "not-a-uuid", "", `${ID}/../x`, ID.toUpperCase()])(
     "cannot be given the id %j",
     async (id) => {
       await mkdir(dataDir, { recursive: true });

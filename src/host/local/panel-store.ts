@@ -19,7 +19,7 @@ import { appendAt, assertUploadOwner, sweepOld } from "./staging";
  * made of them.
  */
 
-const UPLOAD_ID = /^[a-f0-9-]{36}$/i;
+const UPLOAD_ID = /^[a-f0-9-]{36}$/;
 const PACK_FOLDER = ".mrpack-uploads";
 const PACK_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|pack-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.mrpack)$/i;
 

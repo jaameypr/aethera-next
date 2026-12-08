@@ -83,7 +83,7 @@ const LABEL_NAME = /^aethera\.[a-z0-9][a-z0-9._-]{0,119}$/;
 /** What of an event's attributes reaches the caller besides the Aethera labels. */
 const EVENT_ATTRIBUTES = new Set(["exitCode", "name", "image", "signal"]);
 const SERVER_ID = /^[a-f0-9]{24}$/;
-const UPLOAD_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const UPLOAD_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const OWNER = /^[a-z0-9]{1,64}$/i;
 const ARCHIVE_FILE = /\.(tar\.gz|tgz)$/i;
 /** What the import folder holds before it is imported. */

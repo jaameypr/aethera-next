@@ -18,7 +18,7 @@ export const POST = withAuth(async (req: NextRequest, { session }) => {
     const uploadId = req.headers.get("x-upload-id");
     const offset = pieceOffset(req);
 
-    if (!uploadId || !/^[a-f0-9-]{36}$/i.test(uploadId)) {
+    if (!uploadId || !/^[a-f0-9-]{36}$/.test(uploadId)) {
       throw badRequest("Valid X-Upload-Id header required");
     }
 

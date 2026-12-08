@@ -44,7 +44,7 @@ export { entryName } from "./backup-archives";
  */
 
 const IMPORT_FOLDER = "imports";
-const UPLOAD_ID = /^[a-f0-9-]{36}$/i;
+const UPLOAD_ID = /^[a-f0-9-]{36}$/;
 /** What the import folder holds before it is imported: chunked uploads and downloads. */
 const STAGED =
   /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|\d+-.+\.tar\.gz\.part)$/i;

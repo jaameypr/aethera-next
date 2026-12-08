@@ -372,7 +372,7 @@ describe("an archive that is uploaded", () => {
     expect(await host.backups.stagedUpload("11111111-2222-3333-4444-555555555555", OWNER)).toBeNull();
   });
 
-  it.each(["../../evil", "not-a-uuid", "0f8fad5b-d9cb-469f-a165-70867728950e/../x", ""])(
+  it.each(["../../evil", "not-a-uuid", "0f8fad5b-d9cb-469f-a165-70867728950e/../x", "", "0F8FAD5B-D9CB-469F-A165-70867728950E"])(
     "cannot be given the id %j",
     async (id) => {
       expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(1), OWNER))).toBe("INVALID_NAME");

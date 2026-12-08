@@ -297,6 +297,14 @@ describe("a guarded host's backups", () => {
     expect(inner.backups.importArchive).toHaveBeenCalledWith(staged, "x.tar.gz");
   });
 
+  it("refuses an upload id in capitals", async () => {
+    const host = guardHost(inner);
+    await expect(
+      host.backups.stageChunk("CCCCCCCC-0000-0000-0000-000000000001", 0, new Uint8Array(1), "u1"),
+    ).rejects.toMatchObject(refused);
+    await expect(host.backups.stagedUpload("CCCCCCCC-0000-0000-0000-000000000001", "u1")).rejects.toMatchObject(refused);
+  });
+
   it("refuses a piece larger than a piece may be, and a job it cannot read", async () => {
     const host = guardHost(inner);
     await expect(
