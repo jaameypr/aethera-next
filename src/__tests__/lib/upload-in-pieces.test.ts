@@ -17,6 +17,7 @@ let sent: Sent[] = [];
 let script: Answer[] = [];
 let fallback: Answer = { status: 200 };
 let size = 0;
+let beforeNetworkError: (() => void) | null = null;
 
 class FakeXhr {
   timeout = 0;
@@ -27,6 +28,7 @@ class FakeXhr {
   ontimeout: (() => void) | null = null;
   onabort: (() => void) | null = null;
   upload = { addEventListener: () => {} };
+  private finished = false;
   private method = "";
   private url = "";
   private headers: Record<string, string> = {};
@@ -39,6 +41,7 @@ class FakeXhr {
     this.headers[k] = v;
   }
   abort() {
+    if (this.finished) return;
     this.onabort?.();
   }
   send(blob: Blob) {
@@ -52,7 +55,11 @@ class FakeXhr {
     });
     const answer = script.shift() ?? fallback;
     queueMicrotask(() => {
-      if (answer === "network") return this.onerror?.();
+      if (answer === "network") {
+        this.finished = true;
+        beforeNetworkError?.();
+        return this.onerror?.();
+      }
       if (answer === "timeout") return this.ontimeout?.();
       this.status = answer.status;
       let body = answer.body;
@@ -74,6 +81,7 @@ beforeEach(() => {
   script = [];
   fallback = { status: 200 };
   size = 0;
+  beforeNetworkError = null;
   (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = FakeXhr;
 });
 
@@ -143,6 +151,19 @@ describe("sendInPieces", () => {
     expect(sent).toHaveLength(1);
     ctrl.abort();
     const err = await result;
+    expect(err).toBeInstanceOf(UploadError);
+    expect(err.kind).toBe("cancelled");
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("does not start a wait for an upload already cancelled", async () => {
+    vi.useFakeTimers();
+    const ctrl = new AbortController();
+    script = ["network"];
+    beforeNetworkError = () => ctrl.abort();
+    const err = await sendInPieces(file(10), target, { signal: ctrl.signal }).catch((e) => e);
     expect(err).toBeInstanceOf(UploadError);
     expect(err.kind).toBe("cancelled");
     expect(vi.getTimerCount()).toBe(0);
