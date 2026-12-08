@@ -52,17 +52,28 @@ import type { EmptyItemStateView, EmptyRunItemView, EmptyRunView, MoveHostView }
 const PANEL_WORK: TransferFor = { panelWork: true };
 
 declare global {
-  var aetheraHostEmpty: { driver: string; driving: Map<string, Promise<void>> } | undefined;
+  var aetheraHostEmpty:
+    | {
+        driver: string;
+        driving: Map<string, Promise<void>>;
+        /** Runs asked to be driven while being driven: looked at again once that ends. */
+        again: Set<string>;
+      }
+    | undefined;
 }
 
 function runs() {
-  return (globalThis.aetheraHostEmpty ??= { driver: randomUUID(), driving: new Map() });
+  const s = (globalThis.aetheraHostEmpty ??= { driver: randomUUID(), driving: new Map(), again: new Set() });
+  // A process that had the older shape of this (a reload in development).
+  s.again ??= new Set();
+  return s;
 }
 
 /** For tests: as after a restart of the panel. */
 export function forgetRunDriver(): void {
   runs().driver = randomUUID();
   runs().driving.clear();
+  runs().again.clear();
 }
 
 /** For tests: until the run this process drives now has stopped (at once if none). */
@@ -224,7 +235,13 @@ async function setItem(
 function driveRun(runId: string): Promise<void> {
   const s = runs();
   const running = s.driving.get(runId);
-  if (running) return running;
+  if (running) {
+    // It may be past its last look at the run: ending it ("done" is written
+    // before the audit entry), which a confirmation can follow at once. It
+    // looks at the run again once it is through.
+    s.again.add(runId);
+    return running;
+  }
   // Who drives: a process that took the run over (a restart) has another id.
   const me = s.driver;
   const work = (async () => {
@@ -259,7 +276,9 @@ function driveRun(runId: string): Promise<void> {
   })()
     .catch((err) => console.error(`[empty] Run ${runId} failed:`, err))
     .finally(() => {
-      if (s.driving.get(runId) === work) s.driving.delete(runId);
+      if (s.driving.get(runId) !== work) return;
+      s.driving.delete(runId);
+      if (s.again.delete(runId)) void driveRun(runId);
     });
   s.driving.set(runId, work);
   return work;

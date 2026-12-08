@@ -2178,6 +2178,41 @@ describe("a confirmed move", () => {
     await until(async () => (await markerOf(live)) === null);
   }, 60_000);
 
+  it("of a run of \"empty this host\" confirmed while the run still writes down how it ended is carried out", async () => {
+    // The run is "done" as soon as that is written; what it writes down after
+    // (the audit entry) still holds it in the hands of the process. A
+    // confirmation in that moment is carried out all the same.
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const one = await serverOn(a);
+    const real = HostEmptyRunModel.updateOne.bind(HostEmptyRunModel) as (...args: unknown[]) => Promise<unknown>;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let holding = false;
+    const spy = vi.spyOn(HostEmptyRunModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const set = (args[1] as { $set?: { state?: string } } | undefined)?.$set;
+      if (!holding && set?.state === "done") {
+        holding = true;
+        return real(...args).then(async (result) => {
+          await held;
+          return result;
+        });
+      }
+      return real(...args);
+    }) as never);
+    try {
+      await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+      await until(async () => (await HostEmptyRunModel.findOne({ from: a.nodeId }).lean())?.state === "done");
+      expect(holding).toBe(true);
+      await empty.confirmHostEmptying(a.nodeId, OWNER);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    await until(async () => (await HostEmptyRunModel.findOne({ from: a.nodeId }).lean())?.state === "confirmed");
+    await until(async () => (await markerOf(path.join(serversDir(b), `proj-${one.server.identifier}`))) === null);
+  }, 60_000);
+
   it("owes nothing to the host the server runs on when that host is away", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
