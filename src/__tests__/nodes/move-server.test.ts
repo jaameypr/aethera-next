@@ -1107,7 +1107,9 @@ describe("emptying a host", () => {
     const moved = await ProjectLogModel.findOne({ action: "SERVER_MOVED" }).lean();
     expect(String(moved?.actor)).toBe(OWNER);
     expect(moved?.details).toMatchObject({ from: "node-a", to: "node-b", result: "moved" });
-    expect(String((await ProjectLogModel.findOne({ action: "HOST_EMPTIED" }).lean())?.actor)).toBe(OWNER);
+    // The run is marked done just before its entry is written (endRun): waited for.
+    const emptied = await until(() => ProjectLogModel.findOne({ action: "HOST_EMPTIED" }).lean());
+    expect(String(emptied.actor)).toBe(OWNER);
 
     await empty.confirmHostEmptying(a.nodeId, OWNER);
     expect((await runOf(a.nodeId)).state).toBe("confirmed");
