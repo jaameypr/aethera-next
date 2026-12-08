@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
+import { BACKUP_NOT_COMPLETED } from "@/lib/utils/backup-status";
 
 /**
  * A restore is a job: the panel answers when it is queued, and the job says
@@ -67,6 +68,8 @@ export interface RestoreToastText {
   unknown: string;
   /** Said for a backup archive that is not the one that was made (the job says it in English). */
   archiveChanged?: string;
+  /** Said when the restore of a backup that was not completed is refused (the panel says it in English). */
+  notCompleted?: string;
 }
 
 /**
@@ -94,7 +97,9 @@ export async function restoreInToast(
     toast.success(text.restored, { id });
     return true;
   } catch (err) {
-    toast.error(`${text.failed}: ${err instanceof Error && err.message ? err.message : text.unknown}`, { id });
+    const reason = err instanceof Error ? err.message : "";
+    const said = reason === BACKUP_NOT_COMPLETED && text.notCompleted ? text.notCompleted : reason;
+    toast.error(`${text.failed}: ${said || text.unknown}`, { id });
     return false;
   }
 }

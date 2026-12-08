@@ -26,6 +26,7 @@ import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
 import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
 import {
+  assertRestorable,
   checkedArchive,
   checksumOf,
   holdRestoreCopy,
@@ -623,6 +624,7 @@ export async function restoreBackupViaWorker(
 
   const backup = await BackupModel.findById(backupId);
   if (!backup) throw new Error("Backup not found");
+  assertRestorable(backup);
 
   // An archive is unpacked on the server's host; one kept elsewhere is copied
   // there first, in the job. Neither host may be away.

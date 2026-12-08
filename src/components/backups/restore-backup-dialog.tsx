@@ -145,7 +145,8 @@ export function RestoreBackupDialog({
       onOpenChange(false);
       onRestored?.();
     } catch (err) {
-      const message = err instanceof Error && err.message ? err.message : t("backupDialogs.restore.errorRestore");
+      const message =
+        err instanceof Error && err.message ? backupReason(err.message, t) : t("backupDialogs.restore.errorRestore");
       setFailure(message);
       toast.error(message);
     } finally {

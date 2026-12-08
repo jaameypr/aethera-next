@@ -33,6 +33,7 @@ import { archivePurpose } from "@/lib/nodes/remote-host";
 import { assertTransferRoom } from "@/lib/nodes/transfer";
 import {
   assertArchiveUnchanged,
+  assertRestorable,
   checkedArchive,
   checksumOf,
   copyForRestore,
@@ -109,7 +110,8 @@ function backupFilename(name: string): string {
  * Restores a backup into a server, on the server's host: from the archive
  * there, or from a copy of one kept on another host (made first, removed
  * after). Nothing starts the server until the restore has ended. Nothing is
- * unpacked from an archive that is not the one that was made (backup-copy).
+ * unpacked from an archive that is not the one that was made, or of a backup
+ * that was not completed (backup-copy).
  */
 async function restoreInto(
   backup: IBackup,
@@ -117,6 +119,7 @@ async function restoreInto(
   components?: BackupComponent[],
   userId?: string,
 ): Promise<IServer> {
+  assertRestorable(backup);
   const found = await ServerModel.findById(serverId).select("host").lean();
   if (!found) throw new Error("Server not found");
   assertHostReachable(found);

@@ -6,6 +6,7 @@ import type { TransferFor } from "@/host/types";
 import { backupPlaces, hostFor, isLocalHost, readablePlace, type BackupPlace, type BackupRecordPlaces } from "@/lib/hosts";
 import { HttpError } from "@/lib/api/errors";
 import { ARCHIVE_CHANGED, ARCHIVE_CHANGED_CODE } from "@/lib/utils/backup-checksum";
+import { BACKUP_NOT_COMPLETED, BACKUP_NOT_COMPLETED_CODE } from "@/lib/utils/backup-status";
 
 export const ONE_COPY_PER_USER =
   "You have a backup being copied for a restore already. Wait until it has been copied, then restore this one.";
@@ -52,6 +53,15 @@ function onHostOf(place: BackupPlace, server: { host?: string | null }): boolean
  */
 export function restoreSource(backup: BackupRecordPlaces, server: { host?: string | null }): BackupPlace {
   return backupPlaces(backup).find((place) => onHostOf(place, server)) ?? readablePlace(backup);
+}
+
+/**
+ * Refuses to restore a backup whose record is not "completed": its archive
+ * may be partial (a job that failed, or one still under way), and would
+ * write over the server's world. The pages offer no such restore.
+ */
+export function assertRestorable(backup: { status: string }): void {
+  if (backup.status !== "completed") throw new HttpError(409, BACKUP_NOT_COMPLETED, BACKUP_NOT_COMPLETED_CODE);
 }
 
 /** Whether the archive at `place` must be copied before it is restored into `server`. */

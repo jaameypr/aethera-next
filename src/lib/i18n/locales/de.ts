@@ -1432,6 +1432,7 @@ export const de = {
       nodeAway: "Node {name} ist nicht erreichbar. Das Backup bleibt aufgeführt; seine Aktionen kommen zurück, sobald der Node sich wieder verbindet.",
       nodeRemoved: "Node {name} wurde entfernt. Sein Archiv bleibt auf jener Maschine; hier lässt sich nur der Eintrag löschen.",
       archiveChanged: "Das Backup-Archiv ist nicht das, das erstellt wurde: seine Prüfsumme weicht ab",
+      notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
     },
     files: {
       loading: "Lade Dateien…",
