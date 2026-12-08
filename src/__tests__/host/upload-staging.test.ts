@@ -250,4 +250,44 @@ describe("piece uploads", () => {
     );
     expect((await stat(dir)).isDirectory()).toBe(true);
   });
+
+  it("counts a resumed upload that was idle longer than idleMs, at any offset", async () => {
+    const long = new Date(Date.now() - 120_000);
+    for (const n of [1, 2, 3, 4]) await store.append(A, id(n), 0, bytes(2), rec, { ...limits, maxOpen: 9 });
+    await utimes(tmpOf(A, id(1)), long, long);
+    // 2, 3 and 4 are open: the stale upload cannot come back, at 0 or where it stands.
+    await expect(store.append(A, id(1), 2, bytes(1), rec, limits)).rejects.toBeInstanceOf(TooManyUploadsError);
+    await expect(store.append(A, id(1), 0, bytes(1), rec, limits)).rejects.toBeInstanceOf(TooManyUploadsError);
+    expect((await store.get(A, id(1)))!.arrived).toBe(2);
+    // With room (one of the others idle too) it is accepted and open again.
+    await utimes(tmpOf(A, id(2)), long, long);
+    expect(await store.append(A, id(1), 2, bytes(1), rec, limits)).toBe(3);
+    // Open now: it goes on although the owner is at the cap.
+    expect(await store.append(A, id(1), 3, bytes(1), rec, limits)).toBe(4);
+    // A handing-over upload goes on too.
+    await utimes(tmpOf(A, id(3)), long, long);
+    expect(await store.append(A, id(3), 2, bytes(1), rec, { ...limits, alsoOpen: [id(3)] })).toBe(3);
+    await idle();
+    expect(openUploadChains()).toBe(0);
+  });
+
+  it("accepts an offset 0 restart of an upload open now while the owner is at the cap", async () => {
+    for (const n of [1, 2, 3]) await store.append(A, id(n), 0, bytes(4), rec, limits);
+    expect(await store.append(A, id(2), 0, bytes(1), rec, limits)).toBe(1);
+  });
+
+  it("says arrived 0 for a record without a file", async () => {
+    await store.append(A, ID, 0, bytes(3), rec, limits);
+    await rm(tmpOf(A, ID));
+    expect(await store.get(A, ID)).toEqual({ ...rec, arrived: 0 });
+  });
+
+  it("sweeps a stale record under construction", async () => {
+    const part = path.join(dir, `upload-${A}-${ID}.json.part`);
+    await writeFile(part, "{");
+    const old = new Date(Date.now() - 2 * 24 * 3600_000);
+    await utimes(part, old, old);
+    expect(await store.sweepStaged(24 * 3600_000)).toBe(1);
+    expect(await readdir(dir)).toEqual([]);
+  });
 });

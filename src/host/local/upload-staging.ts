@@ -153,6 +153,18 @@ export function createPieceUploads(dir: () => string): PieceUploads {
     return ids;
   }
 
+  /** Refuses when the owner has `maxOpen` other uploads open. Call inside the owner's chain. */
+  async function assertRoom(
+    owner: string,
+    uploadId: string,
+    limits: Parameters<PieceUploads["append"]>[5],
+  ): Promise<void> {
+    const open = await openIds(owner, limits.idleMs);
+    for (const other of limits.alsoOpen) open.add(other);
+    open.delete(uploadId);
+    if (open.size >= limits.maxOpen) throw new TooManyUploadsError(limits.maxOpen);
+  }
+
   async function appendPiece(
     owner: string,
     uploadId: string,
@@ -170,7 +182,17 @@ export function createPieceUploads(dir: () => string): PieceUploads {
       if (offset + data.byteLength > stored.size) {
         throw new HostError("TOO_LARGE", "The upload is larger than it was declared to be");
       }
-      return appendAt(tmp, offset, data, limits.max);
+      // An upload that is open right now goes on. One that is not (idle
+      // longer than idleMs, or its file gone) is open again with this piece,
+      // so it is counted like a new one.
+      const seen = await stat(tmp).catch(() => null);
+      const openNow =
+        limits.alsoOpen.includes(uploadId) || (seen !== null && seen.mtimeMs >= Date.now() - limits.idleMs);
+      if (openNow) return appendAt(tmp, offset, data, limits.max);
+      return ownerChains.run(owner, async () => {
+        await assertRoom(owner, uploadId, limits);
+        return appendAt(tmp, offset, data, limits.max);
+      });
     }
 
     if (offset > 0) throw new HostError("NOT_FOUND", "The upload has not been started");
@@ -188,10 +210,7 @@ export function createPieceUploads(dir: () => string): PieceUploads {
     // One new upload of an owner at a time, so that two first pieces cannot
     // both count the uploads before either file is there.
     return ownerChains.run(owner, async () => {
-      const open = await openIds(owner, limits.idleMs);
-      for (const other of limits.alsoOpen) open.add(other);
-      open.delete(uploadId);
-      if (open.size >= limits.maxOpen) throw new TooManyUploadsError(limits.maxOpen);
+      await assertRoom(owner, uploadId, limits);
 
       await mkdir(dir(), { recursive: true });
       await writeRecord(json, record);
