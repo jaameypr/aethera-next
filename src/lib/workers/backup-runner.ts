@@ -439,6 +439,7 @@ export async function finalizeJob(jobId: string): Promise<void> {
 
 const RESTARTED = "Server restarted while backup was in progress";
 const NEVER_STARTED = "The panel restarted before the job started. Nothing was done.";
+const HAND_OVER_STOPPED = "The panel restarted while the file was put in place. The upload can be finished again.";
 
 /**
  * When this process started. A job is started by the process that made it,
@@ -521,6 +522,16 @@ export async function resetStuckJobs(): Promise<void> {
   } catch (err) {
     console.error("[backup-runner] Repairing backups left unfinished failed:", err);
   }
+
+  // The hand-over of an upload the panel stopped in: its staged file is still
+  // there, so the browser may finish it again and start a new one.
+  await AsyncJobModel.updateMany(
+    {
+      type: "upload:finish",
+      $or: [{ status: "running" }, { status: "pending", createdAt: { $lt: processStart() } }],
+    },
+    { status: "error", error: HAND_OVER_STOPPED, result: { canRetry: true } },
+  );
 
   // A job that waited to be started when the panel stopped: nobody starts it
   // any more, and left "pending" it would hold every update back (it counts

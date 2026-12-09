@@ -516,6 +516,40 @@ describe("a server upload in pieces", () => {
     expect(sha(await readFile(path.join(folderA, "big.bin")))).toBe(sha(data));
   });
 
+  it("finishes again, with the bytes arriving, an upload whose hand-over the panel stopped in", async () => {
+    const id = randomUUID();
+    const data = randomBytes(2 * MiB);
+    await send(ALICE, serverA, id, data);
+    // The hand-over stops half way, as the panel's process does when it is restarted.
+    const { getLocalHost } = await import("@/lib/hosts");
+    const files = getLocalHost().files;
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    let die!: (err: Error) => void;
+    const dead = new Promise<never>((_resolve, reject) => (die = reject));
+    vi.spyOn(files, "uploadStream").mockImplementationOnce(async () => {
+      reach();
+      return dead;
+    });
+    const stopped = await startFinish(ALICE, serverA, id);
+    await reached;
+
+    // The panel starts anew: nothing of the hand-over is held, its job is reset.
+    (globalThis as { __aetheraUploadHandOvers?: Map<string, unknown> }).__aetheraUploadHandOvers!.clear();
+    await (await import("@/lib/workers/backup-runner")).resetStuckJobs();
+    // What the stopped hand-over says as it ends is only logged.
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    die(new Error("The process is gone"));
+
+    expect(await ended(ALICE, stopped)).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(await stagedBytes(ALICE, id)).toBe(data.byteLength);
+    const again = await startFinish(ALICE, serverA, id);
+    expect(again).not.toBe(stopped);
+    expect(await ended(ALICE, again)).toMatchObject({ status: "done", result: { path: "big.bin" } });
+    expect(sha(await readFile(path.join(folderA, "big.bin")))).toBe(sha(data));
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
   it("refuses pieces and DELETE while the upload is being finished", async () => {
     const id = randomUUID();
     const data = randomBytes(1000);
