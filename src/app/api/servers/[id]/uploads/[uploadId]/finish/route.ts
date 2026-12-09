@@ -1,12 +1,14 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
-import { errorResponse, notFound } from "@/lib/api/errors";
+import { notFound } from "@/lib/api/errors";
+import { pieceError } from "@/lib/api/upload-pieces";
 import { getServer } from "@/lib/services/server.service";
 import { assertServerPermission } from "@/lib/services/server-access";
 import { finishUpload } from "@/lib/services/server-uploads.service";
 
 // An upload that has arrived whole is handed to the server's host by a job:
-// the answer names it (202), the browser follows it.
+// the answer names it (202), the browser follows it. A user with too many
+// uploads open is told to wait (429), as for a piece.
 
 type Params = { id: string; uploadId: string };
 
@@ -25,6 +27,6 @@ export const POST = withAuth<Params>(async (req: NextRequest, { session, params 
     );
     return Response.json({ jobId }, { status: 202 });
   } catch (error) {
-    return errorResponse(error);
+    return pieceError(error);
   }
 });

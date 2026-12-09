@@ -2,6 +2,7 @@ import "server-only";
 
 import { isHostError } from "@/host/errors";
 import { uploadMaxBytes } from "@/host/limits";
+import type { OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
@@ -123,6 +124,11 @@ function handingOver(owner: string): string[] {
   return [...handOvers.keys()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
 }
 
+/** The uploads the user may have open. The hand-overs are counted as they are in the owner's turn. */
+function openLimits(owner: string): OpenUploadLimits {
+  return { maxOpen: OPEN_UPLOADS_PER_USER, idleMs: UPLOAD_IDLE_MS, alsoOpen: () => handingOver(owner) };
+}
+
 function beingFinished(): HttpError {
   return new HttpError(409, "This upload is being finished");
 }
@@ -172,12 +178,7 @@ export async function acceptPiece(
       offset,
       data,
       { target: { kind: "server", id: String(server._id) }, purpose, size },
-      {
-        max: uploadMaxBytes(),
-        maxOpen: OPEN_UPLOADS_PER_USER,
-        idleMs: UPLOAD_IDLE_MS,
-        alsoOpen: handingOver(userId),
-      },
+      { max: uploadMaxBytes(), ...openLimits(userId) },
     );
   });
 }
@@ -219,7 +220,10 @@ function pathOf(body: { path?: unknown }): string {
 
 /**
  * Starts the hand-over of an upload that has arrived whole, as a job, and
- * says the job. A finish while the hand-over runs is given the same job.
+ * says the job. A finish while the hand-over runs is given the same job. A
+ * hand-over keeps its upload open, so a finish counts against the uploads the
+ * user may have open (TooManyUploadsError), in the turn a piece that opens
+ * one takes.
  */
 export async function finishUpload(
   server: IServer,
@@ -242,21 +246,24 @@ export async function finishUpload(
     if (upload.arrived !== upload.size) throw new HttpError(409, "Not all of the upload has arrived");
     const path = pathOf(body);
 
-    await connectDB();
-    const job = await AsyncJobModel.create({
-      type: "upload:finish",
-      status: "running",
-      progress: 0,
-      message: HANDING_OVER,
-      payload: { actorId: userId, serverId, uploadId, purpose: upload.purpose },
+    // The check and the hand-over it lets in are one step of the owner's.
+    return panelStore().pieceUploads.admit(userId, uploadId, openLimits(userId), async () => {
+      await connectDB();
+      const job = await AsyncJobModel.create({
+        type: "upload:finish",
+        status: "running",
+        progress: 0,
+        message: HANDING_OVER,
+        payload: { actorId: userId, serverId, uploadId, purpose: upload.purpose },
+      });
+      const jobId = job._id.toString();
+      handOvers.set(key, { serverId, jobId });
+      // Not awaited: the browser follows the job.
+      void runHandOver({ key, jobId, serverId, owner: userId, uploadId, size: upload.size, path }).catch((err) =>
+        console.error(`[uploads] Hand-over of job ${jobId} ended unexpectedly:`, err),
+      );
+      return { jobId };
     });
-    const jobId = job._id.toString();
-    handOvers.set(key, { serverId, jobId });
-    // Not awaited: the browser follows the job.
-    void runHandOver({ key, jobId, serverId, owner: userId, uploadId, size: upload.size, path }).catch((err) =>
-      console.error(`[uploads] Hand-over of job ${jobId} ended unexpectedly:`, err),
-    );
-    return { jobId };
   });
 }
 

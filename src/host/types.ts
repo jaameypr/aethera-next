@@ -679,6 +679,17 @@ export interface PieceUploadRecord {
 }
 
 /**
+ * How many uploads a user may have open. An upload is open while a piece of it
+ * arrived within `idleMs`, or while it is one of `alsoOpen()`. That list is
+ * asked for in the owner's turn, so what a call before registered is counted.
+ */
+export interface OpenUploadLimits {
+  maxOpen: number;
+  idleMs: number;
+  alsoOpen: () => readonly string[];
+}
+
+/**
  * Files that arrive in pieces, each under the id of its upload (a UUID) and the
  * user it belongs to. The first piece fixes target, purpose and size.
  */
@@ -686,10 +697,10 @@ export interface PieceUploads {
   /**
    * One piece at `offset` (offset 0 starts the upload; any other offset must be
    * the size the file has, else UploadOffsetError). Says the size after the
-   * piece. TooManyUploadsError for a new upload when the user has `maxOpen`
-   * open (uploads of `alsoOpen` count too); TOO_LARGE beyond the declared size
-   * or when that is beyond `max`; REFUSED if `record` differs from the first
-   * piece's; NOT_FOUND for a later piece of an upload that is not there.
+   * piece. TooManyUploadsError for an upload that is not open when the user
+   * has `maxOpen` others open; TOO_LARGE beyond the declared size or when that
+   * is beyond `max`; REFUSED if `record` differs from the first piece's;
+   * NOT_FOUND for a later piece of an upload that is not there.
    */
   append(
     owner: string,
@@ -697,8 +708,15 @@ export interface PieceUploads {
     offset: number,
     data: Uint8Array,
     record: PieceUploadRecord,
-    limits: { max: number; maxOpen: number; idleMs: number; alsoOpen: readonly string[] },
+    limits: OpenUploadLimits & { max: number },
   ): Promise<number>;
+  /**
+   * Runs `start` in the owner's turn, the one a piece takes that opens an
+   * upload, once the upload may be open: TooManyUploadsError when it is not
+   * open now and the user has `maxOpen` others open. What `start` adds to
+   * `alsoOpen()` is counted by every call after it.
+   */
+  admit<T>(owner: string, uploadId: string, limits: OpenUploadLimits, start: () => Promise<T>): Promise<T>;
   /** The record and what has arrived; null if there is no such upload. */
   get(owner: string, uploadId: string): Promise<(PieceUploadRecord & { arrived: number }) | null>;
   /** The staged file as a stream. NOT_FOUND if there is none. */

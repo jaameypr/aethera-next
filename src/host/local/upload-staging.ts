@@ -1,7 +1,7 @@
 import path from "node:path";
 import { mkdir, open as openFile, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { HostError, TooManyUploadsError } from "../errors";
-import type { PieceUploadRecord, PieceUploads } from "../types";
+import type { OpenUploadLimits, PieceUploadRecord, PieceUploads } from "../types";
 import { nodeStreamToWeb } from "./files";
 import { appendAt, sweepOld } from "./staging";
 
@@ -46,8 +46,17 @@ function createChains() {
 
 // An upload's own chain is taken first, an owner's chain inside it, and the
 // file's queue (appendAt) inside that; nothing takes them in another order.
-const uploadChains = createChains();
-const ownerChains = createChains();
+// On globalThis: Next.js may build this module more than once in one process
+// (per route bundle, per layer, again after a reload in development), and a
+// finish and a piece of one owner must still wait for the same turn.
+type Chains = ReturnType<typeof createChains>;
+const shared = globalThis as typeof globalThis & {
+  __aetheraPieceUploadChains?: { upload: Chains; owner: Chains };
+};
+const { upload: uploadChains, owner: ownerChains } = (shared.__aetheraPieceUploadChains ??= {
+  upload: createChains(),
+  owner: createChains(),
+});
 
 /** The uploads and owners with a call running or waiting (for tests: 0 when idle). */
 export function openUploadChains(): number {
@@ -154,15 +163,18 @@ export function createPieceUploads(dir: () => string): PieceUploads {
   }
 
   /** Refuses when the owner has `maxOpen` other uploads open. Call inside the owner's chain. */
-  async function assertRoom(
-    owner: string,
-    uploadId: string,
-    limits: Parameters<PieceUploads["append"]>[5],
-  ): Promise<void> {
+  async function assertRoom(owner: string, uploadId: string, limits: OpenUploadLimits): Promise<void> {
     const open = await openIds(owner, limits.idleMs);
-    for (const other of limits.alsoOpen) open.add(other);
+    for (const other of limits.alsoOpen()) open.add(other);
     open.delete(uploadId);
     if (open.size >= limits.maxOpen) throw new TooManyUploadsError(limits.maxOpen);
+  }
+
+  /** Whether the upload is open: a piece of it arrived within idleMs, or it is one of alsoOpen. */
+  async function isOpenNow(owner: string, uploadId: string, limits: OpenUploadLimits): Promise<boolean> {
+    if (limits.alsoOpen().includes(uploadId)) return true;
+    const seen = await stat(tmpFile(owner, uploadId)).catch(() => null);
+    return seen !== null && seen.mtimeMs >= Date.now() - limits.idleMs;
   }
 
   async function appendPiece(
@@ -185,10 +197,7 @@ export function createPieceUploads(dir: () => string): PieceUploads {
       // An upload that is open right now goes on. One that is not (idle
       // longer than idleMs, or its file gone) is open again with this piece,
       // so it is counted like a new one.
-      const seen = await stat(tmp).catch(() => null);
-      const openNow =
-        limits.alsoOpen.includes(uploadId) || (seen !== null && seen.mtimeMs >= Date.now() - limits.idleMs);
-      if (openNow) return appendAt(tmp, offset, data, limits.max);
+      if (await isOpenNow(owner, uploadId, limits)) return appendAt(tmp, offset, data, limits.max);
       return ownerChains.run(owner, async () => {
         await assertRoom(owner, uploadId, limits);
         return appendAt(tmp, offset, data, limits.max);
@@ -237,6 +246,18 @@ export function createPieceUploads(dir: () => string): PieceUploads {
       return uploadChains.run(chainKey(owner, uploadId), () =>
         appendPiece(owner, uploadId, offset, data, record, limits),
       );
+    },
+
+    admit(owner, uploadId, limits, start) {
+      try {
+        check(owner, uploadId);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      return ownerChains.run(owner, async () => {
+        if (!(await isOpenNow(owner, uploadId, limits))) await assertRoom(owner, uploadId, limits);
+        return start();
+      });
     },
 
     async get(owner, uploadId) {

@@ -5,7 +5,7 @@ import mongoose from "mongoose";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 
 // A server's file arrives in pieces in the panel's staging and is put in
 // place by a job once all of it is there. Every request checks the user's
@@ -263,6 +263,28 @@ async function holdHandOver() {
     return original(...args);
   });
   return { release, reached };
+}
+
+/** Holds every hand-over to a host until `release` is called. */
+async function holdAllHandOvers() {
+  const { getLocalHost } = await import("@/lib/hosts");
+  const files = getLocalHost().files;
+  const original = files.uploadStream.bind(files);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = 0;
+  vi.spyOn(files, "uploadStream").mockImplementation(async (...args) => {
+    held++;
+    await gate;
+    return original(...args);
+  });
+  return { release, held: () => held };
+}
+
+/** Makes the upload's last piece older than an upload stays open without one. */
+async function makeIdle(user: string, id: string): Promise<void> {
+  const long = new Date(Date.now() - 31 * 60 * 1000);
+  await utimes(path.join(staging, `upload-${user}-${id}.tmp`), long, long);
 }
 
 // ---------------------------------------------------------------------------
@@ -577,5 +599,67 @@ describe("a server upload in pieces", () => {
       delete process.env.AETHERA_MAX_UPLOAD_BYTES;
     }
     expect(Object.keys(await staged()).sort()).toEqual([`upload-${ALICE}-${id}.json`, `upload-${ALICE}-${id}.tmp`]);
+  });
+});
+
+describe("the uploads a user may have open, with finishes", () => {
+  it("lets four finishes of uploads idle for long start only three hand-overs; the fourth is told to wait (429)", async () => {
+    const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (const id of ids) {
+      await send(ALICE, serverA, id, randomBytes(100));
+      await makeIdle(ALICE, id);
+    }
+    const hold = await holdAllHandOvers();
+
+    const answers = await Promise.all(ids.map((id, n) => finish(ALICE, serverA, id, { path: `f${n}.bin` })));
+
+    const statuses = answers.map((res) => res.status).sort();
+    expect(statuses).toEqual([202, 202, 202, 429]);
+    const refused = answers.find((res) => res.status === 429)!;
+    expect(await refused.json()).toMatchObject({ code: "UPLOADS_OPEN" });
+    expect(await AsyncJobModel.countDocuments({ type: "upload:finish" })).toBe(3);
+    // The refused upload keeps its file for a finish later.
+    const left = ids[answers.indexOf(refused)];
+    expect(await stagedBytes(ALICE, left)).toBe(100);
+
+    await vi.waitFor(() => expect(hold.held()).toBe(3));
+    hold.release();
+    const jobs = await AsyncJobModel.find({ type: "upload:finish" }).lean();
+    for (const job of jobs) expect(await ended(ALICE, String(job._id))).toMatchObject({ status: "done" });
+  });
+
+  it("counts a hand-over that started while a piece waited for its turn", async () => {
+    const [one, two, idleFinish, idlePiece] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (const id of [one, two]) expect((await piece(ALICE, serverA, id, 0, randomBytes(4), 10)).status).toBe(200);
+    await send(ALICE, serverA, idleFinish, randomBytes(10));
+    await makeIdle(ALICE, idleFinish);
+    expect((await piece(ALICE, serverA, idlePiece, 0, randomBytes(4), 10)).status).toBe(200);
+    await makeIdle(ALICE, idlePiece);
+    // The finish's job is made slowly: its hand-over is not there yet when the piece arrives.
+    const create = AsyncJobModel.create.bind(AsyncJobModel);
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(AsyncJobModel, "create").mockImplementationOnce((async (doc: unknown) => {
+      reach();
+      await gate;
+      return create(doc as never);
+    }) as never);
+    const hold = await holdHandOver();
+
+    const finishing = finish(ALICE, serverA, idleFinish);
+    await reached;
+    const resumed = piece(ALICE, serverA, idlePiece, 4, randomBytes(6), 10);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+
+    expect((await finishing).status).toBe(202);
+    const res = await resumed;
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ code: "UPLOADS_OPEN" });
+    expect(await stagedBytes(ALICE, idlePiece)).toBe(4);
+    await hold.reached;
+    hold.release();
   });
 });

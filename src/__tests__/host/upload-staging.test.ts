@@ -21,7 +21,7 @@ const id = (n: number) => `aaaaaaaa-0000-0000-0000-${String(n).padStart(12, "0")
 const ID = id(1);
 const bytes = (n: number, v = 1) => new Uint8Array(n).fill(v);
 const rec: PieceUploadRecord = { target: { kind: "server", id: "s1" }, purpose: "world", size: 100 };
-const limits = { max: 1000, maxOpen: 3, idleMs: 60_000, alsoOpen: [] as string[] };
+const limits = { max: 1000, maxOpen: 3, idleMs: 60_000, alsoOpen: () => [] as string[] };
 
 let dir: string;
 let store: PieceUploads;
@@ -125,12 +125,57 @@ describe("piece uploads", () => {
 
     // id(2) and id(3) and id(4) are fresh: three. A hand-over makes four.
     await expect(
-      store.append(A, id(5), 0, bytes(1), rec, { ...limits, alsoOpen: [id(1)] }),
+      store.append(A, id(5), 0, bytes(1), rec, { ...limits, alsoOpen: () => [id(1)] }),
     ).rejects.toBeInstanceOf(TooManyUploadsError);
     // An id counted in both places counts once.
     await utimes(tmpOf(A, id(2)), long, long);
     await utimes(tmpOf(A, id(3)), long, long);
-    expect(await store.append(A, id(5), 0, bytes(1), rec, { ...limits, alsoOpen: [id(2), id(2)] })).toBe(1);
+    expect(await store.append(A, id(5), 0, bytes(1), rec, { ...limits, alsoOpen: () => [id(2), id(2)] })).toBe(1);
+  });
+
+  it("admits the finish of an upload that is not open only while the owner has room", async () => {
+    for (const n of [1, 2, 3, 4]) await store.append(A, id(n), 0, bytes(2), rec, { ...limits, maxOpen: 9 });
+    const long = new Date(Date.now() - 120_000);
+    await utimes(tmpOf(A, id(1)), long, long);
+    const started: string[] = [];
+    const start = (n: number) => async () => {
+      started.push(id(n));
+      return n;
+    };
+
+    // 2, 3 and 4 are open: the idle upload is not let in, the open one is.
+    await expect(store.admit(A, id(1), limits, start(1))).rejects.toBeInstanceOf(TooManyUploadsError);
+    expect(await store.admit(A, id(2), limits, start(2))).toBe(2);
+    // One that hands over counts as open, also for itself.
+    expect(await store.admit(A, id(1), { ...limits, alsoOpen: () => [id(1)] }, start(1))).toBe(1);
+    expect(started).toEqual([id(2), id(1)]);
+    await idle();
+    expect(openUploadChains()).toBe(0);
+  });
+
+  it("counts what a finish started while a piece waited for the owner's turn", async () => {
+    for (const n of [1, 2, 3]) await store.append(A, id(n), 0, bytes(2), rec, { ...limits, maxOpen: 9 });
+    const long = new Date(Date.now() - 120_000);
+    await utimes(tmpOf(A, id(1)), long, long);
+    await utimes(tmpOf(A, id(2)), long, long);
+    const handingOver: string[] = [];
+    const now = { ...limits, maxOpen: 2, alsoOpen: () => handingOver };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+
+    // The finish of 1 holds the owner's turn; the stale upload 2 comes back meanwhile.
+    const finish = store.admit(A, id(1), now, async () => {
+      await gate;
+      handingOver.push(id(1));
+    });
+    const resumed = store.append(A, id(2), 2, bytes(1), rec, now);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await finish;
+
+    // 3 is open, 1 hands over: there is no room for 2.
+    await expect(resumed).rejects.toBeInstanceOf(TooManyUploadsError);
+    expect((await store.get(A, id(2)))!.arrived).toBe(2);
   });
 
   it("refuses a piece beyond the declared size, and a declared size beyond max", async () => {
@@ -266,7 +311,7 @@ describe("piece uploads", () => {
     expect(await store.append(A, id(1), 3, bytes(1), rec, limits)).toBe(4);
     // A handing-over upload goes on too.
     await utimes(tmpOf(A, id(3)), long, long);
-    expect(await store.append(A, id(3), 2, bytes(1), rec, { ...limits, alsoOpen: [id(3)] })).toBe(3);
+    expect(await store.append(A, id(3), 2, bytes(1), rec, { ...limits, alsoOpen: () => [id(3)] })).toBe(3);
     await idle();
     expect(openUploadChains()).toBe(0);
   });
