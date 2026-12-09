@@ -4,7 +4,7 @@ import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createGunzip } from "node:zlib";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
@@ -302,6 +302,54 @@ describe("the size of what a zip converts to", () => {
     );
     expect(await exists(out)).toBe(false);
   });
+});
+
+describe("reading a zip's entries", () => {
+  /** The SHA-256 of each file in a .tar.gz, by name. */
+  async function hashesIn(file: string): Promise<Record<string, string>> {
+    const hashes: Record<string, string> = {};
+    await new Promise<void>((resolve, reject) => {
+      const extract = tar.extract();
+      extract.on("entry", (header, stream, next) => {
+        const hash = createHash("sha256");
+        stream.on("data", (chunk: Buffer) => hash.update(chunk));
+        stream.on("end", () => {
+          hashes[header.name] = hash.digest("hex");
+          next();
+        });
+      });
+      extract.on("finish", resolve);
+      extract.on("error", reject);
+      createReadStream(file).pipe(createGunzip()).pipe(extract);
+    });
+    return hashes;
+  }
+
+  const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+  // The zip reader reads an entry in pieces, and the archive takes them more
+  // slowly: pieces wait in the reader's stream, the last still waiting when
+  // the reader reaches the entry's end. yauzl 3.3.0 marked its stream
+  // destroyed there before it ended it; Node 26 then dropped what waited and
+  // never ended the stream, and the conversion never settled (a worker that
+  // ran it exited without a result).
+  it("converts every byte of entries the reader reads in many pieces, stored and deflated", async () => {
+    const stored = randomBytes(1024 * 1024 + 12_399);
+    const deflated = randomBytes(1024 * 1024 + 4_321);
+    const zip = await writeZip((a) => {
+      a.append(stored, { name: "world/region/r.0.0.mca", store: true });
+      a.append(deflated, { name: "world/region/r.0.1.mca" });
+    });
+    const out = path.join(root, "many-pieces.tar.gz");
+
+    const paths = await convertZipToTarGz(zip, out);
+
+    expect(paths).toEqual(["world/region/r.0.0.mca", "world/region/r.0.1.mca"]);
+    expect(await hashesIn(out)).toEqual({
+      "world/region/r.0.0.mca": sha(stored),
+      "world/region/r.0.1.mca": sha(deflated),
+    });
+  }, 15_000);
 });
 
 describe("entryName", () => {
