@@ -24,6 +24,15 @@ export interface AddonEntry {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+export const NOT_STOPPED_TEXT = "Server must be stopped for this operation";
+
+/** The server is not stopped. A plain error as ever: the add-on routes answer it with its text. */
+export class ServerNotStoppedError extends Error {
+  constructor() {
+    super(NOT_STOPPED_TEXT);
+  }
+}
+
 async function requireStopped(serverId: string): Promise<IServer> {
   await connectDB();
   const server = await ServerModel.findById(serverId);
@@ -31,7 +40,7 @@ async function requireStopped(serverId: string): Promise<IServer> {
   // Stopped, but on its way to another host: its folder is being copied.
   assertNotMoving(server);
   if (server.status !== "stopped") {
-    throw new Error("Server must be stopped for this operation");
+    throw new ServerNotStoppedError();
   }
   return server;
 }
@@ -62,20 +71,54 @@ async function listAddons(serverId: string, kind: AddonKind): Promise<AddonEntry
   return files.map(toEntry);
 }
 
-async function uploadAddon(
+/**
+ * Why a server's loader does not take this kind of add-on (the text to show),
+ * or null when it does. Datapacks fit every server.
+ */
+export function addonKindFits(
+  server: Pick<IServer, "modLoader" | "serverType">,
+  kind: AddonKind,
+): string | null {
+  if (kind === "mods") {
+    const effectiveType = server.modLoader ?? server.serverType ?? "";
+    return ["forge", "fabric"].includes(effectiveType) ? null : "Mods sind nur für Forge/Fabric-Server verfügbar";
+  }
+  if (kind === "plugins") {
+    return ["paper", "spigot", "purpur"].includes(server.modLoader ?? "")
+      ? null
+      : "Plugins sind nur für Paper/Spigot/Purpur-Server verfügbar";
+  }
+  return null;
+}
+
+/** The refusal for an add-on above the limit. */
+export function addonTooLarge(): HttpError {
+  return new HttpError(413, `An add-on may be at most ${ADDON_MAX_BYTES / 1024 / 1024} MB`, "ADDON_TOO_LARGE");
+}
+
+/**
+ * Puts an add-on's bytes in the server's folder for its kind. The server must
+ * be stopped. `userId` is the user whose upload it is.
+ */
+export async function uploadAddonBytes(
   serverId: string,
   kind: AddonKind,
-  file: File,
+  filename: string,
+  data: Uint8Array,
+  userId?: string,
 ): Promise<AddonEntry> {
   // A move marked meanwhile waits for it to end (whileWriting).
   return whileWriting(serverId, async () => {
     const server = await requireStopped(serverId);
-    if (file.size > ADDON_MAX_BYTES) {
-      throw new HttpError(413, `An add-on may be at most ${ADDON_MAX_BYTES / 1024 / 1024} MB`);
-    }
-    const data = new Uint8Array(await file.arrayBuffer());
-    return toEntry(await hostFor(server).addons.upload(serverRef(server), kind, file.name, data));
+    if (data.byteLength > ADDON_MAX_BYTES) throw addonTooLarge();
+    const by = userId === undefined ? undefined : { userId };
+    return toEntry(await hostFor(server).addons.upload(serverRef(server), kind, filename, data, by));
   });
+}
+
+async function uploadAddon(serverId: string, kind: AddonKind, file: File): Promise<AddonEntry> {
+  if (file.size > ADDON_MAX_BYTES) throw addonTooLarge();
+  return uploadAddonBytes(serverId, kind, file.name, new Uint8Array(await file.arrayBuffer()));
 }
 
 async function deleteAddon(

@@ -373,8 +373,8 @@ describe("a server upload in pieces", () => {
 
     for (const [user, id, purpose, status] of [
       [ALICE, upper, "file", 400],
-      [ALICE, randomUUID(), "mod", 400],
-      [CAROL, upper, "mod", 403],
+      [ALICE, randomUUID(), "world", 400],
+      [CAROL, upper, "world", 403],
     ] as const) {
       const { body, counted } = unread();
       const res = await piece(user, serverA, id, 0, body, 4, { "x-upload-purpose": purpose });
@@ -641,7 +641,7 @@ describe("a server upload in pieces", () => {
     for (const purpose of [null, "", "nonsense"]) {
       await refused(await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-purpose": purpose }));
     }
-    for (const purpose of ["mod", "plugin", "datapack", "world"]) {
+    for (const purpose of ["world"]) {
       const res = await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-purpose": purpose });
       expect(res.status).toBe(400);
       expect(await res.json()).toMatchObject({ error: "This kind of upload is not available" });
@@ -725,5 +725,331 @@ describe("the uploads a user may have open, with finishes", () => {
     expect(await stagedBytes(ALICE, idlePiece)).toBe(4);
     await hold.reached;
     hold.release();
+  });
+});
+
+describe("mods, plugins and datapacks in pieces", () => {
+  const MODS_TEXT = "Mods sind nur für Forge/Fabric-Server verfügbar";
+  const PLUGINS_TEXT = "Plugins sind nur für Paper/Spigot/Purpur-Server verfügbar";
+  const LIMIT = 128 * MiB;
+  const asMod = { "x-upload-purpose": "mod" };
+
+  async function loader(modLoader: string): Promise<void> {
+    await ServerModel.updateOne({ _id: serverA }, { $set: { modLoader } });
+  }
+
+  /** A body that counts what is read of it. */
+  function counted() {
+    const seen = { pulled: 0 };
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          seen.pulled++;
+          controller.enqueue(randomBytes(4));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return { body, seen };
+  }
+
+  it("puts a mod sent in pieces on a Fabric server into mods/, and says it as the job's result", async () => {
+    await loader("fabric");
+    const id = randomUUID();
+    const data = randomBytes(7 * MiB);
+    for (let offset = 0; offset < data.byteLength; offset += 5 * MiB) {
+      const part = data.subarray(offset, offset + 5 * MiB);
+      expect((await piece(ALICE, serverA, id, offset, part, data.byteLength, asMod)).status).toBe(200);
+    }
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "cool.jar" }));
+
+    expect(job).toMatchObject({
+      status: "done",
+      progress: 100,
+      result: { addon: { filename: "cool.jar", size: data.byteLength, enabled: true } },
+    });
+    expect(sha(await readFile(path.join(folderA, "mods", "cool.jar")))).toBe(sha(data));
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
+  it("puts a datapack and a plugin in place, each in its folder", async () => {
+    await loader("paper");
+    const pack = randomUUID();
+    const plug = randomUUID();
+    const data = randomBytes(1000);
+    expect((await piece(ALICE, serverA, pack, 0, data, 1000, { "x-upload-purpose": "datapack" })).status).toBe(200);
+    expect((await piece(ALICE, serverA, plug, 0, data, 1000, { "x-upload-purpose": "plugin" })).status).toBe(200);
+
+    expect(await ended(ALICE, await startFinish(ALICE, serverA, pack, { filename: "p.zip" }))).toMatchObject({ status: "done" });
+    expect(await ended(ALICE, await startFinish(ALICE, serverA, plug, { filename: "p.jar" }))).toMatchObject({ status: "done" });
+
+    expect(sha(await readFile(path.join(folderA, "world", "datapacks", "p.zip")))).toBe(sha(data));
+    expect(sha(await readFile(path.join(folderA, "plugins", "p.jar")))).toBe(sha(data));
+  });
+
+  it("refuses a kind the server's loader does not take (400, today's text), before the body is read", async () => {
+    const id = randomUUID();
+    for (const [purpose, loaderName, text] of [
+      ["plugin", "fabric", PLUGINS_TEXT],
+      ["mod", "paper", MODS_TEXT],
+      ["mod", "vanilla", MODS_TEXT],
+    ] as const) {
+      await loader(loaderName);
+      const { body, seen } = counted();
+      const res = await piece(ALICE, serverA, id, 0, body, 4, { "x-upload-purpose": purpose });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: text });
+      expect(seen.pulled).toBe(0);
+    }
+    expect(await staged()).toEqual({});
+  });
+
+  it("refuses a declared size above 128 MiB (413) at the first piece, before the body is read or anything staged", async () => {
+    await loader("fabric");
+    for (const purpose of ["mod", "datapack"]) {
+      const { body, seen } = counted();
+      const res = await piece(ALICE, serverA, randomUUID(), 0, body, LIMIT + 1, { "x-upload-purpose": purpose });
+      expect(res.status).toBe(413);
+      expect(seen.pulled).toBe(0);
+    }
+    expect(await staged()).toEqual({});
+    // Exactly the limit is taken.
+    expect((await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), LIMIT, asMod)).status).toBe(200);
+  });
+
+  it("refuses a finish without a file name (400) and keeps the upload", async () => {
+    await loader("fabric");
+    const id = randomUUID();
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(10), 10, asMod)).status).toBe(200);
+
+    for (const body of [{}, { filename: "" }, { filename: 7 }, { filename: "a".repeat(300) }, { path: "x.jar" }, null]) {
+      expect((await finish(ALICE, serverA, id, body)).status).toBe(400);
+    }
+
+    expect(await AsyncJobModel.countDocuments()).toBe(0);
+    expect(await stagedBytes(ALICE, id)).toBe(10);
+  });
+
+  it("ends the job with 'Server must be stopped' for a running server and removes the staged file", async () => {
+    await loader("fabric");
+    const id = randomUUID();
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(10), 10, asMod)).status).toBe(200);
+    // The server is started after the upload began.
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "a.jar" }));
+
+    expect(job).toMatchObject({ status: "error", error: "Server must be stopped for this operation", result: { canRetry: false, code: "SERVER_NOT_STOPPED" } });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("keeps the staged file for a server that is moving (retryable)", async () => {
+    await loader("fabric");
+    await ServerModel.updateOne(
+      { _id: serverA },
+      { $set: { move: { id: new mongoose.Types.ObjectId(), to: new mongoose.Types.ObjectId().toString(), since: new Date() } } },
+    );
+    const id = randomUUID();
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(10), 10, asMod)).status).toBe(200);
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "a.jar" }));
+
+    expect(job).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(await stagedBytes(ALICE, id)).toBe(10);
+  });
+
+  it("passes the user to the host's call", async () => {
+    await loader("fabric");
+    const { getLocalHost } = await import("@/lib/hosts");
+    const spy = vi.spyOn(getLocalHost().addons, "upload");
+    const id = randomUUID();
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(10), 10, asMod)).status).toBe(200);
+
+    await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "a.jar" }));
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][4]).toEqual({ userId: ALICE });
+  });
+
+  /** Stages a whole add-on of `size` bytes on server A as a mod and returns its id. */
+  async function staged1(size = 10): Promise<string> {
+    const id = randomUUID();
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(size), size, asMod)).status).toBe(200);
+    return id;
+  }
+
+  /** Holds the next host call for an add-on until `release`; `fail` makes it fail instead. */
+  async function holdAddonCall() {
+    const { getLocalHost } = await import("@/lib/hosts");
+    const addons = getLocalHost().addons;
+    const original = addons.upload.bind(addons);
+    let release!: () => void;
+    let fail!: () => void;
+    const gate = new Promise<boolean>((resolve) => {
+      release = () => resolve(true);
+      fail = () => resolve(false);
+    });
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    const spy = vi.spyOn(addons, "upload").mockImplementationOnce(async (...args) => {
+      reach();
+      if (!(await gate)) throw new Error("The disk is full");
+      return original(...args);
+    });
+    return { release, fail, reached, spy };
+  }
+
+  it("puts one add-on in place at a time: the second host call starts after the first ended", async () => {
+    await loader("fabric");
+    const one = await staged1();
+    const two = await staged1();
+    const hold = await holdAddonCall();
+
+    const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
+    await hold.reached;
+    const second = await startFinish(ALICE, serverA, two, { filename: "two.jar" });
+    // The second job says it waits: it is at the gate.
+    await vi.waitFor(async () => expect((await jobOf(ALICE, second)).message).toBe("Waiting for another add-on to be put in place"));
+
+    expect(hold.spy).toHaveBeenCalledTimes(1);
+    expect(await jobOf(ALICE, second)).toMatchObject({ status: "running" });
+    hold.release();
+    expect(await ended(ALICE, first)).toMatchObject({ status: "done" });
+    expect(await ended(ALICE, second)).toMatchObject({ status: "done" });
+    expect(hold.spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets the next add-on in when the one before failed, and a running server ends the waiting one in the user's words", async () => {
+    await loader("fabric");
+    const one = await staged1();
+    const two = await staged1();
+    const hold = await holdAddonCall();
+    const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
+    await hold.reached;
+    const second = await startFinish(ALICE, serverA, two, { filename: "two.jar" });
+    await vi.waitFor(async () => expect((await jobOf(ALICE, second)).message).toBe("Waiting for another add-on to be put in place"));
+    // The server is started while the second waits for its turn.
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
+
+    hold.fail();
+
+    expect(await ended(ALICE, first)).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(await ended(ALICE, second)).toMatchObject({
+      status: "error",
+      error: "Server must be stopped for this operation",
+      result: { canRetry: false, code: "SERVER_NOT_STOPPED" },
+    });
+    expect(await stagedOf(ALICE, two)).toEqual([]);
+    expect(await stagedBytes(ALICE, one)).toBe(10);
+    // The gate is free again.
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "stopped" } });
+    expect(await ended(ALICE, await startFinish(ALICE, serverA, one, { filename: "one.jar" }))).toMatchObject({ status: "done" });
+  });
+
+  it("refuses a file name the hosts refuse at the finish (400), starts no job and keeps the upload", async () => {
+    await loader("fabric");
+    const id = await staged1();
+
+    for (const filename of ["../x.jar", ".hidden.jar", "a/b.jar", "ü".repeat(200) + ".jar"]) {
+      expect((await finish(ALICE, serverA, id, { filename })).status).toBe(400);
+    }
+
+    expect(await AsyncJobModel.countDocuments()).toBe(0);
+    expect(await stagedBytes(ALICE, id)).toBe(10);
+  });
+
+  it("ends the job for good when the loader changed between the pieces and the finish", async () => {
+    await loader("fabric");
+    const id = await staged1();
+    await loader("paper");
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "a.jar" }));
+
+    expect(job).toMatchObject({ status: "error", error: MODS_TEXT, result: { canRetry: false } });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
+  it("refuses a first piece for a server that is not stopped, before the body is read, with the old routes' text", async () => {
+    await loader("fabric");
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
+    const { body, seen } = counted();
+
+    const res = await piece(ALICE, serverA, randomUUID(), 0, body, 4, asMod);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "Server must be stopped for this operation", code: "SERVER_NOT_STOPPED" });
+    expect(seen.pulled).toBe(0);
+    expect(await staged()).toEqual({});
+  });
+
+  it("says ADDON_TOO_LARGE with the 413", async () => {
+    await loader("fabric");
+    const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), LIMIT + 1, asMod);
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ code: "ADDON_TOO_LARGE" });
+  });
+
+  it("checks the loader again after the wait for the gate", async () => {
+    await loader("fabric");
+    const one = await staged1();
+    const two = await staged1();
+    const hold = await holdAddonCall();
+    const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
+    await hold.reached;
+    const second = await startFinish(ALICE, serverA, two, { filename: "two.jar" });
+    await vi.waitFor(async () => expect((await jobOf(ALICE, second)).message).toBe("Waiting for another add-on to be put in place"));
+    await loader("paper");
+
+    hold.release();
+
+    expect(await ended(ALICE, first)).toMatchObject({ status: "done" });
+    expect(await ended(ALICE, second)).toMatchObject({ status: "error", error: MODS_TEXT, result: { canRetry: false } });
+    expect(await stagedOf(ALICE, two)).toEqual([]);
+  });
+});
+
+describe("the gate for add-ons held in memory", () => {
+  type Gate = { running: number; waiting: unknown[] };
+  const gate = () => (globalThis as { __aetheraAddonGate?: Gate }).__aetheraAddonGate!;
+  const stuck = Symbol("stuck");
+  /** What the promise says, or "stuck" when it has not settled after a while. */
+  const settled = <T,>(p: Promise<T>) => Promise.race([p, new Promise<symbol>((r) => setTimeout(() => r(stuck), 300))]);
+
+  it("wakes a waiter whose message is still being written when the holder lets go", async () => {
+    const holder = await uploads.takeAddonGate(async () => {});
+    let finishWrite!: () => void;
+    let writing!: () => void;
+    const started = new Promise<void>((r) => (writing = r));
+    const write = new Promise<void>((r) => (finishWrite = r));
+    const waiter = uploads.takeAddonGate(async () => {
+      writing();
+      await write;
+    });
+    await started;
+
+    holder(); // during the write
+    finishWrite();
+
+    const release = await settled(waiter);
+    expect(release).not.toBe(stuck);
+    (release as () => void)();
+    expect(gate()).toMatchObject({ running: 0, waiting: [] });
+  });
+
+  it("is not wedged by a message that cannot be written", async () => {
+    const holder = await uploads.takeAddonGate(async () => {});
+    const waiter = uploads.takeAddonGate(async () => {
+      throw new Error("The store cannot be reached");
+    });
+
+    holder();
+
+    const release = await settled(waiter);
+    expect(release).not.toBe(stuck);
+    (release as () => void)();
+    expect(gate()).toMatchObject({ running: 0, waiting: [] });
   });
 });

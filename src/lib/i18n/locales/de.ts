@@ -1507,6 +1507,8 @@ export const de = {
       disabled: "Deaktiviert",
       toggleFailed: "Fehler beim Umschalten",
       uploadFailed: "Upload fehlgeschlagen",
+      uploadCancel: "Upload abbrechen",
+      uploadFinishing: "wird abgelegt… {percent} %",
       loadFailed: "{label} konnten nicht geladen werden",
       modsPluginsUnavailable: "Mods und Plugins sind für {modLoader}-Server nicht verfügbar. Nur Datapacks werden unterstützt.",
       enableTitle: "Aktivieren",
@@ -2109,5 +2111,7 @@ export const de = {
     gaveUp: "Der Upload konnte nicht abgeschlossen werden. Prüfe deine Verbindung und versuche es erneut.",
     cancelled: "Der Upload wurde abgebrochen.",
     tooMany: "Du hast schon 3 Uploads offen. Warte, bis einer fertig ist.",
+    addonTooLarge: "Ein Add-on darf höchstens 128 MB groß sein.",
+    mustBeStopped: "Stoppe den Server, bevor du Add-ons hochlädst.",
   },
 } satisfies TranslationDict;

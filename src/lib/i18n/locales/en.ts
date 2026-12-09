@@ -1498,6 +1498,8 @@ export const en = {
       disabled: "Disabled",
       toggleFailed: "Failed to toggle",
       uploadFailed: "Upload failed",
+      uploadCancel: "Cancel upload",
+      uploadFinishing: "finishing… {percent}%",
       loadFailed: "Could not load {label}",
       modsPluginsUnavailable: "Mods and plugins are not available for {modLoader} servers. Only datapacks are supported.",
       enableTitle: "Enable",
@@ -2098,6 +2100,8 @@ export const en = {
     gaveUp: "The upload could not be completed. Check your connection and try again.",
     cancelled: "The upload was cancelled.",
     tooMany: "You already have 3 uploads open. Wait until one has finished.",
+    addonTooLarge: "An add-on may be at most 128 MB.",
+    mustBeStopped: "Stop the server before uploading add-ons.",
   },
 } as const;
 

@@ -199,6 +199,8 @@ export function uploadErrorText(
     if (err.kind === "gaveUp") return t("uploads.gaveUp");
     if (err.kind === "cancelled") return t("uploads.cancelled");
     if (err.status === 429 && err.code === "UPLOADS_OPEN") return t("uploads.tooMany");
+    if (err.code === "ADDON_TOO_LARGE") return t("uploads.addonTooLarge");
+    if (err.code === "SERVER_NOT_STOPPED") return t("uploads.mustBeStopped");
     return err.message;
   }
   return fallback;

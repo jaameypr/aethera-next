@@ -34,6 +34,8 @@ vi.mock("@/lib/auth/guards", () => ({
 const MiB = 1024 * 1024;
 const PIECE = 5 * MiB;
 const SIZE = 500 * 1000 * 1000;
+/** The most an add-on may be. */
+const ADDON_SIZE = 128 * MiB;
 const OWNER = new mongoose.Types.ObjectId().toString();
 const PANEL = "https://panel.test";
 
@@ -181,7 +183,7 @@ async function until<T>(check: () => Promise<T | undefined | false | null> | T |
 }
 
 async function nodeRunning(): Promise<Running> {
-  const { token, nodeId } = await nodes.addNode("node-a", OWNER);
+  const { token, nodeId } = await nodes.addNode(`node-${++counter}`, OWNER);
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
   const data = path.join(root, `node-${++counter}`);
@@ -222,15 +224,23 @@ async function fileSum(file: string): Promise<string> {
 const url = (server: string, id: string, rest = "") => `http://localhost/api/servers/${server}/uploads/${id}${rest}`;
 
 /** Sends one piece as the browser does; with `lose`, the panel takes it and the sender sees a failed fetch. */
-async function sendPiece(server: string, id: string, offset: number, body: Uint8Array, lose: boolean): Promise<Response> {
+async function sendPiece(
+  server: string,
+  id: string,
+  offset: number,
+  body: Uint8Array,
+  lose: boolean,
+  total = SIZE,
+  purpose = "file",
+): Promise<Response> {
   currentUser = OWNER;
   const req = new NextRequest(url(server, id), {
     method: "PUT",
     headers: {
       "content-type": "application/octet-stream",
       "x-upload-offset": String(offset),
-      "x-upload-size": String(SIZE),
-      "x-upload-purpose": "file",
+      "x-upload-size": String(total),
+      "x-upload-purpose": purpose,
     },
     body,
     duplex: "half",
@@ -243,22 +253,25 @@ async function sendPiece(server: string, id: string, offset: number, body: Uint8
   return res;
 }
 
-/** Puts the 500 MB file on the server in pieces and finishes it; returns its SHA-256 and the 409s seen. */
-async function putInPieces(server: string, path_: string) {
+/** Puts a seeded file on the server in pieces and finishes it; returns its SHA-256 and the 409s seen. */
+async function putInPieces(
+  server: string,
+  finishBody: Record<string, unknown>,
+  { size = SIZE, purpose = "file", dropAt = 40 } = {},
+) {
   const id = randomUUID();
   const sum = createHash("sha256");
   let offset = 0;
   let conflicts = 0;
-  const dropAt = 40;
-  while (offset < SIZE) {
+  while (offset < size) {
     const index = offset / PIECE;
-    const bytes = pieceAt(index, Math.min(PIECE, SIZE - offset));
+    const bytes = pieceAt(index, Math.min(PIECE, size - offset));
     let res: Response | null = null;
     try {
-      res = await sendPiece(server, id, offset, bytes, index === dropAt && conflicts === 0);
+      res = await sendPiece(server, id, offset, bytes, index === dropAt && conflicts === 0, size, purpose);
     } catch {
       // The client resends the same piece at the same offset.
-      res = await sendPiece(server, id, offset, bytes, false);
+      res = await sendPiece(server, id, offset, bytes, false, size, purpose);
       expect(res.status).toBe(409);
       const body = (await res.json()) as { code: string; size: number };
       expect(body).toMatchObject({ code: "UPLOAD_OFFSET", size: offset + bytes.byteLength });
@@ -277,7 +290,7 @@ async function putInPieces(server: string, path_: string) {
     new NextRequest(url(server, id, "/finish"), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: path_ }),
+      body: JSON.stringify(finishBody),
     }),
     { id: server, uploadId: id } as never,
   );
@@ -319,7 +332,7 @@ describe("a 500 MB file put on a server in pieces", () => {
       });
 
       try {
-        const { sum, conflicts, job } = await putInPieces(String(server._id), "world/big.bin");
+        const { sum, conflicts, job } = await putInPieces(String(server._id), { path: "world/big.bin" });
 
         expect(conflicts).toBe(1);
         expect(job).toMatchObject({ type: "upload:finish", status: "done", result: { path: "world/big.bin" } });
@@ -334,5 +347,54 @@ describe("a 500 MB file put on a server in pieces", () => {
       }
     },
     300_000,
+  );
+});
+
+describe("a 128 MiB mod put on a server in pieces", () => {
+  it.each(["this machine", "a node"])(
+    "puts the mod in mods/ on %s, the same SHA-256, and leaves the staging empty",
+    async (where) => {
+      const name = `mod${++counter}`;
+      let folder: string;
+      let host: string | undefined;
+      if (where === "a node") {
+        const r = await nodeRunning();
+        host = r.nodeId;
+        folder = path.join(r.data, "servers", `proj-${name}`);
+      } else {
+        folder = path.join(root, "panel", `proj-${name}`);
+      }
+      await mkdir(folder, { recursive: true });
+      const server = await ServerModel.create({
+        name: "Modded",
+        projectKey: "proj",
+        identifier: name,
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "stable",
+        port: 29500 + ++counter,
+        memory: 1024,
+        status: "stopped",
+        modLoader: "fabric",
+        ...(host ? { host } : {}),
+      });
+
+      try {
+        const { sum, job } = await putInPieces(
+          String(server._id),
+          { filename: "big.jar" },
+          { size: ADDON_SIZE, purpose: "mod", dropAt: 10 },
+        );
+
+        expect(job).toMatchObject({ type: "upload:finish", status: "done", result: { addon: { filename: "big.jar", size: ADDON_SIZE } } });
+        const file = path.join(folder, "mods", "big.jar");
+        expect((await stat(file)).size).toBe(ADDON_SIZE);
+        expect(await fileSum(file)).toBe(sum);
+        expect(await readdir(path.join(root, "panel", ".uploads-in-pieces"))).toEqual([]);
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    },
+    120_000,
   );
 });
