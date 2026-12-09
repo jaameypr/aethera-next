@@ -1498,6 +1498,8 @@ export const en = {
       disabled: "Disabled",
       toggleFailed: "Failed to toggle",
       uploadFailed: "Upload failed",
+      uploadCancel: "Cancel upload",
+      uploadFinishing: "finishing… {percent}%",
       loadFailed: "Could not load {label}",
       modsPluginsUnavailable: "Mods and plugins are not available for {modLoader} servers. Only datapacks are supported.",
       enableTitle: "Enable",

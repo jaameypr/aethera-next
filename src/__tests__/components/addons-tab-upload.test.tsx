@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, cleanup, waitFor, fireEvent, act } from "@testing-library/react";
+
+// An add-on goes up in pieces as its kind (mod, plugin, datapack), with its
+// progress shown and a cancel until the panel puts it in place. A cancel the
+// user asked for is not an error.
+
+vi.mock("@/context/locale-context", async () => {
+  const i18n = await vi.importActual<typeof import("@/lib/i18n/index")>("@/lib/i18n/index");
+  const t = i18n.buildT(i18n.getTranslations("en"));
+  return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
+});
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
+
+import { toast } from "sonner";
+import { jobPolling } from "@/components/backups/follow-job";
+import { ServerAddonsTab } from "@/components/servers/ServerAddonsTab";
+
+interface Held {
+  release: (status?: number, body?: unknown) => void;
+}
+
+let held: Held[] = [];
+let requests: { method: string; url: string; headers: Record<string, string>; body?: string }[] = [];
+const everyMs = jobPolling.everyMs;
+let jobGate: Promise<void> | null = null;
+let jobEnds: { status: string; error?: string; result?: unknown } = { status: "done" };
+
+class FakeXhr {
+  timeout = 0;
+  status = 0;
+  responseText = "";
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  ontimeout: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  upload = { addEventListener: () => {} };
+  private url = "";
+  private headers: Record<string, string> = {};
+  open(_method: string, url: string) {
+    this.url = url;
+  }
+  setRequestHeader(k: string, v: string) {
+    this.headers[k] = v;
+  }
+  abort() {
+    this.onabort?.();
+  }
+  send(blob: Blob) {
+    requests.push({ method: "PUT", url: this.url, headers: this.headers });
+    held.push({
+      release: () => {
+        this.status = 200;
+        this.responseText = JSON.stringify({ size: blob.size });
+        this.onload?.();
+      },
+    });
+  }
+}
+
+beforeEach(() => {
+  held = [];
+  jobGate = null;
+  jobEnds = { status: "done" };
+  requests = [];
+  jobPolling.everyMs = 0;
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
+  (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = FakeXhr;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.startsWith("/api/jobs/")) {
+        await jobGate;
+        return Response.json(jobEnds);
+      }
+      if (u.endsWith("/finish")) {
+        requests.push({ method: "POST", url: u, headers: {}, body: String(init?.body) });
+        return Response.json({ jobId: "j" }, { status: 202 });
+      }
+      if (init?.method === "DELETE") {
+        requests.push({ method: "DELETE", url: u, headers: {} });
+        return new Response(null, { status: 204 });
+      }
+      return Response.json([]);
+    }),
+  );
+});
+
+afterEach(() => {
+  jobPolling.everyMs = everyMs;
+  vi.restoreAllMocks();
+  delete (globalThis as unknown as { XMLHttpRequest?: unknown }).XMLHttpRequest;
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const letGo = (h: Held) => act(async () => h.release());
+
+async function choose(container: HTMLElement, file: File, section = 0) {
+  const input = await waitFor(() => {
+    const found = container.querySelectorAll('input[type="file"]')[section];
+    expect(found).toBeTruthy();
+    return found as HTMLInputElement;
+  });
+  fireEvent.change(input, { target: { files: [file] } });
+}
+
+describe("an add-on chosen to upload", () => {
+  it("goes up in pieces as a mod, then is finished with its file name", async () => {
+    const { container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await choose(container, new File(["x"], "cool.jar"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    await letGo(held[0]);
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("cool.jar uploaded"));
+    const sent = requests.filter((r) => r.method !== "DELETE");
+    expect(sent[0].headers).toMatchObject({ "X-Upload-Purpose": "mod", "X-Upload-Size": "1" });
+    expect(sent[1]).toMatchObject({ method: "POST", body: JSON.stringify({ filename: "cool.jar" }) });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("goes up as a datapack from the datapacks section", async () => {
+    const { container } = render(<ServerAddonsTab serverId="s1" modLoader="vanilla" />);
+    await choose(container, new File(["x"], "p.zip"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(requests[0].headers).toMatchObject({ "X-Upload-Purpose": "datapack" });
+    await letGo(held[0]);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("p.zip uploaded"));
+  });
+
+  it("is cancelled without an error, and the upload button is usable again", async () => {
+    const { container, getByText, getAllByText, getByLabelText, queryByLabelText } = render(
+      <ServerAddonsTab serverId="s1" modLoader="fabric" />,
+    );
+    await choose(container, new File(["x"], "cool.jar"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(getByText("0%")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(getByLabelText("Cancel upload"));
+    });
+
+    await waitFor(() => expect(queryByLabelText("Cancel upload")).toBeNull());
+    expect(requests).toContainEqual(expect.objectContaining({ method: "DELETE" }));
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(getAllByText("Uploading")).toHaveLength(2);
+  });
+
+  it("offers no cancel once the panel is putting it in place", async () => {
+    let open!: () => void;
+    jobGate = new Promise<void>((resolve) => (open = resolve));
+    const { container, getByText, queryByLabelText } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await choose(container, new File(["x"], "cool.jar"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(queryByLabelText("Cancel upload")).toBeTruthy();
+    await letGo(held[0]);
+    await waitFor(() => expect(getByText("finishing… 0%")).toBeTruthy());
+    expect(queryByLabelText("Cancel upload")).toBeNull();
+    await act(async () => open());
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("cool.jar uploaded"));
+  });
+
+  it("says what the panel answered when the hand-over fails", async () => {
+    jobEnds = { status: "error", error: "Server must be stopped for this operation", result: { canRetry: false } };
+    const { container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await choose(container, new File(["x"], "cool.jar"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    await letGo(held[0]);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Server must be stopped for this operation"));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});

@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { errorResponse, notFound } from "@/lib/api/errors";
 import { getServer } from "@/lib/services/server.service";
-import { listPlugins, uploadPlugin } from "@/lib/services/addon.service";
+import { addonKindFits, listPlugins, uploadPlugin } from "@/lib/services/addon.service";
 import { assertServerPermission } from "@/lib/services/server-access";
 
 export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
@@ -24,12 +24,8 @@ export const POST = withAuth(async (req: NextRequest, { session, params }) => {
     if (!server) throw notFound("Server not found");
     await assertServerPermission(server, session.userId, "server.files");
 
-    if (!["paper", "spigot", "purpur"].includes(server.modLoader ?? "")) {
-      return Response.json(
-        { error: "Plugins sind nur für Paper/Spigot/Purpur-Server verfügbar" },
-        { status: 400 },
-      );
-    }
+    const unfit = addonKindFits(server, "plugins");
+    if (unfit) return Response.json({ error: unfit }, { status: 400 });
 
     const formData = await req.formData();
     const file = formData.get("file") as File | null;

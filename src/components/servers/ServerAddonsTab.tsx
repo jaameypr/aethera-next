@@ -1,14 +1,16 @@
 "use client";
 
-import { useState, useEffect, useTransition } from "react";
+import { useState, useEffect, useRef, useTransition } from "react";
 import { toast } from "sonner";
-import { Upload, Trash2, ToggleLeft, ToggleRight, Loader2, Package, PackageOpen } from "lucide-react";
+import { Upload, Trash2, ToggleLeft, ToggleRight, Loader2, Package, PackageOpen, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
+import { uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
+import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 interface AddonEntry {
   name: string;
@@ -19,6 +21,8 @@ interface AddonEntry {
 }
 
 type AddonType = "mods" | "plugins" | "datapacks";
+
+const PURPOSE: Record<AddonType, UploadPurpose> = { mods: "mod", plugins: "plugin", datapacks: "datapack" };
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -42,6 +46,9 @@ function AddonSection({
   const [loading, setLoading] = useState(true);
   const [isPending, startTransition] = useTransition();
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  // Once the panel hands the file over, the upload cannot be taken back.
+  const [finishing, setFinishing] = useState(false);
+  const controller = useRef<AbortController | null>(null);
 
   useEffect(() => {
     fetchItems();
@@ -64,41 +71,30 @@ function AddonSection({
     e.target.value = "";
     if (!file) return;
 
+    const abort = new AbortController();
+    controller.current = abort;
+    setFinishing(false);
     setUploadProgress(0);
     try {
-      await new Promise<void>((resolve, reject) => {
-        const formData = new FormData();
-        formData.append("file", file);
-
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", `/api/servers/${serverId}/${type}`);
-
-        xhr.upload.addEventListener("progress", (ev) => {
-          if (ev.lengthComputable) {
-            setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
-          }
-        });
-
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            resolve();
-          } else {
-            try {
-              reject(new Error(JSON.parse(xhr.responseText).error ?? t("servers.addons.uploadFailed")));
-            } catch {
-              reject(new Error(t("servers.addons.uploadFailed")));
-            }
-          }
-        };
-        xhr.onerror = () => reject(new Error(t("servers.addons.uploadFailed")));
-        xhr.send(formData);
+      await uploadToServer(serverId, file, PURPOSE[type], { filename: file.name }, {
+        signal: abort.signal,
+        onProgress: (p) => setUploadProgress(p.percent),
+        onJobAccepted: () => {
+          setFinishing(true);
+          setUploadProgress(0);
+        },
+        onFinishing: (job) => setUploadProgress(Math.round(job.progress ?? 0)),
       });
-
       toast.success(t("servers.addons.uploaded", { name: file.name }));
       fetchItems();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("servers.addons.uploadFailed"));
+      // A cancel is the user's own doing: nothing to report.
+      if (!(err instanceof UploadError && err.kind === "cancelled")) {
+        toast.error(uploadErrorText(err, t, t("servers.addons.uploadFailed")));
+      }
     } finally {
+      controller.current = null;
+      setFinishing(false);
       setUploadProgress(null);
     }
   }
@@ -145,19 +141,36 @@ function AddonSection({
     <Card>
       <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
         <CardTitle className="text-base">{label}</CardTitle>
-        <label>
-          <input type="file" className="hidden" onChange={handleUpload} disabled={isUploading} />
-          <Button variant="outline" size="sm" asChild disabled={isPending || isUploading}>
-            <span>
-              {isUploading ? (
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Upload className="mr-1.5 h-3.5 w-3.5" />
-              )}
-              {isUploading ? `${uploadProgress}%` : t("servers.addons.uploading")}
-            </span>
-          </Button>
-        </label>
+        <div className="flex items-center gap-1">
+          <label>
+            <input type="file" className="hidden" onChange={handleUpload} disabled={isUploading} />
+            <Button variant="outline" size="sm" asChild disabled={isPending || isUploading}>
+              <span>
+                {isUploading ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="mr-1.5 h-3.5 w-3.5" />
+                )}
+                {isUploading
+                  ? finishing
+                    ? t("servers.addons.uploadFinishing", { percent: uploadProgress })
+                    : `${uploadProgress}%`
+                  : t("servers.addons.uploading")}
+              </span>
+            </Button>
+          </label>
+          {isUploading && !finishing && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t("servers.addons.uploadCancel")}
+              title={t("servers.addons.uploadCancel")}
+              onClick={() => controller.current?.abort()}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          )}
+        </div>
       </CardHeader>
       {isUploading && (
         <div className="mx-6 mb-3 h-1.5 overflow-hidden rounded-full bg-muted">

@@ -1507,6 +1507,8 @@ export const de = {
       disabled: "Deaktiviert",
       toggleFailed: "Fehler beim Umschalten",
       uploadFailed: "Upload fehlgeschlagen",
+      uploadCancel: "Upload abbrechen",
+      uploadFinishing: "wird abgelegt… {percent} %",
       loadFailed: "{label} konnten nicht geladen werden",
       modsPluginsUnavailable: "Mods und Plugins sind für {modLoader}-Server nicht verfügbar. Nur Datapacks werden unterstützt.",
       enableTitle: "Aktivieren",
