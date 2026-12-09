@@ -175,7 +175,7 @@ describe("an add-on chosen to upload", () => {
     await waitFor(() => expect(held).toHaveLength(1));
     await letGo(held[0]);
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Stop the server before uploading add-ons."));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Stop the server before uploading this."));
     expect(toast.success).not.toHaveBeenCalled();
   });
 

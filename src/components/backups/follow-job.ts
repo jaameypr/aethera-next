@@ -115,26 +115,40 @@ export interface RestoreToastText {
   failedHint?: string;
 }
 
-/** The text of a failed restore: what failed, why, and the hint where there is one. */
-function failedText(text: RestoreToastText, reason: string): string {
-  const said = `${text.failed}: ${reason || text.unknown}`;
-  return text.failedHint ? `${said}. ${text.failedHint}` : said;
+/**
+ * The text of a failed restore: what failed, why, and, only when the restore
+ * job itself ended in an error, the hint.
+ */
+function failedText(text: RestoreToastText, reason: string, jobFailed = false): string {
+  if (!jobFailed || !text.failedHint) return `${text.failed}: ${reason || text.unknown}`;
+  return `${text.failed}: ${(reason || text.unknown).replace(/\.+$/, "")}. ${text.failedHint}`;
 }
 
 /**
  * Follows a restore job with the toast `id`: how far it is, then that it is
- * restored, or why not. Says whether it is restored.
+ * restored, or why not. Says whether it is restored. With `retry`, failed asks
+ * are waited out as it says.
  */
-export async function followInToast(jobId: string, text: RestoreToastText, id = `job-${jobId}`): Promise<boolean> {
+export async function followInToast(
+  jobId: string,
+  text: RestoreToastText,
+  id = `job-${jobId}`,
+  retry?: FollowRetry,
+): Promise<boolean> {
   try {
-    const ended = await followJob(jobId, (job) => {
-      if (job.status === "pending" || job.status === "running") {
-        toast.message(text.restoring(Math.round(job.progress ?? 0)), { id, description: job.message });
-      }
-    });
+    const ended = await followJob(
+      jobId,
+      (job) => {
+        if (job.status === "pending" || job.status === "running") {
+          toast.message(text.restoring(Math.round(job.progress ?? 0)), { id, description: job.message });
+        }
+      },
+      undefined,
+      retry,
+    );
     if (ended.status === "error") {
       const reason = ended.error === ARCHIVE_CHANGED && text.archiveChanged ? text.archiveChanged : ended.error;
-      toast.error(failedText(text, reason ?? ""), { id });
+      toast.error(failedText(text, reason ?? "", true), { id });
       return false;
     }
     toast.success(text.restored, { id });

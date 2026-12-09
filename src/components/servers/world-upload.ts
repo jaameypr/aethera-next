@@ -1,7 +1,7 @@
 import { toast } from "sonner";
-import { followInToast, type RestoreToastText } from "@/components/backups/follow-job";
+import { followInToast, type FollowRetry, type RestoreToastText } from "@/components/backups/follow-job";
 import { uploadToServer } from "@/lib/utils/server-upload";
-import { uploadErrorText } from "@/lib/utils/upload-chunked";
+import { TRIES_WITHOUT_PROGRESS, defaultWaitMs, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 /** What the one toast of a world upload says, from the first piece to the restored world. */
 export interface WorldUploadText extends RestoreToastText {
@@ -15,6 +15,9 @@ export interface WorldUploadText extends RestoreToastText {
   errorText: (err: unknown) => string;
 }
 
+/** How the restore job is followed: as patiently as the upload itself, since a restore can take minutes. */
+export const worldFollow: FollowRetry = { waitMs: defaultWaitMs, giveUpAfter: TRIES_WITHOUT_PROGRESS };
+
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
 /** The texts of a world upload, in the language of `t`. */
@@ -22,9 +25,9 @@ export function worldUploadText(t: Translate): WorldUploadText {
   return {
     uploading: (percent) => t("servers.create.worldUploading", { percent }),
     converting: (percent) => t("servers.create.worldConverting", { percent }),
-    restoring: (percent) => t("servers.create.worldBackupRestoring", { percent }),
-    restored: t("servers.create.worldBackupRestored"),
-    failed: t("servers.create.worldBackupRestoreFailed"),
+    restoring: (percent) => t("servers.create.worldUploadRestoring", { percent }),
+    restored: t("servers.create.worldUploadRestored"),
+    failed: t("servers.create.worldUploadRestoreFailed"),
     failedHint: t("servers.create.worldRestoreClearHint"),
     uploadFailed: t("servers.create.worldUploadFailed"),
     unknown: t("servers.create.unknownError"),
@@ -57,5 +60,5 @@ export async function uploadWorldInToast(serverId: string, file: File, text: Wor
     toast.error(`${text.uploadFailed}: ${text.errorText(err)}`, { id });
     return false;
   }
-  return followInToast(restoreJobId, text, id);
+  return followInToast(restoreJobId, text, id, worldFollow);
 }

@@ -202,6 +202,10 @@ export function uploadErrorText(
     if (err.code === "ADDON_TOO_LARGE") return t("uploads.addonTooLarge");
     if (err.code === "SERVER_NOT_STOPPED") return t("uploads.mustBeStopped");
     if (err.code === "SERVER_HAS_WORLD") return t("uploads.serverHasWorld");
+    if (err.code === "NO_WORLD") return t("uploads.noWorld");
+    if (err.code === "ZIP_OVERLAP") return t("uploads.zipOverlap");
+    if (err.code === "WORLD_RATIO") return t("uploads.worldRatio");
+    if (err.code === "NO_ROOM") return t("uploads.noRoom");
     return err.message;
   }
   return fallback;
