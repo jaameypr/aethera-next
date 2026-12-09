@@ -74,7 +74,11 @@ export async function createBackupWithStrategy(
   serverId: string,
   components: BackupComponent[],
   actorId: string,
-  opts: { bypassStateGuard?: boolean } = {},
+  /**
+   * `reason`: why the backup is made, such as "pre-update". The backup runner
+   * logs a backup the worker made as created with it; the module's are not.
+   */
+  opts: { bypassStateGuard?: boolean; reason?: string } = {},
 ): Promise<IBackup> {
   await connectDB();
   const where = await ServerModel.findById(serverId).select("host move").lean();
@@ -92,7 +96,7 @@ export async function createBackupWithStrategy(
   }
 
   // Worker path: create backup off the main thread
-  return createBackupViaWorker(serverId, components, actorId, caps.sharing, opts.bypassStateGuard);
+  return createBackupViaWorker(serverId, components, actorId, caps.sharing, opts.bypassStateGuard, opts.reason);
 }
 
 /**
@@ -503,6 +507,7 @@ async function createBackupViaWorker(
   actorId: string,
   sharingAvailable: boolean,
   bypassStateGuard = false,
+  reason?: string,
 ): Promise<IBackup> {
   await connectDB();
 
@@ -574,6 +579,7 @@ async function createBackupViaWorker(
         components,
         sharingAvailable,
         serverWasRunning,
+        ...(reason ? { reason } : {}),
       },
     });
 

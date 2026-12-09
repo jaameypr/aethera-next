@@ -1088,7 +1088,7 @@ async function _executeVersionUpdateAndStart(
       serverId,
       ["world", "config", "mods", "plugins", "datapacks"],
       actorId,
-      { bypassStateGuard: true },
+      { bypassStateGuard: true, reason: "pre-update" },
     );
 
     // 2) Wait for the backup to reach a terminal state.
@@ -1104,11 +1104,16 @@ async function _executeVersionUpdateAndStart(
       return;
     }
 
-    await logAction(claimed.projectKey, "BACKUP_CREATED", actorId, {
-      serverId,
-      backupId: backup._id.toString(),
-      reason: "pre-update",
-    });
+    // A backup the worker made is logged as created by the backup runner when
+    // its job is done, with this reason. The module's report logs it only as
+    // completed: it is logged as created here.
+    if (backup.strategy === "async") {
+      await logAction(claimed.projectKey, "BACKUP_CREATED", actorId, {
+        serverId,
+        backupId: backup._id.toString(),
+        reason: "pre-update",
+      });
+    }
 
     // 3) Switch version + java, then reload the fresh doc.
     await ServerModel.findByIdAndUpdate(serverId, {

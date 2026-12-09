@@ -21,9 +21,11 @@ const discord = vi.hoisted(() => ({
   sendServerEventToDiscordModule: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("@/lib/services/project.service", () => ({
+const log = vi.hoisted(() => ({
   logAction: vi.fn().mockResolvedValue(undefined),
 }));
+
+vi.mock("@/lib/services/project.service", () => log);
 vi.mock("@/lib/services/paperview.service", () => ({
   isPaperviewReady: vi.fn().mockResolvedValue(false),
   uploadBackupToShare: vi.fn(),
@@ -46,6 +48,7 @@ let backupDir: string;
 let counter = 0;
 
 const ACTOR = new mongoose.Types.ObjectId().toString();
+const RESTORER = new mongoose.Types.ObjectId().toString();
 
 beforeAll(async () => {
   await mongoose.disconnect();
@@ -86,6 +89,8 @@ beforeEach(async () => {
   saves.issueMinecraftSaveOff.mockClear();
   saves.issueMinecraftSaveOn.mockClear();
   discord.sendServerEventToDiscordModule.mockClear();
+  log.logAction.mockReset();
+  log.logAction.mockResolvedValue(undefined);
   process.env.AETHERA_WORKER_SCRIPT = SCRIPT;
 });
 
@@ -163,6 +168,28 @@ async function jobEnded(jobId: string) {
     if (Date.now() > deadline) throw new Error(`job ${jobId} still ${job?.status}`);
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
+}
+
+/** Waits until a restore's job has ended and the server it held is free again. */
+async function restoreEnded(jobId: string, serverId: string) {
+  const job = await jobEnded(jobId);
+  await vi.waitFor(
+    async () => expect((await ServerModel.findById(serverId).lean())?.restoringSince).toBeFalsy(),
+    { timeout: 5_000 },
+  );
+  return job;
+}
+
+/** What the project's log was given with this action. */
+function logged(action: string): unknown[][] {
+  return log.logAction.mock.calls.filter((call) => call[1] === action);
+}
+
+/** A project's log that cannot be written for this action. */
+function logFails(action: string): void {
+  log.logAction.mockImplementation(async (_project: string, what: string) => {
+    if (what === action) throw new Error("The log cannot be written");
+  });
 }
 
 /** Waits until what the panel does after a create job (saves, notification) has happened. */
@@ -315,6 +342,67 @@ describe("a backup created through the worker", () => {
     }
   });
 
+  it("is logged in the project's activity once, as created, when it is done", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+
+    const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+    await jobEnded(started.jobId!);
+    await notified();
+
+    expect(logged("BACKUP_CREATED")).toEqual([
+      ["proj", "BACKUP_CREATED", ACTOR, { backupId: String(started._id), serverId: server.id, components: ["world"] }],
+    ]);
+  });
+
+  it("is logged with the reason it was made for", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+
+    const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR, { reason: "pre-update" });
+    await jobEnded(started.jobId!);
+    await notified();
+
+    expect(logged("BACKUP_CREATED")).toEqual([
+      [
+        "proj",
+        "BACKUP_CREATED",
+        ACTOR,
+        { backupId: String(started._id), serverId: server.id, components: ["world"], reason: "pre-update" },
+      ],
+    ]);
+  });
+
+  it("that failed is not logged as created", async () => {
+    process.env.AETHERA_WORKER_SCRIPT = path.join(root, "no-such-worker.js");
+    const server = await seedServer({ "world/level.dat": "level" });
+
+    const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+    expect((await jobEnded(started.jobId!)).status).toBe("error");
+    await notified();
+
+    expect(logged("BACKUP_CREATED")).toEqual([]);
+  });
+
+  it("is completed, its archive kept and told as completed, when its log entry cannot be written", async () => {
+    logFails("BACKUP_CREATED");
+    const server = await seedServer({ "world/level.dat": "level" });
+
+    const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+    const job = await jobEnded(started.jobId!);
+    await notified();
+
+    expect(logged("BACKUP_CREATED")).toHaveLength(1);
+    expect(job).toMatchObject({ status: "done", result: { backupId: String(started._id) } });
+    expect((await AsyncJobModel.findById(started.jobId).lean())?.status).toBe("done");
+    expect((await BackupModel.findById(started._id).lean())?.status).toBe("completed");
+    expect(await exists(started.path)).toBe(true);
+    expect(discord.sendServerEventToDiscordModule).toHaveBeenCalledWith(
+      server.id,
+      "BACKUP_COMPLETED",
+      "My Server!",
+      `Backup "${started.filename}" completed successfully.`,
+    );
+  });
+
   it("is failed when the host is not told where the worker script is", async () => {
     delete process.env.AETHERA_WORKER_SCRIPT;
     const server = await seedServer({ "world/level.dat": "level" });
@@ -355,6 +443,51 @@ describe("a backup restored through the worker", () => {
     expect(ended.status).toBe("error");
     expect(ended.error).toBeTruthy();
     expect(ended.message).toBe(ended.error);
+  });
+
+  it("is logged in the project's activity once, with the backup it came from, when it is done", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+    const created = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+    await jobEnded(created.jobId!);
+
+    const job = await strategy.restoreBackupViaWorker(String(created._id), server.id, ["world"], RESTORER);
+    expect((await restoreEnded(String(job._id), server.id)).status).toBe("done");
+
+    expect(logged("BACKUP_RESTORED")).toEqual([
+      [
+        "proj",
+        "BACKUP_RESTORED",
+        RESTORER,
+        { backupId: String(created._id), serverId: server.id, filename: created.filename, components: ["world"] },
+      ],
+    ]);
+  });
+
+  it("that ended in an error is not logged", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+    const created = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+    await jobEnded(created.jobId!);
+    await rm(created.path);
+
+    const job = await strategy.restoreBackupViaWorker(String(created._id), server.id, ["world"], RESTORER);
+    expect((await restoreEnded(String(job._id), server.id)).status).toBe("error");
+
+    expect(logged("BACKUP_RESTORED")).toEqual([]);
+  });
+
+  it("is done all the same when its log entry cannot be written", async () => {
+    logFails("BACKUP_RESTORED");
+    const server = await seedServer({ "world/level.dat": "level" });
+    const created = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+    await jobEnded(created.jobId!);
+    await server.wipe();
+
+    const job = await strategy.restoreBackupViaWorker(String(created._id), server.id, ["world"], RESTORER);
+    await restoreEnded(String(job._id), server.id);
+
+    expect(logged("BACKUP_RESTORED")).toHaveLength(1);
+    expect(await AsyncJobModel.findById(job._id).lean()).toMatchObject({ status: "done", progress: 100, message: "Done" });
+    expect(await server.content("world/level.dat")).toBe("level");
   });
 
   it("is refused for a backup whose record points outside the backup directory", async () => {
