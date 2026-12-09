@@ -354,6 +354,36 @@ describe("a server upload in pieces", () => {
     expect(await AsyncJobModel.countDocuments()).toBe(0);
   });
 
+  it("refuses a piece with an id that is no upload's or a purpose not available before it reads the body, after the permission", async () => {
+    const upper = "ABCDEF00-0000-4000-8000-00000000000A";
+    const unread = () => {
+      const counted = { pulled: 0 };
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            counted.pulled++;
+            controller.enqueue(randomBytes(4));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return { body, counted };
+    };
+
+    for (const [user, id, purpose, status] of [
+      [ALICE, upper, "file", 400],
+      [ALICE, randomUUID(), "mod", 400],
+      [CAROL, upper, "mod", 403],
+    ] as const) {
+      const { body, counted } = unread();
+      const res = await piece(user, serverA, id, 0, body, 4, { "x-upload-purpose": purpose });
+      expect(res.status).toBe(status);
+      expect(counted.pulled).toBe(0);
+    }
+    expect(await staged()).toEqual({});
+  });
+
   it("answers 404 for another user's upload id and for the upload of another server, and changes nothing", async () => {
     const open = randomUUID(); // half sent
     const whole = randomUUID(); // all sent

@@ -7,11 +7,18 @@ import { uploadMaxBytes } from "@/host/limits";
 import { formatBytes } from "@/lib/formatters";
 import { getServer } from "@/lib/services/server.service";
 import { assertServerPermission } from "@/lib/services/server-access";
-import { acceptPiece, cancelUpload, parsePurpose, uploadState } from "@/lib/services/server-uploads.service";
+import {
+  acceptPiece,
+  cancelUpload,
+  checkPiece,
+  parsePurpose,
+  uploadState,
+} from "@/lib/services/server-uploads.service";
 
 // One upload of a server's file in pieces: PUT a piece at X-Upload-Offset,
 // GET how much has arrived, DELETE it. The user's permission on the server is
-// checked on every request, before anything else of it is read.
+// checked on every request, before anything else of it is read; a piece's
+// headers and id are checked before its body is.
 
 type Params = { id: string; uploadId: string };
 
@@ -38,6 +45,7 @@ export const PUT = withAuth<Params>(async (req: NextRequest, { session, params }
     const offset = pieceOffset(req);
     const size = declaredSize(req);
     const purpose = parsePurpose(req.headers.get("x-upload-purpose"));
+    checkPiece(params.uploadId, purpose);
     const data = await readPiece(req);
     const after = await acceptPiece(server, session.userId, params.uploadId, offset, size, purpose, data);
     return Response.json({ size: after });

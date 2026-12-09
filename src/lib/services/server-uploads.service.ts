@@ -155,6 +155,12 @@ async function uploadOf(serverId: string, owner: string, uploadId: string) {
 // Pieces, state, cancel
 // ---------------------------------------------------------------------------
 
+/** Refuses a piece for an id that names no upload, or of a purpose that is not available: before its body is read. */
+export function checkPiece(uploadId: string, purpose: UploadPurpose): void {
+  checkId(uploadId);
+  assertAvailable(purpose);
+}
+
 /** One piece of an upload for the server. Says the size the upload has after it. */
 export async function acceptPiece(
   server: IServer,
