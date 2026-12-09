@@ -11,6 +11,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import archiver from "archiver";
 import { guardHost } from "@/host/guard";
+import { receiveMargin } from "@/host/limits";
 import { createLocalHost } from "@/host/local";
 import { sizeInside } from "@/host/local/contained-file";
 import type { Host } from "@/host/types";
@@ -162,6 +163,8 @@ interface Running {
 }
 const running: Running[] = [];
 let counter = 0;
+/** The free space a node says its data disk has, where a test says one; as it is otherwise. */
+let nodeFree: number | null = null;
 
 /** The local host a runner uses, on a folder of the test's. */
 function nodeHost(data: string): Host {
@@ -184,7 +187,14 @@ function nodeHost(data: string): Host {
       getServerDirSize: async (projectKey, identifier) => sizeInside(dirOf(projectKey, identifier), { strict: true }),
     },
   });
-  return guardHost({ ...local, ports: { check: async () => ({ status: "free" }) } });
+  const system = {
+    ...local.system,
+    capacity: async () => {
+      const seen = await local.system.capacity();
+      return nodeFree === null ? seen : { ...seen, disk: { ...seen.disk, data: { total: 1e12, free: nodeFree } } };
+    },
+  };
+  return guardHost({ ...local, system, ports: { check: async () => ({ status: "free" }) } });
 }
 
 async function until<T>(check: () => Promise<T | undefined | false | null> | T | undefined | false | null, ms = 8_000): Promise<T> {
@@ -220,6 +230,7 @@ async function nodeRunning(): Promise<Running> {
 }
 
 afterEach(async () => {
+  nodeFree = null;
   for (const r of running.splice(0)) {
     r.stop.abort();
     await r.done?.catch(() => {});
@@ -525,5 +536,87 @@ describe("a world zip put on a server in pieces", () => {
       }
     },
     180_000,
+  );
+
+  it(
+    "is refused for good on a node with room for the world but not for the archive's copy beside it, leaves nothing behind, and goes in once there is room for both",
+    async () => {
+      const name = `world${++counter}`;
+      const r = await nodeRunning();
+      const folder = path.join(r.data, "servers", `proj-${name}`);
+      const nodeCopies = path.join(r.data, "backups", "restores");
+      await mkdir(folder, { recursive: true });
+      const server = await ServerModel.create({
+        name: "World",
+        projectKey: "proj",
+        identifier: name,
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "stable",
+        port: 29500 + ++counter,
+        memory: 1024,
+        status: "stopped",
+        host: r.nodeId,
+      });
+      const zipFile = path.join(root, `${name}.zip`);
+      const sendWorld = async () => {
+        const zipSize = (await stat(zipFile)).size;
+        const handle = await open(zipFile, "r");
+        try {
+          return await putInPieces(String(server._id), {}, {
+            size: zipSize,
+            purpose: "world",
+            dropAt: 3,
+            pieceOf: async (index, length) => {
+              const buffer = Buffer.alloc(length);
+              await handle.read(buffer, 0, length, index * PIECE);
+              return buffer;
+            },
+          });
+        } finally {
+          await handle.close();
+        }
+      };
+      const restoreJobs = () => AsyncJobModel.countDocuments({ type: "backup:restore", "payload.serverId": String(server._id) });
+
+      try {
+        const { level, levelSum, regionSum } = await writeWorldZip(zipFile);
+        const unpacked = level.byteLength + REGION_SIZE;
+        // The archive does not compress: about the world's size, 40 MiB, beside it until the unpack ends.
+        nodeFree = unpacked + receiveMargin(unpacked) + REGION_SIZE / 2;
+
+        const refused = await sendWorld();
+
+        expect(refused.job).toMatchObject({
+          type: "upload:finish",
+          status: "error",
+          error: "Not enough free space on the server's disk for this world",
+          result: { canRetry: false, code: "NO_ROOM" },
+        });
+        expect(await restoreJobs()).toBe(0);
+        expect(await readdir(path.join(root, "panel", ".uploads-in-pieces"))).toEqual([]);
+        expect(await readdir(path.join(panelBackups, "restores")).catch(() => [])).toEqual([]);
+        expect(await readdir(nodeCopies).catch(() => [])).toEqual([]);
+        expect(await readdir(folder)).toEqual([]);
+
+        const both = unpacked + 2 * REGION_SIZE;
+        nodeFree = both + receiveMargin(both);
+        const sent = await sendWorld();
+
+        expect(sent.job).toMatchObject({ type: "upload:finish", status: "done", result: { restoreJobId: expect.any(String) } });
+        const { restoreJobId } = sent.job.result as { restoreJobId: string };
+        const restore = await until(async () => {
+          const found = await AsyncJobModel.findById(restoreJobId).lean();
+          return found && (found.status === "done" || found.status === "error") ? found : null;
+        }, 120_000);
+        expect(restore).toMatchObject({ type: "backup:restore", status: "done" });
+        expect(await fileSum(path.join(folder, "world", "level.dat"))).toBe(levelSum);
+        expect(await fileSum(path.join(folder, "world", "region", "r.0.0.mca"))).toBe(regionSum);
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+        await rm(zipFile, { force: true });
+      }
+    },
+    240_000,
   );
 });

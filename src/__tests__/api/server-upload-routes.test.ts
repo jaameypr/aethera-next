@@ -8,6 +8,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import archiver from "archiver";
 import { overlappingZip } from "../host/overlap-zip";
+import { receiveMargin } from "@/host/limits";
 
 // A server's file arrives in pieces in the panel's staging and is put in
 // place by a job once all of it is there. Every request checks the user's
@@ -1436,8 +1437,8 @@ describe("a world zip in pieces", () => {
     expect(await readdir(folderA)).toEqual([]);
   });
 
-  it("keeps the upload when the server's disk has no room for the world, removes what was converted, and puts it in place once there is", async () => {
-    const { id, level, region } = await stagedWorld();
+  it("ends the job for good when the server's disk has no room for the world, and removes the upload and what was converted", async () => {
+    const { id } = await stagedWorld();
     // The server's disk is all but full; the backup disk, as the worker sees it, is not.
     diskFull = true;
 
@@ -1447,14 +1448,30 @@ describe("a world zip in pieces", () => {
     expect(failed).toMatchObject({
       status: "error",
       error: "Not enough free space on the server's disk for this world",
-      result: { canRetry: true, code: "NO_ROOM" },
+      result: { canRetry: false, code: "NO_ROOM" },
     });
-    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await stagedOf(ALICE, id)).toEqual([]);
     expect(await restoreCopies()).toEqual([]);
     expect(await restoreJobs()).toBe(0);
     expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("asks room on this machine for the world and its margin only: the converted archive is on the disk already", async () => {
+    const { id, level, region } = await stagedWorld();
+    const unpacked = level.byteLength + region.byteLength;
+    const { getLocalHost } = await import("@/lib/hosts");
+    const system = getLocalHost().system;
+    const real = system.capacity.bind(system);
+    // Room for the world and its margin, not a byte more.
+    const capacity = vi.spyOn(system, "capacity").mockImplementation(async () => {
+      const seen = await real();
+      return { ...seen, disk: { ...seen.disk, data: { total: 1e12, free: unpacked + receiveMargin(unpacked) } } };
+    });
 
     const done = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(capacity).toHaveBeenCalled();
+    expect(done).toMatchObject({ status: "done" });
     expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
     await worldIsInPlace(level, region);
   });

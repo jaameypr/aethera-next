@@ -8,7 +8,7 @@ import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/e
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { getLocalHost, hostFor, panelStore, serverRef } from "@/lib/hosts";
+import { getLocalHost, hostFor, isLocalHost, panelStore, serverRef } from "@/lib/hosts";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
 import {
   addonKindFits,
@@ -623,15 +623,20 @@ async function handOverAddon(
 const refusedForGood = (text: string, code?: string) => new UploadRefused(text, code);
 
 /**
- * Refuses, for now, a world of `unpacked` bytes that the disk of the server's
- * host has no room for, with a margin left free besides. A disk whose free
- * space the host cannot tell is not taken to have room.
+ * Refuses a world of `unpacked` bytes that the disk of the server's host has
+ * no room for, with a margin left free besides. A node also keeps the
+ * converted archive, `archive` bytes, copied to it until the unpack has ended:
+ * it is counted there. On the panel's machine the archive is on its disk
+ * already when the free space is read. No room is refused for good: freeing
+ * space is the user's to do, and another finish would convert the world all
+ * over again. A disk whose free space the host cannot tell is refused for now.
  */
-async function checkRoomForWorld(server: IServer, unpacked: number): Promise<void> {
+async function checkRoomForWorld(server: IServer, unpacked: number, archive: number): Promise<void> {
   const capacity = await hostFor(server).system.capacity();
   const free = capacity.disk.data?.free;
   if (typeof free !== "number" || !Number.isFinite(free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT);
-  if (free < unpacked + receiveMargin(unpacked)) throw new UploadRefusedForNow(NO_ROOM_TEXT, NO_ROOM);
+  const needed = isLocalHost(server) ? unpacked : unpacked + archive;
+  if (free < needed + receiveMargin(needed)) throw new UploadRefused(NO_ROOM_TEXT, NO_ROOM);
 }
 
 /**
@@ -640,7 +645,7 @@ async function checkRoomForWorld(server: IServer, unpacked: number): Promise<voi
  * panel's machine, one world at a time, into a restore copy laid out as a
  * server's world (a zip that unpacks to far more than itself is refused for
  * good), the server is checked again, and so is the room on its host's disk
- * for what the world unpacks to (refused for now when there is none), and a
+ * for what the world unpacks to (refused for good when there is none), and a
  * restore job unpacks the copy into its world folders. The existing world is
  * never written to: a server with one is refused. The copy is removed once it
  * is not read any more: after it was copied to a node, when the restore has
@@ -665,13 +670,16 @@ async function handOverWorld(run: HandOverRun, server: IServer, progress: JobPro
     if (!Number.isSafeInteger(result.unpacked) || result.unpacked < 0) {
       throw new Error("The world's conversion did not say how large the world is");
     }
+    if (!Number.isSafeInteger(result.size) || result.size < 0) {
+      throw new Error("The world's conversion did not say how large its archive is");
+    }
 
     // The conversion may have taken long: the server is looked at again.
     const now = await ServerModel.findById(run.serverId);
     if (!now) throw new UploadRefused("Server not found");
     await checkWorldServer(now, refusedForGood);
     // The restore unpacks the world on the server's host, which must have room for it.
-    await checkRoomForWorld(now, result.unpacked);
+    await checkRoomForWorld(now, result.unpacked, result.size);
 
     const job = await restoreArchiveViaWorker({ location }, run.serverId, ["world"], run.owner, {
       payload: { uploadId: run.uploadId },
