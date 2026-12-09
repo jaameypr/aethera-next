@@ -2,6 +2,7 @@ import path from "node:path";
 import { mkdir, open as openFile, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { HostError, TooManyUploadsError } from "../errors";
 import type { OpenUploadLimits, PieceUploadRecord, PieceUploads } from "../types";
+import { assertRoomFor } from "./backups";
 import { nodeStreamToWeb } from "./files";
 import { appendAt, sweepOld } from "./staging";
 
@@ -91,7 +92,14 @@ function sameRecord(a: PieceUploadRecord, b: PieceUploadRecord): boolean {
   );
 }
 
-export function createPieceUploads(dir: () => string): PieceUploads {
+export interface PieceUploadsOptions {
+  /** Bytes free on the disk a directory is on; statfs by default. */
+  freeBytes?: (dir: string) => Promise<number>;
+}
+
+const FOR_AN_UPLOAD = "for this upload";
+
+export function createPieceUploads(dir: () => string, options: PieceUploadsOptions = {}): PieceUploads {
   function check(owner: unknown, uploadId: unknown): { owner: string; uploadId: string } {
     if (typeof owner !== "string" || !OWNER.test(owner)) {
       throw new HostError("INVALID_NAME", "Not a user an upload can belong to");
@@ -170,6 +178,14 @@ export function createPieceUploads(dir: () => string): PieceUploads {
     if (open.size >= limits.maxOpen) throw new TooManyUploadsError(limits.maxOpen);
   }
 
+  /**
+   * Refuses an upload whose rest (`bytes`) the disk cannot take with the
+   * margin an archive leaves: the folder is on the disk servers write to.
+   */
+  function assertDiskRoom(bytes: number): Promise<void> {
+    return assertRoomFor(dir(), bytes, FOR_AN_UPLOAD, options.freeBytes);
+  }
+
   /** Whether the upload is open: a piece of it arrived within idleMs, or it is one of alsoOpen. */
   async function isOpenNow(owner: string, uploadId: string, limits: OpenUploadLimits): Promise<boolean> {
     if (limits.alsoOpen().includes(uploadId)) return true;
@@ -200,6 +216,7 @@ export function createPieceUploads(dir: () => string): PieceUploads {
       if (await isOpenNow(owner, uploadId, limits)) return appendAt(tmp, offset, data, limits.max);
       return ownerChains.run(owner, async () => {
         await assertRoom(owner, uploadId, limits);
+        await assertDiskRoom(stored.size - offset);
         return appendAt(tmp, offset, data, limits.max);
       });
     }
@@ -222,6 +239,7 @@ export function createPieceUploads(dir: () => string): PieceUploads {
       await assertRoom(owner, uploadId, limits);
 
       await mkdir(dir(), { recursive: true });
+      await assertDiskRoom(record.size);
       await writeRecord(json, record);
       try {
         return await appendAt(tmp, 0, data, limits.max);

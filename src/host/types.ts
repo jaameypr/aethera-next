@@ -699,8 +699,10 @@ export interface PieceUploads {
    * the size the file has, else UploadOffsetError). Says the size after the
    * piece. TooManyUploadsError for an upload that is not open when the user
    * has `maxOpen` others open; TOO_LARGE beyond the declared size or when that
-   * is beyond `max`; REFUSED if `record` differs from the first piece's;
-   * NOT_FOUND for a later piece of an upload that is not there.
+   * is beyond `max`; REFUSED if `record` differs from the first piece's, or
+   * when an upload that is not open comes and the disk cannot take the rest
+   * of it with room to spare; NOT_FOUND for a later piece of an upload that
+   * is not there.
    */
   append(
     owner: string,

@@ -178,6 +178,42 @@ describe("piece uploads", () => {
     expect((await store.get(A, id(2)))!.arrived).toBe(2);
   });
 
+  it("refuses a first piece, and a stale upload coming back, when the disk cannot take the rest with room to spare", async () => {
+    const margin = 256 * 1024 * 1024;
+    let free = 0;
+    const asked: string[] = [];
+    const roomy = createPieceUploads(() => dir, {
+      freeBytes: async (where) => {
+        asked.push(where);
+        return free;
+      },
+    });
+
+    // The whole declared size (100) is to come.
+    free = 100 + margin - 1;
+    const refused = roomy.append(A, ID, 0, bytes(10), rec, limits);
+    await expect(refused).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(refused).rejects.toThrow(/^Not enough free space for this upload: /);
+    expect(await readdir(dir)).toEqual([]);
+    free = 100 + margin;
+    expect(await roomy.append(A, ID, 0, bytes(10), rec, limits)).toBe(10);
+    expect(asked).toEqual([dir, dir]);
+
+    // A piece of an upload that is open is not asked about.
+    free = 0;
+    expect(await roomy.append(A, ID, 10, bytes(10), rec, limits)).toBe(20);
+    expect(asked).toHaveLength(2);
+
+    // Idle for long, it comes back only where the rest (80) fits.
+    const long = new Date(Date.now() - 120_000);
+    await utimes(tmpOf(A, ID), long, long);
+    free = 80 + margin - 1;
+    expect(await codeOf(roomy.append(A, ID, 20, bytes(10), rec, limits))).toBe("REFUSED");
+    expect((await roomy.get(A, ID))!.arrived).toBe(20);
+    free = 80 + margin;
+    expect(await roomy.append(A, ID, 20, bytes(10), rec, limits)).toBe(30);
+  });
+
   it("refuses a piece beyond the declared size, and a declared size beyond max", async () => {
     await store.append(A, ID, 0, bytes(98), rec, limits);
     expect(await codeOf(store.append(A, ID, 98, bytes(3), rec, limits))).toBe("TOO_LARGE");
