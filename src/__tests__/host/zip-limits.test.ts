@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, mkdir, readdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createGunzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
@@ -10,6 +10,7 @@ import archiver from "archiver";
 import {
   ZIP_MAX_ENTRIES,
   convertZipToTarGz,
+  entryName,
   importStagedArchive,
 } from "../../host/local/backup-archives";
 
@@ -133,5 +134,68 @@ describe("limits on converting a zip", () => {
       /^The uploaded file is not a backup archive that can be read \(The zip unpacks to more than 1000/,
     );
     expect(await readdir(importDir)).toEqual([]);
+  });
+
+  it("fails the conversion, and leaves no output, when the rename callback throws", async () => {
+    const zip = await writeZip((a) => a.append("x", { name: "a" }));
+    const out = path.join(root, "throws.tar.gz");
+
+    await expect(
+      convertZipToTarGz(zip, out, undefined, () => {
+        throw new Error("rename broke");
+      }),
+    ).rejects.toThrow("rename broke");
+    expect(await exists(out)).toBe(false);
+  });
+
+  it("leaves out a rename result that is a drive letter or holds a NUL byte", async () => {
+    const zip = await writeZip((a) => {
+      a.append("1", { name: "keep" });
+      a.append("2", { name: "drive" });
+      a.append("3", { name: "nul" });
+    });
+    const out = path.join(root, "drive.tar.gz");
+
+    const paths = await convertZipToTarGz(zip, out, undefined, (name) =>
+      name === "drive" ? "C:/x" : name === "nul" ? "a\u0000b" : name,
+    );
+
+    expect(paths).toEqual(["keep"]);
+    expect(await namesIn(out)).toEqual(["keep"]);
+  });
+
+  it("does not convert a zip with a drive-letter entry name", async () => {
+    const zip = await writeZip((a) => {
+      a.append("1", { name: "keep" });
+      a.append("2", { name: "C:\\x" });
+    });
+    const out = path.join(root, "drivezip.tar.gz");
+
+    const paths = await convertZipToTarGz(zip, out).catch(() => "failed");
+
+    expect(paths === "failed" || (Array.isArray(paths) && !paths.some((n) => /^[a-zA-Z]:/.test(n)))).toBe(true);
+    if (paths === "failed") expect(await exists(out)).toBe(false);
+  });
+
+  it("fails, and leaves no output, when an entry is larger than its record says", async () => {
+    const zip = await writeZip((a) => a.append("z".repeat(500), { name: "f" }));
+    const bytes = await readFile(zip);
+    const at = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    bytes.writeUInt32LE(10, at + 24);
+    await writeFile(zip, bytes);
+    const out = path.join(root, "lie.tar.gz");
+
+    await expect(convertZipToTarGz(zip, out)).rejects.toThrow();
+    expect(await exists(out)).toBe(false);
+  });
+});
+
+describe("entryName", () => {
+  it("keeps ordinary names and refuses names that lead out", () => {
+    expect(entryName("world/level.dat")).toBe("world/level.dat");
+    expect(entryName("./a//b/")).toBe("a/b");
+    for (const bad of ["../x", "/x", "C:\\x", "c:/x", "a\u0000b", "//host/share", "\\\\host\\s"]) {
+      expect(entryName(bad)).toBeNull();
+    }
   });
 });

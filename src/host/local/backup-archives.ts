@@ -276,6 +276,8 @@ export function walkArchive(
  */
 export function entryName(raw: string): string | null {
   const name = path.posix.normalize(raw.replace(/\\/g, "/")).replace(/\/+$/, "");
+  // A drive letter or a NUL byte leads somewhere else on a host that is not Linux.
+  if (/^[a-zA-Z]:/.test(name) || name.includes("\u0000")) return null;
   if (name === "." || name === ".." || name.startsWith("../") || path.posix.isAbsolute(name)) {
     return null;
   }
@@ -432,16 +434,20 @@ export function convertZipToTarGz(
       // Whatever fails first ends the conversion, and every stream with it, so
       // the promise settles and no file stays open.
       let failed = false;
+      let reading: import("node:stream").Readable | null = null;
       const reject = (cause: unknown) => {
         if (failed) return;
         failed = true;
         zipfile.close();
         pack.destroy();
         gzip.destroy();
+        reading?.destroy();
         output.destroy();
-        // The partial file goes once its stream is closed.
+        // The partial file goes once its stream is closed; if it cannot go, the failure is still told.
         output.once("close", () => {
-          void rm(tarGzPath, { force: true }).then(() => settleWithError(cause));
+          void rm(tarGzPath, { force: true })
+            .catch(() => undefined)
+            .then(() => settleWithError(cause));
         });
       };
 
@@ -456,6 +462,15 @@ export function convertZipToTarGz(
       zipfile.readEntry();
 
       zipfile.on("entry", (entry: yauzl.Entry) => {
+        // Nothing thrown here may escape into yauzl's callback.
+        try {
+          handleEntry(entry);
+        } catch (err) {
+          reject(err);
+        }
+      });
+
+      const handleEntry = (entry: yauzl.Entry) => {
         if (++seen > ZIP_MAX_ENTRIES) {
           return reject(new Error(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
         }
@@ -491,11 +506,12 @@ export function convertZipToTarGz(
             },
           );
 
+          reading = readStream;
           readStream.on("error", reject);
           countBytes(readStream, progress);
           readStream.pipe(tarEntry);
         });
-      });
+      };
 
       zipfile.on("end", () => pack.finalize());
       zipfile.on("error", reject);
