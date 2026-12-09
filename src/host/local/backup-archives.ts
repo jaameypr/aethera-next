@@ -20,6 +20,7 @@ import {
   walkInside,
 } from "./contained-file";
 import { HostError } from "../errors";
+import { uploadMaxBytes } from "../limits";
 import { isInsideDir, sanitizeBackupFilename } from "../paths";
 import type { BackupComponent } from "../types";
 
@@ -387,19 +388,41 @@ async function isZipFile(filePath: string): Promise<boolean> {
   }
 }
 
+/** The most entries a zip may hold, folders included. */
+export const ZIP_MAX_ENTRIES = 200_000;
+
+/** An entry whose mode, kept in the high bits of its attributes, says it is a link. */
+function isZipLink(entry: yauzl.Entry): boolean {
+  return ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000;
+}
+
 /**
  * Stream-convert a ZIP file on disk to a tar.gz file on disk.
  * Uses yauzl (random-access, one entry at a time) so memory stays low
  * even for multi-GB archives.
+ *
+ * A zip with more than ZIP_MAX_ENTRIES entries, or one whose entries unpack
+ * to more than the upload limit, is refused. Links are left out. `rename`
+ * maps each entry's checked name to its name in the archive; null leaves the
+ * entry out. What it returns is checked again, so it can never lead out.
+ * The partial output is removed on every failure.
  */
-function convertZipToTarGz(
+export function convertZipToTarGz(
   zipPath: string,
   tarGzPath: string,
   progress?: ArchiveProgress,
+  rename: (name: string) => string | null = (name) => name,
 ): Promise<string[]> {
   return new Promise((resolve, settleWithError) => {
     yauzl.open(zipPath, { lazyEntries: true, autoClose: true }, (err, zipfile) => {
       if (err || !zipfile) return settleWithError(err ?? new Error("Failed to open ZIP"));
+      if (zipfile.entryCount > ZIP_MAX_ENTRIES) {
+        zipfile.close();
+        return settleWithError(new Error(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
+      }
+      const maxBytes = uploadMaxBytes();
+      let seen = 0;
+      let unpacked = 0;
 
       const entryPaths: string[] = [];
       const pack = tar.pack();
@@ -416,7 +439,10 @@ function convertZipToTarGz(
         pack.destroy();
         gzip.destroy();
         output.destroy();
-        settleWithError(cause);
+        // The partial file goes once its stream is closed.
+        output.once("close", () => {
+          void rm(tarGzPath, { force: true }).then(() => settleWithError(cause));
+        });
       };
 
       pack.pipe(gzip).pipe(output);
@@ -430,12 +456,24 @@ function convertZipToTarGz(
       zipfile.readEntry();
 
       zipfile.on("entry", (entry: yauzl.Entry) => {
-        // Skip directory entries — tar-stream creates them implicitly — and
-        // names that lead out of the server's folder.
-        const name = /[\\/]$/.test(entry.fileName) ? null : entryName(entry.fileName);
+        if (++seen > ZIP_MAX_ENTRIES) {
+          return reject(new Error(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
+        }
+
+        // Skip directory entries — tar-stream creates them implicitly —
+        // links, and names that lead out of the server's folder.
+        const checked =
+          /[\\/]$/.test(entry.fileName) || isZipLink(entry) ? null : entryName(entry.fileName);
+        const renamed = checked === null ? null : rename(checked);
+        const name = renamed === null ? null : entryName(renamed);
         if (name === null) {
           zipfile.readEntry();
           return;
+        }
+
+        unpacked += entry.uncompressedSize;
+        if (unpacked > maxBytes) {
+          return reject(new Error(`The zip unpacks to more than ${maxBytes} bytes`));
         }
 
         entryPaths.push(name);
