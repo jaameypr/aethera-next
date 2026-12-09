@@ -3,7 +3,7 @@ import "server-only";
 import { isHostError, JobInputError } from "@/host/errors";
 import { receiveMargin, uploadMaxBytes } from "@/host/limits";
 import { restoreCopyLocation } from "@/host/paths";
-import type { BackupProgress, OpenUploadLimits } from "@/host/types";
+import type { BackupJobResult, BackupProgress, OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
@@ -103,6 +103,13 @@ export const ADDON_HANDOVERS_AT_ONCE = 1;
 const WAITING_FOR_ADDON = "Waiting for another add-on to be put in place";
 
 /**
+ * World conversions at once, across the panel: each asks for room on the
+ * backup disk for its world, and two at once could each be given the same.
+ */
+export const WORLD_CONVERSIONS_AT_ONCE = 1;
+const WAITING_FOR_WORLD = "Waiting for another world to be converted";
+
+/**
  * Whether a failed hand-over can never succeed with the same staged file: a
  * name or path the host refuses, a file too large for it. Everything else may
  * pass, and the staged file is kept for another finish: an unreachable host,
@@ -138,37 +145,45 @@ interface HandOver {
   jobId: string;
 }
 
+/** Work that only so many may do at once: those doing it, and those waiting for their turn. */
+interface Gate {
+  running: number;
+  waiting: Array<() => void>;
+}
+
 // On globalThis, so that the routes share them even where each has its own
 // copy of this module. The panel is one process.
 const shared = globalThis as typeof globalThis & {
   __aetheraUploadHandOvers?: Map<string, HandOver>;
   __aetheraUploadTurns?: Map<string, Promise<void>>;
-  __aetheraAddonGate?: { running: number; waiting: Array<() => void> };
+  __aetheraAddonGate?: Gate;
+  __aetheraWorldGate?: Gate;
 };
 /** The hand-overs running now, by "<owner>:<uploadId>". */
 const handOvers = (shared.__aetheraUploadHandOvers ??= new Map());
 const turns = (shared.__aetheraUploadTurns ??= new Map());
 /** The add-on hand-overs that hold a file in memory now, and those waiting for their turn. */
 const addonGate = (shared.__aetheraAddonGate ??= { running: 0, waiting: [] });
+/** The world conversions running now, and those waiting for their turn. */
+const worldGate = (shared.__aetheraWorldGate ??= { running: 0, waiting: [] });
 
 /**
- * Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons are held in memory,
- * and says the release, to be called once. `onWait` is called when there is
- * a wait.
+ * Waits until fewer than `atOnce` are in the gate, and says the release, to
+ * be called once. `onWait` is called when there is a wait.
  */
-export async function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
+async function takeGate(gate: Gate, atOnce: number, onWait: () => Promise<void>): Promise<() => void> {
   const release = () => {
-    const next = addonGate.waiting.shift();
+    const next = gate.waiting.shift();
     // The place goes to the next one directly.
     if (next) next();
-    else addonGate.running--;
+    else gate.running--;
   };
-  if (addonGate.running < ADDON_HANDOVERS_AT_ONCE) {
-    addonGate.running++;
+  if (gate.running < atOnce) {
+    gate.running++;
     return release;
   }
   // In the queue first: a release while the message is written must find this waiter.
-  const turn = new Promise<void>((resolve) => addonGate.waiting.push(resolve));
+  const turn = new Promise<void>((resolve) => gate.waiting.push(resolve));
   try {
     await onWait();
   } catch {
@@ -176,6 +191,16 @@ export async function takeAddonGate(onWait: () => Promise<void>): Promise<() => 
   }
   await turn;
   return release;
+}
+
+/** Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons are held in memory (see takeGate). */
+export function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
+  return takeGate(addonGate, ADDON_HANDOVERS_AT_ONCE, onWait);
+}
+
+/** Waits until fewer than WORLD_CONVERSIONS_AT_ONCE worlds are converted (see takeGate). */
+export function takeWorldGate(onWait: () => Promise<void>): Promise<() => void> {
+  return takeGate(worldGate, WORLD_CONVERSIONS_AT_ONCE, onWait);
 }
 
 /**
@@ -593,13 +618,14 @@ async function checkRoomForWorld(server: IServer, unpacked: number): Promise<voi
 /**
  * Puts a world zip in place as the server's world, and says the restore job
  * that does it. The server is checked first, the zip is converted on the
- * panel's machine into a restore copy laid out as a server's world (a zip
- * that unpacks to far more than itself is refused for good), the server is
- * checked again, and so is the room on its host's disk for what the world
- * unpacks to (refused for now when there is none), and a restore job unpacks
- * the copy into its world folders. The existing world is never written to: a
- * server with one is refused. The copy is removed once it is not read any more: after it was
- * copied to a node, when the restore has ended, and whenever this fails.
+ * panel's machine, one world at a time, into a restore copy laid out as a
+ * server's world (a zip that unpacks to far more than itself is refused for
+ * good), the server is checked again, and so is the room on its host's disk
+ * for what the world unpacks to (refused for now when there is none), and a
+ * restore job unpacks the copy into its world folders. The existing world is
+ * never written to: a server with one is refused. The copy is removed once it
+ * is not read any more: after it was copied to a node, when the restore has
+ * ended, and whenever this fails.
  */
 async function handOverWorld(run: HandOverRun, server: IServer, progress: JobProgress): Promise<string> {
   await checkWorldServer(server, refusedForGood);
@@ -613,13 +639,7 @@ async function handOverWorld(run: HandOverRun, server: IServer, progress: JobPro
     ));
 
   try {
-    const result = await local.backups.runJob(
-      { type: "world:convert", staged: panelStore().pieceUploads.fileName(run.owner, run.uploadId), into: location },
-      {
-        onProgress: ({ percent, message }: BackupProgress) =>
-          progress.at(Math.min(CONVERSION_PERCENT, Math.floor((percent * CONVERSION_PERCENT) / 100)), message),
-      },
-    );
+    const result = await convertWorld(run, location, progress);
     if (result.type !== "world:convert" || result.location !== location) {
       throw new Error("The world was converted into another place than it was asked to be");
     }
@@ -644,6 +664,36 @@ async function handOverWorld(run: HandOverRun, server: IServer, progress: JobPro
     // The zip itself is at fault: another finish with it ends the same way.
     if (err instanceof JobInputError) throw new UploadRefused(err.message, err.code);
     throw err;
+  }
+}
+
+/**
+ * Converts the world zip into the restore copy at `location`, one world at a
+ * time across the panel: the job waits for its turn, and says so. A server
+ * that changed during the wait is looked at again first.
+ */
+async function convertWorld(run: HandOverRun, location: string, progress: JobProgress): Promise<BackupJobResult> {
+  let waited = false;
+  const release = await takeWorldGate(async () => {
+    waited = true;
+    await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: WAITING_FOR_WORLD }).catch(() => {});
+  });
+  try {
+    if (waited) {
+      await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: HANDING_OVER }).catch(() => {});
+      const now = await ServerModel.findById(run.serverId);
+      if (!now) throw new UploadRefused("Server not found");
+      await checkWorldServer(now, refusedForGood);
+    }
+    return await getLocalHost().backups.runJob(
+      { type: "world:convert", staged: panelStore().pieceUploads.fileName(run.owner, run.uploadId), into: location },
+      {
+        onProgress: ({ percent, message }: BackupProgress) =>
+          progress.at(Math.min(CONVERSION_PERCENT, Math.floor((percent * CONVERSION_PERCENT) / 100)), message),
+      },
+    );
+  } finally {
+    release();
   }
 }
 

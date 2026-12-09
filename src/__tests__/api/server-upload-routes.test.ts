@@ -1091,6 +1091,58 @@ describe("the gate for add-ons held in memory", () => {
   });
 });
 
+describe("the gate for world conversions", () => {
+  type Gate = { running: number; waiting: unknown[] };
+  const gate = () => (globalThis as { __aetheraWorldGate?: Gate }).__aetheraWorldGate!;
+  const stuck = Symbol("stuck");
+  /** What the promise says, or "stuck" when it has not settled after a while. */
+  const settled = <T,>(p: Promise<T>) => Promise.race([p, new Promise<symbol>((r) => setTimeout(() => r(stuck), 300))]);
+
+  it("lets one in at a time, and wakes a waiter whose message is still being written when the holder lets go", async () => {
+    const holder = await uploads.takeWorldGate(async () => {});
+    let finishWrite!: () => void;
+    let writing!: () => void;
+    const started = new Promise<void>((r) => (writing = r));
+    const write = new Promise<void>((r) => (finishWrite = r));
+    const waiter = uploads.takeWorldGate(async () => {
+      writing();
+      await write;
+    });
+    await started;
+    expect(await settled(waiter)).toBe(stuck);
+
+    holder(); // during the write
+    finishWrite();
+
+    const release = await settled(waiter);
+    expect(release).not.toBe(stuck);
+    (release as () => void)();
+    expect(gate()).toMatchObject({ running: 0, waiting: [] });
+  });
+
+  it("is not wedged by a message that cannot be written", async () => {
+    const holder = await uploads.takeWorldGate(async () => {});
+    const waiter = uploads.takeWorldGate(async () => {
+      throw new Error("The store cannot be reached");
+    });
+
+    holder();
+
+    const release = await settled(waiter);
+    expect(release).not.toBe(stuck);
+    (release as () => void)();
+    expect(gate()).toMatchObject({ running: 0, waiting: [] });
+  });
+
+  it("is not the add-ons' gate: a world and an add-on go at once", async () => {
+    const world = await uploads.takeWorldGate(async () => {});
+    const addon = await settled(uploads.takeAddonGate(async () => {}));
+    expect(addon).not.toBe(stuck);
+    (addon as () => void)();
+    world();
+  });
+});
+
 describe("a world zip in pieces", () => {
   const asWorld = { "x-upload-purpose": "world" };
   const HAS_WORLD = "The server already has a world; a world is only put into a server that has none";
@@ -1477,6 +1529,52 @@ describe("a world zip in pieces", () => {
     release();
     const done = await ended(ALICE, jobId);
     expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+  });
+
+  it("converts one world at a time: a second waits, says so, and is converted once the first has ended", async () => {
+    const first = await stagedWorld();
+    const level = randomBytes(1000);
+    const region = randomBytes(32 * 1024);
+    const second = randomUUID();
+    await send(ALICE, serverB, second, await zipOf({ "level.dat": level, "region/r.0.0.mca": region }), asWorld);
+    const { getLocalHost } = await import("@/lib/hosts");
+    const backups = getLocalHost().backups;
+    const original = backups.runJob.bind(backups);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    let conversions = 0;
+    vi.spyOn(backups, "runJob").mockImplementation(async (job, sink) => {
+      if (job.type === "world:convert" && ++conversions === 1) {
+        reach();
+        await held;
+      }
+      return original(job, sink);
+    });
+
+    const one = await startFinish(ALICE, serverA, first.id, {});
+    await reached;
+    const two = await startFinish(ALICE, serverB, second, {});
+
+    await vi.waitFor(async () =>
+      expect(await jobOf(ALICE, two)).toMatchObject({
+        status: "running",
+        message: "Waiting for another world to be converted",
+      }),
+    );
+    expect(conversions).toBe(1);
+
+    release();
+    for (const jobId of [one, two]) {
+      const done = await ended(ALICE, jobId);
+      expect(done).toMatchObject({ status: "done" });
+      expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    }
+    expect(conversions).toBe(2);
+    await worldIsInPlace(first.level, first.region);
+    expect(sha(await readFile(path.join(folderB, "world", "level.dat")))).toBe(sha(level));
+    expect(sha(await readFile(path.join(folderB, "world", "region", "r.0.0.mca")))).toBe(sha(region));
   });
 
   it("refuses for good a server that got a world while the zip was converted, removes what was converted and leaves the world", async () => {
