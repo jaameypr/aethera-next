@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { uploadToServer } from "@/lib/utils/server-upload";
+import { finishWaitMs, uploadToServer } from "@/lib/utils/server-upload";
 import { UploadError } from "@/lib/utils/upload-chunked";
 import { jobPolling } from "@/components/backups/follow-job";
 
@@ -15,6 +15,8 @@ let calls: { url: string; init?: RequestInit }[] = [];
 let jobs: Record<string, unknown>[] = [];
 let finishAnswer: { status: number; body: unknown } = { status: 202, body: { jobId: "j1" } };
 let holdPieces = false;
+/** What the panel answers to a piece: 200 takes it. */
+let pieceStatus = 200;
 const everyMs = jobPolling.everyMs;
 
 class FakeXhr {
@@ -41,8 +43,9 @@ class FakeXhr {
     pieces.push(this.rec);
     if (holdPieces) return;
     queueMicrotask(() => {
-      this.status = 200;
-      this.responseText = JSON.stringify({ size: Number(this.rec.headers["X-Upload-Offset"]) + blob.size });
+      this.status = pieceStatus;
+      this.responseText =
+        pieceStatus === 200 ? JSON.stringify({ size: Number(this.rec.headers["X-Upload-Offset"]) + blob.size }) : "{}";
       this.onload?.();
     });
   }
@@ -52,6 +55,7 @@ beforeEach(() => {
   pieces = [];
   calls = [];
   holdPieces = false;
+  pieceStatus = 200;
   finishAnswer = { status: 202, body: { jobId: "j1" } };
   jobs = [{ status: "done", result: { path: "a.txt" } }];
   jobPolling.everyMs = 0;
@@ -74,11 +78,14 @@ afterEach(() => {
 });
 
 const file = new Blob(["hello"]);
+/** No waits: between tries after a failure, nor between finishes. */
+const quick = { waitMs: () => 0, finishWaitMs: () => 0 };
+const deletes = () => calls.filter((c) => c.init?.method === "DELETE");
 const finishes = () => calls.filter((c) => c.init?.method === "POST");
 
 describe("uploadToServer", () => {
   it("sends the pieces, finishes with the body and returns the done job", async () => {
-    const job = await uploadToServer("s1", file, "file", { path: "a.txt" }, { waitMs: () => 0 });
+    const job = await uploadToServer("s1", file, "file", { path: "a.txt" }, quick);
     expect(job).toMatchObject({ status: "done", result: { path: "a.txt" } });
     expect(pieces).toHaveLength(1);
     const id = pieces[0].headers["X-Upload-Id"];
@@ -92,24 +99,100 @@ describe("uploadToServer", () => {
 
   it("finishes again when the job ends in a retryable error", async () => {
     jobs = [{ status: "error", error: "busy", result: { canRetry: true } }, { status: "done", result: {} }];
-    const job = await uploadToServer("s1", file, "file", { path: "a.txt" }, { waitMs: () => 0 });
+    const job = await uploadToServer("s1", file, "file", { path: "a.txt" }, quick);
     expect(job.status).toBe("done");
     expect(finishes()).toHaveLength(2);
   });
 
-  it("gives up with the job's text after 5 finishes", async () => {
+  it("gives up with the job's text after 5 finishes, and lets go of the staged file", async () => {
     jobs = [{ status: "error", error: "still busy", result: { canRetry: true } }];
-    const err = await uploadToServer("s1", file, "file", {}, { waitMs: () => 0 }).catch((e) => e);
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
     expect(err).toBeInstanceOf(UploadError);
     expect(err).toMatchObject({ kind: "refused", message: "still busy" });
     expect(finishes()).toHaveLength(5);
+    expect(deletes()).toHaveLength(1);
+    expect(deletes()[0]).toMatchObject({
+      url: `/api/servers/s1/uploads/${pieces[0].headers["X-Upload-Id"]}`,
+      init: { method: "DELETE", keepalive: true },
+    });
   });
 
-  it("throws a final job error at once", async () => {
+  it("waits 5, 10, 20, 40 s between finishes, at most a minute", async () => {
+    expect([0, 1, 2, 3, 4, 5].map(finishWaitMs)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+    jobs = [{ status: "error", error: "still busy", result: { canRetry: true } }];
+    const waits: number[] = [];
+    await uploadToServer("s1", file, "file", {}, {
+      waitMs: () => 0,
+      finishWaitMs: (n) => {
+        waits.push(n);
+        return 0;
+      },
+    }).catch((e) => e);
+    expect(waits).toEqual([0, 1, 2, 3]);
+  });
+
+  it("throws a final job error at once, and sends no DELETE: the panel removed the file", async () => {
     jobs = [{ status: "error", error: "disk full", result: { canRetry: false } }];
-    const err = await uploadToServer("s1", file, "file", {}, { waitMs: () => 0 }).catch((e) => e);
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
     expect(err).toMatchObject({ kind: "refused", message: "disk full" });
     expect(finishes()).toHaveLength(1);
+    expect(deletes()).toHaveLength(0);
+  });
+
+  it("lets go of the staged file with one DELETE when the pieces cannot be sent", async () => {
+    pieceStatus = 503;
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
+    expect(err).toMatchObject({ kind: "gaveUp" });
+    expect(pieces).toHaveLength(10);
+    expect(finishes()).toHaveLength(0);
+    expect(deletes()).toHaveLength(1);
+    expect(deletes()[0].init).toMatchObject({ method: "DELETE", keepalive: true });
+  });
+
+  it("waits out a following that fails 8 times in a row, then finishes again into a new job", async () => {
+    let started = 0;
+    let asked = 0;
+    const waits: number[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (String(url).endsWith("/finish")) return Response.json({ jobId: `j${++started}` }, { status: 202 });
+      if (url === "/api/jobs/j1") {
+        // The panel restarts: no answer, then 502s, then the job it reset.
+        if (++asked <= 4) throw new TypeError("Failed to fetch");
+        if (asked <= 8) return new Response(null, { status: 502 });
+        return Response.json({ status: "error", error: "restarted", result: { canRetry: true } });
+      }
+      if (url === "/api/jobs/j2") return Response.json({ status: "done", result: { path: "a.txt" } });
+      return new Response(null, { status: 204 });
+    }));
+
+    const job = await uploadToServer("s1", file, "file", { path: "a.txt" }, {
+      waitMs: (n) => {
+        waits.push(n);
+        return 0;
+      },
+      finishWaitMs: () => 0,
+    });
+
+    expect(job).toMatchObject({ status: "done", result: { path: "a.txt" } });
+    expect(finishes()).toHaveLength(2);
+    expect(waits).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(deletes()).toHaveLength(0);
+  });
+
+  it("gives up following after 10 failed asks in a row", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (String(url).endsWith("/finish")) return Response.json({ jobId: "j1" }, { status: 202 });
+      if (String(url).startsWith("/api/jobs/")) return new Response(null, { status: 503 });
+      return new Response(null, { status: 204 });
+    }));
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
+    expect(err).toMatchObject({ kind: "gaveUp" });
+    expect(calls.filter((c) => c.url === "/api/jobs/j1")).toHaveLength(10);
+    expect(finishes()).toHaveLength(1);
+    // Whether the hand-over still runs is not known: the panel refuses the DELETE while it does.
+    expect(deletes()).toHaveLength(1);
   });
 
   it("sends a DELETE and throws cancelled when the signal aborts", async () => {
@@ -139,7 +222,7 @@ describe("uploadToServer", () => {
     await p;
 
     holdPieces = false;
-    await uploadToServer("s1", file, "file", {}, { waitMs: () => 0 });
+    await uploadToServer("s1", file, "file", {}, quick);
     calls = [];
     window.dispatchEvent(new Event("pagehide"));
     expect(calls).toHaveLength(0);
@@ -175,42 +258,76 @@ describe("uploadToServer", () => {
       }
       return real(url, init);
     }));
-    const job = await uploadToServer("s1", file, "file", {}, { waitMs: () => 0 });
+    const job = await uploadToServer("s1", file, "file", {}, quick);
     expect(job.status).toBe("done");
     expect(calls.filter((c) => c.url.endsWith("/finish"))).toHaveLength(2);
   });
 
-  it("gives up with an UploadError when the finish answers 503 five times", async () => {
+  it("waits out a finish that gets a 5xx 9 times in a row, with the pieces' waits", async () => {
+    let posted = 0;
+    const real = globalThis.fetch;
+    const waits: number[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/finish") && ++posted <= 9) {
+        calls.push({ url, init });
+        return new Response(null, { status: 503 });
+      }
+      return real(url, init);
+    }));
+    const job = await uploadToServer("s1", file, "file", {}, {
+      waitMs: (n) => {
+        waits.push(n);
+        return 0;
+      },
+      finishWaitMs: () => 0,
+    });
+    expect(job.status).toBe("done");
+    expect(finishes()).toHaveLength(10);
+    expect(waits).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  it("gives up with an UploadError when the finish answers 503 ten times, and lets go of the staged file", async () => {
     finishAnswer = { status: 503, body: {} };
-    const err = await uploadToServer("s1", file, "file", {}, { waitMs: () => 0 }).catch((e) => e);
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
     expect(err).toBeInstanceOf(UploadError);
     expect(err.kind).toBe("gaveUp");
-    expect(finishes()).toHaveLength(5);
+    expect(finishes()).toHaveLength(10);
+    expect(deletes()).toHaveLength(1);
   });
 
   it("wraps a finish request that never gets through into an UploadError", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new TypeError("Failed to fetch");
     }));
-    const err = await uploadToServer("s1", file, "file", {}, { waitMs: () => 0 }).catch((e) => e);
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
     expect(err).toBeInstanceOf(UploadError);
   });
 
-  it("refuses at once with the panel's text when the finish answers 404", async () => {
+  it("refuses at once with the panel's text when the finish answers 404, and lets go of the staged file", async () => {
     finishAnswer = { status: 404, body: { error: "No such upload" } };
-    const err = await uploadToServer("s1", file, "file", {}, { waitMs: () => 0 }).catch((e) => e);
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
     expect(err).toMatchObject({ kind: "refused", message: "No such upload", status: 404 });
+    expect(finishes()).toHaveLength(1);
+    expect(deletes()).toHaveLength(1);
+  });
+
+  it("says the panel's code when a finish is refused for too many open uploads", async () => {
+    finishAnswer = { status: 429, body: { error: "You have 3 uploads open already", code: "UPLOADS_OPEN" } };
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
+    expect(err).toMatchObject({ kind: "refused", status: 429, code: "UPLOADS_OPEN" });
     expect(finishes()).toHaveLength(1);
   });
 
   it("can still be cancelled, with a DELETE, while it waits between finishes", async () => {
     jobs = [{ status: "error", error: "busy", result: { canRetry: true } }];
     const ctl = new AbortController();
-    const p = uploadToServer("s1", file, "file", {}, { signal: ctl.signal, waitMs: () => 60_000 }).catch((e) => e);
+    const p = uploadToServer("s1", file, "file", {}, { signal: ctl.signal, waitMs: () => 0, finishWaitMs: () => 60_000 }).catch(
+      (e) => e,
+    );
     await vi.waitFor(() => expect(calls.some((c) => c.url === "/api/jobs/j1")).toBe(true));
     await new Promise((r) => setTimeout(r, 20));
     ctl.abort();
     expect(await p).toMatchObject({ kind: "cancelled" });
-    expect(calls.some((c) => c.init?.method === "DELETE")).toBe(true);
+    expect(deletes()).toHaveLength(1);
   });
 });

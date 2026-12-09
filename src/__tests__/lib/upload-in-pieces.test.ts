@@ -187,6 +187,13 @@ describe("sendInPieces", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("says the panel's code for a refused piece", async () => {
+    script = [{ status: 429, body: { error: "You have 3 uploads open already", code: "UPLOADS_OPEN" } }];
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toMatchObject({ kind: "refused", status: 429, code: "UPLOADS_OPEN" });
+    expect(sent).toHaveLength(1);
+  });
+
   it("stops when cancelled and sends nothing more", async () => {
     const ctrl = new AbortController();
     script = [{ status: 200 }];

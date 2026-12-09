@@ -1,7 +1,9 @@
 import { followJob, type FollowedJob } from "@/components/backups/follow-job";
 import {
+  TRIES_WITHOUT_PROGRESS,
   UploadError,
   defaultWaitMs,
+  refusal,
   sendInPieces,
   wait,
   type UploadProgress,
@@ -13,19 +15,40 @@ export interface ServerUploadOptions {
   onProgress?: (p: UploadProgress) => void;
   /** Hears the job that hands the file to its host, on every poll. */
   onFinishing?: (job: FollowedJob) => void;
-  /** Called once the panel has accepted the finish: from here on the upload cannot be taken back. */
+  /** Called once the panel has accepted a finish: from here on the upload cannot be taken back. */
   onJobAccepted?: () => void;
   signal?: AbortSignal;
-  /** Milliseconds to wait before try number `attempt` (0-based) after a failure. */
+  /**
+   * Milliseconds to wait before try number `attempt` (0-based) after a request
+   * that got no answer or a 5xx: a piece, a finish, or an ask for its job.
+   */
   waitMs?: (attempt: number) => number;
+  /** Milliseconds to wait before finish number `attempt + 2` after a hand-over that may pass failed. */
+  finishWaitMs?: (attempt: number) => number;
 }
 
-/** How many times the hand-over is asked for in all. */
+/** How many hand-overs are started in all while each ends in an error another finish may mend. */
 const FINISHES = 5;
+
+/**
+ * The wait before the next finish after a hand-over that may pass failed: 5,
+ * 10, 20, 40 s, at most a minute. A node away or a disk without room can
+ * take minutes to mend.
+ */
+export function finishWaitMs(attempt: number): number {
+  return Math.min(5000 * 2 ** attempt, 60_000);
+}
 
 /**
  * Uploads a blob to a server in pieces, then has the panel hand it to its
  * host and follows that job. Resolves with the done job; throws UploadError.
+ *
+ * A request that gets no answer or a 5xx (the panel restarts) is tried again
+ * after a wait, as a piece is, up to TRIES_WITHOUT_PROGRESS times in a row. A
+ * hand-over that ends in an error another finish may mend (its job says
+ * canRetry) is finished again, FINISHES times in all. An upload that fails
+ * lets go of its staged file, unless the panel removed it or a hand-over
+ * that takes it may still run: its id is not used again.
  */
 export async function uploadToServer(
   serverId: string,
@@ -36,17 +59,44 @@ export async function uploadToServer(
 ): Promise<FollowedJob> {
   const { onProgress, onFinishing, onJobAccepted, signal } = options;
   const waitMs = options.waitMs ?? defaultWaitMs;
+  const waitToFinish = options.finishWaitMs ?? finishWaitMs;
   const uploadId = crypto.randomUUID();
   const base = `/api/servers/${encodeURIComponent(serverId)}/uploads/${uploadId}`;
   let ended = false;
   // While a job runs, the hand-over cannot be taken back.
   let jobRunning = false;
+  // A hand-over that failed for good: the panel removed the staged file.
+  let removed = false;
 
   // The upload's pieces are dropped by the panel when the tab goes away.
   const onPageHide = () => {
     if (!ended) fetch(base, { method: "DELETE", keepalive: true }).catch(() => {});
   };
   window.addEventListener("pagehide", onPageHide);
+
+  /** Asks for the hand-over until the panel answers; says its job. */
+  async function startHandOver(): Promise<string> {
+    for (let failures = 0; ; ) {
+      if (signal?.aborted) throw new UploadError("cancelled");
+      const res = await fetch(`${base}/finish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(finishBody),
+        signal,
+      }).catch(() => null);
+      if (signal?.aborted) throw new UploadError("cancelled");
+      if (res && res.status < 500) {
+        const body = (await res.json().catch(() => ({}))) as { jobId?: unknown; error?: unknown; code?: unknown };
+        if (res.ok && typeof body.jobId === "string") return body.jobId;
+        throw refusal(res.status, body);
+      }
+      failures++;
+      if (failures >= TRIES_WITHOUT_PROGRESS) {
+        throw new UploadError("gaveUp", res ? `Upload not finished (${res.status})` : "The panel could not be reached");
+      }
+      await wait(waitMs(failures - 1), signal);
+    }
+  }
 
   try {
     await sendInPieces(
@@ -55,45 +105,24 @@ export async function uploadToServer(
       { onProgress, signal, waitMs },
     );
 
-    for (let attempt = 0; attempt < FINISHES; attempt++) {
-      if (signal?.aborted) throw new UploadError("cancelled");
-      let failure: UploadError | null = null;
-      try {
-        const res = await fetch(`${base}/finish`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(finishBody),
-          signal,
-        });
-        const body = (await res.json().catch(() => ({}))) as { jobId?: unknown; error?: unknown };
-        if (res.status >= 500) {
-          failure = new UploadError("gaveUp", `Upload not finished (${res.status})`, res.status);
-        } else if (!res.ok || typeof body.jobId !== "string") {
-          const message = typeof body.error === "string" ? body.error : `Upload refused (${res.status})`;
-          throw new UploadError("refused", message, res.status);
-        } else {
-          jobRunning = true;
-          onJobAccepted?.();
-          const job = await followJob(body.jobId, onFinishing, signal);
-          if (job.status === "done") {
-            ended = true;
-            return job;
-          }
-          jobRunning = false;
-          const message = job.error || "The upload could not be finished";
-          if (job.result?.canRetry !== true) throw new UploadError("refused", message);
-          failure = new UploadError("refused", message);
-        }
-      } catch (err) {
-        // A request that did not get through is tried again; anything else ends it.
-        if (err instanceof UploadError || signal?.aborted) throw err;
-        if (jobRunning) throw err;
-        failure = new UploadError("gaveUp", err instanceof Error ? err.message : String(err));
+    for (let attempt = 0; ; attempt++) {
+      const jobId = await startHandOver();
+      jobRunning = true;
+      onJobAccepted?.();
+      const job = await followJob(jobId, onFinishing, signal, { waitMs, giveUpAfter: TRIES_WITHOUT_PROGRESS });
+      jobRunning = false;
+      if (job.status === "done") {
+        ended = true;
+        return job;
       }
-      if (attempt === FINISHES - 1) throw failure;
-      await wait(waitMs(attempt), signal);
+      const message = job.error || "The upload could not be finished";
+      if (job.result?.canRetry !== true) {
+        removed = true;
+        throw new UploadError("refused", message);
+      }
+      if (attempt === FINISHES - 1) throw new UploadError("refused", message);
+      await wait(waitToFinish(attempt), signal);
     }
-    throw new UploadError("gaveUp");
   } catch (caught) {
     // A request cut off by the signal says so in its own way.
     const err =
@@ -102,10 +131,11 @@ export async function uploadToServer(
         : signal?.aborted
           ? new UploadError("cancelled")
           : new UploadError("gaveUp", caught instanceof Error ? caught.message : String(caught));
-    if (err instanceof UploadError && err.kind === "cancelled" && !jobRunning) {
-      // Once a job runs, the file is handed over whatever the user says.
-      await fetch(base, { method: "DELETE" }).catch(() => {});
-    }
+    // Once a job runs, the file is handed over whatever the user says. A
+    // following that gave up does not know: the panel refuses the DELETE
+    // while the hand-over runs.
+    const handingOver = jobRunning && err.kind === "cancelled";
+    if (!removed && !handingOver) fetch(base, { method: "DELETE", keepalive: true }).catch(() => {});
     throw err;
   } finally {
     ended = true;

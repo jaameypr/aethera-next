@@ -6,7 +6,8 @@ export interface UploadProgress {
 
 export const PIECE_BYTES = 5 * 1024 * 1024;
 
-const TRIES_WITHOUT_PROGRESS = 10;
+/** Tries in a row that get nowhere (no answer, a 5xx, no progress) after which an upload is given up. */
+export const TRIES_WITHOUT_PROGRESS = 10;
 const PIECE_TIMEOUT_MS = 120_000;
 
 export type UploadFailure = "gaveUp" | "refused" | "cancelled";
@@ -14,13 +15,22 @@ export type UploadFailure = "gaveUp" | "refused" | "cancelled";
 export class UploadError extends Error {
   readonly kind: UploadFailure;
   readonly status?: number;
+  /** The panel's code for a refusal, where it gave one (UPLOADS_OPEN). */
+  readonly code?: string;
 
-  constructor(kind: UploadFailure, message: string = kind, status?: number) {
+  constructor(kind: UploadFailure, message: string = kind, status?: number, code?: string) {
     super(message);
     this.name = "UploadError";
     this.kind = kind;
     this.status = status;
+    this.code = code;
   }
+}
+
+/** The panel's refusal of a request, as an UploadError with its text and code. */
+export function refusal(status: number, body: { error?: unknown; code?: unknown }): UploadError {
+  const message = typeof body.error === "string" ? body.error : `Upload refused (${status})`;
+  return new UploadError("refused", message, status, typeof body.code === "string" ? body.code : undefined);
 }
 
 export interface UploadTarget {
@@ -41,7 +51,7 @@ type PieceResult =
   | { type: "ok"; size?: number }
   | { type: "offset"; size: number }
   | { type: "retry" }
-  | { type: "refused"; status: number; message: string };
+  | { type: "refused"; error: UploadError };
 
 /** The wait before try number `attempt` (0-based): 1 s, 2 s, 4 s ... at most 30 s. */
 export function defaultWaitMs(attempt: number): number {
@@ -112,8 +122,7 @@ function sendPiece(
       } else if (xhr.status >= 500) {
         resolve({ type: "retry" });
       } else {
-        const message = typeof body.error === "string" ? body.error : `Upload refused (${xhr.status})`;
-        resolve({ type: "refused", status: xhr.status, message });
+        resolve({ type: "refused", error: refusal(xhr.status, body) });
       }
     };
     xhr.onerror = () => {
@@ -163,9 +172,7 @@ export async function sendInPieces(
       report(Math.min(total, offset + loaded)),
     );
 
-    if (result.type === "refused") {
-      throw new UploadError("refused", result.message, result.status);
-    }
+    if (result.type === "refused") throw result.error;
 
     if (result.type === "ok" || result.type === "offset") {
       const next = result.size ?? offset + piece.size;
