@@ -6,8 +6,11 @@ import {
   importStagedArchive,
   packArchive,
   unpackArchive,
+  WORLD_ZIP_UNREADABLE,
+  ZipRefused,
   type ArchiveProgress,
 } from "../local/backup-archives";
+import { JobInputError } from "../errors";
 import {
   assertServerRef,
   isInsideDir,
@@ -56,6 +59,11 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *   {"t":"progress","percent":40,"message":"Packing… (200 files)"}
  *   {"t":"result","result":{...}}        once, at the end, exit code 0
  *   {"t":"error","message":"..."}        once, at the end, exit code 1
+ *   {"t":"error","message":"...","input":true}
+ *                                        the same, for a job that failed for
+ *                                        what it was given (a world zip that
+ *                                        holds no world or cannot be read):
+ *                                        another run with it fails the same way
  *
  * A create's result says the SHA-256 of the archive as it was written
  * (`sha256`), which the panel keeps with the backup. A world:convert's says
@@ -68,7 +76,7 @@ const NOT_AN_UPLOAD = "Not an upload to convert";
 type Line =
   | { t: "progress"; percent: number; message: string }
   | { t: "result"; result: BackupJobResult }
-  | { t: "error"; message: string };
+  | { t: "error"; message: string; input?: true };
 
 interface Dirs {
   data: string;
@@ -230,6 +238,23 @@ async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:imp
   };
 }
 
+/**
+ * What a world's conversion failed with. A failure of the disk or the system
+ * carries a code (a full disk, an I/O error, a file that cannot be opened) and
+ * is said as it is: another try may pass. Anything else is the zip's own, and
+ * another try with it fails the same way (JobInputError): a refusal of what it
+ * holds in its own words, and what the zip reader or inflate says of a zip
+ * they cannot read after plain words of what it means.
+ */
+function conversionFailure(err: unknown): unknown {
+  const code = (err as { code?: unknown } | null)?.code;
+  // Inflate's codes (Z_DATA_ERROR, …) are about the zip's bytes.
+  if (typeof code === "string" && !code.startsWith("Z_")) return err;
+  if (err instanceof ZipRefused) return new JobInputError(err.message);
+  const said = err instanceof Error ? err.message : String(err);
+  return new JobInputError(`${WORLD_ZIP_UNREADABLE} (${said})`);
+}
+
 /** Whether `file` is there as a plain file or a folder, and not as a link to one. */
 async function isThere(file: string, kind: "file" | "folder"): Promise<boolean> {
   const seen = await lstat(file).catch(() => null);
@@ -260,18 +285,22 @@ async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "worl
 
   setProgress(5, "Looking for the world in the zip…");
   let files = 0;
-  await convertWorldZip(staged, into, {
-    onFile() {
-      files++;
-      if (files % 50 === 0) {
-        setProgress(Math.min(88, 10 + Math.floor(files / 10)), `Converting… (${files} files)`);
-      }
-    },
-    onBytes: sawBytes,
-    onPhase(phase) {
-      if (phase === "zip") setProgress(10, "Converting the world…");
-    },
-  });
+  try {
+    await convertWorldZip(staged, into, {
+      onFile() {
+        files++;
+        if (files % 50 === 0) {
+          setProgress(Math.min(88, 10 + Math.floor(files / 10)), `Converting… (${files} files)`);
+        }
+      },
+      onBytes: sawBytes,
+      onPhase(phase) {
+        if (phase === "zip") setProgress(10, "Converting the world…");
+      },
+    });
+  } catch (err) {
+    throw conversionFailure(err);
+  }
 
   return {
     type: "world:convert" as const,
@@ -320,7 +349,8 @@ export async function main(): Promise<void> {
   try {
     say({ t: "result", result: await run(await readInput()) });
   } catch (err) {
-    say({ t: "error", message: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    say({ t: "error", message, ...(err instanceof JobInputError ? { input: true as const } : {}) });
     code = 1;
   }
   // Leave once the last line is out; a pipe is written to asynchronously.

@@ -393,6 +393,13 @@ async function isZipFile(filePath: string): Promise<boolean> {
 /** The most entries a zip may hold, folders included. */
 export const ZIP_MAX_ENTRIES = 200_000;
 
+/**
+ * A zip refused for what it holds: too many entries, too much unpacked, no
+ * world. Its text is meant for the user; another try with the same zip ends
+ * the same way.
+ */
+export class ZipRefused extends Error {}
+
 /** An entry whose mode, kept in the high bits of its attributes, says it is a link. */
 function isZipLink(entry: yauzl.Entry): boolean {
   return ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000;
@@ -431,7 +438,7 @@ export function convertZipToTarGz(
       if (err || !zipfile) return settleWithError(err ?? new Error("Failed to open ZIP"));
       if (zipfile.entryCount > ZIP_MAX_ENTRIES) {
         zipfile.close();
-        return settleWithError(new Error(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
+        return settleWithError(new ZipRefused(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
       }
       const maxBytes = uploadMaxBytes();
       let seen = 0;
@@ -487,7 +494,7 @@ export function convertZipToTarGz(
 
       const handleEntry = (entry: yauzl.Entry) => {
         if (++seen > ZIP_MAX_ENTRIES) {
-          return reject(new Error(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
+          return reject(new ZipRefused(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
         }
 
         const checked = convertedName(entry);
@@ -500,7 +507,7 @@ export function convertZipToTarGz(
 
         unpacked += entry.uncompressedSize;
         if (unpacked > maxBytes) {
-          return reject(new Error(`The zip unpacks to more than ${maxBytes} bytes`));
+          return reject(new ZipRefused(`The zip unpacks to more than ${maxBytes} bytes`));
         }
 
         entryPaths.push(name);
@@ -536,6 +543,8 @@ export function convertZipToTarGz(
 // ---------------------------------------------------------------------------
 
 export const NO_WORLD_IN_ZIP = "The zip holds no Minecraft world (no level.dat)";
+/** What a zip the zip reader cannot read is said as, before the reader's own words. */
+export const WORLD_ZIP_UNREADABLE = "The zip could not be read as a world";
 
 /** What macOS adds to a zip beside what was zipped: never part of a world. */
 function isMacMetadata(name: string): boolean {
@@ -606,7 +615,7 @@ function findLevelDat(zipPath: string): Promise<string | null> {
       if (err || !zipfile) return reject(err ?? new Error("Failed to open ZIP"));
       if (zipfile.entryCount > ZIP_MAX_ENTRIES) {
         zipfile.close();
-        return reject(new Error(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
+        return reject(new ZipRefused(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
       }
       let level: string | null = null;
       zipfile.on("entry", (entry: yauzl.Entry) => {
@@ -635,7 +644,7 @@ export async function convertWorldZip(
   // Only the one level.dat is kept from the first pass, not every name.
   const level = await findLevelDat(zipPath);
   const layout = worldLayout(level === null ? [] : [level]);
-  if (!layout) throw new Error(NO_WORLD_IN_ZIP);
+  if (!layout) throw new ZipRefused(NO_WORLD_IN_ZIP);
   progress?.onPhase?.("zip");
   return convertZipToTarGz(zipPath, tarGzPath, progress, layout);
 }

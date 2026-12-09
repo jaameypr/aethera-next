@@ -646,6 +646,28 @@ describe("a backup job in a process of its own", () => {
     expect(progress.length).toBeGreaterThan(0);
   });
 
+  it("says a world zip that is at fault as the job's input (JobInputError), and anything else as it is", async () => {
+    const { JobInputError } = await import("@/host/errors");
+    const uploads = path.join(dataDir, ".uploads-in-pieces");
+    await mkdir(uploads, { recursive: true });
+    const noZip = `upload-${OWNER}-${randomUUID()}.tmp`;
+    await writeFile(path.join(uploads, noZip), "not a zip at all");
+
+    const unreadable = await host.backups
+      .runJob({ type: "world:convert", staged: noZip, into: `restores/${randomUUID()}.tar.gz` })
+      .catch((err: Error) => err);
+    expect(unreadable).toBeInstanceOf(JobInputError);
+    expect((unreadable as Error).message).toMatch(/^The zip could not be read as a world \(/);
+
+    // An upload that is not there is no fault of a zip.
+    const gone = await host.backups
+      .runJob({ type: "world:convert", staged: `upload-${OWNER}-${randomUUID()}.tmp`, into: `restores/${randomUUID()}.tar.gz` })
+      .catch((err: Error) => err);
+    expect(gone).toBeInstanceOf(Error);
+    expect(gone).not.toBeInstanceOf(JobInputError);
+    expect((gone as Error).message).toBe("Not an upload to convert");
+  });
+
   it("fails with what the worker says went wrong", async () => {
     const s = await seedServer({});
 

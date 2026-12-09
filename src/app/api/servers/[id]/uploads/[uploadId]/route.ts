@@ -18,7 +18,8 @@ import {
 // One upload of a server's file in pieces: PUT a piece at X-Upload-Offset,
 // GET how much has arrived, DELETE it. The user's permission on the server is
 // checked on every request, before anything else of it is read; a piece's
-// headers and id are checked before its body is.
+// headers and id, and for the first piece of a world whether the server can
+// take one, are checked before its body is.
 
 type Params = { id: string; uploadId: string };
 
@@ -45,7 +46,7 @@ export const PUT = withAuth<Params>(async (req: NextRequest, { session, params }
     const offset = pieceOffset(req);
     const size = declaredSize(req);
     const purpose = parsePurpose(req.headers.get("x-upload-purpose"));
-    checkPiece(server, params.uploadId, purpose, size, offset);
+    await checkPiece(server, params.uploadId, purpose, size, offset);
     const data = await readPiece(req);
     const after = await acceptPiece(server, session.userId, params.uploadId, offset, size, purpose, data);
     return Response.json({ size: after });

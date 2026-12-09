@@ -1,6 +1,7 @@
 import { exec, execFile } from "node:child_process";
 import type { BackupJob, BackupJobResult, BackupProgress } from "../types";
 import { withoutHostPaths } from "../paths";
+import { JobInputError } from "../errors";
 
 /**
  * Backup jobs in a process of their own, so that packing or unpacking a
@@ -50,6 +51,7 @@ interface WorkerLine {
   percent?: unknown;
   message?: unknown;
   result?: unknown;
+  input?: unknown;
 }
 
 export function runBackupJob(
@@ -65,6 +67,8 @@ export function runBackupJob(
 
     let result: BackupJobResult | undefined;
     let failure: string | undefined;
+    /** Whether the job failed for what it was given (see JobInputError). */
+    let inputFailed = false;
     let pending = "";
 
     const idleMs = options.idleMs ?? WORKER_IDLE_LIMIT_MS;
@@ -109,6 +113,7 @@ export function runBackupJob(
         }
       } else if (line.t === "error") {
         failure = typeof line.message === "string" ? line.message : "The backup worker failed";
+        inputFailed = line.input === true;
       }
     };
 
@@ -135,7 +140,10 @@ export function runBackupJob(
 
         // What a job fails with is stored, shown and sent on: no path of the
         // host goes with it. The whole of it goes to the log.
-        if (failure !== undefined) return reject(new Error(withoutHostPaths(failure)));
+        if (failure !== undefined) {
+          const message = withoutHostPaths(failure);
+          return reject(inputFailed ? new JobInputError(message) : new Error(message));
+        }
         if (err) {
           console.error("[backup-runner] The backup worker could not be run:", err.message);
           return reject(new Error("The backup worker could not be run"));

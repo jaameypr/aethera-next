@@ -23,6 +23,8 @@ import {
   assertPlainName,
   assertServerRef,
   isInsideDir,
+  PIECE_UPLOAD_FILE,
+  PIECE_UPLOAD_FOLDER,
   resolveInside,
   RESTORE_COPY_FOLDER,
 } from "../paths";
@@ -93,6 +95,8 @@ export async function assertRoomFor(
   }
 }
 
+const FOR_A_WORLD = "in the backup folder for the converted world";
+
 const OUTSIDE_BACKUPS = "Access denied: path is outside the backup directory";
 const OUTSIDE_IMPORTS = "Import source is outside the import directory";
 
@@ -144,6 +148,19 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       throw new HostError("INVALID_NAME", "Not an upload id");
     }
     return path.join(importDir(), `upload-${assertUploadOwner(owner)}-${uploadId}.tmp`);
+  }
+
+  /**
+   * Refuses (REFUSED) to convert a world zip whose archive the backup disk
+   * cannot take with room to spare. The archive is about as large as the zip.
+   * An upload the worker would not take is left to it to refuse.
+   */
+  async function assertRoomForWorld(dataDir: string, staged: unknown): Promise<void> {
+    if (typeof staged !== "string" || !PIECE_UPLOAD_FILE.test(staged)) return;
+    const zip = await stat(path.join(dataDir, PIECE_UPLOAD_FOLDER, staged)).catch(() => null);
+    if (!zip) return;
+    await mkdir(backupDir(), { recursive: true });
+    await assertRoomFor(backupDir(), zip.size, FOR_A_WORLD);
   }
 
   return {
@@ -382,6 +399,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
 
     async runJob(job, sink) {
       const dirs = { data: path.resolve(deps.storage.getDataDir()), backup: backupDir() };
+      if (job.type === "world:convert") await assertRoomForWorld(dirs.data, job.staged);
       // The worker is told which folder is the server's: it cannot tell
       // whether a folder of the older naming is (see LocalHostDeps.olderFolder).
       // An import and a world's conversion name no server.

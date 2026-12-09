@@ -48,6 +48,7 @@ interface WorkerLine {
   percent?: number;
   message?: string;
   result?: Record<string, unknown>;
+  input?: boolean;
 }
 
 interface WorkerRun {
@@ -782,6 +783,40 @@ describe("the worker converting a world zip", () => {
 
     expect(run.code).toBe(1);
     expect(run.error).toBe("The zip holds no Minecraft world (no level.dat)");
+    // The zip is at fault: another run with it fails the same way.
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true });
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("says in plain words, as the zip's fault, a file that is no zip and a zip it cannot read", async () => {
+    const noZip = `upload-${OWNER}-${randomUUID()}.tmp`;
+    await mkdir(uploads(), { recursive: true });
+    await writeFile(path.join(uploads(), noZip), "not a zip at all");
+    const before = await inRestores();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged: noZip, into: into() } });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^The zip could not be read as a world \(.+\)$/);
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true });
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("says a full disk as it is, not as the zip's fault, and leaves no part of the copy", async () => {
+    const staged = await stageZip((a) => {
+      a.append("level", { name: "world/level.dat" });
+      a.append("region", { name: "world/region/r.0.0.mca" });
+    });
+    const before = await inRestores();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } }, false, [
+      "--require",
+      path.resolve(__dirname, "fixtures/full-disk.cjs"),
+    ]);
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("ENOSPC: no space left on device, write");
+    expect(run.lines.at(-1)).not.toHaveProperty("input");
     expect(await inRestores()).toEqual(before);
   });
 
@@ -829,6 +864,8 @@ describe("the worker converting a world zip", () => {
     const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged: dotted, into: elsewhere } });
 
     expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^The zip could not be read as a world \(/);
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true });
     expect(await inRestores()).toEqual(before);
     expect(await exists(path.join(backupDir, "x"))).toBe(false);
     expect(await exists(path.join(path.dirname(backupDir), "x"))).toBe(false);
