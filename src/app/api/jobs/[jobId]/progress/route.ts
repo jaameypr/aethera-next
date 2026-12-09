@@ -32,7 +32,7 @@ export async function GET(
   // Someone who may not see the job does not learn that it exists.
   await connectDB();
   const visible = mongoose.isValidObjectId(jobId)
-    ? await AsyncJobModel.findById(jobId).select("payload").lean()
+    ? await AsyncJobModel.findById(jobId).select("type payload").lean()
     : null;
   if (!visible || !(await canSeeJob(visible, userId))) {
     return Response.json({ error: "Job not found" }, { status: 404 });

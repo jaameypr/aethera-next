@@ -5,7 +5,8 @@ import mongoose from "mongoose";
 
 // A backup job's status and its progress stream are shown to the user who
 // started the job, and to a user who may work with the backups of the job's
-// server. Nobody else learns that the job exists.
+// server; an upload's job to a user who may handle the files of its server.
+// Nobody else learns that the job exists.
 
 let currentUser = "";
 vi.mock("@/lib/auth/guards", () => ({
@@ -23,10 +24,13 @@ const OWNER = new mongoose.Types.ObjectId().toString();
 const STARTER = new mongoose.Types.ObjectId().toString();
 const HELPER = new mongoose.Types.ObjectId().toString();
 const STRANGER = new mongoose.Types.ObjectId().toString();
+/** May handle the server's files, not its backups. */
+const FILER = new mongoose.Types.ObjectId().toString();
 
 let mongo: MongoMemoryServer;
 let restoreJob: string;
 let importJob: string;
+let uploadJob: string;
 
 beforeAll(async () => {
   await mongoose.disconnect();
@@ -54,7 +58,10 @@ beforeAll(async () => {
     port: 25565,
     memory: 1024,
     status: "stopped",
-    access: [{ userId: new mongoose.Types.ObjectId(HELPER), permissions: ["server.backups"] }],
+    access: [
+      { userId: new mongoose.Types.ObjectId(HELPER), permissions: ["server.backups"] },
+      { userId: new mongoose.Types.ObjectId(FILER), permissions: ["server.files"] },
+    ],
   });
   const { AsyncJobModel } = await import("@/lib/db/models/async-job");
   restoreJob = String(
@@ -76,6 +83,18 @@ beforeAll(async () => {
         progress: 100,
         message: "Done",
         payload: { actorId: STARTER },
+      })
+    )._id,
+  );
+  uploadJob = String(
+    (
+      await AsyncJobModel.create({
+        type: "upload:finish",
+        status: "done",
+        progress: 100,
+        message: "Done",
+        payload: { actorId: STARTER, serverId: String(server._id), uploadId: "u", purpose: "file" },
+        result: { path: "plugins/secret.jar" },
       })
     )._id,
   );
@@ -120,6 +139,23 @@ describe("the status of a job", () => {
     expect((await status(STARTER, importJob)).status).toBe(200);
     expect((await status(OWNER, importJob)).status).toBe(404);
   });
+
+  it("of a backup job is not shown to a user who may handle the server's files only", async () => {
+    expect((await status(FILER, restoreJob)).status).toBe(404);
+  });
+
+  it.each([
+    ["the user who started it", STARTER],
+    ["the project's owner", OWNER],
+    ["a user who may handle the server's files", FILER],
+  ])("of an upload is shown to %s", async (_who, user) => {
+    expect((await status(user, uploadJob)).status).toBe(200);
+  });
+
+  it("of an upload is not shown to a user who may work with the server's backups only", async () => {
+    expect((await status(HELPER, uploadJob)).status).toBe(404);
+    expect((await status(STRANGER, uploadJob)).status).toBe(404);
+  });
 });
 
 describe("the progress stream of a job", () => {
@@ -131,5 +167,10 @@ describe("the progress stream of a job", () => {
     const answer = await progress(STRANGER, restoreJob);
 
     expect(answer).not.toContain('"status":"done"');
+  });
+
+  it("of an upload is shown to a user who may handle the server's files, not to one who may work with its backups only", async () => {
+    expect(await progress(FILER, uploadJob)).toContain('"status":"done"');
+    expect(await progress(HELPER, uploadJob)).toBe("status 404");
   });
 });

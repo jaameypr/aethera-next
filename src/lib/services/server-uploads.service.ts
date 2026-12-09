@@ -288,29 +288,34 @@ function jobProgress(jobId: string, size: number) {
   };
 }
 
+/** Removes the staged upload. A failure is only logged: the sweep removes it later. */
+async function removeStaged(run: HandOverRun): Promise<void> {
+  try {
+    await panelStore().pieceUploads.remove(run.owner, run.uploadId);
+  } catch (err) {
+    console.warn(`[uploads] Could not remove the staged upload of job ${run.jobId}:`, err);
+  }
+}
+
 /**
  * The job's work: hands the file over, removes the staged upload when it has
  * arrived or can never arrive, and ends the job as done or as an error that
  * says whether another finish may succeed.
  */
 async function runHandOver(run: HandOverRun): Promise<void> {
-  const store = panelStore().pieceUploads;
-  const progress = jobProgress(run.jobId, run.size);
+  let progress: ReturnType<typeof jobProgress> | null = null;
   let ending: Pick<IAsyncJob, "status" | "message"> & Partial<Pick<IAsyncJob, "progress" | "result" | "error">>;
   try {
+    // All the work is in here, from its first step: whatever fails, the
+    // upload is let go and the job ends.
     try {
+      progress = jobProgress(run.jobId, run.size);
       await handOverFile(run, progress.sent);
-      await store
-        .remove(run.owner, run.uploadId)
-        .catch((err) => console.warn(`[uploads] Could not remove the staged upload of job ${run.jobId}:`, err));
+      await removeStaged(run);
       ending = { status: "done", progress: 100, message: "Done", result: { path: run.path } };
     } catch (err) {
       const final = isFinal(err);
-      if (final) {
-        await store
-          .remove(run.owner, run.uploadId)
-          .catch((e) => console.warn(`[uploads] Could not remove the staged upload of job ${run.jobId}:`, e));
-      }
+      if (final) await removeStaged(run);
       const text = err instanceof UploadRefused ? err.message : publicErrorMessage(err);
       ending = { status: "error", message: text, error: text, result: { canRetry: !final } };
     }
@@ -318,7 +323,7 @@ async function runHandOver(run: HandOverRun): Promise<void> {
     // Let go before the job says it has ended: a finish after that starts anew.
     handOvers.delete(run.key);
   }
-  await progress.settled();
+  await progress?.settled();
   await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, ending).catch((err) =>
     console.error(`[uploads] Could not record the end of job ${run.jobId}:`, err),
   );

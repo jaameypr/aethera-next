@@ -16,6 +16,22 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
+// The panel's store as it is, unless a test makes its next use fail.
+let storeFails = false;
+vi.mock("@/lib/hosts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/hosts")>();
+  return {
+    ...real,
+    panelStore: () => {
+      if (storeFails) {
+        storeFails = false;
+        throw new Error("The store cannot be opened");
+      }
+      return real.panelStore();
+    },
+  };
+});
+
 let currentUser = "";
 vi.mock("@/lib/auth/guards", () => ({
   requireSession: async () => ({ userId: currentUser, roles: [] }),
@@ -86,6 +102,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  storeFails = false;
   await ServerModel.deleteMany({});
   await AsyncJobModel.deleteMany({});
   await rm(staging, { recursive: true, force: true });
@@ -450,6 +467,31 @@ describe("a server upload in pieces", () => {
 
     expect(job).toMatchObject({ status: "error", error: "Server not found", result: { canRetry: false } });
     expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
+  it("lets go of the upload and ends the job when its hand-over fails to start", async () => {
+    const id = randomUUID();
+    const data = randomBytes(100);
+    await send(ALICE, serverA, id, data);
+    // The store fails for the first time after the job was made.
+    const create = AsyncJobModel.create.bind(AsyncJobModel);
+    vi.spyOn(AsyncJobModel, "create").mockImplementationOnce((async (doc: unknown) => {
+      const job = await create(doc as never);
+      storeFails = true;
+      return job;
+    }) as never);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id));
+
+    expect(storeFails).toBe(false); // it did fail
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(uploads.openHandOvers()).toBe(0);
+    expect(await stagedBytes(ALICE, id)).toBe(data.byteLength);
+    logged.mockRestore();
+    // Nothing holds the upload: it is finished on the next try.
+    expect(await ended(ALICE, await startFinish(ALICE, serverA, id))).toMatchObject({ status: "done" });
+    expect(sha(await readFile(path.join(folderA, "big.bin")))).toBe(sha(data));
   });
 
   it("refuses pieces and DELETE while the upload is being finished", async () => {
