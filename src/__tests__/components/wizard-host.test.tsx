@@ -179,6 +179,7 @@ describe("the server wizard", () => {
     expect(screen.getByRole("button", { name: "Import" }).getAttribute("aria-pressed")).toBe("true");
     const input = document.querySelector('input[type="file"][accept=".zip"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(["zip"], "world.zip", { type: "application/zip" })] } });
+    (await import("@/components/backups/follow-job")).jobPolling.everyMs = 5;
     const upload = installUploadFakes();
     try {
       next();
@@ -187,6 +188,8 @@ describe("the server wizard", () => {
       expect(actions.createServerAction.mock.calls[0][0].input).toMatchObject({ host: NODE });
       await waitFor(() => expect(upload.pieces).toHaveLength(1));
       expect(upload.pieces[0].url).toMatch(/^\/api\/servers\/s1\/uploads\//);
+      // The world goes on to its end here; a flow left running would follow its jobs into the next test.
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Server created!"));
     } finally {
       upload.restore();
     }
@@ -307,7 +310,14 @@ describe("a world uploaded with the new server", () => {
   beforeEach(async () => {
     (await import("@/components/backups/follow-job")).jobPolling.everyMs = 5;
   });
-  afterEach(() => fakes?.restore());
+  // The wizard goes on after the world and says the server is created. A test
+  // ends only then, so no flow reaches into the next test.
+  let started = false;
+  afterEach(async () => {
+    if (started) await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Server created!"));
+    started = false;
+    fakes?.restore();
+  });
 
   const wizards = [
     ["the page's wizard", () => <CreateServerWizard projectKey="proj" />],
@@ -329,6 +339,7 @@ describe("a world uploaded with the new server", () => {
       next();
     }
     fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    started = true;
   }
 
   it.each(wizards)("in %s goes as pieces of purpose world, then a finish, then its restore job is followed", async (_where, wizard) => {

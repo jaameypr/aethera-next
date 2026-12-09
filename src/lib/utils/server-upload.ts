@@ -116,12 +116,12 @@ export async function uploadToServer(
         return job;
       }
       const message = job.error || "The upload could not be finished";
+      const code = typeof job.result?.code === "string" ? job.result.code : undefined;
       if (job.result?.canRetry !== true) {
         removed = true;
-        const code = job.result?.code;
-        throw new UploadError("refused", message, undefined, typeof code === "string" ? code : undefined);
+        throw new UploadError("refused", message, undefined, code);
       }
-      if (attempt === FINISHES - 1) throw new UploadError("refused", message);
+      if (attempt === FINISHES - 1) throw new UploadError("refused", message, undefined, code);
       await wait(waitToFinish(attempt), signal);
     }
   } catch (caught) {

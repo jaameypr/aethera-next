@@ -117,6 +117,12 @@ describe("uploadToServer", () => {
     });
   });
 
+  it("passes the job's code on when the finishes run out", async () => {
+    jobs = [{ status: "error", error: "no room", result: { canRetry: true, code: "NO_ROOM" } }];
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
+    expect(err).toMatchObject({ kind: "refused", message: "no room", code: "NO_ROOM" });
+  });
+
   it("waits 5, 10, 20, 40 s between finishes, at most a minute", async () => {
     expect([0, 1, 2, 3, 4, 5].map(finishWaitMs)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000]);
     jobs = [{ status: "error", error: "still busy", result: { canRetry: true } }];
