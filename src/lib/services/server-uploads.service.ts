@@ -8,7 +8,6 @@ import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { panelStore } from "@/lib/hosts";
-import { isNoRoom } from "@/lib/nodes/transfer";
 import { uploadFileStream } from "@/lib/services/file.service";
 
 /**
@@ -49,9 +48,11 @@ export class UploadRefused extends Error {
 
 /**
  * Whether a failed hand-over can never succeed with the same staged file: a
- * name or path the host refuses, a file too large for it, a refusal that is
- * no want of a free transfer slot. An unreachable host, a full node, a move
- * under way and anything unknown may pass; the staged file is kept for them.
+ * name or path the host refuses, a file too large for it. Everything else may
+ * pass, and the staged file is kept for another finish: an unreachable host,
+ * a refusal (a node's transfer slots are all taken, on the panel's side or on
+ * the runner's, and the runner says so only as a refusal), a move under way,
+ * anything unknown.
  */
 export function isFinal(err: unknown): boolean {
   if (err instanceof UploadRefused) return true;
@@ -62,8 +63,6 @@ export function isFinal(err: unknown): boolean {
     case "INVALID_SERVER_REF":
     case "TOO_LARGE":
       return true;
-    case "REFUSED":
-      return !isNoRoom(err);
     default:
       return false;
   }
