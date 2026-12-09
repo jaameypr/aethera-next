@@ -19,7 +19,7 @@ interface Route {
   handler: Handler;
 }
 
-export async function runnerRoutes(): Promise<Route[]> {
+function routeTable(): { routes: Route[]; add: (method: string, pathname: string, handler: Handler) => void } {
   const routes: Route[] = [];
   const add = (method: string, pathname: string, handler: Handler) => {
     const keys: string[] = [];
@@ -31,6 +31,21 @@ export async function runnerRoutes(): Promise<Route[]> {
     );
     routes.push({ method, pattern, keys, handler });
   };
+  return { routes, add };
+}
+
+/** The routes of a server's upload in pieces: a piece and the finish. The caller mocks the sign-in. */
+export async function uploadRoutes(): Promise<Route[]> {
+  const { routes, add } = routeTable();
+  const piece = await import("@/app/api/servers/[id]/uploads/[uploadId]/route");
+  add("PUT", "/api/servers/[id]/uploads/[uploadId]", piece.PUT as unknown as Handler);
+  const finish = await import("@/app/api/servers/[id]/uploads/[uploadId]/finish/route");
+  add("POST", "/api/servers/[id]/uploads/[uploadId]/finish", finish.POST as unknown as Handler);
+  return routes;
+}
+
+export async function runnerRoutes(): Promise<Route[]> {
+  const { routes, add } = routeTable();
   for (const name of [
     "enroll",
     "session/challenge",
