@@ -384,8 +384,11 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       const dirs = { data: path.resolve(deps.storage.getDataDir()), backup: backupDir() };
       // The worker is told which folder is the server's: it cannot tell
       // whether a folder of the older naming is (see LocalHostDeps.olderFolder).
+      // An import and a world's conversion name no server.
       const folder =
-        job.type === "backup:import" ? undefined : path.basename(await serverDir(job.server));
+        job.type === "backup:import" || job.type === "world:convert"
+          ? undefined
+          : path.basename(await serverDir(job.server));
       return runBackupJob(dirs, job, sink, folder);
     },
   };

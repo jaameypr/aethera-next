@@ -399,6 +399,15 @@ function isZipLink(entry: yauzl.Entry): boolean {
 }
 
 /**
+ * The checked name of a zip entry that is converted, or null for one that is
+ * not: a folder (tar-stream makes those itself), a link, or a name that leads
+ * out of the server's folder.
+ */
+function convertedName(entry: yauzl.Entry): string | null {
+  return /[\\/]$/.test(entry.fileName) || isZipLink(entry) ? null : entryName(entry.fileName);
+}
+
+/**
  * Stream-convert a ZIP file on disk to a tar.gz file on disk.
  * Uses yauzl (random-access, one entry at a time) so memory stays low
  * even for multi-GB archives.
@@ -407,7 +416,9 @@ function isZipLink(entry: yauzl.Entry): boolean {
  * to more than the upload limit, is refused. Links are left out. `rename`
  * maps each entry's checked name to its name in the archive; null leaves the
  * entry out. What it returns is checked again, so it can never lead out.
- * The partial output is removed on every failure.
+ * The output is a new file: if anything is at `tarGzPath` already (a link
+ * too), the conversion fails and leaves it as it is. The partial output is
+ * removed on every other failure.
  */
 export function convertZipToTarGz(
   zipPath: string,
@@ -429,7 +440,10 @@ export function convertZipToTarGz(
       const entryPaths: string[] = [];
       const pack = tar.pack();
       const gzip = createGzip();
-      const output = createWriteStream(tarGzPath);
+      // Made anew: nothing that is there already is written to or through.
+      const output = createWriteStream(tarGzPath, { flags: "wx" });
+      let made = false;
+      output.once("open", () => (made = true));
 
       // Whatever fails first ends the conversion, and every stream with it, so
       // the promise settles and no file stays open.
@@ -443,9 +457,10 @@ export function convertZipToTarGz(
         gzip.destroy();
         reading?.destroy();
         output.destroy();
-        // The partial file goes once its stream is closed; if it cannot go, the failure is still told.
+        // The partial file goes once its stream is closed; if it cannot go, the
+        // failure is still told. A file this did not make is not removed.
         output.once("close", () => {
-          void rm(tarGzPath, { force: true })
+          void (made ? rm(tarGzPath, { force: true }) : Promise.resolve())
             .catch(() => undefined)
             .then(() => settleWithError(cause));
         });
@@ -475,10 +490,7 @@ export function convertZipToTarGz(
           return reject(new Error(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
         }
 
-        // Skip directory entries — tar-stream creates them implicitly —
-        // links, and names that lead out of the server's folder.
-        const checked =
-          /[\\/]$/.test(entry.fileName) || isZipLink(entry) ? null : entryName(entry.fileName);
+        const checked = convertedName(entry);
         const renamed = checked === null ? null : rename(checked);
         const name = renamed === null ? null : entryName(renamed);
         if (name === null) {
@@ -517,6 +529,115 @@ export function convertZipToTarGz(
       zipfile.on("error", reject);
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// A world zip
+// ---------------------------------------------------------------------------
+
+export const NO_WORLD_IN_ZIP = "The zip holds no Minecraft world (no level.dat)";
+
+/** What macOS adds to a zip beside what was zipped: never part of a world. */
+function isMacMetadata(name: string): boolean {
+  return name.split("/").includes("__MACOSX");
+}
+
+function isLevelDat(name: string): boolean {
+  return (name === "level.dat" || name.endsWith("/level.dat")) && !isMacMetadata(name);
+}
+
+/** Whether level.dat `a` comes before `b`: fewer path segments first, then sort order. */
+function comesBefore(a: string, b: string): boolean {
+  const depthA = a.split("/").length;
+  const depthB = b.split("/").length;
+  return depthA !== depthB ? depthA < depthB : a < b;
+}
+
+/** The folder a name is in; "" for the top. */
+function parentOf(name: string): string {
+  const cut = name.lastIndexOf("/");
+  return cut === -1 ? "" : name.slice(0, cut);
+}
+
+/**
+ * How a world zip is laid out as a server's world. `names` are the zip's
+ * checked entry names (see entryName); the answer maps each such name to its
+ * name in the server's folder, or to null to leave it out. Null when the zip
+ * holds no world.
+ *
+ * The world is where the level.dat with the fewest path segments is (of two
+ * equally deep, the first in sort order). In a folder named `world` it is a
+ * server's layout, maybe in one top folder: `world/`, `world_nether/` and
+ * `world_the_end/` beside it are kept as they are. Anywhere else it is a
+ * single-player save: its folder becomes `world/`, with DIM-1 and DIM1 inside.
+ * Everything else (other folders, `__MACOSX/`, a server.properties beside the
+ * world) is left out. Names go as they are written: `World/` is not `world/`.
+ */
+export function worldLayout(names: string[]): ((name: string) => string | null) | null {
+  let level: string | null = null;
+  for (const name of names) {
+    if (isLevelDat(name) && (level === null || comesBefore(name, level))) level = name;
+  }
+  if (level === null) return null;
+
+  const prefix = parentOf(level);
+  if (prefix.slice(prefix.lastIndexOf("/") + 1) === "world") {
+    const base = parentOf(prefix);
+    const strip = base === "" ? "" : `${base}/`;
+    return (name) => {
+      if (!name.startsWith(strip) || isMacMetadata(name)) return null;
+      const rest = name.slice(strip.length);
+      return COMPONENT_DIRS.world.some((folder) => rest.startsWith(`${folder}/`)) ? rest : null;
+    };
+  }
+  const under = prefix === "" ? "" : `${prefix}/`;
+  return (name) =>
+    name.startsWith(under) && !isMacMetadata(name) ? `world/${name.slice(under.length)}` : null;
+}
+
+/**
+ * The level.dat a world zip is laid out by (see worldLayout), from the zip's
+ * directory alone: no entry is read. Only entries that are converted count,
+ * so a link or a folder named level.dat is no world.
+ */
+function findLevelDat(zipPath: string): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    yauzl.open(zipPath, { lazyEntries: true, autoClose: true }, (err, zipfile) => {
+      if (err || !zipfile) return reject(err ?? new Error("Failed to open ZIP"));
+      if (zipfile.entryCount > ZIP_MAX_ENTRIES) {
+        zipfile.close();
+        return reject(new Error(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`));
+      }
+      let level: string | null = null;
+      zipfile.on("entry", (entry: yauzl.Entry) => {
+        const name = convertedName(entry);
+        if (name !== null && isLevelDat(name) && (level === null || comesBefore(name, level))) level = name;
+        zipfile.readEntry();
+      });
+      zipfile.on("end", () => resolve(level));
+      zipfile.on("error", reject);
+      zipfile.readEntry();
+    });
+  });
+}
+
+/**
+ * Converts the world zip `zipPath` into the new .tar.gz `tarGzPath`, laid out
+ * as a server's world (see worldLayout), with the limits and checks of
+ * convertZipToTarGz. Says the names it wrote. A zip without a world fails
+ * with NO_WORLD_IN_ZIP before anything is written.
+ */
+export async function convertWorldZip(
+  zipPath: string,
+  tarGzPath: string,
+  progress?: ArchiveProgress,
+): Promise<string[]> {
+  // Only the one level.dat is kept from the first pass, not every name.
+  const level = await findLevelDat(zipPath);
+  const layout = worldLayout(level === null ? [] : [level]);
+  if (!layout) throw new Error(NO_WORLD_IN_ZIP);
+  progress?.onPhase?.("zip");
+  return convertZipToTarGz(zipPath, tarGzPath, progress, layout);
 }
 
 // ---------------------------------------------------------------------------

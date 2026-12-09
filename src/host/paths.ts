@@ -135,6 +135,14 @@ export function isRestoreCopyLocation(location: unknown): boolean {
   return typeof location === "string" && RESTORE_COPY.test(location);
 }
 
+/**
+ * The folder in the panel's data directory where uploads in pieces are kept
+ * (local/upload-staging), and the name of one such upload. They are here, not
+ * there, so the backup worker can check a name without loading that code.
+ */
+export const PIECE_UPLOAD_FOLDER = ".uploads-in-pieces";
+export const PIECE_UPLOAD_FILE = /^upload-[a-z0-9]{1,64}-[a-f0-9-]{36}\.tmp$/;
+
 // ---------------------------------------------------------------------------
 // A server's folder on its way from one host to another (a move)
 // ---------------------------------------------------------------------------

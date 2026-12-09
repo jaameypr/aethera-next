@@ -412,7 +412,14 @@ export interface BackupProgress {
 export type BackupJob =
   | { type: "backup:create"; server: ServerRef; filename: string; components: BackupComponent[] }
   | { type: "backup:restore"; server: ServerRef; location: string; components: BackupComponent[] }
-  | { type: "backup:import"; staged: string; filename: string };
+  | { type: "backup:import"; staged: string; filename: string }
+  /**
+   * A world zip uploaded in pieces, turned into a .tar.gz laid out as a
+   * server's world. `staged`: the upload's plain name in the panel's
+   * `.uploads-in-pieces`; `into`: a restore copy's place in the backup
+   * directory. Only on the panel's machine: a node refuses it.
+   */
+  | { type: "world:convert"; staged: string; into: string };
 
 export type BackupJobResult =
   /**
@@ -421,7 +428,8 @@ export type BackupJobResult =
    */
   | ({ type: "backup:create"; sha256?: string } & BackupArchive)
   | { type: "backup:restore" }
-  | ({ type: "backup:import" } & ImportedArchive);
+  | ({ type: "backup:import" } & ImportedArchive)
+  | { type: "world:convert"; location: string; size: number };
 
 export interface HostBackups {
   /** Packs the chosen components of the server's folder into `<server id>/<filename>`. */

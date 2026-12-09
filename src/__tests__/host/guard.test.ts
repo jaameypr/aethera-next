@@ -316,6 +316,18 @@ describe("a guarded host's backups", () => {
     ).rejects.toMatchObject(refused);
     expect(inner.backups.runJob).not.toHaveBeenCalled();
   });
+
+  it("refuses to convert a world zip: that is done only on the panel's machine", async () => {
+    const host = guardHost(inner);
+    await expect(
+      host.backups.runJob({
+        type: "world:convert",
+        staged: "upload-65f0000000000000000000a1-cccccccc-0000-0000-0000-000000000001.tmp",
+        into: "restores/cccccccc-0000-0000-0000-000000000001.tar.gz",
+      } as never),
+    ).rejects.toMatchObject(refused);
+    expect(inner.backups.runJob).not.toHaveBeenCalled();
+  });
 });
 
 describe("a guarded host's files", () => {

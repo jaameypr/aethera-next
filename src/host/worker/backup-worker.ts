@@ -1,13 +1,23 @@
 import path from "node:path";
-import { mkdir } from "node:fs/promises";
+import { lstat, mkdir, stat } from "node:fs/promises";
 import {
   assertComponents,
+  convertWorldZip,
   importStagedArchive,
   packArchive,
   unpackArchive,
   type ArchiveProgress,
 } from "../local/backup-archives";
-import { assertServerRef, isInsideDir, isPlainName, resolveInside } from "../paths";
+import {
+  assertServerRef,
+  isInsideDir,
+  isPlainName,
+  isRestoreCopyLocation,
+  PIECE_UPLOAD_FILE,
+  PIECE_UPLOAD_FOLDER,
+  resolveInside,
+  RESTORE_COPY_FOLDER,
+} from "../paths";
 import type { BackupJob, BackupJobResult, ServerRef } from "../types";
 
 /**
@@ -27,13 +37,19 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *           | { "type": "backup:restore", "server": {...},
  *               "location": "<server id>/x.tar.gz", "components": ["world"] }
  *           | { "type": "backup:import",  "staged": "imports/upload-<id>.tmp",
- *               "filename": "x.zip" } }
+ *               "filename": "x.zip" }
+ *           | { "type": "world:convert",  "staged": "upload-<owner>-<id>.tmp",
+ *               "into": "restores/<uuid>.tar.gz" } }
  *
  * A job names a server and paths relative to the backup directory, never an
  * absolute path. Where the server's folder is, is worked out here, and
  * anything outside the two directories is refused. A server's folder is
  * reached only through the host's handle-anchored file code
  * (local/contained-file, through local/backup-archives).
+ *
+ * A world:convert reads one upload in pieces (in `.uploads-in-pieces` in the
+ * data directory) and writes one new restore copy; it touches nothing else,
+ * and leaves the upload for the panel to remove.
  *
  * Standard output, one JSON document per line:
  *
@@ -42,10 +58,12 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *   {"t":"error","message":"..."}        once, at the end, exit code 1
  *
  * A create's result says the SHA-256 of the archive as it was written
- * (`sha256`), which the panel keeps with the backup.
+ * (`sha256`), which the panel keeps with the backup. A world:convert's says
+ * where the restore copy is and how large: `{ location, size }`.
  */
 
 const IMPORT_FOLDER = "imports";
+const NOT_AN_UPLOAD = "Not an upload to convert";
 
 type Line =
   | { t: "progress"; percent: number; message: string }
@@ -212,6 +230,56 @@ async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:imp
   };
 }
 
+/** Whether `file` is there as a plain file or a folder, and not as a link to one. */
+async function isThere(file: string, kind: "file" | "folder"): Promise<boolean> {
+  const seen = await lstat(file).catch(() => null);
+  return seen !== null && (kind === "file" ? seen.isFile() : seen.isDirectory());
+}
+
+async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "world:convert" }>) {
+  // An upload in pieces by its plain name, and a restore copy as the panel names one.
+  if (typeof job.staged !== "string" || !PIECE_UPLOAD_FILE.test(job.staged) || !isRestoreCopyLocation(job.into)) {
+    throw new Error(NOT_AN_UPLOAD);
+  }
+  const uploads = path.join(dirs.data, PIECE_UPLOAD_FOLDER);
+  const staged = path.join(uploads, job.staged);
+  const restores = path.join(dirs.backup, RESTORE_COPY_FOLDER);
+  const into = resolveInside(dirs.backup, job.into, NOT_AN_UPLOAD);
+
+  // Nothing is read or written through a link: not the upload or its folder,
+  // not the restore copies' folder. The copy is a new file (see convertZipToTarGz).
+  if (!(await isThere(uploads, "folder")) || !(await isThere(staged, "file"))) {
+    throw new Error(NOT_AN_UPLOAD);
+  }
+  await mkdir(restores, { recursive: true });
+  const taken = await lstat(into).then(
+    () => true,
+    (err: { code?: string }) => err.code !== "ENOENT",
+  );
+  if (!(await isThere(restores, "folder")) || taken) throw new Error(NOT_AN_UPLOAD);
+
+  setProgress(5, "Looking for the world in the zip…");
+  let files = 0;
+  await convertWorldZip(staged, into, {
+    onFile() {
+      files++;
+      if (files % 50 === 0) {
+        setProgress(Math.min(88, 10 + Math.floor(files / 10)), `Converting… (${files} files)`);
+      }
+    },
+    onBytes: sawBytes,
+    onPhase(phase) {
+      if (phase === "zip") setProgress(10, "Converting the world…");
+    },
+  });
+
+  return {
+    type: "world:convert" as const,
+    location: locationOf(dirs.backup, into),
+    size: (await stat(into)).size,
+  };
+}
+
 /** Runs the job `input` describes and says what came of it. */
 export async function run(input: string): Promise<BackupJobResult> {
   const parsed = (JSON.parse(input) ?? {}) as {
@@ -227,6 +295,7 @@ export async function run(input: string): Promise<BackupJobResult> {
   assertDirs(parsed.dirs);
   const dirs = { data: path.resolve(parsed.dirs.data), backup: path.resolve(parsed.dirs.backup) };
 
+  if (job.type === "world:convert") return runWorldConvert(dirs, job);
   if (job.type === "backup:import") return runImport(dirs, job);
   if (job.type === "backup:restore") return runRestore(dirs, job, parsed.folder);
   if (job.type === "backup:create") return runCreate(dirs, job, parsed.folder);

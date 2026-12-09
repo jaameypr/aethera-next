@@ -83,6 +83,10 @@ describe("the backup worker built into one file", () => {
     });
   }
 
+  it("carries no Docker client: the worker never loads the host's Docker code", async () => {
+    expect(await readFile(bundle, "utf-8")).not.toMatch(/dockerode|docker-modem/);
+  });
+
   it("packs a server's folder and restores it, with no node_modules beside it", async () => {
     const data = path.join(root, "run");
     const backup = path.join(root, "backup");
