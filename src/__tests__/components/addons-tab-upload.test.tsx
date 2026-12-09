@@ -164,14 +164,28 @@ describe("an add-on chosen to upload", () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("cool.jar uploaded"));
   });
 
-  it("says what the panel answered when the hand-over fails", async () => {
-    jobEnds = { status: "error", error: "Server must be stopped for this operation", result: { canRetry: false } };
+  it("says in the user's language that the server must be stopped, from the job's code", async () => {
+    jobEnds = {
+      status: "error",
+      error: "Server must be stopped for this operation",
+      result: { canRetry: false, code: "SERVER_NOT_STOPPED" },
+    };
     const { container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
     await choose(container, new File(["x"], "cool.jar"));
     await waitFor(() => expect(held).toHaveLength(1));
     await letGo(held[0]);
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Server must be stopped for this operation"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Stop the server before uploading add-ons."));
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("says what the panel answered when the hand-over fails without a code", async () => {
+    jobEnds = { status: "error", error: "The disk is full", result: { canRetry: false } };
+    const { container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await choose(container, new File(["x"], "cool.jar"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    await letGo(held[0]);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The disk is full"));
   });
 });

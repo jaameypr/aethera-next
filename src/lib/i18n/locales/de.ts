@@ -2111,5 +2111,7 @@ export const de = {
     gaveUp: "Der Upload konnte nicht abgeschlossen werden. Prüfe deine Verbindung und versuche es erneut.",
     cancelled: "Der Upload wurde abgebrochen.",
     tooMany: "Du hast schon 3 Uploads offen. Warte, bis einer fertig ist.",
+    addonTooLarge: "Ein Add-on darf höchstens 128 MB groß sein.",
+    mustBeStopped: "Stoppe den Server, bevor du Add-ons hochlädst.",
   },
 } satisfies TranslationDict;

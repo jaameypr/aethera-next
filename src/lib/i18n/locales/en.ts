@@ -2100,6 +2100,8 @@ export const en = {
     gaveUp: "The upload could not be completed. Check your connection and try again.",
     cancelled: "The upload was cancelled.",
     tooMany: "You already have 3 uploads open. Wait until one has finished.",
+    addonTooLarge: "An add-on may be at most 128 MB.",
+    mustBeStopped: "Stop the server before uploading add-ons.",
   },
 } as const;
 

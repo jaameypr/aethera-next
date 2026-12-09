@@ -832,26 +832,16 @@ describe("mods, plugins and datapacks in pieces", () => {
     expect(await stagedBytes(ALICE, id)).toBe(10);
   });
 
-  it("removes the staged file when the host refuses the name", async () => {
-    await loader("fabric");
-    const id = randomUUID();
-    expect((await piece(ALICE, serverA, id, 0, randomBytes(10), 10, asMod)).status).toBe(200);
-
-    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "../evil.jar" }));
-
-    expect(job).toMatchObject({ status: "error", result: { canRetry: false } });
-    expect(await stagedOf(ALICE, id)).toEqual([]);
-  });
-
   it("ends the job with 'Server must be stopped' for a running server and removes the staged file", async () => {
     await loader("fabric");
-    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
     const id = randomUUID();
     expect((await piece(ALICE, serverA, id, 0, randomBytes(10), 10, asMod)).status).toBe(200);
+    // The server is started after the upload began.
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
 
     const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "a.jar" }));
 
-    expect(job).toMatchObject({ status: "error", error: "Server must be stopped for this operation", result: { canRetry: false } });
+    expect(job).toMatchObject({ status: "error", error: "Server must be stopped for this operation", result: { canRetry: false, code: "SERVER_NOT_STOPPED" } });
     expect(await stagedOf(ALICE, id)).toEqual([]);
     expect(await readdir(folderA)).toEqual([]);
   });
@@ -882,5 +872,122 @@ describe("mods, plugins and datapacks in pieces", () => {
 
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0][4]).toEqual({ userId: ALICE });
+  });
+
+  /** Stages a whole add-on of `size` bytes on server A as a mod and returns its id. */
+  async function staged1(size = 10): Promise<string> {
+    const id = randomUUID();
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(size), size, asMod)).status).toBe(200);
+    return id;
+  }
+
+  /** Holds the next host call for an add-on until `release`; `fail` makes it fail instead. */
+  async function holdAddonCall() {
+    const { getLocalHost } = await import("@/lib/hosts");
+    const addons = getLocalHost().addons;
+    const original = addons.upload.bind(addons);
+    let release!: () => void;
+    let fail!: () => void;
+    const gate = new Promise<boolean>((resolve) => {
+      release = () => resolve(true);
+      fail = () => resolve(false);
+    });
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    const spy = vi.spyOn(addons, "upload").mockImplementationOnce(async (...args) => {
+      reach();
+      if (!(await gate)) throw new Error("The disk is full");
+      return original(...args);
+    });
+    return { release, fail, reached, spy };
+  }
+
+  it("puts one add-on in place at a time: the second host call starts after the first ended", async () => {
+    await loader("fabric");
+    const one = await staged1();
+    const two = await staged1();
+    const hold = await holdAddonCall();
+
+    const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
+    await hold.reached;
+    const second = await startFinish(ALICE, serverA, two, { filename: "two.jar" });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    expect(hold.spy).toHaveBeenCalledTimes(1);
+    expect(await jobOf(ALICE, second)).toMatchObject({ status: "running", message: "Waiting for another add-on to be put in place" });
+    hold.release();
+    expect(await ended(ALICE, first)).toMatchObject({ status: "done" });
+    expect(await ended(ALICE, second)).toMatchObject({ status: "done" });
+    expect(hold.spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets the next add-on in when the one before failed, and a running server ends the waiting one in the user's words", async () => {
+    await loader("fabric");
+    const one = await staged1();
+    const two = await staged1();
+    const hold = await holdAddonCall();
+    const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
+    await hold.reached;
+    const second = await startFinish(ALICE, serverA, two, { filename: "two.jar" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // The server is started while the second waits for its turn.
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
+
+    hold.fail();
+
+    expect(await ended(ALICE, first)).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(await ended(ALICE, second)).toMatchObject({
+      status: "error",
+      error: "Server must be stopped for this operation",
+      result: { canRetry: false, code: "SERVER_NOT_STOPPED" },
+    });
+    expect(await stagedOf(ALICE, two)).toEqual([]);
+    expect(await stagedBytes(ALICE, one)).toBe(10);
+    // The gate is free again.
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "stopped" } });
+    expect(await ended(ALICE, await startFinish(ALICE, serverA, one, { filename: "one.jar" }))).toMatchObject({ status: "done" });
+  });
+
+  it("refuses a file name the hosts refuse at the finish (400), starts no job and keeps the upload", async () => {
+    await loader("fabric");
+    const id = await staged1();
+
+    for (const filename of ["../x.jar", ".hidden.jar", "a/b.jar", "ü".repeat(200) + ".jar"]) {
+      expect((await finish(ALICE, serverA, id, { filename })).status).toBe(400);
+    }
+
+    expect(await AsyncJobModel.countDocuments()).toBe(0);
+    expect(await stagedBytes(ALICE, id)).toBe(10);
+  });
+
+  it("ends the job for good when the loader changed between the pieces and the finish", async () => {
+    await loader("fabric");
+    const id = await staged1();
+    await loader("paper");
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "a.jar" }));
+
+    expect(job).toMatchObject({ status: "error", error: MODS_TEXT, result: { canRetry: false } });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
+  it("refuses a first piece for a server that is not stopped, before the body is read, with the old routes' text", async () => {
+    await loader("fabric");
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
+    const { body, seen } = counted();
+
+    const res = await piece(ALICE, serverA, randomUUID(), 0, body, 4, asMod);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "Server must be stopped for this operation", code: "SERVER_NOT_STOPPED" });
+    expect(seen.pulled).toBe(0);
+    expect(await staged()).toEqual({});
+  });
+
+  it("says ADDON_TOO_LARGE with the 413", async () => {
+    await loader("fabric");
+    const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), LIMIT + 1, asMod);
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ code: "ADDON_TOO_LARGE" });
   });
 });

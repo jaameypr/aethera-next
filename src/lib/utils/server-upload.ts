@@ -118,7 +118,8 @@ export async function uploadToServer(
       const message = job.error || "The upload could not be finished";
       if (job.result?.canRetry !== true) {
         removed = true;
-        throw new UploadError("refused", message);
+        const code = job.result?.code;
+        throw new UploadError("refused", message, undefined, typeof code === "string" ? code : undefined);
       }
       if (attempt === FINISHES - 1) throw new UploadError("refused", message);
       await wait(waitToFinish(attempt), signal);

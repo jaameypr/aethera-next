@@ -11,11 +11,14 @@ import { panelStore } from "@/lib/hosts";
 import {
   addonKindFits,
   addonTooLarge,
+  NOT_STOPPED_TEXT,
+  ServerNotStoppedError,
   uploadAddonBytes,
   type AddonEntry,
 } from "@/lib/services/addon.service";
 import { uploadFileStream } from "@/lib/services/file.service";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
+import { checkAddonUpload } from "@/host/guard";
 import { ADDON_MAX_BYTES } from "@/host/limits";
 import type { AddonKind } from "@/host/types";
 
@@ -34,7 +37,7 @@ const AVAILABLE: ReadonlySet<string> = new Set<UploadPurpose>(["file", "mod", "p
 /** The add-on folder each add-on purpose puts its file in. */
 const ADDON_KIND: Partial<Record<UploadPurpose, AddonKind>> = { mod: "mods", plugin: "plugins", datapack: "datapacks" };
 /** The longest file name an add-on has. */
-const FILENAME_MAX_CHARS = 255;
+const FILENAME_MAX_BYTES = 255;
 
 /** Uploads one user may have open at once. */
 export const OPEN_UPLOADS_PER_USER = 3;
@@ -51,13 +54,26 @@ const UPLOAD_ID = /^[a-f0-9-]{36}$/;
 const NO_SUCH_UPLOAD = "No such upload";
 const HANDING_OVER = "Putting the file in place";
 
-/** A refusal that another finish cannot mend: the staged file is removed. */
+/**
+ * A refusal that another finish cannot mend: the staged file is removed. The
+ * code, where there is one, lets the browser say it in the user's language.
+ */
 export class UploadRefused extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
     super(message);
     this.name = "UploadRefused";
   }
 }
+
+const NOT_STOPPED = "SERVER_NOT_STOPPED";
+const TOO_LARGE_CODE = "ADDON_TOO_LARGE";
+
+/** Add-on hand-overs that hold a file whole in memory, at once: the panel's memory is small. */
+export const ADDON_HANDOVERS_AT_ONCE = 1;
+const WAITING_FOR_ADDON = "Waiting for another add-on to be put in place";
 
 /**
  * Whether a failed hand-over can never succeed with the same staged file: a
@@ -100,10 +116,34 @@ interface HandOver {
 const shared = globalThis as typeof globalThis & {
   __aetheraUploadHandOvers?: Map<string, HandOver>;
   __aetheraUploadTurns?: Map<string, Promise<void>>;
+  __aetheraAddonGate?: { running: number; waiting: Array<() => void> };
 };
 /** The hand-overs running now, by "<owner>:<uploadId>". */
 const handOvers = (shared.__aetheraUploadHandOvers ??= new Map());
 const turns = (shared.__aetheraUploadTurns ??= new Map());
+/** The add-on hand-overs that hold a file in memory now, and those waiting for their turn. */
+const addonGate = (shared.__aetheraAddonGate ??= { running: 0, waiting: [] });
+
+/**
+ * Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons are held in memory,
+ * and says the release, to be called once. `onWait` is called when there is
+ * a wait.
+ */
+async function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
+  const release = () => {
+    const next = addonGate.waiting.shift();
+    // The place goes to the next one directly.
+    if (next) next();
+    else addonGate.running--;
+  };
+  if (addonGate.running < ADDON_HANDOVERS_AT_ONCE) {
+    addonGate.running++;
+    return release;
+  }
+  await onWait();
+  await new Promise<void>((resolve) => addonGate.waiting.push(resolve));
+  return release;
+}
 
 /**
  * Pieces, a cancel and the start of a finish of one upload run one after the
@@ -169,22 +209,35 @@ async function uploadOf(serverId: string, owner: string, uploadId: string) {
 // ---------------------------------------------------------------------------
 
 /** An add-on the server's loader does not take, or one above the limit, is refused. */
-function checkAddon(server: Pick<IServer, "modLoader" | "serverType">, purpose: UploadPurpose, size: number): void {
+function checkAddon(
+  server: Pick<IServer, "modLoader" | "serverType" | "status">,
+  purpose: UploadPurpose,
+  size: number,
+  offset: number,
+): void {
   const kind = ADDON_KIND[purpose];
   if (!kind) return;
   const unfit = addonKindFits(server, kind);
   if (unfit) throw badRequest(unfit);
   if (size > ADDON_MAX_BYTES) throw addonTooLarge();
+  // Not after a hundred MB have been sent: a server that runs is told at the start.
+  if (offset === 0 && server.status !== "stopped") throw new HttpError(400, NOT_STOPPED_TEXT, NOT_STOPPED);
 }
 
 /**
  * Refuses a piece for an id that names no upload, of a purpose that is not
  * available, or of an add-on the server cannot take: before its body is read.
  */
-export function checkPiece(server: IServer, uploadId: string, purpose: UploadPurpose, size: number): void {
+export function checkPiece(
+  server: IServer,
+  uploadId: string,
+  purpose: UploadPurpose,
+  size: number,
+  offset: number,
+): void {
   checkId(uploadId);
   assertAvailable(purpose);
-  checkAddon(server, purpose, size);
+  checkAddon(server, purpose, size, offset);
 }
 
 /** One piece of an upload for the server. Says the size the upload has after it. */
@@ -197,7 +250,7 @@ export async function acceptPiece(
   purpose: UploadPurpose,
   data: Uint8Array,
 ): Promise<number> {
-  checkPiece(server, uploadId, purpose, size);
+  checkPiece(server, uploadId, purpose, size, offset);
   const key = keyOf(userId, uploadId);
   return inTurn(key, async () => {
     if (handOvers.has(key)) throw beingFinished();
@@ -253,9 +306,11 @@ function targetOf(purpose: string, body: { path?: unknown; filename?: unknown })
   const kind = ADDON_KIND[purpose as UploadPurpose];
   if (!kind) return { path: pathOf(body) };
   const { filename } = body;
-  if (typeof filename !== "string" || filename.length < 1 || filename.length > FILENAME_MAX_CHARS) {
-    throw badRequest(`A file name of 1 to ${FILENAME_MAX_CHARS} characters is required`);
+  if (typeof filename !== "string" || filename.length < 1 || Buffer.byteLength(filename, "utf8") > FILENAME_MAX_BYTES) {
+    throw badRequest(`A file name of 1 to ${FILENAME_MAX_BYTES} bytes is required`);
   }
+  // The hosts' own rule: a node's refusal would come back as one a finish might mend.
+  checkAddonUpload(kind, filename);
   return { kind, filename };
 }
 
@@ -367,7 +422,8 @@ async function runHandOver(run: HandOverRun): Promise<void> {
       const final = isFinal(err);
       if (final) await removeStaged(run);
       const text = err instanceof UploadRefused ? err.message : publicErrorMessage(err);
-      ending = { status: "error", message: text, error: text, result: { canRetry: !final } };
+      const code = err instanceof UploadRefused ? err.code : undefined;
+      ending = { status: "error", message: text, error: text, result: { canRetry: !final, ...(code ? { code } : {}) } };
     }
   } finally {
     // Let go before the job says it has ended: a finish after that starts anew.
@@ -404,9 +460,33 @@ async function handOverAddon(
   sent: (bytes: number) => void,
 ): Promise<AddonEntry> {
   assertNotMoving(server);
-  if (server.status !== "stopped") throw new UploadRefused("Server must be stopped for this operation");
-  if (run.size > ADDON_MAX_BYTES) throw addonTooLarge();
+  if (server.status !== "stopped") throw new UploadRefused(NOT_STOPPED_TEXT, NOT_STOPPED);
+  // The loader may have changed since the pieces were sent.
+  const unfit = addonKindFits(server, target.kind);
+  if (unfit) throw new UploadRefused(unfit);
+  if (run.size > ADDON_MAX_BYTES) throw new UploadRefused(addonTooLarge().message, TOO_LARGE_CODE);
 
+  // One file is held whole at a time; the job waits for its turn.
+  const release = await takeAddonGate(async () => {
+    await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: WAITING_FOR_ADDON }).catch(() => {});
+  });
+  try {
+    await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: HANDING_OVER }).catch(() => {});
+    const data = await readStaged(run, sent);
+    try {
+      return await uploadAddonBytes(run.serverId, target.kind, target.filename, data, run.owner);
+    } catch (err) {
+      // The server was started while this waited: as final as when it was seen at the start.
+      if (err instanceof ServerNotStoppedError) throw new UploadRefused(NOT_STOPPED_TEXT, NOT_STOPPED);
+      throw err;
+    }
+  } finally {
+    release();
+  }
+}
+
+/** The staged upload, all of it, in one buffer of its declared size. */
+async function readStaged(run: HandOverRun, sent: (bytes: number) => void): Promise<Uint8Array> {
   const reader = (await panelStore().pieceUploads.open(run.owner, run.uploadId)).getReader();
   const data = new Uint8Array(run.size);
   let at = 0;
@@ -423,7 +503,7 @@ async function handOverAddon(
     await reader.cancel().catch(() => {});
   }
   if (at !== data.byteLength) throw new Error("The staged upload is shorter than it said");
-  return uploadAddonBytes(run.serverId, target.kind, target.filename, data, run.owner);
+  return data;
 }
 
 async function handOverFile(run: HandOverRun, path: string, sent: (bytes: number) => void): Promise<void> {

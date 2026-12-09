@@ -45,7 +45,7 @@ export const PUT = withAuth<Params>(async (req: NextRequest, { session, params }
     const offset = pieceOffset(req);
     const size = declaredSize(req);
     const purpose = parsePurpose(req.headers.get("x-upload-purpose"));
-    checkPiece(server, params.uploadId, purpose, size);
+    checkPiece(server, params.uploadId, purpose, size, offset);
     const data = await readPiece(req);
     const after = await acceptPiece(server, session.userId, params.uploadId, offset, size, purpose, data);
     return Response.json({ size: after });

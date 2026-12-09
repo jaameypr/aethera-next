@@ -24,6 +24,15 @@ export interface AddonEntry {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+export const NOT_STOPPED_TEXT = "Server must be stopped for this operation";
+
+/** The server is not stopped. A plain error as ever: the add-on routes answer it with its text. */
+export class ServerNotStoppedError extends Error {
+  constructor() {
+    super(NOT_STOPPED_TEXT);
+  }
+}
+
 async function requireStopped(serverId: string): Promise<IServer> {
   await connectDB();
   const server = await ServerModel.findById(serverId);
@@ -31,7 +40,7 @@ async function requireStopped(serverId: string): Promise<IServer> {
   // Stopped, but on its way to another host: its folder is being copied.
   assertNotMoving(server);
   if (server.status !== "stopped") {
-    throw new Error("Server must be stopped for this operation");
+    throw new ServerNotStoppedError();
   }
   return server;
 }
@@ -84,7 +93,7 @@ export function addonKindFits(
 
 /** The refusal for an add-on above the limit. */
 export function addonTooLarge(): HttpError {
-  return new HttpError(413, `An add-on may be at most ${ADDON_MAX_BYTES / 1024 / 1024} MB`);
+  return new HttpError(413, `An add-on may be at most ${ADDON_MAX_BYTES / 1024 / 1024} MB`, "ADDON_TOO_LARGE");
 }
 
 /**
