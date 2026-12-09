@@ -911,10 +911,11 @@ describe("mods, plugins and datapacks in pieces", () => {
     const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
     await hold.reached;
     const second = await startFinish(ALICE, serverA, two, { filename: "two.jar" });
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    // The second job says it waits: it is at the gate.
+    await vi.waitFor(async () => expect((await jobOf(ALICE, second)).message).toBe("Waiting for another add-on to be put in place"));
 
     expect(hold.spy).toHaveBeenCalledTimes(1);
-    expect(await jobOf(ALICE, second)).toMatchObject({ status: "running", message: "Waiting for another add-on to be put in place" });
+    expect(await jobOf(ALICE, second)).toMatchObject({ status: "running" });
     hold.release();
     expect(await ended(ALICE, first)).toMatchObject({ status: "done" });
     expect(await ended(ALICE, second)).toMatchObject({ status: "done" });
@@ -929,7 +930,7 @@ describe("mods, plugins and datapacks in pieces", () => {
     const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
     await hold.reached;
     const second = await startFinish(ALICE, serverA, two, { filename: "two.jar" });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.waitFor(async () => expect((await jobOf(ALICE, second)).message).toBe("Waiting for another add-on to be put in place"));
     // The server is started while the second waits for its turn.
     await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
 
@@ -989,5 +990,66 @@ describe("mods, plugins and datapacks in pieces", () => {
     const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), LIMIT + 1, asMod);
     expect(res.status).toBe(413);
     expect(await res.json()).toMatchObject({ code: "ADDON_TOO_LARGE" });
+  });
+
+  it("checks the loader again after the wait for the gate", async () => {
+    await loader("fabric");
+    const one = await staged1();
+    const two = await staged1();
+    const hold = await holdAddonCall();
+    const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
+    await hold.reached;
+    const second = await startFinish(ALICE, serverA, two, { filename: "two.jar" });
+    await vi.waitFor(async () => expect((await jobOf(ALICE, second)).message).toBe("Waiting for another add-on to be put in place"));
+    await loader("paper");
+
+    hold.release();
+
+    expect(await ended(ALICE, first)).toMatchObject({ status: "done" });
+    expect(await ended(ALICE, second)).toMatchObject({ status: "error", error: MODS_TEXT, result: { canRetry: false } });
+    expect(await stagedOf(ALICE, two)).toEqual([]);
+  });
+});
+
+describe("the gate for add-ons held in memory", () => {
+  type Gate = { running: number; waiting: unknown[] };
+  const gate = () => (globalThis as { __aetheraAddonGate?: Gate }).__aetheraAddonGate!;
+  const stuck = Symbol("stuck");
+  /** What the promise says, or "stuck" when it has not settled after a while. */
+  const settled = <T,>(p: Promise<T>) => Promise.race([p, new Promise<symbol>((r) => setTimeout(() => r(stuck), 300))]);
+
+  it("wakes a waiter whose message is still being written when the holder lets go", async () => {
+    const holder = await uploads.takeAddonGate(async () => {});
+    let finishWrite!: () => void;
+    let writing!: () => void;
+    const started = new Promise<void>((r) => (writing = r));
+    const write = new Promise<void>((r) => (finishWrite = r));
+    const waiter = uploads.takeAddonGate(async () => {
+      writing();
+      await write;
+    });
+    await started;
+
+    holder(); // during the write
+    finishWrite();
+
+    const release = await settled(waiter);
+    expect(release).not.toBe(stuck);
+    (release as () => void)();
+    expect(gate()).toMatchObject({ running: 0, waiting: [] });
+  });
+
+  it("is not wedged by a message that cannot be written", async () => {
+    const holder = await uploads.takeAddonGate(async () => {});
+    const waiter = uploads.takeAddonGate(async () => {
+      throw new Error("The store cannot be reached");
+    });
+
+    holder();
+
+    const release = await settled(waiter);
+    expect(release).not.toBe(stuck);
+    (release as () => void)();
+    expect(gate()).toMatchObject({ running: 0, waiting: [] });
   });
 });

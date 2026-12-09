@@ -129,7 +129,7 @@ const addonGate = (shared.__aetheraAddonGate ??= { running: 0, waiting: [] });
  * and says the release, to be called once. `onWait` is called when there is
  * a wait.
  */
-async function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
+export async function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
   const release = () => {
     const next = addonGate.waiting.shift();
     // The place goes to the next one directly.
@@ -140,8 +140,14 @@ async function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
     addonGate.running++;
     return release;
   }
-  await onWait();
-  await new Promise<void>((resolve) => addonGate.waiting.push(resolve));
+  // In the queue first: a release while the message is written must find this waiter.
+  const turn = new Promise<void>((resolve) => addonGate.waiting.push(resolve));
+  try {
+    await onWait();
+  } catch {
+    // The message only tells the user; the turn is taken all the same.
+  }
+  await turn;
   return release;
 }
 
@@ -448,6 +454,15 @@ async function handOver(run: HandOverRun, sent: (bytes: number) => void): Promis
   return { addon: await handOverAddon(run, server, target, sent) };
 }
 
+/** The server must not be moving (may pass) and must be stopped and take this kind (never mended). */
+function checkAddonServer(server: IServer, kind: AddonKind): void {
+  assertNotMoving(server);
+  if (server.status !== "stopped") throw new UploadRefused(NOT_STOPPED_TEXT, NOT_STOPPED);
+  // The loader may have changed since the pieces were sent.
+  const unfit = addonKindFits(server, kind);
+  if (unfit) throw new UploadRefused(unfit);
+}
+
 /**
  * Puts an add-on in place: the server must be stopped (a refusal no finish
  * mends) and not moving (one that may pass). The file, at most ADDON_MAX_BYTES
@@ -459,11 +474,7 @@ async function handOverAddon(
   target: { kind: AddonKind; filename: string },
   sent: (bytes: number) => void,
 ): Promise<AddonEntry> {
-  assertNotMoving(server);
-  if (server.status !== "stopped") throw new UploadRefused(NOT_STOPPED_TEXT, NOT_STOPPED);
-  // The loader may have changed since the pieces were sent.
-  const unfit = addonKindFits(server, target.kind);
-  if (unfit) throw new UploadRefused(unfit);
+  checkAddonServer(server, target.kind);
   if (run.size > ADDON_MAX_BYTES) throw new UploadRefused(addonTooLarge().message, TOO_LARGE_CODE);
 
   // One file is held whole at a time; the job waits for its turn.
@@ -472,6 +483,10 @@ async function handOverAddon(
   });
   try {
     await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: HANDING_OVER }).catch(() => {});
+    // The wait may have changed the server: look again before reading the file.
+    const now = await ServerModel.findById(run.serverId);
+    if (!now) throw new UploadRefused("Server not found");
+    checkAddonServer(now, target.kind);
     const data = await readStaged(run, sent);
     try {
       return await uploadAddonBytes(run.serverId, target.kind, target.filename, data, run.owner);
