@@ -1,5 +1,5 @@
 import { constants as fsConstants, createReadStream, createWriteStream } from "node:fs";
-import { link, mkdir, open as fsOpen, readdir, rm, stat, statfs, unlink } from "node:fs/promises";
+import { link, mkdir, open as fsOpen, readdir, rm, stat, unlink } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -15,6 +15,7 @@ import {
   walkArchive,
 } from "./backup-archives";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
+import { assertRoomFor } from "./disk-room";
 import { nodeStreamToWeb } from "./files";
 import { appendAt, assertUploadOwner, sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
@@ -23,8 +24,6 @@ import {
   assertPlainName,
   assertServerRef,
   isInsideDir,
-  PIECE_UPLOAD_FILE,
-  PIECE_UPLOAD_FOLDER,
   resolveInside,
   RESTORE_COPY_FOLDER,
 } from "../paths";
@@ -57,45 +56,6 @@ const RESTORE_COPY_NAME = /^[0-9a-f-]{36}\.tar\.gz$/;
 const RECEIVING = /^\.aethera-[0-9a-f]{16}\.part$/;
 /** The folders archives are received into: a server's, and the restore copies'. */
 const RECEIVE_FOLDER = /^([0-9a-f]{24}|restores)$/;
-
-/**
- * Room an archive must leave free besides itself, so the disk the games
- * write to is not filled up by a copy: 256 MiB, and 5 % of a large one.
- */
-export function receiveMargin(size: number): number {
-  return Math.max(256 * 1024 * 1024, Math.ceil(size * 0.05));
-}
-
-const MIB = 1024 * 1024;
-
-/** Bytes free on the disk a directory is on. */
-async function diskFree(dir: string): Promise<number> {
-  const fs = await statfs(dir);
-  return Number(fs.bavail) * Number(fs.bsize);
-}
-
-/**
- * Refuses `size` bytes that would not fit into `dir` with their margin (an
- * archive by default). `what` says in the refusal where they would go.
- */
-export async function assertRoomFor(
-  dir: string,
-  size: number,
-  what = "in the backup folder for this archive",
-  freeBytes: (dir: string) => Promise<number> = diskFree,
-): Promise<void> {
-  const free = await freeBytes(dir);
-  const needed = size + receiveMargin(size);
-  if (needed > free) {
-    throw new HostError(
-      "REFUSED",
-      `Not enough free space ${what}: ${Math.ceil(needed / MIB)} MiB needed ` +
-        `(with room to spare), ${Math.floor(free / MIB)} MiB free`,
-    );
-  }
-}
-
-const FOR_A_WORLD = "in the backup folder for the converted world";
 
 const OUTSIDE_BACKUPS = "Access denied: path is outside the backup directory";
 const OUTSIDE_IMPORTS = "Import source is outside the import directory";
@@ -148,19 +108,6 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       throw new HostError("INVALID_NAME", "Not an upload id");
     }
     return path.join(importDir(), `upload-${assertUploadOwner(owner)}-${uploadId}.tmp`);
-  }
-
-  /**
-   * Refuses (REFUSED) to convert a world zip whose archive the backup disk
-   * cannot take with room to spare. The archive is about as large as the zip.
-   * An upload the worker would not take is left to it to refuse.
-   */
-  async function assertRoomForWorld(dataDir: string, staged: unknown): Promise<void> {
-    if (typeof staged !== "string" || !PIECE_UPLOAD_FILE.test(staged)) return;
-    const zip = await stat(path.join(dataDir, PIECE_UPLOAD_FOLDER, staged)).catch(() => null);
-    if (!zip) return;
-    await mkdir(backupDir(), { recursive: true });
-    await assertRoomFor(backupDir(), zip.size, FOR_A_WORLD);
   }
 
   return {
@@ -399,8 +346,8 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
 
     async runJob(job, sink) {
       const dirs = { data: path.resolve(deps.storage.getDataDir()), backup: backupDir() };
-      if (job.type === "world:convert") await assertRoomForWorld(dirs.data, job.staged);
-      // The worker is told which folder is the server's: it cannot tell
+      // A world's conversion asks for room for the world itself, once it has
+      // read the zip's directory (see backup-worker). The worker is told which folder is the server's: it cannot tell
       // whether a folder of the older naming is (see LocalHostDeps.olderFolder).
       // An import and a world's conversion name no server.
       const folder =

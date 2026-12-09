@@ -52,7 +52,11 @@ interface WorkerLine {
   message?: unknown;
   result?: unknown;
   input?: unknown;
+  code?: unknown;
 }
+
+/** A code the worker gives a failure for what it was given: capitals and underscores. */
+const INPUT_CODE = /^[A-Z][A-Z_]{0,39}$/;
 
 export function runBackupJob(
   dirs: { data: string; backup: string },
@@ -67,8 +71,9 @@ export function runBackupJob(
 
     let result: BackupJobResult | undefined;
     let failure: string | undefined;
-    /** Whether the job failed for what it was given (see JobInputError). */
+    /** Whether the job failed for what it was given (see JobInputError), and the failure's code. */
     let inputFailed = false;
+    let inputCode: string | undefined;
     let pending = "";
 
     const idleMs = options.idleMs ?? WORKER_IDLE_LIMIT_MS;
@@ -114,6 +119,7 @@ export function runBackupJob(
       } else if (line.t === "error") {
         failure = typeof line.message === "string" ? line.message : "The backup worker failed";
         inputFailed = line.input === true;
+        inputCode = typeof line.code === "string" && INPUT_CODE.test(line.code) ? line.code : undefined;
       }
     };
 
@@ -142,7 +148,7 @@ export function runBackupJob(
         // host goes with it. The whole of it goes to the log.
         if (failure !== undefined) {
           const message = withoutHostPaths(failure);
-          return reject(inputFailed ? new JobInputError(message) : new Error(message));
+          return reject(inputFailed ? new JobInputError(message, inputCode) : new Error(message));
         }
         if (err) {
           console.error("[backup-runner] The backup worker could not be run:", err.message);

@@ -3,7 +3,7 @@ import { mkdir, open as openFile, readdir, readFile, rename, rm, stat, writeFile
 import { HostError, TooManyUploadsError } from "../errors";
 import { PIECE_UPLOAD_FILE, PIECE_UPLOAD_FOLDER } from "../paths";
 import type { OpenUploadLimits, PieceUploadRecord, PieceUploads } from "../types";
-import { assertRoomFor } from "./backups";
+import { assertRoomFor } from "./disk-room";
 import { nodeStreamToWeb } from "./files";
 import { appendAt, sweepOld } from "./staging";
 

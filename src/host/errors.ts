@@ -86,10 +86,14 @@ export class TooManyUploadsError extends Error {
  * A backup job that failed for what it was given, not for the disk or the
  * system: a world zip that holds no world or cannot be read as a zip. Another
  * run with the same input fails the same way. It lives here so the panel can
- * name it without the host code that throws it.
+ * name it without the host code that throws it. `code`, where there is one,
+ * names the refusal for the browser (NO_WORLD, ZIP_OVERLAP, WORLD_RATIO).
  */
 export class JobInputError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
     super(message);
     this.name = "JobInputError";
   }

@@ -782,22 +782,54 @@ function findLevelDat(zipPath: string): Promise<string | null> {
 }
 
 /**
+ * The most a world may unpack to for a zip of `zipBytes`: four times the zip,
+ * and 64 MiB. A world is compressed already (its region files, its gzipped
+ * .dat files), and unpacks to little more than its zip.
+ */
+export function worldUnpackLimit(zipBytes: number): number {
+  return 4 * zipBytes + 64 * 1024 * 1024;
+}
+
+export const WORLD_RATIO_TEXT = "The world unpacks to far more than its zip; it is refused";
+
+/** A world zip as it was converted. */
+export interface WorldConversion {
+  /** The names written into the archive. */
+  names: string[];
+  /** The bytes the world unpacks to: the entries of the zip it keeps. */
+  unpacked: number;
+}
+
+/**
  * Converts the world zip `zipPath` into the new .tar.gz `tarGzPath`, laid out
  * as a server's world (see worldLayout), with the limits and checks of
- * convertZipToTarGz. Says the names it wrote. A zip without a world fails
- * with NO_WORLD_IN_ZIP before anything is written.
+ * convertZipToTarGz. A zip without a world fails with NO_WORLD_IN_ZIP, and
+ * one whose world unpacks to more than worldUnpackLimit with WORLD_RATIO_TEXT,
+ * before anything is written. `room` is asked, then, whether the archive's
+ * disk has room for the bytes the archive may take (the world, and a header
+ * for each of its entries); it throws when not. The archive may not grow past
+ * them.
  */
 export async function convertWorldZip(
   zipPath: string,
   tarGzPath: string,
   progress?: ArchiveProgress,
-): Promise<string[]> {
+  room?: (bytes: number) => Promise<void>,
+): Promise<WorldConversion> {
   // Only the one level.dat is kept from the first pass, not every name.
   const level = await findLevelDat(zipPath);
   const layout = worldLayout(level === null ? [] : [level]);
-  if (!layout) throw new ZipRefused(NO_WORLD_IN_ZIP);
+  if (!layout) throw new ZipRefused(NO_WORLD_IN_ZIP, "NO_WORLD");
   progress?.onPhase?.("zip");
-  return convertZipToTarGz(zipPath, tarGzPath, progress, layout);
+  let unpacked = 0;
+  const names = await convertZipToTarGz(zipPath, tarGzPath, progress, layout, async (world) => {
+    if (world.bytes > worldUnpackLimit(world.zipBytes)) throw new ZipRefused(WORLD_RATIO_TEXT, "WORLD_RATIO");
+    unpacked = world.bytes;
+    const bytes = tarGzRoom(world);
+    await room?.(bytes);
+    return bytes;
+  });
+  return { names, unpacked };
 }
 
 // ---------------------------------------------------------------------------

@@ -429,7 +429,8 @@ export type BackupJobResult =
   | ({ type: "backup:create"; sha256?: string } & BackupArchive)
   | { type: "backup:restore" }
   | ({ type: "backup:import" } & ImportedArchive)
-  | { type: "world:convert"; location: string; size: number };
+  /** `unpacked`: the bytes the world unpacks to, the entries of the zip it keeps. */
+  | { type: "world:convert"; location: string; size: number; unpacked: number };
 
 export interface HostBackups {
   /** Packs the chosen components of the server's folder into `<server id>/<filename>`. */

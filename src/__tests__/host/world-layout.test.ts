@@ -269,9 +269,11 @@ describe("converting a world zip", () => {
     });
     const out = path.join(root, "world.tar.gz");
 
-    const names = await convertWorldZip(zip, out);
+    const { names, unpacked } = await convertWorldZip(zip, out);
 
     expect(names).toEqual(["world/level.dat", "world/region/r.0.0.mca"]);
+    // What the world unpacks to: the entries it keeps, not the readme or __MACOSX/.
+    expect(unpacked).toBe("level".length + "region".length);
     const { files, types } = await readTarGz(out);
     expect(files).toEqual({ "world/level.dat": "level", "world/region/r.0.0.mca": "region" });
     expect(types).toEqual(["file", "file"]);
@@ -328,6 +330,80 @@ describe("converting a world zip", () => {
 
     await expect(convertWorldZip(zip, out)).rejects.toThrow();
     expect(await readFile(out, "utf-8")).toBe("someone else's");
+  });
+
+  it("asks for room for what the world unpacks to, not for the zip, before anything is written", async () => {
+    const zip = await writeZip((a) => {
+      a.append("z".repeat(100_000), { name: "save/level.dat" });
+      a.append("r".repeat(50_000), { name: "save/region/r.0.0.mca" });
+      a.append("x".repeat(400_000), { name: "other/big.bin" });
+    });
+    const asked: number[] = [];
+    const out = path.join(root, "room.tar.gz");
+
+    const { unpacked } = await convertWorldZip(zip, out, undefined, async (bytes) => {
+      asked.push(bytes);
+      expect(await exists(out)).toBe(false);
+    });
+
+    expect(unpacked).toBe(150_000);
+    expect(asked).toHaveLength(1);
+    // The world, a header for each of its two entries, and room for what gzip adds; not other/.
+    expect(asked[0]).toBeGreaterThanOrEqual(150_000 + 2 * 1024);
+    expect(asked[0]).toBeLessThan(400_000);
+  });
+
+  it("writes nothing when there is no room for the world", async () => {
+    const zip = await writeZip((a) => a.append("level", { name: "level.dat" }));
+    const out = path.join(root, "no-room.tar.gz");
+
+    await expect(
+      convertWorldZip(zip, out, undefined, async () => {
+        throw new Error("Not enough free space");
+      }),
+    ).rejects.toThrow("Not enough free space");
+    expect(await exists(out)).toBe(false);
+  });
+
+  it("refuses, before anything is written, a world that unpacks to far more than its zip", async () => {
+    // 80 MiB of zeros deflate to well under a MiB: more than four times the zip and 64 MiB.
+    const zip = await writeZip((a) => {
+      a.append("level", { name: "level.dat" });
+      a.append(Buffer.alloc(80 * 1024 * 1024), { name: "region/r.0.0.mca" });
+    });
+    const out = path.join(root, "bomb.tar.gz");
+    let asked = false;
+
+    const failure = await convertWorldZip(zip, out, undefined, async () => {
+      asked = true;
+    }).catch((err: unknown) => err);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe("The world unpacks to far more than its zip; it is refused");
+    expect(failure).toMatchObject({ code: "WORLD_RATIO" });
+    expect(asked).toBe(false);
+    expect(await exists(out)).toBe(false);
+  });
+
+  it("takes a world that unpacks to four times its zip and 64 MiB", async () => {
+    const zip = await writeZip((a) => {
+      a.append("level", { name: "level.dat" });
+      a.append(Buffer.alloc(60 * 1024 * 1024), { name: "region/r.0.0.mca" });
+    });
+    const out = path.join(root, "near-limit.tar.gz");
+
+    const { unpacked } = await convertWorldZip(zip, out);
+
+    expect(unpacked).toBe(5 + 60 * 1024 * 1024);
+  });
+
+  it("names a zip without a world as such", async () => {
+    const zip = await writeZip((a) => a.append("r", { name: "region/r.0.0.mca" }));
+
+    await expect(convertWorldZip(zip, path.join(root, "nameless.tar.gz"))).rejects.toMatchObject({
+      message: NO_WORLD,
+      code: "NO_WORLD",
+    });
   });
 
   it("removes what it wrote when the conversion fails part way", async () => {

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { isHostError, JobInputError } from "@/host/errors";
-import { uploadMaxBytes } from "@/host/limits";
+import { receiveMargin, uploadMaxBytes } from "@/host/limits";
 import { restoreCopyLocation } from "@/host/paths";
 import type { BackupProgress, OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
@@ -71,6 +71,20 @@ export class UploadRefused extends Error {
   }
 }
 
+/**
+ * A refusal that another finish may mend, once what it says has changed: the
+ * staged file is kept. The code lets the browser say it in the user's language.
+ */
+export class UploadRefusedForNow extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "UploadRefusedForNow";
+  }
+}
+
 const NOT_STOPPED = "SERVER_NOT_STOPPED";
 const TOO_LARGE_CODE = "ADDON_TOO_LARGE";
 
@@ -80,6 +94,9 @@ const HAS_WORLD = "SERVER_HAS_WORLD";
 const WORLD_FOLDERS: readonly string[] = ["world", "world_nether", "world_the_end"];
 /** How much of a world's job its conversion is: the rest is the restore's start. */
 const CONVERSION_PERCENT = 90;
+export const NO_ROOM_TEXT = "Not enough free space on the server's disk for this world";
+const NO_ROOM = "NO_ROOM";
+const ROOM_UNKNOWN_TEXT = "The free space on the server's disk could not be told; try again later";
 
 /** Add-on hand-overs that hold a file whole in memory, at once: the panel's memory is small. */
 export const ADDON_HANDOVERS_AT_ONCE = 1;
@@ -480,8 +497,10 @@ async function runHandOver(run: HandOverRun): Promise<void> {
     } catch (err) {
       const final = isFinal(err);
       if (final) await removeStaged(run);
-      const text = err instanceof UploadRefused ? err.message : publicErrorMessage(err);
-      const code = err instanceof UploadRefused ? err.code : undefined;
+      // A refusal of the upload's own is said in its own words, with its code.
+      const refused = err instanceof UploadRefused || err instanceof UploadRefusedForNow ? err : null;
+      const text = refused ? refused.message : publicErrorMessage(err);
+      const code = refused?.code;
       ending = { status: "error", message: text, error: text, result: { canRetry: !final, ...(code ? { code } : {}) } };
     }
   } finally {
@@ -560,12 +579,26 @@ async function handOverAddon(
 const refusedForGood = (text: string, code: string) => new UploadRefused(text, code);
 
 /**
+ * Refuses, for now, a world of `unpacked` bytes that the disk of the server's
+ * host has no room for, with a margin left free besides. A disk whose free
+ * space the host cannot tell is not taken to have room.
+ */
+async function checkRoomForWorld(server: IServer, unpacked: number): Promise<void> {
+  const capacity = await hostFor(server).system.capacity();
+  const free = capacity.disk.data?.free;
+  if (typeof free !== "number" || !Number.isFinite(free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT);
+  if (free < unpacked + receiveMargin(unpacked)) throw new UploadRefusedForNow(NO_ROOM_TEXT, NO_ROOM);
+}
+
+/**
  * Puts a world zip in place as the server's world, and says the restore job
  * that does it. The server is checked first, the zip is converted on the
- * panel's machine into a restore copy laid out as a server's world, the
- * server is checked again, and a restore job unpacks the copy into its world
- * folders. The existing world is never written to: a server with one is
- * refused. The copy is removed once it is not read any more: after it was
+ * panel's machine into a restore copy laid out as a server's world (a zip
+ * that unpacks to far more than itself is refused for good), the server is
+ * checked again, and so is the room on its host's disk for what the world
+ * unpacks to (refused for now when there is none), and a restore job unpacks
+ * the copy into its world folders. The existing world is never written to: a
+ * server with one is refused. The copy is removed once it is not read any more: after it was
  * copied to a node, when the restore has ended, and whenever this fails.
  */
 async function handOverWorld(run: HandOverRun, server: IServer, progress: JobProgress): Promise<string> {
@@ -590,11 +623,16 @@ async function handOverWorld(run: HandOverRun, server: IServer, progress: JobPro
     if (result.type !== "world:convert" || result.location !== location) {
       throw new Error("The world was converted into another place than it was asked to be");
     }
+    if (!Number.isSafeInteger(result.unpacked) || result.unpacked < 0) {
+      throw new Error("The world's conversion did not say how large the world is");
+    }
 
     // The conversion may have taken long: the server is looked at again.
     const now = await ServerModel.findById(run.serverId);
     if (!now) throw new UploadRefused("Server not found");
     await checkWorldServer(now, refusedForGood);
+    // The restore unpacks the world on the server's host, which must have room for it.
+    await checkRoomForWorld(now, result.unpacked);
 
     const job = await restoreArchiveViaWorker({ location }, run.serverId, ["world"], run.owner, {
       payload: { uploadId: run.uploadId },
@@ -604,7 +642,7 @@ async function handOverWorld(run: HandOverRun, server: IServer, progress: JobPro
   } catch (err) {
     await removeCopy();
     // The zip itself is at fault: another finish with it ends the same way.
-    if (err instanceof JobInputError) throw new UploadRefused(err.message);
+    if (err instanceof JobInputError) throw new UploadRefused(err.message, err.code);
     throw err;
   }
 }

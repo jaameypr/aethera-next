@@ -10,6 +10,7 @@ import {
   ZipRefused,
   type ArchiveProgress,
 } from "../local/backup-archives";
+import { assertRoomFor } from "../local/disk-room";
 import { JobInputError } from "../errors";
 import {
   assertServerRef,
@@ -59,24 +60,29 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *   {"t":"progress","percent":40,"message":"Packing… (200 files)"}
  *   {"t":"result","result":{...}}        once, at the end, exit code 0
  *   {"t":"error","message":"..."}        once, at the end, exit code 1
- *   {"t":"error","message":"...","input":true}
+ *   {"t":"error","message":"...","input":true,"code":"NO_WORLD"}
  *                                        the same, for a job that failed for
  *                                        what it was given (a world zip that
  *                                        holds no world or cannot be read):
- *                                        another run with it fails the same way
+ *                                        another run with it fails the same
+ *                                        way. `code`, where there is one,
+ *                                        names why: NO_WORLD, ZIP_OVERLAP,
+ *                                        WORLD_RATIO
  *
  * A create's result says the SHA-256 of the archive as it was written
  * (`sha256`), which the panel keeps with the backup. A world:convert's says
- * where the restore copy is and how large: `{ location, size }`.
+ * where the restore copy is, how large, and how many bytes the world unpacks
+ * to: `{ location, size, unpacked }`.
  */
 
 const IMPORT_FOLDER = "imports";
 const NOT_AN_UPLOAD = "Not an upload to convert";
+const FOR_A_WORLD = "in the backup folder for the converted world";
 
 type Line =
   | { t: "progress"; percent: number; message: string }
   | { t: "result"; result: BackupJobResult }
-  | { t: "error"; message: string; input?: true };
+  | { t: "error"; message: string; input?: true; code?: string };
 
 interface Dirs {
   data: string;
@@ -249,8 +255,8 @@ async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:imp
 function conversionFailure(err: unknown): unknown {
   const code = (err as { code?: unknown } | null)?.code;
   // Inflate's codes (Z_DATA_ERROR, …) are about the zip's bytes.
+  if (err instanceof ZipRefused) return new JobInputError(err.message, err.code);
   if (typeof code === "string" && !code.startsWith("Z_")) return err;
-  if (err instanceof ZipRefused) return new JobInputError(err.message);
   const said = err instanceof Error ? err.message : String(err);
   return new JobInputError(`${WORLD_ZIP_UNREADABLE} (${said})`);
 }
@@ -285,19 +291,23 @@ async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "worl
 
   setProgress(5, "Looking for the world in the zip…");
   let files = 0;
+  const progress: ArchiveProgress = {
+    onFile() {
+      files++;
+      if (files % 50 === 0) {
+        setProgress(Math.min(88, 10 + Math.floor(files / 10)), `Converting… (${files} files)`);
+      }
+    },
+    onBytes: sawBytes,
+    onPhase(phase) {
+      if (phase === "zip") setProgress(10, "Converting the world…");
+    },
+  };
+  let unpacked: number;
   try {
-    await convertWorldZip(staged, into, {
-      onFile() {
-        files++;
-        if (files % 50 === 0) {
-          setProgress(Math.min(88, 10 + Math.floor(files / 10)), `Converting… (${files} files)`);
-        }
-      },
-      onBytes: sawBytes,
-      onPhase(phase) {
-        if (phase === "zip") setProgress(10, "Converting the world…");
-      },
-    });
+    // Room for the world itself, on the disk of the restore copies.
+    const room = (bytes: number) => assertRoomFor(restores, bytes, FOR_A_WORLD);
+    ({ unpacked } = await convertWorldZip(staged, into, progress, room));
   } catch (err) {
     throw conversionFailure(err);
   }
@@ -306,6 +316,7 @@ async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "worl
     type: "world:convert" as const,
     location: locationOf(dirs.backup, into),
     size: (await stat(into)).size,
+    unpacked,
   };
 }
 
@@ -350,7 +361,8 @@ export async function main(): Promise<void> {
     say({ t: "result", result: await run(await readInput()) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    say({ t: "error", message, ...(err instanceof JobInputError ? { input: true as const } : {}) });
+    const input = err instanceof JobInputError ? { input: true as const, ...(err.code ? { code: err.code } : {}) } : {};
+    say({ t: "error", message, ...input });
     code = 1;
   }
   // Leave once the last line is out; a pipe is written to asynchronously.

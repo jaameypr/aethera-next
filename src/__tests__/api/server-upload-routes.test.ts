@@ -7,6 +7,7 @@ import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import archiver from "archiver";
+import { overlappingZip } from "../host/overlap-zip";
 
 // A server's file arrives in pieces in the panel's staging and is put in
 // place by a job once all of it is there. Every request checks the user's
@@ -30,6 +31,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const SCRIPT = path.resolve(__dirname, "../../../scripts/backup-worker.js");
 const FULL_DISK = path.resolve(__dirname, "../host/fixtures/full-disk.cjs");
+const NO_ROOM = path.resolve(__dirname, "../host/fixtures/no-room.cjs");
+/**
+ * NODE_OPTIONS that load `file` into the worker first. Quoted, so a path with
+ * a space stays one path; within the quotes a backslash escapes, as in JSON.
+ */
+const preload = (file: string) => `--require ${JSON.stringify(file)}`;
 
 // The panel's store as it is, unless a test makes its next use fail.
 let storeFails = false;
@@ -1279,11 +1286,95 @@ describe("a world zip in pieces", () => {
 
     const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
 
-    expect(job).toMatchObject({ status: "error", error: NO_WORLD, result: { canRetry: false } });
+    expect(job).toMatchObject({ status: "error", error: NO_WORLD, result: { canRetry: false, code: "NO_WORLD" } });
     expect(await stagedOf(ALICE, id)).toEqual([]);
     expect(await restoreCopies()).toEqual([]);
     expect(await restoreJobs()).toBe(0);
     expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("ends the job for good for a zip whose entries share their bytes, and removes the upload", async () => {
+    const id = randomUUID();
+    const zip = overlappingZip({
+      blob: randomBytes(64 * 1024),
+      copies: 50,
+      name: (i) => `world/region/r.${i}.0.mca`,
+      files: { "world/level.dat": "level" },
+    });
+    await send(ALICE, serverA, id, zip, asWorld);
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({
+      status: "error",
+      error: "The zip's entries overlap; it is refused",
+      result: { canRetry: false, code: "ZIP_OVERLAP" },
+    });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("ends the job for good for a world that unpacks to far more than its zip, writes nothing and removes the upload", async () => {
+    const id = randomUUID();
+    // 80 MiB of zeros: a zip of well under a MiB.
+    const zip = await zipOf({ "level.dat": "level", "region/r.0.0.mca": Buffer.alloc(80 * MiB) });
+    expect(zip.byteLength).toBeLessThan(MiB);
+    await send(ALICE, serverA, id, zip, asWorld);
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({
+      status: "error",
+      error: "The world unpacks to far more than its zip; it is refused",
+      result: { canRetry: false, code: "WORLD_RATIO" },
+    });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("keeps the upload when the server's disk has no room for the world, removes what was converted, and puts it in place once there is", async () => {
+    const { id, level, region } = await stagedWorld();
+    // The server's disk is all but full; the backup disk, as the worker sees it, is not.
+    diskFull = true;
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    diskFull = false;
+    expect(failed).toMatchObject({
+      status: "error",
+      error: "Not enough free space on the server's disk for this world",
+      result: { canRetry: true, code: "NO_ROOM" },
+    });
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+
+    const done = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+  });
+
+  it("asks the server's host how much room its disk has, and keeps the upload when it cannot say", async () => {
+    const { id } = await stagedWorld();
+    const { getLocalHost } = await import("@/lib/hosts");
+    const system = getLocalHost().system;
+    const capacity = vi
+      .spyOn(system, "capacity")
+      .mockResolvedValue({ memory: { total: 1, free: 1 }, cores: 1, disk: { data: null, backup: null } });
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(capacity).toHaveBeenCalled();
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(failed.error).toMatch(/free space on the server's disk could not be told/);
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
   });
 
   it("ends the job for good, in plain words, for a file that is no zip and for a zip with a name that leads out", async () => {
@@ -1309,13 +1400,20 @@ describe("a world zip in pieces", () => {
 
   it("keeps the upload when the backup disk has no room for the converted world, and converts it once there is", async () => {
     const { id, level, region } = await stagedWorld();
-    diskFull = true;
+    const before = process.env.NODE_OPTIONS;
+    // The worker this finish starts sees a backup disk with no room.
+    process.env.NODE_OPTIONS = preload(NO_ROOM);
+    const failed = await (async () => {
+      try {
+        return await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+      } finally {
+        if (before === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = before;
+      }
+    })();
 
-    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
-
-    diskFull = false;
     expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
-    expect(failed.error).toMatch(/^Not enough free space/);
+    expect(failed.error).toMatch(/^Not enough free space in the backup folder for the converted world/);
     expect(await stagedOf(ALICE, id)).not.toEqual([]);
     expect(await restoreCopies()).toEqual([]);
     expect(await restoreJobs()).toBe(0);

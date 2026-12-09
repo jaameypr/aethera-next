@@ -57,5 +57,13 @@ export function uploadMaxBytes(): number {
   return Number.isSafeInteger(value) && value > 0 ? value : UPLOAD_MAX_BYTES_DEFAULT;
 }
 
+/**
+ * Room that must stay free on a disk besides what is written to it, so the
+ * disk the games write to is not filled up: 256 MiB, and 5 % of a large size.
+ */
+export function receiveMargin(size: number): number {
+  return Math.max(256 * 1024 * 1024, Math.ceil(size * 0.05));
+}
+
 /** How long an upload that is not finished, or a file waiting for its server, is kept. */
 export const STAGED_MAX_AGE_MS = 24 * 60 * 60 * 1000;

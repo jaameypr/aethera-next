@@ -759,7 +759,13 @@ describe("the worker converting a world zip", () => {
     expect(run.stderr).toBe("");
     expect(run.code).toBe(0);
     const archive = path.join(backupDir, location);
-    expect(run.result).toEqual({ type: "world:convert", location, size: (await stat(archive)).size });
+    // `unpacked`: what the world unpacks to, the entries it keeps.
+    expect(run.result).toEqual({
+      type: "world:convert",
+      location,
+      size: (await stat(archive)).size,
+      unpacked: "level".length + "region".length,
+    });
     expect(await readTarGz(archive)).toEqual({
       "world/level.dat": "level",
       "world/region/r.0.0.mca": "region",
@@ -783,8 +789,23 @@ describe("the worker converting a world zip", () => {
 
     expect(run.code).toBe(1);
     expect(run.error).toBe("The zip holds no Minecraft world (no level.dat)");
-    // The zip is at fault: another run with it fails the same way.
-    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true });
+    // The zip is at fault: another run with it fails the same way. The code names why.
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true, code: "NO_WORLD" });
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("says when the backup disk has no room for the converted world, not as the zip's fault, and writes nothing", async () => {
+    const staged = await stageZip((a) => a.append("level", { name: "world/level.dat" }));
+    const before = await inRestores();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } }, false, [
+      "--require",
+      path.resolve(__dirname, "fixtures/no-room.cjs"),
+    ]);
+
+    expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^Not enough free space in the backup folder for the converted world: \d+ MiB needed/);
+    expect(run.lines.at(-1)).not.toHaveProperty("input");
     expect(await inRestores()).toEqual(before);
   });
 

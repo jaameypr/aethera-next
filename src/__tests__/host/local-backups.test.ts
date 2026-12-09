@@ -641,7 +641,7 @@ describe("a backup job in a process of its own", () => {
     );
 
     const file = path.join(backupDir, into);
-    expect(result).toEqual({ type: "world:convert", location: into, size: (await stat(file)).size });
+    expect(result).toEqual({ type: "world:convert", location: into, size: (await stat(file)).size, unpacked: 5 });
     expect(await readTarGz(file)).toEqual({ "world/level.dat": "level" });
     expect(progress.length).toBeGreaterThan(0);
   });
@@ -658,6 +658,20 @@ describe("a backup job in a process of its own", () => {
       .catch((err: Error) => err);
     expect(unreadable).toBeInstanceOf(JobInputError);
     expect((unreadable as Error).message).toMatch(/^The zip could not be read as a world \(/);
+
+    // A refusal the worker names keeps its name.
+    const archiver = (await import("archiver")).default;
+    const worldless = `upload-${OWNER}-${randomUUID()}.tmp`;
+    const archive = archiver("zip");
+    const done = pipeline(archive, createWriteStream(path.join(uploads, worldless)));
+    archive.append("region", { name: "region/r.0.0.mca" });
+    await archive.finalize();
+    await done;
+    const noWorld = await host.backups
+      .runJob({ type: "world:convert", staged: worldless, into: `restores/${randomUUID()}.tar.gz` })
+      .catch((err: Error) => err);
+    expect(noWorld).toBeInstanceOf(JobInputError);
+    expect(noWorld).toMatchObject({ message: "The zip holds no Minecraft world (no level.dat)", code: "NO_WORLD" });
 
     // An upload that is not there is no fault of a zip.
     const gone = await host.backups
