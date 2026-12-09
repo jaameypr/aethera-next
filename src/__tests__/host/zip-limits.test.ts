@@ -4,15 +4,19 @@ import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createGunzip } from "node:zlib";
+import { randomBytes } from "node:crypto";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import archiver from "archiver";
 import {
   ZIP_MAX_ENTRIES,
+  convertWorldZip,
   convertZipToTarGz,
   entryName,
   importStagedArchive,
 } from "../../host/local/backup-archives";
+import { overlappingZip } from "./overlap-zip";
 
 let root: string;
 let counter = 0;
@@ -186,6 +190,98 @@ describe("limits on converting a zip", () => {
     const out = path.join(root, "lie.tar.gz");
 
     await expect(convertZipToTarGz(zip, out)).rejects.toThrow();
+    expect(await exists(out)).toBe(false);
+  });
+});
+
+describe("a zip whose entries share their bytes", () => {
+  const OVERLAP = "The zip's entries overlap; it is refused";
+
+  /** The reviewer's zip: 200 entries of its directory point at one stored 1 MiB of random bytes. */
+  async function sharedBlobZip(): Promise<string> {
+    const file = path.join(root, `z${++counter}.zip`);
+    await writeFile(
+      file,
+      overlappingZip({
+        blob: randomBytes(1024 * 1024),
+        copies: 200,
+        name: (i) => `world/region/r.${i}.0.mca`,
+        files: { "world/level.dat": "level" },
+      }),
+    );
+    return file;
+  }
+
+  it("is refused before anything is written, also as a world", async () => {
+    const zip = await sharedBlobZip();
+    const out = path.join(root, "overlap.tar.gz");
+
+    await expect(convertZipToTarGz(zip, out)).rejects.toThrow(OVERLAP);
+    expect(await exists(out)).toBe(false);
+    await expect(convertWorldZip(zip, out)).rejects.toThrow(OVERLAP);
+    expect(await exists(out)).toBe(false);
+  });
+
+  it("makes the backup import fail with that reason and keep no file", async () => {
+    const zip = await sharedBlobZip();
+    const importDir = path.join(root, "imports-overlap");
+    await mkdir(importDir, { recursive: true });
+
+    await expect(importStagedArchive(importDir, zip, "x.zip")).rejects.toThrow(
+      `The uploaded file is not a backup archive that can be read (${OVERLAP})`,
+    );
+    expect(await readdir(importDir)).toEqual([]);
+  });
+
+  it("is refused when an entry runs into the zip's directory", async () => {
+    const bytes = overlappingZip({ blob: Buffer.from("x".repeat(100)), copies: 1, name: () => "a" });
+    // The entry's record says it is 150 bytes: its end is in the directory.
+    const at = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    bytes.writeUInt32LE(150, at + 20);
+    bytes.writeUInt32LE(150, at + 24);
+    const zip = path.join(root, `z${++counter}.zip`);
+    await writeFile(zip, bytes);
+    const out = path.join(root, "into-directory.tar.gz");
+
+    await expect(convertZipToTarGz(zip, out)).rejects.toThrow(OVERLAP);
+    expect(await exists(out)).toBe(false);
+  });
+
+  it("is not what an ordinary zip is: folders, streamed entries and zip64 records convert", async () => {
+    for (const forceZip64 of [false, true]) {
+      const zip = await writeZip(
+        (a) => {
+          a.append("", { name: "world/" });
+          a.append("level", { name: "world/level.dat" });
+          a.append(Readable.from([Buffer.from("streamed "), Buffer.from("region")]), { name: "world/region/r.0.0.mca" });
+          a.append("x".repeat(5000), { name: "world/data/raids.dat", store: true });
+          a.append("", { name: "world/empty.txt" });
+        },
+        { forceZip64 } as archiver.ArchiverOptions,
+      );
+      const out = path.join(root, `ordinary-${counter}.tar.gz`);
+
+      const paths = await convertZipToTarGz(zip, out);
+
+      expect(paths).toEqual([
+        "world/level.dat",
+        "world/region/r.0.0.mca",
+        "world/data/raids.dat",
+        "world/empty.txt",
+      ]);
+      expect(await namesIn(out)).toEqual(paths);
+    }
+  });
+});
+
+describe("the size of what a zip converts to", () => {
+  it("stops a conversion whose output grows past its limit, and leaves no output", async () => {
+    const zip = await writeZip((a) => a.append(randomBytes(64 * 1024), { name: "random.bin" }));
+    const out = path.join(root, "past-limit.tar.gz");
+
+    await expect(convertZipToTarGz(zip, out, undefined, undefined, () => 1000)).rejects.toThrow(
+      "The zip converts to more than 1000 bytes",
+    );
     expect(await exists(out)).toBe(false);
   });
 });
