@@ -1723,6 +1723,9 @@ export const en = {
       worldBackupRestoreFailed: "World backup could not be restored",
       worldBackupRestored: "World restored from backup!",
       worldBackupRestoring: "Restoring the world from the backup… {percent} %",
+      worldUploading: "{percent}%",
+      worldConverting: "Converting the world… {percent}%",
+      worldRestoreClearHint: "The server's world folder may need clearing before another upload.",
       createFailed: "Failed to create server",
       autoStartLabel: "Start server immediately",
       next: "Next",
@@ -2102,6 +2105,7 @@ export const en = {
     tooMany: "You already have 3 uploads open. Wait until one has finished.",
     addonTooLarge: "An add-on may be at most 128 MB.",
     mustBeStopped: "Stop the server before uploading add-ons.",
+    serverHasWorld: "The server already has a world. A world is only put into a server that has none.",
   },
 } as const;
 

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { restoreInToast } from "@/components/backups/follow-job";
+import { uploadWorldInToast, worldUploadText } from "@/components/servers/world-upload";
 import {
   Check,
   ChevronLeft,
@@ -1445,24 +1446,9 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
           });
         }
 
-        // World: import from uploaded ZIP
+        // World: import from uploaded ZIP, sent in pieces and restored as the world
         if (needsPostWorldSetup && state.worldSource === "import" && state.worldImportFile) {
-          try {
-            const fd = new FormData();
-            fd.append("file", state.worldImportFile);
-            const res = await fetch(`/api/servers/${result.serverId}/files/world.zip`, {
-              method: "POST",
-              body: fd,
-            });
-            if (!res.ok) {
-              const data = await res.json().catch(() => ({}));
-              toast.error(`${t("servers.create.worldUploadFailed")}: ${data.error || t("servers.create.unknownError")}`);
-            } else {
-              toast.success(t("servers.create.worldUploaded"));
-            }
-          } catch {
-            toast.error(t("servers.create.worldUploadFailed"));
-          }
+          await uploadWorldInToast(result.serverId, state.worldImportFile, worldUploadText(t));
         }
 
         // World: restore from world backup

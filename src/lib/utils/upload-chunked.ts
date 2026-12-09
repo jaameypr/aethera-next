@@ -201,6 +201,7 @@ export function uploadErrorText(
     if (err.status === 429 && err.code === "UPLOADS_OPEN") return t("uploads.tooMany");
     if (err.code === "ADDON_TOO_LARGE") return t("uploads.addonTooLarge");
     if (err.code === "SERVER_NOT_STOPPED") return t("uploads.mustBeStopped");
+    if (err.code === "SERVER_HAS_WORLD") return t("uploads.serverHasWorld");
     return err.message;
   }
   return fallback;

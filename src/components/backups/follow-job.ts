@@ -111,6 +111,38 @@ export interface RestoreToastText {
   archiveChanged?: string;
   /** Said when the restore of a backup that was not completed is refused (the panel says it in English). */
   notCompleted?: string;
+  /** Said after the reason when the restore failed. */
+  failedHint?: string;
+}
+
+/** The text of a failed restore: what failed, why, and the hint where there is one. */
+function failedText(text: RestoreToastText, reason: string): string {
+  const said = `${text.failed}: ${reason || text.unknown}`;
+  return text.failedHint ? `${said}. ${text.failedHint}` : said;
+}
+
+/**
+ * Follows a restore job with the toast `id`: how far it is, then that it is
+ * restored, or why not. Says whether it is restored.
+ */
+export async function followInToast(jobId: string, text: RestoreToastText, id = `job-${jobId}`): Promise<boolean> {
+  try {
+    const ended = await followJob(jobId, (job) => {
+      if (job.status === "pending" || job.status === "running") {
+        toast.message(text.restoring(Math.round(job.progress ?? 0)), { id, description: job.message });
+      }
+    });
+    if (ended.status === "error") {
+      const reason = ended.error === ARCHIVE_CHANGED && text.archiveChanged ? text.archiveChanged : ended.error;
+      toast.error(failedText(text, reason ?? ""), { id });
+      return false;
+    }
+    toast.success(text.restored, { id });
+    return true;
+  } catch (err) {
+    toast.error(failedText(text, err instanceof Error ? err.message : ""), { id });
+    return false;
+  }
 }
 
 /**
@@ -124,23 +156,26 @@ export async function restoreInToast(
   text: RestoreToastText,
 ): Promise<boolean> {
   const id = `restore-${backupId}-${serverId}`;
+  let jobId: string | undefined;
   try {
-    const ended = await restoreAndFollow(backupId, serverId, components, (job) => {
-      if (job.status === "pending" || job.status === "running") {
-        toast.message(text.restoring(Math.round(job.progress ?? 0)), { id, description: job.message });
-      }
+    const res = await fetch(`/api/backups/${backupId}/restore-to/${serverId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ components }),
     });
-    if (ended.status === "error") {
-      const reason = ended.error === ARCHIVE_CHANGED && text.archiveChanged ? text.archiveChanged : ended.error;
-      toast.error(`${text.failed}: ${reason || text.unknown}`, { id });
-      return false;
+    const data = (await res.json().catch(() => ({}))) as { jobId?: unknown; error?: unknown };
+    if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "");
+    // An answer without a job was restored at once.
+    if (typeof data.jobId !== "string") {
+      toast.success(text.restored, { id });
+      return true;
     }
-    toast.success(text.restored, { id });
-    return true;
+    jobId = data.jobId;
   } catch (err) {
     const reason = err instanceof Error ? err.message : "";
     const said = reason === BACKUP_NOT_COMPLETED && text.notCompleted ? text.notCompleted : reason;
-    toast.error(`${text.failed}: ${said || text.unknown}`, { id });
+    toast.error(failedText(text, said), { id });
     return false;
   }
+  return followInToast(jobId, text, id);
 }

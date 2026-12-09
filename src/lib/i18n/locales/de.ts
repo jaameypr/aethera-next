@@ -1732,6 +1732,9 @@ export const de = {
       worldBackupRestoreFailed: "Welt-Backup konnte nicht wiederhergestellt werden",
       worldBackupRestored: "Welt aus Backup wiederhergestellt!",
       worldBackupRestoring: "Welt wird aus dem Backup wiederhergestellt… {percent} %",
+      worldUploading: "{percent}%",
+      worldConverting: "Welt wird umgewandelt… {percent}%",
+      worldRestoreClearHint: "Der Welt-Ordner des Servers muss vor einem neuen Upload eventuell geleert werden.",
       createFailed: "Fehler beim Erstellen",
       autoStartLabel: "Server sofort starten",
       next: "Weiter",
@@ -2113,5 +2116,6 @@ export const de = {
     tooMany: "Du hast schon 3 Uploads offen. Warte, bis einer fertig ist.",
     addonTooLarge: "Ein Add-on darf höchstens 128 MB groß sein.",
     mustBeStopped: "Stoppe den Server, bevor du Add-ons hochlädst.",
+    serverHasWorld: "Der Server hat schon eine Welt. Eine Welt wird nur in einen Server ohne Welt gelegt.",
   },
 } satisfies TranslationDict;
