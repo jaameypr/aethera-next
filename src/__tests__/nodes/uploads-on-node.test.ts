@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { guardHost } from "@/host/guard";
 import { createLocalHost } from "@/host/local";
 import { sizeInside } from "@/host/local/contained-file";
@@ -112,10 +112,14 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await mongoose.disconnect();
-  await mongo.stop();
-  await rm(root, { recursive: true, force: true });
-  delete process.env.AETHERA_DATA_DIR;
+  // What beforeAll made goes, also when it failed half way.
+  try {
+    await mongoose.disconnect().catch(() => {});
+    await mongo?.stop().catch(() => {});
+  } finally {
+    if (root) await rm(root, { recursive: true, force: true });
+    delete process.env.AETHERA_DATA_DIR;
+  }
 });
 
 const TIMING = {
@@ -283,7 +287,7 @@ async function putInPieces(server: string, path_: string) {
     const found = await AsyncJobModel.findById(jobId).lean();
     return found && (found.status === "done" || found.status === "error") ? found : null;
   }, 280_000);
-  return { sum: sum.digest("hex"), conflicts, job, id };
+  return { sum: sum.digest("hex"), conflicts, job };
 }
 
 describe("a 500 MB file put on a server in pieces", () => {
@@ -314,16 +318,20 @@ describe("a 500 MB file put on a server in pieces", () => {
         ...(host ? { host } : {}),
       });
 
-      const { sum, conflicts, job, id } = await putInPieces(String(server._id), "world/big.bin");
+      try {
+        const { sum, conflicts, job } = await putInPieces(String(server._id), "world/big.bin");
 
-      expect(conflicts).toBe(1);
-      expect(job).toMatchObject({ type: "upload:finish", status: "done", result: { path: "world/big.bin" } });
-      const file = path.join(folder, "world", "big.bin");
-      expect((await stat(file)).size).toBe(SIZE);
-      expect(await fileSum(file)).toBe(sum);
-      const staged = path.join(root, "panel", ".uploads-in-pieces", `upload-${OWNER}-${id}.tmp`);
-      await expect(stat(staged)).rejects.toThrow();
-      await rm(folder, { recursive: true, force: true });
+        expect(conflicts).toBe(1);
+        expect(job).toMatchObject({ type: "upload:finish", status: "done", result: { path: "world/big.bin" } });
+        const file = path.join(folder, "world", "big.bin");
+        expect((await stat(file)).size).toBe(SIZE);
+        expect(await fileSum(file)).toBe(sum);
+        // Nothing of the upload is left in the staging: no file, no record.
+        expect(await readdir(path.join(root, "panel", ".uploads-in-pieces"))).toEqual([]);
+      } finally {
+        // The 500 MB go however the test ended.
+        await rm(folder, { recursive: true, force: true });
+      }
     },
     300_000,
   );
