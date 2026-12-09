@@ -452,6 +452,32 @@ describe("after the panel was restarted", () => {
     });
   });
 
+  it("a hand-over of an upload that was running or waiting is an error another finish may mend; a backup job is not", async () => {
+    const before = new Date(Date.now() - process.uptime() * 1000 - 1000);
+    const running = await AsyncJobModel.create({ type: "upload:finish", status: "running", payload: {} });
+    const { insertedId: waiting } = await AsyncJobModel.collection.insertOne({
+      type: "upload:finish",
+      status: "pending",
+      progress: 0,
+      message: "",
+      payload: {},
+      createdAt: before,
+      updatedAt: before,
+    });
+    const backup = await AsyncJobModel.create({ type: "backup:create", status: "running", payload: {} });
+
+    await runner.resetStuckJobs();
+
+    for (const id of [running._id, waiting]) {
+      const job = await AsyncJobModel.findById(id).lean();
+      expect(job).toMatchObject({ status: "error", result: { canRetry: true } });
+      expect(job?.error).toBeTruthy();
+    }
+    const other = await AsyncJobModel.findById(backup._id).lean();
+    expect(other).toMatchObject({ status: "error", error: "Server restarted while job was in progress" });
+    expect(other?.result).toBeUndefined();
+  });
+
   it("a backup the worker was making is failed, so the server can be backed up again", async () => {
     const stuck = await seedBackup({ status: "in_progress", strategy: "sync", jobId: "j-1" });
 

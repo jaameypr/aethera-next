@@ -13,21 +13,62 @@ export interface FollowedJob {
   progress?: number;
   message?: string;
   error?: string | null;
+  result?: Record<string, unknown> | null;
 }
 
 /** How often a job is asked, and how many failed asks in a row end the following. */
 export const jobPolling = { everyMs: 1000, failuresAllowed: 5 };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+function abortError(): Error {
+  const err = new Error("The following was stopped");
+  err.name = "AbortError";
+  return err;
+}
 
-/** Asks the job until it has ended; `onUpdate` hears every state. Resolves with its last one. */
-export async function followJob(jobId: string, onUpdate?: (job: FollowedJob) => void): Promise<FollowedJob> {
+/** Sleeps `ms`; rejects at once when the signal aborts. */
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+/** How a following waits out asks that fail, as while the panel restarts. */
+export interface FollowRetry {
+  /** The wait after failed ask number `n` in a row (0-based), in place of the usual one. */
+  waitMs: (n: number) => number;
+  /** How many failed asks in a row end the following. */
+  giveUpAfter: number;
+}
+
+/**
+ * Asks the job until it has ended; `onUpdate` hears every state. Resolves with its last one.
+ * An abort of `signal` ends the following with an AbortError. Without `retry`,
+ * more than jobPolling.failuresAllowed failed asks in a row end it.
+ */
+export async function followJob(
+  jobId: string,
+  onUpdate?: (job: FollowedJob) => void,
+  signal?: AbortSignal,
+  retry?: FollowRetry,
+): Promise<FollowedJob> {
   let failures = 0;
   for (;;) {
-    await sleep(jobPolling.everyMs);
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`).catch(() => null);
+    await sleep(retry && failures > 0 ? retry.waitMs(failures - 1) : jobPolling.everyMs, signal);
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { signal }).catch(() => null);
+    if (signal?.aborted) throw abortError();
     if (!res || !res.ok) {
-      if (++failures > jobPolling.failuresAllowed) throw new Error("The restore's progress could not be followed");
+      failures++;
+      if (retry ? failures >= retry.giveUpAfter : failures > jobPolling.failuresAllowed) {
+        throw new Error("The restore's progress could not be followed");
+      }
       continue;
     }
     failures = 0;

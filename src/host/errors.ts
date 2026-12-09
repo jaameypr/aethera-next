@@ -70,3 +70,14 @@ export class UploadOffsetError extends Error {
     this.name = "UploadOffsetError";
   }
 }
+
+/**
+ * A user has as many uploads open as they may have. It lives here for the same
+ * reason as UploadOffsetError.
+ */
+export class TooManyUploadsError extends Error {
+  constructor(readonly maxOpen: number) {
+    super(`You have ${maxOpen} uploads open already; wait until one has finished`);
+    this.name = "TooManyUploadsError";
+  }
+}

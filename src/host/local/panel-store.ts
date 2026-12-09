@@ -8,6 +8,7 @@ import type { PanelStore } from "../types";
 import type { LocalHostDeps } from "./deps";
 import { nodeStreamToWeb } from "./files";
 import { appendAt, assertUploadOwner, sweepOld } from "./staging";
+import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
 
 /**
  * The panel's own store on this machine: user uploads in the upload
@@ -146,6 +147,8 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
         await rm(uploadFile(name), { force: true });
       },
     },
+
+    pieceUploads: createPieceUploads(() => path.join(path.resolve(deps.storage.getDataDir()), PIECE_UPLOAD_FOLDER)),
 
     packs: {
       async stageChunk(uploadId, offset, data, owner) {

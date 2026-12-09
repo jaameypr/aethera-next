@@ -1472,6 +1472,9 @@ export const de = {
       notAllShown: "Nicht alle Einträge werden angezeigt",
       downloadFailed: "Der Download konnte nicht starten",
       uploadFailedMore: "({count} weitere fehlgeschlagen)",
+      uploadProgress: "{name}: {percent} %",
+      uploadCancel: "Upload abbrechen",
+      uploadFinishing: "{name}: wird abgeschlossen… {percent} %",
       loadingProperties: "Lade Eigenschaften…",
     },
     access: {
@@ -2105,6 +2108,6 @@ export const de = {
   uploads: {
     gaveUp: "Der Upload konnte nicht abgeschlossen werden. Prüfe deine Verbindung und versuche es erneut.",
     cancelled: "Der Upload wurde abgebrochen.",
-    progress: "{name}: {percent}%",
+    tooMany: "Du hast schon 3 Uploads offen. Warte, bis einer fertig ist.",
   },
 } satisfies TranslationDict;

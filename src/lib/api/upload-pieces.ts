@@ -1,4 +1,4 @@
-import { HostError, UploadOffsetError } from "@/host/errors";
+import { HostError, TooManyUploadsError, UploadOffsetError } from "@/host/errors";
 import { PIECE_MAX_BYTES } from "@/host/guard";
 import { badRequest, errorResponse } from "@/lib/api/errors";
 
@@ -58,12 +58,16 @@ export function pieceOffset(req: Request): number {
 }
 
 /**
- * The answer to a piece that failed. A piece for another place than where the
- * upload stands is told the size it has, so a browser can go on from there.
+ * The answer to a piece or a finish that failed. A piece for another place than where the
+ * upload stands is told the size it has, so a browser can go on from there. A
+ * user with too many uploads open is told to wait.
  */
 export function pieceError(err: unknown): Response {
   if (err instanceof UploadOffsetError) {
     return Response.json({ error: err.message, code: "UPLOAD_OFFSET", size: err.size }, { status: 409 });
+  }
+  if (err instanceof TooManyUploadsError) {
+    return Response.json({ error: err.message, code: "UPLOADS_OPEN" }, { status: 429 });
   }
   return errorResponse(err);
 }

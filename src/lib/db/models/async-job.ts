@@ -1,6 +1,6 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
 
-export type AsyncJobType = "backup:create" | "backup:restore" | "backup:import";
+export type AsyncJobType = "backup:create" | "backup:restore" | "backup:import" | "upload:finish";
 export type AsyncJobStatus = "pending" | "running" | "done" | "error";
 
 export interface IAsyncJob extends Document {
@@ -21,7 +21,7 @@ const AsyncJobSchema = new Schema<IAsyncJob>(
   {
     type: {
       type: String,
-      enum: ["backup:create", "backup:restore", "backup:import"],
+      enum: ["backup:create", "backup:restore", "backup:import", "upload:finish"],
       required: true,
     },
     status: {

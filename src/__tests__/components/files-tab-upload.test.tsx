@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { render, cleanup, waitFor, fireEvent, act } from "@testing-library/react";
 
 // Files chosen or dropped to upload go up a few at a time: on a node each
 // takes one of a few transfer slots. One that fails says what the panel
@@ -14,68 +14,151 @@ vi.mock("@/context/locale-context", async () => {
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
 
 import { toast } from "sonner";
+import { jobPolling } from "@/components/backups/follow-job";
 import { ServerFilesTab } from "@/components/servers/ServerFilesTab";
 
 const REFUSAL = "The node has too many transfers at once; try again shortly";
 
+interface Held {
+  name: string;
+  release: () => void;
+}
+
+// One piece of each file waits here until the test lets it through.
+let held: Held[] = [];
 let open = 0;
 let most = 0;
-let releases: (() => void)[] = [];
+let requests: { method: string; url: string; headers: Record<string, string>; body?: string }[] = [];
+const names = new Map<string, string>();
+const everyMs = jobPolling.everyMs;
+let jobGate: Promise<void> | null = null;
+/** While set, the job that puts a file in place says it runs, this far. */
+let jobAt: number | null = null;
+
+class FakeXhr {
+  timeout = 0;
+  status = 0;
+  responseText = "";
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  ontimeout: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  upload = { addEventListener: () => {} };
+  private url = "";
+  private headers: Record<string, string> = {};
+  open(_method: string, url: string) {
+    this.url = url;
+  }
+  setRequestHeader(k: string, v: string) {
+    this.headers[k] = v;
+  }
+  abort() {
+    open--;
+    this.onabort?.();
+  }
+  send(blob: Blob) {
+    requests.push({ method: "PUT", url: this.url, headers: this.headers });
+    open++;
+    most = Math.max(most, open);
+    const name = names.get(this.headers["X-Upload-Id"]) ?? "";
+    held.push({
+      name,
+      release: () => {
+        open--;
+        if (name === "c.txt") {
+          this.status = 400;
+          this.responseText = JSON.stringify({ error: REFUSAL });
+        } else if (name === "busy.txt") {
+          this.status = 429;
+          this.responseText = JSON.stringify({ error: "You have 3 uploads open already", code: "UPLOADS_OPEN" });
+        } else {
+          this.status = 200;
+          this.responseText = JSON.stringify({ size: blob.size });
+        }
+        this.onload?.();
+      },
+    });
+  }
+}
 
 beforeEach(() => {
   open = 0;
   most = 0;
-  releases = [];
+  held = [];
+  jobGate = null;
+  jobAt = null;
+  requests = [];
+  names.clear();
+  jobPolling.everyMs = 0;
   vi.mocked(toast.success).mockClear();
   vi.mocked(toast.error).mockClear();
+  (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = FakeXhr;
   globalThis.ResizeObserver ??= class {
     observe() {}
     unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
+  const uuid = vi.spyOn(crypto, "randomUUID");
+  let n = 0;
+  uuid.mockImplementation(() => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}` as `${string}-${string}-${string}-${string}-${string}`);
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
-      if (init?.method !== "POST") return Response.json([]);
-      open++;
-      most = Math.max(most, open);
-      const name = decodeURIComponent(String(url).split("/").pop()!);
-      return new Promise<Response>((resolve) =>
-        releases.push(() => {
-          open--;
-          resolve(
-            name === "c.txt"
-              ? Response.json({ error: REFUSAL }, { status: 400 })
-              : Response.json({ success: true }, { status: 201 }),
-          );
-        }),
-      );
+      const u = String(url);
+      if (u.startsWith("/api/jobs/")) {
+        await jobGate;
+        if (jobAt !== null) return Response.json({ status: "running", progress: jobAt });
+        return Response.json({ status: "done", result: {} });
+      }
+      if (u.endsWith("/finish")) {
+        requests.push({ method: "POST", url: u, headers: {}, body: String(init?.body) });
+        return Response.json({ jobId: "j" }, { status: 202 });
+      }
+      if (init?.method === "DELETE") {
+        requests.push({ method: "DELETE", url: u, headers: {} });
+        return new Response(null, { status: 204 });
+      }
+      return Response.json([]);
     }),
   );
 });
 
 afterEach(() => {
+  jobPolling.everyMs = everyMs;
+  vi.restoreAllMocks();
+  delete (globalThis as unknown as { XMLHttpRequest?: unknown }).XMLHttpRequest;
   cleanup();
   vi.unstubAllGlobals();
 });
 
+// State updates the release causes belong inside act.
+const letGo = (h: Held) => act(async () => h.release());
+
+const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+async function chooseFiles(container: HTMLElement, files: File[]) {
+  const input = await waitFor(() => {
+    const found = container.querySelector('input[type="file"]');
+    expect(found).toBeTruthy();
+    return found as HTMLInputElement;
+  });
+  // Upload ids are handed out in the order the files start.
+  files.forEach((f, i) => names.set(idOf(i + 1), f.name));
+  fireEvent.change(input, { target: { files } });
+}
+
 describe("files chosen to upload", () => {
   it("go up two at a time, and one that fails says what the panel answered", async () => {
     const { container } = render(<ServerFilesTab serverId="s1" />);
-    const input = await waitFor(() => {
-      const found = container.querySelector('input[type="file"]');
-      expect(found).toBeTruthy();
-      return found as HTMLInputElement;
-    });
     const files = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"].map((name) => new File(["x"], name));
-    fireEvent.change(input, { target: { files } });
+    await chooseFiles(container, files);
 
     for (let released = 0; released < files.length; released++) {
-      await waitFor(() => expect(releases.length).toBeGreaterThan(released));
+      await waitFor(() => expect(held.length).toBeGreaterThan(released));
       // Nothing more than two waits for the panel at once.
       await new Promise((res) => setTimeout(res, 10));
       expect(open).toBeLessThanOrEqual(2);
-      releases[released]();
+      await letGo(held[released]);
     }
     expect(most).toBe(2);
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
@@ -83,20 +166,88 @@ describe("files chosen to upload", () => {
     expect(said).toContain("c.txt");
     expect(said).toContain(REFUSAL);
     // The others went up all the same.
-    expect(releases).toHaveLength(5);
+    expect(held).toHaveLength(5);
+  });
+
+  it("sends each file in pieces, then finishes it into its path", async () => {
+    const { container } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, [new File(["x"], "a.txt")]);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await letGo(held[0]);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
+    expect(requests.map((r) => [r.method, r.url, r.body])).toEqual([
+      ["PUT", `/api/servers/s1/uploads/${idOf(1)}`, undefined],
+      ["POST", `/api/servers/s1/uploads/${idOf(1)}/finish`, JSON.stringify({ path: "a.txt" })],
+    ]);
+    expect(requests[0].headers).toMatchObject({ "X-Upload-Purpose": "file", "X-Upload-Size": "1" });
   });
 
   it("says when all went up", async () => {
     const { container } = render(<ServerFilesTab serverId="s1" />);
-    const input = await waitFor(() => {
-      const found = container.querySelector('input[type="file"]');
-      expect(found).toBeTruthy();
-      return found as HTMLInputElement;
-    });
-    fireEvent.change(input, { target: { files: [new File(["x"], "a.txt"), new File(["y"], "b.txt")] } });
-    await waitFor(() => expect(releases).toHaveLength(2));
-    releases.forEach((release) => release());
+    await chooseFiles(container, [new File(["x"], "a.txt"), new File(["y"], "b.txt")]);
+    await waitFor(() => expect(held).toHaveLength(2));
+    for (const h of held) await letGo(h);
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("2 files uploaded"));
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("shows each file's progress and cancels one", async () => {
+    const { container, getByText, getAllByLabelText, queryByText } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, [new File(["x"], "a.txt"), new File(["y"], "b.txt")]);
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(getByText("a.txt: 0%")).toBeTruthy();
+    expect(getByText("b.txt: 0%")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(getAllByLabelText(/^Cancel upload/)[0]);
+    });
+    await waitFor(() => expect(queryByText("a.txt: 0%")).toBeNull());
+    expect(requests).toContainEqual(expect.objectContaining({ method: "DELETE", url: `/api/servers/s1/uploads/${idOf(1)}` }));
+    // The other goes on.
+    expect(getByText("b.txt: 0%")).toBeTruthy();
+    await letGo(held[1]);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
+    // A cancel the user asked for is not an error.
+    expect(toast.error).not.toHaveBeenCalled();
+    await waitFor(() => expect(queryByText("b.txt: 0%")).toBeNull());
+  });
+
+  it("offers no cancel once the panel is finishing the file", async () => {
+    let open!: () => void;
+    jobGate = new Promise<void>((resolve) => (open = resolve));
+    const { container, getByText, queryByLabelText } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, [new File(["x"], "a.txt")]);
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(queryByLabelText("Cancel upload: a.txt")).toBeTruthy();
+    await letGo(held[0]);
+    await waitFor(() => expect(getByText("a.txt: finishing… 0%")).toBeTruthy());
+    expect(queryByLabelText("Cancel upload: a.txt")).toBeNull();
+    await act(async () => open());
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
+  });
+
+  it("shows how far the panel is with putting the file in place", async () => {
+    jobAt = 40;
+    const { container, getByText } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, [new File(["x"], "a.txt")]);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await letGo(held[0]);
+    await waitFor(() => expect(getByText("a.txt: finishing… 40%")).toBeTruthy());
+    const bar = getByText("a.txt: finishing… 40%").closest("li")!.querySelector(".bg-primary") as HTMLElement;
+    expect(bar.style.width).toBe("40%");
+    jobAt = null;
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
+  });
+
+  it("says in the user's words that too many uploads are open, and lets go of the upload", async () => {
+    const { container } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, [new File(["x"], "busy.txt")]);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await letGo(held[0]);
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    const said = vi.mocked(toast.error).mock.calls[0][0] as string;
+    expect(said).toContain("busy.txt");
+    expect(said).toContain("You already have 3 uploads open. Wait until one has finished.");
+    expect(requests).toContainEqual(expect.objectContaining({ method: "DELETE", url: `/api/servers/s1/uploads/${idOf(1)}` }));
   });
 });

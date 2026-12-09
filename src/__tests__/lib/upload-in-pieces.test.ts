@@ -187,6 +187,13 @@ describe("sendInPieces", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("says the panel's code for a refused piece", async () => {
+    script = [{ status: 429, body: { error: "You have 3 uploads open already", code: "UPLOADS_OPEN" } }];
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toMatchObject({ kind: "refused", status: 429, code: "UPLOADS_OPEN" });
+    expect(sent).toHaveLength(1);
+  });
+
   it("stops when cancelled and sends nothing more", async () => {
     const ctrl = new AbortController();
     script = [{ status: 200 }];
@@ -224,5 +231,11 @@ describe("uploadErrorText", () => {
     expect(uploadErrorText(new UploadError("cancelled"), t, "fb")).toBe("T:uploads.cancelled");
     expect(uploadErrorText(new UploadError("refused", "Too big", 413), t, "fb")).toBe("Too big");
     expect(uploadErrorText(new Error("boom"), t, "fb")).toBe("fb");
+  });
+
+  it("says in the user's language that too many uploads are open", () => {
+    const tooMany = new UploadError("refused", "You have 3 uploads open already", 429, "UPLOADS_OPEN");
+    expect(uploadErrorText(tooMany, t, "fb")).toBe("T:uploads.tooMany");
+    expect(uploadErrorText(new UploadError("refused", "Something else", 429), t, "fb")).toBe("Something else");
   });
 });

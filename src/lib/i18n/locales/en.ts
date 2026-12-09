@@ -1463,6 +1463,9 @@ export const en = {
       notAllShown: "Not all entries are shown",
       downloadFailed: "The download could not start",
       uploadFailedMore: "({count} more failed)",
+      uploadProgress: "{name}: {percent}%",
+      uploadCancel: "Cancel upload",
+      uploadFinishing: "{name}: finishing… {percent}%",
       loadingProperties: "Loading properties…",
     },
     access: {
@@ -2094,7 +2097,7 @@ export const en = {
   uploads: {
     gaveUp: "The upload could not be completed. Check your connection and try again.",
     cancelled: "The upload was cancelled.",
-    progress: "{name}: {percent}%",
+    tooMany: "You already have 3 uploads open. Wait until one has finished.",
   },
 } as const;
 

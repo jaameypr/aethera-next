@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useTransition, useMemo } from "react";
+import { useState, useEffect, useTransition, useMemo, useRef } from "react";
 import { useLocale } from "@/context/locale-context";
 import { toast } from "sonner";
 import {
@@ -25,6 +25,8 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
+import { uploadToServer } from "@/lib/utils/server-upload";
+import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -50,6 +52,14 @@ interface FileTreeNode {
   children?: FileTreeNode[];
   /** A folder not all of whose entries are listed. */
   truncated?: boolean;
+}
+
+/** A file on its way up: how far it is, and whether the panel is handing it over (then how far that is). */
+interface UploadRow {
+  key: number;
+  name: string;
+  percent: number;
+  finishing: boolean;
 }
 
 type PendingAction =
@@ -129,6 +139,9 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [search, setSearch] = useState("");
+  const [uploads, setUploads] = useState<UploadRow[]>([]);
+  const uploadControllers = useRef(new Map<number, AbortController>());
+  const nextUploadKey = useRef(0);
 
   /** Flat list of all nodes, used for search results */
   const flatNodes = useMemo(() => {
@@ -303,38 +316,49 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
     const fileArray = Array.from(files);
     const count = fileArray.length;
     const failures: { name: string; error: string }[] = [];
+    let cancelled = 0;
     // A few at a time: on a node, each upload takes one of a few transfer slots.
     let next = 0;
     async function uploadNext(): Promise<void> {
       while (next < fileArray.length) {
         const file = fileArray[next++];
         const uploadPath = targetPath ? `${targetPath}/${file.name}` : file.name;
-        const formData = new FormData();
-        formData.append("file", file);
+        const key = nextUploadKey.current++;
+        const controller = new AbortController();
+        uploadControllers.current.set(key, controller);
+        const update = (change: Partial<UploadRow>) =>
+          setUploads((rows) => rows.map((r) => (r.key === key ? { ...r, ...change } : r)));
+        setUploads((rows) => [...rows, { key, name: file.name, percent: 0, finishing: false }]);
         try {
-          const res = await fetch(`/api/servers/${serverId}/files/${encodePath(uploadPath)}`, {
-            method: "POST",
-            body: formData,
+          await uploadToServer(serverId, file, "file", { path: uploadPath }, {
+            signal: controller.signal,
+            onProgress: (p) => update({ percent: p.percent }),
+            onJobAccepted: () => update({ finishing: true, percent: 0 }),
+            onFinishing: (job) => update({ percent: Math.round(job.progress ?? 0) }),
           });
-          if (!res.ok) {
-            const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-            failures.push({ name: file.name, error: typeof body?.error === "string" ? body.error : res.statusText });
-          }
         } catch (err) {
-          failures.push({ name: file.name, error: err instanceof Error ? err.message : String(err) });
+          // A cancel is the user's own doing: nothing to report.
+          if (err instanceof UploadError && err.kind === "cancelled") cancelled++;
+          else failures.push({ name: file.name, error: uploadErrorText(err, t, err instanceof Error ? err.message : String(err)) });
+        } finally {
+          uploadControllers.current.delete(key);
+          setUploads((rows) => rows.filter((r) => r.key !== key));
         }
       }
     }
     await Promise.all(Array.from({ length: Math.min(UPLOADS_AT_ONCE, count) }, uploadNext));
 
+    const uploaded = count - failures.length - cancelled;
     if (failures.length === 0) {
-      toast.success(count === 1 ? t("servers.files.uploaded") : t("servers.files.uploadedCount", { count }));
+      if (uploaded > 0) {
+        toast.success(uploaded === 1 ? t("servers.files.uploaded") : t("servers.files.uploadedCount", { count: uploaded }));
+      }
     } else {
       const [first] = failures;
       const more = failures.length > 1 ? ` ${t("servers.files.uploadFailedMore", { count: failures.length - 1 })}` : "";
       toast.error(`${t("servers.files.uploadFailedWith", { name: first.name, error: first.error })}${more}`);
     }
-    if (failures.length < count) fetchTree();
+    if (uploaded > 0) fetchTree();
   }
 
   function handleUploadInput(
@@ -458,6 +482,37 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
             </Button>
           </label>
         </div>
+
+        {uploads.length > 0 && (
+          <ul className="space-y-1 border-b border-border px-2 py-1.5">
+            {uploads.map((u) => (
+              <li key={u.key} className="space-y-1">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="min-w-0 flex-1 truncate">
+                    {u.finishing
+                      ? t("servers.files.uploadFinishing", { name: u.name, percent: u.percent })
+                      : t("servers.files.uploadProgress", { name: u.name, percent: u.percent })}
+                  </span>
+                  {/* Once the panel hands the file over, it cannot be taken back. */}
+                  {!u.finishing && (
+                    <button
+                      type="button"
+                      aria-label={`${t("servers.files.uploadCancel")}: ${u.name}`}
+                      title={t("servers.files.uploadCancel")}
+                      onClick={() => uploadControllers.current.get(u.key)?.abort()}
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="h-1 overflow-hidden rounded bg-muted">
+                  <div className="h-full bg-primary" style={{ width: `${u.percent}%` }} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
 
         {/* Search bar */}
         <div className="border-b border-border px-2 py-1.5">

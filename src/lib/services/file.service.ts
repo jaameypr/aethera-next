@@ -120,6 +120,19 @@ export async function uploadFile(
   });
 }
 
+/** The same for a file that arrives as a stream: it is never held whole. */
+export async function uploadFileStream(
+  serverId: string,
+  filepath: string,
+  stream: ReadableStream<Uint8Array>,
+  userId: string,
+): Promise<void> {
+  await whileWriting(serverId, async () => {
+    const { host, ref } = await filesOf(serverId);
+    await host.files.uploadStream(ref, filepath, stream, { userId });
+  });
+}
+
 export async function moveFile(
   serverId: string,
   fromPath: string,
