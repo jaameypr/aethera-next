@@ -32,6 +32,8 @@ let requests: { method: string; url: string; headers: Record<string, string>; bo
 const names = new Map<string, string>();
 const everyMs = jobPolling.everyMs;
 let jobGate: Promise<void> | null = null;
+/** While set, the job that puts a file in place says it runs, this far. */
+let jobAt: number | null = null;
 
 class FakeXhr {
   timeout = 0;
@@ -84,6 +86,7 @@ beforeEach(() => {
   most = 0;
   held = [];
   jobGate = null;
+  jobAt = null;
   requests = [];
   names.clear();
   jobPolling.everyMs = 0;
@@ -104,6 +107,7 @@ beforeEach(() => {
       const u = String(url);
       if (u.startsWith("/api/jobs/")) {
         await jobGate;
+        if (jobAt !== null) return Response.json({ status: "running", progress: jobAt });
         return Response.json({ status: "done", result: {} });
       }
       if (u.endsWith("/finish")) {
@@ -216,9 +220,22 @@ describe("files chosen to upload", () => {
     await waitFor(() => expect(held).toHaveLength(1));
     expect(queryByLabelText("Cancel upload: a.txt")).toBeTruthy();
     await letGo(held[0]);
-    await waitFor(() => expect(getByText("a.txt: finishing…")).toBeTruthy());
+    await waitFor(() => expect(getByText("a.txt: finishing… 0%")).toBeTruthy());
     expect(queryByLabelText("Cancel upload: a.txt")).toBeNull();
     await act(async () => open());
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
+  });
+
+  it("shows how far the panel is with putting the file in place", async () => {
+    jobAt = 40;
+    const { container, getByText } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, [new File(["x"], "a.txt")]);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await letGo(held[0]);
+    await waitFor(() => expect(getByText("a.txt: finishing… 40%")).toBeTruthy());
+    const bar = getByText("a.txt: finishing… 40%").closest("li")!.querySelector(".bg-primary") as HTMLElement;
+    expect(bar.style.width).toBe("40%");
+    jobAt = null;
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
   });
 

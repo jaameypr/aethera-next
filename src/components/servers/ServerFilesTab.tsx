@@ -54,7 +54,7 @@ interface FileTreeNode {
   truncated?: boolean;
 }
 
-/** A file on its way up: how far it is, and whether the panel is handing it over. */
+/** A file on its way up: how far it is, and whether the panel is handing it over (then how far that is). */
 interface UploadRow {
   key: number;
   name: string;
@@ -333,7 +333,8 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
           await uploadToServer(serverId, file, "file", { path: uploadPath }, {
             signal: controller.signal,
             onProgress: (p) => update({ percent: p.percent }),
-            onJobAccepted: () => update({ finishing: true }),
+            onJobAccepted: () => update({ finishing: true, percent: 0 }),
+            onFinishing: (job) => update({ percent: Math.round(job.progress ?? 0) }),
           });
         } catch (err) {
           // A cancel is the user's own doing: nothing to report.
@@ -489,7 +490,7 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
                 <div className="flex items-center gap-2 text-xs">
                   <span className="min-w-0 flex-1 truncate">
                     {u.finishing
-                      ? t("servers.files.uploadFinishing", { name: u.name })
+                      ? t("servers.files.uploadFinishing", { name: u.name, percent: u.percent })
                       : t("servers.files.uploadProgress", { name: u.name, percent: u.percent })}
                   </span>
                   {/* Once the panel hands the file over, it cannot be taken back. */}

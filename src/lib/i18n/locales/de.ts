@@ -1474,7 +1474,7 @@ export const de = {
       uploadFailedMore: "({count} weitere fehlgeschlagen)",
       uploadProgress: "{name}: {percent} %",
       uploadCancel: "Upload abbrechen",
-      uploadFinishing: "{name}: wird abgeschlossen…",
+      uploadFinishing: "{name}: wird abgeschlossen… {percent} %",
       loadingProperties: "Lade Eigenschaften…",
     },
     access: {
