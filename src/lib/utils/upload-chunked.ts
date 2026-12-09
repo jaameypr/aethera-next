@@ -198,6 +198,7 @@ export function uploadErrorText(
   if (err instanceof UploadError) {
     if (err.kind === "gaveUp") return t("uploads.gaveUp");
     if (err.kind === "cancelled") return t("uploads.cancelled");
+    if (err.status === 429 && err.code === "UPLOADS_OPEN") return t("uploads.tooMany");
     return err.message;
   }
   return fallback;

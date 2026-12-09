@@ -2108,5 +2108,6 @@ export const de = {
   uploads: {
     gaveUp: "Der Upload konnte nicht abgeschlossen werden. Prüfe deine Verbindung und versuche es erneut.",
     cancelled: "Der Upload wurde abgebrochen.",
+    tooMany: "Du hast schon 3 Uploads offen. Warte, bis einer fertig ist.",
   },
 } satisfies TranslationDict;

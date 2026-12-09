@@ -2097,6 +2097,7 @@ export const en = {
   uploads: {
     gaveUp: "The upload could not be completed. Check your connection and try again.",
     cancelled: "The upload was cancelled.",
+    tooMany: "You already have 3 uploads open. Wait until one has finished.",
   },
 } as const;
 

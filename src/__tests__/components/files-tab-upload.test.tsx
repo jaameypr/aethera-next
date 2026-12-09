@@ -66,6 +66,9 @@ class FakeXhr {
         if (name === "c.txt") {
           this.status = 400;
           this.responseText = JSON.stringify({ error: REFUSAL });
+        } else if (name === "busy.txt") {
+          this.status = 429;
+          this.responseText = JSON.stringify({ error: "You have 3 uploads open already", code: "UPLOADS_OPEN" });
         } else {
           this.status = 200;
           this.responseText = JSON.stringify({ size: blob.size });
@@ -217,5 +220,17 @@ describe("files chosen to upload", () => {
     expect(queryByLabelText("Cancel upload: a.txt")).toBeNull();
     await act(async () => open());
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
+  });
+
+  it("says in the user's words that too many uploads are open, and lets go of the upload", async () => {
+    const { container } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, [new File(["x"], "busy.txt")]);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await letGo(held[0]);
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    const said = vi.mocked(toast.error).mock.calls[0][0] as string;
+    expect(said).toContain("busy.txt");
+    expect(said).toContain("You already have 3 uploads open. Wait until one has finished.");
+    expect(requests).toContainEqual(expect.objectContaining({ method: "DELETE", url: `/api/servers/s1/uploads/${idOf(1)}` }));
   });
 });
