@@ -1222,6 +1222,15 @@ describe("a world zip in pieces", () => {
     const restore = await AsyncJobModel.findById(restoreJobId).lean();
     expect(restore!.payload).toMatchObject({ uploadId: id, serverId: serverA, components: ["world"], actorId: ALICE });
     expect(restore!.payload).not.toHaveProperty("backupId");
+    // The restore is in the project's log, as the user's, as a world uploaded.
+    const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+    const logged = await ProjectLogModel.find({ action: "BACKUP_RESTORED", "details.uploadId": id }).lean();
+    expect(logged).toHaveLength(1);
+    expect(String(logged[0].actor)).toBe(ALICE);
+    expect(logged[0]).toMatchObject({
+      projectKey: "proj",
+      details: { serverId: serverA, components: ["world"], uploadId: id, source: "world uploaded" },
+    });
     // The upload is gone: another finish finds none.
     expect((await finish(ALICE, serverA, id, {})).status).toBe(404);
   });
@@ -1265,6 +1274,45 @@ describe("a world zip in pieces", () => {
     } finally {
       fileTreeBudget.entries = before;
     }
+  });
+
+  it("refuses a world for a server whose folder holds too many entries at its top to tell whether it has a world", async () => {
+    const UNKNOWN = "The server's folder holds too many entries to tell whether it has a world";
+    for (const folder of ["aaa", "bbb"]) {
+      await mkdir(path.join(folderA, folder), { recursive: true });
+      await writeFile(path.join(folderA, folder, "f.txt"), "x");
+    }
+    const { fileTreeBudget } = await import("@/host/local/files");
+    const before = fileTreeBudget.entries;
+    // The tree holds one of the two top folders, and nothing of what is in it.
+    fileTreeBudget.entries = 1;
+    try {
+      const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: UNKNOWN });
+    } finally {
+      fileTreeBudget.entries = before;
+    }
+
+    // A host whose tree is as long as a tree may be: its top may be cut.
+    const { FILE_TREE_MAX_ENTRIES } = await import("@/host/limits");
+    const { getLocalHost } = await import("@/lib/hosts");
+    vi.spyOn(getLocalHost().files, "tree").mockResolvedValue(
+      Array.from({ length: FILE_TREE_MAX_ENTRIES }, (_, i) => ({
+        name: `f${i}`,
+        path: `f${i}`,
+        isDirectory: false,
+        size: 0,
+        modifiedAt: 0,
+      })),
+    );
+    const long = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld);
+    expect(long.status).toBe(400);
+    expect(await long.json()).toMatchObject({ error: UNKNOWN });
+    vi.restoreAllMocks();
+
+    // Read whole, the same folder holds no world.
+    expect((await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld)).status).toBe(200);
   });
 
   it("refuses at the finish a world for a server that got one since, removes the upload and leaves the world as it is", async () => {
@@ -1479,7 +1527,7 @@ describe("a world zip in pieces", () => {
     const { id, level, region } = await stagedWorld();
     const before = process.env.NODE_OPTIONS;
     // The worker this finish starts cannot write the converted world.
-    process.env.NODE_OPTIONS = `--require ${FULL_DISK}`;
+    process.env.NODE_OPTIONS = preload(FULL_DISK);
     const failed = await (async () => {
       try {
         return await ended(ALICE, await startFinish(ALICE, serverA, id, {}));

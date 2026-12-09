@@ -244,19 +244,22 @@ async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:imp
   };
 }
 
+/** Inflate's codes that are about the zip's bytes: anything else of inflate's is the system's. */
+const ZIP_FAULTS = new Set(["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"]);
+
 /**
  * What a world's conversion failed with. A failure of the disk or the system
- * carries a code (a full disk, an I/O error, a file that cannot be opened) and
- * is said as it is: another try may pass. Anything else is the zip's own, and
- * another try with it fails the same way (JobInputError): a refusal of what it
- * holds in its own words, and what the zip reader or inflate says of a zip
- * they cannot read after plain words of what it means.
+ * carries a code (a full disk, an I/O error, a file that cannot be opened,
+ * inflate out of memory) or is a RangeError without one (memory that cannot
+ * be had), and is said as it is: another try may pass. Anything else is the
+ * zip's own, and another try with it fails the same way (JobInputError): a
+ * refusal of what it holds in its own words, and what the zip reader or
+ * inflate says of a zip they cannot read after plain words of what it means.
  */
 function conversionFailure(err: unknown): unknown {
-  const code = (err as { code?: unknown } | null)?.code;
-  // Inflate's codes (Z_DATA_ERROR, …) are about the zip's bytes.
   if (err instanceof ZipRefused) return new JobInputError(err.message, err.code);
-  if (typeof code === "string" && !code.startsWith("Z_")) return err;
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string" ? !ZIP_FAULTS.has(code) : err instanceof RangeError) return err;
   const said = err instanceof Error ? err.message : String(err);
   return new JobInputError(`${WORLD_ZIP_UNREADABLE} (${said})`);
 }
@@ -282,7 +285,10 @@ async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "worl
   if (!(await isThere(uploads, "folder")) || !(await isThere(staged, "file"))) {
     throw new Error(NOT_AN_UPLOAD);
   }
-  await mkdir(restores, { recursive: true });
+  await mkdir(restores, { recursive: true }).catch(async (err: unknown) => {
+    // Something else in its place (a link, maybe to nowhere) is refused below.
+    if (!(await lstat(restores).then(() => true, () => false))) throw err;
+  });
   const taken = await lstat(into).then(
     () => true,
     (err: { code?: string }) => err.code !== "ENOENT",

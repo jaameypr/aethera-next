@@ -841,6 +841,35 @@ describe("the worker converting a world zip", () => {
     expect(await inRestores()).toEqual(before);
   });
 
+  it.each([
+    ["runs out of memory (Z_MEM_ERROR)", "memory", "Cannot allocate memory"],
+    ["cannot make a buffer (a RangeError without a code)", "range", "Array buffer allocation failed"],
+  ])("says it as it is, not as the zip's fault, when inflate %s", async (_what, how, message) => {
+    const staged = await stageZip((a) => {
+      a.append("level", { name: "world/level.dat" });
+      a.append("region ".repeat(100), { name: "world/region/r.0.0.mca" });
+    });
+    const before = await inRestores();
+    const was = process.env.AETHERA_TEST_INFLATE_FAILS;
+    process.env.AETHERA_TEST_INFLATE_FAILS = how;
+
+    let run: WorkerRun;
+    try {
+      run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } }, false, [
+        "--require",
+        path.resolve(__dirname, "fixtures/inflate-fails.cjs"),
+      ]);
+    } finally {
+      if (was === undefined) delete process.env.AETHERA_TEST_INFLATE_FAILS;
+      else process.env.AETHERA_TEST_INFLATE_FAILS = was;
+    }
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe(message);
+    expect(run.lines.at(-1)).not.toHaveProperty("input");
+    expect(await inRestores()).toEqual(before);
+  });
+
   it("never puts a link or an entry that leads out into the world", async () => {
     const outside = path.join(root, `outside-${++counter}.txt`);
     await writeFile(outside, "outside");
@@ -1003,6 +1032,23 @@ describe("the worker converting a world zip", () => {
     expect(run.code).toBe(1);
     expect(run.error).toBe("Not an upload to convert");
     expect(await readdir(elsewhere)).toEqual([]);
+  });
+
+  it("refuses when the restore copies' folder is a link that leads nowhere, and makes nothing there", async () => {
+    const staged = await stageZip((a) => a.append("level", { name: "level.dat" }));
+    const nowhere = path.join(root, `nowhere-${++counter}`);
+    const backup = path.join(root, `backup-${counter}`);
+    await mkdir(backup, { recursive: true });
+    await symlink(nowhere, path.join(backup, "restores"), "dir");
+
+    const run = await runWorker({
+      dirs: { data: dataDir, backup },
+      job: { type: "world:convert", staged, into: into() },
+    });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not an upload to convert");
+    expect(await exists(nowhere)).toBe(false);
   });
 
   it("refuses a place that is taken, and writes nothing through a link there", async () => {

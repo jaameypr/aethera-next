@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -138,6 +138,24 @@ describe("limits on converting a zip", () => {
       /^The uploaded file is not a backup archive that can be read \(The zip unpacks to more than 1000/,
     );
     expect(await readdir(importDir)).toEqual([]);
+  });
+
+  it("leaves the converted file of another import that has the same name", async () => {
+    const zip = await writeZip((a) => a.append("level", { name: "world/level.dat" }));
+    const importDir = path.join(root, "imports-clash");
+    await mkdir(importDir, { recursive: true });
+    // Two imports of the same name in the same millisecond.
+    const now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const other = path.join(importDir, `${now}-x.tar.gz.part`);
+    await writeFile(other, "another import's");
+
+    try {
+      await expect(importStagedArchive(importDir, zip, "x.zip")).rejects.toThrow(/EEXIST/);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(await readFile(other, "utf-8")).toBe("another import's");
   });
 
   it("fails the conversion, and leaves no output, when the rename callback throws", async () => {

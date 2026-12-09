@@ -327,6 +327,29 @@ async function recordResult(jobId: string, type: AsyncJobType, result: BackupJob
     message: "Done",
     result: jobResult,
   });
+  if (result.type === "backup:restore" && typeof meta.uploadId === "string") await logWorldRestored(jobId, meta);
+}
+
+/**
+ * A world that was uploaded and restored into its server goes into the
+ * project's log, as the restore of a backup does: who, which server, and that
+ * it was a world uploaded. A log that cannot be written does not undo the
+ * restore.
+ */
+async function logWorldRestored(jobId: string, meta: Record<string, unknown>): Promise<void> {
+  try {
+    const serverId = String(meta.serverId);
+    const server = await ServerModel.findById(serverId).select("projectKey").lean();
+    if (!server) return;
+    await logAction(server.projectKey, "BACKUP_RESTORED", String(meta.actorId), {
+      serverId,
+      components: meta.components,
+      uploadId: meta.uploadId,
+      source: "world uploaded",
+    });
+  } catch (err) {
+    console.warn(`[backup-runner] Could not log the world restored by job ${jobId}:`, messageOf(err));
+  }
 }
 
 function sizeOf(value: unknown): number {

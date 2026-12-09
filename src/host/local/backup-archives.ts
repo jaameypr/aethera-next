@@ -808,7 +808,9 @@ export interface WorldConversion {
  * before anything is written. `room` is asked, then, whether the archive's
  * disk has room for the bytes the archive may take (the world, and a header
  * for each of its entries); it throws when not. The archive may not grow past
- * them.
+ * them. The zip is read again for the conversion: one that holds no longer
+ * the level.dat it was laid out by fails with NO_WORLD_IN_ZIP too, and what
+ * was written is removed.
  */
 export async function convertWorldZip(
   zipPath: string,
@@ -819,7 +821,7 @@ export async function convertWorldZip(
   // Only the one level.dat is kept from the first pass, not every name.
   const level = await findLevelDat(zipPath);
   const layout = worldLayout(level === null ? [] : [level]);
-  if (!layout) throw new ZipRefused(NO_WORLD_IN_ZIP, "NO_WORLD");
+  if (!layout || level === null) throw new ZipRefused(NO_WORLD_IN_ZIP, "NO_WORLD");
   progress?.onPhase?.("zip");
   let unpacked = 0;
   const names = await convertZipToTarGz(zipPath, tarGzPath, progress, layout, async (world) => {
@@ -829,6 +831,12 @@ export async function convertWorldZip(
     await room?.(bytes);
     return bytes;
   });
+  // The zip was read again: the level.dat it was laid out by must be in the world.
+  const levelInWorld = layout(level);
+  if (levelInWorld === null || !names.includes(levelInWorld)) {
+    await rm(tarGzPath, { force: true });
+    throw new ZipRefused(NO_WORLD_IN_ZIP, "NO_WORLD");
+  }
   return { names, unpacked };
 }
 
@@ -885,7 +893,8 @@ export async function importStagedArchive(
       );
     }
   } catch (err) {
-    await rm(converted, { force: true });
+    // The conversion removed what it wrote; a file of this name it did not
+    // make (another import's, of the same name in the same millisecond) stays.
     await rm(staged, { force: true });
     throw new Error(
       "The uploaded file is not a backup archive that can be read " + `(${messageOf(err)})`,

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -7,6 +7,7 @@ import { createGunzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import archiver from "archiver";
+import yauzl from "yauzl";
 import { convertWorldZip, worldLayout } from "../../host/local/backup-archives";
 
 // A world zip is laid out as the server's world folders: the world is found
@@ -155,6 +156,18 @@ describe("the world layout of a zip", () => {
       "world/r": null,
       "a-save/level.dat": "world/level.dat",
       "a-save/r": "world/r",
+    });
+  });
+
+  it("takes a level.dat at the root over a world/ beside it: the root is the save, world/ a folder in it", () => {
+    expect(
+      mapped(["level.dat", "region/r.0.0.mca", "world/level.dat", "world/region/r.0.0.mca", "__MACOSX/._level.dat"]),
+    ).toEqual({
+      "level.dat": "world/level.dat",
+      "region/r.0.0.mca": "world/region/r.0.0.mca",
+      "world/level.dat": "world/world/level.dat",
+      "world/region/r.0.0.mca": "world/world/region/r.0.0.mca",
+      "__MACOSX/._level.dat": null,
     });
   });
 
@@ -404,6 +417,31 @@ describe("converting a world zip", () => {
       message: NO_WORLD,
       code: "NO_WORLD",
     });
+  });
+
+  it("fails, and leaves nothing behind, when the zip read again holds no longer the level.dat it was laid out by", async () => {
+    const zip = await writeZip((a) => {
+      a.append("level", { name: "save/level.dat" });
+      a.append("region", { name: "save/region/r.0.0.mca" });
+    });
+    const changed = await writeZip((a) => {
+      a.append("level", { name: "save/level.dat_old" });
+      a.append("region", { name: "save/region/r.0.0.mca" });
+    });
+    // The first read finds the level.dat; every read after it finds the other zip.
+    const open = yauzl.open.bind(yauzl);
+    let reads = 0;
+    vi.spyOn(yauzl, "open").mockImplementation(((file: string, options: yauzl.Options, callback: never) =>
+      open(reads++ === 0 ? file : changed, options, callback)) as typeof yauzl.open);
+    const out = path.join(root, "changed.tar.gz");
+
+    try {
+      await expect(convertWorldZip(zip, out)).rejects.toThrow(NO_WORLD);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(reads).toBeGreaterThan(1);
+    expect(await exists(out)).toBe(false);
   });
 
   it("removes what it wrote when the conversion fails part way", async () => {

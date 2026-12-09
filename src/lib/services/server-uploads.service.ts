@@ -1,9 +1,9 @@
 import "server-only";
 
 import { isHostError, JobInputError } from "@/host/errors";
-import { receiveMargin, uploadMaxBytes } from "@/host/limits";
+import { FILE_TREE_MAX_ENTRIES, receiveMargin, uploadMaxBytes } from "@/host/limits";
 import { restoreCopyLocation } from "@/host/paths";
-import type { BackupJobResult, BackupProgress, OpenUploadLimits } from "@/host/types";
+import type { BackupJobResult, BackupProgress, FileNode, OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
@@ -90,6 +90,7 @@ const TOO_LARGE_CODE = "ADDON_TOO_LARGE";
 
 export const HAS_WORLD_TEXT = "The server already has a world; a world is only put into a server that has none";
 const HAS_WORLD = "SERVER_HAS_WORLD";
+export const WORLD_UNKNOWN_TEXT = "The server's folder holds too many entries to tell whether it has a world";
 /** The folders a server's world is in. */
 const WORLD_FOLDERS: readonly string[] = ["world", "world_nether", "world_the_end"];
 /** How much of a world's job its conversion is: the rest is the restore's start. */
@@ -279,29 +280,47 @@ function checkAddon(
 }
 
 /**
+ * Whether the top of a file tree may not have been read whole, so a world
+ * folder may be missing from it: a tree as long as a tree may be, or one
+ * whose budget ran out at its top, so that not one of its folders was read
+ * (each is marked as cut, with nothing listed in it).
+ */
+function topMayBeCut(top: FileNode[]): boolean {
+  if (top.length >= FILE_TREE_MAX_ENTRIES) return true;
+  const folders = top.filter((node) => node.isDirectory);
+  return folders.length > 0 && folders.every((node) => node.truncated === true && (node.children?.length ?? 0) === 0);
+}
+
+/**
  * Whether the server's folder holds a world: a top folder of a world's that
  * is a file, holds anything, or was not read whole. Names are compared
- * without case: on some file systems `World` is the folder `world`.
+ * without case: on some file systems `World` is the folder `world`. Null
+ * when the tree's top may have been cut: then it cannot be told.
  */
-async function hasWorld(server: IServer): Promise<boolean> {
+async function hasWorld(server: IServer): Promise<boolean | null> {
   const top = await hostFor(server).files.tree(serverRef(server));
-  return top.some(
+  const world = top.some(
     (node) =>
       WORLD_FOLDERS.includes(node.name.toLowerCase()) &&
       (!node.isDirectory || (node.children?.length ?? 0) > 0 || node.truncated === true),
   );
+  if (world) return true;
+  return topMayBeCut(top) ? null : false;
 }
 
 /**
  * A world is put only into a server that is stopped, not moving, on a host
- * that can be reached, and that has no world yet. `refused` makes what a
- * refusal no later try mends is thrown as; the others may pass.
+ * that can be reached, and that has no world yet (one that cannot be told is
+ * refused too). `refused` makes what a refusal no later try mends is thrown
+ * as; the others may pass.
  */
-async function checkWorldServer(server: IServer, refused: (text: string, code: string) => Error): Promise<void> {
+async function checkWorldServer(server: IServer, refused: (text: string, code?: string) => Error): Promise<void> {
   assertNotMoving(server);
   if (server.status !== "stopped") throw refused(NOT_STOPPED_TEXT, NOT_STOPPED);
   assertHostReachable(server);
-  if (await hasWorld(server)) throw refused(HAS_WORLD_TEXT, HAS_WORLD);
+  const world = await hasWorld(server);
+  if (world === true) throw refused(HAS_WORLD_TEXT, HAS_WORLD);
+  if (world === null) throw refused(WORLD_UNKNOWN_TEXT);
 }
 
 /**
@@ -601,7 +620,7 @@ async function handOverAddon(
   }
 }
 
-const refusedForGood = (text: string, code: string) => new UploadRefused(text, code);
+const refusedForGood = (text: string, code?: string) => new UploadRefused(text, code);
 
 /**
  * Refuses, for now, a world of `unpacked` bytes that the disk of the server's
