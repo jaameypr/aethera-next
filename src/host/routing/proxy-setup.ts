@@ -1,4 +1,4 @@
-import { isMap, isScalar, parseDocument, type YAMLMap } from "yaml";
+import { isMap, isScalar, parseDocument, Parser, type CST, type YAMLMap } from "yaml";
 import { HostError } from "../errors";
 import { openInside, readTextAtMost, replaceFileInside } from "../local/contained-file";
 import type { ProxyKind } from "../types";
@@ -58,6 +58,33 @@ async function put(serverDir: string, kind: ProxyKind, text: string): Promise<vo
 const PAPER = "config/paper-global.yml";
 const NO_PLACE = `${PAPER} must be a map of settings with proxies a map in it: the host cannot set proxies.proxy-protocol there. ${FIX_IT}`;
 
+/**
+ * The deepest a paper-global.yml may nest (Paper's own: 4). yaml composes a
+ * file by recursion: about a thousand levels run out of stack, and a later
+ * parse can then end the whole process (V8: "RegExpCompiler Allocation
+ * failed"), which a 32 KiB file can easily reach.
+ */
+const PAPER_DEPTH_MAX = 32;
+
+/** Whether the text nests deeper than PAPER_DEPTH_MAX: yaml's token parser and this walk keep their own stacks, so neither recurses. */
+function nestsTooDeep(text: string): boolean {
+  const todo: [CST.Token, number][] = [];
+  for (const token of new Parser().parse(text)) todo.push([token, 0]);
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    const [token, depth] = next;
+    if (depth > PAPER_DEPTH_MAX) return true;
+    if (token.type === "document") {
+      if (token.value) todo.push([token.value, depth]);
+    } else if (token.type === "block-map" || token.type === "block-seq" || token.type === "flow-collection") {
+      for (const item of token.items) {
+        if (item.key) todo.push([item.key, depth + 1]);
+        if (item.value) todo.push([item.value, depth + 1]);
+      }
+    }
+  }
+  return false;
+}
+
 /** How often a map holds the key. */
 function countKey(map: YAMLMap<unknown, unknown>, key: string): number {
   return map.items.filter((pair) => (isScalar(pair.key) ? pair.key.value : pair.key) === key).length;
@@ -65,6 +92,9 @@ function countKey(map: YAMLMap<unknown, unknown>, key: string): number {
 
 function paperWith(existing: string | null, on: boolean): string {
   if (existing === null) return `proxies:\n  proxy-protocol: ${on}\n`;
+  if (nestsTooDeep(existing)) {
+    throw new Error(`${PAPER} is nested more than ${PAPER_DEPTH_MAX} levels deep: the host does not read it. ${FIX_IT}`);
+  }
   // Without yaml's check of each key against every earlier one: in a file of
   // many short keys it takes seconds. Only the two keys the edit touches are
   // counted, below.

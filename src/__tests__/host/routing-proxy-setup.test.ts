@@ -191,6 +191,32 @@ describe("PROXY setup files a tenant made large or broken", () => {
     }
   });
 
+  it.each([
+    ["4096 [", "[".repeat(4096)],
+    ["a full file of [", "[".repeat(CAP)],
+    ["a full file of - ", "- ".repeat(CAP / 2)],
+    ["33 [ under a key", `x: ${"[".repeat(33)}${"]".repeat(33)}\n`],
+  ])("refuses a paper-global.yml nested too deep (%s) before yaml composes it, every time", async (_shape, text) => {
+    await seed("paper", text);
+    // yaml composes by recursion: about a thousand levels run out of stack, and
+    // a later parse could then end the whole process. So this runs it often.
+    for (let round = 0; round < 5; round++) {
+      for (const step of [() => writeProxySetup(server, "paper", ROUTER), () => turnProxyOff(server, "paper")]) {
+        await expect(step()).rejects.toMatchObject({
+          message:
+            "config/paper-global.yml is nested more than 32 levels deep: the host does not read it. Fix or delete the file, then start the server again.",
+        });
+      }
+    }
+    expect(await read("paper")).toBe(text);
+  });
+
+  it("edits a paper-global.yml nested 32 levels deep", async () => {
+    await seed("paper", `x: ${"[".repeat(32)}${"]".repeat(32)}\n`);
+    await writeProxySetup(server, "paper", ROUTER);
+    expect(await read("paper")).toMatch(/proxies:\n\s+proxy-protocol: true/);
+  });
+
   it("edits a paper-global.yml that holds another key twice, and keeps both", async () => {
     const text = "chunk-system:\n  io-threads: 1\nchunk-system:\n  io-threads: 2\nproxies:\n  proxy-protocol: false\n";
     await seed("paper", text);
