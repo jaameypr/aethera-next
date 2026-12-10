@@ -19,8 +19,11 @@ const FILE: Record<ProxyKind, readonly string[]> = {
   neoforge: ["config", "haproxycompat-common.toml"],
 };
 
-/** The most of a server's PROXY file the host reads: real ones hold a few KiB. */
-export const PROXY_FILE_MAX_BYTES = 1024 * 1024;
+/**
+ * The most of a server's PROXY file the host reads: real ones hold a few KiB,
+ * well under 32 KiB. Parsing YAML made to be slow takes about 0.4 s at this size.
+ */
+export const PROXY_FILE_MAX_BYTES = 128 * 1024;
 
 const LOCAL = ["127.0.0.1", "::1"];
 /** One line of the NeoForge mod's TOML that holds the switch (no newline in it: checked line by line). */
@@ -38,7 +41,7 @@ async function readProxyFile(serverDir: string, kind: ProxyKind): Promise<string
     if (text === null) {
       throw new HostError(
         "TOO_LARGE",
-        `${nameOf(kind)} is larger than 1 MiB: the host does not read it. Make it smaller or delete it, then start the server again.`,
+        `${nameOf(kind)} is larger than 128 KiB: the host does not read it. Make it smaller or delete it, then start the server again.`,
       );
     }
     return text;

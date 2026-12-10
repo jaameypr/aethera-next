@@ -1084,16 +1084,16 @@ describe("routed servers", () => {
       routing.stop();
     });
 
-    it("fails the routed deploy cleanly for a paper-global.yml larger than 1 MiB, and leaves the file alone", async () => {
+    it("fails the routed deploy cleanly for a paper-global.yml larger than 128 KiB, and leaves the file alone", async () => {
       const { containers, orchestrator, dir, routing, fake } = await routedHost();
       const paper = path.join(dir, "config", "paper-global.yml");
-      const big = `${"- [a, b, c, d, e, f, g, h]\n".repeat(40_000)}`;
+      const big = `${"- [a, b, c, d, e, f, g, h]\n".repeat(5_100)}`;
       await mkdir(path.dirname(paper), { recursive: true });
       await writeFile(paper, big);
 
       await expect(containers.deploy(SERVER, { ...BASE, routing: { proxy: "paper" } })).rejects.toMatchObject({
         code: "TOO_LARGE",
-        message: expect.stringContaining("config/paper-global.yml is larger than 1 MiB"),
+        message: expect.stringContaining("config/paper-global.yml is larger than 128 KiB"),
       });
 
       expect(orchestrator.deploy).not.toHaveBeenCalled();
