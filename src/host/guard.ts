@@ -8,7 +8,7 @@ import {
   isRestoreCopyLocation,
 } from "./paths";
 import { cappedToTar, receiveExpect } from "./move-limits";
-import { normaliseDomain, ROUTE_NAME, ROUTES_MAX } from "./rules/routing";
+import { isRoutableServer, normaliseDomain, ROUTE_NAME, ROUTES_MAX } from "./rules/routing";
 import { IMAGE_MAX_LENGTH, isAllowedImage, isImageReference } from "./rules/images";
 import type {
   AddonKind,
@@ -135,6 +135,15 @@ function server(ref: unknown): ServerRef {
     if (part.length > 64) throw new HostError("INVALID_SERVER_REF", "Not a valid server reference");
   }
   return ref;
+}
+
+/** A server a route may lead to, or that is deployed as a routed one: its name parts as the panel makes them (rules/routing.ts). */
+function routableServer(ref: unknown): ServerRef {
+  const checked = server(ref);
+  if (!isRoutableServer(checked)) {
+    throw new HostError("INVALID_SERVER_REF", "Not a server a route can lead to: its project key or identifier holds more than a-z, 0-9 and -");
+  }
+  return checked;
 }
 
 /** A server whose id names a folder of its own (its backups): 24 hex characters. */
@@ -390,7 +399,7 @@ function wish(value: unknown): RoutingWish {
     if (typeof r.name !== "string" || !ROUTE_NAME.test(r.name)) refuse("Not a route name");
     if (names.has(r.name)) refuse("A route name twice");
     names.add(r.name);
-    return { name: r.name, server: server(r.server) };
+    return { name: r.name, server: routableServer(r.server) };
   });
   return { domain: w.domain as string | null, routes };
 }
@@ -548,7 +557,7 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
       deploy: async (ref, s) => {
         const checked = spec(s);
         if (checked.image !== undefined) allowedImage(checked.image);
-        return c.deploy(server(ref), checked);
+        return c.deploy(checked.routing ? routableServer(ref) : server(ref), checked);
       },
       async inspect(id) {
         const seen = await c.inspect(containerId(id));

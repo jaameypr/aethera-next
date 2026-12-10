@@ -499,6 +499,31 @@ describe("a guarded host's routing", () => {
     expect(inner.routing.apply).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["a dot", { ...SERVER, identifier: "s.evil.example" }],
+    ["a dotted project key", { ...SERVER, projectKey: "p.10.213.0.1.nip.io" }],
+    ["a capital", { ...SERVER, projectKey: "Proj" }],
+    ["an underscore", { ...SERVER, identifier: "s_1" }],
+    ["a space", { ...SERVER, identifier: "s 1" }],
+  ])("refuses a route to a server whose name has %s: its backend would not be one of this host's containers", async (_what, server) => {
+    const host = guardHost(inner);
+    await expect(host.routing.apply({ ...wish, routes: [route, { name: "other", server }] })).rejects.toMatchObject({
+      code: "INVALID_SERVER_REF",
+    });
+    // Nor is such a server deployed as a routed one.
+    await expect(host.containers.deploy(server, { preset: "minecraft", routing: { proxy: "none" } })).rejects.toMatchObject({
+      code: "INVALID_SERVER_REF",
+    });
+    expect(inner.routing.apply).not.toHaveBeenCalled();
+    expect(inner.containers.deploy).not.toHaveBeenCalled();
+  });
+
+  it("deploys a server whose name has a dot as before when it is not routed", async () => {
+    const dotted = { ...SERVER, identifier: "s.1" };
+    await guardHost(inner).containers.deploy(dotted, { preset: "minecraft" });
+    expect(inner.containers.deploy).toHaveBeenCalledWith(dotted, { preset: "minecraft" });
+  });
+
   it("takes no arguments for the status and for a restart", async () => {
     const host = guardHost(inner);
     await host.routing.status();

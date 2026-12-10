@@ -105,6 +105,33 @@ describe("routes file: building", () => {
     expect(routes).toEqual([{ name: "bad", live: false, reason }, { name: "ok", live: true }]);
   });
 
+  it.each([
+    ["a dot", srv("p", "s.evil.example")],
+    ["a capital", srv("P", "s")],
+    ["an underscore", srv("p", "s_1")],
+  ])("leaves out a route whose server has %s in its name, without looking for it, and writes the others", async (_what, bad) => {
+    const docker = new FakeRoutingDocker();
+    // Even a container that passes every other check under that name.
+    goodServer(docker, bad.projectKey, bad.identifier);
+    goodServer(docker, "p3", "ok");
+    const looked: string[] = [];
+    const inspect = docker.inspectContainer.bind(docker);
+    docker.inspectContainer = async (name) => {
+      looked.push(name);
+      return inspect(name);
+    };
+    const { file, routes } = await buildRoutes(docker, {
+      domain: DOMAIN,
+      routes: [
+        { name: "bad", server: bad },
+        { name: "ok", server: srv("p3", "ok") },
+      ],
+    });
+    expect(file.mappings).toEqual({ "ok.node1.test": { backend: "aethera-mc-p3-ok:25565", "proxy-protocol": false } });
+    expect(routes).toEqual([{ name: "bad", live: false, reason: "not-a-server" }, { name: "ok", live: true }]);
+    expect(looked).toEqual(["aethera-mc-p3-ok"]);
+  });
+
   it("proxy-protocol is false for a label that is not a proxy kind", async () => {
     const docker = new FakeRoutingDocker();
     goodServer(docker, "p1", "a", { labels: { "aethera.route.proxy": "velocity" } });
@@ -119,14 +146,13 @@ describe("routes file: checking", () => {
     expect(checkRoutesFile(JSON.stringify(good), DOMAIN)).toBeNull();
     expect(checkRoutesFile(JSON.stringify({ mappings: {} }), DOMAIN)).toBeNull();
   });
-  it("refuses a file with a key beside mappings, 1001 routes, a backend that is an IP, a host outside the domain, or more than 256 KiB", () => {
+  it("refuses a file with a key beside mappings, 1001 routes, a host outside the domain, or more than 256 KiB", () => {
     expect(checkRoutesFile(JSON.stringify({ ...good, "default-server": "x:1" }), DOMAIN)).not.toBeNull();
     const many: Record<string, unknown> = {};
     for (let i = 0; i < 1001; i++) many[`n${i}.node1.test`] = { backend: "c:25565", "proxy-protocol": false };
     expect(checkRoutesFile(JSON.stringify({ mappings: many }), DOMAIN)).toMatch(/1000/);
     const route = (host: string, backend: string) =>
       JSON.stringify({ mappings: { [host]: { backend, "proxy-protocol": false } } });
-    expect(checkRoutesFile(route("a.node1.test", "10.0.0.5:25565"), DOMAIN)).toMatch(/IP/);
     expect(checkRoutesFile(route("a.other.test", "c:25565"), DOMAIN)).toMatch(/not a host of/);
     expect(checkRoutesFile(route("node1.test", "c:25565"), DOMAIN)).not.toBeNull();
     expect(checkRoutesFile(route("a.b.node1.test", "c:25565"), DOMAIN)).not.toBeNull();
@@ -135,6 +161,38 @@ describe("routes file: checking", () => {
     expect(checkRoutesFile(JSON.stringify({ mappings: { "a.node1.test": { backend: "c:1", "proxy-protocol": true, x: 1 } } }), DOMAIN)).not.toBeNull();
     expect(checkRoutesFile("{", DOMAIN)).not.toBeNull();
     expect(checkRoutesFile(" ".repeat(ROUTES_FILE_MAX_BYTES + 1), DOMAIN)).toMatch(/too large/);
+  });
+
+  const withBackend = (backend: string) =>
+    JSON.stringify({ mappings: { "a.node1.test": { backend, "proxy-protocol": false } } });
+
+  it.each([
+    "localhost:25565",
+    "aethera-mongo:27017",
+    "aethera-app:3000",
+    "aethera-router:25565",
+    "x.evil.example:25565",
+    "host.docker.internal:22",
+    "10.0.0.5:25565",
+    "[::1]:25565",
+    "aethera-mc-p-s.evil.example:25565",
+    "aethera-mc-P-s:25565",
+    "aethera-mc-p_s:25565",
+    "aethera-mc-:25565",
+    "aethera-mc-p-s",
+    "aethera-mc-p-s:0",
+    "aethera-mc-p-s:65536",
+    "aethera-mc-p-s:123456",
+    "aethera-mc-p-s:+1",
+    " aethera-mc-p-s:25565",
+  ])("refuses the backend %s: only a server's container of this host and a port", (backend) => {
+    expect(checkRoutesFile(withBackend(backend), DOMAIN)).toBe(
+      "a.node1.test: the backend is not a server's container and a port",
+    );
+  });
+
+  it.each(["aethera-mc-p-s:1", "aethera-mc-p-s:65535", "aethera-mc-my-project-survival-2:25570"])("takes the backend %s", (backend) => {
+    expect(checkRoutesFile(withBackend(backend), DOMAIN)).toBeNull();
   });
 });
 

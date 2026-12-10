@@ -20,6 +20,18 @@ export const ROUTER_NET = "aethera-router-net";
 export const ROUTE_PROXY_LABEL = "aethera.route.proxy";
 export const ROUTING_SUBNET_DEFAULT = "10.213.0.0/16";
 
+/**
+ * A project key or identifier of a server a route may lead to: what the panel
+ * makes (lower case letters, digits, dashes). So its container's name, the
+ * route's backend, is only ever `aethera-mc-…` of this host, never a name
+ * with a dot that Docker's DNS could hand on to the outside.
+ */
+const ROUTABLE_PART = /^[a-z0-9-]{1,64}$/;
+
+export function isRoutableServer(server: { projectKey: string; identifier: string }): boolean {
+  return ROUTABLE_PART.test(server.projectKey) && ROUTABLE_PART.test(server.identifier);
+}
+
 /** Trimmed, lower case; null unless it is a ROUTE_NAME. */
 export function normaliseRouteName(value: unknown): string | null {
   if (typeof value !== "string") return null;

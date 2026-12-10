@@ -8,6 +8,7 @@ import {
   ROUTE_NAME,
   ROUTE_PROXY_LABEL,
   ROUTES_MAX,
+  isRoutableServer,
   routeHostname,
   routeNetworkName,
 } from "../rules/routing";
@@ -25,6 +26,17 @@ const DEFAULT_SERVER_PORT = 25565;
 
 export function routerDir(dataDir: string): string {
   return `${dataDir}/.aethera-router`;
+}
+
+/** The spec's pattern of a backend: a server's container of this host, and its port. */
+const BACKEND = /^aethera-mc-[a-z0-9-]+:(\d{1,5})$/;
+
+/** Whether the text is a backend the router may be given: BACKEND, with a port from 1 to 65535. */
+function isBackend(text: unknown): boolean {
+  const match = typeof text === "string" ? BACKEND.exec(text) : null;
+  if (!match) return false;
+  const port = Number(match[1]);
+  return port >= 1 && port <= 65535;
 }
 
 /** SERVER_PORT of a container's environment: 25565 when absent, null when it is no port. */
@@ -53,6 +65,12 @@ export async function buildRoutes(
     const leave = (reason: NonNullable<RoutingState["routes"][number]["reason"]>) => {
       routes.push({ name: route.name, live: false, reason });
     };
+    // A name the panel never makes is not looked up: its backend would not
+    // match BACKEND, so the route is left out like any other bad one.
+    if (!isRoutableServer(route.server)) {
+      leave("not-a-server");
+      continue;
+    }
     const containerName = serverContainerName(route.server);
     const container = await docker.inspectContainer(containerName);
     if (!container) {
@@ -95,8 +113,6 @@ export async function buildRoutes(
   return { file, routes };
 }
 
-const BACKEND = /^([a-zA-Z0-9][a-zA-Z0-9_.-]*):([0-9]{1,5})$/;
-
 /** Null when the text is a routes file the router may read; else why not. */
 export function checkRoutesFile(text: string, domain: string): string | null {
   if (Buffer.byteLength(text, "utf-8") > ROUTES_FILE_MAX_BYTES) return "The routes file is too large";
@@ -123,11 +139,7 @@ export function checkRoutesFile(text: string, domain: string): string | null {
     const fields = Object.keys(route).sort().join(",");
     if (fields !== "backend,proxy-protocol") return `${host} has other fields than backend and proxy-protocol`;
     if (typeof route["proxy-protocol"] !== "boolean") return `${host}: proxy-protocol is not a boolean`;
-    const backend = typeof route.backend === "string" ? BACKEND.exec(route.backend) : null;
-    if (!backend) return `${host}: the backend is not a container name and a port`;
-    if (/^[0-9.]+$/.test(backend[1]) || backend[1].includes(":")) return `${host}: the backend is an IP`;
-    const port = Number(backend[2]);
-    if (port < 1 || port > 65535) return `${host}: the backend port is out of range`;
+    if (!isBackend(route.backend)) return `${host}: the backend is not a server's container and a port`;
   }
   return null;
 }
