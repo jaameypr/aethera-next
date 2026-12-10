@@ -226,8 +226,13 @@ describe("prepareRoute", () => {
 });
 
 describe("routingEnv", () => {
-  it("adds nothing for none, and keeps the user's env as it is", () => {
+  it("adds only the game port for none, and keeps the rest of the user's env as it is", () => {
     const env = { A: "1" };
-    expect(proxy.routingEnv(server({ route: { name: "p", proxy: "none" } }), env)).toEqual(env);
+    expect(proxy.routingEnv(server({ route: { name: "p", proxy: "none" } }), env)).toEqual({
+      A: "1",
+      SERVER_PORT: "25565",
+      OVERRIDE_SERVER_PROPERTIES: "true",
+    });
+    expect(env).toEqual({ A: "1" });
   });
 });

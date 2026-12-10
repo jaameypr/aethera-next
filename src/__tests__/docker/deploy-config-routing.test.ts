@@ -110,6 +110,46 @@ describe("the container config of a server", () => {
     expect(paper.env?.MODRINTH_PROJECTS).toBeUndefined();
   });
 
+  it("keeps the panel's port and PROXY settings over the user's own env for a routed server", () => {
+    const env = (values: Record<string, string>) => values as unknown as IServer["env"];
+    const fabric = deployConfigFromDoc(
+      server({
+        env: env({
+          SERVER_PORT: "",
+          OVERRIDE_SERVER_PROPERTIES: "false",
+          USES_PROXY_PROTOCOL: "true",
+          MODRINTH_PROJECTS: "lithium, proxy-protocol-support:old\nmfONdVnp:older,Proxy-Protocol-Support,sodium",
+        }),
+        route: { name: "play", proxy: "fabric", modVersion: "pvePrqOz" },
+      }),
+      "/d",
+    );
+    // The router reaches the game on SERVER_PORT, and only through the mod the panel picked.
+    expect(fabric.env).toMatchObject({
+      SERVER_PORT: "25565",
+      OVERRIDE_SERVER_PROPERTIES: "true",
+      MODRINTH_PROJECTS: "lithium,sodium,mfONdVnp:pvePrqOz",
+    });
+    expect(fabric.env?.USES_PROXY_PROTOCOL).toBeUndefined();
+
+    const none = deployConfigFromDoc(
+      server({ env: env({ SERVER_PORT: "25575", USES_PROXY_PROTOCOL: "true" }), route: { name: "p", proxy: "none" } }),
+      "/d",
+    );
+    expect(none.env?.SERVER_PORT).toBe("25565");
+    expect(none.env?.USES_PROXY_PROTOCOL).toBeUndefined();
+
+    const paper = deployConfigFromDoc(
+      server({ serverType: "paper", env: env({ USES_PROXY_PROTOCOL: "false" }), route: { name: "p", proxy: "paper" } }),
+      "/d",
+    );
+    expect(paper.env?.USES_PROXY_PROTOCOL).toBe("true");
+
+    // A server with its own port keeps the user's env as before.
+    const own = deployConfigFromDoc(server({ env: env({ SERVER_PORT: "25570", USES_PROXY_PROTOCOL: "true" }) }), "/d");
+    expect(own.env).toMatchObject({ SERVER_PORT: "25570", USES_PROXY_PROTOCOL: "true" });
+  });
+
   it("changes the fingerprint with the kind, not with proxyOff", () => {
     const fabric = deployConfigFromDoc(server({ route: { name: "play", proxy: "fabric", modVersion: "abc" } }), "/d");
     const none = deployConfigFromDoc(server({ route: { name: "play", proxy: "none" } }), "/d");

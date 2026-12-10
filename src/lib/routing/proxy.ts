@@ -170,15 +170,33 @@ export async function prepareRoute(server: IServer): Promise<IServer> {
   return server;
 }
 
-/** The container's environment for the kind it is routed with: added after the user's own. */
+/** The projects of MODRINTH_PROJECTS (comma or line separated) but the PROXY mod, by its id or slug. */
+function withoutMod(projects: string | undefined, mod: { id: string; slug: string }): string[] {
+  return (projects ?? "")
+    .split(/[,\n]/)
+    .map((entry) => entry.trim())
+    .filter((entry) => {
+      const project = entry.split(":")[0].trim().toLowerCase();
+      return entry !== "" && project !== mod.id.toLowerCase() && project !== mod.slug;
+    });
+}
+
+/**
+ * The container's environment of a routed server, applied after the user's
+ * own: what the router and the PROXY kind rely on is the panel's. The game
+ * listens on its SERVER_PORT (the router's backend), written into
+ * server.properties at each start; the PROXY protocol is expected exactly when
+ * the kind takes it; the PROXY mod is the one the panel picked, once.
+ */
 export function routingEnv(server: IServer, env: Record<string, string>): Record<string, string> {
-  const route = server.route;
-  if (!route?.proxy || route.proxy === "none") return env;
-  const out = { ...env };
-  if (route.proxy === "paper" || route.proxy === "neoforge") out.USES_PROXY_PROTOCOL = "true";
-  if ((route.proxy === "fabric" || route.proxy === "neoforge") && route.modVersion) {
-    const entry = `${PROXY_MODS[route.proxy].id}:${route.modVersion}`;
-    out.MODRINTH_PROJECTS = out.MODRINTH_PROJECTS ? `${out.MODRINTH_PROJECTS},${entry}` : entry;
+  const kind = server.route?.proxy ?? "none";
+  const out: Record<string, string> = { ...env, SERVER_PORT: String(server.port), OVERRIDE_SERVER_PROPERTIES: "true" };
+  if (kind === "paper" || kind === "neoforge") out.USES_PROXY_PROTOCOL = "true";
+  else delete out.USES_PROXY_PROTOCOL;
+  const modVersion = server.route?.modVersion;
+  if ((kind === "fabric" || kind === "neoforge") && modVersion) {
+    const projects = [...withoutMod(out.MODRINTH_PROJECTS, PROXY_MODS[kind]), `${PROXY_MODS[kind].id}:${modVersion}`];
+    out.MODRINTH_PROJECTS = projects.join(",");
   }
   return out;
 }
