@@ -122,10 +122,10 @@ describe("PROXY setup files", () => {
 });
 
 describe("PROXY setup files a tenant made large or broken", () => {
-  const CAP = 128 * 1024;
+  const CAP = 32 * 1024;
 
   it.each(["paper", "fabric", "neoforge"] as const)(
-    "refuses to read a %s file larger than 128 KiB, says so plainly, and leaves the file as it was",
+    "refuses to read a %s file larger than 32 KiB, says so plainly, and leaves the file as it was",
     async (kind) => {
       const big = `${"#".repeat(CAP)}\n`;
       await seed(kind, big);
@@ -136,32 +136,96 @@ describe("PROXY setup files a tenant made large or broken", () => {
         await expect(step()).rejects.toMatchObject({
           name: "HostError",
           code: "TOO_LARGE",
-          message: `config/${FILES[kind]} is larger than 128 KiB: the host does not read it. Make it smaller or delete it, then start the server again.`,
+          message: `config/${FILES[kind]} is larger than 32 KiB: the host does not read it. Make it smaller or delete it, then start the server again.`,
         });
       }
       expect(await read(kind)).toBe(big);
     },
   );
 
-  it("takes a paper-global.yml of exactly 128 KiB", async () => {
+  it("takes a paper-global.yml of exactly 32 KiB", async () => {
     await seed("paper", `${"#".repeat(CAP - 1)}\n`);
     await writeProxySetup(server, "paper", ROUTER);
     expect(await read("paper")).toMatch(/proxies:\n\s+proxy-protocol: true/);
   });
 
-  it.each(["fabric", "neoforge"] as const)("writes a %s file larger than 128 KiB over when the switch goes on", async (kind) => {
+  it.each(["fabric", "neoforge"] as const)("writes a %s file larger than 32 KiB over when the switch goes on", async (kind) => {
     await seed(kind, `${"#".repeat(CAP)}\n`);
     await writeProxySetup(server, kind, ROUTER);
     expect(await read(kind)).toContain(ROUTER);
   });
 
-  it.each([64_000, CAP])("looks through %i blank lines of a NeoForge file in well under a second", async (lines) => {
+  it.each([8_000, CAP])("looks through %i blank lines of a NeoForge file in well under a second", async (lines) => {
     const blank = "\n".repeat(lines);
     await seed("neoforge", blank);
     const started = performance.now();
     await turnProxyOff(server, "neoforge");
-    expect(performance.now() - started).toBeLessThan(500);
+    // Line by line it takes a few ms; the old regex took over 500 ms at the cap.
+    expect(performance.now() - started).toBeLessThan(100);
     expect(await read("neoforge")).toBe(blank);
+  });
+
+  /** A file of head, then as many items as fit, then tail: at most `cap` bytes (ASCII). */
+  function upTo(cap: number, head: string, item: (i: number) => string, tail: string): string {
+    let body = "";
+    for (let i = 0; ; i++) {
+      const next = item(i);
+      if (head.length + body.length + next.length + tail.length > cap) break;
+      body += next;
+    }
+    return head + body + tail;
+  }
+
+  it.each([
+    ["proxies: {k0, k1, …}", upTo(CAP, "proxies: {", (i) => `k${i}, `, "x}\n")],
+    ["k0:\\nk1:\\n…", upTo(CAP, "", (i) => `k${i}:\n`, "")],
+    ["{a, a, a, …}", upTo(CAP, "{", () => "a, ", "a}\n")],
+  ])("edits a hostile paper-global.yml of short keys right at the cap (%s) well under 0.3 s", async (_shape, text) => {
+    expect(Buffer.byteLength(text)).toBeGreaterThan(CAP - 16);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(CAP);
+    for (const step of [() => writeProxySetup(server, "paper", ROUTER), () => turnProxyOff(server, "paper")]) {
+      await seed("paper", text);
+      const started = performance.now();
+      await step();
+      expect(performance.now() - started).toBeLessThan(300);
+    }
+  });
+
+  it("edits a paper-global.yml that holds another key twice, and keeps both", async () => {
+    const text = "chunk-system:\n  io-threads: 1\nchunk-system:\n  io-threads: 2\nproxies:\n  proxy-protocol: false\n";
+    await seed("paper", text);
+    await writeProxySetup(server, "paper", ROUTER);
+    expect(await read("paper")).toBe(text.replace("proxy-protocol: false", "proxy-protocol: true"));
+  });
+
+  it.each([
+    ["proxies", "proxies:\n  proxy-protocol: false\nother: 1\nproxies:\n  velocity: {}\n"],
+    ["proxies.proxy-protocol", "proxies:\n  proxy-protocol: false\n  proxy-protocol: true\n"],
+  ])("refuses a paper-global.yml that holds %s twice, and leaves it as it was", async (key, text) => {
+    await seed("paper", text);
+    for (const step of [() => writeProxySetup(server, "paper", ROUTER), () => turnProxyOff(server, "paper")]) {
+      await expect(step()).rejects.toMatchObject({
+        message: `config/paper-global.yml holds ${key} more than once: the host cannot tell which one Paper uses. Fix or delete the file, then start the server again.`,
+      });
+    }
+    expect(await read("paper")).toBe(text);
+  });
+
+  it.each([
+    ["a list at the top", "- a\n- b\n"],
+    ["text at the top", "just text\n"],
+    ["proxies that is a list", "proxies:\n  - a\n"],
+    ["proxies that is empty", "proxies:\n"],
+    ["proxies that is text", "proxies: on\n"],
+  ])("says plainly what to fix in a paper-global.yml with %s, and leaves it as it was", async (_shape, text) => {
+    await seed("paper", text);
+    for (const step of [() => writeProxySetup(server, "paper", ROUTER), () => turnProxyOff(server, "paper")]) {
+      await expect(step()).rejects.toMatchObject({
+        message:
+          "config/paper-global.yml must be a map of settings with proxies a map in it: the host cannot set proxies.proxy-protocol there. Fix or delete the file, then start the server again.",
+      });
+    }
+    expect(await read("paper")).toBe(text);
   });
 
   it("turns only the first NeoForge switch off, and keeps comments, other lines and CRLF line ends", async () => {

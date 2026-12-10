@@ -1,4 +1,4 @@
-import { parseDocument } from "yaml";
+import { isMap, isScalar, parseDocument, type YAMLMap } from "yaml";
 import { HostError } from "../errors";
 import { openInside, readTextAtMost, replaceFileInside } from "../local/contained-file";
 import type { ProxyKind } from "../types";
@@ -20,10 +20,10 @@ const FILE: Record<ProxyKind, readonly string[]> = {
 };
 
 /**
- * The most of a server's PROXY file the host reads: real ones hold a few KiB,
- * well under 32 KiB. Parsing YAML made to be slow takes about 0.4 s at this size.
+ * The most of a server's PROXY file the host reads: real ones hold a few KiB.
+ * A YAML file made to be slow takes well under 0.1 s to edit at this size.
  */
-export const PROXY_FILE_MAX_BYTES = 128 * 1024;
+export const PROXY_FILE_MAX_BYTES = 32 * 1024;
 
 const LOCAL = ["127.0.0.1", "::1"];
 /** One line of the NeoForge mod's TOML that holds the switch (no newline in it: checked line by line). */
@@ -41,7 +41,7 @@ async function readProxyFile(serverDir: string, kind: ProxyKind): Promise<string
     if (text === null) {
       throw new HostError(
         "TOO_LARGE",
-        `${nameOf(kind)} is larger than 128 KiB: the host does not read it. Make it smaller or delete it, then start the server again.`,
+        `${nameOf(kind)} is larger than ${PROXY_FILE_MAX_BYTES / 1024} KiB: the host does not read it. Make it smaller or delete it, then start the server again.`,
       );
     }
     return text;
@@ -55,15 +55,43 @@ async function put(serverDir: string, kind: ProxyKind, text: string): Promise<vo
   await replaceFileInside(serverDir, FILE[kind], text);
 }
 
+const PAPER = "config/paper-global.yml";
+const NO_PLACE = `${PAPER} must be a map of settings with proxies a map in it: the host cannot set proxies.proxy-protocol there. ${FIX_IT}`;
+
+/** How often a map holds the key. */
+function countKey(map: YAMLMap<unknown, unknown>, key: string): number {
+  return map.items.filter((pair) => (isScalar(pair.key) ? pair.key.value : pair.key) === key).length;
+}
+
 function paperWith(existing: string | null, on: boolean): string {
   if (existing === null) return `proxies:\n  proxy-protocol: ${on}\n`;
-  const doc = parseDocument(existing);
+  // Without yaml's check of each key against every earlier one: in a file of
+  // many short keys it takes seconds. Only the two keys the edit touches are
+  // counted, below.
+  const doc = parseDocument(existing, { uniqueKeys: false });
   if (doc.errors.length > 0) {
     // The parser's first line only: the rest is an excerpt of the file.
     const why = doc.errors[0].message.split("\n")[0].replace(/[.:]+$/, "");
-    throw new Error(`config/paper-global.yml is not valid YAML: ${why}. ${FIX_IT}`);
+    throw new Error(`${PAPER} is not valid YAML: ${why}. ${FIX_IT}`);
   }
-  doc.setIn(["proxies", "proxy-protocol"], on);
+  const top = doc.contents;
+  if (top !== null) {
+    if (!isMap(top)) throw new Error(NO_PLACE);
+    // The host edits the first of a key held twice; Paper may read the other.
+    const twice = (key: string) =>
+      new Error(`${PAPER} holds ${key} more than once: the host cannot tell which one Paper uses. ${FIX_IT}`);
+    if (countKey(top, "proxies") > 1) throw twice("proxies");
+    const proxies = top.get("proxies", true);
+    if (proxies !== undefined) {
+      if (!isMap(proxies)) throw new Error(NO_PLACE);
+      if (countKey(proxies, "proxy-protocol") > 1) throw twice("proxies.proxy-protocol");
+    }
+  }
+  try {
+    doc.setIn(["proxies", "proxy-protocol"], on);
+  } catch {
+    throw new Error(NO_PLACE);
+  }
   return doc.toString();
 }
 
