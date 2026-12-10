@@ -94,7 +94,7 @@ describe("the container config of a server", () => {
 
     expect(config.ports).toEqual([{ container: 25575, host: 25575, protocol: "tcp" }]);
     expect(config.routing).toEqual({ proxy: "fabric" });
-    expect(config.env?.MODRINTH_PROJECTS).toBe("foo,proxy-protocol-support:abc");
+    expect(config.env?.MODRINTH_PROJECTS).toBe("foo,mfONdVnp:abc");
     expect(config.proxyOff).toBeUndefined();
   });
 
@@ -103,7 +103,7 @@ describe("the container config of a server", () => {
       server({ serverType: "neoforge", route: { name: "n", proxy: "neoforge", modVersion: "v9" } }),
       "/d",
     );
-    expect(neo.env).toMatchObject({ MODRINTH_PROJECTS: "haproxycompat:v9", USES_PROXY_PROTOCOL: "true" });
+    expect(neo.env).toMatchObject({ MODRINTH_PROJECTS: "qepfBTp0:v9", USES_PROXY_PROTOCOL: "true" });
 
     const paper = deployConfigFromDoc(server({ serverType: "paper", route: { name: "p", proxy: "paper" } }), "/d");
     expect(paper.env?.USES_PROXY_PROTOCOL).toBe("true");

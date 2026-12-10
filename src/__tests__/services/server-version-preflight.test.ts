@@ -335,18 +335,15 @@ describe("a version update of a server reached by name", () => {
         const version = JSON.parse(new URL(url).searchParams.get("game_versions") ?? "[]")[0] as string;
         lookups.push(version);
         const id = version === "1.21.4" ? "NewVer04" : "OldVer03";
-        return {
-          ok: true,
-          status: 200,
-          json: async () => [
-            {
-              id,
-              project_id: "mfONdVnp",
-              version_type: "release",
-              files: [{ primary: true, filename: `proxy-protocol-support-${version}.jar` }],
-            },
-          ],
-        } as unknown as Response;
+        const body = [
+          {
+            id,
+            project_id: "mfONdVnp",
+            version_type: "release",
+            files: [{ primary: true, filename: `proxy-protocol-support-${version}.jar` }],
+          },
+        ];
+        return new Response(JSON.stringify(body), { status: 200 });
       }),
     );
     const { BackupModel } = await import("@/lib/db/models/backup");

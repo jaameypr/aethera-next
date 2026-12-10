@@ -45,12 +45,21 @@ function server(overrides: Record<string, unknown> = {}): IServer {
   } as unknown as IServer;
 }
 
+/** Modrinth's project ids of proxy-protocol-support (Fabric) and haproxycompat (NeoForge). */
+const FABRIC_MOD = "mfONdVnp";
+const NEOFORGE_MOD = "qepfBTp0";
+
 const RELEASE = [
-  { id: "abc", version_type: "release", files: [{ primary: true, filename: "proxy-protocol-support-1.1.0.jar" }] },
+  {
+    id: "pvePrqOz",
+    project_id: FABRIC_MOD,
+    version_type: "release",
+    files: [{ primary: true, filename: "proxy-protocol-support-1.1.0.jar" }],
+  },
 ];
 
 function answering(body: unknown, ok = true) {
-  return vi.fn(async () => ({ ok, status: ok ? 200 : 500, json: async () => body }) as unknown as Response);
+  return vi.fn(async () => new Response(JSON.stringify(body), { status: ok ? 200 : 500 }));
 }
 
 describe("proxyKindFor", () => {
@@ -82,34 +91,66 @@ describe("proxyKindFor", () => {
     expect(route).toEqual({
       name: "play",
       proxy: "fabric",
-      modVersion: "abc",
+      modVersion: "pvePrqOz",
       modFile: "proxy-protocol-support-1.1.0.jar",
       modFor: "fabric@1.21.1",
     });
+    // By the project's id (a slug can change hands), and never redirected elsewhere.
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(decodeURIComponent(url)).toBe(
-      'https://api.modrinth.com/v2/project/proxy-protocol-support/version?loaders=["fabric"]&game_versions=["1.21.1"]',
+      `https://api.modrinth.com/v2/project/${FABRIC_MOD}/version?loaders=["fabric"]&game_versions=["1.21.1"]`,
     );
     expect((init.headers as Record<string, string>)["User-Agent"]).toBe("aethera-panel/1.0");
+    expect(init.redirect).toBe("error");
+  });
+
+  it("takes an answer it cannot trust as Modrinth away: nothing of it reaches the record or the env", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const version = (over: Record<string, unknown>, file: Record<string, unknown> = {}) => [
+      { ...RELEASE[0], ...over, files: [{ ...RELEASE[0].files[0], ...file }] },
+    ];
+    const untrusted = [
+      version({ id: "abc,evil-project" }),
+      version({ id: "short" }),
+      version({ project_id: "AAAAAAAA" }),
+      version({ project_id: undefined }),
+      version({}, { filename: "essentials" }),
+      version({}, { filename: "../plugins/x.jar" }),
+      version({}, { filename: `${"a".repeat(200)}.jar` }),
+      { versions: [] },
+    ];
+    for (const body of untrusted) {
+      expect(await proxy.proxyKindFor(server({ serverType: "fabric" }), answering(body))).toEqual({
+        name: "play",
+        proxy: "none",
+        why: "modrinth-away",
+      });
+    }
+    // An answer far larger than a version list is not read to its end.
+    const huge = vi.fn(async () => new Response(`[${" ".repeat(2 * 1024 * 1024)}]`, { status: 200 }));
+    expect(await proxy.proxyKindFor(server({ serverType: "fabric" }), huge)).toMatchObject({ why: "modrinth-away" });
   });
 
   it("takes the first release, not a beta that comes before it", async () => {
     const fetchImpl = answering([
-      { id: "beta", version_type: "beta", files: [{ primary: true, filename: "b.jar" }] },
-      { id: "rel", version_type: "release", files: [{ filename: "r.jar" }] },
+      { id: "BetaVer1", project_id: FABRIC_MOD, version_type: "beta", files: [{ primary: true, filename: "b.jar" }] },
+      { id: "Release1", project_id: FABRIC_MOD, version_type: "release", files: [{ filename: "r.jar" }] },
     ]);
     expect(await proxy.proxyKindFor(server({ serverType: "fabric" }), fetchImpl)).toMatchObject({
-      modVersion: "rel",
+      modVersion: "Release1",
       modFile: "r.jar",
     });
   });
 
-  it("says no-mod when Modrinth has no release", async () => {
-    expect(await proxy.proxyKindFor(server({ serverType: "fabric" }), answering([]))).toEqual({
-      name: "play",
-      proxy: "none",
-      why: "no-mod",
-    });
+  it("says no-mod when Modrinth has no release, and does not ask again for the same loader and version", async () => {
+    const none = await proxy.proxyKindFor(server({ serverType: "fabric" }), answering([]));
+    expect(none).toEqual({ name: "play", proxy: "none", why: "no-mod", modFor: "fabric@1.21.1" });
+
+    const again = answering(RELEASE);
+    expect(await proxy.proxyKindFor(server({ serverType: "fabric", route: none }), again)).toEqual(none);
+    expect(again).not.toHaveBeenCalled();
+    await proxy.proxyKindFor(server({ serverType: "fabric", version: "1.21.4", route: none }), again);
+    expect(again).toHaveBeenCalledTimes(1);
   });
 
   it("says modrinth-away when the lookup fails, and keeps nothing", async () => {
@@ -144,11 +185,13 @@ describe("proxyKindFor", () => {
   });
 
   it("takes a Modrinth pack by the loader it resolved to", async () => {
-    const route = await proxy.proxyKindFor(
-      server({ serverType: "modrinth", resolvedLoader: "neoforge" }),
-      answering([{ id: "hc", version_type: "release", files: [{ primary: true, filename: "haproxycompat.jar" }] }]),
-    );
-    expect(route).toMatchObject({ proxy: "neoforge", modVersion: "hc", modFor: "neoforge@1.21.1" });
+    const fetchImpl = answering([
+      { id: "HcVer001", project_id: NEOFORGE_MOD, version_type: "release", files: [{ primary: true, filename: "haproxycompat.jar" }] },
+    ]);
+    const route = await proxy.proxyKindFor(server({ serverType: "modrinth", resolvedLoader: "neoforge" }), fetchImpl);
+    expect(route).toMatchObject({ proxy: "neoforge", modVersion: "HcVer001", modFor: "neoforge@1.21.1" });
+    const [url] = fetchImpl.mock.calls[0] as unknown as [string];
+    expect(decodeURIComponent(url)).toContain(`/project/${NEOFORGE_MOD}/version?`);
   });
 });
 

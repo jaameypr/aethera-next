@@ -7,12 +7,25 @@ import { ServerModel, type IServer, type IServerRoute } from "@/lib/db/models/se
 import { resolveEffectiveVersion } from "@/lib/services/minecraft-version.service";
 import { isAtLeast } from "@/lib/utils/semver";
 
-/** The Modrinth projects that make a Fabric or NeoForge server take the PROXY protocol. */
-export const PROXY_MODS = { fabric: "proxy-protocol-support", neoforge: "haproxycompat" } as const;
+/**
+ * The Modrinth projects that make a Fabric or NeoForge server take the PROXY
+ * protocol: asked for and installed by their ids, which never change hands
+ * (a slug can be given up and taken by another project).
+ */
+export const PROXY_MODS = {
+  fabric: { id: "mfONdVnp", slug: "proxy-protocol-support" },
+  neoforge: { id: "qepfBTp0", slug: "haproxycompat" },
+} as const;
 
 const MODRINTH_API = "https://api.modrinth.com/v2";
 const MODRINTH_TIMEOUT_MS = 5_000;
+/** A version list of one loader and Minecraft version is a few KiB; more is not read. */
+const MODRINTH_ANSWER_MAX_BYTES = 1024 * 1024;
 const USER_AGENT = "aethera-panel/1.0";
+/** Modrinth's ids: eight letters and digits. */
+const MODRINTH_ID = /^[A-Za-z0-9]{8}$/;
+/** The jar's file name as it lands in mods/: a plain name, no path, at most 128 characters. */
+const JAR_FILE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,123}\.jar$/;
 
 /** The loader the server's software is: a pack's own loader for a pack, else its type. */
 function loaderOf(server: IServer): string {
@@ -27,30 +40,65 @@ function paperTakesIt(version: string | null): boolean {
 }
 
 interface ModrinthVersion {
-  id: string;
-  version_type: string;
-  files?: { primary?: boolean; filename: string }[];
+  id?: unknown;
+  project_id?: unknown;
+  version_type?: unknown;
+  files?: { primary?: unknown; filename?: unknown }[];
 }
 
-/** The newest release of the PROXY mod for this loader and version, or null when Modrinth has none. */
+/** The answer's text, or a refusal once it is larger than `max` bytes (it is not read on). */
+async function textAtMost(res: Response, max: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`Modrinth's answer is larger than ${max} bytes`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf-8");
+}
+
+/**
+ * The newest release of the PROXY mod for this loader and version, or null
+ * when Modrinth has none. What it answers goes into the container's
+ * environment and the record, so an answer that is not what Modrinth gives
+ * (another project's version, an id or file name of another shape) throws,
+ * as if Modrinth were away.
+ */
 async function lookUpMod(
   loader: keyof typeof PROXY_MODS,
   version: string,
   fetchImpl: typeof fetch,
 ): Promise<{ modVersion: string; modFile: string } | null> {
+  const project = PROXY_MODS[loader].id;
   const query = new URLSearchParams({
     loaders: JSON.stringify([loader]),
     game_versions: JSON.stringify([version]),
   });
-  const res = await fetchImpl(`${MODRINTH_API}/project/${PROXY_MODS[loader]}/version?${query}`, {
+  const res = await fetchImpl(`${MODRINTH_API}/project/${project}/version?${query}`, {
     headers: { "User-Agent": USER_AGENT },
     signal: AbortSignal.timeout(MODRINTH_TIMEOUT_MS),
+    redirect: "error",
   });
   if (!res.ok) throw new Error(`Modrinth answered ${res.status}`);
-  const versions = (await res.json()) as ModrinthVersion[];
-  const release = versions.find((v) => v.version_type === "release");
-  const file = release?.files?.find((f) => f.primary) ?? release?.files?.[0];
-  return release && file ? { modVersion: release.id, modFile: file.filename } : null;
+  const versions = JSON.parse(await textAtMost(res, MODRINTH_ANSWER_MAX_BYTES)) as unknown;
+  if (!Array.isArray(versions)) throw new Error("Modrinth's answer is not a list of versions");
+  const release = (versions as ModrinthVersion[]).find((v) => v?.version_type === "release");
+  if (!release) return null;
+  const file = release.files?.find((f) => f?.primary === true) ?? release.files?.[0];
+  if (release.project_id !== project) throw new Error("Modrinth answered with another project's version");
+  if (typeof release.id !== "string" || !MODRINTH_ID.test(release.id)) throw new Error("Not a Modrinth version id");
+  if (typeof file?.filename !== "string" || !JAR_FILE.test(file.filename)) {
+    throw new Error("Not a plain jar file name");
+  }
+  return { modVersion: release.id, modFile: file.filename };
 }
 
 /**
@@ -78,6 +126,8 @@ export async function proxyKindFor(
   if (current.modFor === modFor && current.modVersion && current.modFile) {
     return { name, proxy: loader, modVersion: current.modVersion, modFile: current.modFile, modFor };
   }
+  // Modrinth had none for this loader and version: asked again when either changes.
+  if (current.modFor === modFor && current.why === "no-mod") return { name, proxy: "none", why: "no-mod", modFor };
   let found: Awaited<ReturnType<typeof lookUpMod>>;
   try {
     found = await lookUpMod(loader, version, fetchImpl);
@@ -85,7 +135,7 @@ export async function proxyKindFor(
     console.warn(`[routing] Could not look up the PROXY mod for ${modFor}:`, err);
     return { name, proxy: "none", why: "modrinth-away" };
   }
-  if (!found) return { name, proxy: "none", why: "no-mod" };
+  if (!found) return { name, proxy: "none", why: "no-mod", modFor };
   return { name, proxy: loader, ...found, modFor };
 }
 
@@ -127,7 +177,7 @@ export function routingEnv(server: IServer, env: Record<string, string>): Record
   const out = { ...env };
   if (route.proxy === "paper" || route.proxy === "neoforge") out.USES_PROXY_PROTOCOL = "true";
   if ((route.proxy === "fabric" || route.proxy === "neoforge") && route.modVersion) {
-    const entry = `${PROXY_MODS[route.proxy]}:${route.modVersion}`;
+    const entry = `${PROXY_MODS[route.proxy].id}:${route.modVersion}`;
     out.MODRINTH_PROJECTS = out.MODRINTH_PROJECTS ? `${out.MODRINTH_PROJECTS},${entry}` : entry;
   }
   return out;
