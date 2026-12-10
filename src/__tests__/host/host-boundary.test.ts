@@ -18,6 +18,7 @@ const ALLOWED_PACKAGES = new Set([
   "archiver",
   "tar-stream",
   "yauzl",
+  "yaml",
 ]);
 
 /**
