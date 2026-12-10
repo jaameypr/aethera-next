@@ -20,6 +20,7 @@ import {
   TEXT_FILE_MAX_BYTES,
 } from "../limits";
 import { LISTING_PARTS_MAX } from "../paths";
+import { ROUTE_NAME, ROUTES_MAX } from "../rules/routing";
 import type {
   AddonFile,
   BackupArchive,
@@ -37,6 +38,8 @@ import type {
   LogEntry,
   LogLine,
   PortCheck,
+  RouteReason,
+  RoutingState,
   RunningServerContainer,
   TextFileRead,
   TextFileWrite,
@@ -477,4 +480,45 @@ export function parsePlacedFolder(value: unknown): { movedAside: string | null }
 export function parseChecksum(value: unknown): { size: number; sha256: string } {
   const o = object(value, ["size", "sha256"]);
   return { size: count(o.size, "a size"), sha256: sha256Hex(o.sha256, "a SHA-256") };
+}
+
+const ROUTER_WORDS: readonly RoutingState["router"][] = [
+  "off",
+  "running",
+  "restarting",
+  "stopped",
+  "missing",
+  "waiting-port",
+  "name-taken",
+];
+const ROUTE_REASONS: readonly RouteReason[] = ["no-container", "not-a-server", "other-server", "not-on-network", "no-port"];
+const ROUTING_DETAIL_MAX = 4096;
+
+/** What a runner answers to the routing orders: the state of its host's router and routes. */
+export function parseRoutingState(value: unknown): RoutingState {
+  const o = object(value, ["router", "current", "startedAt", "detail", "routes", "networks"]);
+  if (typeof o.router !== "string" || !(ROUTER_WORDS as readonly string[]).includes(o.router)) fail("Not a router state");
+  const detail =
+    o.detail === null
+      ? null
+      : // Docker's words or the router's log lines: line breaks become spaces, other control characters a "?".
+        text(o.detail, ROUTING_DETAIL_MAX, "a detail")
+          .replace(/[\t\n\r\v\f\u2028\u2029]/g, " ")
+          .replace(/[\p{C}]/gu, "?");
+  const routes = list(o.routes, ROUTES_MAX, "routes").map((one) => {
+    const r = object(one, ["name", "live"], ["reason"]);
+    if (typeof r.name !== "string" || !ROUTE_NAME.test(r.name)) fail("Not a route name");
+    const live = bool(r.live, "a route flag");
+    if (r.reason === undefined) return { name: r.name, live };
+    if (typeof r.reason !== "string" || !(ROUTE_REASONS as readonly string[]).includes(r.reason)) fail("Not a route reason");
+    return { name: r.name, live, reason: r.reason as RouteReason };
+  });
+  return {
+    router: o.router as RoutingState["router"],
+    current: bool(o.current, "a flag"),
+    startedAt: o.startedAt === null ? null : whole(o.startedAt, 0, 2 ** 53, "a time"),
+    detail,
+    routes,
+    networks: whole(o.networks, 0, 1_000_000, "a count"),
+  };
 }

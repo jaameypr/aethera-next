@@ -82,17 +82,16 @@ function setup() {
     deleteServerDir: vi.fn().mockResolvedValue(undefined),
     getServerDirSize: vi.fn().mockResolvedValue(4096),
   };
-  const host = guardHost(
-    createLocalHost({
+  const local = createLocalHost({
       docker: {
         getDockerClient: vi.fn(async () => docker) as never,
         getOrchestrator: vi.fn(async () => orchestrator) as never,
       },
       storage,
       portProbe: { image: async () => null },
-    }),
-  );
-  return { host, docker, container, foreign, orchestrator };
+    });
+  const host = guardHost(local);
+  return { host, local, docker, container, foreign, orchestrator };
 }
 
 async function handler(host: ReturnType<typeof setup>["host"]) {
@@ -352,5 +351,43 @@ describe("the answers a runner keeps for an order that comes again", () => {
       })) as never;
     const answer = await (await handler(host)).handle(order("containers.list", {}, 1));
     expect(answer).toMatchObject({ ok: false, error: { code: "TOO_LARGE" } });
+  });
+});
+
+describe("the routing orders", () => {
+  const wish = { domain: null, routes: [] };
+  const OFF = { router: "off" as const, current: true, startedAt: null, detail: null, routes: [], networks: 0 };
+
+  it("refuse an argument they do not take, before the host is asked", async () => {
+    const { host } = setup();
+    const h = await handler(host);
+    expect(await h.handle(order("routing.apply", { wish, x: 1 }))).toMatchObject({
+      ok: false,
+      error: { code: "REFUSED", message: 'This order does not take "x"' },
+    });
+    expect(await h.handle(order("routing.status", { x: 1 }))).toMatchObject({ ok: false, error: { code: "REFUSED" } });
+    expect(await h.handle(order("routing.restartRouter", { x: 1 }))).toMatchObject({ ok: false, error: { code: "REFUSED" } });
+  });
+
+  it("answer a repeated status again, as a read", async () => {
+    const { host, local } = setup();
+    const status = vi.spyOn(local.routing, "status").mockResolvedValue(OFF);
+    const h = await handler(host);
+    const same = order("routing.status", {}, 500);
+    const first = await h.handle(same);
+    expect(first).toMatchObject({ ok: true, result: OFF });
+    // Answered again, not refused as an order already taken.
+    expect(await h.handle(same)).toEqual(first);
+    expect(status.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("have the guard refuse a wish with a backend", async () => {
+    const { host } = setup();
+    const answer = await (await handler(host)).handle(
+      order("routing.apply", {
+        wish: { domain: "play.example.com", routes: [{ name: "a", server: SERVER, backend: "x:1" }] },
+      }),
+    );
+    expect(answer).toMatchObject({ ok: false, error: { code: "REFUSED" } });
   });
 });

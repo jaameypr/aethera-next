@@ -4,6 +4,8 @@ import type {
   Host,
   HostContainerEvent,
   LogLine,
+  RoutingState,
+  RoutingWish,
   ServerRef,
   StreamHandle,
 } from "@/host/types";
@@ -65,8 +67,34 @@ export function fakeHost(name = "node") {
     for (const f of [...c.followers]) f.onLine(line);
   }
 
+  const applied: RoutingWish[] = [];
+  const routing = {
+    applied,
+    apply: async (wish: RoutingWish): Promise<RoutingState> => {
+      applied.push(wish);
+      return {
+        router: wish.domain ? "running" : "off",
+        current: true,
+        startedAt: 1,
+        detail: null,
+        routes: wish.routes.map((r) => ({ name: r.name, live: true })),
+        networks: 0,
+      };
+    },
+    status: async (): Promise<RoutingState> => ({
+      router: "off",
+      current: true,
+      startedAt: null,
+      detail: null,
+      routes: [],
+      networks: 0,
+    }),
+    restartRouter: async (): Promise<RoutingState> => routing.status(),
+  };
+
   const host: Host = {
     id: "local",
+    routing,
     containers: {
       async deploy(server, spec) {
         for (const [id, c] of containers) {
@@ -230,6 +258,7 @@ export function fakeHost(name = "node") {
 
   return {
     host,
+    routing,
     containers,
     stopped,
     started,

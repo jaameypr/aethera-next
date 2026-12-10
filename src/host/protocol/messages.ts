@@ -14,6 +14,7 @@ import {
   parseBackupJobResult,
   parseBackupProgress,
   parseChecksum,
+  parseRoutingState,
   parseDeployed,
   parseFileRead,
   parseFileTree,
@@ -68,7 +69,7 @@ export { ProtocolError };
  * runner says its own when it opens a session; one that says none is from
  * before there was a number, protocol 1.
  */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 /**
  * The oldest protocol a panel serves. A panel serves runners of its own
  * version and the one before (design 6.13): a release that changes the
@@ -77,6 +78,8 @@ export const PROTOCOL = 2;
  * shown with the way out: update it, or revoke the node).
  */
 export const PROTOCOL_MIN = 2;
+/** The first protocol whose runners take the routing orders and the routing fields of a container spec. */
+export const ROUTING_PROTOCOL = 3;
 /** The protocol of a runner that names none: every runner before PROTOCOL 2. */
 export const PROTOCOL_UNNAMED = 1;
 
@@ -254,6 +257,14 @@ export const ORDER_TYPES = [
    */
   "node.update",
   /**
+   * Hostname routing of the host (types.ts, HostRouting): `routing.apply`
+   * takes `{ wish }` and answers the routing state; `routing.status` and
+   * `routing.restartRouter` take nothing.
+   */
+  "routing.apply",
+  "routing.status",
+  "routing.restartRouter",
+  /**
    * A server's folder on its way to another node (a move): marked for the
    * move and listed on the first, sent from one and received on the other as
    * a transfer each, put in place there, and set aside on the first. A move
@@ -279,6 +290,8 @@ export const ORDER_TYPES = [
 ] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
 
+const ROUTING_ANSWER_MAX_BYTES = 256 * 1024;
+
 /**
  * The orders whose answer may be larger than ANSWER_SMALL_MAX_BYTES, and how
  * large: a text file of the editor's size, a log tail, a list of files or
@@ -297,6 +310,10 @@ export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
   // A part for each of up to 512 entries at the top of a folder, a name of up to 255 characters each.
   "transfer.listServer": 1024 * 1024,
   "transfer.listReceived": 1024 * 1024,
+  // A wish or a state with 1000 routes is over the usual 64 KiB.
+  "routing.apply": ROUTING_ANSWER_MAX_BYTES,
+  "routing.status": ROUTING_ANSWER_MAX_BYTES,
+  "routing.restartRouter": ROUTING_ANSWER_MAX_BYTES,
 };
 
 export function answerMaxBytes(type: OrderType): number {
@@ -328,6 +345,10 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
       return (seconds(a.timeoutSeconds) + 60) * 1000;
     case "containers.remove":
       return a.how?.mode === "force" ? 2 * MINUTE : (seconds(a.how?.stopTimeoutSeconds) + 60) * 1000;
+    // The first apply may pull the router image; a restart recreates it.
+    case "routing.apply":
+    case "routing.restartRouter":
+      return 10 * MINUTE;
     case "containers.start":
     case "serverDir.ensure":
       return 2 * MINUTE;
@@ -815,6 +836,9 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.runJob": parseBackupJobResult,
   "node.announce": nothing,
   "node.update": parseUpdateStarted,
+  "routing.apply": parseRoutingState,
+  "routing.status": parseRoutingState,
+  "routing.restartRouter": parseRoutingState,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,

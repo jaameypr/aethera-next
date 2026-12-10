@@ -712,6 +712,7 @@ export interface Host {
   backups: HostBackups;
   system: HostSystem;
   transfer: HostTransfer;
+  routing: HostRouting;
 }
 
 // ---------------------------------------------------------------------------

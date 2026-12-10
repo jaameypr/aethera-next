@@ -226,6 +226,8 @@ export async function runRunner(options: {
   bootId?: () => Promise<string | null>;
   /** Its own image and its update (self-update.ts): none outside a container, nor in a test. */
   updater?: UpdaterApi;
+  /** Hostname routing of this host: started once, before the first connection (a failure is logged, the runner goes on). */
+  routing?: { start(): Promise<void> };
   /** Called once the panel took a session: the new runner of an update says it is up (self-update.ts). */
   onSession?: () => Promise<void>;
 }): Promise<void> {
@@ -251,6 +253,11 @@ export async function runRunner(options: {
   // What the runner does alone, its events and the streams the panel follows.
   const autonomy = new Autonomy({ dir: options.stateDir, host, bootId: options.bootId, log });
   await autonomy.load();
+  try {
+    await options.routing?.start();
+  } catch (err) {
+    log(`Routing could not start: ${message(err)}`);
+  }
   const streams = new RunnerStreams();
   const reporter = new EventReporter({ host, autonomy, log });
   void reporter.start();

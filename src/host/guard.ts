@@ -8,6 +8,7 @@ import {
   isRestoreCopyLocation,
 } from "./paths";
 import { cappedToTar, receiveExpect } from "./move-limits";
+import { normaliseDomain, ROUTE_NAME, ROUTES_MAX } from "./rules/routing";
 import { IMAGE_MAX_LENGTH, isAllowedImage, isImageReference } from "./rules/images";
 import type {
   AddonKind,
@@ -17,6 +18,7 @@ import type {
   ContainerSpec,
   Host,
   HostTransfer,
+  RoutingWish,
   ServerRef,
   TextFileQuery,
 } from "./types";
@@ -71,7 +73,12 @@ const SPEC_FIELDS = new Set([
   "resources",
   "stopTimeout",
   "interactive",
+  "routing",
+  "proxyOff",
 ]);
+const PROXY_KINDS: readonly unknown[] = ["paper", "fabric", "neoforge"];
+/** Labels the host sets itself (the route's proxy kind): never taken from a caller. */
+const HOST_LABEL_PREFIX = "aethera.route.";
 const ADDON_KINDS = new Set<AddonKind>(["mods", "plugins", "datapacks"]);
 const COMPONENTS = new Set<BackupComponent>(["world", "config", "mods", "plugins", "datapacks"]);
 
@@ -350,7 +357,46 @@ function spec(value: unknown): ContainerSpec {
 
   if (s.stopTimeout !== undefined) whole(s.stopTimeout, 0, STOP_TIMEOUT_MAX_SECONDS, "A stop timeout");
   optionalBoolean(s.interactive, "Interactive");
+
+  if (s.routing !== undefined) {
+    const routing = plainObject(s.routing, "The routing");
+    for (const key of Object.keys(routing)) if (key !== "proxy") refuse(`The routing does not take "${key}"`);
+    if (routing.proxy !== "none" && !PROXY_KINDS.includes(routing.proxy)) refuse("Not a proxy kind");
+  }
+  if (s.proxyOff !== undefined && !PROXY_KINDS.includes(s.proxyOff)) refuse("Not a proxy kind");
+
+  // The labels under aethera.route. are the host's to set: left out here, not refused.
+  if (s.labels !== undefined) {
+    const kept = Object.entries(s.labels as Record<string, string>).filter(([name]) => !name.startsWith(HOST_LABEL_PREFIX));
+    return { ...s, labels: Object.fromEntries(kept) } as ContainerSpec;
+  }
   return s as ContainerSpec;
+}
+
+/** A routing wish: exactly a domain and routes of a name and a server each; never a hostname or a backend. */
+function wish(value: unknown): RoutingWish {
+  const w = plainObject(value, "A routing wish");
+  for (const key of Object.keys(w)) if (key !== "domain" && key !== "routes") refuse(`A routing wish does not take "${key}"`);
+  if (!("domain" in w) || !("routes" in w)) refuse("A routing wish needs a domain and routes");
+  if (w.domain !== null && (typeof w.domain !== "string" || normaliseDomain(w.domain) !== w.domain)) {
+    refuse("Not a domain");
+  }
+  if (!Array.isArray(w.routes) || w.routes.length > ROUTES_MAX) refuse(`Not a list of at most ${ROUTES_MAX} routes`);
+  if (w.domain === null && w.routes.length > 0) refuse("Routes need a domain");
+  const names = new Set<string>();
+  const routes = w.routes.map((one: unknown) => {
+    const r = plainObject(one, "A route");
+    for (const key of Object.keys(r)) if (key !== "name" && key !== "server") refuse(`A route does not take "${key}"`);
+    if (typeof r.name !== "string" || !ROUTE_NAME.test(r.name)) refuse("Not a route name");
+    if (names.has(r.name)) refuse("A route name twice");
+    names.add(r.name);
+    return { name: r.name, server: server(r.server) };
+  });
+  return { domain: w.domain as string | null, routes };
+}
+
+function noArguments(extra: unknown[], what: string): void {
+  if (extra.length > 0) refuse(`${what} takes no arguments`);
 }
 
 function removal(value: unknown): ContainerRemoval {
@@ -726,6 +772,18 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
       asideSize: async (moveId) => host.transfer.asideSize(assertMoveId(moveId)),
       removeAside: async (moveId) => host.transfer.removeAside(assertMoveId(moveId)),
       checksumArchive: async (location) => host.transfer.checksumArchive(archiveLocation(location)),
+    },
+
+    routing: {
+      apply: async (w) => host.routing.apply(wish(w)),
+      status: async (...extra) => {
+        noArguments(extra, "Routing status");
+        return host.routing.status();
+      },
+      restartRouter: async (...extra) => {
+        noArguments(extra, "Restarting the router");
+        return host.routing.restartRouter();
+      },
     },
 
     system: host.system,

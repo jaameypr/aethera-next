@@ -82,6 +82,18 @@ function fakeHost(): Host {
       removeAside: fn(),
       checksumArchive: fn(),
     },
+    routing: {
+      apply: vi.fn(async (wish) => ({
+        router: wish.domain ? ("running" as const) : ("off" as const),
+        current: true,
+        startedAt: 1,
+        detail: null,
+        routes: [],
+        networks: 0,
+      })),
+      status: vi.fn(async () => ({ router: "off" as const, current: true, startedAt: null, detail: null, routes: [], networks: 0 })),
+      restartRouter: vi.fn(async () => ({ router: "off" as const, current: true, startedAt: null, detail: null, routes: [], networks: 0 })),
+    },
     system: {
       ping: fn(),
       uptimeSeconds: vi.fn(async () => 1),
@@ -430,5 +442,100 @@ describe("what was left open (A15)", () => {
       if (previous === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
       else process.env.AETHERA_MAX_UPLOAD_BYTES = previous;
     }
+  });
+});
+
+describe("a guarded host's routing", () => {
+  const route = { name: "survival", server: SERVER };
+  const wish = { domain: "play.example.com", routes: [route] };
+
+  it("passes a good wish to the host unchanged", async () => {
+    await guardHost(inner).routing.apply(wish);
+    expect(inner.routing.apply).toHaveBeenCalledWith(wish);
+    await guardHost(inner).routing.apply({ domain: null, routes: [] });
+    expect(inner.routing.apply).toHaveBeenLastCalledWith({ domain: null, routes: [] });
+  });
+
+  it("refuses a routing wish with a backend, a hostname or another field", async () => {
+    const host = guardHost(inner);
+    for (const bad of [
+      { ...wish, routes: [{ ...route, backend: "x:1" }] },
+      { ...wish, routes: [{ ...route, hostname: "a.example.com" }] },
+      { ...wish, default: "survival" },
+      { ...wish, "proxy-protocol": true },
+      { domain: wish.domain },
+      "wish",
+      null,
+    ]) {
+      await expect(host.routing.apply(bad as never)).rejects.toMatchObject(refused);
+    }
+    expect(inner.routing.apply).not.toHaveBeenCalled();
+  });
+
+  it("refuses a name twice, a bad name, a bad domain, routes with domain null, and 1001 routes", async () => {
+    const host = guardHost(inner);
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `s${i}`, server: SERVER }));
+    for (const bad of [
+      { ...wish, routes: [route, route] },
+      { ...wish, routes: [{ ...route, name: "Survival" }] },
+      { ...wish, routes: [{ ...route, name: "-a" }] },
+      { ...wish, domain: "Play.Example.com" },
+      { ...wish, domain: "localhost" },
+      { ...wish, domain: "play.example.com." },
+      { ...wish, domain: 5 },
+      { domain: null, routes: [route] },
+      { ...wish, routes: many(1001) },
+    ]) {
+      await expect(host.routing.apply(bad as never)).rejects.toMatchObject(refused);
+    }
+    await expect(
+      host.routing.apply({ ...wish, routes: [{ ...route, server: { ...SERVER, identifier: "../x" } }] }),
+    ).rejects.toMatchObject({ code: "INVALID_SERVER_REF" });
+    await expect(
+      host.routing.apply({ ...wish, routes: [{ ...route, server: { ...SERVER, identifier: "../x" } }] }),
+    ).rejects.toMatchObject({ code: "INVALID_SERVER_REF" });
+    expect(inner.routing.apply).not.toHaveBeenCalled();
+    await host.routing.apply({ ...wish, routes: many(1000) });
+    expect(inner.routing.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes no arguments for the status and for a restart", async () => {
+    const host = guardHost(inner);
+    await host.routing.status();
+    await host.routing.restartRouter();
+    await expect((host.routing.status as (x: unknown) => Promise<unknown>)(1)).rejects.toMatchObject(refused);
+    await expect((host.routing.restartRouter as (x: unknown) => Promise<unknown>)({})).rejects.toMatchObject(refused);
+  });
+
+  it("takes routing and proxyOff in a spec only from their sets", async () => {
+    const host = guardHost(inner);
+    for (const proxy of ["paper", "fabric", "neoforge", "none"]) {
+      await host.containers.deploy(SERVER, { preset: "minecraft", routing: { proxy } as never, proxyOff: "paper" });
+    }
+    expect(inner.containers.deploy).toHaveBeenCalledTimes(4);
+    for (const change of [
+      { routing: { proxy: "velocity" } },
+      { routing: { proxy: "paper", extra: 1 } },
+      { routing: {} },
+      { routing: "paper" },
+      { proxyOff: "none" },
+      { proxyOff: "velocity" },
+    ]) {
+      await expect(
+        host.containers.deploy(SERVER, { preset: "minecraft", ...change } as never),
+      ).rejects.toMatchObject(refused);
+    }
+    expect(inner.containers.deploy).toHaveBeenCalledTimes(4);
+  });
+
+  it("drops the labels under aethera.route. from a spec", async () => {
+    await guardHost(inner).containers.deploy(SERVER, {
+      preset: "minecraft",
+      labels: { ...SERVER_LABELS, "aethera.route.proxy": "paper", "aethera.routed": "x" },
+    });
+    expect(inner.containers.deploy).toHaveBeenCalledWith(SERVER, {
+      preset: "minecraft",
+      labels: { ...SERVER_LABELS, "aethera.routed": "x" },
+    });
   });
 });
