@@ -33,12 +33,17 @@ const TEMPLATE = `#!/bin/sh
 #   --server-hardening  create the servers' containers with fewer rights
 #                       (no-new-privileges, only the capabilities a Minecraft
 #                       server needs); experimental, see AETHERA_SERVER_HARDENING
+#   --routing-subnet <range>
+#                       the IPv4 range, /16 to /22, that the networks of servers
+#                       reached by hostname are cut from (default 10.213.0.0/16);
+#                       a LAN that uses 10.213.0.0/16 needs another range here
 #   --update            replace the runner with the panel's runner image; it keeps
 #                       its key, its settings and its networks, the servers keep
 #                       running (the panel does the same from Admin > Nodes)
-#   --uninstall         remove the runner, its key and the servers' containers
-#                       (after the node was removed in the panel); the servers'
-#                       files and the backups stay
+#   --uninstall         remove the runner, its key, the servers' containers, and
+#                       the hostname router with its networks (after the node was
+#                       removed in the panel); the servers' files and the backups
+#                       stay
 #   --purge             with --uninstall: delete the data and the backup
 #                       directory too, with every server's files and backup
 #
@@ -55,6 +60,7 @@ RUNNER_IMAGE='__RUNNER_IMAGE__'
 RUNNER_NAME=aethera-runner
 HELPER_NAME=aethera-runner-update
 STATE_VOLUME=aethera-runner
+ROUTER_NAME=aethera-router
 
 DATA_DIR=/home/.aethera/run
 BACKUP_DIR=/home/.aethera/backup
@@ -63,6 +69,7 @@ CA_CERT=
 ASSUME_YES=
 ALLOWED_IMAGES=
 SERVER_HARDENING=
+ROUTING_SUBNET=
 MODE=install
 PURGE=
 INSTALL_OPTION=
@@ -207,6 +214,12 @@ uninstall_runner() {
   for id in $SERVERS; do
     docker rm -f "$id" >/dev/null || fail "Could not remove the server container $id"
   done
+  # The hostname router, then its networks and the projects' ones it was on.
+  docker rm -f "$ROUTER_NAME" >/dev/null 2>&1 || true
+  for network in $(docker network ls --filter label=aethera.type=route-net --format '{{.Name}}') \\
+    $(docker network ls --filter label=aethera.type=router-net --format '{{.Name}}'); do
+    docker network rm "$network" >/dev/null || fail "Could not remove the routing network $network"
+  done
   if docker volume inspect "$STATE_VOLUME" >/dev/null 2>&1; then
     docker volume rm "$STATE_VOLUME" >/dev/null || fail "Could not remove the runner's key: docker volume rm $STATE_VOLUME"
   fi
@@ -230,6 +243,7 @@ while [ $# -gt 0 ]; do
     --ca-cert) need_value "$@"; CA_CERT=$2; INSTALL_OPTION=$1; shift 2 ;;
     --allowed-images) need_value "$@"; ALLOWED_IMAGES=$2; INSTALL_OPTION=$1; shift 2 ;;
     --server-hardening) SERVER_HARDENING=1; INSTALL_OPTION=$1; shift ;;
+    --routing-subnet) need_value "$@"; ROUTING_SUBNET=$2; INSTALL_OPTION=$1; shift 2 ;;
     --yes | -y) ASSUME_YES=1; shift ;;
     --update) [ "$MODE" = install ] || fail "Give one of --update and --uninstall"; MODE=update; shift ;;
     --uninstall) [ "$MODE" = install ] || fail "Give one of --update and --uninstall"; MODE=uninstall; shift ;;
@@ -274,6 +288,11 @@ esac
 if [ -n "$ALLOWED_IMAGES" ]; then
   printf '%s' "$ALLOWED_IMAGES" | grep -Eq '^[a-z0-9][a-z0-9._:/-]*(,[a-z0-9][a-z0-9._:/-]*)*$' ||
     fail "--allowed-images takes image repositories separated by commas, such as ghcr.io/me/mc: $ALLOWED_IMAGES"
+fi
+
+if [ -n "$ROUTING_SUBNET" ]; then
+  printf '%s' "$ROUTING_SUBNET" | grep -Eq '^[0-9]{1,3}(\\.[0-9]{1,3}){3}/(1[6-9]|2[0-2])$' ||
+    fail "--routing-subnet takes an IPv4 range from /16 to /22, such as 10.213.0.0/16: $ROUTING_SUBNET"
 fi
 
 if [ -n "$CA_CERT" ]; then
@@ -359,6 +378,9 @@ if [ -n "$ALLOWED_IMAGES" ]; then
 fi
 if [ -n "$SERVER_HARDENING" ]; then
   set -- "$@" -e AETHERA_SERVER_HARDENING=true
+fi
+if [ -n "$ROUTING_SUBNET" ]; then
+  set -- "$@" -e "AETHERA_ROUTING_SUBNET=$ROUTING_SUBNET"
 fi
 docker run -d --name "$RUNNER_NAME" --restart unless-stopped \\
   --label aethera.type=runner \\
