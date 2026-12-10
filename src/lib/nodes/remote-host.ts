@@ -215,7 +215,7 @@ export function createRemoteHost(nodeId: string): Host {
    * process is taken as it is: it is not online without a session.
    */
   const knowsRouting = () => (runnerFactsOf(nodeId)?.protocol ?? ROUTING_PROTOCOL) >= ROUTING_PROTOCOL;
-  function routingCall<T>(type: OrderType, args: Record<string, unknown> = {}): Promise<T> {
+  async function routingCall<T>(type: OrderType, args: Record<string, unknown> = {}): Promise<T> {
     if (!knowsRouting()) throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE);
     return call<T>(type, args);
   }
@@ -290,7 +290,7 @@ export function createRemoteHost(nodeId: string): Host {
     id: nodeId,
 
     containers: {
-      deploy: (server, spec) => {
+      deploy: async (server, spec) => {
         // A runner of protocol 2 refuses these fields: it is never sent them.
         if ((spec.routing !== undefined || spec.proxyOff !== undefined) && !knowsRouting()) {
           throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE);
