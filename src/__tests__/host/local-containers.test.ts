@@ -1029,5 +1029,23 @@ describe("routed servers", () => {
       expect(fake.calls.filter((call) => call.startsWith("createContainer aethera-mc"))).toEqual([]);
       routing.stop();
     });
+
+    it("fails the routed deploy cleanly for a paper-global.yml larger than 1 MiB, and leaves the file alone", async () => {
+      const { containers, orchestrator, dir, routing, fake } = await routedHost();
+      const paper = path.join(dir, "config", "paper-global.yml");
+      const big = `${"- [a, b, c, d, e, f, g, h]\n".repeat(40_000)}`;
+      await mkdir(path.dirname(paper), { recursive: true });
+      await writeFile(paper, big);
+
+      await expect(containers.deploy(SERVER, { ...BASE, routing: { proxy: "paper" } })).rejects.toMatchObject({
+        code: "TOO_LARGE",
+        message: expect.stringContaining("config/paper-global.yml is larger than 1 MiB"),
+      });
+
+      expect(orchestrator.deploy).not.toHaveBeenCalled();
+      expect(fake.calls.filter((call) => call.startsWith("createContainer aethera-mc"))).toEqual([]);
+      expect(await readFile(paper, "utf-8")).toBe(big);
+      routing.stop();
+    });
   });
 });

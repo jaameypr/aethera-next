@@ -120,3 +120,76 @@ describe("PROXY setup files", () => {
     },
   );
 });
+
+describe("PROXY setup files a tenant made large or broken", () => {
+  const MIB = 1024 * 1024;
+
+  it.each(["paper", "fabric", "neoforge"] as const)(
+    "refuses to read a %s file larger than 1 MiB, says so plainly, and leaves the file as it was",
+    async (kind) => {
+      const big = `${"#".repeat(MIB)}\n`;
+      await seed(kind, big);
+      const steps = [() => turnProxyOff(server, kind)];
+      // Fabric's and NeoForge's files are written whole when the switch goes on: never read then.
+      if (kind === "paper") steps.push(() => writeProxySetup(server, kind, ROUTER));
+      for (const step of steps) {
+        await expect(step()).rejects.toMatchObject({
+          name: "HostError",
+          code: "TOO_LARGE",
+          message: `config/${FILES[kind]} is larger than 1 MiB: the host does not read it. Make it smaller or delete it, then start the server again.`,
+        });
+      }
+      expect(await read(kind)).toBe(big);
+    },
+  );
+
+  it("takes a paper-global.yml of exactly 1 MiB", async () => {
+    await seed("paper", `${"#".repeat(MIB - 1)}\n`);
+    await writeProxySetup(server, "paper", ROUTER);
+    expect(await read("paper")).toMatch(/proxies:\n\s+proxy-protocol: true/);
+  });
+
+  it.each(["fabric", "neoforge"] as const)("writes a %s file larger than 1 MiB over when the switch goes on", async (kind) => {
+    await seed(kind, `${"#".repeat(MIB)}\n`);
+    await writeProxySetup(server, kind, ROUTER);
+    expect(await read(kind)).toContain(ROUTER);
+  });
+
+  it.each([64_000, 1_000_000])("looks through %i blank lines of a NeoForge file in well under a second", async (lines) => {
+    const blank = "\n".repeat(lines);
+    await seed("neoforge", blank);
+    const started = performance.now();
+    await turnProxyOff(server, "neoforge");
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(await read("neoforge")).toBe(blank);
+  });
+
+  it("turns only the first NeoForge switch off, and keeps comments, other lines and CRLF line ends", async () => {
+    await seed(
+      "neoforge",
+      "# require_proxy_protocol = true\r\n\r\n  require_proxy_protocol\t= true  # on\r\nrequire_proxy_protocol = true\r\nx = 1\r\n",
+    );
+    await turnProxyOff(server, "neoforge");
+    expect(await read("neoforge")).toBe(
+      "# require_proxy_protocol = true\r\n\r\n  require_proxy_protocol\t= false  # on\r\nrequire_proxy_protocol = true\r\nx = 1\r\n",
+    );
+  });
+
+  it("names a broken paper-global.yml in one line, and says what to do", async () => {
+    await seed("paper", "proxies: [\n  a: b\n");
+    const failed = await writeProxySetup(server, "paper", ROUTER).then(
+      () => null,
+      (err: Error) => err,
+    );
+    expect(failed?.message).toMatch(
+      /^config\/paper-global\.yml is not valid YAML: [^\n]+\. Fix or delete the file, then start the server again\.$/,
+    );
+  });
+
+  it("names a broken Fabric file, and says what to do", async () => {
+    await seed("fabric", "{");
+    await expect(turnProxyOff(server, "fabric")).rejects.toThrow(
+      /^config\/proxy_protocol_support\.json is not valid JSON\. Fix or delete the file, then start the server again\.$/,
+    );
+  });
+});
