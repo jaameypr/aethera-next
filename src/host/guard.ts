@@ -366,7 +366,7 @@ function removal(value: unknown): ContainerRemoval {
 }
 
 /** The labels a server's container carries, naming a server. */
-function isServerContainer(labels: Record<string, string> | undefined): boolean {
+export function isServerContainer(labels: Record<string, string> | undefined): boolean {
   return (
     !!labels &&
     labels["aethera.type"] === "minecraft" &&

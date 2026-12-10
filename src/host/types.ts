@@ -32,6 +32,41 @@ export interface ServerRef {
   identifier: string;
 }
 
+// ---------------------------------------------------------------------------
+// Hostname routing
+// ---------------------------------------------------------------------------
+
+export type ProxyKind = "paper" | "fabric" | "neoforge";
+
+/** Why a route is left out of the routes file. */
+export type RouteReason = "no-container" | "not-a-server" | "other-server" | "not-on-network" | "no-port";
+
+export interface RoutingWish {
+  /** The host's players' domain; null: routing off here (then `routes` is empty). */
+  domain: string | null;
+  /** Never a hostname or a backend: the host makes both. */
+  routes: { name: string; server: ServerRef }[];
+}
+
+export interface RoutingState {
+  router: "off" | "running" | "restarting" | "stopped" | "missing" | "waiting-port" | "name-taken";
+  /** It runs the image and settings this host code pins; false: an update is ready. */
+  current: boolean;
+  startedAt: number | null;
+  /** Docker's words or the router's last log lines (20 lines, 200 characters each) when it does not run. */
+  detail: string | null;
+  routes: { name: string; live: boolean; reason?: RouteReason }[];
+  networks: number;
+}
+
+export interface HostRouting {
+  /** Router on or off, these routes; answers the state after the file was written. */
+  apply(wish: RoutingWish): Promise<RoutingState>;
+  status(): Promise<RoutingState>;
+  /** Recreates the router from the pinned image and settings: every player on the host is disconnected for a moment. */
+  restartRouter(): Promise<RoutingState>;
+}
+
 /** Something that keeps delivering until it is stopped. */
 export interface StreamHandle {
   stop(): void;

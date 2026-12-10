@@ -1,5 +1,6 @@
-import { mkdir, open, readFile, rename } from "node:fs/promises";
+import { mkdir, open, readFile } from "node:fs/promises";
 import path from "node:path";
+import { syncFolder, writeWhole } from "../local/write-whole";
 import { isPublicKey, publicKeyOf } from "../protocol/keys";
 import { isNodeId, isRunnerPanelUrl } from "../protocol/messages";
 
@@ -92,27 +93,6 @@ export async function loadState(dir: string): Promise<RunnerState | null> {
 }
 
 /**
- * So that a folder's entries (a rename, a new file) survive a power loss.
- * A system that cannot sync a folder (Windows) leaves it out.
- */
-async function syncFolder(dir: string): Promise<void> {
-  let folder;
-  try {
-    folder = await open(dir, "r");
-  } catch {
-    return;
-  }
-  try {
-    await folder.sync();
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "EINVAL" && code !== "EPERM" && code !== "EISDIR" && code !== "EBADF") throw err;
-  } finally {
-    await folder.close();
-  }
-}
-
-/**
  * Written whole or not at all, and on disk before it replaces the state
  * before it: after a power loss the file holds one or the other, never a
  * name without its data.
@@ -123,41 +103,7 @@ export async function saveState(dir: string, state: RunnerState): Promise<void> 
 }
 
 /** A file of the state directory, written whole or not at all (see saveState). */
-export async function writeWhole(dir: string, name: string, text: string): Promise<void> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const tmp = path.join(dir, `${name}.${process.pid}.tmp`);
-  const file = await open(tmp, "w", 0o600);
-  try {
-    await file.writeFile(text);
-    await file.sync();
-  } finally {
-    await file.close();
-  }
-  await replace(tmp, path.join(dir, name));
-  await syncFolder(dir);
-}
-
-/**
- * Windows refuses to replace a file while another process has it open (a
- * reader of the state, a virus scanner): tried again for up to two seconds,
- * after pauses of random length, so as not to keep meeting a reader that
- * comes back at a steady pace. Elsewhere such an error is a real one and is
- * not waited on.
- */
-async function replace(from: string, to: string): Promise<void> {
-  const until = Date.now() + 2000;
-  for (;;) {
-    try {
-      await rename(from, to);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      const busy = code === "EPERM" || code === "EACCES" || code === "EBUSY";
-      if (process.platform !== "win32" || !busy || Date.now() > until) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 1 + Math.floor(Math.random() * 20)));
-    }
-  }
-}
+export { writeWhole };
 
 /**
  * The state of a running runner. A change is made at once, and saved after
