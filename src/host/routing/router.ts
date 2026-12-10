@@ -51,6 +51,8 @@ export function routerCreateBody(o: RouterSetup): Record<string, unknown> {
       RestartPolicy: { Name: "unless-stopped" },
       LogConfig: { Type: "json-file", Config: { "max-size": "10m", "max-file": "3" } },
       NetworkMode: ROUTER_NET,
+      // No search domain of the host's: a stopped server's name is never tried as a LAN or cloud name.
+      DnsSearch: ["."],
     },
     NetworkingConfig: { EndpointsConfig: { [ROUTER_NET]: { GwPriority: 1 } } },
   };
@@ -81,11 +83,22 @@ function configOf(o: RouterSetup): string {
   return (routerCreateBody(o).Labels as Record<string, string>)[CONFIG_LABEL];
 }
 
+/**
+ * A log line as a page may show it: tabs and line breaks a space, other
+ * control and format characters (ANSI, bidi) a "?", as parseRoutingState
+ * does for a node's. The router logs what clients send.
+ */
+function printable(line: string): string {
+  return line.replace(/[\t\n\r\v\f\u2028\u2029]/g, " ").replace(/[\p{C}]/gu, "?");
+}
+
 async function describe(c: RoutedContainer, docker: RoutingDocker, o: RouterSetup): Promise<RouterRun> {
   const current = c.image === o.image && c.labels[CONFIG_LABEL] === configOf(o);
   const started = c.startedAt ? Date.parse(c.startedAt) : NaN;
   if (c.status === "restarting") {
-    const lines = (await docker.logs(ROUTER_NAME, LOG_LINES)).slice(-LOG_LINES).map((l) => l.slice(0, LOG_LINE_CHARS));
+    const lines = (await docker.logs(ROUTER_NAME, LOG_LINES))
+      .slice(-LOG_LINES)
+      .map((l) => printable(l.slice(0, LOG_LINE_CHARS)));
     return { router: "restarting", current, startedAt: null, detail: lines.join("\n") };
   }
   if (c.running) {

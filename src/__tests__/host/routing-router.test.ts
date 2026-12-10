@@ -108,6 +108,13 @@ describe("router container", () => {
     expect(lines[0].startsWith("10")).toBe(true);
   });
 
+  it("hands out its log lines with control and format characters made visible, as for a node", async () => {
+    const docker = new FakeRoutingDocker();
+    docker.addContainer({ name: "aethera-router", labels: ours, running: true, status: "restarting", image: ROUTER_IMAGE });
+    docker.logs = async () => ["\u001b[31mred\u001b[0m\tserver=evil\u202egnp.\r", "plain ✓"] as never[];
+    expect((await readRouter(docker, setup)).detail).toBe("?[31mred?[0m server=evil?gnp. \nplain ✓");
+  });
+
   it("sends HUP only to our running router that has ROUTES_CONFIG", async () => {
     const docker = new FakeRoutingDocker();
     expect(await reloadRouter(docker)).toBe(false);
@@ -186,5 +193,7 @@ function expectedHostConfig() {
     RestartPolicy: { Name: "unless-stopped" },
     LogConfig: { Type: "json-file", Config: { "max-size": "10m", "max-file": "3" } },
     NetworkMode: "aethera-router-net",
+    // No search domain of the host: a stopped server's name never becomes a LAN or cloud name.
+    DnsSearch: ["."],
   };
 }

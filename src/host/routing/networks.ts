@@ -48,14 +48,22 @@ function routerOf(network: RoutingNetwork): string | null {
   return null;
 }
 
+/** A project network of Aethera's: its labels, under the name of the project they name (so never aethera-net). */
 function isRouteNet(network: RoutingNetwork): boolean {
-  return network.labels[TYPE_LABEL] === "route-net" && !!network.labels[PROJECT_LABEL];
+  const project = network.labels[PROJECT_LABEL];
+  return network.labels[TYPE_LABEL] === "route-net" && !!project && network.name === routeNetworkName(project);
 }
 
-/** The network the router and the routing helpers share; Docker picks its range. */
+const notOurs = (name: string, then: string) =>
+  new HostError("REFUSED", `A network named ${name} is not Aethera's: remove or rename it, then ${then}`);
+
+/** The network the router and the routing helpers share; Docker picks its range. One of that name without Aethera's label is refused. */
 export async function ensureRouterNetwork(docker: RoutingDocker): Promise<void> {
-  const networks = await docker.listNetworks();
-  if (networks.some((n) => n.name === ROUTER_NET)) return;
+  const existing = (await docker.listNetworks()).find((n) => n.name === ROUTER_NET);
+  if (existing) {
+    if (existing.labels[TYPE_LABEL] !== "router-net") throw notOurs(ROUTER_NET, "apply the routing again");
+    return;
+  }
   await docker.createNetwork({ name: ROUTER_NET, labels: { [TYPE_LABEL]: "router-net" } });
 }
 
@@ -70,13 +78,15 @@ export async function ensureProjectNetwork(
   const labels = { [TYPE_LABEL]: "route-net", [PROJECT_LABEL]: projectKey };
   const existing = networks.find((n) => n.name === name);
   if (existing) {
+    if (existing.labels[TYPE_LABEL] !== labels[TYPE_LABEL] || existing.labels[PROJECT_LABEL] !== projectKey) {
+      throw notOurs(name, "deploy the server again");
+    }
     const router = routerOf(existing);
-    if (
-      existing.labels[TYPE_LABEL] !== labels[TYPE_LABEL] ||
-      existing.labels[PROJECT_LABEL] !== projectKey ||
-      router === null
-    ) {
-      throw new HostError("REFUSED", `A network named ${name} is not Aethera's`);
+    if (router === null) {
+      throw new HostError(
+        "REFUSED",
+        `Aethera's network ${name} has no IPv4 range for the router: remove it, then deploy the server again`,
+      );
     }
     return { name, router };
   }

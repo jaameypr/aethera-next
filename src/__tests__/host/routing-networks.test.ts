@@ -92,10 +92,40 @@ describe("project networks", () => {
     docker.addNetwork({ name: "aethera-route-p2", labels: {}, subnets: ["10.213.8.0/24"] });
     await expect(ensureProjectNetwork(docker, "p2", DEFAULT)).rejects.toMatchObject({
       code: "REFUSED",
-      message: "A network named aethera-route-p2 is not Aethera's",
+      message: "A network named aethera-route-p2 is not Aethera's: remove or rename it, then deploy the server again",
     });
     docker.addNetwork({ name: "aethera-route-p3", labels: { "aethera.type": "route-net", "aethera.project": "other" }, subnets: [] });
     await expect(ensureProjectNetwork(docker, "p3", DEFAULT)).rejects.toBeInstanceOf(HostError);
+  });
+
+  it("says so when its own project network has no IPv4 range, rather than that it is not Aethera's", async () => {
+    const docker = new FakeRoutingDocker();
+    docker.addNetwork({ ...routeNet("p1"), subnets: ["fd00::/64"] });
+    await expect(ensureProjectNetwork(docker, "p1", DEFAULT)).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "Aethera's network aethera-route-p1 has no IPv4 range for the router: remove it, then deploy the server again",
+    });
+  });
+
+  it("takes a project network only under its project's own name: never aethera-net or another name, whatever its labels", async () => {
+    const docker = new FakeRoutingDocker();
+    docker.addNetwork(routeNet("p1", "10.213.4.0/24"));
+    docker.addNetwork({ ...routeNet("p2", "10.213.5.0/24"), name: "aethera-net" });
+    docker.addNetwork({ ...routeNet("p3", "10.213.6.0/24"), name: "aethera-route-p4" });
+    expect(await projectNetworks(docker)).toEqual([{ name: "aethera-route-p1", router: "10.213.4.2" }]);
+    expect(await routerAddressOn(docker, "p4")).toBeNull();
+    expect(await cleanUpProjectNetworks(docker)).toEqual(["aethera-route-p1"]);
+    expect([...docker.networks.keys()].sort()).toEqual(["aethera-net", "aethera-route-p4"]);
+  });
+
+  it("uses an aethera-router-net only when it carries Aethera's label", async () => {
+    const docker = new FakeRoutingDocker();
+    docker.addNetwork({ name: ROUTER_NET, labels: {}, subnets: ["172.30.0.0/16"] });
+    await expect(ensureRouterNetwork(docker)).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "A network named aethera-router-net is not Aethera's: remove or rename it, then apply the routing again",
+    });
+    expect(docker.calls).toEqual([]);
   });
 
   it("refuses the 257th project with the default range", async () => {
