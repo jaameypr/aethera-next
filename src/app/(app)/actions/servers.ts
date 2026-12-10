@@ -30,6 +30,8 @@ import {
 } from "@/lib/services/blueprint.service";
 import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
 import { assertProjectAdmin } from "@/lib/services/project-access";
+import { isRouteNameFree } from "@/lib/routing/server-routing.service";
+import { normaliseRouteName } from "@/host/rules/routing";
 import { hostsOpenTo, placementFor, type HostChoice } from "@/lib/nodes/node.service";
 
 // ---------------------------------------------------------------------------
@@ -510,6 +512,24 @@ export async function checkPortAction(data: {
       publicErrorMessage(err, "Failed to check port"),
     );
   }
+}
+
+/** Whether a route name is valid and free on the host, for the wizard while the user types. */
+export async function checkRouteNameAction(data: {
+  projectKey: string;
+  name: string;
+  host?: string | null;
+}): Promise<boolean> {
+  const session = await requireSession();
+  await assertProjectAdmin(data.projectKey, session.userId);
+  let host: string | undefined;
+  try {
+    host = await placementFor(data.projectKey, data.host, { mustBeOnline: false });
+  } catch (err) {
+    throw new Error(publicErrorMessage(err, "Not a host of this project"));
+  }
+  const name = normaliseRouteName(data.name);
+  return name !== null && (await isRouteNameFree(host, name));
 }
 
 // ---------------------------------------------------------------------------

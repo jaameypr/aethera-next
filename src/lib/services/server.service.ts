@@ -55,6 +55,16 @@ import {
 import { assertNotRestoring } from "@/lib/services/server-restore";
 import { assertNoMoveLeft, assertNotMoving } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
+import {
+  assertHostRoutes,
+  assertRouteNameFree,
+  assertRouteRoom,
+  assertRoutableContainer,
+  parseRouteName,
+  routeKeyOf,
+  syncAfterChange,
+} from "@/lib/routing/server-routing.service";
+import { ROUTER_PORT } from "@/host/rules/routing";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -109,6 +119,11 @@ export interface ServerCreateInput {
    * node's id for a node open to the project.
    */
   host?: string;
+  /**
+   * Reached by hostname through the host's router instead of its own port:
+   * the name in front of the host's players' domain. The host must route.
+   */
+  route?: { name: string };
 }
 
 /**
@@ -259,6 +274,16 @@ export async function createServer(
   // allows, and no other server of the host has, or may have, the folder and
   // container name it gives.
   data = { ...data, identifier: normaliseIdentifier(data.identifier) };
+
+  // Reached by name: a name the host takes, and no game port of its own (the
+  // router has the players' port).
+  const asked = (dataInput as { route?: unknown }).route;
+  let routeName: string | null = null;
+  if (asked !== undefined && asked !== null) {
+    routeName = parseRouteName((asked as { name?: unknown }).name);
+    assertRoutableContainer({ projectKey, identifier: data.identifier });
+    data = { ...data, port: ROUTER_PORT };
+  }
   const named = data;
 
   // The check of the ports and the names, the record and the folder as one
@@ -267,8 +292,13 @@ export async function createServer(
   const server = await withServerNamesLock(host, async () => {
     // No other server of the host may have the ports, and the host itself must
     // have nothing on them. The same port on another host is fine.
+    if (routeName) {
+      await assertHostRoutes(host);
+      await assertRouteNameFree(host, routeName);
+      await assertRouteRoom(host);
+    }
     await assertPortsFree({
-      ports: [named.port, ...(named.rconPort != null ? [named.rconPort] : [])],
+      ports: [...(routeName ? [] : [named.port]), ...(named.rconPort != null ? [named.rconPort] : [])],
       host,
     });
     await assertServerNamesFree({ projectKey, identifier: named.identifier, host });
@@ -280,6 +310,7 @@ export async function createServer(
         projectKey,
         // The database refuses a second server with this folder on the host.
         folderKey: folderKeyOf({ projectKey, identifier: named.identifier, host }),
+        ...(routeName ? { route: { name: routeName }, routeKey: routeKeyOf(host, routeName) } : {}),
         // The wizard's values go into server.properties at the first start,
         // also over a file that a restore puts there before it.
         seedProperties: true,
@@ -289,6 +320,9 @@ export async function createServer(
         access: [],
       });
     } catch (err) {
+      if (routeName && (err as { code?: number }).code === 11000 && /routeKey/.test(String((err as Error).message))) {
+        throw new HttpError(409, "Another server of this host has that name", "ROUTE_NAME_TAKEN");
+      }
       // Another server of the host has the folder, created where the check
       // above could not see it.
       if (isFolderKeyTaken(err)) {
@@ -369,6 +403,8 @@ export async function createServer(
       }
     }
   }
+
+  if (routeName) await syncAfterChange(host);
 
   await logAction(projectKey, "SERVER_CREATED", actorId, {
     serverId: server._id.toString(),
@@ -561,6 +597,8 @@ export async function deleteServer(
   });
 
   await ServerModel.findByIdAndDelete(serverId);
+  // Its route goes from the host's router.
+  if (server.route?.name) await syncAfterChange(server.host);
 
   // Release any blueprint that was linked to this server
   await BlueprintModel.updateOne(

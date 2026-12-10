@@ -900,6 +900,16 @@ export const en = {
     },
   },
   servers: {
+    routing: {
+      errors: {
+        ROUTING_OFF: "This host has no players' domain, so servers cannot be reached by name on it.",
+        ROUTE_NAME_INVALID: "A name is 1 to 63 letters, digits or dashes, and does not start or end with a dash.",
+        ROUTE_NAME_TAKEN: "Another server of this host has that name.",
+        ROUTES_FULL: "This host reaches as many servers by name as it can (1000).",
+        ROUTE_CONTAINER_NAME: "This server's project key and identifier are too long to be reached by name.",
+        SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",
+      },
+    },
     hosts: {
       title: "Host",
       pickHint: "Where the server runs: this panel's machine or a node open to this project.",

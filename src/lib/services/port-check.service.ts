@@ -6,6 +6,8 @@ import { ServerModel } from "@/lib/db/models/server";
 import { HttpError, badRequest } from "@/lib/api/errors";
 import { hostFor, LOCAL_HOST_ID } from "@/lib/hosts";
 import { isHostError } from "@/host/errors";
+import { ROUTER_PORT } from "@/host/rules/routing";
+import { playersDomainOf } from "@/lib/routing/routes-sync";
 
 /**
  * Is a port free for a server?
@@ -18,6 +20,10 @@ import { isHostError } from "@/host/errors";
  *     server that is stopped right now.
  *   - the host: does a container publish the port, or does something listen
  *     on it? This is what sees everything the panel knows nothing of.
+ *
+ * A server reached by name (hostname routing) has no game port of its own:
+ * its `port` is not counted, its RCON port is. On a host with a players'
+ * domain the router holds port 25565.
  *
  * It is a check, not a reservation: between it and the start of the
  * container the port can still be taken.
@@ -42,7 +48,7 @@ export interface PortQuestion {
 
 export interface PortUse {
   port: number;
-  by: "server" | "container" | "listener";
+  by: "server" | "container" | "listener" | "router";
 }
 
 export const PORT_IN_USE = "PORT_IN_USE";
@@ -66,30 +72,38 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
   if (ports.length === 0) return null;
   await connectDB();
 
+  // On a host that routes by name, the router has the players' port.
+  if (ports.includes(ROUTER_PORT) && (await playersDomainOf(isLocal(host) ? LOCAL_HOST_ID : host!))) {
+    return { port: ROUTER_PORT, by: "router" };
+  }
+  const notRouted = { "route.name": { $not: { $type: "string" as const } } };
+
   const other = await ServerModel.findOne({
     ...(exceptServerId ? { _id: { $ne: new mongoose.Types.ObjectId(exceptServerId) } } : {}),
     $or: [
       {
         // A server without a host is on the local one (null also matches "not set").
         host: isLocal(host) ? { $in: [null, LOCAL_HOST_ID] } : host,
-        $or: [{ port: { $in: ports } }, { rconPort: { $in: ports } }],
+        $or: [{ port: { $in: ports }, ...notRouted }, { rconPort: { $in: ports } }],
       },
       {
         // One on its way to the host takes its ports there already: the game
         // port it gets there (its own, or the one picked for the move).
         "move.to": isLocal(host) ? LOCAL_HOST_ID : host,
         $or: [
-          { "move.port": { $in: ports } },
-          { "move.port": null, port: { $in: ports } },
+          { "move.port": { $in: ports }, "move.routeName": null },
+          { "move.port": null, port: { $in: ports }, ...notRouted },
           { rconPort: { $in: ports } },
         ],
       },
     ],
   })
-    .select("port rconPort move")
+    .select("port rconPort move route")
     .lean();
   if (other) {
-    const port = ports.find((p) => p === other.port || p === other.rconPort || p === other.move?.port) ?? ports[0];
+    const gamePort = other.route?.name ? null : other.port;
+    const movePort = other.move?.routeName ? null : other.move?.port;
+    const port = ports.find((p) => p === gamePort || p === other.rconPort || p === movePort) ?? ports[0];
     return { port, by: "server" };
   }
 
@@ -124,7 +138,9 @@ export async function assertPortsFree(question: PortQuestion): Promise<void> {
     409,
     use.by === "server"
       ? `Port ${use.port} is already used by another server`
-      : `Port ${use.port} is already in use on the host`,
+      : use.by === "router"
+        ? `Port ${use.port} belongs to the router of this host, which reaches servers by name`
+        : `Port ${use.port} is already in use on the host`,
     PORT_IN_USE,
   );
 }
