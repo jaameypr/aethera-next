@@ -47,6 +47,9 @@ export interface RoutingDocker {
   events(onEvent: (e: { action: "create" | "destroy"; labels: Record<string, string> }) => void): () => void;
 }
 
+/** The pause before Docker's event stream is opened again after it ended or could not be opened. */
+const EVENTS_AGAIN_MS = 5_000;
+
 function notFound(err: unknown): boolean {
   return (err as { statusCode?: number } | null)?.statusCode === 404;
 }
@@ -186,36 +189,64 @@ export function createRoutingDocker(client: DockerClient): RoutingDocker {
     events(onEvent) {
       let closed = false;
       let stream: NodeJS.ReadableStream | null = null;
-      void client
-        .getEvents({ filters: { type: ["container"], event: ["create", "destroy"] } })
-        .then((s: NodeJS.ReadableStream) => {
-          if (closed) {
-            (s as unknown as { destroy?: () => void }).destroy?.();
-            return;
-          }
-          stream = s;
-          let rest = "";
-          s.on("data", (chunk: Buffer) => {
-            rest += chunk.toString("utf-8");
-            const lines = rest.split("\n");
-            rest = lines.pop() ?? "";
-            for (const line of lines) {
-              try {
-                const e = JSON.parse(line) as { Action?: string; Actor?: { Attributes?: Record<string, string> } };
-                if (e.Action === "create" || e.Action === "destroy") {
-                  onEvent({ action: e.Action, labels: e.Actor?.Attributes ?? {} });
-                }
-              } catch {
-                // not an event
-              }
+      let pause: ReturnType<typeof setTimeout> | null = null;
+      const destroy = (s: NodeJS.ReadableStream | null) => (s as unknown as { destroy?: () => void } | null)?.destroy?.();
+
+      // The stream ends when Docker restarts: opened again after a pause, until stopped.
+      const again = () => {
+        if (closed || pause) return;
+        stream = null;
+        pause = setTimeout(() => {
+          pause = null;
+          open();
+        }, EVENTS_AGAIN_MS);
+        pause.unref?.();
+      };
+
+      const open = () => {
+        void client
+          .getEvents({ filters: { type: ["container"], event: ["create", "destroy"] } })
+          .then((s: NodeJS.ReadableStream) => {
+            if (closed) {
+              destroy(s);
+              return;
             }
-          });
-          s.on("error", () => undefined);
-        })
-        .catch(() => undefined);
+            stream = s;
+            let rest = "";
+            let gone = false;
+            const lost = () => {
+              if (gone) return;
+              gone = true;
+              again();
+            };
+            s.on("data", (chunk: Buffer) => {
+              rest += chunk.toString("utf-8");
+              const lines = rest.split("\n");
+              rest = lines.pop() ?? "";
+              for (const line of lines) {
+                try {
+                  const e = JSON.parse(line) as { Action?: string; Actor?: { Attributes?: Record<string, string> } };
+                  if (e.Action === "create" || e.Action === "destroy") {
+                    onEvent({ action: e.Action, labels: e.Actor?.Attributes ?? {} });
+                  }
+                } catch {
+                  // not an event
+                }
+              }
+            });
+            s.on("error", lost);
+            s.on("end", lost);
+            s.on("close", lost);
+          })
+          .catch(again);
+      };
+
+      open();
       return () => {
         closed = true;
-        (stream as unknown as { destroy?: () => void } | null)?.destroy?.();
+        if (pause) clearTimeout(pause);
+        pause = null;
+        destroy(stream);
       };
     },
   };
