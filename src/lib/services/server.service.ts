@@ -12,7 +12,7 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
-import { fingerprintDataDir, getLocalHost, hostFor, isLocalHost, panelStore, serverRef } from "@/lib/hosts";
+import { fingerprintDataDir, getLocalHost, hostFor, isLocalHost, LOCAL_HOST_ID, panelStore, serverRef } from "@/lib/hosts";
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
@@ -40,6 +40,8 @@ import {
 } from "@/host/rules/images";
 import { assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
+import { prepareRoute } from "@/lib/routing/proxy";
+import { hostRouting, lastRoutingState } from "@/lib/routing/routes-sync";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
 import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-check.service";
@@ -801,6 +803,8 @@ async function destroyContainer(server: IServer, containerId: string): Promise<v
   }
 }
 
+const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
+
 /**
  * Brings the server's container up and stores the result.
  * Expects the status to be "starting", claimed by the caller.
@@ -818,6 +822,14 @@ async function _executeStartServer(
   await applyPropertiesBeforeStart(server);
 
   try {
+    if (server.route) {
+      // A host whose runner is too old to route cannot start it by name.
+      if ((await hostRouting(server.host ?? LOCAL_HOST_ID)) === "needs-update") {
+        throw new HttpError(409, ROUTING_NEEDS_UPDATE_TEXT, "ROUTING_NEEDS_UPDATE");
+      }
+    }
+    // The PROXY kind is settled before each start; the container is made from it.
+    server = await prepareRoute(server);
     if (!containerId || !(await startExistingContainer(server, containerId))) {
       const result = await deployContainer(server);
       containerId = result.containerId;
@@ -846,6 +858,8 @@ async function _executeStartServer(
     throw err;
   }
 
+  const kind = server.route?.proxy;
+  const proxySetUp = kind && kind !== "none" ? kind : undefined;
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
@@ -856,7 +870,9 @@ async function _executeStartServer(
         // The settings this start was given, not the ones stored by now:
         // a change saved in the meantime still waits for a restart.
         runningRevision: server.configRevision ?? 0,
+        ...(proxySetUp ? { proxySetUp } : {}),
       },
+      ...(proxySetUp ? {} : { $unset: { proxySetUp: 1 } }),
     },
   );
   if (!stored) {
@@ -1522,6 +1538,8 @@ export interface ServerStatusInfo {
    * was stored last, and no action is offered.
    */
   hostReachable: boolean;
+  /** False: routed, running, and its host's router is not: players cannot reach it by name. */
+  reachable?: false;
 }
 
 /**
@@ -1548,7 +1566,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   const observed = await syncServerStatus(serverId);
   const server = await ServerModel.findById(serverId)
     .select(
-      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host",
+      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route",
     )
     .lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
@@ -1581,7 +1599,16 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
     restartPending: isRestartPending(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
+    ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)
+      ? { reachable: false as const }
+      : {}),
   };
+}
+
+/** The last answer of the host's router says it does not run. No answer yet: not known to be down. */
+function routerIsDown(hostId: string): boolean {
+  const last = lastRoutingState(hostId);
+  return !!last && last.state.router !== "running";
 }
 
 // ---------------------------------------------------------------------------

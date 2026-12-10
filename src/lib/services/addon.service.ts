@@ -18,6 +18,21 @@ export interface AddonEntry {
   size: number;
   modifiedAt: Date;
   enabled: boolean;
+  /** The PROXY mod of a routed server: the panel keeps it, it is not removed or switched off. */
+  keptByRouting?: boolean;
+}
+
+export const KEPT_BY_ROUTING = "Kept by routing";
+
+/** Whether this jar is the PROXY mod routing keeps on the server. */
+function isKeptJar(server: Pick<IServer, "route">, kind: AddonKind, filename: string): boolean {
+  const route = server.route;
+  if (kind !== "mods" || !route?.modFile) return false;
+  return (route.proxy === "fabric" || route.proxy === "neoforge") && route.modFile === filename;
+}
+
+function refuseKept(server: Pick<IServer, "route">, kind: AddonKind, filename: string): void {
+  if (isKeptJar(server, kind, filename)) throw new HttpError(409, KEPT_BY_ROUTING, "KEPT_BY_ROUTING");
 }
 
 // ---------------------------------------------------------------------------
@@ -68,7 +83,10 @@ function toEntry(file: AddonFile): AddonEntry {
 async function listAddons(serverId: string, kind: AddonKind): Promise<AddonEntry[]> {
   const server = await getServerDoc(serverId);
   const files = await hostFor(server).addons.list(serverRef(server), kind);
-  return files.map(toEntry);
+  return files.map((file) => {
+    const entry = toEntry(file);
+    return isKeptJar(server, kind, file.filename) ? { ...entry, keptByRouting: true } : entry;
+  });
 }
 
 /**
@@ -128,6 +146,7 @@ async function deleteAddon(
 ): Promise<void> {
   await whileWriting(serverId, async () => {
     const server = await requireStopped(serverId);
+    refuseKept(server, kind, filename);
     await hostFor(server).addons.remove(serverRef(server), kind, filename);
   });
 }
@@ -140,6 +159,7 @@ async function setAddonEnabled(
 ): Promise<void> {
   await whileWriting(serverId, async () => {
     const server = await requireStopped(serverId);
+    if (!enabled) refuseKept(server, kind, filename);
     await hostFor(server).addons.setEnabled(serverRef(server), kind, filename, enabled);
   });
 }
