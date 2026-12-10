@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, readdirSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
@@ -859,6 +859,56 @@ describe("a restore with a node", () => {
     expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("imported");
     expect(await readdir(path.join(r.data, "servers"))).not.toContain("outside.txt");
     expect(await readdir(r.data)).not.toContain("outside.txt");
+  }, 60_000);
+
+  it("restores a restore copy of the panel's machine into a server on a node, and says once that it was copied", async () => {
+    const r = await nodeRunning();
+    const onNode = await serverRecord(r, { "world/level.dat": "node" });
+    const location = restoreCopyLocation();
+    await writeTarGz(path.join(panelBackups, location), { "world/level.dat": "converted", "config.yml": "no" });
+    const said: string[][] = [];
+
+    const job = await strategy.restoreArchiveViaWorker({ location }, onNode.id, ["world"], OWNER, {
+      payload: { uploadId: "u-1" },
+      // What the node holds of the copy when the panel's copy is no longer needed; then it goes.
+      afterCopy: () => {
+        said.push(readdirSync(path.join(r.backups, "restores")));
+        rmSync(path.join(panelBackups, location));
+      },
+    });
+    const ended = await jobEnded(job._id.toString());
+
+    expect(ended.status).toBe("done");
+    expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("converted");
+    expect(await readdir(onNode.dir)).not.toContain("config.yml");
+    // Once, after the copy, while the node still had it.
+    expect(said).toHaveLength(1);
+    expect(said[0]).toHaveLength(1);
+    expect(await filesIn(path.join(r.backups, "restores"))).toEqual([]);
+    expect(await filesIn(path.join(panelBackups, "restores"))).toEqual([]);
+    expect(ended.payload).toMatchObject({ uploadId: "u-1", serverId: onNode.id, components: ["world"], actorId: OWNER });
+    expect((await ServerModel.findById(onNode.id).lean())?.restoringSince).toBeFalsy();
+  }, 60_000);
+
+  it("says once, when no restore starts, that the archive is not needed any more", async () => {
+    const r = await nodeRunning();
+    const onNode = await serverRecord(r, { "world/level.dat": "node" });
+    await ServerModel.updateOne({ _id: onNode.id }, { $set: { status: "running" } });
+    let said = 0;
+
+    await expect(
+      strategy.restoreArchiveViaWorker({ location: restoreCopyLocation() }, onNode.id, ["world"], OWNER, {
+        afterCopy: () => said++,
+      }),
+    ).rejects.toThrow(/must be stopped/);
+
+    expect(said).toBe(1);
+    expect(await AsyncJobModel.countDocuments({ "payload.serverId": onNode.id })).toBe(0);
+    // A user's one copy at a time was given back.
+    await ServerModel.updateOne({ _id: onNode.id }, { $set: { status: "stopped" } });
+    const local = await serverRecord(null, { "world/level.dat": "x" });
+    const backup = await madeBackup(local.id);
+    expect((await restored(backup._id.toString(), onNode.id)).status).toBe("done");
   }, 60_000);
 
   it("is refused at once while the node the backup is on is away", async () => {

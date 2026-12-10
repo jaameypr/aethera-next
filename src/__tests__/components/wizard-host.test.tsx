@@ -75,6 +75,69 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
+/** A browser that sends pieces by XHR (answered at once) and a panel that follows the upload job and the restore job. */
+function installUploadFakes(opts: { pieceAnswer?: { status: number; body: unknown }; upload?: unknown[]; restore?: unknown[]; failRestorePolls?: number } = {}) {
+  const pieces: { url: string; headers: Record<string, string> }[] = [];
+  const requests: { url: string; method: string; body?: string }[] = [];
+  const uploadStates = [...(opts.upload ?? [{ status: "done", progress: 100, result: { restoreJobId: "r1" } }])];
+  const restoreStates = [...(opts.restore ?? [{ status: "done", progress: 100 }])];
+  let failing = opts.failRestorePolls ?? 0;
+  class FakeXhr {
+    timeout = 0;
+    status = 0;
+    responseText = "";
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    ontimeout: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    upload = { addEventListener: () => {} };
+    private url = "";
+    private headers: Record<string, string> = {};
+    open(_method: string, url: string) {
+      this.url = url;
+    }
+    setRequestHeader(k: string, v: string) {
+      this.headers[k] = v;
+    }
+    abort() {
+      this.onabort?.();
+    }
+    send(blob: Blob) {
+      pieces.push({ url: this.url, headers: this.headers });
+      setTimeout(() => {
+        this.status = opts.pieceAnswer?.status ?? 200;
+        this.responseText = JSON.stringify(opts.pieceAnswer?.body ?? { size: blob.size });
+        this.onload?.();
+      }, 0);
+    }
+  }
+  const before = (globalThis as unknown as { XMLHttpRequest?: unknown }).XMLHttpRequest;
+  (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = FakeXhr;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      requests.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
+      if (url.endsWith("/finish")) return Response.json({ jobId: "u1" }, { status: 202 });
+      if (url === "/api/jobs/u1") return Response.json(uploadStates.length > 1 ? uploadStates.shift() : uploadStates[0]);
+      if (url === "/api/jobs/r1" && failing > 0) {
+        failing--;
+        return new Response(null, { status: 503 });
+      }
+      if (url === "/api/jobs/r1") return Response.json(restoreStates.length > 1 ? restoreStates.shift() : restoreStates[0]);
+      return Response.json({});
+    }),
+  );
+  return {
+    pieces,
+    requests,
+    restore: () => {
+      (globalThis as unknown as { XMLHttpRequest?: unknown }).XMLHttpRequest = before;
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
 const next = () => fireEvent.click(screen.getByRole("button", { name: /^Next/ }));
 
 describe("the server wizard", () => {
@@ -116,16 +179,19 @@ describe("the server wizard", () => {
     expect(screen.getByRole("button", { name: "Import" }).getAttribute("aria-pressed")).toBe("true");
     const input = document.querySelector('input[type="file"][accept=".zip"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(["zip"], "world.zip", { type: "application/zip" })] } });
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 201 }));
-    vi.stubGlobal("fetch", fetchMock);
+    (await import("@/components/backups/follow-job")).jobPolling.everyMs = 5;
+    const upload = installUploadFakes();
     try {
       next();
       fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
       await waitFor(() => expect(actions.createServerAction).toHaveBeenCalledTimes(1));
       expect(actions.createServerAction.mock.calls[0][0].input).toMatchObject({ host: NODE });
-      await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/servers/s1/files/world.zip", expect.anything()));
+      await waitFor(() => expect(upload.pieces).toHaveLength(1));
+      expect(upload.pieces[0].url).toMatch(/^\/api\/servers\/s1\/uploads\//);
+      // The world goes on to its end here; a flow left running would follow its jobs into the next test.
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Server created!"));
     } finally {
-      vi.unstubAllGlobals();
+      upload.restore();
     }
   });
 
@@ -240,19 +306,25 @@ describe("claiming a blueprint that names a node", () => {
 });
 
 describe("a world uploaded with the new server", () => {
-  const fetchMock = vi.fn();
-  beforeEach(() => {
-    fetchMock.mockReset().mockResolvedValue(
-      new Response(JSON.stringify({ error: "The upload is too large" }), { status: 413, headers: { "content-type": "application/json" } }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
+  let fakes: ReturnType<typeof installUploadFakes>;
+  beforeEach(async () => {
+    (await import("@/components/backups/follow-job")).jobPolling.everyMs = 5;
   });
-  afterEach(() => vi.unstubAllGlobals());
+  // The wizard goes on after the world and says the server is created. A test
+  // ends only then, so no flow reaches into the next test.
+  let started = false;
+  afterEach(async () => {
+    if (started) await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Server created!"));
+    started = false;
+    fakes?.restore();
+  });
 
-  it.each([
+  const wizards = [
     ["the page's wizard", () => <CreateServerWizard projectKey="proj" />],
     ["the dialog's wizard", () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} />],
-  ])("in %s says so when the panel refused it, not that it was uploaded", async (_where, wizard) => {
+  ] as const;
+
+  function createWithWorld(wizard: () => ReactNode) {
     render(wizard());
     for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
       if (screen.queryByLabelText(/Server name/i)) {
@@ -267,9 +339,128 @@ describe("a world uploaded with the new server", () => {
       next();
     }
     fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/servers/s1/files/world.zip", expect.anything()));
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("World upload failed: The upload is too large"));
+    started = true;
+  }
+
+  it.each(wizards)("in %s goes as pieces of purpose world, then a finish, then its restore job is followed", async (_where, wizard) => {
+    fakes = installUploadFakes({
+      upload: [
+        { status: "running", progress: 45, message: "Converting" },
+        { status: "done", progress: 100, result: { restoreJobId: "r1" } },
+      ],
+      restore: [
+        { status: "running", progress: 30, message: "Unpacking" },
+        { status: "done", progress: 100 },
+      ],
+    });
+    createWithWorld(wizard);
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("The world is in place!", expect.anything()));
+    expect(fakes.pieces).toHaveLength(1);
+    expect(fakes.pieces[0].url).toMatch(/^\/api\/servers\/s1\/uploads\/[0-9a-f-]{36}$/);
+    expect(fakes.pieces[0].headers["X-Upload-Purpose"]).toBe("world");
+    expect(fakes.requests.find((r) => r.url.endsWith("/finish"))).toMatchObject({ method: "POST", body: "{}" });
+    expect(fakes.requests.some((r) => r.url === "/api/jobs/r1")).toBe(true);
+    expect(fakes.requests.some((r) => r.url.includes("/files/world.zip"))).toBe(false);
+    // One toast says it all, in order: converting, then restoring, then done.
+    const said = toast.message.mock.calls.map(([text]) => String(text));
+    const converting = said.findIndex((text) => /45\s?%/.test(text) && /onvert/.test(text));
+    const restoring = said.findIndex((text) => /30\s?%/.test(text));
+    expect(converting).toBeGreaterThanOrEqual(0);
+    expect(restoring).toBeGreaterThan(converting);
+    const ids = new Set(
+      [...toast.message.mock.calls, ...toast.success.mock.calls.filter(([text]) => text === "The world is in place!")].map(
+        ([, options]) => (options as { id: string }).id,
+      ),
+    );
+    expect(ids.size).toBe(1);
     expect(toast.success).not.toHaveBeenCalledWith("World uploaded!");
+    expect(said.some((text) => /from the backup/i.test(text))).toBe(false);
+    expect(said.some((text) => /^Uploading the world… \d+\s?%$/.test(text))).toBe(true);
+  });
+
+  it.each(wizards)("in %s says so when the server has a world already, not that it was uploaded", async (_where, wizard) => {
+    fakes = installUploadFakes({
+      pieceAnswer: { status: 400, body: { error: "The server already has a world", code: "SERVER_HAS_WORLD" } },
+    });
+    createWithWorld(wizard);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "World upload failed: The server already has a world. A world is only put into a server that has none.",
+        expect.anything(),
+      ),
+    );
+    expect(toast.success).not.toHaveBeenCalledWith("The world is in place!", expect.anything());
+    expect(fakes.requests.some((r) => r.url.endsWith("/finish"))).toBe(false);
+  });
+
+  it.each(wizards)("in %s says what is wrong with a zip that holds no world, in the user's words", async (_where, wizard) => {
+    fakes = installUploadFakes({
+      upload: [{ status: "error", progress: 100, error: "No level.dat found", result: { code: "NO_WORLD" } }],
+    });
+    createWithWorld(wizard);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "World upload failed: The zip holds no Minecraft world (no level.dat).",
+        expect.anything(),
+      ),
+    );
+  });
+
+  it.each(wizards)("in %s says to stop the server for any upload, not only for add-ons", async (_where, wizard) => {
+    fakes = installUploadFakes({
+      pieceAnswer: { status: 400, body: { error: "The server must be stopped", code: "SERVER_NOT_STOPPED" } },
+    });
+    createWithWorld(wizard);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("World upload failed: Stop the server before uploading this.", expect.anything()),
+    );
+  });
+
+  it.each(wizards)("in %s keeps following a restore whose polls fail for a while", async (_where, wizard) => {
+    const { worldFollow } = await import("@/components/servers/world-upload");
+    const kept = worldFollow.waitMs;
+    worldFollow.waitMs = () => 5;
+    fakes = installUploadFakes({ failRestorePolls: 7 });
+    try {
+      createWithWorld(wizard);
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith("The world is in place!", expect.anything()));
+      expect(toast.error).not.toHaveBeenCalled();
+    } finally {
+      worldFollow.waitMs = kept;
+    }
+  });
+
+  it.each(wizards)("in %s leaves the clearing hint out when the following was given up", async (_where, wizard) => {
+    const { worldFollow } = await import("@/components/servers/world-upload");
+    const kept = { ...worldFollow };
+    worldFollow.waitMs = () => 1;
+    worldFollow.giveUpAfter = 3;
+    fakes = installUploadFakes({ failRestorePolls: 1000 });
+    try {
+      createWithWorld(wizard);
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      const said = String(toast.error.mock.calls[0][0]);
+      expect(said).toMatch(/^The world could not be put in place: /);
+      expect(said).not.toMatch(/clearing/);
+    } finally {
+      Object.assign(worldFollow, kept);
+    }
+  });
+
+  it.each(wizards)("in %s says that the world folder may need clearing when the restore failed", async (_where, wizard) => {
+    fakes = installUploadFakes({ restore: [{ status: "error", progress: 50, error: "The disk is full." }] });
+    createWithWorld(wizard);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringMatching(/^The world could not be put in place: The disk is full\. The server's world folder may need clearing before another upload\.$/),
+        expect.anything(),
+      ),
+    );
   });
 });
 

@@ -20,6 +20,7 @@ import {
   walkInside,
 } from "./contained-file";
 import { HostError } from "../errors";
+import { uploadMaxBytes } from "../limits";
 import { isInsideDir, sanitizeBackupFilename } from "../paths";
 import type { BackupComponent } from "../types";
 
@@ -275,6 +276,8 @@ export function walkArchive(
  */
 export function entryName(raw: string): string | null {
   const name = path.posix.normalize(raw.replace(/\\/g, "/")).replace(/\/+$/, "");
+  // A drive letter or a NUL byte leads somewhere else on a host that is not Linux.
+  if (/^[a-zA-Z]:/.test(name) || name.includes("\u0000")) return null;
   if (name === "." || name === ".." || name.startsWith("../") || path.posix.isAbsolute(name)) {
     return null;
   }
@@ -387,41 +390,248 @@ async function isZipFile(filePath: string): Promise<boolean> {
   }
 }
 
+/** The most entries a zip may hold, folders included. */
+export const ZIP_MAX_ENTRIES = 200_000;
+
+/**
+ * A zip refused for what it holds: too many entries, too much unpacked, no
+ * world. Its text is meant for the user; another try with the same zip ends
+ * the same way. `code`, where there is one, names the refusal for the
+ * browser, which says it in the user's language.
+ */
+export class ZipRefused extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
+
+export const ZIP_OVERLAP_TEXT = "The zip's entries overlap; it is refused";
+
+const tooManyEntries = () => new ZipRefused(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`);
+const unpacksTooMuch = (max: number) => new ZipRefused(`The zip unpacks to more than ${max} bytes`);
+
+/** An entry whose mode, kept in the high bits of its attributes, says it is a link. */
+function isZipLink(entry: yauzl.Entry): boolean {
+  return ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000;
+}
+
+/**
+ * The checked name of a zip entry that is converted, or null for one that is
+ * not: a folder (tar-stream makes those itself), a link, or a name that leads
+ * out of the server's folder.
+ */
+function convertedName(entry: yauzl.Entry): string | null {
+  return /[\\/]$/.test(entry.fileName) || isZipLink(entry) ? null : entryName(entry.fileName);
+}
+
+/** The name an entry has in the archive, checked again after `rename`; null for one left out. */
+function keptName(entry: yauzl.Entry, rename: (name: string) => string | null): string | null {
+  const checked = convertedName(entry);
+  const renamed = checked === null ? null : rename(checked);
+  return renamed === null ? null : entryName(renamed);
+}
+
+/** What a zip's conversion keeps, as its directory says. */
+export interface ZipContents {
+  /** Bytes the kept entries unpack to. */
+  bytes: number;
+  /** How many entries are kept. */
+  entries: number;
+  /** Bytes of the kept entries' names in the archive. */
+  nameBytes: number;
+  /** Bytes of the zip itself. */
+  zipBytes: number;
+}
+
+/**
+ * The most bytes a .tar.gz of these contents takes: the data, a header and
+ * its padding for each entry (about 1 KiB, and a long name besides), and what
+ * gzip adds to data that does not compress.
+ */
+export function tarGzRoom(contents: Pick<ZipContents, "bytes" | "entries" | "nameBytes">): number {
+  const raw = contents.bytes + contents.nameBytes + contents.entries * 1024;
+  return raw + Math.ceil(raw / 1024) + 64 * 1024;
+}
+
+/** The bytes of an entry's own header in the zip, before its name. */
+const LOCAL_HEADER_BYTES = 30;
+
+/**
+ * Whether two entries share bytes, or an entry reaches into the zip's
+ * directory, which starts at `directoryAt`. `starts` are where the entries
+ * are; `ends` where each ends at the least (its header's extra field is not
+ * known from the directory, and is not counted).
+ */
+function entriesOverlap(starts: number[], ends: number[], directoryAt: number): boolean {
+  const order = Array.from(starts.keys()).sort((a, b) => starts[a] - starts[b]);
+  for (let i = 0; i < order.length; i++) {
+    const next = i + 1 < order.length ? starts[order[i + 1]] : directoryAt;
+    if (ends[order[i]] > next) return true;
+  }
+  return false;
+}
+
+/**
+ * Reads the zip's directory, and no entry's data: what a conversion with
+ * `rename` keeps. Refuses a zip with more than ZIP_MAX_ENTRIES entries, one
+ * whose kept entries unpack to more than the upload limit, and one whose
+ * entries share bytes: the zip reader does not see that, and each entry
+ * would be unpacked from the same bytes again.
+ */
+function readZipDirectory(zipPath: string, rename: (name: string) => string | null): Promise<ZipContents> {
+  return new Promise((resolve, reject) => {
+    yauzl.open(zipPath, { lazyEntries: true, autoClose: true }, (err, zipfile) => {
+      if (err || !zipfile) return reject(err ?? new Error("Failed to open ZIP"));
+      if (zipfile.entryCount > ZIP_MAX_ENTRIES) {
+        zipfile.close();
+        return reject(tooManyEntries());
+      }
+      // The reader starts at the directory: where it is, before an entry is read.
+      const cursor = (zipfile as unknown as { readEntryCursor?: unknown }).readEntryCursor;
+      const directoryAt = typeof cursor === "number" ? cursor : zipfile.fileSize;
+      const maxBytes = uploadMaxBytes();
+      const kept: ZipContents = { bytes: 0, entries: 0, nameBytes: 0, zipBytes: zipfile.fileSize };
+      const starts: number[] = [];
+      const ends: number[] = [];
+
+      let failed = false;
+      const fail = (cause: unknown) => {
+        if (failed) return;
+        failed = true;
+        zipfile.close();
+        reject(cause);
+      };
+
+      zipfile.on("entry", (entry: yauzl.Entry) => {
+        // Nothing thrown here may escape into yauzl's callback.
+        try {
+          if (starts.length >= ZIP_MAX_ENTRIES) return fail(tooManyEntries());
+          const at = entry.relativeOffsetOfLocalHeader;
+          starts.push(at);
+          ends.push(at + LOCAL_HEADER_BYTES + entry.fileNameLength + entry.compressedSize);
+          const name = keptName(entry, rename);
+          if (name !== null) {
+            kept.bytes += entry.uncompressedSize;
+            kept.entries++;
+            kept.nameBytes += Buffer.byteLength(name);
+            if (kept.bytes > maxBytes) return fail(unpacksTooMuch(maxBytes));
+          }
+          zipfile.readEntry();
+        } catch (err) {
+          fail(err);
+        }
+      });
+      zipfile.on("end", () => {
+        if (failed) return;
+        if (entriesOverlap(starts, ends, directoryAt)) return fail(new ZipRefused(ZIP_OVERLAP_TEXT, "ZIP_OVERLAP"));
+        resolve(kept);
+      });
+      zipfile.on("error", fail);
+      zipfile.readEntry();
+    });
+  });
+}
+
+/** How large the archive of an import may grow: as much as an upload may unpack to, with the archive's overhead. */
+function importRoom(contents: ZipContents): number {
+  return tarGzRoom({ ...contents, bytes: uploadMaxBytes() });
+}
+
 /**
  * Stream-convert a ZIP file on disk to a tar.gz file on disk.
  * Uses yauzl (random-access, one entry at a time) so memory stays low
  * even for multi-GB archives.
+ *
+ * The zip's directory is read first, and nothing is written for a zip with
+ * more than ZIP_MAX_ENTRIES entries, one whose entries unpack to more than
+ * the upload limit, or one whose entries share bytes. Links are left out.
+ * `rename` maps each entry's checked name to its name in the archive; null
+ * leaves the entry out. What it returns is checked again, so it can never
+ * lead out. `admit` is told what the archive will hold before anything is
+ * written; it may refuse (it throws), and says how many bytes the archive
+ * may take at most: one that grows past them is stopped and removed. By
+ * default that is what an import may take.
+ *
+ * The output is a new file: if anything is at `tarGzPath` already (a link
+ * too), the conversion fails and leaves it as it is. The partial output is
+ * removed on every other failure.
  */
-function convertZipToTarGz(
+export async function convertZipToTarGz(
   zipPath: string,
   tarGzPath: string,
   progress?: ArchiveProgress,
+  rename: (name: string) => string | null = (name) => name,
+  admit: (contents: ZipContents) => number | Promise<number> = importRoom,
+): Promise<string[]> {
+  const limit = await admit(await readZipDirectory(zipPath, rename));
+  return writeTarGz(zipPath, tarGzPath, progress, rename, limit);
+}
+
+/** The conversion itself (see convertZipToTarGz), into an archive of at most `limit` bytes. */
+function writeTarGz(
+  zipPath: string,
+  tarGzPath: string,
+  progress: ArchiveProgress | undefined,
+  rename: (name: string) => string | null,
+  limit: number,
 ): Promise<string[]> {
   return new Promise((resolve, settleWithError) => {
     yauzl.open(zipPath, { lazyEntries: true, autoClose: true }, (err, zipfile) => {
       if (err || !zipfile) return settleWithError(err ?? new Error("Failed to open ZIP"));
+      if (zipfile.entryCount > ZIP_MAX_ENTRIES) {
+        zipfile.close();
+        return settleWithError(tooManyEntries());
+      }
+      const maxBytes = uploadMaxBytes();
+      let seen = 0;
+      let unpacked = 0;
 
       const entryPaths: string[] = [];
       const pack = tar.pack();
       const gzip = createGzip();
-      const output = createWriteStream(tarGzPath);
+      // What is written is counted: an archive past its limit is stopped.
+      let written = 0;
+      const counted = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          written += chunk.length;
+          if (written > limit) done(new ZipRefused(`The zip converts to more than ${limit} bytes`));
+          else done(null, chunk);
+        },
+      });
+      // Made anew: nothing that is there already is written to or through.
+      const output = createWriteStream(tarGzPath, { flags: "wx" });
+      let made = false;
+      output.once("open", () => (made = true));
 
       // Whatever fails first ends the conversion, and every stream with it, so
       // the promise settles and no file stays open.
       let failed = false;
+      let reading: import("node:stream").Readable | null = null;
       const reject = (cause: unknown) => {
         if (failed) return;
         failed = true;
         zipfile.close();
         pack.destroy();
         gzip.destroy();
+        counted.destroy();
+        reading?.destroy();
         output.destroy();
-        settleWithError(cause);
+        // The partial file goes once its stream is closed; if it cannot go, the
+        // failure is still told. A file this did not make is not removed.
+        output.once("close", () => {
+          void (made ? rm(tarGzPath, { force: true }) : Promise.resolve())
+            .catch(() => undefined)
+            .then(() => settleWithError(cause));
+        });
       };
 
-      pack.pipe(gzip).pipe(output);
+      pack.pipe(gzip).pipe(counted).pipe(output);
       pack.on("error", reject);
       gzip.on("error", reject);
+      counted.on("error", reject);
       output.on("error", reject);
       output.on("finish", () => {
         if (!failed) resolve(entryPaths);
@@ -430,13 +640,26 @@ function convertZipToTarGz(
       zipfile.readEntry();
 
       zipfile.on("entry", (entry: yauzl.Entry) => {
-        // Skip directory entries — tar-stream creates them implicitly — and
-        // names that lead out of the server's folder.
-        const name = /[\\/]$/.test(entry.fileName) ? null : entryName(entry.fileName);
+        // Nothing thrown here may escape into yauzl's callback.
+        try {
+          handleEntry(entry);
+        } catch (err) {
+          reject(err);
+        }
+      });
+
+      const handleEntry = (entry: yauzl.Entry) => {
+        if (++seen > ZIP_MAX_ENTRIES) return reject(tooManyEntries());
+
+        const name = keptName(entry, rename);
         if (name === null) {
           zipfile.readEntry();
           return;
         }
+
+        // The directory was read before; the zip is checked again as it is read now.
+        unpacked += entry.uncompressedSize;
+        if (unpacked > maxBytes) return reject(unpacksTooMuch(maxBytes));
 
         entryPaths.push(name);
         progress?.onFile?.();
@@ -453,16 +676,168 @@ function convertZipToTarGz(
             },
           );
 
+          reading = readStream;
           readStream.on("error", reject);
           countBytes(readStream, progress);
           readStream.pipe(tarEntry);
         });
-      });
+      };
 
       zipfile.on("end", () => pack.finalize());
       zipfile.on("error", reject);
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// A world zip
+// ---------------------------------------------------------------------------
+
+export const NO_WORLD_IN_ZIP = "The zip holds no Minecraft world (no level.dat)";
+/** What a zip the zip reader cannot read is said as, before the reader's own words. */
+export const WORLD_ZIP_UNREADABLE = "The zip could not be read as a world";
+
+/** What macOS adds to a zip beside what was zipped: never part of a world. */
+function isMacMetadata(name: string): boolean {
+  return name.split("/").includes("__MACOSX");
+}
+
+function isLevelDat(name: string): boolean {
+  return (name === "level.dat" || name.endsWith("/level.dat")) && !isMacMetadata(name);
+}
+
+/** Whether level.dat `a` comes before `b`: fewer path segments first, then sort order. */
+function comesBefore(a: string, b: string): boolean {
+  const depthA = a.split("/").length;
+  const depthB = b.split("/").length;
+  return depthA !== depthB ? depthA < depthB : a < b;
+}
+
+/** The folder a name is in; "" for the top. */
+function parentOf(name: string): string {
+  const cut = name.lastIndexOf("/");
+  return cut === -1 ? "" : name.slice(0, cut);
+}
+
+/**
+ * How a world zip is laid out as a server's world. `names` are the zip's
+ * checked entry names (see entryName); the answer maps each such name to its
+ * name in the server's folder, or to null to leave it out. Null when the zip
+ * holds no world.
+ *
+ * The world is where the level.dat with the fewest path segments is (of two
+ * equally deep, the first in sort order). In a folder named `world` it is a
+ * server's layout, maybe in one top folder: `world/`, `world_nether/` and
+ * `world_the_end/` beside it are kept as they are. Anywhere else it is a
+ * single-player save: its folder becomes `world/`, with DIM-1 and DIM1 inside.
+ * Everything else (other folders, `__MACOSX/`, a server.properties beside the
+ * world) is left out. Names go as they are written: `World/` is not `world/`.
+ */
+export function worldLayout(names: string[]): ((name: string) => string | null) | null {
+  let level: string | null = null;
+  for (const name of names) {
+    if (isLevelDat(name) && (level === null || comesBefore(name, level))) level = name;
+  }
+  if (level === null) return null;
+
+  const prefix = parentOf(level);
+  if (prefix.slice(prefix.lastIndexOf("/") + 1) === "world") {
+    const base = parentOf(prefix);
+    const strip = base === "" ? "" : `${base}/`;
+    return (name) => {
+      if (!name.startsWith(strip) || isMacMetadata(name)) return null;
+      const rest = name.slice(strip.length);
+      return COMPONENT_DIRS.world.some((folder) => rest.startsWith(`${folder}/`)) ? rest : null;
+    };
+  }
+  const under = prefix === "" ? "" : `${prefix}/`;
+  return (name) =>
+    name.startsWith(under) && !isMacMetadata(name) ? `world/${name.slice(under.length)}` : null;
+}
+
+/**
+ * The level.dat a world zip is laid out by (see worldLayout), from the zip's
+ * directory alone: no entry is read. Only entries that are converted count,
+ * so a link or a folder named level.dat is no world.
+ */
+function findLevelDat(zipPath: string): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    yauzl.open(zipPath, { lazyEntries: true, autoClose: true }, (err, zipfile) => {
+      if (err || !zipfile) return reject(err ?? new Error("Failed to open ZIP"));
+      if (zipfile.entryCount > ZIP_MAX_ENTRIES) {
+        zipfile.close();
+        return reject(tooManyEntries());
+      }
+      let level: string | null = null;
+      zipfile.on("entry", (entry: yauzl.Entry) => {
+        const name = convertedName(entry);
+        if (name !== null && isLevelDat(name) && (level === null || comesBefore(name, level))) level = name;
+        zipfile.readEntry();
+      });
+      zipfile.on("end", () => resolve(level));
+      zipfile.on("error", reject);
+      zipfile.readEntry();
+    });
+  });
+}
+
+/**
+ * The most a world may unpack to for a zip of `zipBytes`: four times the zip,
+ * and 64 MiB. A world is compressed already (its region files, its gzipped
+ * .dat files), and unpacks to little more than its zip.
+ */
+export function worldUnpackLimit(zipBytes: number): number {
+  return 4 * zipBytes + 64 * 1024 * 1024;
+}
+
+export const WORLD_RATIO_TEXT = "The world unpacks to far more than its zip; it is refused";
+
+/** A world zip as it was converted. */
+export interface WorldConversion {
+  /** The names written into the archive. */
+  names: string[];
+  /** The bytes the world unpacks to: the entries of the zip it keeps. */
+  unpacked: number;
+}
+
+/**
+ * Converts the world zip `zipPath` into the new .tar.gz `tarGzPath`, laid out
+ * as a server's world (see worldLayout), with the limits and checks of
+ * convertZipToTarGz. A zip without a world fails with NO_WORLD_IN_ZIP, and
+ * one whose world unpacks to more than worldUnpackLimit with WORLD_RATIO_TEXT,
+ * before anything is written. `room` is asked, then, whether the archive's
+ * disk has room for the bytes the archive may take (the world, and a header
+ * for each of its entries); it throws when not. The archive may not grow past
+ * them. The zip is read again for the conversion: one that holds no longer
+ * the level.dat it was laid out by fails with NO_WORLD_IN_ZIP too, and what
+ * was written is removed.
+ */
+export async function convertWorldZip(
+  zipPath: string,
+  tarGzPath: string,
+  progress?: ArchiveProgress,
+  room?: (bytes: number) => Promise<void>,
+): Promise<WorldConversion> {
+  // Only the one level.dat is kept from the first pass, not every name.
+  const level = await findLevelDat(zipPath);
+  const layout = worldLayout(level === null ? [] : [level]);
+  if (!layout || level === null) throw new ZipRefused(NO_WORLD_IN_ZIP, "NO_WORLD");
+  progress?.onPhase?.("zip");
+  let unpacked = 0;
+  const names = await convertZipToTarGz(zipPath, tarGzPath, progress, layout, async (world) => {
+    if (world.bytes > worldUnpackLimit(world.zipBytes)) throw new ZipRefused(WORLD_RATIO_TEXT, "WORLD_RATIO");
+    unpacked = world.bytes;
+    const bytes = tarGzRoom(world);
+    await room?.(bytes);
+    return bytes;
+  });
+  // The zip was read again: the level.dat it was laid out by must be in the world.
+  const levelInWorld = layout(level);
+  if (levelInWorld === null || !names.includes(levelInWorld)) {
+    await rm(tarGzPath, { force: true });
+    throw new ZipRefused(NO_WORLD_IN_ZIP, "NO_WORLD");
+  }
+  return { names, unpacked };
 }
 
 // ---------------------------------------------------------------------------
@@ -518,7 +893,8 @@ export async function importStagedArchive(
       );
     }
   } catch (err) {
-    await rm(converted, { force: true });
+    // The conversion removed what it wrote; a file of this name it did not
+    // make (another import's, of the same name in the same millisecond) stays.
     await rm(staged, { force: true });
     throw new Error(
       "The uploaded file is not a backup archive that can be read " + `(${messageOf(err)})`,

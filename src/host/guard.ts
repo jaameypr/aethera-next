@@ -436,6 +436,9 @@ function job(value: unknown): BackupJob {
     stagedLocation(j.staged);
     text(j.filename, 512, "A file name");
   } else {
+    // world:convert is refused here too: a world zip is converted only on
+    // the panel's machine, where its upload is kept. A node is never asked
+    // to, and its runner takes no new kind of job (no runner protocol change).
     refuse("Not a kind of backup job");
   }
   return j as unknown as BackupJob;

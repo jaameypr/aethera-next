@@ -1,13 +1,15 @@
 import "server-only";
 
-import { isHostError } from "@/host/errors";
-import { uploadMaxBytes } from "@/host/limits";
-import type { OpenUploadLimits } from "@/host/types";
+import { isHostError, JobInputError } from "@/host/errors";
+import { FILE_TREE_MAX_ENTRIES, receiveMargin, uploadMaxBytes } from "@/host/limits";
+import { restoreCopyLocation } from "@/host/paths";
+import type { BackupJobResult, BackupProgress, FileNode, OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { panelStore } from "@/lib/hosts";
+import { getLocalHost, hostFor, isLocalHost, panelStore, serverRef } from "@/lib/hosts";
+import { assertHostReachable } from "@/lib/nodes/server-guards";
 import {
   addonKindFits,
   addonTooLarge,
@@ -16,6 +18,7 @@ import {
   uploadAddonBytes,
   type AddonEntry,
 } from "@/lib/services/addon.service";
+import { restoreArchiveViaWorker } from "@/lib/services/backup-strategy.service";
 import { uploadFileStream } from "@/lib/services/file.service";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
 import { checkAddonUpload } from "@/host/guard";
@@ -26,14 +29,14 @@ import type { AddonKind } from "@/host/types";
  * A server's uploads that arrive in pieces. Each piece is staged on the
  * panel under the user who sends it (see PieceUploads), with the server as
  * its target. Once all of it is there, a finish starts a job ("upload:finish")
- * that hands the whole file to the server's host in one stream.
+ * that hands the whole file to the server's host in one stream. A world zip
+ * is converted on the panel's machine instead, and restored into the server
+ * as its world by a restore job of its own.
  */
 
 export type UploadPurpose = "file" | "mod" | "plugin" | "datapack" | "world";
 
 const PURPOSES: readonly string[] = ["file", "mod", "plugin", "datapack", "world"];
-/** The purposes whose hand-over there is. */
-const AVAILABLE: ReadonlySet<string> = new Set<UploadPurpose>(["file", "mod", "plugin", "datapack"]);
 /** The add-on folder each add-on purpose puts its file in. */
 const ADDON_KIND: Partial<Record<UploadPurpose, AddonKind>> = { mod: "mods", plugin: "plugins", datapack: "datapacks" };
 /** The longest file name an add-on has. */
@@ -68,12 +71,44 @@ export class UploadRefused extends Error {
   }
 }
 
+/**
+ * A refusal that another finish may mend, once what it says has changed: the
+ * staged file is kept. The code lets the browser say it in the user's language.
+ */
+export class UploadRefusedForNow extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "UploadRefusedForNow";
+  }
+}
+
 const NOT_STOPPED = "SERVER_NOT_STOPPED";
 const TOO_LARGE_CODE = "ADDON_TOO_LARGE";
+
+export const HAS_WORLD_TEXT = "The server already has a world; a world is only put into a server that has none";
+const HAS_WORLD = "SERVER_HAS_WORLD";
+export const WORLD_UNKNOWN_TEXT = "The server's folder holds too many entries to tell whether it has a world";
+/** The folders a server's world is in. */
+const WORLD_FOLDERS: readonly string[] = ["world", "world_nether", "world_the_end"];
+/** How much of a world's job its conversion is: the rest is the restore's start. */
+const CONVERSION_PERCENT = 90;
+export const NO_ROOM_TEXT = "Not enough free space on the server's disk for this world";
+const NO_ROOM = "NO_ROOM";
+const ROOM_UNKNOWN_TEXT = "The free space on the server's disk could not be told; try again later";
 
 /** Add-on hand-overs that hold a file whole in memory, at once: the panel's memory is small. */
 export const ADDON_HANDOVERS_AT_ONCE = 1;
 const WAITING_FOR_ADDON = "Waiting for another add-on to be put in place";
+
+/**
+ * World conversions at once, across the panel: each asks for room on the
+ * backup disk for its world, and two at once could each be given the same.
+ */
+export const WORLD_CONVERSIONS_AT_ONCE = 1;
+const WAITING_FOR_WORLD = "Waiting for another world to be converted";
 
 /**
  * Whether a failed hand-over can never succeed with the same staged file: a
@@ -111,37 +146,45 @@ interface HandOver {
   jobId: string;
 }
 
+/** Work that only so many may do at once: those doing it, and those waiting for their turn. */
+interface Gate {
+  running: number;
+  waiting: Array<() => void>;
+}
+
 // On globalThis, so that the routes share them even where each has its own
 // copy of this module. The panel is one process.
 const shared = globalThis as typeof globalThis & {
   __aetheraUploadHandOvers?: Map<string, HandOver>;
   __aetheraUploadTurns?: Map<string, Promise<void>>;
-  __aetheraAddonGate?: { running: number; waiting: Array<() => void> };
+  __aetheraAddonGate?: Gate;
+  __aetheraWorldGate?: Gate;
 };
 /** The hand-overs running now, by "<owner>:<uploadId>". */
 const handOvers = (shared.__aetheraUploadHandOvers ??= new Map());
 const turns = (shared.__aetheraUploadTurns ??= new Map());
 /** The add-on hand-overs that hold a file in memory now, and those waiting for their turn. */
 const addonGate = (shared.__aetheraAddonGate ??= { running: 0, waiting: [] });
+/** The world conversions running now, and those waiting for their turn. */
+const worldGate = (shared.__aetheraWorldGate ??= { running: 0, waiting: [] });
 
 /**
- * Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons are held in memory,
- * and says the release, to be called once. `onWait` is called when there is
- * a wait.
+ * Waits until fewer than `atOnce` are in the gate, and says the release, to
+ * be called once. `onWait` is called when there is a wait.
  */
-export async function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
+async function takeGate(gate: Gate, atOnce: number, onWait: () => Promise<void>): Promise<() => void> {
   const release = () => {
-    const next = addonGate.waiting.shift();
+    const next = gate.waiting.shift();
     // The place goes to the next one directly.
     if (next) next();
-    else addonGate.running--;
+    else gate.running--;
   };
-  if (addonGate.running < ADDON_HANDOVERS_AT_ONCE) {
-    addonGate.running++;
+  if (gate.running < atOnce) {
+    gate.running++;
     return release;
   }
   // In the queue first: a release while the message is written must find this waiter.
-  const turn = new Promise<void>((resolve) => addonGate.waiting.push(resolve));
+  const turn = new Promise<void>((resolve) => gate.waiting.push(resolve));
   try {
     await onWait();
   } catch {
@@ -149,6 +192,16 @@ export async function takeAddonGate(onWait: () => Promise<void>): Promise<() => 
   }
   await turn;
   return release;
+}
+
+/** Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons are held in memory (see takeGate). */
+export function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
+  return takeGate(addonGate, ADDON_HANDOVERS_AT_ONCE, onWait);
+}
+
+/** Waits until fewer than WORLD_CONVERSIONS_AT_ONCE worlds are converted (see takeGate). */
+export function takeWorldGate(onWait: () => Promise<void>): Promise<() => void> {
+  return takeGate(worldGate, WORLD_CONVERSIONS_AT_ONCE, onWait);
 }
 
 /**
@@ -195,10 +248,6 @@ function checkId(uploadId: string): void {
   if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) throw badRequest("Invalid upload id");
 }
 
-function assertAvailable(purpose: string): void {
-  if (!AVAILABLE.has(purpose)) throw badRequest("This kind of upload is not available");
-}
-
 function isFor(upload: { target: { kind: string; id: string } } | null, serverId: string): boolean {
   return upload !== null && upload.target.kind === "server" && upload.target.id === serverId;
 }
@@ -231,19 +280,67 @@ function checkAddon(
 }
 
 /**
- * Refuses a piece for an id that names no upload, of a purpose that is not
- * available, or of an add-on the server cannot take: before its body is read.
+ * Whether the top of a file tree may not have been read whole, so a world
+ * folder may be missing from it: a tree as long as a tree may be, or one
+ * whose budget ran out at its top, so that not one of its folders was read
+ * (each is marked as cut, with nothing listed in it).
  */
-export function checkPiece(
+function topMayBeCut(top: FileNode[]): boolean {
+  if (top.length >= FILE_TREE_MAX_ENTRIES) return true;
+  const folders = top.filter((node) => node.isDirectory);
+  return folders.length > 0 && folders.every((node) => node.truncated === true && (node.children?.length ?? 0) === 0);
+}
+
+/**
+ * Whether the server's folder holds a world: a top folder of a world's that
+ * is a file, holds anything, or was not read whole. Names are compared
+ * without case: on some file systems `World` is the folder `world`. Null
+ * when the tree's top may have been cut: then it cannot be told.
+ */
+async function hasWorld(server: IServer): Promise<boolean | null> {
+  const top = await hostFor(server).files.tree(serverRef(server));
+  const world = top.some(
+    (node) =>
+      WORLD_FOLDERS.includes(node.name.toLowerCase()) &&
+      (!node.isDirectory || (node.children?.length ?? 0) > 0 || node.truncated === true),
+  );
+  if (world) return true;
+  return topMayBeCut(top) ? null : false;
+}
+
+/**
+ * A world is put only into a server that is stopped, not moving, on a host
+ * that can be reached, and that has no world yet (one that cannot be told is
+ * refused too). `refused` makes what a refusal no later try mends is thrown
+ * as; the others may pass.
+ */
+async function checkWorldServer(server: IServer, refused: (text: string, code?: string) => Error): Promise<void> {
+  assertNotMoving(server);
+  if (server.status !== "stopped") throw refused(NOT_STOPPED_TEXT, NOT_STOPPED);
+  assertHostReachable(server);
+  const world = await hasWorld(server);
+  if (world === true) throw refused(HAS_WORLD_TEXT, HAS_WORLD);
+  if (world === null) throw refused(WORLD_UNKNOWN_TEXT);
+}
+
+/**
+ * Refuses a piece for an id that names no upload, of an add-on the server
+ * cannot take, or the first piece of a world the server cannot take: before
+ * its body is read.
+ */
+export async function checkPiece(
   server: IServer,
   uploadId: string,
   purpose: UploadPurpose,
   size: number,
   offset: number,
-): void {
+): Promise<void> {
   checkId(uploadId);
-  assertAvailable(purpose);
   checkAddon(server, purpose, size, offset);
+  // Not after gigabytes have been sent: the server is looked at when the upload starts.
+  if (purpose === "world" && offset === 0) {
+    await checkWorldServer(server, (text, code) => new HttpError(400, text, code));
+  }
 }
 
 /** One piece of an upload for the server. Says the size the upload has after it. */
@@ -256,7 +353,7 @@ export async function acceptPiece(
   purpose: UploadPurpose,
   data: Uint8Array,
 ): Promise<number> {
-  checkPiece(server, uploadId, purpose, size, offset);
+  await checkPiece(server, uploadId, purpose, size, offset);
   const key = keyOf(userId, uploadId);
   return inTurn(key, async () => {
     if (handOvers.has(key)) throw beingFinished();
@@ -307,8 +404,18 @@ function pathOf(body: { path?: unknown }): string {
   return path;
 }
 
-/** Where the upload goes: a path for a file, a folder and a file name for an add-on (the host checks the name). */
+/**
+ * Where the upload goes: a path for a file, a folder and a file name for an
+ * add-on (the host checks the name), the server's world for a world (which
+ * takes neither).
+ */
 function targetOf(purpose: string, body: { path?: unknown; filename?: unknown }): HandOverTarget {
+  if (purpose === "world") {
+    if (body.path !== undefined || body.filename !== undefined) {
+      throw badRequest("A world goes into the server's world folders: no path or file name is taken");
+    }
+    return { world: true };
+  }
   const kind = ADDON_KIND[purpose as UploadPurpose];
   if (!kind) return { path: pathOf(body) };
   const { filename } = body;
@@ -344,7 +451,6 @@ export async function finishUpload(
     }
 
     const upload = await uploadOf(serverId, userId, uploadId);
-    assertAvailable(upload.purpose);
     if (upload.arrived !== upload.size) throw new HttpError(409, "Not all of the upload has arrived");
     const target = targetOf(upload.purpose, body);
 
@@ -379,25 +485,33 @@ interface HandOverRun {
   target: HandOverTarget;
 }
 
-type HandOverTarget = { path: string } | { kind: AddonKind; filename: string };
+type HandOverTarget = { path: string } | { kind: AddonKind; filename: string } | { world: true };
 
-/** Progress written to the job one write after the other, at most once every PROGRESS_EVERY_MS. */
+/**
+ * Progress written to the job one write after the other, at most once every
+ * PROGRESS_EVERY_MS: the bytes sent of the upload, or a step and what it does.
+ */
 function jobProgress(jobId: string, size: number) {
   let writes: Promise<unknown> = Promise.resolve();
   let last = Date.now();
+  const write = (update: { progress: number; message?: string }) => {
+    const now = Date.now();
+    if (now - last < PROGRESS_EVERY_MS) return;
+    last = now;
+    writes = writes.then(() => AsyncJobModel.updateOne({ _id: jobId, status: "running" }, update)).catch(() => {});
+  };
   return {
     sent(bytes: number) {
-      const now = Date.now();
-      if (now - last < PROGRESS_EVERY_MS) return;
-      last = now;
-      const percent = Math.min(99, Math.floor((bytes * 100) / size));
-      writes = writes
-        .then(() => AsyncJobModel.updateOne({ _id: jobId, status: "running" }, { progress: percent }))
-        .catch(() => {});
+      write({ progress: Math.min(99, Math.floor((bytes * 100) / size)) });
+    },
+    at(percent: number, message: string) {
+      write({ progress: percent, message });
     },
     settled: () => writes,
   };
 }
+
+type JobProgress = ReturnType<typeof jobProgress>;
 
 /** Removes the staged upload. A failure is only logged: the sweep removes it later. */
 async function removeStaged(run: HandOverRun): Promise<void> {
@@ -414,21 +528,23 @@ async function removeStaged(run: HandOverRun): Promise<void> {
  * says whether another finish may succeed.
  */
 async function runHandOver(run: HandOverRun): Promise<void> {
-  let progress: ReturnType<typeof jobProgress> | null = null;
+  let progress: JobProgress | null = null;
   let ending: Pick<IAsyncJob, "status" | "message"> & Partial<Pick<IAsyncJob, "progress" | "result" | "error">>;
   try {
     // All the work is in here, from its first step: whatever fails, the
     // upload is let go and the job ends.
     try {
       progress = jobProgress(run.jobId, run.size);
-      const result = await handOver(run, progress.sent);
+      const result = await handOver(run, progress);
       await removeStaged(run);
       ending = { status: "done", progress: 100, message: "Done", result };
     } catch (err) {
       const final = isFinal(err);
       if (final) await removeStaged(run);
-      const text = err instanceof UploadRefused ? err.message : publicErrorMessage(err);
-      const code = err instanceof UploadRefused ? err.code : undefined;
+      // A refusal of the upload's own is said in its own words, with its code.
+      const refused = err instanceof UploadRefused || err instanceof UploadRefusedForNow ? err : null;
+      const text = refused ? refused.message : publicErrorMessage(err);
+      const code = refused?.code;
       ending = { status: "error", message: text, error: text, result: { canRetry: !final, ...(code ? { code } : {}) } };
     }
   } finally {
@@ -441,17 +557,21 @@ async function runHandOver(run: HandOverRun): Promise<void> {
   );
 }
 
-/** The job's result: where a file is, or the add-on that was put in place. */
-async function handOver(run: HandOverRun, sent: (bytes: number) => void): Promise<{ path: string } | { addon: AddonEntry }> {
+/** The job's result: where a file is, the add-on that was put in place, or the job that restores a world. */
+async function handOver(
+  run: HandOverRun,
+  progress: JobProgress,
+): Promise<{ path: string } | { addon: AddonEntry } | { restoreJobId: string }> {
   await connectDB();
   const server = await ServerModel.findById(run.serverId);
   if (!server) throw new UploadRefused("Server not found");
   const { target } = run;
+  if ("world" in target) return { restoreJobId: await handOverWorld(run, server, progress) };
   if ("path" in target) {
-    await handOverFile(run, target.path, sent);
+    await handOverFile(run, target.path, progress.sent);
     return { path: target.path };
   }
-  return { addon: await handOverAddon(run, server, target, sent) };
+  return { addon: await handOverAddon(run, server, target, progress.sent) };
 }
 
 /** The server must not be moving (may pass) and must be stopped and take this kind (never mended). */
@@ -495,6 +615,110 @@ async function handOverAddon(
       if (err instanceof ServerNotStoppedError) throw new UploadRefused(NOT_STOPPED_TEXT, NOT_STOPPED);
       throw err;
     }
+  } finally {
+    release();
+  }
+}
+
+const refusedForGood = (text: string, code?: string) => new UploadRefused(text, code);
+
+/**
+ * Refuses a world of `unpacked` bytes that the disk of the server's host has
+ * no room for, with a margin left free besides. A node also keeps the
+ * converted archive, `archive` bytes, copied to it until the unpack has ended:
+ * it is counted there. On the panel's machine the archive is on its disk
+ * already when the free space is read. No room is refused for good: freeing
+ * space is the user's to do, and another finish would convert the world all
+ * over again. A disk whose free space the host cannot tell is refused for now.
+ */
+async function checkRoomForWorld(server: IServer, unpacked: number, archive: number): Promise<void> {
+  const capacity = await hostFor(server).system.capacity();
+  const free = capacity.disk.data?.free;
+  if (typeof free !== "number" || !Number.isFinite(free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT);
+  const needed = isLocalHost(server) ? unpacked : unpacked + archive;
+  if (free < needed + receiveMargin(needed)) throw new UploadRefused(NO_ROOM_TEXT, NO_ROOM);
+}
+
+/**
+ * Puts a world zip in place as the server's world, and says the restore job
+ * that does it. The server is checked first, the zip is converted on the
+ * panel's machine, one world at a time, into a restore copy laid out as a
+ * server's world (a zip that unpacks to far more than itself is refused for
+ * good), the server is checked again, and so is the room on its host's disk
+ * for what the world unpacks to (refused for good when there is none), and a
+ * restore job unpacks the copy into its world folders. The existing world is
+ * never written to: a server with one is refused. The copy is removed once it
+ * is not read any more: after it was copied to a node, when the restore has
+ * ended, and whenever this fails.
+ */
+async function handOverWorld(run: HandOverRun, server: IServer, progress: JobProgress): Promise<string> {
+  await checkWorldServer(server, refusedForGood);
+
+  const local = getLocalHost();
+  const location = restoreCopyLocation();
+  let removal: Promise<void> | null = null;
+  const removeCopy = () =>
+    (removal ??= local.backups.remove(location).catch((err) =>
+      console.warn(`[uploads] Could not remove the converted world of job ${run.jobId}:`, err),
+    ));
+
+  try {
+    const result = await convertWorld(run, location, progress);
+    if (result.type !== "world:convert" || result.location !== location) {
+      throw new Error("The world was converted into another place than it was asked to be");
+    }
+    if (!Number.isSafeInteger(result.unpacked) || result.unpacked < 0) {
+      throw new Error("The world's conversion did not say how large the world is");
+    }
+    if (!Number.isSafeInteger(result.size) || result.size < 0) {
+      throw new Error("The world's conversion did not say how large its archive is");
+    }
+
+    // The conversion may have taken long: the server is looked at again.
+    const now = await ServerModel.findById(run.serverId);
+    if (!now) throw new UploadRefused("Server not found");
+    await checkWorldServer(now, refusedForGood);
+    // The restore unpacks the world on the server's host, which must have room for it.
+    await checkRoomForWorld(now, result.unpacked, result.size);
+
+    const job = await restoreArchiveViaWorker({ location }, run.serverId, ["world"], run.owner, {
+      payload: { uploadId: run.uploadId },
+      afterCopy: () => void removeCopy(),
+    });
+    return job._id.toString();
+  } catch (err) {
+    await removeCopy();
+    // The zip itself is at fault: another finish with it ends the same way.
+    if (err instanceof JobInputError) throw new UploadRefused(err.message, err.code);
+    throw err;
+  }
+}
+
+/**
+ * Converts the world zip into the restore copy at `location`, one world at a
+ * time across the panel: the job waits for its turn, and says so. A server
+ * that changed during the wait is looked at again first.
+ */
+async function convertWorld(run: HandOverRun, location: string, progress: JobProgress): Promise<BackupJobResult> {
+  let waited = false;
+  const release = await takeWorldGate(async () => {
+    waited = true;
+    await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: WAITING_FOR_WORLD }).catch(() => {});
+  });
+  try {
+    if (waited) {
+      await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: HANDING_OVER }).catch(() => {});
+      const now = await ServerModel.findById(run.serverId);
+      if (!now) throw new UploadRefused("Server not found");
+      await checkWorldServer(now, refusedForGood);
+    }
+    return await getLocalHost().backups.runJob(
+      { type: "world:convert", staged: panelStore().pieceUploads.fileName(run.owner, run.uploadId), into: location },
+      {
+        onProgress: ({ percent, message }: BackupProgress) =>
+          progress.at(Math.min(CONVERSION_PERCENT, Math.floor((percent * CONVERSION_PERCENT) / 100)), message),
+      },
+    );
   } finally {
     release();
   }

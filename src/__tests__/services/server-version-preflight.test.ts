@@ -168,7 +168,7 @@ describe("_executeVersionUpdateAndStart via beginStartServer", () => {
 
     const after = await ServerModel.findById(s._id);
     expect(mockCreateBackup).toHaveBeenCalledWith(
-      String(s._id), expect.any(Array), ACTOR, { bypassStateGuard: true },
+      String(s._id), expect.any(Array), ACTOR, { bypassStateGuard: true, reason: "pre-update" },
     );
     expect(after!.resolvedMinecraftVersion).toBe("1.21.4");
     // "latest" servers default to the highest supported Java (future-proof).
@@ -183,6 +183,44 @@ describe("_executeVersionUpdateAndStart via beginStartServer", () => {
   });
 });
 
+describe("the backup an update makes, in the project's activity", () => {
+  async function updatedWith(strategy: "sync" | "async") {
+    const { BackupModel } = await import("@/lib/db/models/backup");
+    const { logAction } = await import("@/lib/services/project.service");
+    vi.mocked(logAction).mockClear();
+    const s = await makeLatestServer({ resolvedMinecraftVersion: "1.21.3" });
+    let backupId = "";
+    mockCreateBackup.mockImplementation(async (serverId: string) => {
+      const b = await BackupModel.create({
+        serverId, name: "pre-update", filename: "f.tar.gz", path: "/p/f.tar.gz",
+        size: 1, components: ["world"], status: "completed", strategy,
+        createdBy: ACTOR,
+      });
+      backupId = String(b._id);
+      return b.toObject();
+    });
+
+    await svc.beginStartServer(String(s._id), ACTOR, { versionAction: "update" });
+    await vi.waitFor(async () => {
+      expect((await ServerModel.findById(s._id))!.status).toBe("running");
+    });
+    const created = vi.mocked(logAction).mock.calls.filter((call) => call[1] === "BACKUP_CREATED");
+    return { serverId: String(s._id), backupId, created };
+  }
+
+  it("is logged as created here when the module made it", async () => {
+    const { serverId, backupId, created } = await updatedWith("async");
+
+    expect(created).toEqual([["p", "BACKUP_CREATED", ACTOR, { serverId, backupId, reason: "pre-update" }]]);
+  });
+
+  it("is left to the backup runner when the worker made it, which logs it with the reason", async () => {
+    const { created } = await updatedWith("sync");
+
+    expect(created).toEqual([]);
+  });
+});
+
 describe("a version update of a server on a node", () => {
   it("makes its backup first, as on this machine", async () => {
     const s = await makeLatestServer({ resolvedMinecraftVersion: "1.21.3", host: NODE_ID, identifier: "n" });
@@ -193,7 +231,10 @@ describe("a version update of a server on a node", () => {
     await svc.beginStartServer(String(s._id), ACTOR, { versionAction: "update" });
 
     await vi.waitFor(() => expect(mockCreateBackup).toHaveBeenCalled());
-    expect(mockCreateBackup).toHaveBeenCalledWith(String(s._id), expect.any(Array), ACTOR, { bypassStateGuard: true });
+    expect(mockCreateBackup).toHaveBeenCalledWith(String(s._id), expect.any(Array), ACTOR, {
+      bypassStateGuard: true,
+      reason: "pre-update",
+    });
   });
 });
 

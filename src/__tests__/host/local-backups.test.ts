@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import os from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
@@ -619,6 +619,67 @@ describe("a backup job in a process of its own", () => {
       if (before === undefined) delete process.env.AETHERA_DATA_DIR;
       else process.env.AETHERA_DATA_DIR = before;
     }
+  });
+
+  it("converts a world zip uploaded in pieces, with no server's folder to name", async () => {
+    const archiver = (await import("archiver")).default;
+    const uploads = path.join(dataDir, ".uploads-in-pieces");
+    const staged = `upload-${OWNER}-${randomUUID()}.tmp`;
+    await mkdir(uploads, { recursive: true });
+    const archive = archiver("zip");
+    const done = pipeline(archive, createWriteStream(path.join(uploads, staged)));
+    archive.append("level", { name: "world/level.dat" });
+    archive.append("plugin", { name: "plugins/x.jar" });
+    await archive.finalize();
+    await done;
+    const into = `restores/${randomUUID()}.tar.gz`;
+    const progress: BackupProgress[] = [];
+
+    const result = await host.backups.runJob(
+      { type: "world:convert", staged, into },
+      { onProgress: (p) => progress.push(p) },
+    );
+
+    const file = path.join(backupDir, into);
+    expect(result).toEqual({ type: "world:convert", location: into, size: (await stat(file)).size, unpacked: 5 });
+    expect(await readTarGz(file)).toEqual({ "world/level.dat": "level" });
+    expect(progress.length).toBeGreaterThan(0);
+  });
+
+  it("says a world zip that is at fault as the job's input (JobInputError), and anything else as it is", async () => {
+    const { JobInputError } = await import("@/host/errors");
+    const uploads = path.join(dataDir, ".uploads-in-pieces");
+    await mkdir(uploads, { recursive: true });
+    const noZip = `upload-${OWNER}-${randomUUID()}.tmp`;
+    await writeFile(path.join(uploads, noZip), "not a zip at all");
+
+    const unreadable = await host.backups
+      .runJob({ type: "world:convert", staged: noZip, into: `restores/${randomUUID()}.tar.gz` })
+      .catch((err: Error) => err);
+    expect(unreadable).toBeInstanceOf(JobInputError);
+    expect((unreadable as Error).message).toMatch(/^The zip could not be read as a world \(/);
+
+    // A refusal the worker names keeps its name.
+    const archiver = (await import("archiver")).default;
+    const worldless = `upload-${OWNER}-${randomUUID()}.tmp`;
+    const archive = archiver("zip");
+    const done = pipeline(archive, createWriteStream(path.join(uploads, worldless)));
+    archive.append("region", { name: "region/r.0.0.mca" });
+    await archive.finalize();
+    await done;
+    const noWorld = await host.backups
+      .runJob({ type: "world:convert", staged: worldless, into: `restores/${randomUUID()}.tar.gz` })
+      .catch((err: Error) => err);
+    expect(noWorld).toBeInstanceOf(JobInputError);
+    expect(noWorld).toMatchObject({ message: "The zip holds no Minecraft world (no level.dat)", code: "NO_WORLD" });
+
+    // An upload that is not there is no fault of a zip.
+    const gone = await host.backups
+      .runJob({ type: "world:convert", staged: `upload-${OWNER}-${randomUUID()}.tmp`, into: `restores/${randomUUID()}.tar.gz` })
+      .catch((err: Error) => err);
+    expect(gone).toBeInstanceOf(Error);
+    expect(gone).not.toBeInstanceOf(JobInputError);
+    expect((gone as Error).message).toBe("Not an upload to convert");
   });
 
   it("fails with what the worker says went wrong", async () => {

@@ -1,13 +1,27 @@
 import path from "node:path";
-import { mkdir } from "node:fs/promises";
+import { lstat, mkdir, stat } from "node:fs/promises";
 import {
   assertComponents,
+  convertWorldZip,
   importStagedArchive,
   packArchive,
   unpackArchive,
+  WORLD_ZIP_UNREADABLE,
+  ZipRefused,
   type ArchiveProgress,
 } from "../local/backup-archives";
-import { assertServerRef, isInsideDir, isPlainName, resolveInside } from "../paths";
+import { assertRoomFor } from "../local/disk-room";
+import { JobInputError } from "../errors";
+import {
+  assertServerRef,
+  isInsideDir,
+  isPlainName,
+  isRestoreCopyLocation,
+  PIECE_UPLOAD_FILE,
+  PIECE_UPLOAD_FOLDER,
+  resolveInside,
+  RESTORE_COPY_FOLDER,
+} from "../paths";
 import type { BackupJob, BackupJobResult, ServerRef } from "../types";
 
 /**
@@ -27,7 +41,9 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *           | { "type": "backup:restore", "server": {...},
  *               "location": "<server id>/x.tar.gz", "components": ["world"] }
  *           | { "type": "backup:import",  "staged": "imports/upload-<id>.tmp",
- *               "filename": "x.zip" } }
+ *               "filename": "x.zip" }
+ *           | { "type": "world:convert",  "staged": "upload-<owner>-<id>.tmp",
+ *               "into": "restores/<uuid>.tar.gz" } }
  *
  * A job names a server and paths relative to the backup directory, never an
  * absolute path. Where the server's folder is, is worked out here, and
@@ -35,22 +51,38 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  * reached only through the host's handle-anchored file code
  * (local/contained-file, through local/backup-archives).
  *
+ * A world:convert reads one upload in pieces (in `.uploads-in-pieces` in the
+ * data directory) and writes one new restore copy; it touches nothing else,
+ * and leaves the upload for the panel to remove.
+ *
  * Standard output, one JSON document per line:
  *
  *   {"t":"progress","percent":40,"message":"Packing… (200 files)"}
  *   {"t":"result","result":{...}}        once, at the end, exit code 0
  *   {"t":"error","message":"..."}        once, at the end, exit code 1
+ *   {"t":"error","message":"...","input":true,"code":"NO_WORLD"}
+ *                                        the same, for a job that failed for
+ *                                        what it was given (a world zip that
+ *                                        holds no world or cannot be read):
+ *                                        another run with it fails the same
+ *                                        way. `code`, where there is one,
+ *                                        names why: NO_WORLD, ZIP_OVERLAP,
+ *                                        WORLD_RATIO
  *
  * A create's result says the SHA-256 of the archive as it was written
- * (`sha256`), which the panel keeps with the backup.
+ * (`sha256`), which the panel keeps with the backup. A world:convert's says
+ * where the restore copy is, how large, and how many bytes the world unpacks
+ * to: `{ location, size, unpacked }`.
  */
 
 const IMPORT_FOLDER = "imports";
+const NOT_AN_UPLOAD = "Not an upload to convert";
+const FOR_A_WORLD = "in the backup folder for the converted world";
 
 type Line =
   | { t: "progress"; percent: number; message: string }
   | { t: "result"; result: BackupJobResult }
-  | { t: "error"; message: string };
+  | { t: "error"; message: string; input?: true; code?: string };
 
 interface Dirs {
   data: string;
@@ -212,6 +244,88 @@ async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:imp
   };
 }
 
+/** Inflate's codes that are about the zip's bytes: anything else of inflate's is the system's. */
+const ZIP_FAULTS = new Set(["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"]);
+
+/**
+ * What a world's conversion failed with. A failure of the disk or the system
+ * carries a code (a full disk, an I/O error, a file that cannot be opened,
+ * inflate out of memory) or is a RangeError without one (memory that cannot
+ * be had), and is said as it is: another try may pass. Anything else is the
+ * zip's own, and another try with it fails the same way (JobInputError): a
+ * refusal of what it holds in its own words, and what the zip reader or
+ * inflate says of a zip they cannot read after plain words of what it means.
+ */
+function conversionFailure(err: unknown): unknown {
+  if (err instanceof ZipRefused) return new JobInputError(err.message, err.code);
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string" ? !ZIP_FAULTS.has(code) : err instanceof RangeError) return err;
+  const said = err instanceof Error ? err.message : String(err);
+  return new JobInputError(`${WORLD_ZIP_UNREADABLE} (${said})`);
+}
+
+/** Whether `file` is there as a plain file or a folder, and not as a link to one. */
+async function isThere(file: string, kind: "file" | "folder"): Promise<boolean> {
+  const seen = await lstat(file).catch(() => null);
+  return seen !== null && (kind === "file" ? seen.isFile() : seen.isDirectory());
+}
+
+async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "world:convert" }>) {
+  // An upload in pieces by its plain name, and a restore copy as the panel names one.
+  if (typeof job.staged !== "string" || !PIECE_UPLOAD_FILE.test(job.staged) || !isRestoreCopyLocation(job.into)) {
+    throw new Error(NOT_AN_UPLOAD);
+  }
+  const uploads = path.join(dirs.data, PIECE_UPLOAD_FOLDER);
+  const staged = path.join(uploads, job.staged);
+  const restores = path.join(dirs.backup, RESTORE_COPY_FOLDER);
+  const into = resolveInside(dirs.backup, job.into, NOT_AN_UPLOAD);
+
+  // Nothing is read or written through a link: not the upload or its folder,
+  // not the restore copies' folder. The copy is a new file (see convertZipToTarGz).
+  if (!(await isThere(uploads, "folder")) || !(await isThere(staged, "file"))) {
+    throw new Error(NOT_AN_UPLOAD);
+  }
+  await mkdir(restores, { recursive: true }).catch(async (err: unknown) => {
+    // Something else in its place (a link, maybe to nowhere) is refused below.
+    if (!(await lstat(restores).then(() => true, () => false))) throw err;
+  });
+  const taken = await lstat(into).then(
+    () => true,
+    (err: { code?: string }) => err.code !== "ENOENT",
+  );
+  if (!(await isThere(restores, "folder")) || taken) throw new Error(NOT_AN_UPLOAD);
+
+  setProgress(5, "Looking for the world in the zip…");
+  let files = 0;
+  const progress: ArchiveProgress = {
+    onFile() {
+      files++;
+      if (files % 50 === 0) {
+        setProgress(Math.min(88, 10 + Math.floor(files / 10)), `Converting… (${files} files)`);
+      }
+    },
+    onBytes: sawBytes,
+    onPhase(phase) {
+      if (phase === "zip") setProgress(10, "Converting the world…");
+    },
+  };
+  let unpacked: number;
+  try {
+    // Room for the world itself, on the disk of the restore copies.
+    const room = (bytes: number) => assertRoomFor(restores, bytes, FOR_A_WORLD);
+    ({ unpacked } = await convertWorldZip(staged, into, progress, room));
+  } catch (err) {
+    throw conversionFailure(err);
+  }
+
+  return {
+    type: "world:convert" as const,
+    location: locationOf(dirs.backup, into),
+    size: (await stat(into)).size,
+    unpacked,
+  };
+}
+
 /** Runs the job `input` describes and says what came of it. */
 export async function run(input: string): Promise<BackupJobResult> {
   const parsed = (JSON.parse(input) ?? {}) as {
@@ -227,6 +341,7 @@ export async function run(input: string): Promise<BackupJobResult> {
   assertDirs(parsed.dirs);
   const dirs = { data: path.resolve(parsed.dirs.data), backup: path.resolve(parsed.dirs.backup) };
 
+  if (job.type === "world:convert") return runWorldConvert(dirs, job);
   if (job.type === "backup:import") return runImport(dirs, job);
   if (job.type === "backup:restore") return runRestore(dirs, job, parsed.folder);
   if (job.type === "backup:create") return runCreate(dirs, job, parsed.folder);
@@ -251,7 +366,9 @@ export async function main(): Promise<void> {
   try {
     say({ t: "result", result: await run(await readInput()) });
   } catch (err) {
-    say({ t: "error", message: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    const input = err instanceof JobInputError ? { input: true as const, ...(err.code ? { code: err.code } : {}) } : {};
+    say({ t: "error", message, ...input });
     code = 1;
   }
   // Leave once the last line is out; a pipe is written to asynchronously.

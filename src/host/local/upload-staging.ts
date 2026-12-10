@@ -1,8 +1,9 @@
 import path from "node:path";
 import { mkdir, open as openFile, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { HostError, TooManyUploadsError } from "../errors";
+import { PIECE_UPLOAD_FILE, PIECE_UPLOAD_FOLDER } from "../paths";
 import type { OpenUploadLimits, PieceUploadRecord, PieceUploads } from "../types";
-import { assertRoomFor } from "./backups";
+import { assertRoomFor } from "./disk-room";
 import { nodeStreamToWeb } from "./files";
 import { appendAt, sweepOld } from "./staging";
 
@@ -15,8 +16,7 @@ import { appendAt, sweepOld } from "./staging";
 
 export { TooManyUploadsError };
 
-export const PIECE_UPLOAD_FOLDER = ".uploads-in-pieces";
-export const PIECE_UPLOAD_FILE = /^upload-[a-z0-9]{1,64}-[a-f0-9-]{36}\.tmp$/;
+export { PIECE_UPLOAD_FILE, PIECE_UPLOAD_FOLDER };
 
 /** Ids are lowercase only: case variants of one id would be two names on some file systems. */
 const UPLOAD_ID = /^[a-f0-9-]{36}$/;

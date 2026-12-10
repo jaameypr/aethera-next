@@ -6,6 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import archiver from "archiver";
+import { overlappingZip } from "../host/overlap-zip";
+import { receiveMargin } from "@/host/limits";
 
 // A server's file arrives in pieces in the panel's staging and is put in
 // place by a job once all of it is there. Every request checks the user's
@@ -15,6 +18,26 @@ import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:f
 // no finish can mend removes it.
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
+// The free space of a disk as it is, unless a test says the disk is all but full.
+let diskFull = false;
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const statfs = (async (...args: Parameters<typeof real.statfs>) => {
+    const seen = await real.statfs(...args);
+    return diskFull ? { ...seen, bavail: 1, bsize: 4096 } : seen;
+  }) as typeof real.statfs;
+  return { ...real, statfs, default: { ...real, statfs } };
+});
+
+const SCRIPT = path.resolve(__dirname, "../../../scripts/backup-worker.js");
+const FULL_DISK = path.resolve(__dirname, "../host/fixtures/full-disk.cjs");
+const NO_ROOM = path.resolve(__dirname, "../host/fixtures/no-room.cjs");
+/**
+ * NODE_OPTIONS that load `file` into the worker first. Quoted, so a path with
+ * a space stays one path; within the quotes a backslash escapes, as in JSON.
+ */
+const preload = (file: string) => `--require ${JSON.stringify(file)}`;
 
 // The panel's store as it is, unless a test makes its next use fail.
 let storeFails = false;
@@ -55,14 +78,17 @@ let finishRoute: { POST: Handler };
 let jobRoute: { GET: Handler };
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let AsyncJobModel: typeof import("@/lib/db/models/async-job").AsyncJobModel;
+let BackupModel: typeof import("@/lib/db/models/backup").BackupModel;
 let uploads: typeof import("@/lib/services/server-uploads.service");
 let mongo: MongoMemoryServer;
 let root: string;
 let staging: string;
+let restores: string;
 let serverA: string;
 let serverB: string;
 let folderA: string;
 let folderB: string;
+let workerBefore: string | undefined;
 
 beforeAll(async () => {
   await mongoose.disconnect();
@@ -71,13 +97,18 @@ beforeAll(async () => {
   process.env.MONGODB_URI = mongo.getUri();
   root = await mkdtemp(path.join(os.tmpdir(), "aethera-server-uploads-"));
   process.env.AETHERA_DATA_DIR = path.join(root, "run");
+  process.env.AETHERA_BACKUP_DIR = path.join(root, "backups");
+  workerBefore = process.env.AETHERA_WORKER_SCRIPT;
+  process.env.AETHERA_WORKER_SCRIPT = SCRIPT;
   staging = path.join(root, "run", ".uploads-in-pieces");
+  restores = path.join(root, "backups", "restores");
   folderA = path.join(root, "run", "proj-mc");
   folderB = path.join(root, "run", "proj-mc2");
 
   await (await import("@/lib/db/connection")).connectDB();
   ServerModel = (await import("@/lib/db/models/server")).ServerModel;
   AsyncJobModel = (await import("@/lib/db/models/async-job")).AsyncJobModel;
+  BackupModel = (await import("@/lib/db/models/backup")).BackupModel;
   const { ProjectModel } = await import("@/lib/db/models/project");
   await ProjectModel.collection.insertOne({
     name: "P",
@@ -99,13 +130,19 @@ afterAll(async () => {
   await mongo.stop();
   await rm(root, { recursive: true, force: true });
   delete process.env.AETHERA_DATA_DIR;
+  delete process.env.AETHERA_BACKUP_DIR;
+  if (workerBefore === undefined) delete process.env.AETHERA_WORKER_SCRIPT;
+  else process.env.AETHERA_WORKER_SCRIPT = workerBefore;
 });
 
 beforeEach(async () => {
   storeFails = false;
+  diskFull = false;
   await ServerModel.deleteMany({});
   await AsyncJobModel.deleteMany({});
+  await BackupModel.deleteMany({});
   await rm(staging, { recursive: true, force: true });
+  await rm(restores, { recursive: true, force: true });
   for (const folder of [folderA, folderB]) {
     await rm(folder, { recursive: true, force: true });
     await mkdir(folder, { recursive: true });
@@ -211,11 +248,17 @@ async function ended(user: string, jobId: string): Promise<Job> {
 }
 
 /** Sends the whole of `data` in pieces of 5 MiB, each taken. */
-async function send(user: string, server: string, id: string, data: Uint8Array): Promise<void> {
+async function send(
+  user: string,
+  server: string,
+  id: string,
+  data: Uint8Array,
+  headers: Record<string, string> = {},
+): Promise<void> {
   let offset = 0;
   do {
     const part = data.subarray(offset, offset + 5 * MiB);
-    const res = await piece(user, server, id, offset, part, data.byteLength);
+    const res = await piece(user, server, id, offset, part, data.byteLength, headers);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ size: offset + part.byteLength });
     offset += part.byteLength;
@@ -354,7 +397,7 @@ describe("a server upload in pieces", () => {
     expect(await AsyncJobModel.countDocuments()).toBe(0);
   });
 
-  it("refuses a piece with an id that is no upload's or a purpose not available before it reads the body, after the permission", async () => {
+  it("refuses a piece with an id that is no upload's or a purpose it does not know before it reads the body, after the permission", async () => {
     const upper = "ABCDEF00-0000-4000-8000-00000000000A";
     const unread = () => {
       const counted = { pulled: 0 };
@@ -373,7 +416,7 @@ describe("a server upload in pieces", () => {
 
     for (const [user, id, purpose, status] of [
       [ALICE, upper, "file", 400],
-      [ALICE, randomUUID(), "world", 400],
+      [ALICE, randomUUID(), "worlds", 400],
       [CAROL, upper, "world", 403],
     ] as const) {
       const { body, counted } = unread();
@@ -638,13 +681,8 @@ describe("a server upload in pieces", () => {
     for (const size of [null, "", "-1", "1.5", "abc", "99999999999999999"]) {
       await refused(await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-size": size }));
     }
-    for (const purpose of [null, "", "nonsense"]) {
+    for (const purpose of [null, "", "nonsense", "World"]) {
       await refused(await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-purpose": purpose }));
-    }
-    for (const purpose of ["world"]) {
-      const res = await piece(ALICE, serverA, id, 0, bytes, 4, { "x-upload-purpose": purpose });
-      expect(res.status).toBe(400);
-      expect(await res.json()).toMatchObject({ error: "This kind of upload is not available" });
     }
     // On some file systems an id in capitals names the same file as the lowercase one.
     const upper = "ABCDEF00-0000-4000-8000-00000000000A";
@@ -1051,5 +1089,640 @@ describe("the gate for add-ons held in memory", () => {
     expect(release).not.toBe(stuck);
     (release as () => void)();
     expect(gate()).toMatchObject({ running: 0, waiting: [] });
+  });
+});
+
+describe("the gate for world conversions", () => {
+  type Gate = { running: number; waiting: unknown[] };
+  const gate = () => (globalThis as { __aetheraWorldGate?: Gate }).__aetheraWorldGate!;
+  const stuck = Symbol("stuck");
+  /** What the promise says, or "stuck" when it has not settled after a while. */
+  const settled = <T,>(p: Promise<T>) => Promise.race([p, new Promise<symbol>((r) => setTimeout(() => r(stuck), 300))]);
+
+  it("lets one in at a time, and wakes a waiter whose message is still being written when the holder lets go", async () => {
+    const holder = await uploads.takeWorldGate(async () => {});
+    let finishWrite!: () => void;
+    let writing!: () => void;
+    const started = new Promise<void>((r) => (writing = r));
+    const write = new Promise<void>((r) => (finishWrite = r));
+    const waiter = uploads.takeWorldGate(async () => {
+      writing();
+      await write;
+    });
+    await started;
+    expect(await settled(waiter)).toBe(stuck);
+
+    holder(); // during the write
+    finishWrite();
+
+    const release = await settled(waiter);
+    expect(release).not.toBe(stuck);
+    (release as () => void)();
+    expect(gate()).toMatchObject({ running: 0, waiting: [] });
+  });
+
+  it("is not wedged by a message that cannot be written", async () => {
+    const holder = await uploads.takeWorldGate(async () => {});
+    const waiter = uploads.takeWorldGate(async () => {
+      throw new Error("The store cannot be reached");
+    });
+
+    holder();
+
+    const release = await settled(waiter);
+    expect(release).not.toBe(stuck);
+    (release as () => void)();
+    expect(gate()).toMatchObject({ running: 0, waiting: [] });
+  });
+
+  it("is not the add-ons' gate: a world and an add-on go at once", async () => {
+    const world = await uploads.takeWorldGate(async () => {});
+    const addon = await settled(uploads.takeAddonGate(async () => {}));
+    expect(addon).not.toBe(stuck);
+    (addon as () => void)();
+    world();
+  });
+});
+
+describe("a world zip in pieces", () => {
+  const asWorld = { "x-upload-purpose": "world" };
+  const HAS_WORLD = "The server already has a world; a world is only put into a server that has none";
+  const NO_WORLD = "The zip holds no Minecraft world (no level.dat)";
+
+  /** A zip of these entries, in memory. */
+  async function zipOf(entries: Record<string, Uint8Array | string>): Promise<Buffer> {
+    const archive = archiver("zip");
+    const parts: Buffer[] = [];
+    archive.on("data", (chunk: Buffer) => parts.push(chunk));
+    const ended = new Promise<void>((resolve, reject) => {
+      archive.on("end", () => resolve());
+      archive.on("error", reject);
+    });
+    for (const [name, content] of Object.entries(entries)) archive.append(Buffer.from(content), { name });
+    await archive.finalize();
+    await ended;
+    return Buffer.concat(parts);
+  }
+
+  /** The restore copies on the panel's machine: a converted world is one while it is used. */
+  const restoreCopies = () => readdir(restores).catch(() => [] as string[]);
+
+  /** A body that counts what is read of it. */
+  function counted() {
+    const seen = { pulled: 0 };
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          seen.pulled++;
+          controller.enqueue(randomBytes(4));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return { body, seen };
+  }
+
+  /** A world zip of a single-player save, staged whole for server A; its id and what it holds. */
+  async function stagedWorld() {
+    const level = randomBytes(2000);
+    const region = randomBytes(64 * 1024);
+    const id = randomUUID();
+    await send(ALICE, serverA, id, await zipOf({ "My World/level.dat": level, "My World/region/r.0.0.mca": region }), asWorld);
+    return { id, level, region };
+  }
+
+  /** The world in server A's folder is the one of the zip. */
+  async function worldIsInPlace(level: Uint8Array, region: Uint8Array): Promise<void> {
+    expect(sha(await readFile(path.join(folderA, "world", "level.dat")))).toBe(sha(level));
+    expect(sha(await readFile(path.join(folderA, "world", "region", "r.0.0.mca")))).toBe(sha(region));
+  }
+
+  const restoreJobs = () => AsyncJobModel.countDocuments({ type: "backup:restore" });
+
+  it("puts a world zip sent in pieces into a stopped server that has none, by a restore job, and makes no backup", async () => {
+    const level = randomBytes(2000);
+    const region = randomBytes(7 * MiB);
+    const zip = await zipOf({ "My World/level.dat": level, "My World/region/r.0.0.mca": region });
+    expect(zip.byteLength).toBeGreaterThan(5 * MiB);
+    const id = randomUUID();
+    await send(ALICE, serverA, id, zip, asWorld);
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({ type: "upload:finish", status: "done", progress: 100 });
+    const { restoreJobId } = job.result as { restoreJobId: string };
+    expect(Object.keys(job.result!)).toEqual(["restoreJobId"]);
+    expect(await ended(ALICE, restoreJobId)).toMatchObject({ type: "backup:restore", status: "done" });
+    await worldIsInPlace(level, region);
+    // No backup record, and the converted archive does not outlive the restore.
+    expect(await BackupModel.countDocuments()).toBe(0);
+    await vi.waitFor(async () => expect(await restoreCopies()).toEqual([]));
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect((await ServerModel.findById(serverA).lean())?.restoringSince).toBeFalsy();
+    const restore = await AsyncJobModel.findById(restoreJobId).lean();
+    expect(restore!.payload).toMatchObject({ uploadId: id, serverId: serverA, components: ["world"], actorId: ALICE });
+    expect(restore!.payload).not.toHaveProperty("backupId");
+    // The restore is in the project's log, as the user's, as a world uploaded.
+    const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+    const logged = await ProjectLogModel.find({ action: "BACKUP_RESTORED", "details.uploadId": id }).lean();
+    expect(logged).toHaveLength(1);
+    expect(String(logged[0].actor)).toBe(ALICE);
+    expect(logged[0]).toMatchObject({
+      projectKey: "proj",
+      details: { serverId: serverA, components: ["world"], uploadId: id, source: "world uploaded" },
+    });
+    // The upload is gone: another finish finds none.
+    expect((await finish(ALICE, serverA, id, {})).status).toBe(404);
+  });
+
+  it("refuses the first piece of a world for a server that has one, before the body is read", async () => {
+    for (const [what, make] of [
+      ["world/ with a file", () => writeFile(path.join(folderA, "world", "level.dat"), "mine")],
+      ["world_nether that is a file", () => writeFile(path.join(folderA, "world_nether"), "mine")],
+      ["world_the_end with a folder in it", () => mkdir(path.join(folderA, "world_the_end", "DIM1"), { recursive: true })],
+      ["World/ in capitals", () => writeFile(path.join(folderA, "World", "level.dat"), "mine")],
+    ] as const) {
+      await rm(folderA, { recursive: true, force: true });
+      for (const folder of ["world", "World"]) await mkdir(path.join(folderA, folder), { recursive: true });
+      await make();
+      const { body, seen } = counted();
+
+      const res = await piece(ALICE, serverA, randomUUID(), 0, body, 4, asWorld);
+
+      expect(res.status, what).toBe(400);
+      expect(await res.json(), what).toMatchObject({ error: HAS_WORLD });
+      expect(seen.pulled, what).toBe(0);
+      expect(await staged(), what).toEqual({});
+    }
+    // Empty world folders are no world.
+    await rm(folderA, { recursive: true, force: true });
+    for (const folder of ["world", "world_nether", "world_the_end"]) await mkdir(path.join(folderA, folder), { recursive: true });
+    expect((await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld)).status).toBe(200);
+  });
+
+  it("counts a world folder not read whole as a world", async () => {
+    await mkdir(path.join(folderA, "world"), { recursive: true });
+    await writeFile(path.join(folderA, "world", "level.dat"), "mine");
+    const { fileTreeBudget } = await import("@/host/local/files");
+    const before = fileTreeBudget.entries;
+    // The tree holds the world folder, and nothing of what is in it.
+    fileTreeBudget.entries = 1;
+    try {
+      const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: HAS_WORLD });
+    } finally {
+      fileTreeBudget.entries = before;
+    }
+  });
+
+  it("refuses a world for a server whose folder holds too many entries at its top to tell whether it has a world", async () => {
+    const UNKNOWN = "The server's folder holds too many entries to tell whether it has a world";
+    for (const folder of ["aaa", "bbb"]) {
+      await mkdir(path.join(folderA, folder), { recursive: true });
+      await writeFile(path.join(folderA, folder, "f.txt"), "x");
+    }
+    const { fileTreeBudget } = await import("@/host/local/files");
+    const before = fileTreeBudget.entries;
+    // The tree holds one of the two top folders, and nothing of what is in it.
+    fileTreeBudget.entries = 1;
+    try {
+      const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: UNKNOWN });
+    } finally {
+      fileTreeBudget.entries = before;
+    }
+
+    // A host whose tree is as long as a tree may be: its top may be cut.
+    const { FILE_TREE_MAX_ENTRIES } = await import("@/host/limits");
+    const { getLocalHost } = await import("@/lib/hosts");
+    vi.spyOn(getLocalHost().files, "tree").mockResolvedValue(
+      Array.from({ length: FILE_TREE_MAX_ENTRIES }, (_, i) => ({
+        name: `f${i}`,
+        path: `f${i}`,
+        isDirectory: false,
+        size: 0,
+        modifiedAt: 0,
+      })),
+    );
+    const long = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld);
+    expect(long.status).toBe(400);
+    expect(await long.json()).toMatchObject({ error: UNKNOWN });
+    vi.restoreAllMocks();
+
+    // Read whole, the same folder holds no world.
+    expect((await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld)).status).toBe(200);
+  });
+
+  it("refuses at the finish a world for a server that got one since, removes the upload and leaves the world as it is", async () => {
+    const { id } = await stagedWorld();
+    await mkdir(path.join(folderA, "world"), { recursive: true });
+    await writeFile(path.join(folderA, "world", "level.dat"), "mine");
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({ status: "error", error: HAS_WORLD, result: { canRetry: false } });
+    expect(await readdir(path.join(folderA, "world"))).toEqual(["level.dat"]);
+    expect(await readFile(path.join(folderA, "world", "level.dat"), "utf-8")).toBe("mine");
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+  });
+
+  it("refuses a world for a server that is not stopped: at the first piece, and for good at the finish", async () => {
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
+    const { body, seen } = counted();
+    const first = await piece(ALICE, serverA, randomUUID(), 0, body, 4, asWorld);
+    expect(first.status).toBe(400);
+    expect(await first.json()).toMatchObject({ error: "Server must be stopped for this operation", code: "SERVER_NOT_STOPPED" });
+    expect(seen.pulled).toBe(0);
+
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "stopped" } });
+    const { id } = await stagedWorld();
+    await ServerModel.updateOne({ _id: serverA }, { $set: { status: "running" } });
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({ status: "error", result: { canRetry: false, code: "SERVER_NOT_STOPPED" } });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await readdir(folderA)).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+  });
+
+  it("keeps the upload of a world for a server that is moving, and puts it in place on a finish after the move", async () => {
+    const { id, level, region } = await stagedWorld();
+    await ServerModel.updateOne(
+      { _id: serverA },
+      { $set: { move: { id: new mongoose.Types.ObjectId(), to: new mongoose.Types.ObjectId().toString(), since: new Date() } } },
+    );
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+
+    await ServerModel.updateOne({ _id: serverA }, { $unset: { move: 1 } });
+    const done = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+  });
+
+  it("refuses a finish of a world that names a path or a file name (400), and keeps the upload", async () => {
+    const { id } = await stagedWorld();
+
+    for (const body of [{ path: "world" }, { filename: "w.zip" }, { path: "" }]) {
+      expect((await finish(ALICE, serverA, id, body)).status).toBe(400);
+    }
+
+    expect(await AsyncJobModel.countDocuments()).toBe(0);
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+  });
+
+  it("ends the job for good for a zip without a world, and removes the upload", async () => {
+    const id = randomUUID();
+    await send(ALICE, serverA, id, await zipOf({ "region/r.0.0.mca": "region", "__MACOSX/level.dat": "mac" }), asWorld);
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({ status: "error", error: NO_WORLD, result: { canRetry: false, code: "NO_WORLD" } });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("ends the job for good for a zip whose entries share their bytes, and removes the upload", async () => {
+    const id = randomUUID();
+    const zip = overlappingZip({
+      blob: randomBytes(64 * 1024),
+      copies: 50,
+      name: (i) => `world/region/r.${i}.0.mca`,
+      files: { "world/level.dat": "level" },
+    });
+    await send(ALICE, serverA, id, zip, asWorld);
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({
+      status: "error",
+      error: "The zip's entries overlap; it is refused",
+      result: { canRetry: false, code: "ZIP_OVERLAP" },
+    });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("ends the job for good for a world that unpacks to far more than its zip, writes nothing and removes the upload", async () => {
+    const id = randomUUID();
+    // 80 MiB of zeros: a zip of well under a MiB.
+    const zip = await zipOf({ "level.dat": "level", "region/r.0.0.mca": Buffer.alloc(80 * MiB) });
+    expect(zip.byteLength).toBeLessThan(MiB);
+    await send(ALICE, serverA, id, zip, asWorld);
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({
+      status: "error",
+      error: "The world unpacks to far more than its zip; it is refused",
+      result: { canRetry: false, code: "WORLD_RATIO" },
+    });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("ends the job for good when the server's disk has no room for the world, and removes the upload and what was converted", async () => {
+    const { id } = await stagedWorld();
+    // The server's disk is all but full; the backup disk, as the worker sees it, is not.
+    diskFull = true;
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    diskFull = false;
+    expect(failed).toMatchObject({
+      status: "error",
+      error: "Not enough free space on the server's disk for this world",
+      result: { canRetry: false, code: "NO_ROOM" },
+    });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+  });
+
+  it("asks room on this machine for the world and its margin only: the converted archive is on the disk already", async () => {
+    const { id, level, region } = await stagedWorld();
+    const unpacked = level.byteLength + region.byteLength;
+    const { getLocalHost } = await import("@/lib/hosts");
+    const system = getLocalHost().system;
+    const real = system.capacity.bind(system);
+    // Room for the world and its margin, not a byte more.
+    const capacity = vi.spyOn(system, "capacity").mockImplementation(async () => {
+      const seen = await real();
+      return { ...seen, disk: { ...seen.disk, data: { total: 1e12, free: unpacked + receiveMargin(unpacked) } } };
+    });
+
+    const done = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(capacity).toHaveBeenCalled();
+    expect(done).toMatchObject({ status: "done" });
+    expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+  });
+
+  it("asks the server's host how much room its disk has, and keeps the upload when it cannot say", async () => {
+    const { id } = await stagedWorld();
+    const { getLocalHost } = await import("@/lib/hosts");
+    const system = getLocalHost().system;
+    const capacity = vi
+      .spyOn(system, "capacity")
+      .mockResolvedValue({ memory: { total: 1, free: 1 }, cores: 1, disk: { data: null, backup: null } });
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(capacity).toHaveBeenCalled();
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(failed.error).toMatch(/free space on the server's disk could not be told/);
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+  });
+
+  it("ends the job for good, in plain words, for a file that is no zip and for a zip with a name that leads out", async () => {
+    const dotted = await zipOf({ "world/level.dat": "level", "qq/x": "evil" });
+    for (let at = dotted.indexOf("qq/x"); at !== -1; at = dotted.indexOf("qq/x", at + 1)) dotted.write("../x", at);
+
+    for (const data of [randomBytes(3000), dotted]) {
+      const id = randomUUID();
+      await send(ALICE, serverA, id, data, asWorld);
+
+      const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+      expect(job).toMatchObject({ status: "error", result: { canRetry: false } });
+      expect(job.error).toMatch(/^The zip could not be read as a world/);
+      expect(job.error).not.toContain(root);
+      expect(await stagedOf(ALICE, id)).toEqual([]);
+      expect(await restoreCopies()).toEqual([]);
+    }
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+    expect(await readdir(path.join(root, "backups"))).not.toContain("x");
+  });
+
+  it("keeps the upload when the backup disk has no room for the converted world, and converts it once there is", async () => {
+    const { id, level, region } = await stagedWorld();
+    const before = process.env.NODE_OPTIONS;
+    // The worker this finish starts sees a backup disk with no room.
+    process.env.NODE_OPTIONS = preload(NO_ROOM);
+    const failed = await (async () => {
+      try {
+        return await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+      } finally {
+        if (before === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = before;
+      }
+    })();
+
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(failed.error).toMatch(/^Not enough free space in the backup folder for the converted world/);
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+
+    const done = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+  });
+
+  it("keeps the upload when the disk fills up during the conversion, leaves no part of it, and converts it on the next finish", async () => {
+    const { id, level, region } = await stagedWorld();
+    const before = process.env.NODE_OPTIONS;
+    // The worker this finish starts cannot write the converted world.
+    process.env.NODE_OPTIONS = preload(FULL_DISK);
+    const failed = await (async () => {
+      try {
+        return await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+      } finally {
+        if (before === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = before;
+      }
+    })();
+
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(failed.error).toMatch(/ENOSPC/);
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+
+    const done = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+  });
+
+  it("returns the running job for a second finish while the world is converted, and refuses pieces and DELETE", async () => {
+    const { id } = await stagedWorld();
+    const { getLocalHost } = await import("@/lib/hosts");
+    const backups = getLocalHost().backups;
+    const original = backups.runJob.bind(backups);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    vi.spyOn(backups, "runJob").mockImplementation(async (job, sink) => {
+      if (job.type === "world:convert") {
+        reach();
+        await gate;
+      }
+      return original(job, sink);
+    });
+
+    const jobId = await startFinish(ALICE, serverA, id, {});
+    await reached;
+
+    expect(await startFinish(ALICE, serverA, id, {})).toBe(jobId);
+    for (const res of [await piece(ALICE, serverA, id, 0, randomBytes(4), 4, asWorld), await cancel(ALICE, serverA, id)]) {
+      expect(res.status).toBe(409);
+    }
+    expect(await AsyncJobModel.countDocuments({ type: "upload:finish" })).toBe(1);
+
+    release();
+    const done = await ended(ALICE, jobId);
+    expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+  });
+
+  it("converts one world at a time: a second waits, says so, and is converted once the first has ended", async () => {
+    const first = await stagedWorld();
+    const level = randomBytes(1000);
+    const region = randomBytes(32 * 1024);
+    const second = randomUUID();
+    await send(ALICE, serverB, second, await zipOf({ "level.dat": level, "region/r.0.0.mca": region }), asWorld);
+    const { getLocalHost } = await import("@/lib/hosts");
+    const backups = getLocalHost().backups;
+    const original = backups.runJob.bind(backups);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    let conversions = 0;
+    vi.spyOn(backups, "runJob").mockImplementation(async (job, sink) => {
+      if (job.type === "world:convert" && ++conversions === 1) {
+        reach();
+        await held;
+      }
+      return original(job, sink);
+    });
+
+    const one = await startFinish(ALICE, serverA, first.id, {});
+    await reached;
+    const two = await startFinish(ALICE, serverB, second, {});
+
+    await vi.waitFor(async () =>
+      expect(await jobOf(ALICE, two)).toMatchObject({
+        status: "running",
+        message: "Waiting for another world to be converted",
+      }),
+    );
+    expect(conversions).toBe(1);
+
+    release();
+    for (const jobId of [one, two]) {
+      const done = await ended(ALICE, jobId);
+      expect(done).toMatchObject({ status: "done" });
+      expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    }
+    expect(conversions).toBe(2);
+    await worldIsInPlace(first.level, first.region);
+    expect(sha(await readFile(path.join(folderB, "world", "level.dat")))).toBe(sha(level));
+    expect(sha(await readFile(path.join(folderB, "world", "region", "r.0.0.mca")))).toBe(sha(region));
+  });
+
+  it("refuses for good a server that got a world while the zip was converted, removes what was converted and leaves the world", async () => {
+    const { id } = await stagedWorld();
+    const { getLocalHost } = await import("@/lib/hosts");
+    const backups = getLocalHost().backups;
+    const original = backups.runJob.bind(backups);
+    vi.spyOn(backups, "runJob").mockImplementation(async (job, sink) => {
+      const result = await original(job, sink);
+      // The world is there by the time the conversion ends, the converted copy too.
+      if (job.type === "world:convert") {
+        expect(await restoreCopies()).toHaveLength(1);
+        await mkdir(path.join(folderA, "world"), { recursive: true });
+        await writeFile(path.join(folderA, "world", "level.dat"), "mine");
+      }
+      return result;
+    });
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({ status: "error", error: HAS_WORLD, result: { canRetry: false } });
+    expect(await readdir(path.join(folderA, "world"))).toEqual(["level.dat"]);
+    expect(await readFile(path.join(folderA, "world", "level.dat"), "utf-8")).toBe("mine");
+    expect(await restoreCopies()).toEqual([]);
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+  });
+
+  it("keeps the upload and removes the converted world when the restore cannot start: another restore holds the server", async () => {
+    const { id, level, region } = await stagedWorld();
+    const since = new Date(Date.now() - 1000);
+    await ServerModel.updateOne({ _id: serverA }, { $set: { restoringSince: since } });
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(failed.error).toMatch(/being restored into this server/);
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    // The other restore's claim is not given back by this one.
+    expect((await ServerModel.findById(serverA).lean())?.restoringSince).toEqual(since);
+
+    await ServerModel.updateOne({ _id: serverA }, { $unset: { restoringSince: 1 } });
+    const done = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+  });
+
+  it("gives the server free and removes the converted world when the restore's job cannot be made", async () => {
+    const { id } = await stagedWorld();
+    const create = AsyncJobModel.create.bind(AsyncJobModel);
+    vi.spyOn(AsyncJobModel, "create").mockImplementation((async (doc: { type?: string }) => {
+      if (doc.type === "backup:restore") throw new Error("The store cannot be written");
+      return create(doc as never);
+    }) as never);
+
+    const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(await stagedOf(ALICE, id)).not.toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect((await ServerModel.findById(serverA).lean())?.restoringSince).toBeFalsy();
+  });
+
+  it("gives the server free and removes the converted world when the restore fails", async () => {
+    const { id } = await stagedWorld();
+    const { getLocalHost } = await import("@/lib/hosts");
+    const backups = getLocalHost().backups;
+    const original = backups.runJob.bind(backups);
+    vi.spyOn(backups, "runJob").mockImplementation(async (job, sink) => {
+      if (job.type === "backup:restore") throw new Error("The disk is full");
+      return original(job, sink);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+
+    expect(job).toMatchObject({ status: "done" });
+    const restore = await ended(ALICE, (job.result as { restoreJobId: string }).restoreJobId);
+    expect(restore).toMatchObject({ status: "error", error: "The disk is full" });
+    await vi.waitFor(async () => expect(await restoreCopies()).toEqual([]));
+    await vi.waitFor(async () => expect((await ServerModel.findById(serverA).lean())?.restoringSince).toBeFalsy());
+    expect(await BackupModel.countDocuments()).toBe(0);
   });
 });

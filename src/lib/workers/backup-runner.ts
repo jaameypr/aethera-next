@@ -80,9 +80,9 @@ export async function dispatchBackupJob(
   await connectDB();
 
   // Add the worker's fields to the payload the job was created with. Replacing
-  // it would drop what recordResult() and finalizeJob() read from there: the
-  // backup a create job has to mark as finished, the user an import belongs
-  // to, the ids a restore is logged with.
+  // it would drop what recordResult() reads from there: the backup a create
+  // job has to mark as finished, the user an import belongs to, the ids a
+  // backup made or restored is logged with.
   const update: Record<string, unknown> = { status: "running", message: "Starting…" };
   for (const [key, value] of Object.entries(workerPayload)) {
     update[`payload.${key}`] = value;
@@ -327,6 +327,48 @@ async function recordResult(jobId: string, type: AsyncJobType, result: BackupJob
     message: "Done",
     result: jobResult,
   });
+  // A job ends done only here: it is logged once.
+  await logJobDone(jobId, type, meta);
+}
+
+/**
+ * A backup made, or one or an uploaded world restored, goes into the log of
+ * its server's project: who, which server, which backup and what of it. A log
+ * that cannot be written changes nothing of the job.
+ */
+async function logJobDone(jobId: string, type: AsyncJobType, meta: Record<string, unknown>): Promise<void> {
+  if (type !== "backup:create" && type !== "backup:restore") return;
+  try {
+    const serverId = String(meta.serverId);
+    const server = await ServerModel.findById(serverId).select("projectKey").lean();
+    if (!server) return;
+    const actorId = String(meta.actorId);
+    if (type === "backup:create") {
+      await logAction(server.projectKey, "BACKUP_CREATED", actorId, {
+        backupId: meta.backupId,
+        serverId,
+        components: meta.components,
+        ...(typeof meta.reason === "string" ? { reason: meta.reason } : {}),
+      });
+    } else if (typeof meta.uploadId === "string") {
+      await logAction(server.projectKey, "BACKUP_RESTORED", actorId, {
+        serverId,
+        components: meta.components,
+        uploadId: meta.uploadId,
+        source: "world uploaded",
+      });
+    } else {
+      const backup = await BackupModel.findById(String(meta.backupId)).select("filename").lean();
+      await logAction(server.projectKey, "BACKUP_RESTORED", actorId, {
+        backupId: meta.backupId,
+        serverId,
+        ...(backup ? { filename: backup.filename } : {}),
+        components: meta.components,
+      });
+    }
+  } catch (err) {
+    console.warn(`[backup-runner] Could not log job ${jobId} in the project's activity:`, messageOf(err));
+  }
 }
 
 function sizeOf(value: unknown): number {
@@ -380,56 +422,6 @@ async function afterCreate(jobId: string, failure: string | null): Promise<void>
     server.name,
     details,
   );
-}
-
-// ---------------------------------------------------------------------------
-// Post-completion helpers — audit logging for a finished job. We expose this
-// so the GET /jobs/[id] route can trigger it lazily on first "done" read.
-// ---------------------------------------------------------------------------
-
-export async function finalizeJob(jobId: string): Promise<void> {
-  await connectDB();
-  const job = await AsyncJobModel.findById(jobId);
-  if (!job || job.status !== "done" || job.result?.finalized) return;
-
-  const type = job.type as AsyncJobType;
-  const meta = job.payload as Record<string, unknown>;
-
-  if (type === "backup:restore") {
-    const { backupId, serverId, components, actorId } = meta as {
-      backupId: string;
-      serverId: string;
-      components: string[];
-      actorId: string;
-    };
-    const backup = await BackupModel.findById(backupId);
-    const server = await ServerModel.findById(serverId);
-    if (backup && server) {
-      await logAction(server.projectKey, "BACKUP_RESTORED", actorId, {
-        backupId,
-        serverId,
-        filename: backup.filename,
-        components,
-      });
-    }
-  } else if (type === "backup:create") {
-    const { backupId, actorId, serverId, components } = meta as {
-      backupId: string;
-      actorId: string;
-      serverId: string;
-      components: string[];
-    };
-    const server = await ServerModel.findById(serverId);
-    if (server) {
-      await logAction(server.projectKey, "BACKUP_CREATED", actorId, {
-        backupId,
-        serverId,
-        components,
-      });
-    }
-  }
-
-  await AsyncJobModel.findByIdAndUpdate(jobId, { "result.finalized": true });
 }
 
 // ---------------------------------------------------------------------------

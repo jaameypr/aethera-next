@@ -19,6 +19,7 @@ import {
   readablePlace,
   recordPath,
   serverRef,
+  type BackupPlace,
 } from "@/lib/hosts";
 import { logAction } from "@/lib/services/project.service";
 import { dispatchBackupJob } from "@/lib/workers/backup-runner";
@@ -73,7 +74,11 @@ export async function createBackupWithStrategy(
   serverId: string,
   components: BackupComponent[],
   actorId: string,
-  opts: { bypassStateGuard?: boolean } = {},
+  /**
+   * `reason`: why the backup is made, such as "pre-update". The backup runner
+   * logs a backup the worker made as created with it; the module's are not.
+   */
+  opts: { bypassStateGuard?: boolean; reason?: string } = {},
 ): Promise<IBackup> {
   await connectDB();
   const where = await ServerModel.findById(serverId).select("host move").lean();
@@ -91,7 +96,7 @@ export async function createBackupWithStrategy(
   }
 
   // Worker path: create backup off the main thread
-  return createBackupViaWorker(serverId, components, actorId, caps.sharing, opts.bypassStateGuard);
+  return createBackupViaWorker(serverId, components, actorId, caps.sharing, opts.bypassStateGuard, opts.reason);
 }
 
 /**
@@ -502,6 +507,7 @@ async function createBackupViaWorker(
   actorId: string,
   sharingAvailable: boolean,
   bypassStateGuard = false,
+  reason?: string,
 ): Promise<IBackup> {
   await connectDB();
 
@@ -573,6 +579,7 @@ async function createBackupViaWorker(
         components,
         sharingAvailable,
         serverWasRunning,
+        ...(reason ? { reason } : {}),
       },
     });
 
@@ -629,12 +636,68 @@ export async function restoreBackupViaWorker(
   // An archive is unpacked on the server's host; one kept elsewhere is copied
   // there first, in the job. Neither host may be away.
   assertHostReachable(found);
-  const source = restoreSource(backup, found);
+  return restoreArchiveViaWorker(restoreSource(backup, found), serverId, components, actorId, {
+    ...(backup.sha256 ? { sha256: backup.sha256 } : {}),
+    payload: { backupId },
+  });
+}
+
+/**
+ * Restore selected components of the archive at `source` to a server, off the
+ * main thread. An archive on another host than the server's is copied there
+ * first, in the job. With `sha256`, the archive is checked against it before
+ * anything is unpacked. `payload` is kept with the job. `afterCopy` is called
+ * once, when the job no longer reads the archive at `source`: after its copy,
+ * when the job has ended, or when no job was started.
+ * Returns a job record that the client can poll via GET /api/jobs/[jobId].
+ */
+export async function restoreArchiveViaWorker(
+  source: BackupPlace,
+  serverId: string,
+  components: BackupComponent[],
+  actorId: string,
+  options: { sha256?: string; payload?: Record<string, unknown>; afterCopy?: () => void } = {},
+): Promise<IAsyncJob> {
+  // The job says it after the copy and again when it ends: said once.
+  let said = false;
+  const afterCopy = () => {
+    if (said) return;
+    said = true;
+    options.afterCopy?.();
+  };
+  try {
+    return await startRestore(source, serverId, components, actorId, options, afterCopy);
+  } catch (err) {
+    // No job was started: nothing reads the archive.
+    afterCopy();
+    throw err;
+  }
+}
+
+async function startRestore(
+  source: BackupPlace,
+  serverId: string,
+  components: BackupComponent[],
+  actorId: string,
+  options: { sha256?: string; payload?: Record<string, unknown> },
+  afterCopy: () => void,
+): Promise<IAsyncJob> {
+  await connectDB();
+
+  const found = await ServerModel.findById(serverId);
+  if (!found) throw new Error("Server not found");
+
+  // The archive is unpacked on the server's host, which may not be away.
+  assertHostReachable(found);
   const copied = needsCopy(source, found);
   const where = copied ? { from: source } : { location: source.location };
 
   // A user copies one backup at a time; given back once it is copied.
-  const copyDone = copied ? holdRestoreCopy(actorId) : () => {};
+  const held = copied ? holdRestoreCopy(actorId) : () => {};
+  const copyDone = () => {
+    held();
+    afterCopy();
+  };
 
   // Nothing starts the server until the job has ended; the runner gives the
   // claim back (see backup-runner).
@@ -648,7 +711,7 @@ export async function restoreBackupViaWorker(
         status: "pending",
         progress: 0,
         message: "Queued",
-        payload: { backupId, serverId, components, actorId },
+        payload: { ...options.payload, serverId, components, actorId },
       });
     } catch (err) {
       await releaseRestore(serverId);
@@ -669,7 +732,7 @@ export async function restoreBackupViaWorker(
       components,
       ...(server.host ? { host: server.host } : {}),
     },
-    { copyDone, ...(backup.sha256 ? { sha256: backup.sha256 } : {}) },
+    { copyDone, ...(options.sha256 ? { sha256: options.sha256 } : {}) },
   ).catch((err) => {
     console.error(`[backup-strategy] Failed to dispatch backup:restore job ${jobId}:`, err);
     copyDone();

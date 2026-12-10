@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -48,6 +48,7 @@ interface WorkerLine {
   percent?: number;
   message?: string;
   result?: Record<string, unknown>;
+  input?: boolean;
 }
 
 interface WorkerRun {
@@ -716,5 +717,354 @@ describe("the worker and a link in a server's folder", () => {
     expect(await s.content("world/evil/secret.txt")).toBe("from the archive");
     expect(await s.content("world/level.dat")).toBe("level");
     expect(await s.exists("world/hard")).toBe(false);
+  });
+});
+
+// A world zip uploaded in pieces is turned into a .tar.gz laid out as a
+// server's world, in the panel's restore copies. The worker reads only the
+// upload it is named and writes only the place it is named.
+describe("the worker converting a world zip", () => {
+  const OWNER = "65f00000000000000000a0a0";
+  const uploads = () => path.join(dataDir, ".uploads-in-pieces");
+  const restores = () => path.join(backupDir, "restores");
+
+  /** A zip staged as an upload in pieces; its plain name. */
+  async function stageZip(build: (archive: archiver.Archiver) => void): Promise<string> {
+    const name = `upload-${OWNER}-${randomUUID()}.tmp`;
+    await mkdir(uploads(), { recursive: true });
+    const archive = archiver("zip");
+    const done = pipeline(archive, createWriteStream(path.join(uploads(), name)));
+    build(archive);
+    await archive.finalize();
+    await done;
+    return name;
+  }
+
+  const into = () => `restores/${randomUUID()}.tar.gz`;
+
+  async function inRestores(): Promise<string[]> {
+    return readdir(restores()).catch(() => [] as string[]);
+  }
+
+  it("turns the zip into a .tar.gz of the server's world and says where and how large", async () => {
+    const staged = await stageZip((a) => {
+      a.append("level", { name: "My World/level.dat" });
+      a.append("region", { name: "My World/region/r.0.0.mca" });
+      a.append("mac", { name: "__MACOSX/My World/._level.dat" });
+    });
+    const location = into();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: location } });
+
+    expect(run.stderr).toBe("");
+    expect(run.code).toBe(0);
+    const archive = path.join(backupDir, location);
+    // `unpacked`: what the world unpacks to, the entries it keeps.
+    expect(run.result).toEqual({
+      type: "world:convert",
+      location,
+      size: (await stat(archive)).size,
+      unpacked: "level".length + "region".length,
+    });
+    expect(await readTarGz(archive)).toEqual({
+      "world/level.dat": "level",
+      "world/region/r.0.0.mca": "region",
+    });
+    // The upload is the panel's to remove once the world is in place.
+    expect(await exists(path.join(uploads(), staged))).toBe(true);
+    const kinds = run.lines.map((line) => line.t);
+    expect(kinds[0]).toBe("progress");
+    expect(kinds[kinds.length - 1]).toBe("result");
+  });
+
+  it("fails for a zip without a world, and leaves nothing behind", async () => {
+    const staged = await stageZip((a) => {
+      a.append("region", { name: "region/r.0.0.mca" });
+      a.append("level", { name: "__MACOSX/level.dat" });
+    });
+    const before = await inRestores();
+    const location = into();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: location } });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("The zip holds no Minecraft world (no level.dat)");
+    // The zip is at fault: another run with it fails the same way. The code names why.
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true, code: "NO_WORLD" });
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("says when the backup disk has no room for the converted world, not as the zip's fault, and writes nothing", async () => {
+    const staged = await stageZip((a) => a.append("level", { name: "world/level.dat" }));
+    const before = await inRestores();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } }, false, [
+      "--require",
+      path.resolve(__dirname, "fixtures/no-room.cjs"),
+    ]);
+
+    expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^Not enough free space in the backup folder for the converted world: \d+ MiB needed/);
+    expect(run.lines.at(-1)).not.toHaveProperty("input");
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("says in plain words, as the zip's fault, a file that is no zip and a zip it cannot read", async () => {
+    const noZip = `upload-${OWNER}-${randomUUID()}.tmp`;
+    await mkdir(uploads(), { recursive: true });
+    await writeFile(path.join(uploads(), noZip), "not a zip at all");
+    const before = await inRestores();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged: noZip, into: into() } });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^The zip could not be read as a world \(.+\)$/);
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true });
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("says a full disk as it is, not as the zip's fault, and leaves no part of the copy", async () => {
+    const staged = await stageZip((a) => {
+      a.append("level", { name: "world/level.dat" });
+      a.append("region", { name: "world/region/r.0.0.mca" });
+    });
+    const before = await inRestores();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } }, false, [
+      "--require",
+      path.resolve(__dirname, "fixtures/full-disk.cjs"),
+    ]);
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("ENOSPC: no space left on device, write");
+    expect(run.lines.at(-1)).not.toHaveProperty("input");
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it.each([
+    ["runs out of memory (Z_MEM_ERROR)", "memory", "Cannot allocate memory"],
+    ["cannot make a buffer (a RangeError without a code)", "range", "Array buffer allocation failed"],
+  ])("says it as it is, not as the zip's fault, when inflate %s", async (_what, how, message) => {
+    const staged = await stageZip((a) => {
+      a.append("level", { name: "world/level.dat" });
+      a.append("region ".repeat(100), { name: "world/region/r.0.0.mca" });
+    });
+    const before = await inRestores();
+    const was = process.env.AETHERA_TEST_INFLATE_FAILS;
+    process.env.AETHERA_TEST_INFLATE_FAILS = how;
+
+    let run: WorkerRun;
+    try {
+      run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } }, false, [
+        "--require",
+        path.resolve(__dirname, "fixtures/inflate-fails.cjs"),
+      ]);
+    } finally {
+      if (was === undefined) delete process.env.AETHERA_TEST_INFLATE_FAILS;
+      else process.env.AETHERA_TEST_INFLATE_FAILS = was;
+    }
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe(message);
+    expect(run.lines.at(-1)).not.toHaveProperty("input");
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("never puts a link or an entry that leads out into the world", async () => {
+    const outside = path.join(root, `outside-${++counter}.txt`);
+    await writeFile(outside, "outside");
+    const withLink = await stageZip((a) => {
+      a.append("level", { name: "world/level.dat" });
+      a.symlink("world/region", outside);
+      a.symlink("world/stats", "../../..");
+    });
+    const location = into();
+
+    const linked = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged: withLink, into: location } });
+
+    expect(linked.code).toBe(0);
+    const archive = path.join(backupDir, location);
+    expect(await readTarGz(archive)).toEqual({ "world/level.dat": "level" });
+    const types: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const extract = tar.extract();
+      extract.on("entry", (header, stream, next) => {
+        types.push(String(header.type));
+        stream.resume();
+        stream.on("end", next);
+      });
+      extract.on("finish", resolve);
+      extract.on("error", reject);
+      createReadStream(archive).pipe(createGunzip()).pipe(extract);
+    });
+    expect(types).toEqual(["file"]);
+
+    // An entry named "../x" (written as "qq/x" and renamed in the zip's bytes).
+    const dotted = await stageZip((a) => {
+      a.append("level", { name: "world/level.dat" });
+      a.append("evil", { name: "qq/x" });
+    });
+    const file = path.join(uploads(), dotted);
+    const bytes = await readFile(file);
+    for (let at = bytes.indexOf("qq/x"); at !== -1; at = bytes.indexOf("qq/x", at + 1)) bytes.write("../x", at);
+    await writeFile(file, bytes);
+    const before = await inRestores();
+    const elsewhere = into();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged: dotted, into: elsewhere } });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toMatch(/^The zip could not be read as a world \(/);
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true });
+    expect(await inRestores()).toEqual(before);
+    expect(await exists(path.join(backupDir, "x"))).toBe(false);
+    expect(await exists(path.join(path.dirname(backupDir), "x"))).toBe(false);
+    expect(await readFile(outside, "utf-8")).toBe("outside");
+  });
+
+  it.each([
+    ["a name with .. in it", `../upload-${"a".repeat(24)}-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}.tmp`],
+    ["a name in another folder", `imports/upload-${"a".repeat(24)}-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}.tmp`],
+    ["a name in capitals", `upload-${"A".repeat(24)}-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}.tmp`],
+    ["the record beside the upload", `upload-${"a".repeat(24)}-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}.json`],
+    ["an absolute path", "ABSOLUTE"],
+    ["not a name", 7],
+  ])("refuses a staged upload that is %s, and reads nothing", async (_what, name) => {
+    // A world zip where each of the names might lead.
+    const zipped = await stageZip((a) => a.append("level", { name: "level.dat" }));
+    const zipFile = path.join(uploads(), zipped);
+    const plain = `upload-${"a".repeat(24)}-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}`;
+    for (const place of [
+      path.join(dataDir, `${plain}.tmp`),
+      path.join(dataDir, "imports", `${plain}.tmp`),
+      path.join(backupDir, "imports", `${plain}.tmp`),
+      path.join(uploads(), `${plain}.json`),
+      path.join(uploads(), `upload-${"A".repeat(24)}-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}.tmp`),
+    ]) {
+      await mkdir(path.dirname(place), { recursive: true });
+      await writeFile(place, await readFile(zipFile));
+    }
+    const before = await inRestores();
+
+    const run = await runWorker({
+      dirs: dirs(),
+      job: { type: "world:convert", staged: name === "ABSOLUTE" ? zipFile : name, into: into() },
+    });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not an upload to convert");
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it.each([
+    ["a path that leads out", () => `restores/../${randomUUID()}.tar.gz`],
+    ["a server's backup", () => `65f000000000000000000001/${randomUUID()}.tar.gz`],
+    ["the import folder", () => `imports/${randomUUID()}.tar.gz`],
+    ["a restore copy that is not a .tar.gz", () => `restores/${randomUUID()}.zip`],
+    ["a name that is not a fresh id", () => "restores/world.tar.gz"],
+    ["a name in capitals", () => `restores/${randomUUID().toUpperCase()}.tar.gz`],
+    ["a folder in capitals", () => `RESTORES/${randomUUID()}.tar.gz`],
+    ["an absolute path", () => path.join(backupDir, "restores", `${randomUUID()}.tar.gz`)],
+    ["the data directory", () => `../run/${randomUUID()}.tar.gz`],
+    ["not a name", () => 7],
+  ])("refuses to write into %s", async (_what, place) => {
+    const staged = await stageZip((a) => a.append("level", { name: "level.dat" }));
+    const target = place();
+    const before = { restores: await inRestores(), backup: await readdir(backupDir), data: await readdir(dataDir) };
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: target } });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not an upload to convert");
+    expect({ restores: await inRestores(), backup: await readdir(backupDir), data: await readdir(dataDir) }).toEqual(
+      before,
+    );
+    if (typeof target === "string" && path.isAbsolute(target)) expect(await exists(target)).toBe(false);
+  });
+
+  it("refuses an upload that is a link, and does not read what it leads to", async () => {
+    const elsewhere = path.join(root, `elsewhere-${++counter}.zip`);
+    await writeZip(elsewhere, { "level.dat": "not the upload's" });
+    const staged = `upload-${OWNER}-${randomUUID()}.tmp`;
+    await mkdir(uploads(), { recursive: true });
+    await symlink(elsewhere, path.join(uploads(), staged), "file");
+    const before = await inRestores();
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not an upload to convert");
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("refuses when the uploads' folder is a link, and does not read what it leads to", async () => {
+    const elsewhere = path.join(root, `elsewhere-uploads-${++counter}`);
+    const staged = `upload-${OWNER}-${randomUUID()}.tmp`;
+    await writeZip(path.join(elsewhere, staged), { "level.dat": "not the upload's" });
+    const data = path.join(root, `data-${counter}`);
+    await mkdir(data, { recursive: true });
+    await symlink(elsewhere, path.join(data, ".uploads-in-pieces"), "dir");
+    const before = await inRestores();
+
+    const run = await runWorker({
+      dirs: { data, backup: backupDir },
+      job: { type: "world:convert", staged, into: into() },
+    });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not an upload to convert");
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("refuses when the restore copies' folder is a link, and writes nothing where it leads", async () => {
+    const staged = await stageZip((a) => a.append("level", { name: "level.dat" }));
+    const elsewhere = path.join(root, `elsewhere-restores-${++counter}`);
+    await mkdir(elsewhere, { recursive: true });
+    const backup = path.join(root, `backup-${counter}`);
+    await mkdir(backup, { recursive: true });
+    await symlink(elsewhere, path.join(backup, "restores"), "dir");
+
+    const run = await runWorker({
+      dirs: { data: dataDir, backup },
+      job: { type: "world:convert", staged, into: into() },
+    });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not an upload to convert");
+    expect(await readdir(elsewhere)).toEqual([]);
+  });
+
+  it("refuses when the restore copies' folder is a link that leads nowhere, and makes nothing there", async () => {
+    const staged = await stageZip((a) => a.append("level", { name: "level.dat" }));
+    const nowhere = path.join(root, `nowhere-${++counter}`);
+    const backup = path.join(root, `backup-${counter}`);
+    await mkdir(backup, { recursive: true });
+    await symlink(nowhere, path.join(backup, "restores"), "dir");
+
+    const run = await runWorker({
+      dirs: { data: dataDir, backup },
+      job: { type: "world:convert", staged, into: into() },
+    });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not an upload to convert");
+    expect(await exists(nowhere)).toBe(false);
+  });
+
+  it("refuses a place that is taken, and writes nothing through a link there", async () => {
+    const staged = await stageZip((a) => a.append("level", { name: "level.dat" }));
+    const outside = path.join(root, `taken-${++counter}.txt`);
+    await writeFile(outside, "outside");
+    const location = into();
+    await mkdir(restores(), { recursive: true });
+    await symlink(outside, path.join(backupDir, location), "file");
+
+    const run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: location } });
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not an upload to convert");
+    expect(await readFile(outside, "utf-8")).toBe("outside");
+    expect((await lstat(path.join(backupDir, location))).isSymbolicLink()).toBe(true);
+    await rm(path.join(backupDir, location));
   });
 });
