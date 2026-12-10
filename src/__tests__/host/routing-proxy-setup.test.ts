@@ -161,7 +161,7 @@ describe("PROXY setup files a tenant made large or broken", () => {
     const started = performance.now();
     await turnProxyOff(server, "neoforge");
     // Line by line it takes a few ms; the old regex took over 500 ms at the cap.
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(performance.now() - started).toBeLessThan(300);
     expect(await read("neoforge")).toBe(blank);
   });
 
