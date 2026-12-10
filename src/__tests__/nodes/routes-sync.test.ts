@@ -16,6 +16,8 @@ vi.mock("@/lib/hosts", async (importOriginal) => {
     getLocalHost: () => hosts.byId.get("local"),
     hostFor: (record: { host?: string | null } | null | undefined) =>
       hosts.byId.get(!record?.host ? "local" : record.host) ?? real.hostFor(record),
+    // The fake host's router needs no start.
+    startLocalRouting: vi.fn(async () => {}),
   };
 });
 vi.mock("@/lib/nodes/presence", async (importOriginal) => ({
@@ -269,5 +271,101 @@ describe("a node that connects", () => {
     expect(local.routing.applied).toEqual([{ domain: null, routes: [] }]);
     expect((await SystemSettingsModel.findOne({ key: "system" }).lean())?.routingOffPending).toBeUndefined();
     expect(await sync.syncRoutes("local")).toBeNull();
+  });
+});
+
+describe("the rebuild every minute and at the panel's start (syncAllRoutes, startEventListener)", () => {
+  const down = (router: "restarting" | "stopped" | "off") => ({
+    router,
+    current: true,
+    startedAt: null,
+    detail: router === "restarting" ? "exit code 1" : null,
+    routes: [],
+    networks: 1,
+  });
+  const up = { router: "running" as const, current: true, startedAt: 1, detail: null, routes: [], networks: 1 };
+
+  it("asks a router whose wish did not change for its state, and sends the whole wish again when it does not run", async () => {
+    const a = await makeNode({ playersDomain: "node1.mc.test" });
+    await makeServer(a, "alpha", "alpha");
+    await sync.syncRoutes(a);
+    const host = remote.get(a)!;
+    // The router crashed after it took the wish: the last answer still says running.
+    expect(sync.lastRoutingState(a)?.state.router).toBe("running");
+    const status = vi.spyOn(host.routing, "status").mockResolvedValue(down("restarting"));
+    const apply = vi.spyOn(host.routing, "apply").mockResolvedValueOnce(down("restarting"));
+
+    await listener.syncAllRoutes();
+
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply.mock.calls[0][0].routes.map((r) => r.name)).toEqual(["alpha"]);
+    // What the pages and the server's "reachable" read is the state now.
+    expect(sync.lastRoutingState(a)?.state.router).toBe("restarting");
+
+    // A router that runs again is only asked.
+    status.mockResolvedValue(up);
+    await listener.syncAllRoutes();
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(sync.lastRoutingState(a)?.state.router).toBe("running");
+  });
+
+  it("sends a changed wish without asking first", async () => {
+    const a = await makeNode({ playersDomain: "node1.mc.test" });
+    await makeServer(a, "alpha", "alpha");
+    await sync.syncRoutes(a);
+    const host = remote.get(a)!;
+    const status = vi.spyOn(host.routing, "status");
+    await makeServer(a, "bravo", "bravo");
+
+    await listener.syncAllRoutes();
+
+    expect(status).not.toHaveBeenCalled();
+    expect(host.routing.applied).toHaveLength(2);
+    expect(host.routing.applied[1].routes.map((r) => r.name)).toEqual(["alpha", "bravo"]);
+  });
+
+  it("sends nothing to and asks nothing of a host without a domain", async () => {
+    const a = await makeNode();
+    await makeServer(a, "alpha");
+    const status = vi.spyOn(remote.get(a)!.routing, "status");
+    const localStatus = vi.spyOn(local.routing, "status");
+
+    await listener.syncAllRoutes();
+
+    expect(remote.get(a)!.routing.applied).toEqual([]);
+    expect(local.routing.applied).toEqual([]);
+    expect(status).not.toHaveBeenCalled();
+    expect(localStatus).not.toHaveBeenCalled();
+  });
+
+  it("rebuilds the panel's machine too, but not when a runner on it is its host (AETHERA_LOCAL_HOST=off)", async () => {
+    await SystemSettingsModel.create({ key: "system", playersDomain: "panel.mc.test" });
+    await makeServer(undefined, "epsilon", "epsilon");
+    await sync.syncRoutes("local");
+    const status = vi.spyOn(local.routing, "status").mockResolvedValue(down("off"));
+
+    await listener.syncAllRoutes();
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(local.routing.applied).toHaveLength(2);
+
+    process.env.AETHERA_LOCAL_HOST = "off";
+    await listener.syncAllRoutes();
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(local.routing.applied).toHaveLength(2);
+  });
+
+  it("sends the panel's machine its whole wish at the panel's start, even one it took before", async () => {
+    await SystemSettingsModel.create({ key: "system", playersDomain: "panel.mc.test" });
+    await makeServer(undefined, "epsilon", "epsilon");
+    await sync.syncRoutes("local");
+    expect(local.routing.applied).toHaveLength(1);
+    vi.spyOn(local.routing, "status").mockResolvedValue(up);
+
+    await listener.startEventListener();
+
+    await vi.waitFor(() => expect(local.routing.applied).toHaveLength(2));
+    expect(local.routing.applied[1]).toEqual(local.routing.applied[0]);
   });
 });

@@ -37,8 +37,6 @@ vi.mock("@/lib/services/discord-module.service", () => ({
 vi.mock("@/lib/routing/routes-sync", () => ({
   syncRoutes: vi.fn(async () => null),
   forgetRoutes: vi.fn(),
-  playersDomainOf: vi.fn(async () => null),
-  lastRoutingState: vi.fn(() => null),
 }));
 
 afterEach(() => {

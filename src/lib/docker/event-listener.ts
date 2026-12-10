@@ -451,18 +451,19 @@ async function syncAll(): Promise<void> {
 }
 
 /**
- * Each host's routes, rebuilt when its router is not running (it was away, or
- * lost its file) and otherwise sent when they changed.
+ * Each host's routes, every minute: sent when they changed; otherwise its
+ * router's state is asked (so a crash shows), and a router that does not run
+ * (it crashed, or the host lost its file) is sent the whole wish again. A host
+ * without a domain is neither sent nor asked anything.
  */
-async function syncAllRoutes(): Promise<void> {
+export async function syncAllRoutes(): Promise<void> {
   try {
     const { listNodeIdsOnline } = await import("@/lib/nodes/node.service");
-    const { syncRoutes, playersDomainOf, lastRoutingState } = await import("@/lib/routing/routes-sync");
+    const { syncRoutes } = await import("@/lib/routing/routes-sync");
     const hostIds = [...(localHostOff() ? [] : [LOCAL_HOST_ID]), ...(await listNodeIdsOnline())];
     for (const hostId of hostIds) {
       try {
-        const force = (await playersDomainOf(hostId)) !== null && lastRoutingState(hostId)?.state.router !== "running";
-        await syncRoutes(hostId, { force });
+        await syncRoutes(hostId, { check: true });
       } catch (err) {
         console.warn(`[event-listener] Sending host ${hostId} its routes failed:`, err);
       }

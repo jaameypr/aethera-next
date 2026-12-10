@@ -105,7 +105,7 @@ export async function wishFor(hostId: string): Promise<RoutingWish> {
   return { domain, routes };
 }
 
-async function sendWish(hostId: string, force: boolean): Promise<RoutingState | null> {
+async function sendWish(hostId: string, force: boolean, check: boolean): Promise<RoutingState | null> {
   const { domain, offPending, node } = await recordOf(hostId);
   if (hostId !== LOCAL_HOST_ID) {
     // A node the panel cannot give this work: nothing is sent, its servers keep their records.
@@ -119,7 +119,14 @@ async function sendWish(hostId: string, force: boolean): Promise<RoutingState | 
   const wish = await wishFor(hostId);
   const json = JSON.stringify(wish);
   const s = sent();
-  if (!offPending && !force && s.wish.get(hostId) === json) return s.state.get(hostId)?.state ?? null;
+  if (!offPending && !force && s.wish.get(hostId) === json) {
+    if (!check) return s.state.get(hostId)?.state ?? null;
+    // The router's state now, a cheap read: a crash after the last wish is seen.
+    const now = await hostFor({ host: hostId }).routing.status();
+    s.state.set(hostId, { state: now, at: Date.now() });
+    if (now.router === "running") return now;
+    // It does not run (it crashed, or the host lost its file): the whole wish again.
+  }
 
   const state = await hostFor({ host: hostId }).routing.apply(wish);
   s.wish.set(hostId, json);
@@ -137,12 +144,20 @@ async function sendWish(hostId: string, force: boolean): Promise<RoutingState | 
 
 /**
  * Sends a host its wish when it differs from the last one it took (or
- * `force`), one call at a time per host. Null: nothing was sent (no domain,
- * a node that is offline or whose runner is too old for routing).
+ * `force`), one call at a time per host. With `check` (the minute's look of
+ * event-listener), a host whose wish did not change is asked for its router's
+ * state, and sent the whole wish again when its router does not run. Null:
+ * nothing was sent (no domain, a node that is offline or whose runner is too
+ * old for routing).
  */
-export function syncRoutes(hostId: string, options: { force?: boolean } = {}): Promise<RoutingState | null> {
+export function syncRoutes(
+  hostId: string,
+  options: { force?: boolean; check?: boolean } = {},
+): Promise<RoutingState | null> {
   const s = sent();
-  const run = (s.chain.get(hostId) ?? Promise.resolve()).catch(() => {}).then(() => sendWish(hostId, options.force === true));
+  const run = (s.chain.get(hostId) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => sendWish(hostId, options.force === true, options.check === true));
   s.chain.set(hostId, run);
   void run.then(
     () => undefined,
