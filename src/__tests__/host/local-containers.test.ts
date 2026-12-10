@@ -862,16 +862,35 @@ describe("routed servers", () => {
 
     await host.containers.deploy(SERVER, {
       ...BASE,
-      ports: [{ container: 25565, host: 25565 }],
       routing: { proxy: "none" },
     });
 
     const config = orchestrator.deploy.mock.calls[0][0] as Record<string, unknown>;
     expect(config.networks).toEqual({ "aethera-route-proj": {} });
-    expect(config).not.toHaveProperty("ports");
     expect(config).not.toHaveProperty("routing");
     expect((config.labels as Record<string, string>)[ROUTE_LABEL]).toBe("none");
     expect(calls).toEqual(["setup:-:none", "refresh"]);
+  });
+
+  it("keeps a routed server's RCON and UDP ports, and refuses 25565/tcp for it", async () => {
+    const { host, orchestrator } = setup({ routing: fakeRouting([]) });
+    const rcon = { container: 25575, host: 25575 };
+    const voice = { container: 24454, host: 24454, protocol: "udp" as const };
+
+    await host.containers.deploy(SERVER, { ...BASE, routing: { proxy: "none" }, ports: [rcon, voice] });
+    expect((orchestrator.deploy.mock.calls[0][0] as { ports: unknown }).ports).toEqual([rcon, voice]);
+
+    await expect(
+      host.containers.deploy(SERVER, { ...BASE, routing: { proxy: "none" }, ports: [{ container: 25565, host: 25565 }] }),
+    ).rejects.toMatchObject({ code: "REFUSED", message: "Port 25565 is the router's on this host" });
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+
+    await host.containers.deploy(SERVER, {
+      ...BASE,
+      routing: { proxy: "none" },
+      ports: [{ container: 25565, host: 25565, protocol: "udp" }],
+    });
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(2);
   });
 
   it("refuses a routed deploy while routing is off on the host", async () => {

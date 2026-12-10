@@ -108,9 +108,8 @@ export function containerConfig(
     ...(options.network && spec.routing ? { [ROUTE_PROXY_LABEL]: spec.routing.proxy } : {}),
   };
   if (options.network) {
-    // The project's network only, and no published game port.
+    // The project's network only. The ports stay as given (RCON, UDP add-ons).
     config.networks = { [options.network]: {} };
-    delete config.ports;
   }
   if (options.hardened) config.security = hardenedSecurity();
   return config as unknown as ContainerConfig;
@@ -183,7 +182,8 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
       // The host's own refusals, before anything is made.
       if (spec.routing) {
         if (!routing || !(await routing.domain())) throw new HostError("REFUSED", ROUTING_OFF_TEXT);
-      } else if (routing && publishesRouterPort(spec) && (await routing.domain())) {
+      }
+      if (routing && publishesRouterPort(spec) && (await routing.domain())) {
         throw new HostError("REFUSED", "Port 25565 is the router's on this host");
       }
       // Before anything makes the server's folder.
