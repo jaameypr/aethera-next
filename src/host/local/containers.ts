@@ -18,7 +18,10 @@ import { hardenedSecurity, serverHardening } from "./hardening";
 import { refuseNewServerFolder } from "./new-folder-guard";
 import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
-import { isContainerNotFound } from "../errors";
+import { HostError, isContainerNotFound } from "../errors";
+import { ROUTE_PROXY_LABEL } from "../rules/routing";
+import { ROUTING_OFF_TEXT, type LocalRouting } from "../routing";
+import { turnProxyOff } from "../routing/proxy-setup";
 import { assertServerRef } from "../paths";
 import type {
   ContainerMetrics,
@@ -84,18 +87,31 @@ export function containerConfig(
   server: ServerRef,
   spec: ContainerSpec,
   serverDir: string,
-  options: { hardened?: boolean } = {},
+  options: { hardened?: boolean; network?: string } = {},
 ): ContainerConfig {
   const config: Record<string, unknown> = { ...toContainerSpec(spec) };
+  // Never the orchestrator's: the host acts on both itself.
+  delete config.routing;
+  delete config.proxyOff;
+  // The host's own labels: a caller cannot ask for a route.
+  const labels = Object.fromEntries(
+    Object.entries(spec.labels ?? {}).filter(([key]) => !key.startsWith("aethera.route.")),
+  );
 
   config.name = serverContainerName(server);
   config.mounts = [{ type: "bind", source: serverDir, target: DATA_MOUNT, readOnly: false }];
   config.labels = {
-    ...spec.labels,
+    ...labels,
     "aethera.type": "minecraft",
     "aethera.identifier": server.identifier,
     "aethera.project": server.projectKey,
+    ...(options.network && spec.routing ? { [ROUTE_PROXY_LABEL]: spec.routing.proxy } : {}),
   };
+  if (options.network) {
+    // The project's network only, and no published game port.
+    config.networks = { [options.network]: {} };
+    delete config.ports;
+  }
   if (options.hardened) config.security = hardenedSecurity();
   return config as unknown as ContainerConfig;
 }
@@ -117,17 +133,62 @@ function isoOrNull(time: unknown): string | null {
   return time.toISOString();
 }
 
-export function createLocalContainers(deps: LocalHostDeps): HostContainers {
+/** Port 25565 on the host belongs to the router while the host routes by hostname. */
+function publishesRouterPort(spec: ContainerSpec): boolean {
+  return (spec.ports ?? []).some((port) => port.host === 25565 && (port.protocol ?? "tcp") === "tcp");
+}
+
+export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRouting): HostContainers {
   const docker = () => deps.docker.getDockerClient();
   const orchestrator = () => deps.docker.getOrchestrator();
+
+  /** The routes follow the containers; the action itself has succeeded, so a failure here is logged. */
+  async function refreshRoutes(): Promise<void> {
+    if (!routing) return;
+    try {
+      if (await routing.domain()) await routing.refresh();
+    } catch (err) {
+      console.error("[routing] refreshing the routes failed:", err);
+    }
+  }
+
+  async function deployConfig(config: ContainerConfig) {
+    const orch = await orchestrator();
+    const deployed = (result: { containerId: string; status: string }) => ({
+      containerId: result.containerId,
+      status: result.status,
+    });
+    try {
+      return deployed(await orch.deploy(config));
+    } catch (deployErr: unknown) {
+      const e = deployErr as { cause?: { json?: { message?: string } }; message?: string };
+      const msg = e?.cause?.json?.message ?? e?.message ?? "";
+      if (!msg.includes("is already in use")) throw deployErr;
+
+      // A container with this server's name was left behind. Replace it.
+      console.log(`[server] Removing stale container ${config.name} and retrying deploy`);
+      const client = await docker();
+      try {
+        await client.getContainer(config.name!).remove({ force: true });
+      } catch {
+        // container might already be gone
+      }
+      return deployed(await orch.deploy(config));
+    }
+  }
 
   return {
     async deploy(server, spec) {
       assertServerRef(server);
+      // The host's own refusals, before anything is made.
+      if (spec.routing) {
+        if (!routing || !(await routing.domain())) throw new HostError("REFUSED", ROUTING_OFF_TEXT);
+      } else if (routing && publishesRouterPort(spec) && (await routing.domain())) {
+        throw new HostError("REFUSED", "Port 25565 is the router's on this host");
+      }
       // Before anything makes the server's folder.
       await refuseNewServerFolder(deps, server);
 
-      const orch = await orchestrator();
       const serverDir = deps.storage.getServerDataPath(server.projectKey, server.identifier);
       await deps.storage.ensureServerDir(
         server.projectKey,
@@ -135,29 +196,21 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
         olderFolderCheck(deps, server),
       );
 
-      const config = containerConfig(server, spec, serverDir, { hardened: serverHardening() });
-      const deployed = (result: { containerId: string; status: string }) => ({
-        containerId: result.containerId,
-        status: result.status,
-      });
-
-      try {
-        return deployed(await orch.deploy(config));
-      } catch (deployErr: unknown) {
-        const e = deployErr as { cause?: { json?: { message?: string } }; message?: string };
-        const msg = e?.cause?.json?.message ?? e?.message ?? "";
-        if (!msg.includes("is already in use")) throw deployErr;
-
-        // A container with this server's name was left behind. Replace it.
-        console.log(`[server] Removing stale container ${config.name} and retrying deploy`);
-        const client = await docker();
-        try {
-          await client.getContainer(config.name!).remove({ force: true });
-        } catch {
-          // container might already be gone
-        }
-        return deployed(await orch.deploy(config));
+      if (spec.routing && routing) {
+        const result = await routing.deployRouted(
+          server,
+          { proxy: spec.routing.proxy, proxyOff: spec.proxyOff },
+          (network) =>
+            deployConfig(containerConfig(server, spec, serverDir, { hardened: serverHardening(), network })),
+        );
+        await refreshRoutes();
+        return result;
       }
+
+      if (spec.proxyOff) await turnProxyOff(serverDir, spec.proxyOff);
+      const result = await deployConfig(containerConfig(server, spec, serverDir, { hardened: serverHardening() }));
+      await refreshRoutes();
+      return result;
     },
 
     async inspect(containerId) {
@@ -186,7 +239,19 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
     },
 
     async start(containerId) {
-      await startContainer(await docker(), containerId);
+      const client = await docker();
+      if (routing) {
+        // A routed server's PROXY file is written again before it starts.
+        let labels: Record<string, string> = {};
+        try {
+          labels = (await client.getContainer(containerId).inspect())?.Config?.Labels ?? {};
+        } catch {
+          // The start itself says what is wrong.
+        }
+        await routing.beforeStart(labels);
+      }
+      await startContainer(client, containerId);
+      await refreshRoutes();
     },
 
     async stop(containerId, timeoutSeconds) {
@@ -199,11 +264,13 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
       if (how.mode === "graceful") {
         const orch = await orchestrator();
         await orch.destroy(containerId, { timeout: how.stopTimeoutSeconds });
+        await refreshRoutes();
         return;
       }
       if (how.mode === "force") {
         const orch = await orchestrator();
         await orch.destroy(containerId, { force: true, removeVolumes: false });
+        await refreshRoutes();
         return;
       }
 
@@ -211,6 +278,7 @@ export function createLocalContainers(deps: LocalHostDeps): HostContainers {
       // Normally already stopped; if not, let the server save first.
       await container.stop({ t: how.stopTimeoutSeconds }).catch(() => {});
       await container.remove({ force: true });
+      await refreshRoutes();
     },
 
     async list(options) {

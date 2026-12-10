@@ -93,6 +93,10 @@ export interface ContainerSpec {
   resources?: Record<string, unknown>;
   stopTimeout?: number;
   interactive?: boolean;
+  /** Routed by hostname: the container joins its project's network only and publishes no game port. `proxy` is the kind of PROXY file written for it. */
+  routing?: { proxy: ProxyKind | "none" };
+  /** The kind whose PROXY switch is turned off in the server's folder before the container is made (a server that is no longer routed). */
+  proxyOff?: ProxyKind;
 }
 
 export interface DeployedContainer {

@@ -24,6 +24,10 @@ vi.mock("@pruefertit/docker-orchestrator", () => pkg);
 vi.mock("@/lib/docker/orchestrator", () => ({ CONTAINER_PREFIX_MC: "aethera-mc-" }));
 
 import { createLocalHost } from "@/host/local";
+import { createLocalContainers } from "@/host/local/containers";
+import { createLocalRouting } from "@/host/routing";
+import { FakeRoutingDocker } from "./fixtures/fake-routing-docker";
+import type { LocalRouting } from "@/host/routing";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 
 const SERVER = { id: "65f000000000000000000001", projectKey: "proj", identifier: "mc" };
@@ -32,7 +36,23 @@ function notFound(): Error {
   return Object.assign(new Error("no such container"), { statusCode: 404 });
 }
 
-function setup(more: { olderFolderRival?: (server: typeof SERVER) => Promise<{ projectKey: string; identifier: string } | null> } = {}) {
+function fakeRouting(calls: string[], domain: string | null = "play.example.org") {
+  return {
+    domain: vi.fn(async () => domain),
+    refresh: vi.fn(async () => {
+      calls.push("refresh");
+    }),
+    beforeStart: vi.fn(async (labels: Record<string, string>) => {
+      calls.push(`beforeStart:${labels["aethera.route.proxy"] ?? "-"}`);
+    }),
+    deployRouted: vi.fn(async (_server: unknown, setup: { proxy: string; proxyOff?: string }, create: (n: string) => Promise<unknown>) => {
+      calls.push(`setup:${setup.proxyOff ?? "-"}:${setup.proxy}`);
+      return create("aethera-route-proj");
+    }),
+  } as unknown as LocalRouting & { refresh: ReturnType<typeof vi.fn>; beforeStart: ReturnType<typeof vi.fn>; deployRouted: ReturnType<typeof vi.fn> };
+}
+
+function setup(more: { olderFolderRival?: (server: typeof SERVER) => Promise<{ projectKey: string; identifier: string } | null>; routing?: LocalRouting } = {}) {
   const container = {
     inspect: vi.fn(),
     stop: vi.fn().mockResolvedValue(undefined),
@@ -65,7 +85,7 @@ function setup(more: { olderFolderRival?: (server: typeof SERVER) => Promise<{ p
     deleteServerDir: vi.fn().mockResolvedValue(undefined),
     getServerDirSize: vi.fn().mockResolvedValue(4096),
   };
-  const host = createLocalHost({
+  const deps = {
     docker: {
       getDockerClient: vi.fn(async () => docker) as never,
       getOrchestrator: vi.fn(async () => orchestrator) as never,
@@ -74,8 +94,10 @@ function setup(more: { olderFolderRival?: (server: typeof SERVER) => Promise<{ p
     // These tests are about a program that runs on the host itself (see
     // port-probe.test.ts for one in a container), wherever they are run.
     portProbe: { image: async () => null },
-    ...more,
-  });
+    ...(more.olderFolderRival ? { olderFolderRival: more.olderFolderRival } : {}),
+  };
+  const host = createLocalHost(deps);
+  if (more.routing) host.containers = createLocalContainers(deps, more.routing);
   return { host, docker, container, orchestrator, storage };
 }
 
@@ -809,5 +831,184 @@ describe("the server's folder and the host itself", () => {
 
   it("is the local host", () => {
     expect(setup().host.id).toBe("local");
+  });
+});
+
+
+describe("routed servers", () => {
+  const ROUTE_LABEL = "aethera.route.proxy";
+  const BASE = { image: "itzg/minecraft-server", tag: "java21", env: { EULA: "TRUE" } };
+
+  it("deploys a server without routing exactly as before", async () => {
+    const calls: string[] = [];
+    const routing = fakeRouting(calls);
+    const { host, orchestrator } = setup({ routing });
+
+    await host.containers.deploy(SERVER, { ...BASE, labels: { "aethera.config": "abc" } });
+
+    expect(routing.deployRouted).not.toHaveBeenCalled();
+    const config = orchestrator.deploy.mock.calls[0][0] as Record<string, unknown>;
+    expect(config).not.toHaveProperty("networks");
+    expect(config).not.toHaveProperty("routing");
+    expect(config).not.toHaveProperty("proxyOff");
+    expect(Object.keys(config.labels as object).filter((key) => key.startsWith("aethera.route."))).toEqual([]);
+    expect(calls).toEqual(["refresh"]);
+  });
+
+  it("deploys a routed server on its project's network only, labelled with its kind", async () => {
+    const calls: string[] = [];
+    const routing = fakeRouting(calls);
+    const { host, orchestrator } = setup({ routing });
+
+    await host.containers.deploy(SERVER, {
+      ...BASE,
+      ports: [{ container: 25565, host: 25565 }],
+      routing: { proxy: "none" },
+    });
+
+    const config = orchestrator.deploy.mock.calls[0][0] as Record<string, unknown>;
+    expect(config.networks).toEqual({ "aethera-route-proj": {} });
+    expect(config).not.toHaveProperty("ports");
+    expect(config).not.toHaveProperty("routing");
+    expect((config.labels as Record<string, string>)[ROUTE_LABEL]).toBe("none");
+    expect(calls).toEqual(["setup:-:none", "refresh"]);
+  });
+
+  it("refuses a routed deploy while routing is off on the host", async () => {
+    const calls: string[] = [];
+    const { host, orchestrator, storage } = setup({ routing: fakeRouting(calls, null) });
+
+    await expect(host.containers.deploy(SERVER, { ...BASE, routing: { proxy: "paper" } })).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "Routing is off on this host",
+    });
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+    expect(storage.ensureServerDir).not.toHaveBeenCalled();
+  });
+
+  it("refuses host port 25565 on a routing host, and takes it where routing is off", async () => {
+    const spec = { ...BASE, ports: [{ container: 25565, host: 25565 }] };
+    const on = setup({ routing: fakeRouting([]) });
+    await expect(on.host.containers.deploy(SERVER, spec)).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "Port 25565 is the router's on this host",
+    });
+    expect(on.orchestrator.deploy).not.toHaveBeenCalled();
+    // Another port, and UDP on 25565, stay possible.
+    await on.host.containers.deploy(SERVER, { ...BASE, ports: [{ container: 25565, host: 25566 }, { container: 25565, host: 25565, protocol: "udp" }] });
+    expect(on.orchestrator.deploy).toHaveBeenCalledTimes(1);
+
+    const off = setup({ routing: fakeRouting([], null) });
+    await off.host.containers.deploy(SERVER, spec);
+    expect(off.orchestrator.deploy).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a caller's aethera.route.* labels", async () => {
+    const { host, orchestrator } = setup({ routing: fakeRouting([]) });
+
+    await host.containers.deploy(SERVER, {
+      ...BASE,
+      labels: { [ROUTE_LABEL]: "paper", "aethera.route.other": "x", keep: "me" },
+    });
+
+    expect((orchestrator.deploy.mock.calls[0][0] as { labels: object }).labels).toEqual({
+      keep: "me",
+      "aethera.type": "minecraft",
+      "aethera.identifier": "mc",
+      "aethera.project": "proj",
+    });
+  });
+
+  it("writes the kind's file before a labelled container starts, and refreshes after", async () => {
+    const calls: string[] = [];
+    const { host, container } = setup({ routing: fakeRouting(calls) });
+    container.inspect.mockResolvedValue({ Config: { Labels: { [ROUTE_LABEL]: "fabric" } } });
+    pkg.startContainer.mockImplementation(async () => {
+      calls.push("docker-start");
+    });
+
+    await host.containers.start("c-1");
+
+    expect(calls).toEqual(["beforeStart:fabric", "docker-start", "refresh"]);
+  });
+
+  it("refreshes the routes after a remove", async () => {
+    const calls: string[] = [];
+    const { host, orchestrator } = setup({ routing: fakeRouting(calls) });
+    orchestrator.destroy.mockImplementation(async () => {
+      calls.push("destroy");
+    });
+
+    await host.containers.remove("c-1", { mode: "force" });
+
+    expect(calls).toEqual(["destroy", "refresh"]);
+  });
+
+  describe("on a disk", () => {
+    let dataDir: string;
+    beforeEach(async () => {
+      dataDir = await mkdtemp(path.join(os.tmpdir(), "aethera-routed-"));
+    });
+    afterEach(async () => {
+      await rm(dataDir, { recursive: true, force: true });
+    });
+
+    async function routedHost() {
+      const fake = new FakeRoutingDocker();
+      const parts = setup();
+      const dirOf = (projectKey: string, identifier: string) => path.join(dataDir, `${projectKey}-${identifier}`);
+      parts.storage.getDataDir.mockImplementation(() => dataDir);
+      parts.storage.getServerDataPath.mockImplementation(dirOf);
+      parts.storage.ensureServerDir.mockImplementation(async (projectKey: string, identifier: string) => {
+        await mkdir(dirOf(projectKey, identifier), { recursive: true });
+      });
+      const deps = {
+        docker: {
+          getDockerClient: async () => parts.docker as never,
+          getOrchestrator: async () => parts.orchestrator as never,
+        },
+        storage: parts.storage,
+        portProbe: { image: async () => null },
+      };
+      const routing = createLocalRouting(deps, { hostId: "host-1", docker: fake });
+      await routing.apply({ domain: "play.test", routes: [] });
+      const containers = createLocalContainers(deps, routing);
+      return { ...parts, fake, routing, containers, dir: dirOf("proj", "mc") };
+    }
+
+    it("turns the old kind off and writes the new file, both before the container is made", async () => {
+      const { containers, orchestrator, dir, routing } = await routedHost();
+      const paper = path.join(dir, "config", "paper-global.yml");
+      await mkdir(path.dirname(paper), { recursive: true });
+      await writeFile(paper, "proxies:\n  proxy-protocol: true\n");
+      const seen: { paper?: string; fabric?: string } = {};
+      orchestrator.deploy.mockImplementation(async () => {
+        seen.paper = await readFile(paper, "utf-8");
+        seen.fabric = await readFile(path.join(dir, "config", "proxy_protocol_support.json"), "utf-8");
+        return { containerId: "c-1", status: "running", name: "x", ports: [] };
+      });
+
+      await containers.deploy(SERVER, { ...BASE, routing: { proxy: "fabric" }, proxyOff: "paper" });
+
+      expect(seen.paper).toContain("proxy-protocol: false");
+      expect(JSON.parse(seen.fabric!)).toMatchObject({ enableProxyProtocol: true });
+      expect((orchestrator.deploy.mock.calls[0][0] as { labels: Record<string, string> }).labels[ROUTE_LABEL]).toBe("fabric");
+      routing.stop();
+    });
+
+    it("creates no container and publishes no route when the PROXY file cannot be written", async () => {
+      const { containers, orchestrator, dir, routing, fake } = await routedHost();
+      // A folder where the file belongs.
+      await mkdir(path.join(dir, "config", "proxy_protocol_support.json"), { recursive: true });
+
+      await expect(containers.deploy(SERVER, { ...BASE, routing: { proxy: "fabric" } })).rejects.toBeDefined();
+
+      expect(orchestrator.deploy).not.toHaveBeenCalled();
+      const routes = path.join(dataDir, ".aethera-router", "routes", "routes.json");
+      const mappings = JSON.parse(await readFile(routes, "utf-8")).mappings;
+      expect(mappings).toEqual({});
+      expect(fake.calls.filter((call) => call.startsWith("createContainer aethera-mc"))).toEqual([]);
+      routing.stop();
+    });
   });
 });
