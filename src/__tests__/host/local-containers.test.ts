@@ -993,6 +993,18 @@ describe("routed servers", () => {
     expect(calls).toEqual(["beforeStart:fabric", "docker-start", "refresh"]);
   });
 
+  it("starts a container as before on a host that does not route: no look at its labels, no PROXY file", async () => {
+    const calls: string[] = [];
+    const { host, container } = setup({ routing: fakeRouting(calls, null) });
+    container.inspect.mockResolvedValue({ Config: { Labels: { [ROUTE_LABEL]: "paper" } } });
+
+    await host.containers.start("c-1");
+
+    expect(container.inspect).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(pkg.startContainer).toHaveBeenCalledTimes(1);
+  });
+
   it("refreshes the routes after a remove", async () => {
     const calls: string[] = [];
     const { host, orchestrator } = setup({ routing: fakeRouting(calls) });

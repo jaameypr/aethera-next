@@ -28,7 +28,7 @@ import {
   type RouterRun,
   type RouterSetup,
 } from "./router";
-import { buildRoutes, checkRoutesFile, routerDir, writeRoutesFile } from "./routes-file";
+import { buildRoutes, checkRoutesFile, hasRoutesFile, NO_ROUTES, routerDir, writeRoutesFile } from "./routes-file";
 
 /**
  * Hostname routing on the machine this program runs on: the router, the
@@ -243,17 +243,20 @@ export function createLocalRouting(
 
     await ensureRouterNetwork(docker);
     const { file, routes } = await buildRoutes(docker, { domain: wish.domain, routes: wish.routes });
-    const text = JSON.stringify(file);
-    const failed = checkRoutesFile(text, wish.domain);
+    const built = JSON.stringify(file);
+    const failed = checkRoutesFile(built, wish.domain);
+    // A file that fails its check is not written: the one there stays, and a
+    // router that has none yet gets one without routes, not a missing file.
+    const text = failed === null ? built : (await hasRoutesFile(dataDir)) ? null : NO_ROUTES;
     let changed = false;
-    if (failed === null) {
+    if (text !== null) {
       try {
         changed = await writeRoutesFile(dataDir, text);
       } catch (err) {
         if (isHostError(err) && err.code === "REFUSED") return refused(`${err.message}: ${UNSAFE}`);
         throw err;
       }
-      memory.routes = routes;
+      if (failed === null) memory.routes = routes;
     }
     memory.detail = failed;
 

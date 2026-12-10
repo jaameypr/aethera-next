@@ -456,6 +456,18 @@ describe("local routing", () => {
     expect((await routing.apply(wish(["alpha", "p1", "alpha"]))).detail).toBeNull();
   });
 
+  it("gives a router whose first file fails its check an empty one to read, and says why", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    const routing = routingOn(docker);
+
+    const state = await routing.apply(wish(["Not_A_Name", "p1", "alpha"]));
+    expect(state).toMatchObject({ router: "running", detail: "Not_A_Name.play.test is not a host of play.test", routes: [] });
+    expect(await readFile(routesFile(), "utf-8")).toBe('{"mappings":{}}');
+    expect(count(docker, "createContainer aethera-router")).toBe(1);
+  });
+
   it("refuses an apply while AETHERA_ROUTING_SUBNET is no range, and keeps the wish it had", async () => {
     const docker = new FakeRoutingDocker();
     const routing = routingOn(docker);

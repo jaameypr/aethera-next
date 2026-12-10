@@ -155,6 +155,14 @@ async function entryKind(target: string): Promise<"missing" | "folder" | "file" 
   }
 }
 
+/** A routes file without routes: what a router reads when the first file built failed its check. */
+export const NO_ROUTES = JSON.stringify({ mappings: {} } satisfies RoutesFile);
+
+/** Whether anything stands where the routes file belongs. */
+export async function hasRoutesFile(dataDir: string): Promise<boolean> {
+  return (await entryKind(path.join(routerDir(dataDir), "routes", "routes.json"))) !== "missing";
+}
+
 /**
  * Writes the file where the router reads it. Never through a link: each part
  * of the path is looked at first, and only a plain folder or file, or nothing,

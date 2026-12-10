@@ -262,8 +262,9 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
 
     async start(containerId) {
       const client = await docker();
-      if (routing) {
-        // A routed server's PROXY file is written again before it starts.
+      if (routing && (await routing.domain())) {
+        // A routed server's PROXY file is written again before it starts. A
+        // host that does not route starts as before, without this look.
         let labels: Record<string, string> = {};
         try {
           labels = (await client.getContainer(containerId).inspect())?.Config?.Labels ?? {};
