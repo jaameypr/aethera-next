@@ -556,13 +556,14 @@ const ADDRESS = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-
  * Sets what players connect to (`address`, "" to clear it), which
  * projects may place servers on the node (`allowedProjects`, null for all)
  * and the domain of its players' hostnames (`playersDomain`, "" to clear it).
- * Only for an active or pending node; a project must exist.
+ * Only for an active or pending node; a project must exist. With
+ * `playersDomain`, says how many servers got a new address by it.
  */
 export async function updateNode(
   nodeId: string,
   patch: unknown,
   actorId: string,
-): Promise<void> {
+): Promise<{ changedAddresses?: number }> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw badRequest("Not a change");
   const p = patch as Record<string, unknown>;
@@ -596,11 +597,12 @@ export async function updateNode(
 
   await connectDB();
   // Saved first: what it refuses leaves the other settings as they were.
-  if (p.playersDomain !== undefined) await setPlayersDomain(nodeId, p.playersDomain, actorId);
+  const domain = p.playersDomain !== undefined ? await setPlayersDomain(nodeId, p.playersDomain, actorId) : null;
+  const result = domain ? { changedAddresses: domain.changedAddresses } : {};
   const update: Record<string, unknown> = {};
   if (Object.keys($set).length) update.$set = $set;
   if (Object.keys($unset).length) update.$unset = $unset;
-  if (!Object.keys(update).length) return;
+  if (!Object.keys(update).length) return result;
   const changed = await NodeModel.findOneAndUpdate({ _id: nodeId, state: { $in: ["pending", "active"] } }, update);
   if (!changed) throw notFound("Node not found");
   await audit("NODE_CHANGED", actorId, {
@@ -609,6 +611,7 @@ export async function updateNode(
     ...(p.address !== undefined ? { address: $set.address ?? null } : {}),
     ...(p.allowedProjects !== undefined ? { allowedProjects: $set.allowedProjects } : {}),
   });
+  return result;
 }
 
 /** How many servers each host has: "local" and node ids. */

@@ -12,13 +12,16 @@ export const GET = withPermission<{ id: string }>("nodes.manage", async (_req, {
 });
 
 /**
- * PATCH /api/nodes/<id> — what players connect to (`address`, "" to clear)
- * and which projects may place servers on it (`allowedProjects`, null for all).
+ * PATCH /api/nodes/<id> — what players connect to (`address`, "" to clear),
+ * which projects may place servers on it (`allowedProjects`, null for all) and
+ * its players' domain (`playersDomain`, "" to clear). With `playersDomain`, 200
+ * `{ changedAddresses }`: how many servers got a new address; otherwise 204.
  */
 export const PATCH = withPermission<{ id: string }>("nodes.manage", async (req, { params, session }) => {
   try {
     const body = await req.json().catch(() => undefined);
-    await updateNode(params.id, body, session.userId);
+    const { changedAddresses } = await updateNode(params.id, body, session.userId);
+    if (changedAddresses !== undefined) return Response.json({ changedAddresses });
     return new Response(null, { status: 204 });
   } catch (error) {
     return errorResponse(error);

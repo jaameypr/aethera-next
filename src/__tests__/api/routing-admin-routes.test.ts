@@ -170,9 +170,9 @@ describe("the routing routes", () => {
   it("PATCH /api/nodes/<id> sets a node's domain and tells the count when clearing is refused", async () => {
     const { PATCH } = await import("@/app/api/nodes/[id]/route");
     const p = { id: nodeId };
-    expect((await call(PATCH, `/api/nodes/${nodeId}`, "PATCH", MANAGE, { playersDomain: "n1.example.com" }, p)).status).toBe(
-      204,
-    );
+    const set = await call(PATCH, `/api/nodes/${nodeId}`, "PATCH", MANAGE, { playersDomain: "n1.example.com" }, p);
+    expect(set.status).toBe(200);
+    expect(await set.json()).toEqual({ changedAddresses: 0 });
     await ServerModel.create({
       name: "a",
       projectKey: "proj",
@@ -189,6 +189,14 @@ describe("the routing routes", () => {
     const refused = await call(PATCH, `/api/nodes/${nodeId}`, "PATCH", MANAGE, { playersDomain: "" }, p);
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ code: "ROUTED_SERVERS", count: 1 });
+
+    // A changed domain gives each routed server of the node a new address: the dialog says how many.
+    const changed = await call(PATCH, `/api/nodes/${nodeId}`, "PATCH", MANAGE, { playersDomain: "n2.example.com" }, p);
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toEqual({ changedAddresses: 1 });
+    // Without the domain, nothing to tell.
+    const other = await call(PATCH, `/api/nodes/${nodeId}`, "PATCH", MANAGE, { address: "play.example.com" }, p);
+    expect(other.status).toBe(204);
   });
 
   it("POST /api/nodes/<id>/router/restart calls routing.restartRouter once", async () => {
