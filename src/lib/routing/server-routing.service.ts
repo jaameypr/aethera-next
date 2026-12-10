@@ -11,6 +11,7 @@ import { isRoutableServer, normaliseRouteName, ROUTER_PORT, ROUTES_MAX } from "@
 import { assertPortsFree } from "@/lib/services/port-check.service";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
 import { withServerNamesLock } from "@/lib/services/server-folders.service";
+import { logAction } from "@/lib/services/project.service";
 import { hostRouting, playersDomainOf, syncRoutes } from "./routes-sync";
 import { serverAddress } from "./address";
 
@@ -137,8 +138,26 @@ export async function syncAfterChange(host: string | null | undefined): Promise<
 
 type Stored = Pick<
   IServer,
-  "_id" | "projectKey" | "identifier" | "host" | "port" | "rconPort" | "status" | "route" | "move" | "restoringSince" | "containerId"
+  | "_id"
+  | "name"
+  | "projectKey"
+  | "identifier"
+  | "host"
+  | "port"
+  | "rconPort"
+  | "status"
+  | "route"
+  | "move"
+  | "restoringSince"
+  | "containerId"
 >;
+
+/** What the project's activity says of a change: to a name, a new name, or back to a port. */
+interface Change {
+  change: "routed" | "renamed" | "port";
+  from: string;
+  to: string;
+}
 
 async function load(serverId: string): Promise<Stored> {
   await connectDB();
@@ -186,30 +205,30 @@ async function resultOf(serverId: string): Promise<RoutingResult> {
  * the server stopped; a rename works at any state and changes nothing the
  * container was built from.
  */
-export async function setServerRouting(serverId: string, body: unknown, _actorId: string): Promise<RoutingResult> {
+export async function setServerRouting(serverId: string, body: unknown, actorId: string): Promise<RoutingResult> {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("Not a change");
   const { mode } = body as { mode?: unknown };
   if (mode !== "routed" && mode !== "port") throw badRequest('The mode is "routed" or "port"');
 
   const first = await load(serverId);
   const host = first.host ?? null;
-  let changed = false;
+  let changed: Change | null = null;
 
   if (mode === "routed") {
     const name = parseRouteName((body as { name?: unknown }).name);
-    changed = await withServerNamesLock(host, async () => {
+    changed = await withServerNamesLock(host, async (): Promise<Change | null> => {
       const server = await load(serverId);
       assertNotMoving(server);
       await assertHostRoutes(host);
       if (server.route?.name) {
         // A rename: the container keeps what it was built from.
-        if (server.route.name === name) return false;
+        if (server.route.name === name) return null;
         await assertRouteNameFree(host, name, serverId);
         const done = await updateOne(serverId, { move: null, "route.name": server.route.name }, {
           $set: { "route.name": name, routeKey: routeKeyOf(host, name) },
         });
         if (!done) throw busy();
-        return true;
+        return { change: "renamed", from: server.route.name, to: name };
       }
       if (!["stopped", "error"].includes(server.status) || server.restoringSince) throw busy();
       assertRoutableContainer(server);
@@ -220,14 +239,14 @@ export async function setServerRouting(serverId: string, body: unknown, _actorId
         $inc: { configRevision: 1 },
       });
       if (!done) throw busy();
-      return true;
+      return { change: "routed", from: String(server.port), to: name };
     });
   } else {
     const port = (body as { port?: unknown }).port;
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
       throw badRequest("A port must be a whole number between 1 and 65535");
     }
-    changed = await withServerNamesLock(host, async () => {
+    changed = await withServerNamesLock(host, async (): Promise<Change> => {
       const server = await load(serverId);
       assertNotMoving(server);
       if (!server.route?.name) throw badRequest("The server is reached by its own port already");
@@ -240,11 +259,19 @@ export async function setServerRouting(serverId: string, body: unknown, _actorId
         $inc: { configRevision: 1 },
       });
       if (!done) throw busy();
-      return true;
+      return { change: "port", from: server.route.name, to: String(port) };
     });
   }
 
-  if (changed) await syncAfterChange(host);
+  if (changed) {
+    await syncAfterChange(host);
+    // A new address for the players: who did it, from what, to what.
+    await logAction(first.projectKey, "SERVER_ROUTING_CHANGED", actorId, {
+      serverId,
+      serverName: first.name,
+      ...changed,
+    }).catch((err) => console.error("[routing] Could not write the audit log:", err));
+  }
   return resultOf(serverId);
 }
 

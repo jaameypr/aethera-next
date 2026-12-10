@@ -1969,6 +1969,10 @@ export const de = {
       HOST_EMPTIED: "{actor} hat {from} nach {to} geleert: umgezogen {moved}, fehlgeschlagen {failed}, übersprungen {skipped}",
       ROUTING_CHANGED: "{actor} hat die Spieler-Domain der Maschine des Panels geändert",
       ROUTER_RESTARTED: "{actor} hat den Router von {host} neu gestartet",
+      ROUTER_RESTARTED_FAILED: "{actor} wollte den Router von {host} neu starten: Der Neustart ist fehlgeschlagen",
+      SERVER_ROUTING_CHANGED: "{actor} hat Server {server} über den Namen {to} erreichbar gemacht",
+      SERVER_ROUTING_CHANGED_RENAMED: "{actor} hat die Adresse von Server {server} von {from} in {to} umbenannt",
+      SERVER_ROUTING_CHANGED_PORT: "{actor} hat Server {server} wieder auf seinen eigenen Port {to} umgestellt",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
@@ -2062,6 +2066,7 @@ export const de = {
         HOST_EMPTIED: "Host geleert",
         ROUTING_CHANGED: "Spieler-Domain geändert",
         ROUTER_RESTARTED: "Router neu gestartet",
+        SERVER_ROUTING_CHANGED: "Adresse geändert",
       },
       nodesLog: "Nodes",
     },

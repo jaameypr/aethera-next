@@ -325,6 +325,28 @@ describe("a server reached by name", () => {
   });
 });
 
+describe("the project's activity", () => {
+  it("logs a switch to a name, a rename and a switch back, with who, from and to; a change to nothing is not logged", async () => {
+    const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+    const plain = await seed("plain", { port: 25570 });
+
+    await routing.setServerRouting(plain.id, { mode: "routed", name: "lobby" }, actor);
+    await routing.setServerRouting(plain.id, { mode: "routed", name: "hub" }, actor);
+    await routing.setServerRouting(plain.id, { mode: "routed", name: "Hub" }, actor);
+    await routing.setServerRouting(plain.id, { mode: "port", port: 25580 }, actor);
+
+    const entries = await ProjectLogModel.find({ action: "SERVER_ROUTING_CHANGED", "details.serverId": plain.id })
+      .sort({ _id: 1 })
+      .lean();
+    const common = { serverId: plain.id, serverName: "plain" };
+    expect(entries.map((e) => ({ projectKey: e.projectKey, actor: String(e.actor), details: e.details }))).toEqual([
+      { projectKey: "proj", actor, details: { ...common, change: "routed", from: "25570", to: "lobby" } },
+      { projectKey: "proj", actor, details: { ...common, change: "renamed", from: "lobby", to: "hub" } },
+      { projectKey: "proj", actor, details: { ...common, change: "port", from: "hub", to: "25580" } },
+    ]);
+  });
+});
+
 describe("serverAddress", () => {
   it("is the name under the domain for a routed server, else the host's address and port", () => {
     expect(address.serverAddress({ port: 25565, route: { name: "a" } }, { address: "1.2.3.4", playersDomain: "mc.example.com" })).toBe(

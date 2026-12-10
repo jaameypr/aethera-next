@@ -192,11 +192,20 @@ export async function restartHostRouter(hostId: string, actorId: string): Promis
   if (routing === "off") throw new HttpError(409, "Routing is off on this host", "ROUTING_OFF");
   if (!(await isHostOnline(hostId))) throw new HostError("HOST_UNREACHABLE", "The node cannot be reached right now");
 
-  const state = await hostFor({ host: hostId }).routing.restartRouter();
+  const who = { host: node ? node.name : LOCAL_HOST_ID, ...(node ? { nodeId: hostId, nodeName: node.name } : {}) };
+  let state: RoutingState;
+  try {
+    state = await hostFor({ host: hostId }).routing.restartRouter();
+  } catch (err) {
+    // The router is removed before it is made again: a failed restart may have left none.
+    await audit("ROUTER_RESTARTED", actorId, {
+      ...who,
+      result: "failed",
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+    }).catch((auditErr) => console.error("[routing] Could not write the audit log:", auditErr));
+    throw err;
+  }
   rememberRoutingState(hostId, state);
-  await audit("ROUTER_RESTARTED", actorId, {
-    host: node ? node.name : LOCAL_HOST_ID,
-    ...(node ? { nodeId: hostId, nodeName: node.name } : {}),
-  });
+  await audit("ROUTER_RESTARTED", actorId, who);
   return state;
 }

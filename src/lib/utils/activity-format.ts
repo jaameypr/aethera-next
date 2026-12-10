@@ -54,5 +54,11 @@ export function formatActivityLabel(
     else if (details.byHand === true) key = "NODE_UPDATED_BY_HAND";
     if (!vars.from) vars.from = "?";
   }
+  if (action === "ROUTER_RESTARTED" && details.result === "failed") key = "ROUTER_RESTARTED_FAILED";
+  // A server switched to a name (the plain label), renamed, or switched back to its own port.
+  if (action === "SERVER_ROUTING_CHANGED") {
+    if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";
+    else if (details.change === "port") key = "SERVER_ROUTING_CHANGED_PORT";
+  }
   return t(`activity.actions.${key}`, vars);
 }

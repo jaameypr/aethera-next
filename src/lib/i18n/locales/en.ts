@@ -1958,6 +1958,10 @@ export const en = {
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
       ROUTING_CHANGED: "{actor} changed the players' domain of the panel's machine",
       ROUTER_RESTARTED: "{actor} restarted the router of {host}",
+      ROUTER_RESTARTED_FAILED: "{actor} tried to restart the router of {host}: the restart failed",
+      SERVER_ROUTING_CHANGED: "{actor} made server {server} reachable by the name {to}",
+      SERVER_ROUTING_CHANGED_RENAMED: "{actor} renamed the address of server {server} from {from} to {to}",
+      SERVER_ROUTING_CHANGED_PORT: "{actor} switched server {server} back to its own port {to}",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "size not known",
@@ -2051,6 +2055,7 @@ export const en = {
         HOST_EMPTIED: "Host emptied",
         ROUTING_CHANGED: "Players' domain changed",
         ROUTER_RESTARTED: "Router restarted",
+        SERVER_ROUTING_CHANGED: "Address changed",
       },
       nodesLog: "Nodes",
     },

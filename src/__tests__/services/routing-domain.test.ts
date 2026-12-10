@@ -365,6 +365,22 @@ describe("the router of a host", () => {
     });
   });
 
+  it("logs a restart that failed, with its error: the router may be gone", async () => {
+    const id = await makeNode({ playersDomain: "mc.example.com" });
+    remote.get(id)!.routing.restartRouter = vi.fn(async () => {
+      throw new Error("pull access denied for itzg/mc-router");
+    });
+
+    expect((await refusal(service.restartHostRouter(id, someone.toString()))).message).toBe(
+      "pull access denied for itzg/mc-router",
+    );
+    const entry = await ProjectLogModel.findOne({ action: "ROUTER_RESTARTED", "details.nodeId": id }).lean();
+    expect(entry).toMatchObject({
+      details: { result: "failed", error: "pull access denied for itzg/mc-router", host: (await NodeModel.findById(id).lean())!.name },
+    });
+    expect(String(entry?.actor)).toBe(someone.toString());
+  });
+
   it("refuses a restart where routing is off or the node is away", async () => {
     const off = await makeNode();
     expect((await refusal(service.restartHostRouter(off, someone.toString()))).code).toBe("ROUTING_OFF");
@@ -400,9 +416,13 @@ describe("the new audit actions", () => {
     const { PROJECT_LOG_ACTIONS } = await import("@/lib/db/models/project-log");
     const en = (await import("@/lib/i18n/locales/en")).en;
     const de = (await import("@/lib/i18n/locales/de")).de;
-    for (const action of ["ROUTING_CHANGED", "ROUTER_RESTARTED"] as const) {
+    for (const [action, group] of [
+      ["ROUTING_CHANGED", "node"],
+      ["ROUTER_RESTARTED", "node"],
+      ["SERVER_ROUTING_CHANGED", "server"],
+    ] as const) {
       expect(PROJECT_LOG_ACTIONS).toContain(action);
-      expect(ACTION_GROUPS.find((g) => g.key === "node")?.actions).toContain(action);
+      expect(ACTION_GROUPS.find((g) => g.key === group)?.actions).toContain(action);
       expect(activityVisual(action).Icon.displayName ?? activityVisual(action).className).not.toBe("text-muted-foreground");
       expect(en.activity.audit.actionLabels[action]).toBeTypeOf("string");
       expect(de.activity.audit.actionLabels[action]).toBeTypeOf("string");
