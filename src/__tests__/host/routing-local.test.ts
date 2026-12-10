@@ -1,0 +1,504 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createLocalRouting, type LocalRouting } from "@/host/routing";
+import { defaultLocalHostDeps } from "@/host/local/deps";
+import type { RoutingWish } from "@/host/types";
+import { FakeRoutingDocker } from "./fixtures/fake-routing-docker";
+
+// The local host's routing: the router, the project networks, the routes file
+// and the kept wish, under one routing lock per process.
+
+const DOMAIN = "play.test";
+const PORT_TAKEN = "Bind for 0.0.0.0:25565 failed: port is already allocated";
+const SUBNET_KEYS = ["AETHERA_DATA_DIR", "AETHERA_ROUTING_SUBNET", "AETHERA_ROUTER_IMAGE"] as const;
+
+const net = (project: string) => `aethera-route-${project}`;
+const srv = (project: string, identifier: string) => ({ id: `${project}-${identifier}`, projectKey: project, identifier });
+const serverLabels = (project: string, identifier: string) => ({
+  "aethera.type": "minecraft",
+  "aethera.project": project,
+  "aethera.identifier": identifier,
+});
+
+function wish(...routes: [name: string, project: string, identifier: string][]): RoutingWish {
+  return { domain: DOMAIN, routes: routes.map(([name, project, identifier]) => ({ name, server: srv(project, identifier) })) };
+}
+
+function projectNetwork(docker: FakeRoutingDocker, project: string, index: number): void {
+  docker.addNetwork({
+    name: net(project),
+    labels: { "aethera.type": "route-net", "aethera.project": project },
+    subnets: [`10.213.${index}.0/24`],
+  });
+}
+
+function serverOn(docker: FakeRoutingDocker, project: string, identifier: string, index: number): void {
+  docker.addContainer({
+    name: `aethera-mc-${project}-${identifier}`,
+    labels: serverLabels(project, identifier),
+    networks: { [net(project)]: { ip: `10.213.${index}.130` } },
+  });
+}
+
+const count = (docker: FakeRoutingDocker, call: string) => docker.calls.filter((c) => c === call).length;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Docker as it behaves: each call takes a moment, a name is never taken twice, a network in use stays. */
+class StrictDocker extends FakeRoutingDocker {
+  private tick() {
+    return new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  override async inspectContainer(name: string) {
+    await this.tick();
+    return super.inspectContainer(name);
+  }
+  override async listNetworks() {
+    await this.tick();
+    return super.listNetworks();
+  }
+  override async createNetwork(o: Parameters<FakeRoutingDocker["createNetwork"]>[0]) {
+    await this.tick();
+    if (this.networks.has(o.name)) throw new Error(`network with name ${o.name} already exists`);
+    await super.createNetwork(o);
+  }
+  override async removeNetwork(name: string) {
+    await this.tick();
+    if ((await super.containersOn(name)).length > 0) throw new Error(`network ${name} has active endpoints`);
+    await super.removeNetwork(name);
+  }
+  override async connect(network: string, container: string, o?: { ip?: string }) {
+    await this.tick();
+    const c = this.containers.get(container);
+    if (!this.networks.has(network)) throw new Error(`network ${network} not found`);
+    if (!c) throw new Error(`No such container: ${container}`);
+    if (network in c.networks) throw new Error(`endpoint with name ${container} already exists in network ${network}`);
+    await super.connect(network, container, o);
+  }
+  override async createContainer(name: string, body: Record<string, unknown>) {
+    await this.tick();
+    if (this.containers.has(name)) throw new Error(`Conflict. The container name "/${name}" is already in use`);
+    await super.createContainer(name, body);
+  }
+  override async start(name: string) {
+    await this.tick();
+    await super.start(name);
+  }
+  override async remove(name: string) {
+    await this.tick();
+    await super.remove(name);
+  }
+}
+
+let dir: string;
+const envBefore: Partial<Record<(typeof SUBNET_KEYS)[number], string | undefined>> = {};
+const made: LocalRouting[] = [];
+
+function routingOn(docker: FakeRoutingDocker): LocalRouting {
+  const routing = createLocalRouting(defaultLocalHostDeps, { hostId: "host-1", docker });
+  made.push(routing);
+  return routing;
+}
+
+/** What a reboot does to this process: the routing memory is gone, the disk and Docker stay. */
+function reboot(): void {
+  (globalThis as { __aetheraRoutingMemory?: Map<string, unknown> }).__aetheraRoutingMemory?.clear();
+}
+
+const routerFolder = () => path.join(dir, ".aethera-router");
+const routesFile = () => path.join(routerFolder(), "routes", "routes.json");
+const wishFile = () => path.join(routerFolder(), "wish.json");
+const mappings = async () => (JSON.parse(await readFile(routesFile(), "utf-8")) as { mappings: Record<string, unknown> }).mappings;
+const exists = (p: string) => lstat(p).then(() => true, () => false);
+
+beforeEach(async () => {
+  for (const key of SUBNET_KEYS) envBefore[key] = process.env[key];
+  dir = await mkdtemp(path.join(os.tmpdir(), "routing-local-"));
+  process.env.AETHERA_DATA_DIR = dir;
+  delete process.env.AETHERA_ROUTING_SUBNET;
+  delete process.env.AETHERA_ROUTER_IMAGE;
+  reboot();
+});
+
+afterEach(async () => {
+  for (const routing of made.splice(0)) routing.stop();
+  for (const key of SUBNET_KEYS) {
+    if (envBefore[key] === undefined) delete process.env[key];
+    else process.env[key] = envBefore[key];
+  }
+  reboot();
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe("local routing", () => {
+  it("writes the file, makes the router once, and reloads only on a change", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    const routing = routingOn(docker);
+
+    const state = await routing.apply(wish(["alpha", "p1", "alpha"]));
+    expect(state).toMatchObject({ router: "running", current: true, detail: null, networks: 1 });
+    expect(state.routes).toEqual([{ name: "alpha", live: true }]);
+    expect(await mappings()).toEqual({ "alpha.play.test": { backend: "aethera-mc-p1-alpha:25565", "proxy-protocol": false } });
+    expect(JSON.parse(await readFile(wishFile(), "utf-8"))).toEqual(wish(["alpha", "p1", "alpha"]));
+    expect(docker.containers.get("aethera-router")!.networks[net("p1")]).toEqual({ ip: "10.213.0.2" });
+    expect(count(docker, "createContainer aethera-router")).toBe(1);
+    // A router made in this apply read the file when it started.
+    expect(docker.calls.filter((c) => c.startsWith("kill"))).toEqual([]);
+
+    const written = await stat(routesFile());
+    await routing.apply(wish(["alpha", "p1", "alpha"]));
+    const again = await stat(routesFile());
+    expect([again.ino, again.mtimeMs]).toEqual([written.ino, written.mtimeMs]);
+    expect(docker.calls.filter((c) => c.startsWith("kill"))).toEqual([]);
+
+    const renamed = await routing.apply(wish(["alpha2", "p1", "alpha"]));
+    expect(renamed.routes).toEqual([{ name: "alpha2", live: true }]);
+    expect(Object.keys(await mappings())).toEqual(["alpha2.play.test"]);
+    expect(docker.calls.filter((c) => c.startsWith("kill"))).toEqual(["kill aethera-router HUP"]);
+    expect(count(docker, "createContainer aethera-router")).toBe(1);
+    expect(docker.calls.filter((c) => c === "remove aethera-router")).toEqual([]);
+  });
+
+  it("turns everything off with domain null", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    projectNetwork(docker, "p2", 1);
+    serverOn(docker, "p2", "beta", 1);
+    const routing = routingOn(docker);
+    await routing.apply(wish(["alpha", "p1", "alpha"], ["beta", "p2", "beta"]));
+    docker.containers.delete("aethera-mc-p1-alpha");
+
+    const off = await routing.apply({ domain: null, routes: [] });
+    expect(off).toEqual({ router: "off", current: true, startedAt: null, detail: null, routes: [], networks: 1 });
+    expect(docker.containers.has("aethera-router")).toBe(false);
+    expect([...docker.networks.keys()]).toEqual([net("p2")]);
+    expect(docker.containers.get("aethera-mc-p2-beta")!.networks).toEqual({ [net("p2")]: { ip: "10.213.1.130" } });
+    expect(await exists(path.join(routerFolder(), "routes"))).toBe(false);
+    expect(JSON.parse(await readFile(wishFile(), "utf-8"))).toEqual({ domain: null, routes: [] });
+    expect(await routing.domain()).toBeNull();
+    expect((await routing.status()).router).toBe("off");
+  });
+
+  it("recreates the router only on restartRouter, back on its networks at .2", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    const routing = routingOn(docker);
+    await routing.apply(wish(["alpha", "p1", "alpha"]));
+    await routing.refresh();
+    await routing.apply(wish(["alpha", "p1", "alpha"]));
+    expect(count(docker, "createContainer aethera-router")).toBe(1);
+    expect(count(docker, "remove aethera-router")).toBe(0);
+
+    docker.calls.length = 0;
+    const state = await routing.restartRouter();
+    expect(state).toMatchObject({ router: "running", current: true, networks: 1, routes: [{ name: "alpha", live: true }] });
+    expect(docker.calls.indexOf("remove aethera-router")).toBeGreaterThanOrEqual(0);
+    expect(docker.calls.indexOf("remove aethera-router")).toBeLessThan(docker.calls.indexOf("createContainer aethera-router"));
+    expect(docker.containers.get("aethera-router")!.networks[net("p1")]).toEqual({ ip: "10.213.0.2" });
+    expect(count(docker, "createContainer aethera-router")).toBe(1);
+  });
+
+  it("refuses restartRouter while routing is off", async () => {
+    const docker = new FakeRoutingDocker();
+    const routing = routingOn(docker);
+    await expect(routing.restartRouter()).rejects.toMatchObject({ code: "REFUSED", message: "Routing is off on this host" });
+    await routing.apply({ domain: null, routes: [] });
+    await expect(routing.restartRouter()).rejects.toMatchObject({ code: "REFUSED", message: "Routing is off on this host" });
+    expect(docker.calls.filter((c) => /^(createContainer|start|remove )/.test(c))).toEqual([]);
+  });
+
+  it("starts from the kept wish after a reboot and does nothing without one", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+
+    const fresh = routingOn(docker);
+    await fresh.start();
+    expect(docker.calls).toEqual([]);
+    expect(await exists(routerFolder())).toBe(false);
+    expect(await fresh.domain()).toBeNull();
+    expect((await fresh.status()).router).toBe("off");
+    fresh.stop();
+
+    await routingOn(docker).apply(wish(["alpha", "p1", "alpha"]));
+    expect(count(docker, "createContainer aethera-router")).toBe(1);
+
+    // The router is there after the reboot: never made again.
+    reboot();
+    docker.calls.length = 0;
+    const afterReboot = routingOn(docker);
+    await afterReboot.start();
+    expect(await afterReboot.domain()).toBe(DOMAIN);
+    expect(docker.calls.filter((c) => /^(createContainer|remove )/.test(c))).toEqual([]);
+    expect((await afterReboot.status()).routes).toEqual([{ name: "alpha", live: true }]);
+    afterReboot.stop();
+
+    // The router is gone after the reboot: made again, on its network at .2.
+    reboot();
+    docker.containers.delete("aethera-router");
+    docker.calls.length = 0;
+    const missing = routingOn(docker);
+    await missing.start();
+    expect(count(docker, "createContainer aethera-router")).toBe(1);
+    expect(docker.containers.get("aethera-router")!.networks[net("p1")]).toEqual({ ip: "10.213.0.2" });
+    expect(Object.keys(await mappings())).toEqual(["alpha.play.test"]);
+  });
+
+  it("follows a server container's create event with a refresh", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    let refreshes = 0;
+    const version = docker.version.bind(docker);
+    docker.version = async () => {
+      refreshes++;
+      return version();
+    };
+    const routing = routingOn(docker);
+    expect((await routing.apply(wish(["alpha", "p1", "alpha"], ["bravo", "p1", "bravo"]))).routes).toEqual([
+      { name: "alpha", live: true },
+      { name: "bravo", live: false, reason: "no-container" },
+    ]);
+    await routing.start();
+    const before = refreshes;
+
+    docker.emit({ action: "create", labels: { "aethera.type": "router" } });
+    serverOn(docker, "p1", "bravo", 0);
+    docker.emit({ action: "create", labels: serverLabels("p1", "bravo") });
+    await vi.waitFor(async () => expect(await mappings()).toHaveProperty(["bravo.play.test"]));
+    expect(refreshes).toBe(before + 1);
+    expect((await routing.status()).routes).toEqual([
+      { name: "alpha", live: true },
+      { name: "bravo", live: true },
+    ]);
+
+    // At most once a second: two more events within it make one refresh, later.
+    docker.emit({ action: "destroy", labels: serverLabels("p1", "bravo") });
+    docker.emit({ action: "create", labels: serverLabels("p1", "bravo") });
+    await sleep(200);
+    expect(refreshes).toBe(before + 1);
+    await vi.waitFor(() => expect(refreshes).toBe(before + 2), { timeout: 2500 });
+
+    routing.stop();
+    docker.emit({ action: "create", labels: serverLabels("p1", "bravo") });
+    await sleep(50);
+    expect(refreshes).toBe(before + 2);
+  });
+
+  it("rewrites a routes.json that does not parse", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    await routingOn(docker).apply(wish(["alpha", "p1", "alpha"]));
+    await writeFile(routesFile(), '{"mappings": {"alpha.play.te');
+
+    reboot();
+    docker.calls.length = 0;
+    await routingOn(docker).start();
+    expect(await mappings()).toEqual({ "alpha.play.test": { backend: "aethera-mc-p1-alpha:25565", "proxy-protocol": false } });
+    expect(docker.calls).toContain("kill aethera-router HUP");
+  });
+
+  it("keeps one router, one network per project and the last wish when apply, restart and a deploy come at once (Review Focus 4)", async () => {
+    const docker = new StrictDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    const routing = routingOn(docker);
+    await routing.apply({ domain: DOMAIN, routes: [] });
+    const last = wish(["alpha", "p1", "alpha"], ["beta", "p2", "beta"]);
+
+    const deploy = async (network: string) => {
+      if (!docker.networks.has(network)) throw new Error(`network ${network} not found`);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      docker.addContainer({
+        name: "aethera-mc-p2-beta",
+        labels: serverLabels("p2", "beta"),
+        networks: { [network]: { ip: "10.213.1.130" } },
+      });
+      return network;
+    };
+    const [, restarted, deployed, applied] = await Promise.all([
+      routing.apply(wish(["alpha", "p1", "alpha"])),
+      routing.restartRouter(),
+      routing.deployRouted(srv("p2", "beta"), { proxy: "none" }, deploy).then(async (network) => {
+        await routing.refresh();
+        return network;
+      }),
+      routing.apply(last),
+      routing.restartRouter(),
+    ]);
+
+    expect(restarted.router).toBe("running");
+    expect(deployed).toBe(net("p2"));
+    expect(applied.router).toBe("running");
+    const routers = [...docker.containers.values()].filter((c) => c.labels["aethera.type"] === "router");
+    expect(routers).toHaveLength(1);
+    // Made by the first apply, then once per restart.
+    expect(count(docker, "createContainer aethera-router")).toBe(3);
+    expect(count(docker, "remove aethera-router")).toBe(2);
+    expect(count(docker, "createNetwork aethera-route-p2")).toBe(1);
+    expect(count(docker, "createNetwork aethera-router-net")).toBe(1);
+    expect([...docker.networks.keys()].sort()).toEqual(["aethera-route-p1", "aethera-route-p2", "aethera-router-net"]);
+    expect(routers[0].networks).toMatchObject({ [net("p1")]: { ip: "10.213.0.2" }, [net("p2")]: { ip: "10.213.1.2" } });
+    expect(JSON.parse(await readFile(wishFile(), "utf-8"))).toEqual(last);
+    expect(Object.keys(await mappings()).sort()).toEqual(["alpha.play.test", "beta.play.test"]);
+    expect((await routing.status()).routes).toEqual([
+      { name: "alpha", live: true },
+      { name: "beta", live: true },
+    ]);
+  });
+
+  it("starts no router on a link at .aethera-router/routes and says why (Review Focus 3)", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    const routing = routingOn(docker);
+    const outside = await mkdtemp(path.join(os.tmpdir(), "routing-outside-"));
+    const noRouter = () => expect(docker.calls.filter((c) => /^(createContainer|start|kill)/.test(c))).toEqual([]);
+    try {
+      await mkdir(path.join(outside, "routes"));
+      await writeFile(path.join(outside, "keep"), "keep\n");
+
+      // routes/ is a link.
+      await mkdir(routerFolder());
+      await symlink(outside, path.join(routerFolder(), "routes"), "junction");
+      const linked = await routing.apply(wish(["alpha", "p1", "alpha"]));
+      expect(linked.router).toBe("missing");
+      expect(linked.detail).toMatch(/routes is not a plain folder: .*no router/);
+      expect((await routing.status()).detail).toBe(linked.detail);
+      expect((await routing.restartRouter()).detail).toBe(linked.detail);
+      await routing.refresh();
+      noRouter();
+      expect((await readdir(outside)).sort()).toEqual(["keep", "routes"]);
+      expect(await exists(wishFile())).toBe(false);
+
+      // .aethera-router itself is a link: nothing is written there, nothing removed.
+      await rm(path.join(routerFolder(), "routes"), { recursive: true, force: true });
+      await rm(routerFolder(), { recursive: true, force: true });
+      expect(await readFile(path.join(outside, "keep"), "utf-8")).toBe("keep\n");
+      await symlink(outside, routerFolder(), "junction");
+      const rootLinked = await routing.apply(wish(["alpha", "p1", "alpha"]));
+      expect(rootLinked.detail).toMatch(/\.aethera-router is not a plain folder/);
+      const off = await routing.apply({ domain: null, routes: [] });
+      expect(off.router).toBe("off");
+      expect(off.detail).toMatch(/\.aethera-router is not a plain folder/);
+      noRouter();
+      expect((await readdir(outside)).sort()).toEqual(["keep", "routes"]);
+      await rm(routerFolder(), { recursive: true, force: true });
+
+      // A file where .aethera-router belongs.
+      await writeFile(routerFolder(), "not a folder\n");
+      expect((await routing.apply(wish(["alpha", "p1", "alpha"]))).detail).toMatch(/\.aethera-router is not a plain folder/);
+      expect(await readFile(routerFolder(), "utf-8")).toBe("not a folder\n");
+      noRouter();
+      await rm(routerFolder());
+
+      // A folder where routes.json belongs.
+      await mkdir(routesFile(), { recursive: true });
+      const notAFile = await routing.apply(wish(["alpha", "p1", "alpha"]));
+      expect(notAFile.detail).toMatch(/routes\.json is not a plain file/);
+      noRouter();
+
+      // routes.json is a link (a file link needs a privilege on Windows).
+      await rm(routesFile(), { recursive: true, force: true });
+      await writeFile(path.join(outside, "target.json"), "keep\n");
+      const fileLink = await symlink(path.join(outside, "target.json"), routesFile(), "file").then(
+        () => true,
+        () => false,
+      );
+      if (fileLink) {
+        const state = await routing.apply(wish(["alpha", "p1", "alpha"]));
+        expect(state.detail).toMatch(/routes\.json is not a plain file/);
+        expect(await readFile(path.join(outside, "target.json"), "utf-8")).toBe("keep\n");
+        noRouter();
+      }
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("says waiting-port while 25565 is taken, in status too, and starts the router once it is free", async () => {
+    const docker = new FakeRoutingDocker();
+    const start = docker.start.bind(docker);
+    docker.start = async () => {
+      throw new Error(PORT_TAKEN);
+    };
+    const routing = routingOn(docker);
+    expect((await routing.apply(wish())).router).toBe("waiting-port");
+    expect((await routing.status()).router).toBe("waiting-port");
+    expect((await routing.restartRouter()).router).toBe("waiting-port");
+    expect((await routing.status()).router).toBe("waiting-port");
+
+    docker.start = start;
+    expect((await routing.apply(wish())).router).toBe("running");
+    expect((await routing.status()).router).toBe("running");
+  });
+
+  it("keeps the old file when the built one fails its check, and says why", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    const routing = routingOn(docker);
+    await routing.apply(wish(["alpha", "p1", "alpha"]));
+    const before = await readFile(routesFile(), "utf-8");
+
+    const state = await routing.apply(wish(["Not_A_Name", "p1", "alpha"]));
+    expect(state.detail).toBe("Not_A_Name.play.test is not a host of play.test");
+    expect(state.routes).toEqual([{ name: "alpha", live: true }]);
+    expect(await readFile(routesFile(), "utf-8")).toBe(before);
+    expect((await routing.status()).detail).toBe(state.detail);
+
+    expect((await routing.apply(wish(["alpha", "p1", "alpha"]))).detail).toBeNull();
+  });
+
+  it("refuses an apply while AETHERA_ROUTING_SUBNET is no range, and keeps the wish it had", async () => {
+    const docker = new FakeRoutingDocker();
+    const routing = routingOn(docker);
+    process.env.AETHERA_ROUTING_SUBNET = "10.0.0.0/8";
+    await expect(routing.apply(wish())).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "AETHERA_ROUTING_SUBNET is not an IPv4 range from /16 to /22: 10.0.0.0/8",
+    });
+    expect(await exists(routerFolder())).toBe(false);
+    expect(await routing.domain()).toBeNull();
+    expect(docker.calls).toEqual([]);
+  });
+
+  it("writes the proxy setup in a routed deploy and again before a start", async () => {
+    const docker = new FakeRoutingDocker();
+    const routing = routingOn(docker);
+    const folder = path.join(dir, "p1-alpha");
+    const paper = path.join(folder, "config", "paper-global.yml");
+    const fabric = path.join(folder, "config", "proxy_protocol_support.json");
+    await mkdir(path.dirname(paper), { recursive: true });
+    await writeFile(paper, "proxies:\n  proxy-protocol: true\n");
+
+    await expect(routing.deployRouted(srv("p1", "alpha"), { proxy: "fabric" }, async () => 1)).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "Routing is off on this host",
+    });
+    expect(docker.networks.size).toBe(0);
+
+    await routing.apply(wish());
+    const made = await routing.deployRouted(srv("p1", "alpha"), { proxy: "fabric", proxyOff: "paper" }, async (network) => {
+      expect(await readFile(paper, "utf-8")).toContain("proxy-protocol: false");
+      expect(JSON.parse(await readFile(fabric, "utf-8"))).toMatchObject({ enableProxyProtocol: true, proxyServerIPs: ["10.213.0.2"] });
+      expect(docker.containers.get("aethera-router")!.networks[network]).toEqual({ ip: "10.213.0.2" });
+      docker.addContainer({ name: "aethera-mc-p1-alpha", labels: serverLabels("p1", "alpha"), networks: { [network]: { ip: "10.213.0.130" } } });
+      return network;
+    });
+    expect(made).toBe(net("p1"));
+
+    await rm(fabric);
+    await routing.beforeStart({ ...serverLabels("p1", "alpha"), "aethera.route.proxy": "none" });
+    await routing.beforeStart({ "aethera.type": "router", "aethera.route.proxy": "fabric" });
+    expect(await exists(fabric)).toBe(false);
+    await routing.beforeStart({ ...serverLabels("p1", "alpha"), "aethera.route.proxy": "fabric" });
+    expect(JSON.parse(await readFile(fabric, "utf-8"))).toMatchObject({ enableProxyProtocol: true, proxyServerIPs: ["10.213.0.2"] });
+  });
+});

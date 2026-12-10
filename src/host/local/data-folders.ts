@@ -3,8 +3,11 @@ import path from "node:path";
 import { sizeInside } from "./contained-file";
 import { getDataDir } from "./storage";
 
-/** Where the panel keeps files on their way into a server (see panel-store). */
-const PANEL_FOLDERS = new Set([".mrpack-uploads", ".uploads-in-pieces"]);
+/**
+ * Where the panel keeps files on their way into a server (see panel-store),
+ * and the router's folder of hostname routing: no server's.
+ */
+const PANEL_FOLDERS = new Set([".mrpack-uploads", ".uploads-in-pieces", ".aethera-router"]);
 
 export interface DataFolder {
   name: string;

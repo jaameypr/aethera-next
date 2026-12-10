@@ -68,6 +68,7 @@ export class FakeRoutingDocker implements RoutingDocker {
       startedAt: null,
       image: String(body.Image ?? ""),
       labels: (body.Labels ?? {}) as Record<string, string>,
+      env: (body.Env ?? []) as string[],
     });
   }
   async start(name: string) {
