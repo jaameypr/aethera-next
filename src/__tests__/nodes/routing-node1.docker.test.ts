@@ -296,6 +296,17 @@ describe.skipIf(!ENABLED)("hostname routing on node1: two projects' servers thro
     const on = router().NetworkSettings.Networks;
     expect(on["aethera-route-p1"]?.IPAddress).toMatch(/^10\.213\.\d{1,3}\.2$/);
     expect(on["aethera-route-p2"]?.IPAddress).toMatch(/^10\.213\.\d{1,3}\.2$/);
+    // The router on its own network and the projects' ones, never on aethera-net or bridge.
+    expect(Object.keys(on).sort()).toEqual(["aethera-route-p1", "aethera-route-p2", "aethera-router-net"]);
+    // Each server on its project's network only: Docker added no bridge and no aethera-net.
+    expect(Object.keys(inspect("aethera-mc-p1-alpha")!.NetworkSettings.Networks)).toEqual(["aethera-route-p1"]);
+    expect(Object.keys(inspect("aethera-mc-p2-bravo")!.NetworkSettings.Networks)).toEqual(["aethera-route-p2"]);
+    // So a server of p1 cannot reach one of p2, which answers on its own address.
+    const bravoAddress = inspect("aethera-mc-p2-bravo")!.NetworkSettings.Networks["aethera-route-p2"].IPAddress;
+    const fromBravo = inNode1(`docker exec aethera-mc-p2-bravo node /client.mjs ${bravoAddress} 25567 bravo.${DOMAIN}`);
+    expect(fromBravo).toMatch(/^\{/);
+    const fromAlpha = inNode1(`docker exec aethera-mc-p1-alpha node /client.mjs ${bravoAddress} 25567 bravo.${DOMAIN}`);
+    expect(fromAlpha).toMatch(/^(closed|timeout)$/);
     // Only the paper server got Paper's PROXY switch in its folder.
     expect(inNode1(`cat ${DATA}/p1-alpha/config/paper-global.yml`)).toBe("proxies:\n  proxy-protocol: true");
     expect(inNode1(`test -e ${DATA}/p2-bravo/config/paper-global.yml && echo there || echo none`)).toBe("none");
@@ -320,6 +331,13 @@ describe.skipIf(!ENABLED)("hostname routing on node1: two projects' servers thro
     const state = await apply();
     expect(state.networks).toBe(3);
     expect(state.routes.every((route) => route.live)).toBe(true);
+    expect(Object.keys(inspect("aethera-mc-p3-charlie")!.NetworkSettings.Networks)).toEqual(["aethera-route-p3"]);
+    expect(Object.keys(router().NetworkSettings.Networks).sort()).toEqual([
+      "aethera-route-p1",
+      "aethera-route-p2",
+      "aethera-route-p3",
+      "aethera-router-net",
+    ]);
 
     expect(await answerOf("charlie")).toEqual({ name: "charlie", proxy: false, source: null });
     expect(await answerOf("alpha")).toMatchObject({ name: "alpha", proxy: true });
@@ -328,7 +346,8 @@ describe.skipIf(!ENABLED)("hostname routing on node1: two projects' servers thro
 
   it("keeps a held connection through a rename's reload", async () => {
     const before = router();
-    const held = heldClient(`alpha.${DOMAIN}`, 3_000);
+    // Long enough for the rename's order to come and go on a slow Docker.
+    const held = heldClient(`alpha.${DOMAIN}`, 8_000);
     const first = await held.first;
     expect(first).toMatch(/^\{/);
     expect(JSON.parse(first)).toMatchObject({ name: "alpha", proxy: true });
