@@ -1113,6 +1113,49 @@ describe("starting a server reached by name", () => {
     expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBeUndefined();
   });
 
+  it("writes the kind down before the deploy: after a failed first start and a switch back, the next deploy turns it off", async () => {
+    const serverId = await routedPaper();
+    const hosts = await import("@/lib/hosts");
+    vi.mocked(hosts.getLocalHost().containers.deploy).mockImplementationOnce(async (_ref, spec) => {
+      // The host wrote Paper's switch, then the container could not be made.
+      specs.push(spec as Spec);
+      throw new Error("pull access denied");
+    });
+
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow("pull access denied");
+    const failed = await ServerModel.findById(serverId).lean();
+    expect(failed?.status).toBe("error");
+    expect(failed?.proxySetUp).toBe("paper");
+
+    // Switched back to its own port, as setServerRouting does.
+    await ServerModel.updateOne(
+      { _id: serverId },
+      { $set: { port: 25570 }, $unset: { route: 1, routeKey: 1 }, $inc: { configRevision: 1 } },
+    );
+    specs.length = 0;
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(specs).toHaveLength(1);
+    expect(specs[0].routing).toBeUndefined();
+    expect(specs[0].proxyOff).toBe("paper");
+    expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBeUndefined();
+  });
+
+  it("keeps the kind written down when a stop cancels the first start", async () => {
+    const serverId = await routedPaper();
+    const hosts = await import("@/lib/hosts");
+    vi.mocked(hosts.getLocalHost().containers.deploy).mockImplementationOnce(async (_ref, spec) => {
+      specs.push(spec as Spec);
+      containers.set("routed-1", { running: true, config: settings });
+      // A stop was asked for while the container came up.
+      await ServerModel.updateOne({ _id: serverId }, { $set: { status: "stopping" } });
+      return { containerId: "routed-1", status: "running" };
+    });
+
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow("cancelled");
+    expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBe("paper");
+  });
+
   it("refuses to start it on a host whose runner is too old to route", async () => {
     const serverId = await routedPaper();
     const sync = await import("@/lib/routing/routes-sync");

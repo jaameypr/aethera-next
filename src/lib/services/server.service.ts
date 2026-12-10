@@ -806,6 +806,34 @@ async function destroyContainer(server: IServer, containerId: string): Promise<v
 const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 
 /**
+ * What every start of a server reached by name does before its container is
+ * made (a start and a version update's start): a host whose runner is too old
+ * to route refuses it, the PROXY kind is settled (the container is made from
+ * it), and the kind the host is about to set up is written down first. A start
+ * that then fails or is cancelled has set it up all the same, and a later
+ * deploy without it turns it off (proxyOff). Returns the record as it is now;
+ * its `proxySetUp` is still the one before, which this deploy turns off.
+ */
+async function readyRoutedStart(server: IServer): Promise<IServer> {
+  if (!server.route) return server;
+  if ((await hostRouting(server.host ?? LOCAL_HOST_ID)) === "needs-update") {
+    throw new HttpError(409, ROUTING_NEEDS_UPDATE_TEXT, "ROUTING_NEEDS_UPDATE");
+  }
+  const ready = await prepareRoute(server);
+  const kind = ready.route?.proxy;
+  if (kind && kind !== "none" && ready.proxySetUp !== kind) {
+    await ServerModel.updateOne({ _id: ready._id }, { $set: { proxySetUp: kind } });
+  }
+  return ready;
+}
+
+/** What a successful deploy leaves of the PROXY kind: the kind set up, or none (turned off). */
+function proxySetUpAfterDeploy(server: IServer): { $set: Record<string, unknown>; $unset: Record<string, 1> } {
+  const kind = server.route?.proxy;
+  return kind && kind !== "none" ? { $set: { proxySetUp: kind }, $unset: {} } : { $set: {}, $unset: { proxySetUp: 1 } };
+}
+
+/**
  * Brings the server's container up and stores the result.
  * Expects the status to be "starting", claimed by the caller.
  */
@@ -822,14 +850,7 @@ async function _executeStartServer(
   await applyPropertiesBeforeStart(server);
 
   try {
-    if (server.route) {
-      // A host whose runner is too old to route cannot start it by name.
-      if ((await hostRouting(server.host ?? LOCAL_HOST_ID)) === "needs-update") {
-        throw new HttpError(409, ROUTING_NEEDS_UPDATE_TEXT, "ROUTING_NEEDS_UPDATE");
-      }
-    }
-    // The PROXY kind is settled before each start; the container is made from it.
-    server = await prepareRoute(server);
+    server = await readyRoutedStart(server);
     if (!containerId || !(await startExistingContainer(server, containerId))) {
       const result = await deployContainer(server);
       containerId = result.containerId;
@@ -858,8 +879,7 @@ async function _executeStartServer(
     throw err;
   }
 
-  const kind = server.route?.proxy;
-  const proxySetUp = kind && kind !== "none" ? kind : undefined;
+  const proxy = proxySetUpAfterDeploy(server);
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
@@ -870,9 +890,9 @@ async function _executeStartServer(
         // The settings this start was given, not the ones stored by now:
         // a change saved in the meantime still waits for a restart.
         runningRevision: server.configRevision ?? 0,
-        ...(proxySetUp ? { proxySetUp } : {}),
+        ...proxy.$set,
       },
-      ...(proxySetUp ? {} : { $unset: { proxySetUp: 1 } }),
+      ...(Object.keys(proxy.$unset).length ? { $unset: proxy.$unset } : {}),
     },
   );
   if (!stored) {
@@ -1177,14 +1197,18 @@ async function _executeVersionUpdateAndStart(
     fresh = await ServerModel.findById(serverId);
     if (!fresh) throw new Error("Server not found");
 
-    // 4) Deploy. A container kept from before the update is replaced.
+    // 4) Deploy. A container kept from before the update is replaced; one
+    //    reached by name is made ready as on every start (its PROXY mod
+    //    follows the new version).
     await applyPropertiesBeforeStart(fresh);
+    fresh = await readyRoutedStart(fresh);
     result = await deployContainer(fresh);
   } catch (err) {
     await fail(errorText(err, "deploy failed"));
     throw err;
   }
 
+  const proxy = proxySetUpAfterDeploy(fresh);
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
@@ -1193,7 +1217,9 @@ async function _executeVersionUpdateAndStart(
         containerId: result.containerId,
         containerStatus: result.status,
         runningRevision: fresh.configRevision ?? 0,
+        ...proxy.$set,
       },
+      ...(Object.keys(proxy.$unset).length ? { $unset: proxy.$unset } : {}),
     },
   );
   if (!stored) {
