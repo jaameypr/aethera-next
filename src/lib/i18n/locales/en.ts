@@ -498,6 +498,7 @@ export const en = {
           BACKUP_NOT_ON_HOST: "The backup is not on this host any more.",
           BACKUP_OUTSIDE: "Its file is not in the backup folder.",
           BACKUP_CHANGED: "The backup changed while it was copied.",
+          ROUTED_SERVER_MOVE: "Switch this server to its own port before you move it.",
         },
       },
     },
@@ -1087,6 +1088,7 @@ export const en = {
         EMPTY_RUNNING: "This host is being emptied already.",
         EMPTY_UNCONFIRMED:
           "An earlier run of this host waits for its confirmation. Confirm it under the host's row first.",
+        ROUTED_SERVER_MOVE: "Switch this server to its own port before you move it.",
       },
     },
     tabs: {

@@ -502,6 +502,7 @@ export const de = {
           BACKUP_NOT_ON_HOST: "Das Backup ist nicht mehr auf diesem Host.",
           BACKUP_OUTSIDE: "Seine Datei liegt nicht im Backup-Ordner.",
           BACKUP_CHANGED: "Das Backup hat sich beim Kopieren geändert.",
+          ROUTED_SERVER_MOVE: "Stelle diesen Server auf einen eigenen Port um, bevor du ihn umziehst.",
         },
       },
     },
@@ -1095,6 +1096,7 @@ export const de = {
         EMPTY_RUNNING: "Dieser Host wird bereits geleert.",
         EMPTY_UNCONFIRMED:
           "Ein früherer Lauf dieses Hosts wartet auf seine Bestätigung. Bestätige ihn zuerst unter der Zeile des Hosts.",
+        ROUTED_SERVER_MOVE: "Stelle diesen Server auf einen eigenen Port um, bevor du ihn umziehst.",
       },
     },
     tabs: {

@@ -37,7 +37,11 @@ function hostKey(host: string | null | undefined): string {
   return host || LOCAL_HOST_ID;
 }
 
-/** Whether no other server of the host has the name, and none on its way to the host takes it. */
+/**
+ * Whether no other server of the host has the name, and none on its way to the
+ * host takes it. It sees every server the host's wish takes (routes-sync
+ * wishFor: on the host, by its name), whatever its routeKey says.
+ */
 export async function isRouteNameFree(
   host: string | null | undefined,
   name: string,
@@ -49,6 +53,7 @@ export async function isRouteNameFree(
     ...(exceptServerId ? { _id: { $ne: exceptServerId } } : {}),
     $or: [
       { routeKey: routeKeyOf(key, name) },
+      { ...onHost(key), "route.name": name },
       // A server on its way here takes the name it was given for the move, or its own.
       { "move.to": key, "move.routeName": name },
       { "move.to": key, "move.routeName": null, "route.name": name },

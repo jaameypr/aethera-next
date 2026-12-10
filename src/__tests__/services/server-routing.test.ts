@@ -334,3 +334,67 @@ describe("serverAddress", () => {
     expect(address.serverAddress({ port: 25570 }, { address: null, playersDomain: null })).toBeNull();
   });
 });
+
+describe("a routed server and the move code (moves keep no route until they carry one)", () => {
+  it("refuses to move a routed server, also with another game port (ROUTED_SERVER_MOVE)", async () => {
+    const node = await makeNode();
+    const routed = await seed("lobby", { route: { name: "lobby" }, routeKey: "local:lobby", port: 25565 });
+    const moves = await import("@/lib/services/server-move.service");
+    const { ServerMoveModel } = await import("@/lib/db/models/server-move");
+
+    for (const port of [undefined, 30001]) {
+      const refused = await refusal(moves.beginMove(routed.id, node, actor, { port }));
+      expect(refused).toMatchObject({ statusCode: 409, code: "ROUTED_SERVER_MOVE" });
+      expect(refused.message).toBe("Switch this server to its own port before you move it.");
+    }
+    expect((await ServerModel.findById(routed.id).lean())?.move ?? null).toBeNull();
+    expect(await ServerMoveModel.countDocuments({})).toBe(0);
+  });
+
+  it("skips a routed server when its host is emptied, and says why", async () => {
+    const node = await makeNode();
+    const routed = await seed("lobby", { route: { name: "lobby" }, routeKey: "local:lobby", port: 25565 });
+    const empty = await import("@/lib/services/host-empty.service");
+    const { HostEmptyRunModel } = await import("@/lib/db/models/host-empty-run");
+
+    await empty.startHostEmptying("local", node, actor);
+    const run = (await HostEmptyRunModel.findOne({ from: "local" }).lean())!;
+    await empty.runDriven(run._id.toString());
+
+    const view = await empty.emptyRunView("local");
+    expect(view?.items).toEqual([
+      expect.objectContaining({ id: routed.id, state: "skipped", reasonCode: "ROUTED_SERVER_MOVE" }),
+    ]);
+    expect((await ServerModel.findById(routed.id).lean())?.move ?? null).toBeNull();
+  });
+
+  it("sees a server on the host by its name, whatever host its routeKey names (a record the move code switched)", async () => {
+    // The review's probe: the move switched the record's host but kept its routeKey.
+    const node = await makeNode();
+    await seed("beta", { projectKey: "beta", route: { name: "survival" }, routeKey: `${node}:survival`, port: 25565 });
+
+    expect(await routing.isRouteNameFree("local", "survival")).toBe(false);
+    const clash = await refusal(serverService.createServer("alpha", input("alpha", { route: { name: "survival" } }), actor));
+    expect(clash).toMatchObject({ statusCode: 409, code: "ROUTE_NAME_TAKEN" });
+    const plain = await seed("plain");
+    expect((await refusal(routing.setServerRouting(plain.id, { mode: "routed", name: "survival" }, actor))).code).toBe(
+      "ROUTE_NAME_TAKEN",
+    );
+  });
+
+  it("wishes neither of two servers that claim one name on a host, and logs it", async () => {
+    // Record order must never decide who has a hostname: alpha's came first, beta's (moved) second.
+    const node = await makeNode();
+    await seed("alpha", { projectKey: "alpha", route: { name: "survival" }, routeKey: "local:survival", port: 25565 });
+    await seed("beta", { projectKey: "beta", route: { name: "survival" }, routeKey: `${node}:survival`, port: 25565 });
+    await seed("other", { route: { name: "lobby" }, routeKey: "local:lobby", port: 25565 });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const wish = await sync.wishFor("local");
+
+    expect(wish.routes.map((r) => r.name)).toEqual(["lobby"]);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(String(error.mock.calls[0][0])).toContain("survival");
+    error.mockRestore();
+  });
+});

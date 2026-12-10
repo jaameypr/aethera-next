@@ -426,6 +426,13 @@ export const MOVE_PENDING = "MOVE_PENDING";
 export const MOVE_SAME_HOST = "MOVE_SAME_HOST";
 export const NOT_ENOUGH_DISK = "NOT_ENOUGH_DISK";
 export const MOVE_VERIFY_FAILED = "MOVE_VERIFY_FAILED";
+/** A server reached by name is not moved: a move does not carry its route yet. */
+export const ROUTED_SERVER_MOVE = "ROUTED_SERVER_MOVE";
+export const ROUTED_SERVER_MOVE_TEXT = "Switch this server to its own port before you move it.";
+
+function routedServerMove(): HttpError {
+  return new HttpError(409, ROUTED_SERVER_MOVE_TEXT, ROUTED_SERVER_MOVE);
+}
 
 /**
  * Checks what a move needs, marks the server and starts the move in the
@@ -447,6 +454,9 @@ export async function beginMove(
   assertGamePort(options.port);
   const server = await ServerModel.findById(serverId).lean<IServer>();
   if (!server) throw notFound("Server not found");
+  // The move would switch its record with its route and routeKey left as they
+  // were: its name would then be on two hosts' minds at once.
+  if (server.route) throw routedServerMove();
   // Its own port is no other port.
   const port = options.port !== undefined && options.port !== server.port ? options.port : undefined;
   if (port !== undefined && port === server.rconPort) {
@@ -502,6 +512,8 @@ export async function beginMove(
         _id: server._id,
         move: null,
         restoringSince: null,
+        // Switched to a name meanwhile: not moved either.
+        route: null,
         status: { $in: ["running", "stopped", "error"] },
         ...onHost(from),
       },

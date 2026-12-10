@@ -77,7 +77,13 @@ export async function hostRouting(hostId: string): Promise<"on" | "off" | "needs
   return routingOf(domain, node ? protocolOf(hostId, node) : ROUTING_PROTOCOL);
 }
 
-/** What the host's router is to do: its domain and a route for each routed server on it, by name. */
+/**
+ * What the host's router is to do: its domain and a route for each routed
+ * server on it, by name. A name two servers of the host claim is wished for
+ * neither (and logged): the order of the records never decides who has a
+ * hostname. The name checks (server-routing isRouteNameFree) see the same
+ * servers, so the panel makes no such pair itself.
+ */
 export async function wishFor(hostId: string): Promise<RoutingWish> {
   const domain = await playersDomainOf(hostId);
   if (!domain) return { domain: null, routes: [] };
@@ -85,7 +91,15 @@ export async function wishFor(hostId: string): Promise<RoutingWish> {
   const servers = await ServerModel.find({ ...onHost(hostId), "route.name": { $type: "string" } })
     .select("projectKey identifier route")
     .lean<Pick<IServer, "_id" | "projectKey" | "identifier" | "route">[]>();
+  const claims = new Map<string, number>();
+  for (const server of servers) claims.set(server.route!.name, (claims.get(server.route!.name) ?? 0) + 1);
+  for (const [name, count] of claims) {
+    if (count > 1) {
+      console.error(`[routing] ${count} servers of host ${hostId} claim the name "${name}": it is routed to none of them`);
+    }
+  }
   const routes = servers
+    .filter((server) => claims.get(server.route!.name) === 1)
     .map((server) => ({ name: server.route!.name, server: serverRef(server) }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return { domain, routes };

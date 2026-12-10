@@ -31,6 +31,8 @@ import {
   driveMove,
   failureOf,
   leftOn,
+  ROUTED_SERVER_MOVE,
+  ROUTED_SERVER_MOVE_TEXT,
   settleMoves,
 } from "@/lib/services/server-move.service";
 import { archiveToCopy, passArchive, sameArchive } from "@/lib/moves/pass-through";
@@ -41,7 +43,7 @@ import type { EmptyItemStateView, EmptyRunItemView, EmptyRunView, MoveHostView }
  * target, one after another (server-move.service does each move), and the
  * backups of deleted servers that lie on the host go with them. A server
  * that may not go there (its port is taken, its project may not use the
- * target) is skipped; one that fails stays on the source; neither stops the
+ * target, it is reached by name) is skipped; one that fails stays on the source; neither stops the
  * run. The run can be stopped between two servers. One confirmation at the
  * end removes what every move left on the host.
  *
@@ -285,7 +287,15 @@ function driveRun(runId: string): Promise<void> {
 }
 
 /** Refusals that skip a server (it is moved by hand), rather than fail it. */
-const SKIPPING = new Set(["PORT_IN_USE", "IDENTIFIER_TAKEN", "NODE_NOT_OPEN", "MOVE_PENDING", "SERVER_BUSY", "BACKUP_RUNNING"]);
+const SKIPPING = new Set([
+  "PORT_IN_USE",
+  "IDENTIFIER_TAKEN",
+  "NODE_NOT_OPEN",
+  "MOVE_PENDING",
+  "SERVER_BUSY",
+  "BACKUP_RUNNING",
+  ROUTED_SERVER_MOVE,
+]);
 /** Refusals of a move that the page tells by their code. */
 const REFUSALS = new Set([...SKIPPING, "HOST_UNREACHABLE"]);
 
@@ -305,6 +315,8 @@ async function moveServerItem(
       return outcome("skipped", "NODE_NOT_OPEN", "Its project may not use the target");
     }
   }
+  // Reached by name: a move does not carry its route yet (server-move.service).
+  if (server.route) return outcome("skipped", ROUTED_SERVER_MOVE, ROUTED_SERVER_MOVE_TEXT);
   if (!reachable(run.to)) return outcome("failed", "TARGET_UNREACHABLE", "The target cannot be reached");
   if (!reachable(run.from)) return outcome("failed", "SOURCE_UNREACHABLE", "This host cannot be reached");
   const ports = [server.port, server.rconPort].filter((p): p is number => typeof p === "number");
