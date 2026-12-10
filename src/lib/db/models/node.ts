@@ -67,6 +67,10 @@ export interface INode extends Document {
   hostname?: string;
   /** The address players connect to. Set by an admin; empty until then. */
   address?: string;
+  /** The domain players' hostnames are under on this node (`<name>.<domain>`); none: no routing. */
+  playersDomain?: string;
+  /** The domain was cleared: the router is turned off once the node can be told. */
+  routingOffPending?: boolean;
   /** The address the runner last connected from, as the panel saw it: offered for `address`. */
   seenAddress?: string;
   capacity?: NodeCapacity;
@@ -116,6 +120,8 @@ const NodeSchema = new Schema<INode>({
   hostname: { type: String, maxlength: 253 },
   address: { type: String, maxlength: 253 },
   seenAddress: { type: String, maxlength: 64 },
+  playersDomain: { type: String, maxlength: 189 },
+  routingOffPending: { type: Boolean },
   capacity: { type: Schema.Types.Mixed },
   capacityAt: { type: Date },
   allowedProjects: { type: [String], default: null },
@@ -133,6 +139,14 @@ const NodeSchema = new Schema<INode>({
 NodeSchema.index(
   { name: 1 },
   { unique: true, partialFilterExpression: { state: { $in: ["pending", "active"] } } },
+);
+// A players' domain belongs to one live node.
+NodeSchema.index(
+  { playersDomain: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { state: { $in: ["pending", "active"] }, playersDomain: { $type: "string" } },
+  },
 );
 // A key belongs to one node, ever.
 NodeSchema.index({ publicKey: 1 }, { unique: true, partialFilterExpression: { publicKey: { $type: "string" } } });

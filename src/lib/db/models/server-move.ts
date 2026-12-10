@@ -131,6 +131,10 @@ export interface IServerMove extends Document {
   port?: number;
   /** Its game port before the move (set with `port`). */
   previousPort?: number;
+  /** The route it gets on the target (its name there, taken or not). */
+  route?: { name: string } | null;
+  /** Its route before the move (set with `route`). */
+  previousRoute?: { name: string };
   wasRunning: boolean;
   /** The move stopped the server (so a failure starts it again on the source). */
   stoppedByMove: boolean;
@@ -212,6 +216,8 @@ const ServerMoveSchema = new Schema<IServerMove>(
     warnSeconds: { type: Number, default: 0 },
     port: { type: Number },
     previousPort: { type: Number },
+    route: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
+    previousRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     wasRunning: { type: Boolean, default: false },
     stoppedByMove: { type: Boolean, default: false },
     sourceFolder: { type: String },
