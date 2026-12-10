@@ -137,6 +137,24 @@ function publishesRouterPort(spec: ContainerSpec): boolean {
   return (spec.ports ?? []).some((port) => port.host === 25565 && (port.protocol ?? "tcp") === "tcp");
 }
 
+/** The port the game listens on in its container: SERVER_PORT, or 25565 when it is absent or no port. */
+function gamePortOf(spec: ContainerSpec): number {
+  const text = spec.env?.SERVER_PORT ?? "";
+  const port = /^[0-9]{1,5}$/.test(text) ? Number(text) : 0;
+  return port >= 1 && port <= 65535 ? port : 25565;
+}
+
+/**
+ * A routed server's game port published on TCP, whatever the host port: a
+ * way in past the router, where anyone could send a PROXY header that a
+ * Paper server trusts. RCON and UDP add-ons stay.
+ */
+function publishedGamePort(spec: ContainerSpec): number | null {
+  const game = gamePortOf(spec);
+  const published = (spec.ports ?? []).some((port) => port.container === game && (port.protocol ?? "tcp") === "tcp");
+  return published ? game : null;
+}
+
 export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRouting): HostContainers {
   const docker = () => deps.docker.getDockerClient();
   const orchestrator = () => deps.docker.getOrchestrator();
@@ -185,6 +203,10 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
       }
       if (routing && publishesRouterPort(spec) && (await routing.domain())) {
         throw new HostError("REFUSED", "Port 25565 is the router's on this host");
+      }
+      const game = spec.routing ? publishedGamePort(spec) : null;
+      if (game !== null) {
+        throw new HostError("REFUSED", `A routed server does not publish its game port (${game}/tcp): players reach it through the router`);
       }
       // Before anything makes the server's folder.
       await refuseNewServerFolder(deps, server);

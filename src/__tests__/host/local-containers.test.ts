@@ -893,6 +893,48 @@ describe("routed servers", () => {
     expect(orchestrator.deploy).toHaveBeenCalledTimes(2);
   });
 
+  it("refuses a routed server that publishes its own game port on TCP, on any host port", async () => {
+    const { host, orchestrator, storage } = setup({ routing: fakeRouting([]) });
+    const refused = (port: number) => ({
+      code: "REFUSED",
+      message: `A routed server does not publish its game port (${port}/tcp): players reach it through the router`,
+    });
+
+    // No SERVER_PORT: the game listens on 25565 in its container.
+    await expect(
+      host.containers.deploy(SERVER, { ...BASE, routing: { proxy: "paper" }, ports: [{ container: 25565, host: 30001 }] }),
+    ).rejects.toMatchObject(refused(25565));
+    await expect(
+      host.containers.deploy(SERVER, {
+        ...BASE,
+        env: { SERVER_PORT: "25570" },
+        routing: { proxy: "paper" },
+        ports: [{ container: 25575, host: 25575 }, { container: 25570, host: 25570, protocol: "tcp" }],
+      }),
+    ).rejects.toMatchObject(refused(25570));
+    // A SERVER_PORT that is no port: the game falls back to 25565.
+    await expect(
+      host.containers.deploy(SERVER, {
+        ...BASE,
+        env: { SERVER_PORT: "abc" },
+        routing: { proxy: "none" },
+        ports: [{ container: 25565, host: 30002 }],
+      }),
+    ).rejects.toMatchObject(refused(25565));
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+    expect(storage.ensureServerDir).not.toHaveBeenCalled();
+
+    // UDP on the game's port, another container port, and a server that is not routed stay possible.
+    await host.containers.deploy(SERVER, {
+      ...BASE,
+      env: { SERVER_PORT: "25570" },
+      routing: { proxy: "paper" },
+      ports: [{ container: 25570, host: 25570, protocol: "udp" }, { container: 25565, host: 30003 }],
+    });
+    await host.containers.deploy(SERVER, { ...BASE, ports: [{ container: 25565, host: 30001 }] });
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses a routed deploy while routing is off on the host", async () => {
     const calls: string[] = [];
     const { host, orchestrator, storage } = setup({ routing: fakeRouting(calls, null) });
