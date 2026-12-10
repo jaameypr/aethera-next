@@ -117,6 +117,23 @@ check_dir() {
   done
 }
 
+# Whether an IPv4 range a.b.c.d/n (digits checked before) is one line, each
+# part at most 255, and starts on its boundary, as the runner takes it.
+on_boundary() {
+  [ "$(printf '%s' "$1" | wc -l | tr -d ' ')" = 0 ] || return 1
+  range_addr=\${1%/*}
+  range_bits=\${1#*/}
+  range_rest=$range_addr
+  range_number=0
+  for range_i in 1 2 3 4; do
+    range_part=\${range_rest%%.*}
+    range_rest=\${range_rest#*.}
+    [ "$range_part" -le 255 ] || return 1
+    range_number=$((range_number * 256 + range_part))
+  done
+  [ $((range_number % (1 << (32 - range_bits)))) -eq 0 ]
+}
+
 # 0: yes; 1: no; 2: nobody to ask.
 ask_yes() {
   [ -n "$ASSUME_YES" ] && return 0
@@ -195,9 +212,9 @@ uninstall_runner() {
       fail "The runner does not say its data and backup directories: nothing is removed. Run --uninstall without --purge, and delete them by hand."
     check_dir "The data directory" "$DATA"
     check_dir "The backup directory" "$BACKUP"
-    question="Remove the runner, its key and the containers of $count servers, and DELETE $DATA and $BACKUP with every server's files and every backup in them?"
+    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks, and DELETE $DATA and $BACKUP with every server's files and every backup in them?"
   else
-    question="Remove the runner, its key and the containers of $count servers? The servers' files and the backups stay\${DATA:+ (in $DATA and $BACKUP)}."
+    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks? The servers' files and the backups stay\${DATA:+ (in $DATA and $BACKUP)}."
   fi
   set +e
   ask_yes "$question"
@@ -214,8 +231,14 @@ uninstall_runner() {
   for id in $SERVERS; do
     docker rm -f "$id" >/dev/null || fail "Could not remove the server container $id"
   done
-  # The hostname router, then its networks and the projects' ones it was on.
-  docker rm -f "$ROUTER_NAME" >/dev/null 2>&1 || true
+  # The hostname router, if it carries Aethera's label: a container of that
+  # name without it is someone else's and stays. Then the routing networks,
+  # each found by its label.
+  router=$(docker inspect --type container -f 'found {{index .Config.Labels "aethera.type"}}' "$ROUTER_NAME" 2>/dev/null || true)
+  case "$router" in
+    "found router") docker rm -f "$ROUTER_NAME" >/dev/null || fail "Could not remove the hostname router $ROUTER_NAME" ;;
+    found*) say "The container $ROUTER_NAME is not Aethera's router: it is left alone." ;;
+  esac
   for network in $(docker network ls --filter label=aethera.type=route-net --format '{{.Name}}') \\
     $(docker network ls --filter label=aethera.type=router-net --format '{{.Name}}'); do
     docker network rm "$network" >/dev/null || fail "Could not remove the routing network $network"
@@ -291,8 +314,9 @@ if [ -n "$ALLOWED_IMAGES" ]; then
 fi
 
 if [ -n "$ROUTING_SUBNET" ]; then
-  printf '%s' "$ROUTING_SUBNET" | grep -Eq '^[0-9]{1,3}(\\.[0-9]{1,3}){3}/(1[6-9]|2[0-2])$' ||
-    fail "--routing-subnet takes an IPv4 range from /16 to /22, such as 10.213.0.0/16: $ROUTING_SUBNET"
+  { printf '%s' "$ROUTING_SUBNET" | grep -Eq '^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}/(1[6-9]|2[0-2])$' &&
+    on_boundary "$ROUTING_SUBNET"; } ||
+    fail "--routing-subnet takes an IPv4 range from /16 to /22 that starts on its boundary, such as 10.213.0.0/16: $ROUTING_SUBNET"
 fi
 
 if [ -n "$CA_CERT" ]; then
