@@ -1955,6 +1955,8 @@ export const de = {
       SERVER_MOVE_MARKED_AGAIN:
         "{actor} hat den Ordner des Servers {server} auf {host} wieder für seinen Umzug markiert, die Rückkehr ging weiter",
       HOST_EMPTIED: "{actor} hat {from} nach {to} geleert: umgezogen {moved}, fehlgeschlagen {failed}, übersprungen {skipped}",
+      ROUTING_CHANGED: "{actor} hat die Spieler-Domain der Maschine des Panels geändert",
+      ROUTER_RESTARTED: "{actor} hat den Router von {host} neu gestartet",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
@@ -2046,6 +2048,8 @@ export const de = {
         SERVER_MOVE_SOURCE_DELETED: "Umzugskopie gelöscht",
         SERVER_MOVE_MARKED_AGAIN: "Umzugsordner wieder markiert",
         HOST_EMPTIED: "Host geleert",
+        ROUTING_CHANGED: "Spieler-Domain geändert",
+        ROUTER_RESTARTED: "Router neu gestartet",
       },
       nodesLog: "Nodes",
     },

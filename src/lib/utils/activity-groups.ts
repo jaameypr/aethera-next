@@ -58,6 +58,8 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "NODE_UPDATED",
       "NODE_REMOVED",
       "HOST_EMPTIED",
+      "ROUTING_CHANGED",
+      "ROUTER_RESTARTED",
       "PANEL_MOVE_PREPARED",
       "PANEL_MAINTENANCE_ENDED",
     ],

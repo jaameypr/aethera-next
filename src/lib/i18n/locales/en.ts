@@ -1944,6 +1944,8 @@ export const en = {
       SERVER_MOVE_MARKED_AGAIN:
         "{actor} marked the folder of server {server} on {host} for its move again, and going back went on",
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
+      ROUTING_CHANGED: "{actor} changed the players' domain of the panel's machine",
+      ROUTER_RESTARTED: "{actor} restarted the router of {host}",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "size not known",
@@ -2035,6 +2037,8 @@ export const en = {
         SERVER_MOVE_SOURCE_DELETED: "Move copy deleted",
         SERVER_MOVE_MARKED_AGAIN: "Move folder marked again",
         HOST_EMPTIED: "Host emptied",
+        ROUTING_CHANGED: "Players' domain changed",
+        ROUTER_RESTARTED: "Router restarted",
       },
       nodesLog: "Nodes",
     },

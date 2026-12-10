@@ -45,9 +45,9 @@ const CAP = (free: number, total: number, cores = 4) => ({
 });
 
 const HOSTS: HostChoice[] = [
-  { id: "local", name: null, online: true, address: null, capacity: CAP(8, 16, 8), capacityAt: null },
-  { id: "65f0000000000000000000a1", name: "berlin", online: true, address: "mc.example.com", capacity: CAP(2, 4, 2), capacityAt: null },
-  { id: "65f0000000000000000000a2", name: "paris", online: false, address: null, capacity: null, capacityAt: null },
+  { id: "local", name: null, online: true, address: null, capacity: CAP(8, 16, 8), capacityAt: null, playersDomain: null, routing: "off" },
+  { id: "65f0000000000000000000a1", name: "berlin", online: true, address: "mc.example.com", capacity: CAP(2, 4, 2), capacityAt: null, playersDomain: null, routing: "off" },
+  { id: "65f0000000000000000000a2", name: "paris", online: false, address: null, capacity: null, capacityAt: null, playersDomain: null, routing: "off" },
 ];
 
 afterEach(() => cleanup());

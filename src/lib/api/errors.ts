@@ -48,6 +48,18 @@ export class VersionUpdateAvailableError extends HttpError {
   }
 }
 
+/** A players' domain cannot be cleared while routed servers are on the host (or moving to it): how many. */
+export class RoutedServersError extends HttpError {
+  constructor(public readonly count: number) {
+    super(
+      409,
+      `${count} servers on this host are reached by name: switch them to their own ports first`,
+      "ROUTED_SERVERS",
+    );
+    this.name = "RoutedServersError";
+  }
+}
+
 export const INTERNAL_ERROR = "INTERNAL_ERROR";
 export const INTERNAL_ERROR_TEXT = "Internal error";
 
@@ -119,6 +131,7 @@ export function errorResponse(error: unknown) {
     body.current = error.current;
     body.latest = error.latest;
   }
+  if (error instanceof RoutedServersError) body.count = error.count;
   return Response.json(body, { status });
 }
 

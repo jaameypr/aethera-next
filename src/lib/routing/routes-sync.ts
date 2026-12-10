@@ -57,7 +57,7 @@ async function recordOf(hostId: string): Promise<{ domain: string | null; offPen
 }
 
 /** What the runner speaks: what it said at its session, else what the record kept; unknown: new enough. */
-function protocolOf(nodeId: string, node: NodeFacts | null): number {
+export function protocolOf(nodeId: string, node: NodeFacts | null): number {
   return runnerFactsOf(nodeId)?.protocol ?? node?.runnerProtocol ?? ROUTING_PROTOCOL;
 }
 
@@ -66,12 +66,15 @@ export async function playersDomainOf(hostId: string): Promise<string | null> {
   return (await recordOf(hostId)).domain;
 }
 
-/** needs-update: a node with a domain whose runner is too old to route. */
+/** needs-update: a host with a domain whose runner (protocol) is too old to route. */
+export function routingOf(domain: string | null, protocol: number): "on" | "off" | "needs-update" {
+  if (!domain) return "off";
+  return protocol < ROUTING_PROTOCOL ? "needs-update" : "on";
+}
+
 export async function hostRouting(hostId: string): Promise<"on" | "off" | "needs-update"> {
   const { domain, node } = await recordOf(hostId);
-  if (!domain) return "off";
-  if (node && protocolOf(hostId, node) < ROUTING_PROTOCOL) return "needs-update";
-  return "on";
+  return routingOf(domain, node ? protocolOf(hostId, node) : ROUTING_PROTOCOL);
 }
 
 /** What the host's router is to do: its domain and a route for each routed server on it, by name. */
@@ -145,4 +148,9 @@ export function lastRoutingState(hostId: string): { state: RoutingState; at: num
 export function forgetRoutes(hostId?: string): void {
   if (hostId) sent().wish.delete(hostId);
   else sent().wish.clear();
+}
+
+/** Keeps a state the host answered outside a wish (a status ask, a restart), for the pages. */
+export function rememberRoutingState(hostId: string, state: RoutingState): void {
+  sent().state.set(hostId, { state, at: Date.now() });
 }
