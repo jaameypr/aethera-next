@@ -376,9 +376,10 @@ describe("the routing orders", () => {
     const same = order("routing.status", {}, 500);
     const first = await h.handle(same);
     expect(first).toMatchObject({ ok: true, result: OFF });
-    // Answered again, not refused as an order already taken.
+    // Answered again, not refused as an order already taken: with the answer
+    // kept the first time (a small one), so the host was asked once.
     expect(await h.handle(same)).toEqual(first);
-    expect(status.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(status).toHaveBeenCalledTimes(1);
   });
 
   it("have the guard refuse a wish with a backend", async () => {
