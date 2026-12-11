@@ -11,7 +11,12 @@ import { NextRequest } from "next/server";
 vi.mock("@/lib/services/server-move.service", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/services/server-move.service")>();
   // A move that passed every check is not run here: its steps are move-server.test's.
-  return { ...real, beginMove: vi.fn(async () => ({ move: { _id: new mongoose.Types.ObjectId() }, done: Promise.resolve() })) };
+  return {
+    ...real,
+    beginMove: vi.fn(async () => ({ move: { _id: new mongoose.Types.ObjectId() }, done: Promise.resolve() })),
+    // What the route hands on, seen as it is handed on.
+    requestMove: vi.fn(real.requestMove),
+  };
 });
 
 let mongo: MongoMemoryServer;
@@ -95,6 +100,7 @@ beforeEach(async () => {
     await (model as unknown as mongoose.Model<unknown>).deleteMany({});
   }
   vi.mocked(moves.beginMove).mockClear();
+  vi.mocked(moves.requestMove).mockClear();
   owner = await userWith();
   admin = await userWith();
   manager = await userWith();
@@ -181,7 +187,54 @@ describe("moving a server", () => {
     expect((await post({ to: nodeId, warnSeconds: -1 })).status).toBe(400);
     expect((await post({ to: nodeId, port: 0 })).status).toBe(400);
     expect((await post({ to: nodeId, port: "25566" })).status).toBe(400);
+    expect((await post({ to: nodeId, route: { name: "-x" } })).status).toBe(400);
     expect(moves.beginMove).not.toHaveBeenCalled();
+  });
+
+  it("takes the name a server reached by name gets on the target, and refuses one that is no name", async () => {
+    const { POST } = await move();
+    const post = (body: unknown) =>
+      POST(req(`/api/servers/${serverId}/move`, "POST", owner.headers, body), ctx({ id: serverId }));
+    vi.mocked(moves.requestMove).mockResolvedValueOnce({ id: "m1" } as never);
+    expect((await post({ to: nodeId, route: { name: " Lobby " } })).status).toBe(202);
+    expect(vi.mocked(moves.requestMove).mock.calls[0]).toEqual([
+      serverId,
+      nodeId,
+      owner.id,
+      expect.objectContaining({ route: { name: " Lobby " } }),
+    ]);
+    for (const route of [{ name: "-x" }, { name: "" }, { name: 7 }, "lobby", null, [], { name: "a", extra: 1 }]) {
+      const res = await post({ to: nodeId, route });
+      expect(res.status).toBe(400);
+    }
+    expect((await (await post({ to: nodeId, route: { name: "a.b" } })).json()).code).toBe("ROUTE_NAME_INVALID");
+    expect(moves.beginMove).not.toHaveBeenCalled();
+  });
+
+  it("says, before a move, what players would type after it, to who may move the server", async () => {
+    const { GET } = await move();
+    await NodeModel.updateOne({ _id: nodeId }, { $set: { playersDomain: "berlin.example.com", address: "10.0.0.9" } });
+    await ServerModel.updateOne({ _id: serverId }, { $set: { route: { name: "lobby" }, routeKey: "local:lobby" } });
+    const ask = (who: { headers: Record<string, string> }, query: string) =>
+      GET(req(`/api/servers/${serverId}/move?${query}`, "GET", who.headers), ctx({ id: serverId }));
+
+    const res = await ask(owner, `to=${nodeId}`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      move: null,
+      preview: {
+        address: { before: null, after: "lobby.berlin.example.com" },
+        target: { routing: "on", nameTaken: false },
+      },
+    });
+    const named = await (await ask(admin, `to=${nodeId}&name=Hub`)).json();
+    expect(named.preview.address.after).toBe("hub.berlin.example.com");
+    expect((await ask(manager, `to=${nodeId}`)).status).toBe(403);
+    expect((await ask(owner, "to=../etc")).status).toBe(400);
+    expect((await ask(owner, `to=${nodeId}&name=-x`)).status).toBe(400);
+    expect((await ask(owner, `to=${nodeId}&port=x`)).status).toBe(400);
+    // Without a target: the move as before, for whoever may see the server.
+    expect(await (await ask(manager, "")).json()).toEqual({ move: null });
   });
 
   it("goes only onto a node open to the project, and only while it is online", async () => {

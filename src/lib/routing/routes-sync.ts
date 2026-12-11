@@ -78,6 +78,17 @@ export async function hostRouting(hostId: string): Promise<"on" | "off" | "needs
 }
 
 /**
+ * Whether the host takes the routing orders and the routing fields of a
+ * container spec (a PROXY switch turned off, `proxyOff`), with a domain or
+ * without: the panel's machine always, a node whose runner speaks
+ * ROUTING_PROTOCOL.
+ */
+export async function speaksRouting(hostId: string): Promise<boolean> {
+  if (hostId === LOCAL_HOST_ID) return true;
+  return protocolOf(hostId, await nodeOf(hostId)) >= ROUTING_PROTOCOL;
+}
+
+/**
  * What the host's router is to do: its domain and a route for each routed
  * server on it, by name. A name two servers of the host claim is wished for
  * neither (and logged): the order of the records never decides who has a

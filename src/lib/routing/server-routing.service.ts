@@ -4,13 +4,14 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
+import { ServerMoveModel } from "@/lib/db/models/server-move";
 import { HttpError, badRequest, notFound } from "@/lib/api/errors";
 import { LOCAL_HOST_ID, onHost } from "@/lib/hosts";
 import { CONTAINER_PREFIX_MC } from "@/host/container-spec";
 import { isRoutableServer, normaliseRouteName, ROUTER_PORT, ROUTES_MAX } from "@/host/rules/routing";
 import { assertPortsFree } from "@/lib/services/port-check.service";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
-import { withServerNamesLock } from "@/lib/services/server-folders.service";
+import { assertStillOn, withServerNamesLock } from "@/lib/services/server-folders.service";
 import { logAction } from "@/lib/services/project.service";
 import { hostRouting, playersDomainOf, syncRoutes } from "./routes-sync";
 import { serverAddress } from "./address";
@@ -39,9 +40,27 @@ function hostKey(host: string | null | undefined): string {
 }
 
 /**
+ * Moves under way that may bring a server's route back to a host it has left:
+ * a move from the host, which goes back there when it fails after the switch
+ * (its `previousRoute`), and a going back from the host, which an admin may
+ * give up, putting the server there again (its `targetRoute`). Until such a
+ * move ends, the host keeps that name, and a route's place, for the server.
+ */
+function mayBringBack(key: string, name?: string) {
+  const named = (field: string) => ({ [field]: name ?? { $type: "string" as const } });
+  return {
+    $or: [
+      { from: key, state: "moving", ...named("previousRoute.name") },
+      { to: key, state: "reverting", ...named("targetRoute.name") },
+    ],
+  };
+}
+
+/**
  * Whether no other server of the host has the name, and none on its way to the
  * host takes it. It sees every server the host's wish takes (routes-sync
- * wishFor: on the host, by its name), whatever its routeKey says.
+ * wishFor: on the host, by its name), whatever its routeKey says, and the
+ * names moves under way keep for their servers (mayBringBack).
  */
 export async function isRouteNameFree(
   host: string | null | undefined,
@@ -55,12 +74,74 @@ export async function isRouteNameFree(
     $or: [
       { routeKey: routeKeyOf(key, name) },
       { ...onHost(key), "route.name": name },
-      // A server on its way here takes the name it was given for the move, or its own.
+      // A server on its way here takes the name it was given for the move, or its
+      // own; one given a port of its own here (`move.port`) takes none.
       { "move.to": key, "move.routeName": name },
-      { "move.to": key, "move.routeName": null, "route.name": name },
+      { "move.to": key, "move.routeName": null, "move.port": null, "route.name": name },
     ],
   });
-  return !other;
+  if (other) return false;
+  const kept = await ServerMoveModel.exists({
+    ...(exceptServerId ? { serverId: { $ne: exceptServerId } } : {}),
+    ...mayBringBack(key, name),
+  });
+  return !kept;
+}
+
+/**
+ * The routes a host holds: its servers reached by name, those on their way to
+ * it with a name (by their mark, or by a move that gives them one there; not
+ * one given a port of its own there), and those away on a move that may bring
+ * theirs back (mayBringBack). Each server counts once.
+ */
+export async function routesHeld(host: string | null | undefined): Promise<number> {
+  await connectDB();
+  const key = hostKey(host);
+  const [servers, moves] = await Promise.all([
+    ServerModel.find({
+      $or: [
+        { ...onHost(key), "route.name": { $type: "string" } },
+        { "move.to": key, "move.port": null, "route.name": { $type: "string" } },
+        { "move.to": key, "move.routeName": { $type: "string" } },
+      ],
+    })
+      .select("_id")
+      .lean<{ _id: mongoose.Types.ObjectId }[]>(),
+    ServerMoveModel.find({
+      $or: [...mayBringBack(key).$or, { to: key, state: "moving", "route.name": { $type: "string" } }],
+    })
+      .select("serverId")
+      .lean<{ serverId: mongoose.Types.ObjectId }[]>(),
+  ]);
+  return new Set([...servers.map((s) => s._id.toString()), ...moves.map((m) => m.serverId.toString())]).size;
+}
+
+/**
+ * Whether a server comes to the host with 25565 as its own game port, or may
+ * come back to it with it: one on its way there (by its mark: the port given
+ * for the move, or its own), one away on a move that goes back to it if it
+ * fails, or on a going back an admin may give up (as mayBringBack, by port).
+ * The host keeps 25565 for it meanwhile, as it keeps a name: a router taking
+ * it would leave the server no port there.
+ */
+export async function routerPortHeld(host: string | null | undefined): Promise<boolean> {
+  await connectDB();
+  const key = hostKey(host);
+  const coming = await ServerModel.exists({
+    "move.to": key,
+    $or: [
+      { "move.port": ROUTER_PORT },
+      { "move.port": null, "move.routeName": null, port: ROUTER_PORT, "route.name": { $not: { $type: "string" } } },
+    ],
+  });
+  if (coming) return true;
+  const back = await ServerMoveModel.exists({
+    $or: [
+      { from: key, state: "moving", previousRoute: null, previousPort: ROUTER_PORT },
+      { to: key, state: "reverting", targetRoute: null, targetPort: ROUTER_PORT },
+    ],
+  });
+  return !!back;
 }
 
 /** Refuses (409, ROUTE_NAME_TAKEN) a name another server of the host has. */
@@ -74,16 +155,9 @@ export async function assertRouteNameFree(
   }
 }
 
-/** Refuses (409, ROUTES_FULL) one more routed server on a host that has ROUTES_MAX (servers moving in count). */
+/** Refuses (409, ROUTES_FULL) one more routed server on a host that holds ROUTES_MAX (routesHeld). */
 export async function assertRouteRoom(host: string | null | undefined): Promise<void> {
-  await connectDB();
-  const count = await ServerModel.countDocuments({
-    $or: [
-      { ...onHost(host), "route.name": { $type: "string" } },
-      { "move.to": hostKey(host), "route.name": { $type: "string" } },
-    ],
-  });
-  if (count >= ROUTES_MAX) {
+  if ((await routesHeld(host)) >= ROUTES_MAX) {
     throw new HttpError(409, `A host reaches at most ${ROUTES_MAX} servers by name`, ROUTES_FULL);
   }
 }
@@ -182,7 +256,7 @@ export interface RoutingResult {
 }
 
 /** The address players connect to a node by; null for the panel's machine and for a node without one. */
-async function addressOf(hostId: string): Promise<string | null> {
+export async function hostAddressOf(hostId: string): Promise<string | null> {
   if (hostId === LOCAL_HOST_ID || !mongoose.Types.ObjectId.isValid(hostId)) return null;
   const node = await NodeModel.findById(hostId).select("address").lean<{ address?: string }>();
   return node?.address ?? null;
@@ -191,7 +265,7 @@ async function addressOf(hostId: string): Promise<string | null> {
 async function resultOf(serverId: string): Promise<RoutingResult> {
   const server = await load(serverId);
   const key = hostKey(server.host);
-  const [domain, address] = await Promise.all([playersDomainOf(key), addressOf(key)]);
+  const [domain, address] = await Promise.all([playersDomainOf(key), hostAddressOf(key)]);
   return {
     route: server.route?.name ? { name: server.route.name } : null,
     port: server.port,
@@ -203,7 +277,8 @@ async function resultOf(serverId: string): Promise<RoutingResult> {
  * Switches a server between its own port and a name, or renames it.
  * Body `{ mode: "routed", name }` or `{ mode: "port", port }`. A switch needs
  * the server stopped; a rename works at any state and changes nothing the
- * container was built from.
+ * container was built from. Checked and written for the host the server is on
+ * under that host's lock: one a move took elsewhere meanwhile is refused.
  */
 export async function setServerRouting(serverId: string, body: unknown, actorId: string): Promise<RoutingResult> {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("Not a change");
@@ -219,12 +294,13 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
     changed = await withServerNamesLock(host, async (): Promise<Change | null> => {
       const server = await load(serverId);
       assertNotMoving(server);
+      assertStillOn(server, host);
       await assertHostRoutes(host);
       if (server.route?.name) {
         // A rename: the container keeps what it was built from.
         if (server.route.name === name) return null;
         await assertRouteNameFree(host, name, serverId);
-        const done = await updateOne(serverId, { move: null, "route.name": server.route.name }, {
+        const done = await updateOne(serverId, { move: null, "route.name": server.route.name, ...onHost(host) }, {
           $set: { "route.name": name, routeKey: routeKeyOf(host, name) },
         });
         if (!done) throw busy();
@@ -234,7 +310,7 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       assertRoutableContainer(server);
       await assertRouteNameFree(host, name, serverId);
       await assertRouteRoom(host);
-      const done = await updateOne(serverId, SWITCHABLE, {
+      const done = await updateOne(serverId, { ...SWITCHABLE, ...onHost(host) }, {
         $set: { route: { name }, routeKey: routeKeyOf(host, name), port: ROUTER_PORT },
         $inc: { configRevision: 1 },
       });
@@ -249,11 +325,12 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
     changed = await withServerNamesLock(host, async (): Promise<Change> => {
       const server = await load(serverId);
       assertNotMoving(server);
+      assertStillOn(server, host);
       if (!server.route?.name) throw badRequest("The server is reached by its own port already");
       if (!["stopped", "error"].includes(server.status) || server.restoringSince) throw busy();
       if (port === server.rconPort) throw badRequest("The game port and the RCON port must differ");
       await assertPortsFree({ ports: [port], host, exceptServerId: serverId, ignoreContainerId: server.containerId ?? undefined });
-      const done = await updateOne(serverId, SWITCHABLE, {
+      const done = await updateOne(serverId, { ...SWITCHABLE, ...onHost(host) }, {
         $set: { port },
         $unset: { route: 1, routeKey: 1 },
         $inc: { configRevision: 1 },
