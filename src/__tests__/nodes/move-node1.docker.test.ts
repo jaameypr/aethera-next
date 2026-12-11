@@ -19,12 +19,12 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 //   npx tsx src/__tests__/nodes/harness/cli.ts image   (after a change to the runner)
 //   NODES_TEST_NODE1=1 npx vitest run src/__tests__/nodes/move-node1.docker.test.ts
 //
-// A routed server's move is the last case: this machine routes under
-// local.test and node1 under node1.test, a routed stand-in (the fixture in
-// ../host/fixtures/stand-in-server) moves to node1 and answers there as
-// <name>.node1.test, and back as <name>.local.test. It needs this machine's
-// Docker to run the panel's router (aethera-router) and the stand-in
-// (nodes-test-mc:routed, built here); node1 needs Docker Hub for the router.
+// A routed server's move is the last case: node1 routes under node1.test and
+// this machine never routes (it has no players' domain, and no aethera-router
+// is made here at any point). A routed stand-in (the fixture in
+// ../host/fixtures/stand-in-server) answers on node1 as <name>.node1.test,
+// moves here with a port of its own, is out of node1's routes and published on
+// that port here, and going back gives it its name on node1 again.
 //
 // Not here: a running server moved and started on its target. The harness
 // has one node, and this machine's Docker is not the test's to start a
@@ -51,7 +51,7 @@ const OWNER = new mongoose.Types.ObjectId().toString();
 const PROJECT = "proj";
 const DATA = "/home/.aethera/run";
 const STAND_IN_DIR = path.resolve(__dirname, "../host/fixtures/stand-in-server");
-const LOCAL_DOMAIN = "local.test";
+const LOCAL_PORT = 25580;
 const NODE1_DOMAIN = "node1.test";
 const ROUTING_SUBNET = "10.213.0.0/16";
 const BACKUPS = "/home/.aethera/backup";
@@ -303,8 +303,8 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
     expect(await exists(path.join(process.env.AETHERA_DATA_DIR!, `.aethera-left-${move._id}`))).toBe(false);
     expect(await exists(backup.path)).toBe(false);
   }, 20 * 60_000);
-  it("moves a routed server to node1, which answers there by name and no longer here, and back", async () => {
-    // The stand-in that answers with its name, on both machines.
+  it("moves a routed server to this machine, which never routes, as an own port, and back to its name", async () => {
+    // The stand-in that answers with its name, on node1 (and here, for its own port).
     exec(NODE1.name, "rm -rf /harness/stand-in");
     const copied = docker(["cp", STAND_IN_DIR, `${NODE1.name}:/harness/stand-in`]);
     if (copied.status !== 0) throw new Error(`copy the stand-in: ${copied.out}`);
@@ -313,11 +313,13 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
     });
     expect(builtThere.out).toContain("built");
     expect(docker(["build", "-q", "-t", "nodes-test-mc:routed", STAND_IN_DIR], { timeoutMs: 300_000 }).status).toBe(0);
+    // This machine never routes: no domain here, and no router container at any point.
+    const noRouterHere = () => expect(docker(["ps", "-aq", "--filter", "name=aethera-router"]).out.trim()).toBe("");
+    noRouterHere();
 
-    // Both machines route: this one under local.test, node1 under node1.test.
+    // node1 routes under node1.test.
     const routing = await import("@/lib/routing/routing.service");
     const sync = await import("@/lib/routing/routes-sync");
-    await routing.setPlayersDomain("local", LOCAL_DOMAIN, OWNER);
     await routing.setPlayersDomain(nodeId, NODE1_DOMAIN, OWNER);
 
     const name = "routed-mover";
@@ -332,12 +334,13 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
         port: 25565,
         memory: 512,
         env: { SERVER_PORT: "25565", STAND_IN_NAME: name },
+        host: nodeId,
         route: { name },
       } as Parameters<typeof servers.createServer>[1],
       OWNER,
     );
     serverId = made._id.toString();
-    const routedOn = (hostId: string) => sync.lastRoutingState(hostId)?.state.routes.some((r) => r.name === name) ?? false;
+    const routedOnNode1 = () => sync.lastRoutingState(nodeId)?.state.routes.some((r) => r.name === name) ?? false;
     const answers = async () => {
       const out = (
         await execAsync(
@@ -349,35 +352,38 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
       return out.startsWith("{") ? (JSON.parse(out) as { name: string }).name : null;
     };
 
-    // The server starts here, as <name>.local.test.
-    await servers.startServer(serverId, OWNER);
-    await until("the server runs here", async () => (await stored()).status === "running", 120_000);
-    expect(routedOn("local")).toBe(true);
-    await servers.stopServer(serverId, OWNER);
-
-    // The move keeps its name and gives it node1's domain.
-    const preview = await moves.movePreview(serverId, nodeId, OWNER, {});
-    expect(preview.address.after).toBe(`${name}.${NODE1_DOMAIN}`);
-    expect(preview.address.before).toBe(`${name}.${LOCAL_DOMAIN}`);
-    expect(preview.target).toEqual({ routing: "on", nameTaken: false });
-    await moves.requestMove(serverId, nodeId, OWNER);
-    expect((await moveEnded()).state).toBe("moved");
-    expect((await stored()).route).toMatchObject({ name });
-    expect(routedOn("local")).toBe(false);
-
+    // It starts on node1 and answers as <name>.node1.test.
     await servers.startServer(serverId, OWNER);
     await until("it answers on node1 by name", async () => (await answers()) === name, 120_000);
+    expect(routedOnNode1()).toBe(true);
     await servers.stopServer(serverId, OWNER);
-    await moves.confirmMove(serverId, OWNER);
-    expect((await moveEnded()).state).toBe("confirmed");
 
-    // Back: it is <name>.local.test again, and node1 does not route it.
-    await moves.requestMove(serverId, "local", OWNER);
+    // This machine has no domain: the move needs a port, and the preview says so.
+    const preview = await moves.movePreview(serverId, "local", OWNER, {});
+    expect(preview.target.routing).toBe("off");
+    await expect(moves.requestMove(serverId, "local", OWNER)).rejects.toMatchObject({ code: "PORT_NEEDED" });
+    await moves.requestMove(serverId, "local", OWNER, { port: LOCAL_PORT });
     expect((await moveEnded()).state).toBe("moved");
+    expect((await stored()).route ?? null).toBeNull();
+    expect((await stored()).port).toBe(LOCAL_PORT);
+    expect(routedOnNode1()).toBe(false);
+
+    // Here it answers on its own port.
+    await servers.startServer(serverId, OWNER);
+    await until("the server runs here", async () => (await stored()).status === "running", 120_000);
+    const published = docker(["ps", "--filter", "label=aethera.type", "--format", "{{.Names}} {{.Ports}}"]).out;
+    expect(published).toContain(`:${LOCAL_PORT}->`);
+    await servers.stopServer(serverId, OWNER);
+    noRouterHere();
+
+    // Back: its name on node1 again.
+    await moves.revertMove(serverId, OWNER, { understood: true });
+    expect((await moveEnded()).state).toBe("reverted");
     expect((await stored()).route).toMatchObject({ name });
-    expect(routedOn(nodeId)).toBe(false);
-    expect(routedOn("local")).toBe(true);
-    await moves.confirmMove(serverId, OWNER);
-    expect((await moveEnded()).state).toBe("confirmed");
+    await servers.startServer(serverId, OWNER);
+    await until("it answers on node1 by name again", async () => (await answers()) === name, 120_000);
+    expect(routedOnNode1()).toBe(true);
+    await servers.stopServer(serverId, OWNER);
+    noRouterHere();
   }, 30 * 60_000);
 });
