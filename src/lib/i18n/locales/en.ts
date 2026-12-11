@@ -1141,7 +1141,7 @@ export const en = {
         MOVE_PENDING: "An earlier move of this server waits for its confirmation or cleanup.",
         NODE_NOT_OPEN: "This project may not use that host.",
         HOST_UNREACHABLE: "A host of the move cannot be reached.",
-        PORT_IN_USE: "The server's port is taken on the target host.",
+        PORT_IN_USE: "The server's port is taken on the host it would go to.",
         IDENTIFIER_TAKEN: "A server with the same folder name is on the target host.",
         NOT_ENOUGH_DISK: "The target host does not have enough free disk.",
         MOVE_SAME_HOST: "The server is on that host already.",

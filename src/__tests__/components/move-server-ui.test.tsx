@@ -253,7 +253,7 @@ describe("Move to…", () => {
 
     const port = screen.getByLabelText("Port on the target") as HTMLInputElement;
     await waitFor(() => expect(screen.getByText("Port 25565 is already used by another server")).toBeTruthy());
-    expect(toast.error).toHaveBeenCalledWith("The server's port is taken on the target host.", {
+    expect(toast.error).toHaveBeenCalledWith("The server's port is taken on the host it would go to.", {
       description: "Port 25565 is already used by another server",
     });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -295,7 +295,7 @@ describe("Move to…", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move to berlin…" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Move server" }));
     await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith("The server's port is taken on the target host.", {
+      expect(toast.error).toHaveBeenCalledWith("The server's port is taken on the host it would go to.", {
         description: "Port 25565 is in use on berlin",
       }),
     );

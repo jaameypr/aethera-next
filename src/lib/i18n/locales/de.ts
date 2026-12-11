@@ -1149,7 +1149,7 @@ export const de = {
         MOVE_PENDING: "Ein früherer Umzug dieses Servers wartet auf seine Bestätigung oder das Aufräumen.",
         NODE_NOT_OPEN: "Dieses Projekt darf diesen Host nicht nutzen.",
         HOST_UNREACHABLE: "Ein Host des Umzugs ist nicht erreichbar.",
-        PORT_IN_USE: "Der Port des Servers ist auf dem Ziel-Host belegt.",
+        PORT_IN_USE: "Der Port des Servers ist auf dem Host belegt, auf den er käme.",
         IDENTIFIER_TAKEN: "Auf dem Ziel-Host gibt es schon einen Server mit demselben Ordnernamen.",
         NOT_ENOUGH_DISK: "Auf dem Ziel-Host ist nicht genug Speicherplatz frei.",
         MOVE_SAME_HOST: "Der Server ist bereits auf diesem Host.",
