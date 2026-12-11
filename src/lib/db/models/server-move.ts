@@ -1,4 +1,5 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
+import type { ProxyKind } from "./server";
 
 /**
  * A server's move from one host to another (design 6.7), and the record the
@@ -140,6 +141,12 @@ export interface IServerMove extends Document {
   /** Its route before the move, when it was reached by name: what going back or returning puts back. */
   previousRoute?: { name: string };
   /**
+   * The PROXY kind the source's folder may have set up before the move (the
+   * server's `proxySetUp` then): owed again once going back or returning puts
+   * the server on that folder, whatever a deploy on the target turned off there.
+   */
+  previousProxySetUp?: ProxyKind;
+  /**
    * What the server had on the target when going back began (its name there,
    * or none, and its game port): what giving the going back up puts back. The
    * target keeps that name for it meanwhile.
@@ -229,6 +236,7 @@ const ServerMoveSchema = new Schema<IServerMove>(
     previousPort: { type: Number },
     route: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     previousRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
+    previousProxySetUp: { type: String, enum: ["paper", "fabric", "neoforge"] },
     targetRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     targetPort: { type: Number },
     wasRunning: { type: Boolean, default: false },

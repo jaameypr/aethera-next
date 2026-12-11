@@ -363,17 +363,27 @@ function onTarget(move: IServerMove, current: Pick<IServer, "route"> | null): Re
  * What the server's record gets back on the source (going back, or returning
  * after a failure): what the move says it had there. Its route there
  * (`previousRoute`) under the source's routeKey, or its port then and no
- * route: a name it took on the target since never goes with it.
+ * route: a name it took on the target since never goes with it. The PROXY
+ * switch the source's folder may have on (`previousProxySetUp`) is owed again,
+ * though a deploy on the target turned off the target's and cleared the
+ * record's: the next deploy there without it turns it off (a redundant turning
+ * off is harmless).
  */
-function onSource(move: IServerMove, current: Pick<IServer, "route"> | null): RecordChange {
+function onSource(move: IServerMove, current: Pick<IServer, "route" | "proxySetUp"> | null): RecordChange {
+  const proxy = move.previousProxySetUp && !current?.proxySetUp ? { proxySetUp: move.previousProxySetUp } : {};
   if (move.previousRoute) {
     const name = move.previousRoute.name;
     return {
-      set: { ...routeNamed(current, name), routeKey: routeKeyOf(move.from, name), port: move.previousPort ?? ROUTER_PORT },
+      set: {
+        ...routeNamed(current, name),
+        routeKey: routeKeyOf(move.from, name),
+        port: move.previousPort ?? ROUTER_PORT,
+        ...proxy,
+      },
       unset: {},
     };
   }
-  return { set: move.previousPort ? { port: move.previousPort } : {}, unset: { route: 1, routeKey: 1 } };
+  return { set: { ...(move.previousPort ? { port: move.previousPort } : {}), ...proxy }, unset: { route: 1, routeKey: 1 } };
 }
 
 /**
@@ -643,6 +653,7 @@ export async function beginMove(
       // What it had, for going back; what it gets.
       previousPort: server.port,
       ...(routed ? { previousRoute: { name: routed } } : {}),
+      ...(server.proxySetUp ? { previousProxySetUp: server.proxySetUp } : {}),
       ...(plan.port !== undefined ? { port: plan.port } : {}),
       ...(plan.route ? { route: plan.route } : {}),
       state: "moving",
@@ -1573,7 +1584,7 @@ async function finishReturn(move: IServerMove): Promise<void> {
 
   // The record back: the server, with its route or port there, then each
   // archive. The source kept its name for it meanwhile (server-routing).
-  const current = await ServerModel.findById(move.serverId).select("route").lean<IServer>();
+  const current = await ServerModel.findById(move.serverId).select("route proxySetUp").lean<IServer>();
   const back = onSource(move, current);
   await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.to) }, move.from, move, {
     set: { status: "stopped", ...back.set },
@@ -1697,8 +1708,9 @@ export async function revertMove(serverId: string, userId: string, body: unknown
   const name = move.previousRoute?.name;
   if (!name && move.previousPort === undefined && server.route) throw routedServerMove();
   const back = name ? undefined : (move.previousPort ?? server.port);
-  // A PROXY switch set on the target is turned off by its first deploy on the source.
-  if (server.proxySetUp && !(await speaksRouting(move.from))) throw routingNeedsUpdate();
+  // A PROXY switch set on the target, or still on in the source's folder (which
+  // a deploy on the target did not touch), is turned off by its first deploy on the source.
+  if ((server.proxySetUp ?? move.previousProxySetUp) && !(await speaksRouting(move.from))) throw routingNeedsUpdate();
   const now = server.route?.name;
   await withServerNamesLock(move.from, async () => {
     // What it had there may have been given to another server since the move,
@@ -1777,7 +1789,7 @@ async function revertStep(move: IServerMove): Promise<void> {
     }
     case "revertSwitching": {
       // What the move says it had on the source; the target's route stays there.
-      const current = await ServerModel.findById(move.serverId).select("route").lean<IServer>();
+      const current = await ServerModel.findById(move.serverId).select("route proxySetUp").lean<IServer>();
       const back = onSource(move, current);
       await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.to) }, move.from, move, {
         set: back.set,

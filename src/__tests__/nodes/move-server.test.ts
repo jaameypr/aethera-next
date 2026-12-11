@@ -2904,6 +2904,88 @@ describe("a server reached by name", () => {
     expect(server.proxySetUp).toBeUndefined();
   }, 60_000);
 
+  it("owes the source's PROXY switch again after going back, for a later start on its own port (I1)", async () => {
+    const servers = await import("@/lib/services/server.service");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    // Started once by name as Paper: node-a's folder has its PROXY switch on.
+    const { id } = await serverByName(a, "lobby", { running: true, serverType: "paper" });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ route: { proxy: "paper" }, proxySetUp: "paper" });
+
+    // On node-b, which has no domain, on a port of its own: its first deploy turns the switch off there.
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27300 });
+    expect((await finished(id)).state).toBe("moved");
+    const onB = (await ServerModel.findById(id).lean())!;
+    expect(b.fake.containers.get(onB.containerId!)?.spec.proxyOff).toBe("paper");
+    expect(onB.proxySetUp).toBeUndefined();
+    await servers.stopServer(id, OWNER);
+
+    // Going back puts it on node-a's folder, whose switch is still on.
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({
+      host: a.nodeId,
+      route: { name: "lobby" },
+      status: "stopped",
+      proxySetUp: "paper",
+    });
+
+    // Switched to its own port there and started: the deploy turns the switch off.
+    await serverRouting.setServerRouting(id, { mode: "port", port: 27301 }, OWNER);
+    await servers.startServer(id, OWNER);
+    const own = (await ServerModel.findById(id).lean())!;
+    const container = a.fake.containers.get(own.containerId!)!;
+    expect(container.ports).toContain(27301);
+    expect(container.spec.routing).toBeUndefined();
+    expect(container.spec.proxyOff).toBe("paper");
+    expect(own.proxySetUp).toBeUndefined();
+  }, 60_000);
+
+  it("owes the source's PROXY switch again when going back starts it there on its own port (I1)", async () => {
+    const servers = await import("@/lib/services/server.service");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    const { id } = await serverByName(a, "lobby", { running: true, serverType: "paper" });
+    await servers.stopServer(id, OWNER);
+    // On its own port since, not started: it still owes node-a's folder the switch's turning off.
+    await serverRouting.setServerRouting(id, { mode: "port", port: 27310 }, OWNER);
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ port: 27310, proxySetUp: "paper" });
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await servers.startServer(id, OWNER);
+    const onB = (await ServerModel.findById(id).lean())!;
+    expect(b.fake.containers.get(onB.containerId!)?.spec.proxyOff).toBe("paper");
+    expect(onB.proxySetUp).toBeUndefined();
+
+    // Going back starts it on node-a's folder, whose switch is still on: a runner there that cannot turn it off is refused.
+    const facts = runnerSupport.runnerFactsOf(a.nodeId)!;
+    a.away = true;
+    try {
+      runnerSupport.noteRunner(a.nodeId, { ...facts, protocol: 2 });
+      await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({
+        statusCode: 409,
+        code: "ROUTING_NEEDS_UPDATE",
+      });
+    } finally {
+      runnerSupport.noteRunner(a.nodeId, facts);
+      a.away = false;
+    }
+    expect((await moveOf(id))?.state).toBe("moved");
+
+    // Going back while it runs starts it on node-a, over that folder.
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back).toMatchObject({ host: a.nodeId, port: 27310, status: "running" });
+    const container = a.fake.containers.get(back.containerId!)!;
+    expect(container.ports).toContain(27310);
+    expect(container.spec.proxyOff).toBe("paper");
+    expect(back.proxySetUp).toBeUndefined();
+  }, 60_000);
+
   it("shows the new address in the move view before the move", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
