@@ -1,0 +1,168 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
+import { useLocale } from "@/context/locale-context";
+import { checkRouteNameAction } from "@/app/(app)/actions/servers";
+import type { HostChoice } from "@/components/hosts/host-picker";
+import { normaliseRouteName, routeHostname } from "@/host/rules/routing";
+
+export type ConnectionMode = "name" | "port";
+
+/** What the user chose, or null for the default: by name wherever the host can route it. */
+export type ConnectionChoiceState = ConnectionMode | null;
+
+/** Whether a server made here may be reached by name: not a blueprint's, on a host that routes. */
+export function canRouteByName(host: HostChoice | undefined, blueprint: boolean): boolean {
+  return !blueprint && host?.routing === "on" && !!host.playersDomain;
+}
+
+/** How players will connect: by name when chosen or by default and possible, else an own port. */
+export function connectionMode(
+  host: HostChoice | undefined,
+  blueprint: boolean,
+  chosen: ConnectionChoiceState,
+): ConnectionMode {
+  return canRouteByName(host, blueprint) && chosen !== "port" ? "name" : "port";
+}
+
+/** The address a routed server gets on the host, or null where it cannot be routed. */
+export function routedAddress(host: HostChoice | undefined, name: string): string | null {
+  const label = normaliseRouteName(name);
+  return label && host?.playersDomain ? routeHostname(label, host.playersDomain) : null;
+}
+
+type NameStatus = "idle" | "checking" | "free" | "taken" | "invalid";
+
+/**
+ * "How players connect": by name (an address under the host's players' domain,
+ * with the name checked while typing) or an own port. The wizard keeps the
+ * choice and the name; it shows its port field when `mode` is "port".
+ */
+export function ConnectionChoice({
+  projectKey,
+  host,
+  blueprint,
+  mode,
+  onModeChange,
+  name,
+  onNameChange,
+}: {
+  projectKey: string;
+  host: HostChoice | undefined;
+  /** A blueprint's server is made by claiming it: it gets its own port. */
+  blueprint: boolean;
+  mode: ConnectionMode;
+  onModeChange: (mode: ConnectionMode) => void;
+  name: string;
+  onNameChange: (name: string) => void;
+}) {
+  const { t } = useLocale();
+  const [status, setStatus] = useState<NameStatus>("idle");
+  const hostId = host?.id;
+  const byName = mode === "name";
+
+  // The name is checked on the host 500 ms after the last key, as the port is.
+  useEffect(() => {
+    if (!byName || !hostId) {
+      setStatus("idle");
+      return;
+    }
+    if (normaliseRouteName(name) === null) {
+      setStatus("invalid");
+      return;
+    }
+    let current = true;
+    setStatus("checking");
+    const timer = setTimeout(() => {
+      checkRouteNameAction({ projectKey, name, host: hostId })
+        .then((free) => current && setStatus(free ? "free" : "taken"))
+        .catch(() => current && setStatus("idle"));
+    }, 500);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [byName, hostId, name, projectKey]);
+
+  if (blueprint || !host) return null;
+
+  if (!canRouteByName(host, false)) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        {t(host.routing === "needs-update" ? "servers.wizard.routing.needsUpdate" : "servers.wizard.routing.noDomain")}
+      </p>
+    );
+  }
+
+  const options: { value: ConnectionMode; label: string; hint: string }[] = [
+    {
+      value: "name",
+      label: t("servers.wizard.routing.byName"),
+      hint: t("servers.wizard.routing.byNameHint", { example: `survival.${host.playersDomain}` }),
+    },
+    {
+      value: "port",
+      label: t("servers.wizard.routing.ownPort"),
+      hint: t("servers.wizard.routing.ownPortHint"),
+    },
+  ];
+  const address = routedAddress(host, name);
+
+  return (
+    <div className="space-y-3">
+      <Label>{t("servers.wizard.routing.title")}</Label>
+      <div role="radiogroup" aria-label={t("servers.wizard.routing.title")} className="grid gap-2 sm:grid-cols-2">
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={mode === option.value}
+            onClick={() => onModeChange(option.value)}
+            className={cn(
+              "rounded-lg border p-3 text-left transition-colors",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              mode === option.value ? "border-brand bg-brand-muted" : "border-border hover:bg-muted/40",
+            )}
+          >
+            <span className="block text-sm font-medium">{option.label}</span>
+            <span className="block text-xs text-muted-foreground">{option.hint}</span>
+          </button>
+        ))}
+      </div>
+
+      {byName && (
+        <div className="space-y-1.5">
+          <Label htmlFor="w-route-name">{t("servers.wizard.routing.nameLabel")}</Label>
+          <div className="relative">
+            <Input
+              id="w-route-name"
+              value={name}
+              onChange={(e) => onNameChange(e.target.value)}
+              className={cn(
+                "pr-8 font-mono transition-colors",
+                status === "free" && "border-brand",
+                (status === "taken" || status === "invalid") && "border-destructive",
+              )}
+            />
+            {status === "checking" && (
+              <Loader2 className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
+            )}
+            {status === "free" && <CheckCircle2 className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-brand" />}
+            {(status === "taken" || status === "invalid") && (
+              <AlertCircle className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-destructive" />
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">{t("servers.wizard.routing.nameHint")}</p>
+          {address && <p className="text-xs font-mono">{t("servers.hosts.address", { address })}</p>}
+          {status === "taken" && <p className="text-xs text-destructive">{t("servers.wizard.routing.taken")}</p>}
+          {status === "invalid" && <p className="text-xs text-destructive">{t("servers.wizard.routing.invalid")}</p>}
+        </div>
+      )}
+    </div>
+  );
+}

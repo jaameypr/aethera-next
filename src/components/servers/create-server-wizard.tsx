@@ -75,6 +75,14 @@ import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/uti
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
 import { HostPicker, LOCAL_HOST, useProjectHosts, type HostChoice } from "@/components/hosts/host-picker";
+import {
+  ConnectionChoice,
+  connectionMode,
+  routedAddress,
+  type ConnectionChoiceState,
+} from "@/components/servers/connection-choice";
+import { defaultRouteName } from "@/lib/routing/names";
+import { normaliseRouteName } from "@/host/rules/routing";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -129,6 +137,10 @@ interface WizardState {
   memory: number;
   cpus: number | null;
   port: number;
+  /** How players connect: null until chosen (by name where the host routes). */
+  routeMode: ConnectionChoiceState;
+  /** The name in the address; null until typed (the identifier, made a label). */
+  routeName: string | null;
   portStatus: "idle" | "checking" | "available" | "taken";
   maxRam: number;
   maxCpus: number | null;
@@ -192,6 +204,8 @@ const INITIAL_STATE: WizardState = {
   memory: 2048,
   cpus: null,
   port: 25565,
+  routeMode: null,
+  routeName: null,
   portStatus: "idle",
   maxRam: 8192,
   maxCpus: null,
@@ -713,13 +727,20 @@ function StepResources({
   state,
   dispatch,
   hosts,
+  projectKey,
+  blueprint,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
   /** The hosts open to the project; the choice is shown when there is more than one. */
   hosts: HostChoice[] | null;
+  projectKey: string;
+  /** A blueprint's server gets its own port. */
+  blueprint: boolean;
 }) {
   const { t } = useLocale();
+  const chosenHost = hosts?.find((h) => h.id === state.host);
+  const connection = connectionMode(chosenHost, blueprint, state.routeMode);
   const memoryLabel =
     state.memory >= 1024
       ? `${(state.memory / 1024).toFixed(1)} GB`
@@ -787,6 +808,17 @@ function StepResources({
         )}
       </div>
 
+      <ConnectionChoice
+        projectKey={projectKey}
+        host={chosenHost}
+        blueprint={blueprint}
+        mode={connection}
+        onModeChange={(mode) => dispatch({ type: "SET_FIELD", field: "routeMode", value: mode })}
+        name={state.routeName ?? defaultRouteName(state.identifier)}
+        onNameChange={(name) => dispatch({ type: "SET_FIELD", field: "routeName", value: name })}
+      />
+
+      {connection === "port" && (
       <div className="space-y-1.5">
         <Label htmlFor="w-port">Port</Label>
         <div className="relative">
@@ -847,6 +879,7 @@ function StepResources({
           <p className="text-xs text-destructive">{state.errors.port}</p>
         )}
       </div>
+      )}
     </div>
   );
 }
@@ -1020,7 +1053,7 @@ function StepEinstellungen({
   );
 }
 
-function StepConfirmation({ state, hostLabel }: { state: WizardState; hostLabel?: string }) {
+function StepConfirmation({ state, hostLabel, address }: { state: WizardState; hostLabel?: string; address: string | null }) {
   const { t } = useLocale();
   const memoryLabel =
     state.memory >= 1024
@@ -1061,7 +1094,9 @@ function StepConfirmation({ state, hostLabel }: { state: WizardState; hostLabel?
   const resourceRows = [
     ...(hostLabel ? [{ label: t("servers.hosts.title"), value: hostLabel }] : []),
     { label: t("servers.create.summaryRam"), value: memoryLabel },
-    { label: t("servers.create.summaryPort"), value: String(state.port) },
+    address
+      ? { label: t("servers.wizard.routing.title"), value: address }
+      : { label: t("servers.create.summaryPort"), value: String(state.port) },
     ...(isMinecraft ? [
       { label: t("servers.create.summaryMotd"), value: state.motd },
       { label: t("servers.create.summaryMaxPlayers"), value: String(state.maxPlayers) },
@@ -1099,7 +1134,7 @@ function StepConfirmation({ state, hostLabel }: { state: WizardState; hostLabel?
         <p className="truncate text-sm">
           <span className="font-semibold text-foreground">{state.name || state.identifier}</span>
           <span className="text-muted-foreground">
-            {" · "}{typeConfig.label}{" · "}{versionLabel}{" · "}{memoryLabel}{" · "}:{state.port}
+            {" · "}{typeConfig.label}{" · "}{versionLabel}{" · "}{memoryLabel}{" · "}{address ?? `:${state.port}`}
           </span>
         </p>
       </div>
@@ -1203,6 +1238,8 @@ export function CreateServerWizard({
   // Where the server may run: only who creates servers chooses (a blueprint names its host).
   const hosts = useProjectHosts(projectKey, open && !blueprintId);
   const chosenHost = hosts?.find((h) => h.id === state.host);
+  const connection = connectionMode(chosenHost, !!blueprintId, state.routeMode);
+  const routeName = state.routeName ?? defaultRouteName(state.identifier);
   // A blueprint names where its server runs: that host, with the same limits
   // as a node chosen here.
   const fixedHost = blueprintId ? (blueprintHost ?? LOCAL_HOST) : null;
@@ -1235,10 +1272,11 @@ export function CreateServerWizard({
   );
 
   useEffect(() => {
-    if (state.step !== 3) return;
+    // A server reached by name has no game port to check.
+    if (state.step !== 3 || connection === "name") return;
     const timer = setTimeout(() => checkPort(state.port, state.host), 500);
     return () => clearTimeout(timer);
-  }, [state.port, state.host, state.step, checkPort]);
+  }, [state.port, state.host, state.step, connection, checkPort]);
 
   // Reset on close
   useEffect(() => {
@@ -1255,8 +1293,11 @@ export function CreateServerWizard({
         : state.step === 1
           ? { name: state.name, identifier: state.identifier }
           : state.step === 3
-            ? { memory: state.memory, port: state.port }
+            ? { memory: state.memory, port: connection === "name" ? 25565 : state.port }
             : {};
+
+    // A name that cannot be a label stays on the step; the field says why.
+    if (state.step === 3 && connection === "name" && normaliseRouteName(routeName) === null) return false;
 
     const result = schema.safeParse(data);
     if (result.success) return true;
@@ -1318,7 +1359,8 @@ export function CreateServerWizard({
           runtime: "minecraft" as const,
           image,
           tag: `java${state.javaVersion}`,
-          port: state.port,
+          port: connection === "name" ? 25565 : state.port,
+          ...(connection === "name" ? { route: { name: normaliseRouteName(routeName) ?? routeName } } : {}),
           memory: state.memory,
           cpus: state.cpus ?? undefined,
           version:
@@ -1485,12 +1527,13 @@ export function CreateServerWizard({
                 {state.step === 1 && <StepBasis state={state} dispatch={dispatch} />}
                 {state.step === 2 && <StepVersion state={state} dispatch={dispatch} />}
                 {state.step === 3 && (
-                  <StepResources state={state} dispatch={dispatch} hosts={hosts} />
+                  <StepResources state={state} dispatch={dispatch} hosts={hosts} projectKey={projectKey} blueprint={!!blueprintId} />
                 )}
                 {state.step === 4 && <StepEinstellungen state={state} dispatch={dispatch} />}
                 {state.step === 5 && (
                   <StepConfirmation
                     state={state}
+                    address={connection === "name" ? routedAddress(chosenHost, routeName) : null}
                     hostLabel={
                       nodeOnly
                         ? blueprintHostName ?? undefined
