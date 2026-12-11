@@ -2745,6 +2745,107 @@ describe("a server reached by name", () => {
     expect(wished(a)).toEqual([]);
   }, 60_000);
 
+  /** A going back of a server reached by name, stuck at putting the source's folder back. */
+  async function stuckGoingBack(tamperA: (host: Host) => Host = (h) => h) {
+    const restore = flaky("restoreAside");
+    const a = await nodeRunning("node-a", (host) => tamperA(restore.tamper(host)));
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id, server } = await serverByName(a, "lobby");
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move.state).toBe("moved");
+    await moves.revertMove(id, OWNER, { understood: true });
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && !!now.error;
+    });
+    expect((await moveOf(id))!.step).toBe("revertRestoring");
+    return { a, b, id, server, moveId: move._id.toString(), restore };
+  }
+
+  /** A given-up going back ended as moved: on the target, with its folder there; only the source's copy aside. */
+  async function endedOnTarget(given: Awaited<ReturnType<typeof stuckGoingBack>>) {
+    const { a, b, id, server, moveId } = given;
+    const ended = (await moveOf(id))!;
+    expect(ended).toMatchObject({ state: "moved", step: "done", asideOnTarget: false });
+    expect(ended.givenUpBy).toBeDefined();
+    expect(await ServerModel.findById(id).lean()).toMatchObject({
+      host: b.nodeId,
+      route: { name: "lobby" },
+      routeKey: `${b.nodeId}:lobby`,
+    });
+    expect((await ServerModel.findById(id).lean())?.move).toBeFalsy();
+    expect(await exists(path.join(serversDir(b), `proj-${server.identifier}`))).toBe(true);
+    expect(await exists(leftDir(b, moveId))).toBe(false);
+    expect(await exists(leftDir(a, moveId))).toBe(true);
+  }
+
+  it("ends a going back an admin gives up before it sends the routes: the minute's settling cannot take it over (I3)", async () => {
+    const given = await stuckGoingBack();
+    const { b, id, restore } = given;
+    // Node-b's routes are slow to go out: the give-up waits there.
+    const chain = globalThis.__aetheraRoutesSync!.chain;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    chain.set(b.nodeId, held);
+    try {
+      const givingUp = moves.giveUpMove(id, await nodesAdmin());
+      await until(() => chain.get(b.nodeId) !== held);
+      // The minute's settling comes meanwhile, and going back would work now.
+      restore.state.failing = false;
+      await moves.settleMoves();
+      await moves.settleMoves();
+      release();
+      expect(await givingUp).toMatchObject({ state: "moved" });
+    } finally {
+      release();
+    }
+    await endedOnTarget(given);
+    expect(wished(b)).toEqual([`lobby>${id}`]);
+  }, 60_000);
+
+  it("is never taken over by the minute's settling while an admin gives it up (I3)", async () => {
+    // The give-up sets the source's folder aside again, slowly.
+    let slow: ReturnType<typeof gate> | null = null;
+    const given = await stuckGoingBack((host) => ({
+      ...host,
+      transfer: {
+        ...host.transfer,
+        setAside: async (...args: Parameters<Host["transfer"]["setAside"]>) => {
+          await slow?.pass();
+          return host.transfer.setAside(...args);
+        },
+      },
+    }));
+    const { id, restore } = given;
+    const at = (slow = gate());
+    const givingUp = moves.giveUpMove(id, await nodesAdmin());
+    await at.reached;
+    restore.state.failing = false;
+    await moves.settleMoves();
+    await moves.settleMoves();
+    at.open();
+    expect(await givingUp).toMatchObject({ state: "moved" });
+    await endedOnTarget(given);
+  }, 60_000);
+
+  it("leaves a give-up a panel restart cut as it stood, to be given up again (I3)", async () => {
+    const given = await stuckGoingBack();
+    const { id, restore } = given;
+    // A give-up took it, and the panel stopped before it ended.
+    await ServerMoveModel.updateOne({ serverId: id }, { $set: { driver: "given-up-cut" } });
+    moves.forgetMoveDriver();
+    restore.state.failing = false;
+    await moves.settleMoves();
+    expect(await moveOf(id)).toMatchObject({ state: "reverting", step: "revertRestoring", driver: "given-up-cut" });
+    expect(await moves.moveView(id, await nodesAdmin())).toMatchObject({ canGiveUp: true });
+
+    await moves.giveUpMove(id, await nodesAdmin());
+    await endedOnTarget(given);
+  }, 60_000);
+
   it("refuses a move onto a host that routes 1000 servers (Review Focus 1)", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");

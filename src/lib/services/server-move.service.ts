@@ -1958,6 +1958,18 @@ export const NOTHING_TO_GIVE_UP = "NOTHING_TO_GIVE_UP";
 const NO_REASON = { error: 1, errorCode: 1, errorParams: 1 } as const;
 
 /**
+ * The driver of a move an admin gives up (giveUpMove): it is never taken over
+ * (settleMoves), so nothing drives it on between the give-up's decision and
+ * the move's end. One cut by a panel restart stays as it stood, and is given
+ * up again.
+ */
+const GIVING_UP = "given-up-";
+
+function beingGivenUp(move: Pick<IServerMove, "driver">): boolean {
+  return !!move.driver?.startsWith(GIVING_UP);
+}
+
+/**
  * An admin's way out (nodes.manage) for a confirmation or a going back that
  * keeps failing: the move stops being tried, and stops counting as under
  * way. A confirmation ends as confirmed with what is left listed for the
@@ -1972,8 +1984,9 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
   if (!move || (move.state !== "reverting" && move.state !== "confirming") || !move.error) {
     throw new HttpError(409, "There is no confirmation or going back that keeps failing", NOTHING_TO_GIVE_UP);
   }
-  // Taken from whoever drives it: a loop that wakes up meanwhile writes nothing (save).
-  const token = `given-up-${randomUUID()}`;
+  // Taken from whoever drives it: a loop that wakes up meanwhile writes nothing
+  // (save), and the settling never takes it over (GIVING_UP).
+  const token = `${GIVING_UP}${randomUUID()}`;
   const taken = await ServerMoveModel.findOneAndUpdate(
     { _id: move._id, state: move.state, step: move.step, error: { $exists: true } },
     { $set: { driver: token } },
@@ -1984,6 +1997,15 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
 
   const id = taken._id.toString();
   const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
+  /** Writes the move's end while this give-up holds it (another give-up that took it over ends it). */
+  const endAs = async (set: Record<string, unknown>, unset?: Record<string, 1>) => {
+    const ended = await ServerMoveModel.updateOne(
+      { _id: taken._id, driver: token },
+      { $set: { ...end, ...set }, ...(unset ? { $unset: unset } : {}) },
+    );
+    if (ended.matchedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+  };
+  let backOnTarget = false;
   if (taken.state === "confirming") {
     const hostId = leftOn(taken);
     let folder: string | null = `.aethera-left-${id}`;
@@ -1992,10 +2014,7 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
       if (size === null) folder = null;
     }
     const archives = (await leftArchives(taken, hostId)).map((a) => a.path);
-    await ServerMoveModel.updateOne(
-      { _id: taken._id, driver: token },
-      { $set: { ...end, state: "confirmed", step: "done", givenUp: { host: hostId, folder, archives } }, $unset: NO_REASON },
-    );
+    await endAs({ state: "confirmed", step: "done", givenUp: { host: hostId, folder, archives } }, NO_REASON);
   } else if (["revertStopping", "revertSwitching", "revertRestoring"].includes(taken.step)) {
     // Not back on the source yet: it stays on the target, as after the move.
     if (taken.step === "revertRestoring" && taken.sourceFolder && reachable(taken.from)) {
@@ -2011,32 +2030,26 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
       unset: { ...there.unset, nodeReports: 1 },
     });
     await switchBackups(taken, "forward");
-    await syncHosts(taken);
-    // The move stands: why going back failed is no reason shown for it (the audit keeps it).
-    await ServerMoveModel.updateOne(
-      { _id: taken._id, driver: token },
-      { $set: { ...end, state: "moved", step: "done" }, $unset: NO_REASON },
-    );
+    // The move stands: why going back failed is no reason shown for it (the
+    // audit keeps it). Ended before the routes are sent, which may be slow.
+    await endAs({ state: "moved", step: "done" }, NO_REASON);
+    backOnTarget = true;
   } else {
     // On its source again: it stays there; what the target has is left where it is.
     const aside = taken.asideOnTarget;
-    await ServerMoveModel.updateOne(
-      { _id: taken._id, driver: token },
-      {
-        $set: {
-          ...end,
-          state: "reverted",
-          step: "done",
-          asideOnTarget: true,
-          error: "An admin gave the move up before going back ended",
-          errorCode: "MOVE_GIVEN_UP",
-          errorParams: null,
-          ...(aside ? {} : { givenUp: { host: taken.to, folder: targetFolder(taken), archives: [] } }),
-        },
-      },
-    );
+    await endAs({
+      state: "reverted",
+      step: "done",
+      asideOnTarget: true,
+      error: "An admin gave the move up before going back ended",
+      errorCode: "MOVE_GIVEN_UP",
+      errorParams: null,
+      ...(aside ? {} : { givenUp: { host: taken.to, folder: targetFolder(taken), archives: [] } }),
+    });
   }
   await clearMark(taken);
+  // After the end: a failure is logged, and the minute's rebuild of the routes sends them again.
+  if (backOnTarget) await syncHosts(taken);
   syncLater(taken.from);
   syncLater(taken.to);
   await audit(taken, "givenUp", userId, taken.error);
@@ -2196,6 +2209,8 @@ async function settleAll(): Promise<boolean> {
   for (const move of active) {
     const id = move._id.toString();
     if (move.driver === s.driver && s.driving.has(id)) continue;
+    // An admin gives it up: driven on, it would undo what the give-up decided.
+    if (beingGivenUp(move)) continue;
     const taken = await ServerMoveModel.updateOne(
       { _id: move._id, driver: move.driver ?? null, state: move.state },
       { $set: { driver: s.driver } },
