@@ -47,6 +47,10 @@ let ServerMoveModel: typeof import("@/lib/db/models/server-move").ServerMoveMode
 let HostEmptyRunModel: typeof import("@/lib/db/models/host-empty-run").HostEmptyRunModel;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
 let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+let sync: typeof import("@/lib/routing/routes-sync");
+let serverRouting: typeof import("@/lib/routing/server-routing.service");
+let domains: typeof import("@/lib/routing/routing.service");
+let runnerSupport: typeof import("@/lib/nodes/runner-support");
 
 type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
 const handlers = new Map<string, Handler>();
@@ -126,6 +130,10 @@ beforeAll(async () => {
   HostEmptyRunModel = (await import("@/lib/db/models/host-empty-run")).HostEmptyRunModel;
   ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
   NodeModel = (await import("@/lib/db/models/node")).NodeModel;
+  sync = await import("@/lib/routing/routes-sync");
+  serverRouting = await import("@/lib/routing/server-routing.service");
+  domains = await import("@/lib/routing/routing.service");
+  runnerSupport = await import("@/lib/nodes/runner-support");
   const { ProjectModel } = await import("@/lib/db/models/project");
   await ProjectModel.create({ name: "Proj", key: "proj", owner: OWNER, members: [] });
   await ProjectModel.create({ name: "Other", key: "other", owner: OWNER, members: [] });
@@ -248,6 +256,8 @@ function nodeHost(r: Running, tamper: (host: Host) => Host): Host {
     },
     ports: r.fake.host.ports,
     system: { ...r.fake.host.system, capacity: local.system.capacity },
+    // Its router is in memory: what it was told is in r.fake.routing.applied.
+    routing: r.fake.host.routing,
   };
   return tamper(guardHost(host));
 }
@@ -2376,4 +2386,504 @@ describe("an admin who has a move's folder set aside anyway", () => {
     expect(String(entry?.actor)).toBe(admin);
     expect((await finished(id)).state).toBe("reverted");
   }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// Servers reached by name (hostname routing)
+// ---------------------------------------------------------------------------
+
+/** A point a step waits at: `reached` once the step got there, on until `open`. */
+function gate() {
+  let open: () => void = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  let reach: () => void = () => {};
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  return {
+    reached,
+    open,
+    pass: async () => {
+      reach();
+      await opened;
+    },
+  };
+}
+
+/** A node's transfer order that waits at `at` before it runs. */
+function waitsAt(name: keyof Host["transfer"], at: ReturnType<typeof gate>) {
+  return (host: Host): Host => ({
+    ...host,
+    transfer: {
+      ...host.transfer,
+      [name]: async (...args: unknown[]) => {
+        await at.pass();
+        return (host.transfer[name] as (...a: unknown[]) => unknown)(...args);
+      },
+    },
+  });
+}
+
+/** Players reach the node's servers by name under `domain`, and the node at `address`. */
+async function withDomain(r: Running, domain: string | null, address?: string) {
+  await NodeModel.updateOne(
+    { _id: r.nodeId },
+    domain ? { $set: { playersDomain: domain, ...(address ? { address } : {}) } } : { $unset: { playersDomain: 1 } },
+  );
+}
+
+/** A server reached as `name` under its host's domain (stopped, or started once routed). */
+async function serverByName(
+  where: Running | "local",
+  name: string,
+  options: { running?: boolean; projectKey?: string; serverType?: string } = {},
+) {
+  const made = await serverOn(where, { projectKey: options.projectKey });
+  await ServerModel.updateOne(
+    { _id: made.id },
+    {
+      $set: {
+        route: { name },
+        routeKey: `${hostId(where)}:${name}`,
+        port: 25565,
+        ...(options.serverType ? { serverType: options.serverType } : {}),
+      },
+    },
+  );
+  if (options.running) {
+    const servers = await import("@/lib/services/server.service");
+    await servers.beginStartServer(made.id, OWNER);
+    await until(async () => (await ServerModel.findById(made.id).lean())?.status === "running");
+  }
+  return made;
+}
+
+/** The names the host's router was last told to route, with the server each goes to. */
+function wished(r: Running): string[] {
+  return (r.fake.routing.applied.at(-1)?.routes ?? []).map((route) => `${route.name}>${route.server.id}`);
+}
+
+describe("a server reached by name", () => {
+  it("moves a routed server to a host with a domain: the source's wish loses it, the target's gains it at the switch", async () => {
+    const listing = gate();
+    const placing = gate();
+    const a = await nodeRunning("node-a", waitsAt("markServer", listing));
+    const b = await nodeRunning("node-b", waitsAt("placeReceived", placing));
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby", { running: true });
+    await sync.syncRoutes(a.nodeId);
+    expect(wished(a)).toEqual([`lobby>${id}`]);
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    // Stopped and about to be copied: nothing changed for either router, and the name is kept for it on the target.
+    await listing.reached;
+    expect(wished(a)).toEqual([`lobby>${id}`]);
+    expect(b.fake.routing.applied.flatMap((w) => w.routes)).toEqual([]);
+    expect((await ServerModel.findById(id).lean())?.move).toMatchObject({ to: b.nodeId, routeName: "lobby" });
+    expect(await serverRouting.isRouteNameFree(b.nodeId, "lobby")).toBe(false);
+    listing.open();
+
+    // Switched: the source's router lost it, the target's has it.
+    await placing.reached;
+    expect(wished(a)).toEqual([]);
+    expect(wished(b)).toEqual([`lobby>${id}`]);
+    expect(await ServerModel.findById(id).lean()).toMatchObject({
+      host: b.nodeId,
+      route: { name: "lobby" },
+      routeKey: `${b.nodeId}:lobby`,
+    });
+    placing.open();
+
+    const move = await finished(id);
+    expect(move).toMatchObject({ state: "moved", route: { name: "lobby" }, previousRoute: { name: "lobby" }, previousPort: 25565 });
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(server.status).toBe("running");
+    expect(server.move).toBeFalsy();
+    // Made routed on the target: no game port of its own there.
+    const container = b.fake.containers.get(server.containerId!)!;
+    expect(container.spec.routing).toBeDefined();
+    expect(container.ports).not.toContain(25565);
+    // Never a wish that routed it on both hosts.
+    expect(a.fake.routing.applied.map((w) => w.routes.length)).toEqual([1, 0]);
+  }, 60_000);
+
+  it("asks for another name when the name is taken on the target", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby");
+    const holder = await serverByName(b, "lobby", { projectKey: "other" });
+
+    await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({ statusCode: 409, code: "ROUTE_NAME_TAKEN" });
+    for (const route of [{ name: "-x" }, { name: "xn--80ak6aa92e" }, "lobby2", { name: 7 }, null]) {
+      await expect(moves.requestMove(id, b.nodeId, OWNER, { route })).rejects.toMatchObject({ statusCode: 400 });
+    }
+    expect(await moveOf(id)).toBeNull();
+    expect((await ServerModel.findById(id).lean())?.move ?? null).toBeNull();
+
+    await moves.requestMove(id, b.nodeId, OWNER, { route: { name: " Lobby2 " } });
+    expect(await serverRouting.isRouteNameFree(b.nodeId, "lobby2")).toBe(false);
+    const move = await finished(id);
+    expect(move).toMatchObject({ state: "moved", route: { name: "lobby2" }, previousRoute: { name: "lobby" } });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({
+      host: b.nodeId,
+      route: { name: "lobby2" },
+      routeKey: `${b.nodeId}:lobby2`,
+    });
+    expect(wished(b)).toEqual([`lobby>${holder.id}`, `lobby2>${id}`]);
+  }, 60_000);
+
+  it("gives a routed server the given port on a host without a domain, checked there", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    const { id } = await serverByName(a, "lobby", { running: true });
+    await sync.syncRoutes(a.nodeId);
+
+    await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({ statusCode: 400, code: "PORT_NEEDED" });
+    b.fake.listen(27100);
+    await expect(moves.requestMove(id, b.nodeId, OWNER, { port: 27100 })).rejects.toMatchObject({ code: "PORT_IN_USE" });
+    expect(await moveOf(id)).toBeNull();
+
+    const view = await moves.requestMove(id, b.nodeId, OWNER, { port: 27101 });
+    expect(view.port).toBe(27101);
+    // Kept for it on the target while it moves.
+    const ports = await import("@/lib/services/port-check.service");
+    expect(await ports.findPortUse({ ports: [27101], host: b.nodeId, quick: true })).toMatchObject({ by: "server" });
+    const move = await finished(id);
+    expect(move).toMatchObject({ state: "moved", port: 27101, previousPort: 25565, previousRoute: { name: "lobby" } });
+    expect(move.route ?? null).toBeNull();
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(server).toMatchObject({ host: b.nodeId, port: 27101, status: "running" });
+    expect(server.route ?? null).toBeNull();
+    expect(server.routeKey).toBeUndefined();
+    const container = b.fake.containers.get(server.containerId!)!;
+    expect(container.ports).toContain(27101);
+    expect(container.spec.routing).toBeUndefined();
+    expect(wished(a)).toEqual([]);
+
+    // A server of its own port keeps one on a host with a domain: never 25565, the router's there.
+    const plain = await serverOn(b);
+    await ServerModel.updateOne({ _id: plain.id }, { $set: { port: 25565 } });
+    await expect(moves.requestMove(plain.id, a.nodeId, OWNER)).rejects.toMatchObject({ code: "PORT_IN_USE" });
+    await moves.requestMove(plain.id, a.nodeId, OWNER, { port: 27102 });
+    expect((await finished(plain.id)).state).toBe("moved");
+    const there = (await ServerModel.findById(plain.id).lean())!;
+    expect(there).toMatchObject({ host: a.nodeId, port: 27102 });
+    expect(there.route ?? null).toBeNull();
+  }, 60_000);
+
+  it("puts route and wishes back when the move goes back or the start on the target fails", async () => {
+    const placing = gate();
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", waitsAt("placeReceived", placing));
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    b.comesUp = false;
+    const { id } = await serverByName(a, "lobby", { running: true });
+    await sync.syncRoutes(a.nodeId);
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    await placing.reached;
+    // Switched, but it may still come back: its name and its place stay its own on the source.
+    expect(wished(a)).toEqual([]);
+    expect(await serverRouting.isRouteNameFree(a.nodeId, "lobby")).toBe(false);
+    await expect(domains.setPlayersDomain(a.nodeId, null, OWNER)).rejects.toMatchObject({ code: "ROUTED_SERVERS" });
+    placing.open();
+
+    const failed = await finished(id);
+    expect(failed).toMatchObject({ state: "failed", errorCode: "MOVE_NOT_READY" });
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back).toMatchObject({ host: a.nodeId, route: { name: "lobby" }, routeKey: `${a.nodeId}:lobby`, port: 25565 });
+    expect(back.move).toBeFalsy();
+    expect(wished(a)).toEqual([`lobby>${id}`]);
+    expect(wished(b)).toEqual([]);
+    await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
+
+    // Moved, then back to the state before the move.
+    b.comesUp = true;
+    await moves.confirmMove(id, OWNER);
+    expect((await finished(id)).state).toBe("confirmed");
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    expect(wished(b)).toEqual([`lobby>${id}`]);
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({
+      host: a.nodeId,
+      route: { name: "lobby" },
+      routeKey: `${a.nodeId}:lobby`,
+      status: "running",
+    });
+    expect(wished(a)).toEqual([`lobby>${id}`]);
+    expect(wished(b)).toEqual([]);
+  }, 90_000);
+
+  it("puts its route back when a move that gave it a port fails, or goes back", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    b.comesUp = false;
+    const { id } = await serverByName(a, "lobby", { running: true });
+
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27110 });
+    expect((await finished(id)).state).toBe("failed");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({
+      host: a.nodeId,
+      route: { name: "lobby" },
+      routeKey: `${a.nodeId}:lobby`,
+      port: 25565,
+    });
+    expect(wished(a)).toEqual([`lobby>${id}`]);
+
+    b.comesUp = true;
+    await moves.confirmMove(id, OWNER);
+    expect((await finished(id)).state).toBe("confirmed");
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27111 });
+    expect((await finished(id)).state).toBe("moved");
+    expect(wished(a)).toEqual([]);
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({
+      host: a.nodeId,
+      route: { name: "lobby" },
+      routeKey: `${a.nodeId}:lobby`,
+      port: 25565,
+    });
+    expect(wished(a)).toEqual([`lobby>${id}`]);
+  }, 90_000);
+
+  it("goes back to what the move record says after the server was switched to a name on the target (B1)", async () => {
+    // Alpha's survival is routed on node-a. Beta's server moved from node-a to
+    // node-b on its own port, and was switched to survival there once the move
+    // gave up its mark.
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const alpha = await serverByName(a, "survival", { projectKey: "other" });
+    const { id, server } = await serverOn(a);
+    await sync.syncRoutes(a.nodeId);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await serverRouting.setServerRouting(id, { mode: "routed", name: "survival" }, OWNER);
+    expect(wished(b)).toEqual([`survival>${id}`]);
+
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+
+    // Its own port on the source, and neither the target's name nor its routeKey.
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back).toMatchObject({ host: a.nodeId, port: server.port });
+    expect(back.route ?? null).toBeNull();
+    expect(back.routeKey).toBeUndefined();
+    expect(back.move).toBeFalsy();
+    expect(wished(b)).toEqual([]);
+    // Alpha kept its hostname all along.
+    expect(a.fake.routing.applied.map((w) => w.routes.map((r) => `${r.name}>${r.server.id}`))).toEqual(
+      a.fake.routing.applied.map(() => [`survival>${alpha.id}`]),
+    );
+  }, 60_000);
+
+  it("does not go back while its name on the source is another server's since, or the source routes no more", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby");
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move.state).toBe("moved");
+
+    // Its name on the source is free for others once the move ended.
+    const thief = await serverOn(a, { projectKey: "other" });
+    await serverRouting.setServerRouting(thief.id, { mode: "routed", name: "lobby" }, OWNER);
+    await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({
+      statusCode: 409,
+      code: "ROUTE_NAME_TAKEN",
+    });
+    expect((await moveOf(id))?.state).toBe("moved");
+    const stays = (await ServerModel.findById(id).lean())!;
+    expect(stays).toMatchObject({ host: b.nodeId, route: { name: "lobby" }, routeKey: `${b.nodeId}:lobby` });
+    expect(stays.move).toBeFalsy();
+
+    await serverRouting.setServerRouting(thief.id, { mode: "port", port: 27120 }, OWNER);
+    await withDomain(a, null);
+    await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({ code: "ROUTING_OFF" });
+    expect((await moveOf(id))?.state).toBe("moved");
+
+    await withDomain(a, "a.example.com");
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId, routeKey: `${a.nodeId}:lobby` });
+  }, 60_000);
+
+  it("keeps the name it had on the target for a going back an admin gives up, and puts it back there", async () => {
+    const a = await nodeRunning("node-a", flaky("restoreAside").tamper);
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby");
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    // Renamed on the target once the move ended.
+    await serverRouting.setServerRouting(id, { mode: "routed", name: "hub" }, OWNER);
+
+    await moves.revertMove(id, OWNER, { understood: true });
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && !!now.error;
+    });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId, routeKey: `${a.nodeId}:lobby` });
+    expect(await serverRouting.isRouteNameFree(b.nodeId, "hub")).toBe(false);
+
+    await moves.giveUpMove(id, await nodesAdmin());
+    const after = (await ServerModel.findById(id).lean())!;
+    expect(after).toMatchObject({ host: b.nodeId, route: { name: "hub" }, routeKey: `${b.nodeId}:hub`, port: 25565 });
+    expect(after.move).toBeFalsy();
+    expect(wished(b)).toEqual([`hub>${id}`]);
+    expect(wished(a)).toEqual([]);
+  }, 60_000);
+
+  it("refuses a move onto a host that routes 1000 servers (Review Focus 1)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    await ServerModel.insertMany(
+      Array.from({ length: 1000 }, (_, i) => ({
+        name: `s${i}`,
+        projectKey: "big",
+        identifier: `s${i}`,
+        folderKey: `${b.nodeId}:big-s${i}`,
+        host: b.nodeId,
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "latest",
+        port: 25565,
+        memory: 512,
+        status: "stopped",
+        route: { name: `s${i}` },
+        routeKey: `${b.nodeId}:s${i}`,
+      })),
+    );
+    const { id } = await serverByName(a, "lobby");
+
+    await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({ statusCode: 409, code: "ROUTES_FULL" });
+    expect(await moveOf(id)).toBeNull();
+    expect((await ServerModel.findById(id).lean())?.move ?? null).toBeNull();
+  }, 60_000);
+
+  it("refuses moving a server with PROXY set up to a node whose runner speaks protocol 2", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    // Once reached by name on node-a, now by its own port: node-a may have set its PROXY switch.
+    const { id } = await serverOn(a, { running: true });
+    await ServerModel.updateOne({ _id: id }, { $set: { proxySetUp: "paper" } });
+
+    const facts = runnerSupport.runnerFactsOf(b.nodeId)!;
+    b.away = true;
+    try {
+      runnerSupport.noteRunner(b.nodeId, { ...facts, protocol: 2 });
+      await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({
+        statusCode: 409,
+        code: "ROUTING_NEEDS_UPDATE",
+      });
+    } finally {
+      runnerSupport.noteRunner(b.nodeId, facts);
+      b.away = false;
+    }
+    expect(await moveOf(id)).toBeNull();
+
+    // A runner that can: its first deploy on the target turns the switch off there.
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(b.fake.containers.get(server.containerId!)?.spec.proxyOff).toBe("paper");
+    expect(server.proxySetUp).toBeUndefined();
+  }, 60_000);
+
+  it("shows the new address in the move view before the move", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const c = await nodeRunning("node-c");
+    await withDomain(a, "a.example.com", "10.1.0.1");
+    await withDomain(b, "b.example.com", "10.1.0.2");
+    await NodeModel.updateOne({ _id: c.nodeId }, { $set: { address: "10.1.0.3" } });
+    const { id } = await serverByName(a, "lobby");
+    const plain = await serverOn(a);
+
+    expect(await moves.movePreview(id, b.nodeId, OWNER)).toEqual({
+      address: { before: "lobby.a.example.com", after: "lobby.b.example.com" },
+      target: { routing: "on", nameTaken: false },
+    });
+    await serverByName(b, "lobby", { projectKey: "other" });
+    expect((await moves.movePreview(id, b.nodeId, OWNER)).target).toEqual({ routing: "on", nameTaken: true });
+    expect(await moves.movePreview(id, b.nodeId, OWNER, { name: "Hub" })).toEqual({
+      address: { before: "lobby.a.example.com", after: "hub.b.example.com" },
+      target: { routing: "on", nameTaken: false },
+    });
+    // No domain there: its own port, once one is given.
+    expect(await moves.movePreview(id, c.nodeId, OWNER)).toEqual({
+      address: { before: "lobby.a.example.com", after: null },
+      target: { routing: "off", nameTaken: false },
+    });
+    expect((await moves.movePreview(id, c.nodeId, OWNER, { port: 27300 })).address.after).toBe("10.1.0.3:27300");
+    expect((await moves.movePreview(plain.id, b.nodeId, OWNER)).address).toEqual({
+      before: `10.1.0.1:${plain.server.port}`,
+      after: `10.1.0.2:${plain.server.port}`,
+    });
+    await expect(moves.movePreview(id, b.nodeId, OWNER, { name: "-x" })).rejects.toMatchObject({ statusCode: 400 });
+
+    // The move it starts says the same.
+    const view = await moves.requestMove(id, b.nodeId, OWNER, { route: { name: "hub" } });
+    expect(view).toMatchObject({
+      state: "moving",
+      address: { before: "lobby.a.example.com", after: "hub.b.example.com" },
+      target: { routing: "on", nameTaken: false },
+    });
+    expect((await finished(id)).state).toBe("moved");
+    expect((await moves.moveView(id, OWNER))?.address).toEqual({
+      before: "lobby.a.example.com",
+      after: "hub.b.example.com",
+    });
+  }, 60_000);
+
+  it("skips a routed server whose name is taken on the target when emptying a host", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const c = await nodeRunning("node-c");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const taken = await serverByName(a, "lobby");
+    const free = await serverByName(a, "hub", { running: true });
+    const plain = await serverOn(a);
+    const holder = await serverByName(b, "lobby", { projectKey: "other" });
+
+    await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+    const run = await until(async () => {
+      const found = await HostEmptyRunModel.findOne({ from: a.nodeId }).lean();
+      return found && found.state === "done" ? found : null;
+    }, 30_000);
+    expect(run.state).toBe("done");
+    const view = (await empty.emptyRunView(a.nodeId))!;
+    const item = (serverId: string) => view.items.find((i) => i.id === serverId);
+    expect(item(taken.id)).toMatchObject({ state: "skipped", reasonCode: "ROUTE_NAME_TAKEN", reasonParams: { name: "lobby" } });
+    expect(item(free.id)?.state).toBe("moved");
+    expect(item(plain.id)?.state).toBe("moved");
+    expect(await ServerModel.findById(free.id).lean()).toMatchObject({
+      host: b.nodeId,
+      route: { name: "hub" },
+      routeKey: `${b.nodeId}:hub`,
+      status: "running",
+    });
+    expect(wished(b)).toEqual([`hub>${free.id}`, `lobby>${holder.id}`]);
+    expect(wished(a)).toEqual([`lobby>${taken.id}`]);
+
+    // A target without a domain has no name for it, and the run picks no port.
+    await empty.startHostEmptying(b.nodeId, c.nodeId, OWNER);
+    await until(async () => (await HostEmptyRunModel.findOne({ from: b.nodeId }).lean())?.state === "done", 30_000);
+    const second = (await empty.emptyRunView(b.nodeId))!;
+    expect(second.items.find((i) => i.id === holder.id)).toMatchObject({ state: "skipped", reasonCode: "PORT_NEEDED" });
+  }, 90_000);
 });

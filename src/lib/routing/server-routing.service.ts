@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
+import { ServerMoveModel } from "@/lib/db/models/server-move";
 import { HttpError, badRequest, notFound } from "@/lib/api/errors";
 import { LOCAL_HOST_ID, onHost } from "@/lib/hosts";
 import { CONTAINER_PREFIX_MC } from "@/host/container-spec";
@@ -39,9 +40,27 @@ function hostKey(host: string | null | undefined): string {
 }
 
 /**
+ * Moves under way that may bring a server's route back to a host it has left:
+ * a move from the host, which goes back there when it fails after the switch
+ * (its `previousRoute`), and a going back from the host, which an admin may
+ * give up, putting the server there again (its `targetRoute`). Until such a
+ * move ends, the host keeps that name, and a route's place, for the server.
+ */
+function mayBringBack(key: string, name?: string) {
+  const named = (field: string) => ({ [field]: name ?? { $type: "string" as const } });
+  return {
+    $or: [
+      { from: key, state: "moving", ...named("previousRoute.name") },
+      { to: key, state: "reverting", ...named("targetRoute.name") },
+    ],
+  };
+}
+
+/**
  * Whether no other server of the host has the name, and none on its way to the
  * host takes it. It sees every server the host's wish takes (routes-sync
- * wishFor: on the host, by its name), whatever its routeKey says.
+ * wishFor: on the host, by its name), whatever its routeKey says, and the
+ * names moves under way keep for their servers (mayBringBack).
  */
 export async function isRouteNameFree(
   host: string | null | undefined,
@@ -60,7 +79,40 @@ export async function isRouteNameFree(
       { "move.to": key, "move.routeName": null, "route.name": name },
     ],
   });
-  return !other;
+  if (other) return false;
+  const kept = await ServerMoveModel.exists({
+    ...(exceptServerId ? { serverId: { $ne: exceptServerId } } : {}),
+    ...mayBringBack(key, name),
+  });
+  return !kept;
+}
+
+/**
+ * The routes a host holds: its servers reached by name, those on their way to
+ * it with a name (by their mark, or by a move that gives them one there), and
+ * those away on a move that may bring theirs back (mayBringBack). Each server
+ * counts once.
+ */
+export async function routesHeld(host: string | null | undefined): Promise<number> {
+  await connectDB();
+  const key = hostKey(host);
+  const [servers, moves] = await Promise.all([
+    ServerModel.find({
+      $or: [
+        { ...onHost(key), "route.name": { $type: "string" } },
+        { "move.to": key, "route.name": { $type: "string" } },
+        { "move.to": key, "move.routeName": { $type: "string" } },
+      ],
+    })
+      .select("_id")
+      .lean<{ _id: mongoose.Types.ObjectId }[]>(),
+    ServerMoveModel.find({
+      $or: [...mayBringBack(key).$or, { to: key, state: "moving", "route.name": { $type: "string" } }],
+    })
+      .select("serverId")
+      .lean<{ serverId: mongoose.Types.ObjectId }[]>(),
+  ]);
+  return new Set([...servers.map((s) => s._id.toString()), ...moves.map((m) => m.serverId.toString())]).size;
 }
 
 /** Refuses (409, ROUTE_NAME_TAKEN) a name another server of the host has. */
@@ -74,16 +126,9 @@ export async function assertRouteNameFree(
   }
 }
 
-/** Refuses (409, ROUTES_FULL) one more routed server on a host that has ROUTES_MAX (servers moving in count). */
+/** Refuses (409, ROUTES_FULL) one more routed server on a host that holds ROUTES_MAX (routesHeld). */
 export async function assertRouteRoom(host: string | null | undefined): Promise<void> {
-  await connectDB();
-  const count = await ServerModel.countDocuments({
-    $or: [
-      { ...onHost(host), "route.name": { $type: "string" } },
-      { "move.to": hostKey(host), "route.name": { $type: "string" } },
-    ],
-  });
-  if (count >= ROUTES_MAX) {
+  if ((await routesHeld(host)) >= ROUTES_MAX) {
     throw new HttpError(409, `A host reaches at most ${ROUTES_MAX} servers by name`, ROUTES_FULL);
   }
 }
@@ -182,7 +227,7 @@ export interface RoutingResult {
 }
 
 /** The address players connect to a node by; null for the panel's machine and for a node without one. */
-async function addressOf(hostId: string): Promise<string | null> {
+export async function hostAddressOf(hostId: string): Promise<string | null> {
   if (hostId === LOCAL_HOST_ID || !mongoose.Types.ObjectId.isValid(hostId)) return null;
   const node = await NodeModel.findById(hostId).select("address").lean<{ address?: string }>();
   return node?.address ?? null;
@@ -191,7 +236,7 @@ async function addressOf(hostId: string): Promise<string | null> {
 async function resultOf(serverId: string): Promise<RoutingResult> {
   const server = await load(serverId);
   const key = hostKey(server.host);
-  const [domain, address] = await Promise.all([playersDomainOf(key), addressOf(key)]);
+  const [domain, address] = await Promise.all([playersDomainOf(key), hostAddressOf(key)]);
   return {
     route: server.route?.name ? { name: server.route.name } : null,
     port: server.port,

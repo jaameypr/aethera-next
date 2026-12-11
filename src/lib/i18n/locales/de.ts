@@ -543,7 +543,10 @@ export const de = {
           BACKUP_NOT_ON_HOST: "Das Backup ist nicht mehr auf diesem Host.",
           BACKUP_OUTSIDE: "Seine Datei liegt nicht im Backup-Ordner.",
           BACKUP_CHANGED: "Das Backup hat sich beim Kopieren geändert.",
-          ROUTED_SERVER_MOVE: "Stelle diesen Server auf einen eigenen Port um, bevor du ihn umziehst.",
+          ROUTE_NAME_TAKEN: "Der Name {name} gehört auf dem Ziel einem anderen Server.",
+          ROUTES_FULL: "Das Ziel leitet schon 1000 Server über ihren Namen.",
+          PORT_NEEDED: "Der Server wird über seinen Namen erreicht, was das Ziel nicht kann: Ziehe ihn von Hand um und gib ihm dort einen Port.",
+          ROUTING_NEEDS_UPDATE: "Der Runner des Ziels muss erst aktualisiert werden.",
         },
       },
     },
@@ -1145,7 +1148,7 @@ export const de = {
         EMPTY_RUNNING: "Dieser Host wird bereits geleert.",
         EMPTY_UNCONFIRMED:
           "Ein früherer Lauf dieses Hosts wartet auf seine Bestätigung. Bestätige ihn zuerst unter der Zeile des Hosts.",
-        ROUTED_SERVER_MOVE: "Stelle diesen Server auf einen eigenen Port um, bevor du ihn umziehst.",
+        ROUTED_SERVER_MOVE: "Stelle diesen Server auf einen eigenen Port um, bevor du zurückgehst.",
       },
     },
     tabs: {

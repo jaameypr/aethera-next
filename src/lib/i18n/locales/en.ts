@@ -539,7 +539,10 @@ export const en = {
           BACKUP_NOT_ON_HOST: "The backup is not on this host any more.",
           BACKUP_OUTSIDE: "Its file is not in the backup folder.",
           BACKUP_CHANGED: "The backup changed while it was copied.",
-          ROUTED_SERVER_MOVE: "Switch this server to its own port before you move it.",
+          ROUTE_NAME_TAKEN: "The name {name} is another server's on the target.",
+          ROUTES_FULL: "The target already routes 1000 servers by name.",
+          PORT_NEEDED: "The server is reached by name, which the target does not do: move it by hand and give it a port there.",
+          ROUTING_NEEDS_UPDATE: "The target's runner must be updated first.",
         },
       },
     },
@@ -1137,7 +1140,7 @@ export const en = {
         EMPTY_RUNNING: "This host is being emptied already.",
         EMPTY_UNCONFIRMED:
           "An earlier run of this host waits for its confirmation. Confirm it under the host's row first.",
-        ROUTED_SERVER_MOVE: "Switch this server to its own port before you move it.",
+        ROUTED_SERVER_MOVE: "Switch this server to its own port before you go back.",
       },
     },
     tabs: {

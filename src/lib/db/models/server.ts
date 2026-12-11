@@ -107,9 +107,9 @@ export interface IServerMoveMark {
   id: mongoose.Types.ObjectId;
   to: string;
   since: Date;
-  /** The game port it gets there, when not its own (taken on that host). */
+  /** The game port it gets there, when not its own (taken on that host, or its route is dropped there). */
   port?: number;
-  /** The route name it gets there, when not its own (taken on that host). */
+  /** The route name it has there, on a host that routes: kept for it on that host until it is there. */
   routeName?: string;
 }
 

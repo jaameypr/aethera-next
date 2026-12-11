@@ -4,8 +4,6 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel, type INode } from "@/lib/db/models/node";
 import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
-import { ServerModel } from "@/lib/db/models/server";
-import { ServerMoveModel } from "@/lib/db/models/server-move";
 import { getSystemSettings, SystemSettingsModel } from "@/lib/db/models/system-settings";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { HttpError, notFound, RoutedServersError, routingNeedsUpdate } from "@/lib/api/errors";
@@ -13,7 +11,7 @@ import { HostError } from "@/host/errors";
 import { ROUTING_PROTOCOL } from "@/host/protocol/messages";
 import { domainsOverlap, isIdn, normaliseDomain } from "@/host/rules/routing";
 import type { RoutingState } from "@/host/types";
-import { hostFor, localHostOff, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
+import { hostFor, localHostOff, LOCAL_HOST_ID } from "@/lib/hosts";
 import { isOnline } from "@/lib/nodes/presence";
 import { withServerNamesLock } from "@/lib/services/server-folders.service";
 import {
@@ -24,6 +22,7 @@ import {
   rememberRoutingState,
   syncRoutes,
 } from "./routes-sync";
+import { routesHeld } from "./server-routing.service";
 
 /**
  * A host's players' domain (hostname routing): setting and clearing it for a
@@ -68,15 +67,6 @@ function parseDomain(value: unknown): string | null {
   return domain;
 }
 
-/** Servers reached by name on a host, and those on their way to it. */
-async function routedOn(hostId: string): Promise<number> {
-  const [there, coming] = await Promise.all([
-    ServerModel.countDocuments({ ...onHost(hostId), "route.name": { $type: "string" } }),
-    ServerMoveModel.countDocuments({ to: hostId, state: "moving", "route.name": { $type: "string" } }),
-  ]);
-  return there + coming;
-}
-
 /** Refuses a domain that equals, contains or lies inside another host's (409, DOMAIN_TAKEN). */
 async function assertDomainFree(hostId: string, domain: string): Promise<void> {
   const [nodes, system] = await Promise.all([
@@ -117,7 +107,8 @@ export async function setPlayersDomain(
     const before = local ? (await getSystemSettings()).playersDomain : (node?.playersDomain ?? null);
     if (before === domain && domain === null) return { changed: false, changedAddresses: 0 };
     if (domain) await assertDomainFree(hostId, domain);
-    const routed = await routedOn(hostId);
+    // Its servers reached by name, those on their way to it, and those a move may bring back.
+    const routed = await routesHeld(hostId);
     if (!domain && routed > 0) throw new RoutedServersError(routed);
 
     const update = domain

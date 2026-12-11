@@ -72,6 +72,8 @@ function view(over: Partial<MoveView>): MoveView {
     canMarkAgain: false,
     givenUp: null,
     runId: null,
+    address: { before: null, after: null },
+    target: { routing: "off", nameTaken: false },
     ...over,
   };
 }

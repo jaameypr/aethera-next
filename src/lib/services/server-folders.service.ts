@@ -6,6 +6,8 @@ import { ServerModel } from "@/lib/db/models/server";
 import { ServerMoveModel } from "@/lib/db/models/server-move";
 import { HttpError, badRequest } from "@/lib/api/errors";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
+// A cycle (server-routing takes this file's lock), used only inside functions.
+import { assertRouteNameFree } from "@/lib/routing/server-routing.service";
 import type { ServerRef } from "@/host/types";
 
 /**
@@ -443,12 +445,17 @@ export async function assignFolderKeys(): Promise<{ assigned: number; shared: Sh
  * server there has, or may have, a folder of its name, as for a new server.
  * On the panel's own machine also when another server made before the
  * naming changed has the same identifier: that one's folder of the older
- * naming could then belong to either, and neither would use it.
+ * naming could then belong to either, and neither would use it. A server
+ * that is to be reached there by `routeName` is refused (409,
+ * ROUTE_NAME_TAKEN) when another server of the host has that name, or a move
+ * keeps it for one (server-routing isRouteNameFree).
  */
 export async function assertMoveNamesFree(
   server: { _id: { toString(): string }; projectKey: string; identifier: string; createdAt?: Date | null },
   host: string | null | undefined,
+  routeName?: string | null,
 ): Promise<void> {
+  if (routeName) await assertRouteNameFree(host, routeName, server._id.toString());
   await connectDB();
   const folder = folderOf(server);
   const local = !host || host === LOCAL_HOST_ID;

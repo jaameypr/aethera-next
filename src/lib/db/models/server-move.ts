@@ -127,14 +127,25 @@ export interface IServerMove extends Document {
   driver?: string;
   /** Seconds of chat warning before the stop (0: none). */
   warnSeconds: number;
-  /** The game port the server gets on the target, when the user picked another one. */
+  /**
+   * The game port the server gets on the target: one the user picked for a
+   * server whose own is taken there, or the one a server reached by name gets
+   * on a host that does not route.
+   */
   port?: number;
-  /** Its game port before the move (set with `port`). */
+  /** Its game port before the move (kept by every move since hostname routing; before, only with `port`). */
   previousPort?: number;
-  /** The route it gets on the target (its name there, taken or not). */
+  /** The route it gets on the target: its name there, on a host that routes (none: its route is dropped). */
   route?: { name: string } | null;
-  /** Its route before the move (set with `route`). */
+  /** Its route before the move, when it was reached by name: what going back or returning puts back. */
   previousRoute?: { name: string };
+  /**
+   * What the server had on the target when going back began (its name there,
+   * or none, and its game port): what giving the going back up puts back. The
+   * target keeps that name for it meanwhile.
+   */
+  targetRoute?: { name: string };
+  targetPort?: number;
   wasRunning: boolean;
   /** The move stopped the server (so a failure starts it again on the source). */
   stoppedByMove: boolean;
@@ -218,6 +229,8 @@ const ServerMoveSchema = new Schema<IServerMove>(
     previousPort: { type: Number },
     route: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     previousRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
+    targetRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
+    targetPort: { type: Number },
     wasRunning: { type: Boolean, default: false },
     stoppedByMove: { type: Boolean, default: false },
     sourceFolder: { type: String },

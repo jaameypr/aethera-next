@@ -31,10 +31,11 @@ import {
   driveMove,
   failureOf,
   leftOn,
-  ROUTED_SERVER_MOVE,
-  ROUTED_SERVER_MOVE_TEXT,
+  PORT_NEEDED,
   settleMoves,
 } from "@/lib/services/server-move.service";
+import { hostRouting } from "@/lib/routing/routes-sync";
+import { isRouteNameFree, ROUTE_NAME_TAKEN, ROUTES_FULL } from "@/lib/routing/server-routing.service";
 import { archiveToCopy, passArchive, sameArchive } from "@/lib/moves/pass-through";
 import type { EmptyItemStateView, EmptyRunItemView, EmptyRunView, MoveHostView } from "@/lib/moves/types";
 
@@ -294,7 +295,10 @@ const SKIPPING = new Set([
   "MOVE_PENDING",
   "SERVER_BUSY",
   "BACKUP_RUNNING",
-  ROUTED_SERVER_MOVE,
+  ROUTE_NAME_TAKEN,
+  ROUTES_FULL,
+  PORT_NEEDED,
+  "ROUTING_NEEDS_UPDATE",
 ]);
 /** Refusals of a move that the page tells by their code. */
 const REFUSALS = new Set([...SKIPPING, "HOST_UNREACHABLE"]);
@@ -315,23 +319,36 @@ async function moveServerItem(
       return outcome("skipped", "NODE_NOT_OPEN", "Its project may not use the target");
     }
   }
-  // Reached by name: a move does not carry its route yet (server-move.service).
-  if (server.route) return outcome("skipped", ROUTED_SERVER_MOVE, ROUTED_SERVER_MOVE_TEXT);
+  // Reached by name: it keeps its own name on a target that routes, as a
+  // server of its own port keeps its port; a taken one is skipped alike. A
+  // target that does not route needs a port for it, which the run does not pick.
+  const name = server.route?.name;
+  if (name && (await hostRouting(run.to)) !== "on") {
+    return outcome("skipped", PORT_NEEDED, "The target does not reach servers by name: it needs a port there");
+  }
+  if (name && !(await isRouteNameFree(run.to, name, server._id.toString()))) {
+    return outcome("skipped", ROUTE_NAME_TAKEN, `The name ${name} is another server's on the target`, { name });
+  }
   if (!reachable(run.to)) return outcome("failed", "TARGET_UNREACHABLE", "The target cannot be reached");
   if (!reachable(run.from)) return outcome("failed", "SOURCE_UNREACHABLE", "This host cannot be reached");
-  const ports = [server.port, server.rconPort].filter((p): p is number => typeof p === "number");
+  // Its game port only when players reach it by one there.
+  const ports = [name ? undefined : server.port, server.rconPort].filter((p): p is number => typeof p === "number");
   const use = await findPortUse({ ports, host: run.to, exceptServerId: server._id.toString() });
   if (use) return outcome("skipped", "PORT_IN_USE", `Port ${use.port} is taken on the target`, { port: use.port });
 
   let begun;
   try {
-    begun = await beginMove(server._id.toString(), run.to, run.startedBy.toString(), { runId: run._id });
+    begun = await beginMove(server._id.toString(), run.to, run.startedBy.toString(), {
+      runId: run._id,
+      ...(name ? { route: { name } } : {}),
+    });
   } catch (err) {
     const code = (err as { code?: string }).code;
     return outcome(
       code && SKIPPING.has(code) ? "skipped" : "failed",
       code && REFUSALS.has(code) ? code : "MOVE_FAILED",
       publicErrorMessage(err, "The move failed"),
+      code === ROUTE_NAME_TAKEN && name ? { name } : null,
     );
   }
   await started(begun.move._id);
