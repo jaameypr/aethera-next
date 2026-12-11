@@ -28,6 +28,7 @@ import { HostFigures, type HostCapacityView } from "@/components/hosts/host-figu
 import { StatusBadge } from "@/components/ui/status-badge";
 import { RoutingFields } from "@/components/admin/routing-fields";
 import { RouterState } from "@/components/admin/router-state";
+import { useRouterView } from "@/components/admin/use-router-view";
 import type { MaintenanceNotice } from "@/lib/panel-move/types";
 
 // ---------------------------------------------------------------------------
@@ -290,28 +291,9 @@ function HostsCard({ hosts }: { hosts: HostRowView[] }) {
 /** Routing on the panel's own machine: its players' domain and its router. */
 function RoutingCard() {
   const { t } = useLocale();
-  const [view, setView] = useState<(ComponentProps<typeof RouterState>["view"] & { localHostOff: boolean }) | null>(null);
-  const read = (body: unknown) => {
-    if (body) setView(body as NonNullable<typeof view>);
-  };
-  const load = () =>
-    fetch("/api/admin/routing")
-      .then((res) => (res.ok ? res.json() : null))
-      .then(read)
-      .catch(() => undefined);
-  useEffect(() => {
-    let gone = false;
-    void fetch("/api/admin/routing")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body) => {
-        if (!gone) read(body);
-      })
-      .catch(() => undefined);
-    return () => {
-      gone = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const { view, reload } = useRouterView<ComponentProps<typeof RouterState>["view"] & { localHostOff: boolean }>(
+    "/api/admin/routing",
+  );
   return (
     <Card data-testid="routing-card">
       <CardHeader>
@@ -326,7 +308,7 @@ function RoutingCard() {
               hostId="local"
               domain={view.domain}
               address={null}
-              onSaved={() => void load()}
+              onSaved={() => reload()}
             />
             <RouterState hostId="local" hostName={t("servers.hosts.local")} view={view} />
           </>

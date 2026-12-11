@@ -390,7 +390,8 @@ describe("a node's players' domain and its router", () => {
 
     routes = { ...routes, ...routerRoute(view({ router: "waiting-port", detail: "docker-proxy" })) };
     const waiting = render(<NodesPanel initialLocal={LOCAL} initialNodes={[ROUTED]} setup={{ ready: true }} />);
-    await screen.findByText("Router waits: port 25565 is in use (docker-proxy).");
+    await screen.findByText("Router waits: port 25565 is in use (another program).");
+    expect(screen.getByText("docker-proxy").closest("details")).not.toBeNull();
     waiting.unmount();
 
     routes = { ...routes, ...routerRoute(view({ router: "restarting", detail: "boom line 1\nboom line 2" })) };

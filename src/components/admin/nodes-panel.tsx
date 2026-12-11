@@ -43,6 +43,7 @@ import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
 import { EmptyHostRun } from "./empty-host-run";
 import { NodeRemoveDialog } from "./node-remove-dialog";
 import { RouterState } from "./router-state";
+import { useRouterView } from "./use-router-view";
 import {
   canUpdateFromHere,
   RunnerBadge,
@@ -96,27 +97,9 @@ export interface NodeView {
 
 type RouterViewData = ComponentProps<typeof RouterState>["view"];
 
-/** The router of a node as the panel last heard of it; asks again now and then. */
+/** The router of a node as the panel last heard of it; asks again now and then while the tab is in view. */
 function NodeRouter({ node }: { node: NodeView }) {
-  const [view, setView] = useState<RouterViewData | null>(null);
-  useEffect(() => {
-    if (!node.playersDomain) return;
-    let gone = false;
-    const ask = async () => {
-      try {
-        const res = await fetch(`/api/nodes/${node.id}/router`);
-        if (res.ok && !gone) setView((await res.json()) as RouterViewData);
-      } catch {
-        // The line stays as it was.
-      }
-    };
-    void ask();
-    const timer = setInterval(() => void ask(), 15_000);
-    return () => {
-      gone = true;
-      clearInterval(timer);
-    };
-  }, [node.id, node.playersDomain, node.online]);
+  const { view } = useRouterView<RouterViewData>(node.playersDomain ? `/api/nodes/${node.id}/router` : null, node.online);
   if (!view || !node.playersDomain) return null;
   return <RouterState hostId={node.id} hostName={node.name} view={view} />;
 }

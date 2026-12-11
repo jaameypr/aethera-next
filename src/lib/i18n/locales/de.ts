@@ -318,7 +318,7 @@ export const de = {
         addressesChange: "{count} Server bekommen eine neue Adresse. Die alten funktionieren dann nicht mehr.",
         invalid: "Das ist keine gültige Domain.",
         idn: "Gib die Domain in ihrer xn--Form ein (z.B. xn--bcher-kva.de).",
-        range: "Die Netze der Projekte nutzen auf diesem Node den Bereich 10.213.0.0/16. Nutzt dein Netz diesen Bereich, installiere den Runner mit --routing-subnet und einem anderen Bereich neu.",
+        range: "Die Netze der Projekte nutzen auf diesem Node standardmäßig den Bereich 10.213.0.0/16. Nutzt dein Netz diesen Bereich, installiere den Runner mit --routing-subnet und einem anderen Bereich neu.",
       },
       router: {
         running: "Router läuft · {count} Adressen",
@@ -327,6 +327,8 @@ export const de = {
         notRunning: "Router läuft nicht. Server, die über ihren Namen erreicht werden, sind nicht erreichbar.",
         restarting: "Router startet immer wieder neu.",
         unknown: "Router-Zustand unbekannt: der Node ist offline.",
+        noAnswer: "Router-Zustand unbekannt.",
+        details: "Einzelheiten",
         updateReady: "Ein Router-Update ist bereit.",
         restart: "Router neu starten",
         restartConfirm: "Jeder Spieler auf {host} wird kurz getrennt und kann sich gleich danach wieder verbinden.",

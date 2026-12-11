@@ -315,7 +315,7 @@ export const en = {
         addressesChange: "{count} servers get a new address. The old ones stop working.",
         invalid: "That is not a valid domain.",
         idn: "Enter the domain in its xn-- form (e.g. xn--bcher-kva.de).",
-        range: "Project networks on this node use the range 10.213.0.0/16. If your network uses that range, reinstall the runner with --routing-subnet and another range.",
+        range: "Project networks on this node use the range 10.213.0.0/16 by default. If your network uses that range, reinstall the runner with --routing-subnet and another range.",
       },
       router: {
         running: "Router runs · {count} addresses",
@@ -324,6 +324,8 @@ export const en = {
         notRunning: "Router is not running. Servers reached by name cannot be joined.",
         restarting: "Router keeps restarting.",
         unknown: "Router state unknown: the node is offline.",
+        noAnswer: "Router state unknown.",
+        details: "Details",
         updateReady: "A router update is ready.",
         restart: "Restart router",
         restartConfirm: "Every player on {host} is disconnected for a moment and can join again right after.",

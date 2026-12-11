@@ -22,7 +22,9 @@ type View = Awaited<ReturnType<typeof routerView>>;
 /** A host's router: one line for its state, its log lines when it keeps restarting, and "Restart router". */
 export function RouterState({ hostId, hostName, view }: { hostId: string; hostName: string; view: View }) {
   const { t } = useLocale();
-  const [restarted, setRestarted] = useState<RoutingState | null>(null);
+  // The restart's answer, with the view it came after: it holds only until a newer view arrives.
+  const [restartedAt, setRestartedAt] = useState<{ state: RoutingState; view: View } | null>(null);
+  const restarted = restartedAt && restartedAt.view === view ? restartedAt.state : null;
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showLog, setShowLog] = useState(true);
@@ -36,13 +38,12 @@ export function RouterState({ hostId, hostName, view }: { hostId: string; hostNa
   const online = view.online;
   let line: string;
   if (!online && !restarted) line = t("admin.nodes.router.unknown");
-  else if (!state) line = t("admin.nodes.router.unknown");
+  else if (!state) line = t("admin.nodes.router.noAnswer");
   else if (state.router === "running") {
     line = t("admin.nodes.router.running", { count: String(state.routes.filter((r) => r.live).length) });
   } else if (state.router === "waiting-port") {
-    line = t("admin.nodes.router.waitingPort", {
-      by: state.detail?.split("\n")[0] || t("admin.nodes.router.anotherProgram"),
-    });
+    // Docker's own words (if any) are folded out below, not set into the sentence.
+    line = t("admin.nodes.router.waitingPort", { by: t("admin.nodes.router.anotherProgram") });
   } else if (state.router === "restarting") line = t("admin.nodes.router.restarting");
   else line = t("admin.nodes.router.notRunning");
 
@@ -54,7 +55,7 @@ export function RouterState({ hostId, hostName, view }: { hostId: string; hostNa
       });
       const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; state?: RoutingState };
       if (!res.ok) throw new Error(routingErrorText(t, body, t("admin.nodes.errors.save")));
-      if (body.state) setRestarted(body.state);
+      if (body.state) setRestartedAt({ state: body.state, view });
       toast.success(t("admin.nodes.router.restarted"));
       setAsking(false);
     } catch (err) {
@@ -81,6 +82,14 @@ export function RouterState({ hostId, hostName, view }: { hostId: string; hostNa
           </Button>
         )}
       </div>
+      {state?.router === "waiting-port" && state.detail && (
+        <details>
+          <summary className="cursor-pointer">{t("admin.nodes.router.details")}</summary>
+          <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded border border-border p-2 font-mono">
+            {state.detail}
+          </pre>
+        </details>
+      )}
       {showLog && state?.router === "restarting" && state.detail && (
         <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded border border-border p-2 font-mono">
           {state.detail}
