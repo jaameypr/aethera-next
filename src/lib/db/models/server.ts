@@ -122,7 +122,13 @@ export type ProxyKind = "paper" | "fabric" | "neoforge";
  */
 export interface IServerRoute {
   name: string;
-  /** How its proxy-protocol was set up; "none": the server needs none. */
+  /**
+   * The PROXY kind the next container is made with, settled before each
+   * start (proxy.ts prepareRoute) and stored then, before the deploy: what
+   * the server is to run with, not what it runs with. "none": it takes no
+   * PROXY header (see `why`). What a running server has is this kind while
+   * its status is "running" (or its container's `aethera.route.proxy` label).
+   */
   proxy?: ProxyKind | "none";
   /** Why the proxy-protocol could not be set up. */
   why?: "loader" | "version" | "no-mod" | "modrinth-away";
@@ -244,7 +250,14 @@ export interface IServer extends Document {
   route?: IServerRoute | null;
   /** `<host>:<route name>`, unique: no two servers of a host have one name. */
   routeKey?: string;
-  /** The proxy kind whose setup was written into the server's folder. */
+  /**
+   * The PROXY kind the host may have set up in the server's folder, to be
+   * turned off when the server leaves it (sent as the deploy's `proxyOff`).
+   * Written before the deploy that sets it up, so a start that fails or is
+   * cancelled is counted too; cleared only after a deploy that turned it off
+   * succeeded. Not proof that it is set up: a page shows the server's PROXY
+   * state from `route.proxy` of a running server.
+   */
   proxySetUp?: ProxyKind;
   access: IServerAccess[];
   createdAt: Date;

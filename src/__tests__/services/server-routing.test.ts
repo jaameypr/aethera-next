@@ -456,6 +456,50 @@ describe("a routed server and the move code (moves keep no route until they carr
     expect((await ServerModel.findById(routed.id).lean())?.move ?? null).toBeNull();
   });
 
+  it("refuses to go back on a move once the server was switched to a name on the target (round 2's probe)", async () => {
+    // Alpha's survival is routed on the panel's machine. Beta's server was moved
+    // from there to a node, on another game port; the move waits for its
+    // confirmation, and has given up its mark on the server.
+    const node = await makeNode();
+    const { ProjectModel } = await import("@/lib/db/models/project");
+    const { ServerMoveModel } = await import("@/lib/db/models/server-move");
+    const moves = await import("@/lib/services/server-move.service");
+    await ProjectModel.deleteMany({ key: "beta" });
+    await ProjectModel.create({ name: "Beta", key: "beta", owner: actor, members: [] });
+    const alpha = await seed("alpha", { projectKey: "alpha", route: { name: "survival" }, routeKey: "local:survival", port: 25565 });
+    const beta = await seed("beta", { projectKey: "beta", host: node, folderKey: `${node}:beta-beta`, port: 30050 });
+    const move = await ServerMoveModel.create({
+      serverId: beta._id,
+      projectKey: "beta",
+      identifier: "beta",
+      serverName: "beta",
+      from: "local",
+      to: node,
+      startedBy: actor,
+      state: "moved",
+      step: "done",
+      port: 30050,
+      previousPort: 30051,
+      sourceFolder: "proj-beta",
+      asideOnSource: true,
+      pending: [],
+    });
+    await routing.setServerRouting(beta.id, { mode: "routed", name: "survival" }, actor);
+    const localWish = await sync.wishFor("local");
+
+    const refused = await refusal(moves.revertMove(beta.id, actor, { understood: true }));
+
+    expect(refused).toMatchObject({ statusCode: 409, code: "ROUTED_SERVER_MOVE" });
+    expect((await ServerMoveModel.findById(move._id).lean())?.state).toBe("moved");
+    const stays = (await ServerModel.findById(beta.id).lean())!;
+    expect(stays).toMatchObject({ host: node, route: { name: "survival" }, routeKey: `${node}:survival` });
+    expect(stays.move ?? null).toBeNull();
+    // Alpha keeps its hostname.
+    expect(localWish.routes).toEqual([{ name: "survival", server: { id: alpha.id, projectKey: "alpha", identifier: "alpha" } }]);
+    expect(await sync.wishFor("local")).toEqual(localWish);
+    await ProjectModel.deleteMany({ key: "beta" });
+  });
+
   it("sees a server on the host by its name, whatever host its routeKey names (a record the move code switched)", async () => {
     // The review's probe: the move switched the record's host but kept its routeKey.
     const node = await makeNode();

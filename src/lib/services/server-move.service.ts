@@ -426,7 +426,12 @@ export const MOVE_PENDING = "MOVE_PENDING";
 export const MOVE_SAME_HOST = "MOVE_SAME_HOST";
 export const NOT_ENOUGH_DISK = "NOT_ENOUGH_DISK";
 export const MOVE_VERIFY_FAILED = "MOVE_VERIFY_FAILED";
-/** A server reached by name is not moved: a move does not carry its route yet. */
+/**
+ * A server reached by name is not moved, nor taken back by going back on a
+ * move: a move does not carry its route yet. Every switch of a record's host
+ * (serverToHost) needs the move's mark, and the two ways to set one, beginMove
+ * and revertMove, refuse such a server; setServerRouting refuses a marked one.
+ */
 export const ROUTED_SERVER_MOVE = "ROUTED_SERVER_MOVE";
 export const ROUTED_SERVER_MOVE_TEXT = "Switch this server to its own port before you move it.";
 
@@ -1479,6 +1484,9 @@ export async function revertMove(serverId: string, userId: string, body: unknown
   }
   const server = await ServerModel.findById(move.serverId).lean<IServer>();
   if (!server) throw notFound("Server not found");
+  // Switched to a name on the target since the move (its mark was gone):
+  // going back would take the name, and the target's routeKey, to the source.
+  if (server.route) throw routedServerMove();
   const back = move.previousPort ?? server.port;
   await withServerNamesLock(move.from, async () => {
     // What it had there may have been given to another server since the move.
@@ -1503,6 +1511,8 @@ export async function revertMove(serverId: string, userId: string, body: unknown
         _id: move.serverId,
         move: null,
         restoringSince: null,
+        // Switched to a name meanwhile: not taken back either.
+        route: null,
         status: { $in: ["running", "stopped", "error"] },
         ...onHost(move.to),
       },
@@ -1517,6 +1527,7 @@ export async function revertMove(serverId: string, userId: string, body: unknown
         { _id: move._id, state: "reverting", step: "revertStopping" },
         { $set: { state: "moved", step: "done" }, $unset: { revertedBy: 1 } },
       );
+      if (await ServerModel.exists({ _id: move.serverId, route: { $ne: null } })) throw routedServerMove();
       throw new HttpError(
         409,
         "The server cannot go back right now: it is starting, stopping or being restored",
