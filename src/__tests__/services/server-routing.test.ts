@@ -364,6 +364,27 @@ describe("a server reached by name", () => {
     expect(lastWish(remote.get(node)!).routes).toEqual([]);
   });
 
+  it("turns Paper's switch off with the first deploy after setServerRouting switched the server back to its port", async () => {
+    const node = await makeNode();
+    const created = await serverService.createServer(
+      "proj",
+      input("paperish", { host: node, route: { name: "paperish" }, serverType: "paper", version: "1.21.1" }),
+      actor,
+    );
+    const id = String(created._id);
+    await serverService.startServer(id, actor);
+    expect((await ServerModel.findById(id).lean())?.proxySetUp).toBe("paper");
+    await serverService.stopServer(id, actor);
+
+    await routing.setServerRouting(id, { mode: "port", port: 25590 }, actor);
+    await serverService.startServer(id, actor);
+
+    const spec = [...remote.get(node)!.containers.values()].at(-1)!.spec;
+    expect(spec.proxyOff).toBe("paper");
+    expect(spec.routing).toBeUndefined();
+    expect((await ServerModel.findById(id).lean())?.proxySetUp).toBeUndefined();
+  });
+
   it("refuses a switch of a moving server", async () => {
     const mover = await seed("mover", { move: { id: new mongoose.Types.ObjectId(), to: "somewhere", since: new Date() } });
     expect((await refusal(routing.setServerRouting(mover.id, { mode: "routed", name: "mover" }, actor))).code).toBe("SERVER_MOVING");
