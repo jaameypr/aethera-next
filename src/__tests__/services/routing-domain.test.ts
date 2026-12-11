@@ -208,11 +208,12 @@ describe("setting a players' domain", () => {
     const a = await makeNode();
     const b = await makeNode();
     const c = await makeNode();
+    const set = (host: string, domain: string) => () => service.setPlayersDomain(host, domain, someone.toString());
     for (const pair of [
-      [service.setPlayersDomain(a, "mc.example.com", someone.toString()), service.setPlayersDomain(b, "x.mc.example.com", someone.toString())],
-      [service.setPlayersDomain(c, "play.test", someone.toString()), service.setPlayersDomain("local", "play.test", someone.toString())],
+      [set(a, "mc.example.com"), set(b, "x.mc.example.com")],
+      [set(c, "play.test"), set("local", "play.test")],
     ]) {
-      const results = await Promise.allSettled(pair);
+      const results = await Promise.allSettled(pair.map((save) => save()));
       expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({
         statusCode: 409,
