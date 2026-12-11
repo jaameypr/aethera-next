@@ -265,6 +265,59 @@ describe("setting a players' domain", () => {
     expect((await service.setPlayersDomain(id, "new.example.com", someone.toString())).changedAddresses).toBe(0);
   });
 
+  it("refuses while a move may bring a server of its own port 25565 to the host, or one is on its way with it (PORT_IN_USE)", async () => {
+    const domainFor = (id: string) => service.setPlayersDomain(id, `d${counter}.example.com`, someone.toString());
+    const move = (extra: Record<string, unknown>) =>
+      ServerMoveModel.collection.insertOne({
+        serverId: new mongoose.Types.ObjectId(),
+        projectKey: "proj",
+        identifier: "mover",
+        serverName: "mover",
+        startedBy: someone,
+        state: "moving",
+        step: "switched",
+        warnSeconds: 0,
+        wasRunning: false,
+        stoppedByMove: false,
+        ...extra,
+      });
+    const onItsWay = async (to: string, port: number, mark: Record<string, unknown> = {}) => {
+      const server = await makeRouted(undefined, `mover${counter}`);
+      await ServerModel.updateOne(
+        { _id: server._id },
+        { $unset: { route: 1, routeKey: 1 }, $set: { port, move: { id: new mongoose.Types.ObjectId(), to, since: new Date(), ...mark } } },
+      );
+    };
+    const refused = async (id: string) => {
+      expect(await refusal(domainFor(id))).toMatchObject({ statusCode: 409, code: "PORT_IN_USE" });
+      expect((await NodeModel.findById(id).lean())?.playersDomain).toBeUndefined();
+    };
+
+    // Away on a move that goes back to 25565 if it fails, or on a going back an admin may give up.
+    let id = await makeNode();
+    await move({ from: id, to: "local", previousPort: 25565 });
+    await refused(id);
+    id = await makeNode();
+    await move({ from: "local", to: id, state: "reverting", step: "revertRestoring", targetPort: 25565 });
+    await refused(id);
+    // On its way with 25565: given for the move, or its own.
+    id = await makeNode();
+    await onItsWay(id, 25570, { port: 25565 });
+    await refused(id);
+    id = await makeNode();
+    await onItsWay(id, 25565);
+    await refused(id);
+
+    // Nothing it comes back to by name, from a move that ended, or on the host itself (the router waits).
+    id = await makeNode();
+    await move({ from: id, to: "local", previousPort: 25565, previousRoute: { name: "lobby" } });
+    await move({ from: id, to: "local", state: "moved", step: "done", previousPort: 25565 });
+    await onItsWay(id, 25565, { routeName: "lobby" });
+    await makeRouted(id, "here");
+    await ServerModel.updateOne({ identifier: "here" }, { $unset: { route: 1, routeKey: 1 }, $set: { port: 25565 } });
+    expect((await domainFor(id)).domain).toMatch(/example\.com$/);
+  });
+
   it("keeps the save when the host cannot be told", async () => {
     const id = await makeNode();
     remote.get(id)!.routing.apply = async () => {

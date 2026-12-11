@@ -382,6 +382,7 @@ describe("a node's players' domain and its router", () => {
     await refuse("DOMAIN_TAKEN", {}, /Another host uses this domain/);
     await refuse("ROUTING_NEEDS_UPDATE", {}, /Routing needs a newer runner on this node\. Update the runner first\./);
     await refuse("ROUTED_SERVERS", { count: 2 }, /2 servers on this node are reached by name/);
+    await refuse("PORT_IN_USE", {}, /that a move may bring back, has port 25565 of its own\. Set the domain once its move has ended\./);
   });
 
   it("shows the four DNS hints", async () => {

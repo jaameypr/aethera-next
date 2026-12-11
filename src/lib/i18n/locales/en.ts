@@ -312,6 +312,7 @@ export const en = {
         needsUpdate: "Routing needs a newer runner on this node. Update the runner first.",
         taken: "Another host uses this domain, or one inside or around it.",
         serversRouted: "{count} servers on this node are reached by name. Switch them to their own port before you remove the domain.",
+        portHeld: "A server on its way to this node, or that a move may bring back, has port 25565 of its own. Set the domain once its move has ended.",
         addressesChange: "{count} servers get a new address. The old ones stop working.",
         invalid: "That is not a valid domain.",
         idn: "Enter the domain in its xn-- form (e.g. xn--bcher-kva.de).",

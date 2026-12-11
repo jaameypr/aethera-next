@@ -22,7 +22,8 @@ import {
   rememberRoutingState,
   syncRoutes,
 } from "./routes-sync";
-import { routesHeld } from "./server-routing.service";
+import { PORT_IN_USE } from "@/lib/services/port-check.service";
+import { routerPortHeld, routesHeld } from "./server-routing.service";
 
 /**
  * A host's players' domain (hostname routing): setting and clearing it for a
@@ -107,6 +108,14 @@ export async function setPlayersDomain(
     const before = local ? (await getSystemSettings()).playersDomain : (node?.playersDomain ?? null);
     if (before === domain && domain === null) return { changed: false, changedAddresses: 0 };
     if (domain) await assertDomainFree(hostId, domain);
+    // 25565 becomes the router's: not while a move may bring a server of that port of its own here.
+    if (domain && !before && (await routerPortHeld(hostId))) {
+      throw new HttpError(
+        409,
+        "A server on its way to this host, or that a move may bring back, has port 25565 of its own: try again once its move has ended",
+        PORT_IN_USE,
+      );
+    }
     // Its servers reached by name, those on their way to it, and those a move may bring back.
     const routed = await routesHeld(hostId);
     if (!domain && routed > 0) throw new RoutedServersError(routed);

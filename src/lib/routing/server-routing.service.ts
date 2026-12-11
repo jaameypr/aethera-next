@@ -115,6 +115,34 @@ export async function routesHeld(host: string | null | undefined): Promise<numbe
   return new Set([...servers.map((s) => s._id.toString()), ...moves.map((m) => m.serverId.toString())]).size;
 }
 
+/**
+ * Whether a server comes to the host with 25565 as its own game port, or may
+ * come back to it with it: one on its way there (by its mark: the port given
+ * for the move, or its own), one away on a move that goes back to it if it
+ * fails, or on a going back an admin may give up (as mayBringBack, by port).
+ * The host keeps 25565 for it meanwhile, as it keeps a name: a router taking
+ * it would leave the server no port there.
+ */
+export async function routerPortHeld(host: string | null | undefined): Promise<boolean> {
+  await connectDB();
+  const key = hostKey(host);
+  const coming = await ServerModel.exists({
+    "move.to": key,
+    $or: [
+      { "move.port": ROUTER_PORT },
+      { "move.port": null, "move.routeName": null, port: ROUTER_PORT, "route.name": { $not: { $type: "string" } } },
+    ],
+  });
+  if (coming) return true;
+  const back = await ServerMoveModel.exists({
+    $or: [
+      { from: key, state: "moving", previousRoute: null, previousPort: ROUTER_PORT },
+      { to: key, state: "reverting", targetRoute: null, targetPort: ROUTER_PORT },
+    ],
+  });
+  return !!back;
+}
+
 /** Refuses (409, ROUTE_NAME_TAKEN) a name another server of the host has. */
 export async function assertRouteNameFree(
   host: string | null | undefined,

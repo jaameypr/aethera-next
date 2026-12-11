@@ -3081,6 +3081,43 @@ describe("a server reached by name", () => {
     await expect(servers.updateServer(id, { port: holder.server.port })).rejects.toMatchObject({ code: "PORT_IN_USE" });
   }, 60_000);
 
+  it("keeps 25565 on the source for a server of its own port that a move may bring back, and never goes back to it once the source routes", async () => {
+    const servers = await import("@/lib/services/server.service");
+    const placing = gate();
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", waitsAt("placeReceived", placing));
+    b.comesUp = false;
+    const { id } = await serverOn(a);
+    await ServerModel.updateOne({ _id: id }, { $set: { port: 25565 } });
+    await servers.startServer(id, OWNER);
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    await placing.reached;
+    // Switched to node-b, but it may still come back to node-a with 25565: no router may take it there meanwhile.
+    await expect(domains.setPlayersDomain(a.nodeId, "a.example.com", OWNER)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PORT_IN_USE",
+    });
+    placing.open();
+    expect(await finished(id)).toMatchObject({ state: "failed", errorCode: "MOVE_NOT_READY" });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId, port: 25565 });
+    await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
+
+    // Moved for good: node-a may route then, and going back to 25565 there is refused.
+    b.comesUp = true;
+    await moves.confirmMove(id, OWNER);
+    expect((await finished(id)).state).toBe("confirmed");
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await domains.setPlayersDomain(a.nodeId, "a.example.com", OWNER);
+    await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PORT_IN_USE",
+    });
+    expect((await moveOf(id))?.state).toBe("moved");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: b.nodeId, port: 25565 });
+  }, 60_000);
+
   it("shows the new address in the move view before the move", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
