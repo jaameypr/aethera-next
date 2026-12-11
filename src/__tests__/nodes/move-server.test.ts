@@ -2986,6 +2986,101 @@ describe("a server reached by name", () => {
     expect(back.proxySetUp).toBeUndefined();
   }, 60_000);
 
+  /**
+   * Holds the server-names lock of node-a until `open`; `asked` ends once a
+   * change waits behind it.
+   */
+  async function namesBusy(r: Running) {
+    const locks = (globalThis as { __aetheraServerNameLocks?: Map<string, Promise<unknown>> })
+      .__aetheraServerNameLocks!;
+    const { withServerNamesLock } = await import("@/lib/services/server-folders.service");
+    const busy = gate();
+    const holding = withServerNamesLock(r.nodeId, () => busy.pass());
+    const held = locks.get(r.nodeId);
+    return {
+      asked: () => until(() => locks.get(r.nodeId) !== held),
+      open: async () => {
+        busy.open();
+        await holding;
+      },
+    };
+  }
+
+  const settled = <T,>(work: Promise<T>) =>
+    work.then(
+      (value) => ({ ok: true as const, value }),
+      (err: unknown) => ({ ok: false as const, err }),
+    );
+
+  it("checks a rename on the host the server is on once it has the lock, not where it was asked (I2)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "alpha");
+    const victim = await serverByName(b, "gamma", { projectKey: "other" });
+    // Node-a's names are busy for a while (a create there, say): the rename waits for them.
+    const names = await namesBusy(a);
+    const renaming = settled(serverRouting.setServerRouting(id, { mode: "routed", name: "gamma" }, OWNER));
+    await names.asked();
+    // Meanwhile the server moves to node-b, keeping its name.
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await names.open();
+
+    expect(await renaming).toMatchObject({ ok: false, err: { statusCode: 409, code: "SERVER_MOVING" } });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({
+      host: b.nodeId,
+      route: { name: "alpha" },
+      routeKey: `${b.nodeId}:alpha`,
+    });
+    expect((await sync.wishFor(b.nodeId)).routes.map((r) => `${r.name}>${r.server.id}`)).toEqual([
+      `alpha>${id}`,
+      `gamma>${victim.id}`,
+    ]);
+    // Asked again, it is checked on node-b, where the name is another's.
+    await expect(serverRouting.setServerRouting(id, { mode: "routed", name: "gamma" }, OWNER)).rejects.toMatchObject({
+      code: "ROUTE_NAME_TAKEN",
+    });
+  }, 60_000);
+
+  it("checks a switch to a port on the host the server is on once it has the lock (I2)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "alpha");
+    const holder = await serverOn(b, { projectKey: "other" });
+    const names = await namesBusy(a);
+    const switching = settled(serverRouting.setServerRouting(id, { mode: "port", port: holder.server.port }, OWNER));
+    await names.asked();
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await names.open();
+
+    expect(await switching).toMatchObject({ ok: false, err: { statusCode: 409, code: "SERVER_MOVING" } });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: b.nodeId, route: { name: "alpha" }, port: 25565 });
+  }, 60_000);
+
+  it("checks a new port on the host the server is on once it has the lock (M3)", async () => {
+    const servers = await import("@/lib/services/server.service");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    const holder = await serverOn(b, { projectKey: "other" });
+    const names = await namesBusy(a);
+    const changing = settled(servers.updateServer(id, { port: holder.server.port }));
+    await names.asked();
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await names.open();
+
+    expect(await changing).toMatchObject({ ok: false, err: { statusCode: 409, code: "SERVER_MOVING" } });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: b.nodeId, port: server.port });
+    // Asked again, it is checked on node-b, where the port is another's.
+    await expect(servers.updateServer(id, { port: holder.server.port })).rejects.toMatchObject({ code: "PORT_IN_USE" });
+  }, 60_000);
+
   it("shows the new address in the move view before the move", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");

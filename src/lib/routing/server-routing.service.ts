@@ -11,7 +11,7 @@ import { CONTAINER_PREFIX_MC } from "@/host/container-spec";
 import { isRoutableServer, normaliseRouteName, ROUTER_PORT, ROUTES_MAX } from "@/host/rules/routing";
 import { assertPortsFree } from "@/lib/services/port-check.service";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
-import { withServerNamesLock } from "@/lib/services/server-folders.service";
+import { assertStillOn, withServerNamesLock } from "@/lib/services/server-folders.service";
 import { logAction } from "@/lib/services/project.service";
 import { hostRouting, playersDomainOf, syncRoutes } from "./routes-sync";
 import { serverAddress } from "./address";
@@ -248,7 +248,8 @@ async function resultOf(serverId: string): Promise<RoutingResult> {
  * Switches a server between its own port and a name, or renames it.
  * Body `{ mode: "routed", name }` or `{ mode: "port", port }`. A switch needs
  * the server stopped; a rename works at any state and changes nothing the
- * container was built from.
+ * container was built from. Checked and written for the host the server is on
+ * under that host's lock: one a move took elsewhere meanwhile is refused.
  */
 export async function setServerRouting(serverId: string, body: unknown, actorId: string): Promise<RoutingResult> {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("Not a change");
@@ -264,12 +265,13 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
     changed = await withServerNamesLock(host, async (): Promise<Change | null> => {
       const server = await load(serverId);
       assertNotMoving(server);
+      assertStillOn(server, host);
       await assertHostRoutes(host);
       if (server.route?.name) {
         // A rename: the container keeps what it was built from.
         if (server.route.name === name) return null;
         await assertRouteNameFree(host, name, serverId);
-        const done = await updateOne(serverId, { move: null, "route.name": server.route.name }, {
+        const done = await updateOne(serverId, { move: null, "route.name": server.route.name, ...onHost(host) }, {
           $set: { "route.name": name, routeKey: routeKeyOf(host, name) },
         });
         if (!done) throw busy();
@@ -279,7 +281,7 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       assertRoutableContainer(server);
       await assertRouteNameFree(host, name, serverId);
       await assertRouteRoom(host);
-      const done = await updateOne(serverId, SWITCHABLE, {
+      const done = await updateOne(serverId, { ...SWITCHABLE, ...onHost(host) }, {
         $set: { route: { name }, routeKey: routeKeyOf(host, name), port: ROUTER_PORT },
         $inc: { configRevision: 1 },
       });
@@ -294,11 +296,12 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
     changed = await withServerNamesLock(host, async (): Promise<Change> => {
       const server = await load(serverId);
       assertNotMoving(server);
+      assertStillOn(server, host);
       if (!server.route?.name) throw badRequest("The server is reached by its own port already");
       if (!["stopped", "error"].includes(server.status) || server.restoringSince) throw busy();
       if (port === server.rconPort) throw badRequest("The game port and the RCON port must differ");
       await assertPortsFree({ ports: [port], host, exceptServerId: serverId, ignoreContainerId: server.containerId ?? undefined });
-      const done = await updateOne(serverId, SWITCHABLE, {
+      const done = await updateOne(serverId, { ...SWITCHABLE, ...onHost(host) }, {
         $set: { port },
         $unset: { route: 1, routeKey: 1 },
         $inc: { configRevision: 1 },

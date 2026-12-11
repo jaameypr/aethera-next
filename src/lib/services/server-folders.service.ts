@@ -6,6 +6,7 @@ import { ServerModel } from "@/lib/db/models/server";
 import { ServerMoveModel } from "@/lib/db/models/server-move";
 import { HttpError, badRequest } from "@/lib/api/errors";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
+import { SERVER_MOVING, SERVER_MOVING_MESSAGE } from "@/lib/services/server-move-gate";
 // A cycle (server-routing takes this file's lock), used only inside functions.
 import { assertRouteNameFree } from "@/lib/routing/server-routing.service";
 import type { ServerRef } from "@/host/types";
@@ -137,6 +138,18 @@ export async function withServerNamesLock<T>(
     return await result;
   } finally {
     if (nameLocks.get(key) === tail) nameLocks.delete(key);
+  }
+}
+
+/**
+ * Refuses (409, SERVER_MOVING) a server that is not on `host` any more: a
+ * change of it that waited for `host`'s lock (withServerNamesLock), and is
+ * checked there, would be written on another host. A move took it there
+ * meanwhile; asked again, the change is checked where it is now.
+ */
+export function assertStillOn(server: { host?: string | null }, host: string | null | undefined): void {
+  if ((server.host || LOCAL_HOST_ID) !== (host || LOCAL_HOST_ID)) {
+    throw new HttpError(409, SERVER_MOVING_MESSAGE, SERVER_MOVING);
   }
 }
 
