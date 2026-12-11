@@ -1008,6 +1008,14 @@ export const de = {
       loadingHosts: "Hosts werden geladen…",
       hostsFailed: "Die Hosts konnten nicht geladen werden",
       noTargets: "Es gibt keinen anderen Host, den dieses Projekt nutzen darf.",
+      routing: {
+        after: "Nach dem Umzug verbinden sich Spieler mit {address}.",
+        stops: "{old} funktioniert dann nicht mehr.",
+        noDomain: "{host} hat keine Spieler-Domain. Der Server bekommt dort einen eigenen Port:",
+        needsUpdate: "Der Runner von {host} kann noch nicht über Namen leiten. Der Server bekommt dort einen eigenen Port:",
+        nameTaken: "Der Name {name} ist auf {host} vergeben. Wähle einen anderen:",
+        previewFailed: "Es konnte nicht geprüft werden, was der Umzug ergibt.",
+      },
       notice:
         "Ein laufender Server wird gestoppt, mit seinen Backups kopiert, geprüft und auf dem neuen Host wieder gestartet. Während er kopiert wird, können Spieler nicht beitreten. Die Kopie auf dem alten Host bleibt, bis du den Umzug bestätigst.",
       warn: "Spieler vor dem Stopp im Chat warnen",
@@ -1015,6 +1023,7 @@ export const de = {
       warnSecondsHint: "{min} bis {max} Sekunden",
       port: "Port auf dem Ziel",
       portHint: "Der Spiel-Port, den der Server dort bekommt: sein eigener ({port}), außer der ist auf dem Ziel belegt. 1 bis 65535.",
+      portHintRouted: "Der Spiel-Port, den der Server dort bekommt. 1 bis 65535.",
       dialogPort: "Auf {host} bekommt der Server den Port {port}: Spieler verbinden sich mit diesem Port.",
       moveButton: "Umziehen nach…",
       moveTo: "Umziehen nach {host}…",
@@ -1149,6 +1158,12 @@ export const de = {
         EMPTY_UNCONFIRMED:
           "Ein früherer Lauf dieses Hosts wartet auf seine Bestätigung. Bestätige ihn zuerst unter der Zeile des Hosts.",
         ROUTED_SERVER_MOVE: "Stelle diesen Server auf einen eigenen Port um, bevor du zurückgehst.",
+        PORT_NEEDED: "Dieser Server braucht auf diesem Host einen eigenen Port.",
+        ROUTE_NAME_TAKEN: "Dieser Name ist auf dem Ziel-Host vergeben. Wähle einen anderen.",
+        ROUTES_FULL: "Der Ziel-Host leitet schon 1000 Server über ihren Namen.",
+        ROUTING_NEEDS_UPDATE: "Der Runner dieses Hosts muss erst aktualisiert werden, bevor der Server dorthin ziehen kann.",
+        ROUTING_OFF: "Dieser Host hat keine Spieler-Domain, oder sein Runner braucht ein Update.",
+        ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen und beginnt und endet nicht mit einem Bindestrich.",
       },
     },
     tabs: {

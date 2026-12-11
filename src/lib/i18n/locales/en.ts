@@ -1000,6 +1000,14 @@ export const en = {
       loadingHosts: "Loading the hosts…",
       hostsFailed: "Could not load the hosts",
       noTargets: "There is no other host this project may use.",
+      routing: {
+        after: "After the move, players connect to {address}.",
+        stops: "{old} stops working.",
+        noDomain: "{host} has no players' domain. The server gets its own port there:",
+        needsUpdate: "The runner of {host} cannot route by name yet. The server gets its own port there:",
+        nameTaken: "The name {name} is taken on {host}. Choose another:",
+        previewFailed: "Could not check what the move would give.",
+      },
       notice:
         "A running server is stopped, copied with its backups, checked, and started again on the new host. Players cannot join while it is copied. The copy on the old host stays until you confirm the move.",
       warn: "Warn the players in the chat before the stop",
@@ -1007,6 +1015,7 @@ export const en = {
       warnSecondsHint: "{min} to {max} seconds",
       port: "Port on the target",
       portHint: "The game port the server gets there: its own ({port}) unless that is taken on the target. 1 to 65535.",
+      portHintRouted: "The game port the server gets there. 1 to 65535.",
       dialogPort: "On {host} the server gets port {port}: players connect to that port.",
       moveButton: "Move to…",
       moveTo: "Move to {host}…",
@@ -1141,6 +1150,12 @@ export const en = {
         EMPTY_UNCONFIRMED:
           "An earlier run of this host waits for its confirmation. Confirm it under the host's row first.",
         ROUTED_SERVER_MOVE: "Switch this server to its own port before you go back.",
+        PORT_NEEDED: "This server needs a port of its own on that host.",
+        ROUTE_NAME_TAKEN: "That name is taken on the target host. Choose another.",
+        ROUTES_FULL: "The target host already routes 1000 servers by name.",
+        ROUTING_NEEDS_UPDATE: "The runner of that host must be updated before this server can move there.",
+        ROUTING_OFF: "That host has no players' domain, or its runner needs an update.",
+        ROUTE_NAME_INVALID: "A name has 1 to 63 letters, digits or hyphens, and no hyphen at its start or end.",
       },
     },
     tabs: {

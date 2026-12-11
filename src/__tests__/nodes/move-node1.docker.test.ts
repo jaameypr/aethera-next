@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CA_FILE, NODE1, PANEL_PORT, exec, execAsync, resetNode1, up, type Harness } from "./harness/harness";
+import { CA_FILE, NODE1, PANEL_PORT, docker, exec, execAsync, resetNode1, up, type Harness } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
 
 // Moving a server for real (design 6.7): the stand-in VM nodes-test-node1
@@ -18,6 +18,13 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 //
 //   npx tsx src/__tests__/nodes/harness/cli.ts image   (after a change to the runner)
 //   NODES_TEST_NODE1=1 npx vitest run src/__tests__/nodes/move-node1.docker.test.ts
+//
+// A routed server's move is the last case: this machine routes under
+// local.test and node1 under node1.test, a routed stand-in (the fixture in
+// ../host/fixtures/stand-in-server) moves to node1 and answers there as
+// <name>.node1.test, and back as <name>.local.test. It needs this machine's
+// Docker to run the panel's router (aethera-router) and the stand-in
+// (nodes-test-mc:routed, built here); node1 needs Docker Hub for the router.
 //
 // Not here: a running server moved and started on its target. The harness
 // has one node, and this machine's Docker is not the test's to start a
@@ -43,6 +50,10 @@ let ServerMoveModel: typeof import("@/lib/db/models/server-move").ServerMoveMode
 const OWNER = new mongoose.Types.ObjectId().toString();
 const PROJECT = "proj";
 const DATA = "/home/.aethera/run";
+const STAND_IN_DIR = path.resolve(__dirname, "../host/fixtures/stand-in-server");
+const LOCAL_DOMAIN = "local.test";
+const NODE1_DOMAIN = "node1.test";
+const ROUTING_SUBNET = "10.213.0.0/16";
 const BACKUPS = "/home/.aethera/backup";
 let nodeId = "";
 let serverId = "";
@@ -171,7 +182,7 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
 
     const added = await nodes.addNode("node1", OWNER);
     nodeId = added.nodeId;
-    const command = `${setup.installCommand(harness.panelUrl, added.token)} --ca-cert ${CA_FILE} --allowed-images nodes-test-mc`;
+    const command = `${setup.installCommand(harness.panelUrl, added.token)} --ca-cert ${CA_FILE} --allowed-images nodes-test-mc --routing-subnet ${ROUTING_SUBNET}`;
     const run = await execAsync(NODE1.name, command, { timeoutMs: 300_000 });
     if (run.status !== 0) throw new Error(`install: ${run.out}`);
     await until("node1 online", online, 90_000);
@@ -292,4 +303,81 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
     expect(await exists(path.join(process.env.AETHERA_DATA_DIR!, `.aethera-left-${move._id}`))).toBe(false);
     expect(await exists(backup.path)).toBe(false);
   }, 20 * 60_000);
+  it("moves a routed server to node1, which answers there by name and no longer here, and back", async () => {
+    // The stand-in that answers with its name, on both machines.
+    exec(NODE1.name, "rm -rf /harness/stand-in");
+    const copied = docker(["cp", STAND_IN_DIR, `${NODE1.name}:/harness/stand-in`]);
+    if (copied.status !== 0) throw new Error(`copy the stand-in: ${copied.out}`);
+    const builtThere = exec(NODE1.name, "docker build -q -t nodes-test-mc:routed /harness/stand-in >/dev/null && echo built", {
+      timeoutMs: 300_000,
+    });
+    expect(builtThere.out).toContain("built");
+    expect(docker(["build", "-q", "-t", "nodes-test-mc:routed", STAND_IN_DIR], { timeoutMs: 300_000 }).status).toBe(0);
+
+    // Both machines route: this one under local.test, node1 under node1.test.
+    const routing = await import("@/lib/routing/routing.service");
+    const sync = await import("@/lib/routing/routes-sync");
+    await routing.setPlayersDomain("local", LOCAL_DOMAIN, OWNER);
+    await routing.setPlayersDomain(nodeId, NODE1_DOMAIN, OWNER);
+
+    const name = "routed-mover";
+    const made = await servers.createServer(
+      PROJECT,
+      {
+        name: "Routed mover",
+        identifier: "routed-mover",
+        runtime: "minecraft",
+        image: "nodes-test-mc",
+        tag: "routed",
+        port: 25565,
+        memory: 512,
+        env: { SERVER_PORT: "25565", STAND_IN_NAME: name },
+        route: { name },
+      } as Parameters<typeof servers.createServer>[1],
+      OWNER,
+    );
+    serverId = made._id.toString();
+    const routedOn = (hostId: string) => sync.lastRoutingState(hostId)?.state.routes.some((r) => r.name === name) ?? false;
+    const answers = async () => {
+      const out = (
+        await execAsync(
+          NODE1.name,
+          `docker run --rm --network host --entrypoint node nodes-test-mc:routed /client.mjs 127.0.0.1 25565 ${name}.${NODE1_DOMAIN}`,
+          { timeoutMs: 60_000 },
+        )
+      ).out.trim();
+      return out.startsWith("{") ? (JSON.parse(out) as { name: string }).name : null;
+    };
+
+    // The server starts here, as <name>.local.test.
+    await servers.startServer(serverId, OWNER);
+    await until("the server runs here", async () => (await stored()).status === "running", 120_000);
+    expect(routedOn("local")).toBe(true);
+    await servers.stopServer(serverId, OWNER);
+
+    // The move keeps its name and gives it node1's domain.
+    const preview = await moves.movePreview(serverId, nodeId, OWNER, {});
+    expect(preview.address.after).toBe(`${name}.${NODE1_DOMAIN}`);
+    expect(preview.address.before).toBe(`${name}.${LOCAL_DOMAIN}`);
+    expect(preview.target).toEqual({ routing: "on", nameTaken: false });
+    await moves.requestMove(serverId, nodeId, OWNER);
+    expect((await moveEnded()).state).toBe("moved");
+    expect((await stored()).route).toMatchObject({ name });
+    expect(routedOn("local")).toBe(false);
+
+    await servers.startServer(serverId, OWNER);
+    await until("it answers on node1 by name", async () => (await answers()) === name, 120_000);
+    await servers.stopServer(serverId, OWNER);
+    await moves.confirmMove(serverId, OWNER);
+    expect((await moveEnded()).state).toBe("confirmed");
+
+    // Back: it is <name>.local.test again, and node1 does not route it.
+    await moves.requestMove(serverId, "local", OWNER);
+    expect((await moveEnded()).state).toBe("moved");
+    expect((await stored()).route).toMatchObject({ name });
+    expect(routedOn(nodeId)).toBe(false);
+    expect(routedOn("local")).toBe(true);
+    await moves.confirmMove(serverId, OWNER);
+    expect((await moveEnded()).state).toBe("confirmed");
+  }, 30 * 60_000);
 });
