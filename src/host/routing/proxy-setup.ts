@@ -1,6 +1,7 @@
+import { lstat } from "node:fs/promises";
 import { isMap, isScalar, parseDocument, Parser, type CST, type YAMLMap } from "yaml";
 import { HostError } from "../errors";
-import { openInside, readTextAtMost, replaceFileInside } from "../local/contained-file";
+import { openInside, readTextAtMost, replaceFileInside, type Owner } from "../local/contained-file";
 import type { ProxyKind } from "../types";
 
 /**
@@ -50,9 +51,27 @@ async function readProxyFile(serverDir: string, kind: ProxyKind): Promise<string
   }
 }
 
+/** Whether this process may hand what it makes to another user. */
+function runsAsRoot(): boolean {
+  return process.getuid?.() === 0;
+}
+
+/**
+ * Who gets config/ and the file where the host makes them. As root: the
+ * owner of the server's folder (the game's user, 1000 in itzg's image), or
+ * the game cannot write its own config next to them (Paper crash-loops).
+ * Otherwise nobody else: what this process makes is its own.
+ */
+async function ownerFor(serverDir: string): Promise<Owner | undefined> {
+  if (!runsAsRoot()) return undefined;
+  // Not there or no folder: replaceFileInside says so, or makes it as before.
+  const folder = await lstat(serverDir).catch(() => null);
+  return folder?.isDirectory() ? { uid: folder.uid, gid: folder.gid } : undefined;
+}
+
 async function put(serverDir: string, kind: ProxyKind, text: string): Promise<void> {
   // Folders on the way are made as needed; nothing is written through a link.
-  await replaceFileInside(serverDir, FILE[kind], text);
+  await replaceFileInside(serverDir, FILE[kind], text, { owner: await ownerFor(serverDir) });
 }
 
 const PAPER = "config/paper-global.yml";

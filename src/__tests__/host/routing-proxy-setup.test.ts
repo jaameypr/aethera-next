@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chown, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { turnProxyOff, writeProxySetup } from "@/host/routing/proxy-setup";
@@ -116,6 +116,23 @@ describe("PROXY setup files", () => {
         await expect(writeProxySetup(server, kind, ROUTER)).rejects.toThrow();
         await expect(turnProxyOff(server, kind)).rejects.toThrow();
         expect(await readFile(target, "utf-8")).toBe("secret");
+      }
+    },
+  );
+});
+
+// Run as root on Linux: the runner does. Without the owner of the server's
+// folder on config/, Paper (uid 1000 in itzg's image) cannot write its config
+// there and crash-loops.
+describe.skipIf(process.getuid?.() !== 0)("PROXY setup files of a host that runs as root", () => {
+  it.each(["paper", "fabric", "neoforge"] as const)(
+    "gives config/ and config/%s to the owner of the server's folder",
+    async (kind) => {
+      await chown(server, 1000, 1000);
+      await writeProxySetup(server, kind, ROUTER);
+      for (const made of [path.join(server, "config"), config(kind)]) {
+        const { uid, gid } = await lstat(made);
+        expect({ made, uid, gid }).toEqual({ made, uid: 1000, gid: 1000 });
       }
     },
   );

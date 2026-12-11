@@ -204,6 +204,68 @@ interface EnterOptions {
   create?: boolean;
   /** Remove a link that is in the way (the link, never what it points to). */
   replaceLinks?: boolean;
+  /** Who gets each folder that is created (see WriteOptions). */
+  owner?: Owner;
+}
+
+/** Makes the folder `file`. False if something took the name in between: look at it again. */
+async function makeFolder(file: string): Promise<boolean> {
+  try {
+    await mkdir(file);
+    return true;
+  } catch (err) {
+    if (codeOf(err) !== "EEXIST") throw err;
+    return false;
+  }
+}
+
+/**
+ * Gives a folder that was just made to `owner`: through its open handle, or
+ * by path through a handle checked to be the folder its name holds, with no
+ * link on the way. Never through a name that may lead elsewhere. The folder
+ * is closed if this fails.
+ */
+async function giveFolder(folder: Folder, owner: Owner): Promise<Folder> {
+  try {
+    if (folder.handle) {
+      await folder.handle.chown(owner.uid, owner.gid);
+      return folder;
+    }
+    const handle = await open(folder.self, constants.O_RDONLY | DIRECTORY | NOFOLLOW | NOCTTY);
+    try {
+      const opened = await handle.stat({ bigint: true });
+      const named = await lstat(folder.self, { bigint: true });
+      const sameDevice = named.dev === BigInt(0) || opened.dev === named.dev;
+      if (
+        !opened.isDirectory() ||
+        !named.isDirectory() ||
+        opened.ino !== named.ino ||
+        !sameDevice ||
+        (await realpath(folder.self)) !== folder.self
+      ) {
+        throw new NotAPlainFileError();
+      }
+      await handle.chown(owner.uid, owner.gid);
+      return folder;
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    await folder.close().catch(() => {});
+    throw err;
+  }
+}
+
+/** Gives a file that was just created to `owner`, through its handle; closes it if that fails. */
+async function giveFile(handle: FileHandle, owner: Owner | undefined): Promise<FileHandle> {
+  if (!owner) return handle;
+  try {
+    await handle.chown(owner.uid, owner.gid);
+    return handle;
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
 }
 
 /**
@@ -236,24 +298,28 @@ async function enterAnchored(
   options: EnterOptions,
 ): Promise<Folder | null> {
   const next = parent.at(name);
+  // Whether the folder there was made by this call: only that one gets options.owner.
+  let made = false;
 
   for (let attempt = 0; attempt < 5; attempt++) {
+    let handle: FileHandle;
     try {
-      return anchoredFolder(await open(next, constants.O_RDONLY | DIRECTORY | NOFOLLOW | NOCTTY));
+      handle = await open(next, constants.O_RDONLY | DIRECTORY | NOFOLLOW | NOCTTY);
     } catch (err) {
       const code = codeOf(err);
       if (code === "ENOENT") {
         if (!options.create) return null;
-        await mkdir(next).catch((e) => {
-          // Something took the name in between: look at it again.
-          if (codeOf(e) !== "EEXIST") throw e;
-        });
+        made = await makeFolder(next);
       } else if (code === "ELOOP" || code === "ENOTDIR") {
+        made = false;
         if (!(await makeWay(next, options))) return null;
       } else {
         throw err;
       }
+      continue;
     }
+    const folder = anchoredFolder(handle);
+    return made && options.owner ? giveFolder(folder, options.owner) : folder;
   }
   throw new NotAPlainFileError();
 }
@@ -265,18 +331,21 @@ async function enterNamed(
   options: EnterOptions,
 ): Promise<Folder | null> {
   const next = parent.at(name);
+  let made = false;
 
   for (let attempt = 0; attempt < 5; attempt++) {
     const seen = await lstatOrNull(next);
-    if (seen?.isDirectory()) return namedFolder(next);
+    if (seen?.isDirectory()) {
+      const folder = namedFolder(next);
+      return made && options.owner ? giveFolder(folder, options.owner) : folder;
+    }
 
     if (seen) {
+      made = false;
       if (!(await makeWay(next, options))) return null;
     } else {
       if (!options.create) return null;
-      await mkdir(next).catch((e) => {
-        if (codeOf(e) !== "EEXIST") throw e;
-      });
+      made = await makeFolder(next);
     }
   }
   throw new NotAPlainFileError();
@@ -576,6 +645,15 @@ export interface WriteOptions {
    * never what it points to) and a real folder or file takes its place.
    */
   replaceLinks?: boolean;
+  /**
+   * Who gets what the call makes: each folder it creates on the way, and the
+   * file where it creates one. For a host that runs as root, so that the
+   * server's user may write there. Given through the open handle, never
+   * through a name. A folder or file that is there keeps its owner, and so
+   * does the server's folder itself. Without it, what is made is this
+   * process's.
+   */
+  owner?: Owner;
 }
 
 /**
@@ -617,7 +695,7 @@ export async function openForReplaceInside(
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         // Only if nothing has the name, and never where a link leads.
-        return await createFileIn(folder, name);
+        return await giveFile(await createFileIn(folder, name), options.owner);
       } catch (err) {
         if (codeOf(err) !== "EEXIST") throw err;
       }
@@ -699,6 +777,9 @@ export async function replaceFileInside(
       if (before?.isFile()) {
         await handle.chmod(before.mode & 0o7777).catch(() => {});
         await handle.chown(before.uid, before.gid).catch(() => {});
+      } else if (options.owner) {
+        // A new file: the owner's, through the open file, never through its name.
+        await handle.chown(options.owner.uid, options.owner.gid);
       }
       await handle.datasync().catch(() => {});
     } catch (err) {
