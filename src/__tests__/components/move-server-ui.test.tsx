@@ -488,6 +488,48 @@ describe("a routed server's move", () => {
     );
   });
 
+  it("asks for another name when the panel refuses the name as taken meanwhile", async () => {
+    let asked = 0;
+    routes[previewKey(BERLIN)] = () => ({
+      status: 200,
+      body: {
+        move: null,
+        // Free when first asked; another server took it before the move started.
+        preview: { address: { before: "survival.local.test", after: "survival.berlin.test" }, target: { routing: "on", nameTaken: ++asked > 1 } },
+      },
+    });
+    routes["POST /api/servers/s1/move"] = () => ({
+      status: 409,
+      body: { error: "Another server of this host has that name", code: "ROUTE_NAME_TAKEN" },
+    });
+    renderCard("local", false, "survival");
+    await waitFor(() => expect(screen.getAllByTestId("target-host")).toHaveLength(2));
+    fireEvent.click(screen.getAllByTestId("target-host")[0]);
+    await waitFor(() => expect(screen.getByTestId("move-address")).toBeTruthy());
+    expect(screen.queryByLabelText("Name in the address")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Move to berlin…" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Move server" }));
+
+    await waitFor(() => expect(screen.getByLabelText("Name in the address")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("The name survival is taken on berlin. Choose another:")).toBeTruthy());
+    // Asked again: now taken, so nothing moves until another name is typed.
+    await waitFor(() => expect(asked).toBe(2));
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Move to berlin…" }) as HTMLButtonElement).disabled).toBe(true),
+    );
+  });
+
+  it("says when it could not check what the move would give, and does not move", async () => {
+    routes[previewKey(BERLIN)] = () => ({ status: 500, body: { error: "Internal error" } });
+    renderCard("local", false, "survival");
+    await waitFor(() => expect(screen.getAllByTestId("target-host")).toHaveLength(2));
+    fireEvent.click(screen.getAllByTestId("target-host")[0]);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Could not check what the move would give."));
+    expect((screen.getByRole("button", { name: "Move to berlin…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId("move-address")).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
   it("says the new move refusals in the user's words", async () => {
     routes["POST /api/servers/s1/move"] = () => ({ status: 400, body: { error: "A port is needed", code: "PORT_NEEDED" } });
     renderCard();

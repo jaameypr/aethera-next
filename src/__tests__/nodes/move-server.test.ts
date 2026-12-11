@@ -2850,18 +2850,15 @@ describe("a server reached by name", () => {
     await endedOnTarget(given);
   }, 60_000);
 
-  it("refuses a move onto a host that routes 1000 servers (Review Focus 1)", async () => {
-    const a = await nodeRunning("node-a");
-    const b = await nodeRunning("node-b");
-    await withDomain(a, "a.example.com");
-    await withDomain(b, "b.example.com");
+  /** The host routes 1000 servers (ROUTES_MAX) of another project. */
+  async function routesFull(r: Running) {
     await ServerModel.insertMany(
       Array.from({ length: 1000 }, (_, i) => ({
         name: `s${i}`,
         projectKey: "big",
         identifier: `s${i}`,
-        folderKey: `${b.nodeId}:big-s${i}`,
-        host: b.nodeId,
+        folderKey: `${r.nodeId}:big-s${i}`,
+        host: r.nodeId,
         runtime: "minecraft",
         image: "itzg/minecraft-server",
         tag: "latest",
@@ -2869,14 +2866,57 @@ describe("a server reached by name", () => {
         memory: 512,
         status: "stopped",
         route: { name: `s${i}` },
-        routeKey: `${b.nodeId}:s${i}`,
+        routeKey: `${r.nodeId}:s${i}`,
       })),
     );
+  }
+
+  it("refuses a move onto a host that routes 1000 servers (Review Focus 1)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    await routesFull(b);
     const { id } = await serverByName(a, "lobby");
 
     await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({ statusCode: 409, code: "ROUTES_FULL" });
     expect(await moveOf(id)).toBeNull();
     expect((await ServerModel.findById(id).lean())?.move ?? null).toBeNull();
+  }, 60_000);
+
+  it("does not go back to a source that routes 1000 servers since (ROUTES_FULL)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby");
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await routesFull(a);
+
+    await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({
+      statusCode: 409,
+      code: "ROUTES_FULL",
+    });
+    expect((await moveOf(id))?.state).toBe("moved");
+    const stays = (await ServerModel.findById(id).lean())!;
+    expect(stays).toMatchObject({ host: b.nodeId, routeKey: `${b.nodeId}:lobby` });
+    expect(stays.move).toBeFalsy();
+  }, 60_000);
+
+  it("skips a routed server when emptying a host onto one that routes 1000 servers (ROUTES_FULL)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    await routesFull(b);
+    const routed = await serverByName(a, "lobby");
+
+    await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+    await until(async () => (await HostEmptyRunModel.findOne({ from: a.nodeId }).lean())?.state === "done", 30_000);
+    const view = (await empty.emptyRunView(a.nodeId))!;
+    expect(view.items.find((i) => i.id === routed.id)).toMatchObject({ state: "skipped", reasonCode: "ROUTES_FULL" });
+    expect(await ServerModel.findById(routed.id).lean()).toMatchObject({ host: a.nodeId, routeKey: `${a.nodeId}:lobby` });
   }, 60_000);
 
   it("refuses moving a server with PROXY set up to a node whose runner speaks protocol 2", async () => {
