@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
 import { cn } from "@/lib/utils";
+import { RoutingFields } from "./routing-fields";
 
 export interface ProjectOption {
   key: string;
@@ -28,6 +29,7 @@ export interface NodeSettingsTarget {
   name: string;
   address?: string | null;
   seenAddress?: string | null;
+  playersDomain?: string | null;
   allowedProjects?: string[] | null;
 }
 
@@ -50,6 +52,8 @@ export function NodeSettingsDialog({
   const [limited, setLimited] = useState(false);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  // The domain saves by itself; the list must be read again when the dialog closes.
+  const domainSaved = useRef(false);
 
   useEffect(() => {
     if (!node) return;
@@ -57,6 +61,7 @@ export function NodeSettingsDialog({
     setLimited(node.allowedProjects != null);
     setChosen(new Set(node.allowedProjects ?? []));
     setBusy(false);
+    domainSaved.current = false;
   }, [node]);
 
   const save = async () => {
@@ -90,7 +95,7 @@ export function NodeSettingsDialog({
   ];
 
   return (
-    <Dialog open={!!node} onOpenChange={(next) => !next && onClose(false)}>
+    <Dialog open={!!node} onOpenChange={(next) => !next && onClose(domainSaved.current)}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("admin.nodes.settingsTitle", { name: node?.name ?? "" })}</DialogTitle>
@@ -119,6 +124,18 @@ export function NodeSettingsDialog({
               </div>
             )}
           </div>
+
+          {node && (
+            <RoutingFields
+              key={node.id}
+              hostId={node.id}
+              domain={node.playersDomain ?? null}
+              address={node.address ?? node.seenAddress ?? null}
+              onSaved={() => {
+                domainSaved.current = true;
+              }}
+            />
+          )}
 
           <div className="space-y-2">
             <Label>{t("admin.nodes.projectsLabel")}</Label>
@@ -172,7 +189,7 @@ export function NodeSettingsDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onClose(false)} disabled={busy}>
+          <Button variant="outline" onClick={() => onClose(domainSaved.current)} disabled={busy}>
             {t("admin.nodes.cancel")}
           </Button>
           <Button onClick={() => void save()} disabled={busy}>
