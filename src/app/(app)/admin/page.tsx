@@ -34,6 +34,8 @@ export default async function AdminDashboardPage() {
   // Moving the panel is for system admins only (the page and its routes need it too).
   const canMovePanel = hasPermission(user.permissions, rolePermissions, "admin.system");
 
+  const canManageNodes = hasPermission(user.permissions, rolePermissions, "nodes.manage");
+
   // Gather system data server-side
   let dockerHealth = null;
   let containers: unknown[] = [];
@@ -104,6 +106,7 @@ export default async function AdminDashboardPage() {
         data={systemData}
         hosts={hosts}
         canMovePanel={canMovePanel}
+        canManageNodes={canManageNodes}
         maintenance={canMovePanel ? getMaintenanceNotice() : null}
         sharedFolders={sharedFolders}
       />

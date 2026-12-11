@@ -40,6 +40,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { MoveServerCard } from "@/components/servers/move/move-server-card";
+import { ConnectionSection, liveRoute, type ConnectionHost } from "@/components/servers/tabs/connection-section";
 
 const MOD_LOADERS = [
   "vanilla",
@@ -69,6 +70,9 @@ type SettingsForm = z.infer<typeof settingsSchema>;
 export interface ServerPlain {
   _id: string;
   name: string;
+  identifier?: string;
+  /** Reached by name through its host's router; none: by its own port. */
+  route?: { name: string; proxy?: string; why?: string } | null;
   status: string;
   port: number;
   memory: number;
@@ -86,14 +90,23 @@ interface SettingsTabProps {
   server: ServerPlain;
   projectKey: string;
   /** The server's status, kept current by the page (see useServerStatus). */
-  live: Pick<LiveServerStatus, "status" | "restartPending" | "refresh" | "hostReachable">;
+  live: Pick<LiveServerStatus, "status" | "restartPending" | "refresh" | "hostReachable" | "routeProxy">;
   /** Its node was revoked: nothing is changed any more, but it can be deleted. */
   hostRemoved?: boolean;
   /** May move the server to another host (the project's owner and admins). */
   canMove?: boolean;
+  /** What the server's host does for routing: the Connection section needs it. */
+  routingHost?: ConnectionHost;
 }
 
-export function SettingsTab({ server, projectKey, live, hostRemoved = false, canMove = false }: SettingsTabProps) {
+export function SettingsTab({
+  server,
+  projectKey,
+  live,
+  hostRemoved = false,
+  canMove = false,
+  routingHost,
+}: SettingsTabProps) {
   const router = useRouter();
   const { t } = useLocale();
   const [saving, setSaving] = useState(false);
@@ -103,6 +116,8 @@ export function SettingsTab({ server, projectKey, live, hostRemoved = false, can
   const [javaVersion, setJavaVersion] = useState(server.javaVersion ?? "21");
   const [savedFlash, setSavedFlash] = useState(false);
   const away = live.hostReachable === false;
+  // A routed server has no port of its own to edit: the Connection section holds its address.
+  const routed = !!server.route;
 
   const {
     register,
@@ -136,7 +151,7 @@ export function SettingsTab({ server, projectKey, live, hostRemoved = false, can
         body: JSON.stringify({
           name: data.name,
           memory: data.memory,
-          port: data.port,
+          ...(routed ? {} : { port: data.port }),
           version: data.version || undefined,
           modLoader: data.modLoader,
           javaArgs: data.javaArgs || undefined,
@@ -257,17 +272,19 @@ export function SettingsTab({ server, projectKey, live, hostRemoved = false, can
             </div>
 
             {/* Port */}
-            <div className="space-y-1">
-              <Label htmlFor="s-port">{t("servers.settings.port")}</Label>
-              <Input
-                id="s-port"
-                type="number"
-                {...register("port", { valueAsNumber: true })}
-              />
-              {errors.port && (
-                <p className="text-xs text-destructive">{errors.port.message}</p>
-              )}
-            </div>
+            {!routed && (
+              <div className="space-y-1">
+                <Label htmlFor="s-port">{t("servers.settings.port")}</Label>
+                <Input
+                  id="s-port"
+                  type="number"
+                  {...register("port", { valueAsNumber: true })}
+                />
+                {errors.port && (
+                  <p className="text-xs text-destructive">{errors.port.message}</p>
+                )}
+              </div>
+            )}
 
             {/* Version */}
             <div className="space-y-1">
@@ -404,6 +421,24 @@ export function SettingsTab({ server, projectKey, live, hostRemoved = false, can
           </fieldset>
         </form>
       </Card>
+
+      {/* How players connect: a name, or an own port; switched only while stopped. */}
+      {routingHost && !hostRemoved && (
+        <fieldset disabled={away} className="contents">
+          <ConnectionSection
+            projectKey={projectKey}
+            server={{
+              id: server._id,
+              identifier: server.identifier ?? "",
+              status: live.status,
+              port: server.port,
+              route: liveRoute(server.route, live),
+              serverType: server.serverType ?? server.modLoader ?? "",
+            }}
+            host={routingHost}
+          />
+        </fieldset>
+      )}
 
       {/* Move to another host: for who places servers; not for a server whose node was revoked. */}
       {canMove && !hostRemoved && (

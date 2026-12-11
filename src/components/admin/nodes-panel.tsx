@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -42,6 +42,8 @@ import { NodeSettingsDialog, type ProjectOption } from "./node-settings-dialog";
 import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
 import { EmptyHostRun } from "./empty-host-run";
 import { NodeRemoveDialog } from "./node-remove-dialog";
+import { RouterState } from "./router-state";
+import { useRouterView } from "./use-router-view";
 import {
   canUpdateFromHere,
   RunnerBadge,
@@ -82,6 +84,7 @@ export interface NodeView {
   createdAt: string;
   address?: string | null;
   seenAddress?: string | null;
+  playersDomain?: string | null;
   allowedProjects?: string[] | null;
   serverCount?: number;
   /** Its runner called within the last minute, whether this panel serves it or not. */
@@ -90,6 +93,15 @@ export interface NodeView {
   /** The panel can order its update (else it is done by hand on the node). */
   updatesItself?: boolean;
   update?: { state: "running" | "failed"; at: string; error: string | null } | null;
+}
+
+type RouterViewData = ComponentProps<typeof RouterState>["view"];
+
+/** The router of a node as the panel last heard of it; asks again now and then while the tab is in view. */
+function NodeRouter({ node }: { node: NodeView }) {
+  const { view } = useRouterView<RouterViewData>(node.playersDomain ? `/api/nodes/${node.id}/router` : null, node.online);
+  if (!view || !node.playersDomain) return null;
+  return <RouterState hostId={node.id} hostName={node.name} view={view} />;
 }
 
 export type SetupView = { ready: true } | { ready: false; reason: "missing" | "not-https" | "no-runner-image" };
@@ -576,6 +588,7 @@ export function NodesPanel({
                     {openTo(node, projects, t)}
                   </p>
                 )}
+                {node.state === "active" && <NodeRouter node={node} />}
                 {node.state !== "pending" && (
                   <HostFigures capacity={node.capacity} serverCount={node.serverCount} className="mt-1" />
                 )}

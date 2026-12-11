@@ -304,3 +304,134 @@ describe("removing a node", () => {
     await waitFor(() => expect(sent).toEqual({ leaveData: true }));
   });
 });
+
+describe("a node's players' domain and its router", () => {
+  const ROUTED = { ...NODE, address: "203.0.113.5", playersDomain: "node1.mc.example.com" };
+  const state = (over: Record<string, unknown> = {}) => ({
+    router: "running",
+    current: true,
+    startedAt: 1,
+    detail: null,
+    routes: [
+      { name: "a", live: true },
+      { name: "b", live: true },
+      { name: "c", live: true },
+    ],
+    networks: 1,
+    ...over,
+  });
+  const view = (over: Record<string, unknown> = {}, routing = "on", online = true) => ({
+    domain: "node1.mc.example.com",
+    routing,
+    online,
+    state: state(over),
+  });
+  const routerRoute = (v: unknown) => ({ [`GET /api/nodes/${NODE.id}/router`]: () => ({ status: 200, body: v }) });
+  const openSettings = async () => {
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[ROUTED]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Settings berlin" }));
+    return screen.findByLabelText("Players' domain");
+  };
+
+  it("saves a players' domain and shows the DNS record with the node's address", async () => {
+    routes[`PATCH /api/nodes/${NODE.id}`] = () => ({ status: 200, body: { changedAddresses: 2 } });
+    routes["POST /api/admin/routing/dns-check"] = () => ({
+      status: 200,
+      body: { result: "ok", name: "aethera-check-1234abcd.node2.mc.example.com", ips: ["203.0.113.5"] },
+    });
+    const field = await openSettings();
+    fireEvent.change(field, { target: { value: "node2.mc.example.com" } });
+    expect(screen.getByText(/\*\.node2\.mc\.example\.com\s+A\s+203\.0\.113\.5/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save domain" }));
+    await waitFor(() => expect(screen.getByText(/The record works: aethera-check-1234abcd/)).toBeTruthy());
+    const patch = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      ([, init]) => (init as RequestInit | undefined)?.method === "PATCH",
+    );
+    expect(JSON.parse((patch![1] as RequestInit).body as string)).toEqual({ playersDomain: "node2.mc.example.com" });
+    const { toast } = await import("sonner");
+    expect(toast.message).toHaveBeenCalledWith("2 servers get a new address. The old ones stop working.");
+    // The warning stays on the page after the toast is gone.
+    expect(screen.getByTestId("addresses-change").textContent).toBe("2 servers get a new address. The old ones stop working.");
+  });
+
+  it("shows an AAAA record for an IPv6 address and a CNAME for a name", async () => {
+    for (const [address, record] of [
+      ["2001:db8::1", /\*\.node2\.mc\.example\.com\s+AAAA\s+2001:db8::1/],
+      ["play.example.net", /\*\.node2\.mc\.example\.com\s+CNAME\s+play\.example\.net/],
+    ] as const) {
+      const { unmount } = render(
+        <NodesPanel initialLocal={LOCAL} initialNodes={[{ ...ROUTED, address }]} setup={{ ready: true }} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Settings berlin" }));
+      fireEvent.change(await screen.findByLabelText("Players' domain"), { target: { value: "node2.mc.example.com" } });
+      expect(screen.getByText(record)).toBeTruthy();
+      cleanup();
+      unmount();
+    }
+  });
+
+  it("says each refusal in its own words", async () => {
+    const field = await openSettings();
+    const refuse = async (code: string, extra: Record<string, unknown>, text: RegExp) => {
+      routes[`PATCH /api/nodes/${NODE.id}`] = () => ({ status: 409, body: { error: "server text", code, ...extra } });
+      fireEvent.change(field, { target: { value: `${code.toLowerCase()}.example.com` } });
+      fireEvent.click(screen.getByRole("button", { name: "Save domain" }));
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(text));
+    };
+    await refuse("DOMAIN_IDN", {}, /xn-- form/);
+    await refuse("DOMAIN_TAKEN", {}, /Another host uses this domain/);
+    await refuse("ROUTING_NEEDS_UPDATE", {}, /Routing needs a newer runner on this node\. Update the runner first\./);
+    await refuse("ROUTED_SERVERS", { count: 2 }, /2 servers on this node are reached by name/);
+  });
+
+  it("shows the four DNS hints", async () => {
+    const field = await openSettings();
+    const hint = async (body: unknown, text: RegExp) => {
+      routes["POST /api/admin/routing/dns-check"] = () => ({ status: 200, body });
+      routes[`PATCH /api/nodes/${NODE.id}`] = () => ({ status: 200, body: { changedAddresses: 0 } });
+      fireEvent.change(field, { target: { value: `x${Math.random().toString(36).slice(2, 6)}.example.com` } });
+      fireEvent.click(screen.getByRole("button", { name: "Save domain" }));
+      await waitFor(() => expect(screen.getByTestId("dns-hint").textContent).toMatch(text));
+    };
+    await hint({ result: "elsewhere", name: "n.d", ips: ["198.51.100.9"] }, /n\.d points to 198\.51\.100\.9, not to this node \(203\.0\.113\.5\)/);
+    await hint({ result: "unresolved", name: "n.d", ips: [] }, /n\.d does not resolve yet/);
+    await hint({ result: "failed", name: "n.d", ips: [] }, /The DNS lookup failed; saving works anyway\./);
+    await hint({ result: "ok", name: "n.d", ips: ["203.0.113.5"] }, /The record works: n\.d points to 203\.0\.113\.5/);
+  });
+
+  it("shows the router's state, its log lines and the update note", async () => {
+    routes = { ...routes, ...routerRoute(view({ current: false })) };
+    const { unmount } = render(<NodesPanel initialLocal={LOCAL} initialNodes={[ROUTED]} setup={{ ready: true }} />);
+    await screen.findByText("Router runs · 3 addresses");
+    expect(screen.getByText("A router update is ready.")).toBeTruthy();
+    unmount();
+
+    routes = { ...routes, ...routerRoute(view({ router: "waiting-port", detail: "docker-proxy" })) };
+    const waiting = render(<NodesPanel initialLocal={LOCAL} initialNodes={[ROUTED]} setup={{ ready: true }} />);
+    await screen.findByText("Router waits: port 25565 is in use (another program).");
+    expect(screen.getByText("docker-proxy").closest("details")).not.toBeNull();
+    waiting.unmount();
+
+    routes = { ...routes, ...routerRoute(view({ router: "restarting", detail: "boom line 1\nboom line 2" })) };
+    const restarting = render(<NodesPanel initialLocal={LOCAL} initialNodes={[ROUTED]} setup={{ ready: true }} />);
+    await screen.findByText("Router keeps restarting.");
+    expect(screen.getByText(/boom line 2/)).toBeTruthy();
+    restarting.unmount();
+
+    routes = { ...routes, ...routerRoute(view({}, "on", false)) };
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[{ ...ROUTED, online: false }]} setup={{ ready: true }} />);
+    await screen.findByText("Router state unknown: the node is offline.");
+  });
+
+  it("asks before restarting the router and then restarts it", async () => {
+    routes = { ...routes, ...routerRoute(view()) };
+    routes[`POST /api/nodes/${NODE.id}/router/restart`] = () => ({ status: 200, body: { state: state() } });
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[ROUTED]} setup={{ ready: true }} />);
+    await screen.findByText("Router runs · 3 addresses");
+    fireEvent.click(screen.getByRole("button", { name: "Restart router" }));
+    expect(screen.getByText("Every player on berlin is disconnected for a moment and can join again right after.")).toBeTruthy();
+    expect(calls.filter((c) => c.includes("restart"))).toHaveLength(0);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Restart router" }));
+    await waitFor(() => expect(calls.filter((c) => c.includes("restart"))).toHaveLength(1));
+  });
+});

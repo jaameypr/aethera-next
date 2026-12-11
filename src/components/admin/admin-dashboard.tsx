@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -26,6 +26,9 @@ import { useLocale } from "@/context/locale-context";
 import SystemMetricsCharts from "@/components/admin/SystemMetricsCharts";
 import { HostFigures, type HostCapacityView } from "@/components/hosts/host-figures";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { RoutingFields } from "@/components/admin/routing-fields";
+import { RouterState } from "@/components/admin/router-state";
+import { useRouterView } from "@/components/admin/use-router-view";
 import type { MaintenanceNotice } from "@/lib/panel-move/types";
 
 // ---------------------------------------------------------------------------
@@ -285,6 +288,36 @@ function HostsCard({ hosts }: { hosts: HostRowView[] }) {
   );
 }
 
+/** Routing on the panel's own machine: its players' domain and its router. */
+function RoutingCard() {
+  const { t } = useLocale();
+  const { view, reload } = useRouterView<ComponentProps<typeof RouterState>["view"] & { localHostOff: boolean }>(
+    "/api/admin/routing",
+  );
+  return (
+    <Card data-testid="routing-card">
+      <CardHeader>
+        <CardTitle className="text-base">{t("admin.routing.title")}</CardTitle>
+        <p className="text-xs text-muted-foreground">{t("admin.routing.desc")}</p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {view?.localHostOff && <p className="text-sm text-muted-foreground">{t("admin.routing.localHostOff")}</p>}
+        {view && !view.localHostOff && (
+          <>
+            <RoutingFields
+              hostId="local"
+              domain={view.domain}
+              address={null}
+              onSaved={() => reload()}
+            />
+            <RouterState hostId="local" hostName={t("servers.hosts.local")} view={view} />
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 /** A folder name that more than one server of a host has, as Admin → System lists it. */
 export interface SharedFolderView {
   /** The node's name; null for this machine. */
@@ -369,6 +402,7 @@ export function AdminDashboardClient({
   data,
   hosts = [],
   canMovePanel = false,
+  canManageNodes = false,
   maintenance = null,
   sharedFolders = [],
 }: {
@@ -376,6 +410,8 @@ export function AdminDashboardClient({
   hosts?: HostRowView[];
   /** `admin.system`: may move the panel to another machine. */
   canMovePanel?: boolean;
+  /** `nodes.manage`: may set the players' domain of this machine and restart its router. */
+  canManageNodes?: boolean;
   /** The maintenance in force, if any (a move prepared, or a restore to check). */
   maintenance?: MaintenanceNotice | null;
   /** Folder names more than one server of a host has (for `admin.system`). */
@@ -529,6 +565,8 @@ export function AdminDashboardClient({
       })()}
 
       {hosts.length > 0 && <HostsCard hosts={hosts} />}
+
+      {canManageNodes && <RoutingCard />}
 
       {sharedFolders.length > 0 && <SharedFoldersCard shared={sharedFolders} />}
 

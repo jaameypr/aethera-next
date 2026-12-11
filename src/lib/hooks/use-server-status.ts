@@ -29,7 +29,7 @@ export interface LiveServerStatus extends StatusSnapshot {
  */
 export function useServerStatus(
   serverId: string,
-  initial: { status: string; containerStatus?: string; hostReachable?: boolean },
+  initial: { status: string; containerStatus?: string; hostReachable?: boolean; reachable?: false },
 ): LiveServerStatus {
   const router = useRouter();
   const { t } = useLocale();
@@ -38,6 +38,7 @@ export function useServerStatus(
     status: initial.status as ServerStatus,
     containerStatus: initial.containerStatus,
     hostReachable: initial.hostReachable,
+    reachable: initial.reachable,
   }));
   const poller = useRef<StatusPoller | null>(null);
 

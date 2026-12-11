@@ -189,3 +189,60 @@ describe("an add-on chosen to upload", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The disk is full"));
   });
 });
+
+describe("the mod the routing keeps", () => {
+  const LIST = [
+    { name: "proxy", filename: "proxy-protocol-support.jar", size: 10, modifiedAt: "2026-01-01", enabled: true, keptByRouting: true },
+    { name: "cool", filename: "cool.jar", size: 10, modifiedAt: "2026-01-01", enabled: true },
+  ];
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        requests.push({ method: init?.method ?? "GET", url: String(url), headers: {} });
+        if (init?.method === "DELETE" || init?.method === "PATCH") {
+          return Response.json({ error: "Kept by routing", code: "KEPT_BY_ROUTING" }, { status: 409 });
+        }
+        return Response.json(String(url).endsWith("/mods") ? LIST : []);
+      }),
+    );
+  });
+
+  it("is marked, and offers no remove and no switch, while another mod offers both", async () => {
+    const { findByText, getAllByTitle, container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await findByText("proxy-protocol-support.jar");
+
+    expect(await findByText("Kept by routing: passes players' addresses on")).toBeTruthy();
+    // The mods section: one row with its two buttons (switch, remove); the kept row has none.
+    const rows = [...container.querySelectorAll("li")].filter((li) => li.textContent?.includes(".jar"));
+    const kept = rows.find((li) => li.textContent?.includes("proxy-protocol-support"))!;
+    const other = rows.find((li) => li.textContent?.includes("cool.jar"))!;
+    expect(kept.querySelectorAll("button")).toHaveLength(0);
+    expect(other.querySelectorAll("button")).toHaveLength(2);
+    expect(getAllByTitle("Disable").length).toBeGreaterThan(0);
+  });
+
+  it("says why when the panel refuses to remove a kept mod", async () => {
+    const { findByText, container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await findByText("cool.jar");
+    const other = [...container.querySelectorAll("li")].find((li) => li.textContent?.includes("cool.jar"))!;
+    const buttons = other.querySelectorAll("button");
+    fireEvent.click(buttons[buttons.length - 1]);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Routing keeps this mod")),
+    );
+  });
+
+  it("says why when the panel refuses to switch a kept mod off", async () => {
+    const { findByText, container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await findByText("cool.jar");
+    const other = [...container.querySelectorAll("li")].find((li) => li.textContent?.includes("cool.jar"))!;
+    fireEvent.click(other.querySelectorAll("button")[0]);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Routing keeps this mod")),
+    );
+  });
+});

@@ -169,4 +169,22 @@ describe("createServerAction", () => {
     await expect(callAction()).rejects.toThrow();
     expect(mockCreateServer).not.toHaveBeenCalled();
   });
+
+  it.each(["ROUTE_NAME_TAKEN", "ROUTE_NAME_INVALID", "ROUTES_FULL", "ROUTE_CONTAINER_NAME", "ROUTING_OFF", "ROUTING_NEEDS_UPDATE"])(
+    "passes the refusal %s on as a code, for the wizard's own words",
+    async (code) => {
+      currentUser = OWNER;
+      const { HttpError } = await import("@/lib/api/errors");
+      mockCreateServer.mockRejectedValue(new HttpError(409, "English server text", code));
+
+      await expect(callAction()).resolves.toEqual({ refusal: code });
+    },
+  );
+
+  it("still throws for any other error", async () => {
+    currentUser = OWNER;
+    mockCreateServer.mockRejectedValue(new Error("Something broke"));
+
+    await expect(callAction()).rejects.toThrow("Something broke");
+  });
 });

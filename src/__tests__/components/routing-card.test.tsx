@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
+
+// Admin → System: the routing card for the panel's own machine.
+
+vi.mock("@/context/locale-context", async () => {
+  const i18n = await vi.importActual<typeof import("@/lib/i18n/index")>("@/lib/i18n/index");
+  const t = i18n.buildT(i18n.getTranslations("en"));
+  return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
+});
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
+vi.mock("@/components/admin/SystemMetricsCharts", () => ({ default: () => null }));
+vi.mock("@/components/ui/animated-counter", () => ({
+  AnimatedCounter: ({ value }: { value: number }) => <span>{value}</span>,
+}));
+
+const DATA = {
+  docker: null,
+  memory: { total: 8 * 2 ** 30, free: 4 * 2 ** 30, used: 4 * 2 ** 30 },
+  containers: [],
+  containerCount: { total: 0, running: 0 },
+};
+
+afterEach(() => cleanup());
+
+function answer(body: unknown) {
+  globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => body }) as Response) as unknown as typeof fetch;
+}
+
+describe("the routing card of Admin → System", () => {
+  it("shows the domain field and the router for this machine", async () => {
+    answer({
+      domain: "mc.example.com",
+      routing: "on",
+      online: true,
+      localHostOff: false,
+      state: { router: "running", current: true, startedAt: 1, detail: null, routes: [{ name: "a", live: true }], networks: 1 },
+    });
+    render(<AdminDashboardClient data={DATA} canManageNodes />);
+    expect(screen.getByText("Routing on this machine")).toBeTruthy();
+    expect(screen.getByText("Players reach servers on this machine by name on port 25565.")).toBeTruthy();
+    await screen.findByText("Router runs · 1 addresses");
+    expect((screen.getByLabelText("Players' domain") as HTMLInputElement).value).toBe("mc.example.com");
+  });
+
+  it("shows the hint when this machine's servers run on its node", async () => {
+    answer({ domain: null, routing: "off", online: false, localHostOff: true, state: null });
+    render(<AdminDashboardClient data={DATA} canManageNodes />);
+    await screen.findByText("This machine's servers run on its node. Set the players' domain there.");
+    expect(screen.queryByLabelText("Players' domain")).toBeNull();
+  });
+
+  it("is not there without nodes.manage", () => {
+    render(<AdminDashboardClient data={DATA} />);
+    expect(screen.queryByText("Routing on this machine")).toBeNull();
+  });
+
+  describe("the DNS record", () => {
+    const VIEW = {
+      domain: "mc.example.com",
+      routing: "on",
+      online: true,
+      localHostOff: false,
+      state: { router: "running", current: true, startedAt: 1, detail: null, routes: [], networks: 1 },
+    };
+    function routed(dnsAnswer: unknown) {
+      const calls: { url: string; body: Record<string, unknown> | null }[] = [];
+      globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        const body = url.includes("dns-check") ? dnsAnswer : VIEW;
+        return { ok: true, status: 200, json: async () => body } as Response;
+      }) as unknown as typeof fetch;
+      return calls;
+    }
+
+    it("never uses the address the browser is on (S-I1)", async () => {
+      const calls = routed({ result: "ok", name: "aethera-check-ab.mc.example.com", ips: ["203.0.113.5"] });
+      render(<AdminDashboardClient data={DATA} canManageNodes />);
+      await screen.findByText(/points to 203\.0\.113\.5/);
+      // jsdom's hostname is "localhost": it must be nowhere.
+      expect(document.body.textContent).not.toContain("localhost");
+      expect(document.body.textContent).toContain("*.mc.example.com  A  this machine's public IP");
+      const check = calls.find((c) => c.url.includes("dns-check"));
+      expect(check?.body).toEqual({ domain: "mc.example.com", address: null });
+      // Nothing to compare with: no claim that the record works.
+      expect(document.body.textContent).not.toContain("The record works");
+      expect(screen.getByTestId("dns-hint").textContent).toBe("aethera-check-ab.mc.example.com points to 203.0.113.5.");
+    });
+
+    it("builds the record from the typed address and compares it", async () => {
+      const calls = routed({ result: "elsewhere", name: "aethera-check-ab.mc.example.com", ips: ["203.0.113.5"] });
+      render(<AdminDashboardClient data={DATA} canManageNodes />);
+      await screen.findByText(/points to 203\.0\.113\.5/);
+      fireEvent.change(screen.getByLabelText("This machine's public IP (optional)"), { target: { value: "198.51.100.7" } });
+      await waitFor(() => expect(document.body.textContent).toContain("*.mc.example.com  A  198.51.100.7"));
+      await waitFor(
+        () => expect(calls.some((c) => c.url.includes("dns-check") && c.body?.address === "198.51.100.7")).toBe(true),
+        { timeout: 3000 },
+      );
+      await waitFor(() => expect(screen.getByTestId("dns-hint").textContent).toContain("not to this node (198.51.100.7)"), {
+        timeout: 3000,
+      });
+    });
+
+    it("shows no record before the domain is valid (S-M1)", async () => {
+      routed({ result: "unresolved", name: "x.mc.example.com", ips: [] });
+      render(<AdminDashboardClient data={DATA} canManageNodes />);
+      await screen.findByText(/Create this DNS record/);
+      fireEvent.change(screen.getByLabelText("Players' domain"), { target: { value: "bücher.de" } });
+      expect(screen.queryByText(/Create this DNS record/)).toBeNull();
+      fireEvent.change(screen.getByLabelText("Players' domain"), { target: { value: "Node1.MC.example.com." } });
+      expect(document.body.textContent).toContain("*.node1.mc.example.com  A  ");
+    });
+  });
+});

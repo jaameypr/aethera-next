@@ -43,6 +43,7 @@ vi.mock("@/components/ui/dialog", () => ({
 const actions = vi.hoisted(() => ({
   listHostsAction: vi.fn(),
   checkPortAction: vi.fn(),
+  checkRouteNameAction: vi.fn(),
   createServerAction: vi.fn(),
   initializeBlueprintAction: vi.fn(),
   resolvePackAction: vi.fn(),
@@ -69,6 +70,7 @@ beforeEach(() => {
     { id: NODE, name: "berlin", online: true, address: "mc.example.com", capacity: CAP, capacityAt: null },
   ]);
   actions.checkPortAction.mockResolvedValue(true);
+  actions.checkRouteNameAction.mockResolvedValue(true);
   actions.createServerAction.mockResolvedValue({ serverId: "s1" });
   actions.initializeBlueprintAction.mockResolvedValue({ serverId: "s1" });
 });
@@ -530,5 +532,160 @@ describe("a backup restored into the new server", () => {
       ),
     );
     expect(toast.success).not.toHaveBeenCalledWith("Backup restored!", expect.anything());
+  });
+});
+
+describe("how players connect", () => {
+  const BERLIN = NODE;
+  const OLD = "65f0000000000000000000a2";
+  const wizards = [
+    ["the page's wizard", () => <CreateServerWizard projectKey="proj" />],
+    ["the dialog's wizard", () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} />],
+  ] as const;
+
+  beforeEach(() => {
+    actions.listHostsAction.mockResolvedValue([
+      { id: "local", name: null, online: true, address: null, capacity: CAP, capacityAt: null, playersDomain: null, routing: "off" },
+      { id: BERLIN, name: "berlin", online: true, address: "mc.example.com", capacity: CAP, capacityAt: null, playersDomain: "node1.mc.test", routing: "on" },
+      { id: OLD, name: "old", online: true, address: "old.example.com", capacity: CAP, capacityAt: null, playersDomain: "old.mc.test", routing: "needs-update" },
+    ]);
+  });
+
+  async function toResources(wizard: () => ReactNode) {
+    render(wizard());
+    next();
+    fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+    next();
+    next();
+    return await screen.findAllByTestId("host-choice");
+  }
+  const chooseHost = async (choices: HTMLElement[], index: number) => {
+    fireEvent.click(choices[index]);
+    await waitFor(() => expect(screen.getAllByTestId("host-choice")[index].getAttribute("aria-checked")).toBe("true"));
+  };
+  const portField = () => document.getElementById("w-port");
+
+  it.each(wizards)("in %s preselects by name on a host with a domain, previews survival.node1.mc.test, and creates without a port check", async (_where, wizard) => {
+    const choices = await toResources(wizard);
+    await chooseHost(choices, 1);
+
+    expect(screen.getByText("How players connect")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /By name/ }).getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByLabelText("Name in the address") as HTMLInputElement).value).toBe("survival");
+    expect(screen.getByText("Players connect to survival.node1.mc.test")).toBeTruthy();
+    expect(portField()).toBeNull();
+
+    // Typing the name changes the preview, and the name is checked on this host.
+    fireEvent.change(screen.getByLabelText("Name in the address"), { target: { value: "Lobby" } });
+    expect(screen.getByText("Players connect to lobby.node1.mc.test")).toBeTruthy();
+    await waitFor(() =>
+      expect(actions.checkRouteNameAction).toHaveBeenLastCalledWith({ projectKey: "proj", name: "Lobby", host: BERLIN }),
+    );
+    await new Promise((r) => setTimeout(r, 600));
+    expect(actions.checkPortAction).not.toHaveBeenCalledWith(expect.objectContaining({ host: BERLIN }));
+
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    await waitFor(() => expect(actions.createServerAction).toHaveBeenCalledTimes(1));
+    expect(actions.createServerAction.mock.calls[0][0].input).toMatchObject({ host: BERLIN, route: { name: "lobby" } });
+  });
+
+  it.each(wizards)("in %s says the name is taken on this host", async (_where, wizard) => {
+    actions.checkRouteNameAction.mockResolvedValue(false);
+    const choices = await toResources(wizard);
+    await chooseHost(choices, 1);
+    expect(await screen.findByText("This name is taken on this host.")).toBeTruthy();
+  });
+
+  it.each(wizards)("in %s does not go on while the name is taken, and goes on once it is free", async (_where, wizard) => {
+    actions.checkRouteNameAction.mockResolvedValue(false);
+    const choices = await toResources(wizard);
+    await chooseHost(choices, 1);
+    await screen.findByText("This name is taken on this host.");
+    next();
+    // Still on the step with the name.
+    expect(screen.getByLabelText("Name in the address")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create Server" })).toBeNull();
+
+    actions.checkRouteNameAction.mockResolvedValue(true);
+    fireEvent.change(screen.getByLabelText("Name in the address"), { target: { value: "lobby" } });
+    await waitFor(() => expect(screen.queryByText("This name is taken on this host.")).toBeNull(), { timeout: 3000 });
+    await new Promise((r) => setTimeout(r, 700));
+    next();
+    expect(screen.queryByLabelText("Name in the address")).toBeNull();
+  });
+
+  const REFUSALS: [string, string][] = [
+    ["ROUTE_NAME_TAKEN", "Another server of this host has that name."],
+    ["ROUTE_NAME_INVALID", "A name is 1 to 63 letters, digits or dashes."],
+    ["ROUTES_FULL", "This host already routes 1000 servers by name; it takes no more."],
+    ["ROUTE_CONTAINER_NAME", "too long to be reached by name"],
+    ["ROUTING_OFF", "no players' domain, or its runner needs an update"],
+    ["ROUTING_NEEDS_UPDATE", "Routing needs a newer runner on this host."],
+  ];
+  for (const [code, text] of REFUSALS) {
+    it.each(wizards)(`in %s shows ${code} in the user's words when the create is refused`, async (_where, wizard) => {
+      actions.createServerAction.mockResolvedValue({ refusal: code });
+      const choices = await toResources(wizard);
+      await chooseHost(choices, 1);
+      next();
+      next();
+      fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      expect(toast.error.mock.calls.at(-1)?.[0]).toContain(text);
+      expect(toast.success).not.toHaveBeenCalledWith("Server created!");
+    });
+  }
+
+  it.each(wizards)("in %s goes back to an own port when it is chosen, and sends no route", async (_where, wizard) => {
+    const choices = await toResources(wizard);
+    await chooseHost(choices, 1);
+    expect(screen.queryByText("Port 25565 belongs to the router on this host.")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: /Own port/ }));
+    expect(portField()).not.toBeNull();
+    expect(screen.getByText("Port 25565 belongs to the router on this host.")).toBeTruthy();
+    expect(screen.queryByLabelText("Name in the address")).toBeNull();
+    await waitFor(() =>
+      expect(actions.checkPortAction).toHaveBeenLastCalledWith({ projectKey: "proj", port: 25565, blueprintId: undefined, host: BERLIN }),
+    );
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    await waitFor(() => expect(actions.createServerAction).toHaveBeenCalledTimes(1));
+    expect(actions.createServerAction.mock.calls[0][0].input).not.toHaveProperty("route");
+  });
+
+  it.each(wizards)("in %s gives a server on a host without a domain its own port and says why", async (_where, wizard) => {
+    await toResources(wizard);
+    expect(screen.getByText("This host has no players' domain, so the server gets its own port.")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /By name/ })).toBeNull();
+    expect(portField()).not.toBeNull();
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    await waitFor(() => expect(actions.createServerAction).toHaveBeenCalledTimes(1));
+    expect(actions.createServerAction.mock.calls[0][0].input).not.toHaveProperty("route");
+  });
+
+  it.each(wizards)("in %s offers own port only on a host whose runner needs an update, and says so", async (_where, wizard) => {
+    const choices = await toResources(wizard);
+    await chooseHost(choices, 2);
+    expect(screen.getByText(/runner of this host must be updated/)).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /By name/ })).toBeNull();
+    expect(portField()).not.toBeNull();
+  });
+
+  it("never offers by name to who claims a blueprint", async () => {
+    render(<BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} blueprintId="65f000000000000000000b01" blueprintHost={BERLIN} blueprintHostName="berlin" />);
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+      expect(screen.queryByText("How players connect")).toBeNull();
+      expect(screen.queryByRole("radio", { name: /By name/ })).toBeNull();
+      next();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    await waitFor(() => expect(actions.initializeBlueprintAction).toHaveBeenCalledTimes(1));
+    expect(actions.initializeBlueprintAction.mock.calls[0][0].input).not.toHaveProperty("route");
   });
 });
