@@ -204,13 +204,37 @@ describe("setting a players' domain", () => {
     await service.setPlayersDomain(id, "old.example.net", someone.toString());
   });
 
+  it("lets one of two hosts' domains saved at once win when they nest or are equal", async () => {
+    const a = await makeNode();
+    const b = await makeNode();
+    const c = await makeNode();
+    for (const pair of [
+      [service.setPlayersDomain(a, "mc.example.com", someone.toString()), service.setPlayersDomain(b, "x.mc.example.com", someone.toString())],
+      [service.setPlayersDomain(c, "play.test", someone.toString()), service.setPlayersDomain("local", "play.test", someone.toString())],
+    ]) {
+      const results = await Promise.allSettled(pair);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({
+        statusCode: 409,
+        code: "DOMAIN_TAKEN",
+      });
+    }
+  });
+
   it("refuses a node whose runner speaks protocol 2 (ROUTING_NEEDS_UPDATE)", async () => {
     const id = await makeNode({ runnerProtocol: 2 });
+    // Said the same way wherever routing waits for a runner update.
     expect(await refusal(service.setPlayersDomain(id, "mc.example.com", someone.toString()))).toMatchObject({
       statusCode: 409,
       code: "ROUTING_NEEDS_UPDATE",
+      message: "The runner on this node is too old for routing: update it (Admin → Nodes)",
     });
     expect((await NodeModel.findById(id).lean())?.playersDomain).toBeUndefined();
+    await NodeModel.updateOne({ _id: id }, { playersDomain: "mc.example.com" });
+    expect(await refusal(service.restartHostRouter(id, someone.toString()))).toMatchObject({
+      code: "ROUTING_NEEDS_UPDATE",
+      message: "The runner on this node is too old for routing: update it (Admin → Nodes)",
+    });
   });
 
   it("refuses 'local' while the panel's machine is off, and sets the system's domain otherwise", async () => {

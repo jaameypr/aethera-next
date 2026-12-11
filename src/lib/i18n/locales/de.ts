@@ -912,9 +912,9 @@ export const de = {
     routing: {
       errors: {
         ROUTING_OFF: "Dieser Host hat keine Spieler-Domain, deshalb sind Server auf ihm nicht über einen Namen erreichbar.",
-        ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen und beginnt und endet nicht mit einem Bindestrich.",
+        ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen. Er beginnt und endet nicht mit einem Bindestrich, und sein drittes und viertes Zeichen sind nicht beide Bindestriche.",
         ROUTE_NAME_TAKEN: "Ein anderer Server dieses Hosts hat diesen Namen.",
-        ROUTES_FULL: "Dieser Host erreicht schon so viele Server über einen Namen, wie er kann (1000).",
+        ROUTES_FULL: "Dieser Host erreicht bereits die höchste Zahl an Servern über einen Namen (1000).",
         ROUTE_CONTAINER_NAME: "Der Projektschlüssel und der Bezeichner dieses Servers sind zu lang, um über einen Namen erreicht zu werden.",
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
       },

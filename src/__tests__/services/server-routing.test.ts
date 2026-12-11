@@ -175,7 +175,7 @@ describe("a server reached by name", () => {
     const clash = await refusal(serverService.createServer("other", input("two", { route: { name: "survival" } }), actor));
     expect(clash).toMatchObject({ statusCode: 409, code: "ROUTE_NAME_TAKEN" });
     expect(await ServerModel.countDocuments({})).toBe(1);
-    for (const bad of ["", "a b", "-x", "x-", "a.b", "x".repeat(64), 7]) {
+    for (const bad of ["", "a b", "-x", "x-", "a.b", "x".repeat(64), "xn--80ak6aa92e", 7]) {
       expect(await refusal(serverService.createServer("proj", input("three", { route: { name: bad } }), actor))).toMatchObject({
         statusCode: 400,
         code: "ROUTE_NAME_INVALID",
@@ -317,6 +317,51 @@ describe("a server reached by name", () => {
     expect((await refusal(routing.setServerRouting(routed.id, { mode: "port", port: 25600 }, actor))).code).toBe("PORT_IN_USE");
     expect((await refusal(routing.setServerRouting(routed.id, { mode: "port", port: 0 }, actor))).statusCode).toBe(400);
     expect((await refusal(routing.setServerRouting(routed.id, { mode: "other" }, actor))).statusCode).toBe(400);
+  });
+
+  it("refuses a switch or a rename to a name another server of the host has, and lets a server take its old name back", async () => {
+    await seed("holder", { route: { name: "lobby" }, routeKey: "local:lobby", port: 25565 });
+    const plain = await seed("plain");
+    expect(await refusal(routing.setServerRouting(plain.id, { mode: "routed", name: "lobby" }, actor))).toMatchObject({
+      statusCode: 409,
+      code: "ROUTE_NAME_TAKEN",
+    });
+    expect((await ServerModel.findById(plain.id).lean())?.route).toBeUndefined();
+
+    const other = await seed("other", { route: { name: "hub" }, routeKey: "local:hub", port: 25565 });
+    expect(await refusal(routing.setServerRouting(other.id, { mode: "routed", name: "Lobby" }, actor))).toMatchObject({
+      statusCode: 409,
+      code: "ROUTE_NAME_TAKEN",
+    });
+    expect((await ServerModel.findById(other.id).lean())?.routeKey).toBe("local:hub");
+
+    await routing.setServerRouting(other.id, { mode: "routed", name: "arena" }, actor);
+    await routing.setServerRouting(other.id, { mode: "routed", name: "hub" }, actor);
+    expect((await ServerModel.findById(other.id).lean())).toMatchObject({ route: { name: "hub" }, routeKey: "local:hub" });
+    expect(lastWish().routes.map((r) => r.name)).toEqual(["hub", "lobby"]);
+  });
+
+  it("gives a server on a node one address after each step: its name under the domain, or the node's address and its port", async () => {
+    const node = await makeNode();
+    const { playersDomain: domain, address: nodeAddress } = (await NodeModel.findById(node).lean())!;
+    const created = await serverService.createServer("proj", input("alpha", { host: node, route: { name: "alpha" } }), actor);
+    const id = String(created._id);
+    const shown = async () =>
+      address.serverAddress((await ServerModel.findById(id).lean())!, { address: nodeAddress ?? null, playersDomain: domain ?? null });
+
+    expect(await shown()).toBe(`alpha.${domain}`);
+    const toPort = await routing.setServerRouting(id, { mode: "port", port: 25580 }, actor);
+    expect(toPort.address).toBe(`${nodeAddress}:25580`);
+    expect(await shown()).toBe(`${nodeAddress}:25580`);
+    const back = await routing.setServerRouting(id, { mode: "routed", name: "alpha" }, actor);
+    expect(back.address).toBe(`alpha.${domain}`);
+    const renamed = await routing.setServerRouting(id, { mode: "routed", name: "beta" }, actor);
+    expect(renamed.address).toBe(`beta.${domain}`);
+    expect(await shown()).toBe(`beta.${domain}`);
+    expect(lastWish(remote.get(node)!).routes.map((r) => r.name)).toEqual(["beta"]);
+
+    await serverService.deleteServer(id, actor);
+    expect(lastWish(remote.get(node)!).routes).toEqual([]);
   });
 
   it("refuses a switch of a moving server", async () => {

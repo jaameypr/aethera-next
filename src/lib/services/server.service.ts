@@ -30,7 +30,7 @@ import {
   versionTracksLatest,
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
-import { badRequest, HttpError, publicErrorMessage, VersionUpdateAvailableError } from "@/lib/api/errors";
+import { badRequest, HttpError, publicErrorMessage, routingNeedsUpdate, VersionUpdateAvailableError } from "@/lib/api/errors";
 import {
   DEFAULT_SERVER_IMAGE,
   IMAGE_MAX_LENGTH,
@@ -803,8 +803,6 @@ async function destroyContainer(server: IServer, containerId: string): Promise<v
   }
 }
 
-const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
-
 /**
  * What every start of a server reached by name does before its container is
  * made (a start and a version update's start): a host whose runner is too old
@@ -817,7 +815,7 @@ const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routin
 async function readyRoutedStart(server: IServer): Promise<IServer> {
   if (!server.route) return server;
   if ((await hostRouting(server.host ?? LOCAL_HOST_ID)) === "needs-update") {
-    throw new HttpError(409, ROUTING_NEEDS_UPDATE_TEXT, "ROUTING_NEEDS_UPDATE");
+    throw routingNeedsUpdate();
   }
   const ready = await prepareRoute(server);
   const kind = ready.route?.proxy;

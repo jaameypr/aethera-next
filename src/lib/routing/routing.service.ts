@@ -8,7 +8,7 @@ import { ServerModel } from "@/lib/db/models/server";
 import { ServerMoveModel } from "@/lib/db/models/server-move";
 import { getSystemSettings, SystemSettingsModel } from "@/lib/db/models/system-settings";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
-import { HttpError, notFound, RoutedServersError } from "@/lib/api/errors";
+import { HttpError, notFound, RoutedServersError, routingNeedsUpdate } from "@/lib/api/errors";
 import { HostError } from "@/host/errors";
 import { ROUTING_PROTOCOL } from "@/host/protocol/messages";
 import { domainsOverlap, isIdn, normaliseDomain } from "@/host/rules/routing";
@@ -32,6 +32,13 @@ import {
  */
 
 const LOCAL_OFF_TEXT = "This machine's servers are on the node that runs on it: it has no players' domain of its own";
+
+/**
+ * Held around every save of a players' domain, of any host: the check against
+ * the other hosts' domains and the save are one step, so two domains saved at
+ * once cannot both pass it (equal, or one inside the other).
+ */
+const DOMAINS_LOCK = "players-domains";
 
 async function audit(action: ProjectLogAction, actor: string, details: Record<string, unknown>): Promise<void> {
   await ProjectLogModel.create({ projectKey: NODES_LOG_KEY, action, actor, details });
@@ -102,11 +109,11 @@ export async function setPlayersDomain(
   if (local && localHostOff()) throw new HttpError(409, LOCAL_OFF_TEXT, "LOCAL_HOST_OFF");
   const node = await liveNode(hostId);
   if (node && domain && protocolOf(hostId, node) < ROUTING_PROTOCOL) {
-    throw new HttpError(409, "The node's runner must be updated before it can route by name", "ROUTING_NEEDS_UPDATE");
+    throw routingNeedsUpdate();
   }
   await connectDB();
 
-  const saved = await withServerNamesLock(hostId, async () => {
+  const saved = await withServerNamesLock(DOMAINS_LOCK, () => withServerNamesLock(hostId, async () => {
     const before = local ? (await getSystemSettings()).playersDomain : (node?.playersDomain ?? null);
     if (before === domain && domain === null) return { changed: false, changedAddresses: 0 };
     if (domain) await assertDomainFree(hostId, domain);
@@ -130,7 +137,7 @@ export async function setPlayersDomain(
       throw err;
     }
     return { changed: before !== domain, changedAddresses: before !== domain ? routed : 0 };
-  });
+  }));
 
   if (saved.changed) {
     if (node) {
@@ -187,7 +194,7 @@ export async function restartHostRouter(hostId: string, actorId: string): Promis
   const node = await liveNode(hostId);
   const routing = await hostRouting(hostId);
   if (routing === "needs-update") {
-    throw new HttpError(409, "The node's runner must be updated before it can route by name", "ROUTING_NEEDS_UPDATE");
+    throw routingNeedsUpdate();
   }
   if (routing === "off") throw new HttpError(409, "Routing is off on this host", "ROUTING_OFF");
   if (!(await isHostOnline(hostId))) throw new HostError("HOST_UNREACHABLE", "The node cannot be reached right now");

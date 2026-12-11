@@ -217,4 +217,19 @@ describe("the routing routes", () => {
     const bad = await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, { domain: "nonsense", address: null });
     expect(bad.status).toBe(400);
   });
+
+  it("POST /api/admin/routing/dns-check takes an address only as a node's address is taken", async () => {
+    const { POST } = await import("@/app/api/admin/routing/dns-check/route");
+    const { checkDns } = await import("@/lib/routing/dns-check");
+    vi.mocked(checkDns).mockClear();
+    for (const address of ["play.example.com", "203.0.113.5", "2001:db8::1"]) {
+      const ok = await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, { domain: "mc.example.com", address });
+      expect(ok.status).toBe(200);
+    }
+    for (const address of ["intranet_db", "a b", "http://x", "-bad.example.com", "x".repeat(254)]) {
+      const refused = await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, { domain: "mc.example.com", address });
+      expect(refused.status).toBe(400);
+    }
+    expect(checkDns).toHaveBeenCalledTimes(3);
+  });
 });

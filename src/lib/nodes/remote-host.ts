@@ -30,6 +30,7 @@ import type {
   TextFileWrite,
   TransferFor,
 } from "@/host/types";
+import { ROUTING_NEEDS_UPDATE_TEXT } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { onNodeEvent } from "./node-events";
@@ -59,7 +60,6 @@ const NOT_YET = "This is not available for a server on a node yet";
 /** How long the progress of a job is still taken after its answer came. */
 const JOB_STREAM_GRACE_MS = 5_000;
 export const ANOTHER_JOB = "The host answered another job than it was asked for";
-const ROUTING_NEEDS_UPDATE = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 const IMPORTS_HERE = "Imported archives are kept on the panel's machine, not on a node";
 const READ_WHOLE = "An archive on a node is read as a whole, not in pieces";
 /** A server's folder of archives: "<server id>/…". */
@@ -216,7 +216,7 @@ export function createRemoteHost(nodeId: string): Host {
    */
   const knowsRouting = () => (runnerFactsOf(nodeId)?.protocol ?? ROUTING_PROTOCOL) >= ROUTING_PROTOCOL;
   async function routingCall<T>(type: OrderType, args: Record<string, unknown> = {}): Promise<T> {
-    if (!knowsRouting()) throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE);
+    if (!knowsRouting()) throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE_TEXT);
     return call<T>(type, args);
   }
 
@@ -293,7 +293,7 @@ export function createRemoteHost(nodeId: string): Host {
       deploy: async (server, spec) => {
         // A runner of protocol 2 refuses these fields: it is never sent them.
         if ((spec.routing !== undefined || spec.proxyOff !== undefined) && !knowsRouting()) {
-          throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE);
+          throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE_TEXT);
         }
         return call<DeployedContainer>("containers.deploy", {
           server: ref(server),

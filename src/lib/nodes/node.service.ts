@@ -552,6 +552,11 @@ export async function placementFor(
 /** A host name or an IP address players can type. */
 const ADDRESS = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$|^[0-9a-f:]{2,45}$/i;
 
+/** Whether a text is what players may connect to: a host name or an IP address (a node's `address`). */
+export function isPlayersAddress(value: string): boolean {
+  return ADDRESS.test(value);
+}
+
 /**
  * Sets what players connect to (`address`, "" to clear it), which
  * projects may place servers on the node (`allowedProjects`, null for all)
@@ -577,7 +582,7 @@ export async function updateNode(
     if (typeof p.address !== "string") throw badRequest("Not an address");
     const address = p.address.trim();
     if (address === "") $unset.address = 1;
-    else if (!ADDRESS.test(address)) throw badRequest("Not a host name or IP address");
+    else if (!isPlayersAddress(address)) throw badRequest("Not a host name or IP address");
     else $set.address = address.toLowerCase();
   }
 

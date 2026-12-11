@@ -94,7 +94,7 @@ export function parseRouteName(value: unknown): string {
   if (!name) {
     throw new HttpError(
       400,
-      "A name is one to 63 letters, digits or dashes, not starting or ending with a dash",
+      "A name is one to 63 letters, digits or dashes, not starting or ending with a dash, and not with two dashes as its third and fourth character",
       ROUTE_NAME_INVALID,
     );
   }
