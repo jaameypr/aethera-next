@@ -3199,8 +3199,13 @@ describe("a server reached by name", () => {
     await withDomain(a, "a.example.com");
     await withDomain(b, "b.example.com");
     const { id } = await serverByName(a, "lobby");
-    const entry = async (result: string) =>
-      (await ProjectLogModel.findOne({ action: "SERVER_MOVED", "details.result": result }).lean())?.details;
+    // Written right after the move's end.
+    const entry = (result: string) =>
+      until(
+        async () =>
+          (await ProjectLogModel.findOne({ action: "SERVER_MOVED", "details.serverId": id, "details.result": result }).lean())
+            ?.details,
+      );
 
     await moves.requestMove(id, b.nodeId, OWNER, { route: { name: "hub" } });
     expect((await finished(id)).state).toBe("moved");
