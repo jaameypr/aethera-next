@@ -13,6 +13,7 @@ import {
   removeInside,
   replaceFileInside,
   segmentsInside,
+  serverOwner,
   walkInside,
 } from "./contained-file";
 import { assertServerRef, resolveInside } from "../paths";
@@ -264,7 +265,8 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
       }
       const { dir, segments } = await locate(server, filePath);
 
-      await replaceFileInside(dir, segments, content);
+      // What it makes is the game's, or the game cannot write there.
+      await replaceFileInside(dir, segments, content, { owner: await serverOwner(dir) });
     },
 
     async remove(server, filePath) {
@@ -278,16 +280,18 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
     async upload(server, filePath, data) {
       const { dir, segments } = await locate(server, filePath);
 
-      await replaceFileInside(dir, segments, data);
+      await replaceFileInside(dir, segments, data, { owner: await serverOwner(dir) });
     },
 
     async uploadStream(server, filePath, data) {
       const { dir, segments } = await locate(server, filePath);
 
+      // Also the hand-over of an upload that arrived in pieces.
       await replaceFileInside(
         dir,
         segments,
         Readable.fromWeb(data as unknown as Parameters<typeof Readable.fromWeb>[0]),
+        { owner: await serverOwner(dir) },
       );
     },
 
@@ -302,8 +306,11 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
         throw new Error("Cannot move a path into itself or one of its subdirectories");
       }
 
-      // A link is moved as the link it is; nothing is moved through one.
-      await moveInside(dir, segmentsInside(dir, from), segmentsInside(dir, to));
+      // A link is moved as the link it is; nothing is moved through one. The
+      // folders made on the way are the game's; what is moved keeps its owner.
+      await moveInside(dir, segmentsInside(dir, from), segmentsInside(dir, to), {
+        owner: await serverOwner(dir),
+      });
     },
 
     async download(server, filePath) {

@@ -17,6 +17,7 @@ import {
   openInside,
   removeInside,
   segmentsInside,
+  serverOwner,
   walkInside,
 } from "./contained-file";
 import { HostError } from "../errors";
@@ -330,6 +331,10 @@ export async function unpackArchive(
     wanted = (name) => allowed.some((d) => name === d || name.startsWith(d + "/"));
   }
 
+  // What the restore makes is the game's as it is made, through its handle:
+  // fixOwnership's `chown -R` afterwards is not all there is.
+  const making = { ...MAKE_WAY, owner: await serverOwner(serverDir) };
+
   await walkArchive(
     archivePath,
     (header, stream, next, fail) => {
@@ -355,12 +360,12 @@ export async function unpackArchive(
       const segments = segmentsInside(serverDir, destPath);
 
       if (isFolder) {
-        ensureFolderInside(serverDir, segments, MAKE_WAY).then(() => {
+        ensureFolderInside(serverDir, segments, making).then(() => {
           stream.resume();
           next();
         }, fail);
       } else {
-        openForReplaceInside(serverDir, segments, MAKE_WAY).then((handle) => {
+        openForReplaceInside(serverDir, segments, making).then((handle) => {
           const ws = handle.createWriteStream();
           stream.pipe(ws);
           ws.on("finish", next);

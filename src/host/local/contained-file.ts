@@ -656,6 +656,26 @@ export interface WriteOptions {
   owner?: Owner;
 }
 
+/** Whether this process may hand what it makes to another user: only root may. */
+export function runsAsRoot(): boolean {
+  return process.getuid?.() === 0;
+}
+
+/**
+ * Who gets what the host makes in the server's folder `dir` (WriteOptions.owner).
+ * As root: the folder's own owner, the game's user (1000 in itzg's image),
+ * or the game cannot write into a folder or file the host made (a plugin's
+ * folder, an uploaded region file). Otherwise nobody else: what this process
+ * makes is its own, as before. The folder itself is looked at, never through
+ * a link: where it is missing or a link stands in its place there is no
+ * owner, and the writer refuses or makes it as before.
+ */
+export async function serverOwner(dir: string): Promise<Owner | undefined> {
+  if (!runsAsRoot()) return undefined;
+  const folder = await lstatOrNull(dir).catch(() => null);
+  return folder?.isDirectory() ? { uid: folder.uid, gid: folder.gid } : undefined;
+}
+
 /**
  * Makes sure `segments` name a folder in `root`, creating what is missing.
  * No link on the way is followed.
@@ -1188,7 +1208,8 @@ export async function removeInside(root: string, segments: readonly string[]): P
 
 /**
  * Gives what `from` names in `root` the name `to`, creating the folders on
- * the way to it. A link is moved as the link it is.
+ * the way to it (each given to `options.owner`, as WriteOptions says). A
+ * link is moved as the link it is; what is moved keeps its owner.
  *
  * @throws NotAPlainFileError if either way leads through a link
  * @throws ENOENT if nothing has the name `from`
@@ -1197,13 +1218,14 @@ export async function moveInside(
   root: string,
   from: readonly string[],
   to: readonly string[],
+  options: Pick<WriteOptions, "owner"> = {},
 ): Promise<void> {
   const source = split(from);
   const target = split(to);
 
   const fromFolder = await enterFolder(root, source.parent);
   try {
-    const toFolder = await enterFolder(root, target.parent, { create: true });
+    const toFolder = await enterFolder(root, target.parent, { create: true, owner: options.owner });
     if (!toFolder) throw missingError(target.parent);
     try {
       if (!fromFolder || !(await lstatOrNull(fromFolder.at(source.name)))) {
