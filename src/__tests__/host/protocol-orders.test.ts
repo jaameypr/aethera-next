@@ -7,10 +7,14 @@ import {
   isOrderType,
   openOrder,
   orderTimeoutMs,
+  answerMaxBytes,
+  PROTOCOL,
+  PROTOCOL_MIN,
   parseEventBatch,
   parseStreamPush,
   signOrder,
 } from "@/host/protocol/messages";
+import { parseRoutingState } from "@/host/protocol/results";
 import { parseReport } from "@/host/protocol/reports";
 
 // What a runner answers to the orders of stage 3, and what it reports on its
@@ -243,5 +247,47 @@ describe("what a runner reports it did alone", () => {
       parseReport({ items: [{ id, type: "boot-missing", at: 1, server: { projectKey: "..", identifier: "s" } }] }),
     ).toThrow();
     expect(() => parseReport({ items: new Array(201).fill({ id, type: "booted", at: 1 }) })).toThrow();
+  });
+});
+
+describe("the routing orders", () => {
+  const state = {
+    router: "running",
+    current: true,
+    startedAt: 1,
+    detail: null,
+    routes: [{ name: "survival", live: true }, { name: "creative", live: false, reason: "no-container" }],
+    networks: 2,
+  };
+
+  it("are in the list, speak protocol 3 and keep serving protocol 2", () => {
+    for (const type of ["routing.apply", "routing.status", "routing.restartRouter"]) {
+      expect(isOrderType(type), type).toBe(true);
+      expect(typeof ORDER_RESULTS[type as keyof typeof ORDER_RESULTS]).toBe("function");
+      expect(answerMaxBytes(type as never)).toBe(256 * 1024);
+    }
+    expect(PROTOCOL).toBe(3);
+    expect(PROTOCOL_MIN).toBe(2);
+  });
+
+  it("give an apply and a restart ten minutes", () => {
+    expect(orderTimeoutMs("routing.apply", {})).toBe(600_000);
+    expect(orderTimeoutMs("routing.restartRouter", {})).toBe(600_000);
+  });
+
+  it("answer a state: exact fields, a router word of the set, at most 1000 routes, a short detail", () => {
+    expect(parseRoutingState(state)).toEqual(state);
+    expect(parseRoutingState({ ...state, detail: "Docker said no" }).detail).toBe("Docker said no");
+    expect(parseRoutingState({ ...state, detail: "a\nb" }).detail).toBe("a b");
+    const routes = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `s${i}`, live: true }));
+    expect(parseRoutingState({ ...state, routes: routes(1000) }).routes).toHaveLength(1000);
+    expect(() => parseRoutingState({ ...state, extra: 1 })).toThrow();
+    expect(() => parseRoutingState({ ...state, router: "broken" })).toThrow();
+    expect(() => parseRoutingState({ ...state, routes: routes(1001) })).toThrow();
+    expect(() => parseRoutingState({ ...state, detail: "x".repeat(4097) })).toThrow();
+    expect(() => parseRoutingState({ ...state, routes: [{ name: "a", live: true, backend: "x:1" }] })).toThrow();
+    expect(() => parseRoutingState({ ...state, routes: [{ name: "A b", live: true }] })).toThrow();
+    expect(() => parseRoutingState({ ...state, routes: [{ name: "a", live: true, reason: "other" }] })).toThrow();
+    expect(() => parseRoutingState({ ...state, current: "yes" })).toThrow();
   });
 });

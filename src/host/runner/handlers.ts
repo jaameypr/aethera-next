@@ -310,6 +310,15 @@ export function createHandlers(ctx: {
       if (!ctx.autonomy) refuse("This runner does not act alone");
       await ctx.autonomy.setList(o.list);
     },
+    "routing.apply": async (a) => host.routing.apply(args(a, ["wish"]).wish as never),
+    "routing.status": async (a) => {
+      args(a, []);
+      return host.routing.status();
+    },
+    "routing.restartRouter": async (a) => {
+      args(a, []);
+      return host.routing.restartRouter();
+    },
     "node.announce": async (a) => {
       const o = args(a, ["announcement"]);
       const store = ctx.store ?? refuse("This runner keeps no address of the panel");

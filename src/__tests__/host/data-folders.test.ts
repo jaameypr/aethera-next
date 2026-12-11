@@ -40,6 +40,14 @@ describe("the folders of the data folder", () => {
     ]);
   });
 
+  it("leaves the router's folder out: it is no server's", async () => {
+    await mkdir(path.join(dir, ".aethera-router", "routes"), { recursive: true });
+    await writeFile(path.join(dir, ".aethera-router", "routes", "routes.json"), '{"mappings":{}}');
+    await mkdir(path.join(dir, "beta-gone"));
+
+    expect((await listDataFolders(new Set())).map((f) => f.name)).toEqual(["beta-gone"]);
+  });
+
   it("does not follow a link, and says nothing of an empty or missing data folder", async () => {
     if (process.platform !== "win32") {
       const outside = await mkdtemp(path.join(os.tmpdir(), "aethera-outside-"));

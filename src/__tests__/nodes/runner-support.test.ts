@@ -62,6 +62,13 @@ describe("which runners a panel serves (design 6.13: its own version and the one
     expect(runnerSupport({ version: "1.3.0", protocol: PROTOCOL + 1 }, panel)).toBe("too-new");
   });
 
+  it("still serves a runner of protocol 2, the one before routing", () => {
+    expect(PROTOCOL).toBe(3);
+    expect(PROTOCOL_MIN).toBe(2);
+    expect(runnerSupport({ version: "1.3.0", protocol: 2 }, panel)).toBe("current");
+    expect(isServed(runnerSupport({ version: "1.2.0", protocol: 2 }, panel))).toBe(true);
+  });
+
   it("goes by the protocol alone when the panel's version is not known (a development build)", () => {
     const dev = { version: "0.0.0", image: null };
     expect(runnerSupport({ version: "1.2.0", protocol: PROTOCOL }, dev)).toBe("current");

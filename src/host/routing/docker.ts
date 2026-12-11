@@ -1,0 +1,253 @@
+import type { DockerClient } from "../local/docker-client";
+
+/** A container as the routing code sees it. */
+export interface RoutedContainer {
+  id: string;
+  name: string;
+  running: boolean;
+  status: string;
+  startedAt: string | null;
+  image: string;
+  labels: Record<string, string>;
+  env: string[];
+  networks: Record<string, { ip: string }>;
+}
+
+export interface RoutingNetwork {
+  name: string;
+  labels: Record<string, string>;
+  subnets: string[];
+}
+
+/** The only Docker surface of src/host/routing/*. */
+export interface RoutingDocker {
+  inspectContainer(name: string): Promise<RoutedContainer | null>;
+  listNetworks(): Promise<RoutingNetwork[]>;
+  createNetwork(o: {
+    name: string;
+    labels: Record<string, string>;
+    subnet?: string;
+    gateway?: string;
+    ipRange?: string;
+  }): Promise<void>;
+  removeNetwork(name: string): Promise<void>;
+  connect(network: string, container: string, o?: { ip?: string; gwPriority?: number }): Promise<void>;
+  disconnect(network: string, container: string): Promise<void>;
+  /** Names, running or not (docker ps -a --filter network=). */
+  containersOn(network: string): Promise<string[]>;
+  createContainer(name: string, body: Record<string, unknown>): Promise<void>;
+  start(name: string): Promise<void>;
+  remove(name: string): Promise<void>;
+  kill(name: string, signal: "HUP"): Promise<void>;
+  hasImage(image: string): Promise<boolean>;
+  pull(image: string): Promise<void>;
+  version(): Promise<string>;
+  logs(name: string, tail: number): Promise<string[]>;
+  /** Returns the unsubscribe function. */
+  events(onEvent: (e: { action: "create" | "destroy"; labels: Record<string, string> }) => void): () => void;
+}
+
+/** The pause before Docker's event stream is opened again after it ended or could not be opened. */
+const EVENTS_AGAIN_MS = 5_000;
+
+function notFound(err: unknown): boolean {
+  return (err as { statusCode?: number } | null)?.statusCode === 404;
+}
+
+/** Docker's log stream: 8-byte frames (type, 3 zero bytes, length), or plain text for a tty. */
+function logLines(buffer: Buffer): string[] {
+  let text = "";
+  let at = 0;
+  const framed = buffer.length >= 8 && buffer[1] === 0 && buffer[2] === 0 && buffer[3] === 0 && buffer[0] <= 2;
+  if (framed) {
+    while (at + 8 <= buffer.length) {
+      const size = buffer.readUInt32BE(at + 4);
+      text += buffer.subarray(at + 8, at + 8 + size).toString("utf-8");
+      at += 8 + size;
+    }
+  } else {
+    text = buffer.toString("utf-8");
+  }
+  return text.split(/\r?\n/).filter((line) => line.length > 0);
+}
+
+export function createRoutingDocker(client: DockerClient): RoutingDocker {
+  return {
+    async inspectContainer(name) {
+      try {
+        const info = await client.getContainer(name).inspect();
+        const networks: Record<string, { ip: string }> = {};
+        for (const [net, one] of Object.entries(info.NetworkSettings?.Networks ?? {})) {
+          networks[net] = { ip: (one as { IPAddress?: string }).IPAddress ?? "" };
+        }
+        return {
+          id: info.Id,
+          name: String(info.Name ?? name).replace(/^\//, ""),
+          running: !!info.State?.Running,
+          status: String(info.State?.Status ?? ""),
+          startedAt: info.State?.StartedAt && !String(info.State.StartedAt).startsWith("0001") ? String(info.State.StartedAt) : null,
+          image: String(info.Config?.Image ?? ""),
+          labels: (info.Config?.Labels ?? {}) as Record<string, string>,
+          env: (info.Config?.Env ?? []) as string[],
+          networks,
+        };
+      } catch (err) {
+        if (notFound(err)) return null;
+        throw err;
+      }
+    },
+    async listNetworks() {
+      const all = await client.listNetworks();
+      return all.map((one: { Name: string; Labels?: Record<string, string>; IPAM?: { Config?: { Subnet?: string }[] } }) => ({
+        name: String(one.Name),
+        labels: (one.Labels ?? {}) as Record<string, string>,
+        subnets: (one.IPAM?.Config ?? []).flatMap((c) => (c.Subnet ? [c.Subnet] : [])),
+      }));
+    },
+    async createNetwork(o) {
+      const config =
+        o.subnet === undefined
+          ? []
+          : [{ Subnet: o.subnet, Gateway: o.gateway, ...(o.ipRange ? { IPRange: o.ipRange } : {}) }];
+      await client.createNetwork({
+        Name: o.name,
+        Driver: "bridge",
+        Labels: o.labels,
+        ...(config.length > 0 ? { IPAM: { Driver: "default", Config: config } } : {}),
+      });
+    },
+    async removeNetwork(name) {
+      try {
+        await client.getNetwork(name).remove();
+      } catch (err) {
+        if (!notFound(err)) throw err;
+      }
+    },
+    async connect(network, container, o) {
+      await client.getNetwork(network).connect({
+        Container: container,
+        ...(o?.ip || o?.gwPriority !== undefined
+          ? {
+              EndpointConfig: {
+                ...(o.ip ? { IPAMConfig: { IPv4Address: o.ip } } : {}),
+                ...(o.gwPriority !== undefined ? { GwPriority: o.gwPriority } : {}),
+              },
+            }
+          : {}),
+      });
+    },
+    async disconnect(network, container) {
+      try {
+        await client.getNetwork(network).disconnect({ Container: container, Force: true });
+      } catch (err) {
+        if (!notFound(err)) throw err;
+      }
+    },
+    async containersOn(network) {
+      const all = await client.listContainers({ all: true, filters: { network: [network] } });
+      return all.map((one: { Names?: string[] }) => String(one.Names?.[0] ?? "").replace(/^\//, "")).filter(Boolean);
+    },
+    async createContainer(name, body) {
+      await client.createContainer({ ...body, name });
+    },
+    async start(name) {
+      await client.getContainer(name).start();
+    },
+    async remove(name) {
+      try {
+        await client.getContainer(name).remove({ force: true });
+      } catch (err) {
+        if (!notFound(err)) throw err;
+      }
+    },
+    async kill(name, signal) {
+      await client.getContainer(name).kill({ signal });
+    },
+    async hasImage(image) {
+      try {
+        await client.getImage(image).inspect();
+        return true;
+      } catch (err) {
+        if (notFound(err)) return false;
+        throw err;
+      }
+    },
+    async pull(image) {
+      const stream = await client.pull(image);
+      await new Promise<void>((resolve, reject) => {
+        client.modem.followProgress(stream, (err: unknown) => (err ? reject(err) : resolve()));
+      });
+    },
+    async version() {
+      const v = await client.version();
+      return String(v.Version ?? "");
+    },
+    async logs(name, tail) {
+      const out = await client.getContainer(name).logs({ stdout: true, stderr: true, tail, follow: false });
+      return logLines(Buffer.isBuffer(out) ? out : Buffer.from(out as unknown as string));
+    },
+    events(onEvent) {
+      let closed = false;
+      let stream: NodeJS.ReadableStream | null = null;
+      let pause: ReturnType<typeof setTimeout> | null = null;
+      const destroy = (s: NodeJS.ReadableStream | null) => (s as unknown as { destroy?: () => void } | null)?.destroy?.();
+
+      // The stream ends when Docker restarts: opened again after a pause, until stopped.
+      const again = () => {
+        if (closed || pause) return;
+        stream = null;
+        pause = setTimeout(() => {
+          pause = null;
+          open();
+        }, EVENTS_AGAIN_MS);
+        pause.unref?.();
+      };
+
+      const open = () => {
+        void client
+          .getEvents({ filters: { type: ["container"], event: ["create", "destroy"] } })
+          .then((s: NodeJS.ReadableStream) => {
+            if (closed) {
+              destroy(s);
+              return;
+            }
+            stream = s;
+            let rest = "";
+            let gone = false;
+            const lost = () => {
+              if (gone) return;
+              gone = true;
+              again();
+            };
+            s.on("data", (chunk: Buffer) => {
+              rest += chunk.toString("utf-8");
+              const lines = rest.split("\n");
+              rest = lines.pop() ?? "";
+              for (const line of lines) {
+                try {
+                  const e = JSON.parse(line) as { Action?: string; Actor?: { Attributes?: Record<string, string> } };
+                  if (e.Action === "create" || e.Action === "destroy") {
+                    onEvent({ action: e.Action, labels: e.Actor?.Attributes ?? {} });
+                  }
+                } catch {
+                  // not an event
+                }
+              }
+            });
+            s.on("error", lost);
+            s.on("end", lost);
+            s.on("close", lost);
+          })
+          .catch(again);
+      };
+
+      open();
+      return () => {
+        closed = true;
+        if (pause) clearTimeout(pause);
+        pause = null;
+        destroy(stream);
+      };
+    },
+  };
+}

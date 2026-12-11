@@ -54,6 +54,7 @@ const READS = new Set<OrderType>([
   "backups.analyse",
   "backups.size",
   "backups.running",
+  "routing.status",
 ]);
 
 type Kept = { answer: Answer; bytes: number } | { gone: true; bytes: 0 };

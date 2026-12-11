@@ -18,6 +18,28 @@ describe("the install script's values", () => {
     expect(() => installScript({ panelUrl: "https://x.example.com/'; rm -rf /", runnerImage: IMAGE })).toThrow();
     expect(() => installScript({ panelUrl: "https://x.example.com", runnerImage: "x$(id)" })).toThrow();
   });
+
+  // Read, not run, so it holds on every system; the run below is Linux only.
+  it("removes aethera-router only in the branch for Aethera's router label, and routing networks only by their labels", () => {
+    const start = script.indexOf("uninstall_runner() {");
+    const uninstall = script.slice(start, script.indexOf("\n}\n", start));
+    expect(uninstall).toContain(
+      `router=$(docker inspect --type container -f 'found {{index .Config.Labels "aethera.type"}}' "$ROUTER_NAME" 2>/dev/null || true)`,
+    );
+    const removals = uninstall.split("\n").filter((line) => /docker (rm|container rm|kill|stop)\b.*ROUTER_NAME/.test(line));
+    expect(removals.map((line) => line.trim())).toEqual([
+      `"found router") docker rm -f "$ROUTER_NAME" >/dev/null || fail "Could not remove the hostname router $ROUTER_NAME" ;;`,
+    ]);
+    // Every network it removes comes from a list Docker filtered by one of the two labels.
+    const lists = uninstall.match(/docker network ls[^\n]*/g) ?? [];
+    expect(lists).toEqual([
+      "docker network ls --filter label=aethera.type=route-net --format '{{.Name}}') \\",
+      "docker network ls --filter label=aethera.type=router-net --format '{{.Name}}'); do",
+    ]);
+    expect(uninstall.match(/docker network rm[^\n]*/g)).toEqual([
+      'docker network rm "$network" >/dev/null || fail "Could not remove the routing network $network"',
+    ]);
+  });
 });
 
 const shell = process.platform === "linux" && spawnSync("sh", ["-c", "true"]).status === 0;
@@ -79,6 +101,8 @@ describe.skipIf(!shell)("the install script, run", () => {
         '  volume) [ -n "${STUB_VOLUME:-}" ] ;;',
         // The runner's container, when a test has one: its image, its settings, a helper under way.
         '  inspect) case "$*" in',
+        // A container named aethera-router, when a test has one: its aethera.type label.
+        '    *Config.Labels*) [ -n "${STUB_ROUTER+x}" ] && echo "found ${STUB_ROUTER}" ;;',
         '    *State.Running*) [ -n "${STUB_HELPER:-}" ] && echo true ;;',
         '    *Config.Image*) [ -n "${STUB_RUNNER:-}" ] && echo "${STUB_RUNNER_IMAGE:-ghcr.io/jaameypr/aethera-runner@sha256:0000}" ;;',
         '    *Config.Env*) [ -n "${STUB_RUNNER:-}" ] && printf "PATH=/bin\\nAETHERA_DATA_DIR=%s\\nAETHERA_BACKUP_DIR=%s\\n" "${STUB_DATA:-}" "${STUB_BACKUP:-}" ;;',
@@ -86,6 +110,13 @@ describe.skipIf(!shell)("the install script, run", () => {
         '    *) [ -n "${STUB_RUNNER:-}" ] ;;',
         '  esac ;;',
         '  run) case "$*" in *" enroll "*) echo "[aethera] Enrolled as node x."; echo "[aethera] Key fingerprint: SHA256:${STUB_FP:-AbC_d-9}" ;; *" update-helper "*) exit "${STUB_HELPER_EXIT:-0}" ;; esac ;;',
+        // The networks, when a test has some ("<name> <aethera.type>" a line): all, or those of the label asked for.
+        '  network) case "$*" in',
+        '    "network ls "*) want=$(printf "%s" "$*" | sed -n "s/.*label=aethera\\.type=\\([a-z-]*\\).*/\\1/p")',
+        '      printf "%b" "${STUB_NETS:-}" | while read -r name type; do',
+        '        if [ -z "$want" ] || [ "$type" = "$want" ]; then echo "$name"; fi',
+        '      done ;;',
+        '  esac ;;',
         '  *) exit 0 ;;',
         "esac",
       ].join("\n"),
@@ -269,6 +300,50 @@ describe.skipIf(!shell)("the install script, run", () => {
       expect(existsSync(backup)).toBe(false);
     });
 
+    it("removes the router and every routing network after the servers' containers", () => {
+      const { env } = folders();
+      const { status } = run(["--uninstall", "--yes"], {
+        ...env,
+        STUB_ROUTER: "router",
+        STUB_NETS: "aethera-route-p1 route-net\naethera-route-p2 route-net\naethera-router-net router-net\nbridge\n",
+      });
+      expect(status).toBe(0);
+      const calls = log().split("\n");
+      const at = (call: string) => calls.findIndex((line) => line.startsWith(`docker ${call}`));
+      expect(calls.some((line) => /^docker network ls .*label=aethera\.type=route-net/.test(line))).toBe(true);
+      expect(calls.some((line) => /^docker network ls .*label=aethera\.type=router-net/.test(line))).toBe(true);
+      const servers = Math.max(at("rm -f abc123"), at("rm -f def456"));
+      for (const removed of [
+        "rm -f aethera-router ",
+        "network rm aethera-route-p1 ",
+        "network rm aethera-route-p2 ",
+        "network rm aethera-router-net ",
+      ]) {
+        expect(at(removed), removed).toBeGreaterThan(servers);
+      }
+      expect(at("network rm bridge")).toBe(-1);
+    });
+
+    it("leaves a container named aethera-router that is not Aethera's alone, and says so, and networks without Aethera's labels too", () => {
+      const { env } = folders();
+      for (const label of ["", "minecraft", "something-else"]) {
+        const { status, out } = run(["--uninstall", "--yes"], {
+          ...env,
+          STUB_ROUTER: label,
+          STUB_NETS: "aethera-route-p1 route-net\naethera-route-x\naethera-router-net other\n",
+        });
+        expect(status, out).toBe(0);
+        expect(out).toContain("The container aethera-router is not Aethera's router: it is left alone.");
+        const calls = log();
+        expect(calls).not.toMatch(/docker rm -f aethera-router /);
+        expect(calls).toContain("docker network rm aethera-route-p1 ");
+        expect(calls).not.toContain("network rm aethera-route-x");
+        expect(calls).not.toContain("network rm aethera-router-net");
+      }
+      // No container of that name: nothing to say.
+      expect(run(["--uninstall", "--yes"], env).out).not.toContain("aethera-router");
+    });
+
     it("refuses --purge when the runner does not say its folders, or names a system folder", () => {
       const missing = run(["--uninstall", "--purge", "--yes"], { STUB_RUNNER: "1", STUB_VOLUME: "1" });
       expect(missing.status).not.toBe(0);
@@ -356,6 +431,36 @@ describe.skipIf(!shell)("the install script, run", () => {
     const bad = run([...good(), "--allowed-images", "x;id"]);
     expect(bad.status).not.toBe(0);
     expect(bad.out).toMatch(/--allowed-images/);
+  });
+
+  it("gives the runner the range its routing networks are cut from (AETHERA_ROUTING_SUBNET)", () => {
+    expect(run([...good(), "--routing-subnet", "10.50.0.0/16"]).status).toBe(0);
+    const start = log().split("\n").find((l) => l.startsWith("docker run -d"))!;
+    expect(start).toContain("-e AETHERA_ROUTING_SUBNET=10.50.0.0/16");
+    // Without it, the runner keeps its default.
+    expect(run(good()).status).toBe(0);
+    expect(log()).not.toContain("AETHERA_ROUTING_SUBNET");
+
+    // What the runner takes as well: on its boundary, each part at most 255.
+    expect(run([...good(), "--routing-subnet", "172.16.4.0/22"]).status).toBe(0);
+
+    for (const range of [
+      "10.0.0.0/8",
+      "10.213.0.0/23",
+      "x;id",
+      "10.213.5.0/16",
+      "10.213.0.4/22",
+      "300.0.0.0/16",
+      "010.213.0.0/16",
+      "10.213.0.0/16\nx",
+    ]) {
+      const bad = run([...good(), "--routing-subnet", range]);
+      expect(bad.status, range).not.toBe(0);
+      expect(bad.out).toContain(
+        `--routing-subnet takes an IPv4 range from /16 to /22 that starts on its boundary, such as 10.213.0.0/16: ${range}`,
+      );
+      expect(log()).not.toMatch(/docker (pull|run)/);
+    }
   });
 
   it("hardens the servers' containers only when asked (AETHERA_SERVER_HARDENING)", () => {

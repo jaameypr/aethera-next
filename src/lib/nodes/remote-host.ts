@@ -3,7 +3,7 @@ import "server-only";
 import { posix } from "node:path";
 import { HostError, type HostErrorCode } from "@/host/errors";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
-import { orderTimeoutMs, TRANSFER_MAX_BYTES, type OrderType } from "@/host/protocol/messages";
+import { orderTimeoutMs, ROUTING_PROTOCOL, TRANSFER_MAX_BYTES, type OrderType } from "@/host/protocol/messages";
 import type {
   AddonFile,
   BackupArchive,
@@ -21,6 +21,8 @@ import type {
   HostCapacity,
   LogEntry,
   PortCheck,
+  RoutingState,
+  RoutingWish,
   RunningServerContainer,
   ServerRef,
   StreamHandle,
@@ -33,7 +35,7 @@ import { NodeModel } from "@/lib/db/models/node";
 import { onNodeEvent } from "./node-events";
 import { OrderError, sendOrder } from "./outbox";
 import { isOnline } from "./presence";
-import { notServedMessage } from "./runner-support";
+import { notServedMessage, runnerFactsOf } from "./runner-support";
 import { closeStream, openStream, streamCount } from "./streams";
 import { receiveForOrder, sendForOrder, type TransferPurpose } from "./transfer";
 
@@ -57,6 +59,7 @@ const NOT_YET = "This is not available for a server on a node yet";
 /** How long the progress of a job is still taken after its answer came. */
 const JOB_STREAM_GRACE_MS = 5_000;
 export const ANOTHER_JOB = "The host answered another job than it was asked for";
+const ROUTING_NEEDS_UPDATE = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 const IMPORTS_HERE = "Imported archives are kept on the panel's machine, not on a node";
 const READ_WHOLE = "An archive on a node is read as a whole, not in pieces";
 /** A server's folder of archives: "<server id>/…". */
@@ -206,6 +209,17 @@ export function createRemoteHost(nodeId: string): Host {
     }
   }
 
+  /**
+   * Whether the node's runner takes the routing orders and the routing fields
+   * of a spec (protocol 3). A runner that has not said its protocol in this
+   * process is taken as it is: it is not online without a session.
+   */
+  const knowsRouting = () => (runnerFactsOf(nodeId)?.protocol ?? ROUTING_PROTOCOL) >= ROUTING_PROTOCOL;
+  async function routingCall<T>(type: OrderType, args: Record<string, unknown> = {}): Promise<T> {
+    if (!knowsRouting()) throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE);
+    return call<T>(type, args);
+  }
+
   const ref = (server: ServerRef) => ({ id: server.id, projectKey: server.projectKey, identifier: server.identifier });
 
   /** What a transfer for `server` is, by whom it is for. */
@@ -276,8 +290,16 @@ export function createRemoteHost(nodeId: string): Host {
     id: nodeId,
 
     containers: {
-      deploy: (server, spec) =>
-        call<DeployedContainer>("containers.deploy", { server: ref(server), spec: spec as Record<string, unknown> }),
+      deploy: async (server, spec) => {
+        // A runner of protocol 2 refuses these fields: it is never sent them.
+        if ((spec.routing !== undefined || spec.proxyOff !== undefined) && !knowsRouting()) {
+          throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE);
+        }
+        return call<DeployedContainer>("containers.deploy", {
+          server: ref(server),
+          spec: spec as Record<string, unknown>,
+        });
+      },
       inspect: (containerId) => call<ContainerInspection | null>("containers.inspect", { containerId }),
       start: (containerId) => call<void>("containers.start", { containerId }),
       stop: (containerId, timeoutSeconds) => call<void>("containers.stop", { containerId, timeoutSeconds }),
@@ -499,6 +521,15 @@ export function createRemoteHost(nodeId: string): Host {
       asideSize: (moveId) => call<number | null>("transfer.asideSize", { moveId }),
       removeAside: (moveId) => call<void>("transfer.removeAside", { moveId }),
       checksumArchive: (location) => call<{ size: number; sha256: string }>("transfer.checksumArchive", { location }),
+    },
+
+    routing: {
+      apply: (wish: RoutingWish) =>
+        routingCall<RoutingState>("routing.apply", {
+          wish: { domain: wish.domain, routes: wish.routes.map((r) => ({ name: r.name, server: ref(r.server) })) },
+        }),
+      status: () => routingCall<RoutingState>("routing.status"),
+      restartRouter: () => routingCall<RoutingState>("routing.restartRouter"),
     },
 
     system: {

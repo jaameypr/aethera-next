@@ -3,6 +3,7 @@ import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { guardHost } from "../guard";
 import { parseAllowedImages } from "../rules/images";
 import { createLocalHost } from "../local";
+import { defaultLocalHostDeps } from "../local/deps";
 import { getDockerClient } from "../local/docker-client";
 import { pullImage } from "@pruefertit/docker-orchestrator";
 import { INTERNAL_PANEL_URL, isRunnerPanelUrl } from "../protocol/messages";
@@ -88,7 +89,9 @@ export async function main(args: string[]): Promise<number> {
     // list, so no order can make it run another (see guard.ts).
     const allowedImages = parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES);
     if (allowedImages.length) console.log(`[aethera] Images allowed besides itzg/minecraft-server: ${allowedImages.join(", ")}`);
-    const host = guardHost(createLocalHost(), { allowedImages });
+    const state = await loadState(stateDir());
+    const local = createLocalHost(defaultLocalHostDeps, { hostId: state?.nodeId ?? "runner" });
+    const host = guardHost(local, { allowedImages });
     keepBackupFolderClean(host, { signal: stop.signal });
     const docker = updateDocker();
     const updater = new RunnerUpdater({ docker, stateDir: stateDir(), log: (line) => console.log(`[aethera] ${line}`) });
@@ -96,6 +99,7 @@ export async function main(args: string[]): Promise<number> {
       stateDir: stateDir(),
       host,
       signal: stop.signal,
+      routing: { start: () => local.routing.start() },
       updater: {
         selfImage: () => updater.selfImage(),
         update: (image) => updater.update(image),

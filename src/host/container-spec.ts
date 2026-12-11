@@ -18,6 +18,8 @@ const SPEC_FIELDS = [
   "resources",
   "stopTimeout",
   "interactive",
+  "routing",
+  "proxyOff",
 ] as const satisfies readonly (keyof ContainerSpec)[];
 
 /**

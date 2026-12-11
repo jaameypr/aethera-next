@@ -5,7 +5,14 @@ import * as orchestrator from "@/lib/docker/orchestrator";
 import * as storage from "@/lib/docker/storage";
 import { HostError } from "@/host/errors";
 import { assertPlainName, isInsideDir } from "@/host/paths";
-import { createLocalHost, createPanelStore, listDataFolders, LOCAL_HOST_ID, type DataFolder } from "@/host/local";
+import {
+  createLocalHost,
+  createPanelStore,
+  listDataFolders,
+  LOCAL_HOST_ID,
+  type DataFolder,
+  type LocalHost,
+} from "@/host/local";
 import { isNodeId } from "@/host/protocol/messages";
 import type { Host, PanelStore, ServerRef } from "@/host/types";
 import { isOnline } from "@/lib/nodes/presence";
@@ -32,7 +39,7 @@ export function localHostOff(): boolean {
   return process.env.AETHERA_LOCAL_HOST?.trim().toLowerCase() === "off";
 }
 
-let localHost: Host | null = null;
+let localHost: LocalHost | null = null;
 
 /**
  * The machine the panel runs on.
@@ -42,16 +49,33 @@ let localHost: Host | null = null;
  * client with it. The host object itself holds no state.
  */
 export function getLocalHost(): Host {
-  return (localHost ??= createLocalHost({
-    docker: orchestrator,
-    storage,
-    // Only the database knows whether another server could claim a folder of
-    // the older naming. Loaded when asked: the rule needs the hosts too.
-    olderFolder: async (server) =>
-      (await import("@/lib/services/server-folders.service")).mayUseOlderFolder(server),
-    olderFolderRival: async (server) =>
-      (await import("@/lib/services/server-folders.service")).olderFolderRival(server),
-  }));
+  return builtLocalHost();
+}
+
+function builtLocalHost(): LocalHost {
+  return (localHost ??= createLocalHost(
+    {
+      docker: orchestrator,
+      storage,
+      // Only the database knows whether another server could claim a folder of
+      // the older naming. Loaded when asked: the rule needs the hosts too.
+      olderFolder: async (server) =>
+        (await import("@/lib/services/server-folders.service")).mayUseOlderFolder(server),
+      olderFolderRival: async (server) =>
+        (await import("@/lib/services/server-folders.service")).olderFolderRival(server),
+    },
+    { hostId: "local" },
+  ));
+}
+
+/**
+ * Starts the routing of the panel's own machine: the kept wish is loaded,
+ * and with a domain the router is made if it is missing and the routes file
+ * refreshed. Nothing when the machine takes no servers (localHostOff()).
+ */
+export async function startLocalRouting(): Promise<void> {
+  if (localHostOff()) return;
+  await builtLocalHost().routing.start();
 }
 
 const remoteHosts = new Map<string, Host>();
