@@ -441,7 +441,8 @@ describe("an address the node was pointed to (point.json)", () => {
     expect(logs).toContain(
       `Switched to ${SECOND}, where this node was pointed: it shows the panel's key and generation 1, not lower than 1.`,
     );
-    expect(await hasPoint()).toBe(false);
+    // The runner stores the new address first and removes point.json after it.
+    await until(async () => !(await hasPoint()));
     await expect(version(nodeId)).resolves.toBeTruthy();
   });
 
