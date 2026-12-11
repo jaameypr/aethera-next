@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 
 // Admin → System: the routing card for the panel's own machine.
@@ -55,5 +55,63 @@ describe("the routing card of Admin → System", () => {
   it("is not there without nodes.manage", () => {
     render(<AdminDashboardClient data={DATA} />);
     expect(screen.queryByText("Routing on this machine")).toBeNull();
+  });
+
+  describe("the DNS record", () => {
+    const VIEW = {
+      domain: "mc.example.com",
+      routing: "on",
+      online: true,
+      localHostOff: false,
+      state: { router: "running", current: true, startedAt: 1, detail: null, routes: [], networks: 1 },
+    };
+    function routed(dnsAnswer: unknown) {
+      const calls: { url: string; body: Record<string, unknown> | null }[] = [];
+      globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        const body = url.includes("dns-check") ? dnsAnswer : VIEW;
+        return { ok: true, status: 200, json: async () => body } as Response;
+      }) as unknown as typeof fetch;
+      return calls;
+    }
+
+    it("never uses the address the browser is on (S-I1)", async () => {
+      const calls = routed({ result: "ok", name: "aethera-check-ab.mc.example.com", ips: ["203.0.113.5"] });
+      render(<AdminDashboardClient data={DATA} canManageNodes />);
+      await screen.findByText(/points to 203\.0\.113\.5/);
+      // jsdom's hostname is "localhost": it must be nowhere.
+      expect(document.body.textContent).not.toContain("localhost");
+      expect(document.body.textContent).toContain("*.mc.example.com  A  this machine's public IP");
+      const check = calls.find((c) => c.url.includes("dns-check"));
+      expect(check?.body).toEqual({ domain: "mc.example.com", address: null });
+      // Nothing to compare with: no claim that the record works.
+      expect(document.body.textContent).not.toContain("The record works");
+      expect(screen.getByTestId("dns-hint").textContent).toBe("aethera-check-ab.mc.example.com points to 203.0.113.5.");
+    });
+
+    it("builds the record from the typed address and compares it", async () => {
+      const calls = routed({ result: "elsewhere", name: "aethera-check-ab.mc.example.com", ips: ["203.0.113.5"] });
+      render(<AdminDashboardClient data={DATA} canManageNodes />);
+      await screen.findByText(/points to 203\.0\.113\.5/);
+      fireEvent.change(screen.getByLabelText("This machine's public IP (optional)"), { target: { value: "198.51.100.7" } });
+      await waitFor(() => expect(document.body.textContent).toContain("*.mc.example.com  A  198.51.100.7"));
+      await waitFor(
+        () => expect(calls.some((c) => c.url.includes("dns-check") && c.body?.address === "198.51.100.7")).toBe(true),
+        { timeout: 3000 },
+      );
+      await waitFor(() => expect(screen.getByTestId("dns-hint").textContent).toContain("not to this node (198.51.100.7)"), {
+        timeout: 3000,
+      });
+    });
+
+    it("shows no record before the domain is valid (S-M1)", async () => {
+      routed({ result: "unresolved", name: "x.mc.example.com", ips: [] });
+      render(<AdminDashboardClient data={DATA} canManageNodes />);
+      await screen.findByText(/Create this DNS record/);
+      fireEvent.change(screen.getByLabelText("Players' domain"), { target: { value: "bücher.de" } });
+      expect(screen.queryByText(/Create this DNS record/)).toBeNull();
+      fireEvent.change(screen.getByLabelText("Players' domain"), { target: { value: "Node1.MC.example.com." } });
+      expect(document.body.textContent).toContain("*.node1.mc.example.com  A  ");
+    });
   });
 });

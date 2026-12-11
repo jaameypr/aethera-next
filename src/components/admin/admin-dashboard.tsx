@@ -291,12 +291,8 @@ function HostsCard({ hosts }: { hosts: HostRowView[] }) {
 function RoutingCard() {
   const { t } = useLocale();
   const [view, setView] = useState<(ComponentProps<typeof RouterState>["view"] & { localHostOff: boolean }) | null>(null);
-  const [address, setAddress] = useState<string | null>(null);
   const read = (body: unknown) => {
-    if (!body) return;
-    setView(body as NonNullable<typeof view>);
-    // The panel is reached by the address players are likely to use for this machine too.
-    setAddress(window.location.hostname || null);
+    if (body) setView(body as NonNullable<typeof view>);
   };
   const load = () =>
     fetch("/api/admin/routing")
@@ -329,7 +325,7 @@ function RoutingCard() {
             <RoutingFields
               hostId="local"
               domain={view.domain}
-              address={address}
+              address={null}
               onSaved={() => void load()}
             />
             <RouterState hostId="local" hostName={t("servers.hosts.local")} view={view} />

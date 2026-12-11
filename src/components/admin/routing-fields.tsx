@@ -8,12 +8,18 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
 import type { TFunction } from "@/lib/i18n/index";
+import { normaliseDomain } from "@/host/rules/routing";
 
 interface DnsView {
   result: "ok" | "elsewhere" | "unresolved" | "failed";
   name: string;
   ips: string[];
+  /** Whether the lookup was compared with an address; without one it only says where the name points. */
+  compared: boolean;
 }
+
+/** A host name or an IP address players can type (the same rule as the panel's own check). */
+const ADDRESS = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$|^[0-9a-f:]{2,45}$/i;
 
 /** The text of an API error of the routing pages: its own words for each code, the server's text for the rest. */
 export function routingErrorText(
@@ -40,7 +46,8 @@ export function routingErrorText(
 }
 
 /** The DNS record a domain needs for an address: A, AAAA, or CNAME for a name. */
-function recordOf(domain: string, address: string): string {
+function recordOf(domain: string, address: string | null, placeholder: string): string {
+  if (address === null) return `*.${domain}  A  ${placeholder}`;
   const type = /^\d{1,3}(\.\d{1,3}){3}$/.test(address) ? "A" : address.includes(":") ? "AAAA" : "CNAME";
   return `*.${domain}  ${type}  ${address}`;
 }
@@ -48,7 +55,10 @@ function recordOf(domain: string, address: string): string {
 /**
  * A host's players' domain: the field with its own save, the DNS record to
  * create (from the host's address) and what a look at the DNS says. "local"
- * is the panel's machine.
+ * is the panel's machine, whose public address the panel does not know: the
+ * record shows a placeholder, and the admin may type the address, only for the
+ * record and the comparison (it is not stored). The browser's own address is
+ * never used: the panel can be reached through a proxy or a tunnel.
  */
 export function RoutingFields({
   hostId,
@@ -67,7 +77,11 @@ export function RoutingFields({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dns, setDns] = useState<DnsView | null>(null);
+  const [typedAddress, setTypedAddress] = useState("");
   const mounted = useRef(true);
+  // What the record and the comparison use: the host's address, or the one the admin typed.
+  const typedOk = typedAddress.trim() !== "" && ADDRESS.test(typedAddress.trim());
+  const compareWith = address ?? (typedOk ? typedAddress.trim().toLowerCase() : null);
 
   useEffect(() => {
     mounted.current = true;
@@ -76,16 +90,16 @@ export function RoutingFields({
     };
   }, []);
 
-  const lookUp = async (name: string) => {
+  const lookUp = async (name: string, against: string | null = compareWith) => {
     try {
       const res = await fetch("/api/admin/routing/dns-check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ domain: name, address }),
+        body: JSON.stringify({ domain: name, address: against }),
       });
       if (!res.ok) return;
-      const body = (await res.json()) as DnsView;
-      if (mounted.current) setDns(body);
+      const body = (await res.json()) as Omit<DnsView, "compared">;
+      if (mounted.current) setDns({ ...body, compared: against !== null });
     } catch {
       // A hint only.
     }
@@ -97,7 +111,22 @@ export function RoutingFields({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A typed address is looked at again once the admin stops typing.
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) {
+      firstRun.current = false;
+      return;
+    }
+    if (address !== null || !saved) return;
+    const timer = setTimeout(() => void lookUp(saved, compareWith), 600);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compareWith]);
+
   const typed = value.trim();
+  // The record is shown only for a domain the panel would accept, in the form it would store.
+  const recordDomain = normaliseDomain(typed);
   const changed = typed !== (saved ?? "");
 
   const save = async () => {
@@ -135,9 +164,12 @@ export function RoutingFields({
 
   const hint = dns
     ? dns.result === "ok"
-      ? t("admin.nodes.routing.dnsOk", { name: dns.name, ips: dns.ips.join(", ") })
+      ? t(dns.compared ? "admin.nodes.routing.dnsOk" : "admin.nodes.routing.dnsPoints", {
+          name: dns.name,
+          ips: dns.ips.join(", "),
+        })
       : dns.result === "elsewhere"
-        ? t("admin.nodes.routing.dnsElsewhere", { name: dns.name, ips: dns.ips.join(", "), address: address ?? "" })
+        ? t("admin.nodes.routing.dnsElsewhere", { name: dns.name, ips: dns.ips.join(", "), address: compareWith ?? "" })
         : dns.result === "unresolved"
           ? t("admin.nodes.routing.dnsUnresolved", { name: dns.name })
           : t("admin.nodes.routing.dnsFailed")
@@ -168,9 +200,26 @@ export function RoutingFields({
           {error}
         </p>
       )}
-      {typed && address && (
+      {address === null && (
+        <div className="space-y-1.5">
+          <Label htmlFor={`${inputId}-address`}>{t("admin.nodes.routing.addressLabel")}</Label>
+          <Input
+            id={`${inputId}-address`}
+            value={typedAddress}
+            onChange={(e) => setTypedAddress(e.target.value)}
+            placeholder="203.0.113.5"
+            className="font-mono"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <p className="text-xs text-muted-foreground">{t("admin.nodes.routing.addressHint")}</p>
+        </div>
+      )}
+      {recordDomain && (
         <p className="whitespace-pre-wrap break-all text-xs text-muted-foreground">
-          {t("admin.nodes.routing.record", { record: recordOf(typed, address) })}
+          {t("admin.nodes.routing.record", {
+            record: recordOf(recordDomain, compareWith, t("admin.nodes.routing.recordAddress")),
+          })}
         </p>
       )}
       {typed && hostId !== "local" && <p className="text-xs text-muted-foreground">{t("admin.nodes.routing.range")}</p>}
