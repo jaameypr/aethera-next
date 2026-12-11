@@ -78,6 +78,8 @@ export function RoutingFields({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dns, setDns] = useState<DnsView | null>(null);
+  // How many servers got a new address by the last save: a line that stays, as a toast would not.
+  const [changedCount, setChangedCount] = useState(0);
   const [typedAddress, setTypedAddress] = useState("");
   const mounted = useRef(true);
   // What the record and the comparison use: the host's address, or the one the admin typed.
@@ -153,6 +155,7 @@ export function RoutingFields({
       if (!mounted.current) return;
       setSaved(typed || null);
       setDns(null);
+      setChangedCount(count);
       if (count > 0) toast.message(t("admin.nodes.routing.addressesChange", { count: String(count) }));
       onSaved(typed || null, count);
       if (typed) void lookUp(typed);
@@ -221,6 +224,11 @@ export function RoutingFields({
           {t("admin.nodes.routing.record", {
             record: recordOf(recordDomain, compareWith, t("admin.nodes.routing.recordAddress")),
           })}
+        </p>
+      )}
+      {changedCount > 0 && (
+        <p data-testid="addresses-change" className="text-xs text-muted-foreground">
+          {t("admin.nodes.routing.addressesChange", { count: String(changedCount) })}
         </p>
       )}
       {typed && hostId !== "local" && <p className="text-xs text-muted-foreground">{t("admin.nodes.routing.range")}</p>}

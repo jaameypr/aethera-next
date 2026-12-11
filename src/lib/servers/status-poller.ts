@@ -24,6 +24,8 @@ export interface StatusSnapshot {
   hostReachable?: boolean;
   /** False: routed and running, but its host's router is not: players cannot reach it by name. */
   reachable?: false;
+  /** Of a routed server: what its last start did with the players' addresses (see ConnectionSection). */
+  routeProxy?: { proxy?: string; why?: string };
   /** Docker's state word, or the reason the server is in "error" */
   containerStatus?: string;
   /** Milliseconds the container has been up */

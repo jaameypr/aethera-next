@@ -40,7 +40,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { MoveServerCard } from "@/components/servers/move/move-server-card";
-import { ConnectionSection, type ConnectionHost } from "@/components/servers/tabs/connection-section";
+import { ConnectionSection, liveRoute, type ConnectionHost } from "@/components/servers/tabs/connection-section";
 
 const MOD_LOADERS = [
   "vanilla",
@@ -90,7 +90,7 @@ interface SettingsTabProps {
   server: ServerPlain;
   projectKey: string;
   /** The server's status, kept current by the page (see useServerStatus). */
-  live: Pick<LiveServerStatus, "status" | "restartPending" | "refresh" | "hostReachable">;
+  live: Pick<LiveServerStatus, "status" | "restartPending" | "refresh" | "hostReachable" | "routeProxy">;
   /** Its node was revoked: nothing is changed any more, but it can be deleted. */
   hostRemoved?: boolean;
   /** May move the server to another host (the project's owner and admins). */
@@ -432,7 +432,7 @@ export function SettingsTab({
               identifier: server.identifier ?? "",
               status: live.status,
               port: server.port,
-              route: server.route ?? null,
+              route: liveRoute(server.route, live),
               serverType: server.serverType ?? server.modLoader ?? "",
             }}
             host={routingHost}

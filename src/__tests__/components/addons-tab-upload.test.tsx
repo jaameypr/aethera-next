@@ -201,7 +201,7 @@ describe("the mod the routing keeps", () => {
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         requests.push({ method: init?.method ?? "GET", url: String(url), headers: {} });
-        if (init?.method === "DELETE") {
+        if (init?.method === "DELETE" || init?.method === "PATCH") {
           return Response.json({ error: "Kept by routing", code: "KEPT_BY_ROUTING" }, { status: 409 });
         }
         return Response.json(String(url).endsWith("/mods") ? LIST : []);
@@ -229,6 +229,17 @@ describe("the mod the routing keeps", () => {
     const other = [...container.querySelectorAll("li")].find((li) => li.textContent?.includes("cool.jar"))!;
     const buttons = other.querySelectorAll("button");
     fireEvent.click(buttons[buttons.length - 1]);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Routing keeps this mod")),
+    );
+  });
+
+  it("says why when the panel refuses to switch a kept mod off", async () => {
+    const { findByText, container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await findByText("cool.jar");
+    const other = [...container.querySelectorAll("li")].find((li) => li.textContent?.includes("cool.jar"))!;
+    fireEvent.click(other.querySelectorAll("button")[0]);
 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Routing keeps this mod")),

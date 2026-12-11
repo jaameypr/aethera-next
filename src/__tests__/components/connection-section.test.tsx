@@ -17,6 +17,7 @@ const refresh = vi.hoisted(() => vi.fn());
 
 import {
   ConnectionSection,
+  liveRoute,
   type ConnectionHost,
   type ConnectionServer,
 } from "@/components/servers/tabs/connection-section";
@@ -86,6 +87,18 @@ describe("the Connection section of a routed server", () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ url: "/api/servers/s1/routing", body: { mode: "port", port: 30005 } });
     await waitFor(() => expect(refresh).toHaveBeenCalled());
+  });
+
+  it("starts the own-port field at 25566 and refuses the router's 25565 on a routing host", () => {
+    renderSection(ROUTED);
+    const field = screen.getByLabelText("Port") as HTMLInputElement;
+    expect(field.value).toBe("25566");
+    const button = screen.getByRole("button", { name: "Switch to own port" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+
+    fireEvent.change(field, { target: { value: "25565" } });
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText("Port 25565 belongs to the router on this host.")).toBeTruthy();
   });
 
   it("renames a running server after saying players must use the new address", async () => {
@@ -215,5 +228,26 @@ describe("the Connection section of a server on its own port", () => {
 
     expect(screen.getByText("Stop the server to switch.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Switch to “by name”" })).toBeNull();
+  });
+});
+
+describe("the line follows the live status, not the page's render (S-M2)", () => {
+  it("takes the kind of PROXY the status reports, and keeps the page's when it reports none", () => {
+    const rendered = { name: "survival", proxy: "paper" };
+    expect(liveRoute(rendered, {})).toBe(rendered);
+    expect(liveRoute(rendered, { routeProxy: { proxy: "none", why: "loader" } })).toEqual({
+      name: "survival",
+      proxy: "none",
+      why: "loader",
+    });
+    expect(liveRoute(null, { routeProxy: { proxy: "paper" } })).toBeNull();
+    expect(liveRoute(undefined, {})).toBeNull();
+  });
+
+  it("says the router's address is seen once the status says the new start has no PROXY", () => {
+    const route = liveRoute({ name: "survival", proxy: "paper" }, { routeProxy: { proxy: "none", why: "loader" } });
+    renderSection({ ...ROUTED, status: "running", route, serverType: "purpur" });
+    expect(screen.getByText(/The server sees the router's address for every player/)).toBeTruthy();
+    expect(screen.queryByText("Players' real addresses reach the server.")).toBeNull();
   });
 });

@@ -33,6 +33,22 @@ export interface ConnectionHost {
   routing: "on" | "off" | "needs-update";
 }
 
+/**
+ * The route as the page was rendered, with what the live status says of the
+ * players' addresses: another start (a version or type change, a scheduled
+ * restart) may have changed it since.
+ */
+export function liveRoute(
+  route: ConnectionServer["route"] | undefined,
+  live: { routeProxy?: { proxy?: string; why?: string } },
+): ConnectionServer["route"] {
+  if (!route) return null;
+  return live.routeProxy ? { name: route.name, proxy: live.routeProxy.proxy, why: live.routeProxy.why } : route;
+}
+
+/** The own-port field starts at the port after the router's, which is the usual one to pick. */
+const DEFAULT_OWN_PORT = "25566";
+
 /** Types whose software can take the PROXY protocol, and packs (their loader is not known here). */
 const PROXY_TYPES = ["paper", "fabric", "neoforge", "modrinth", "curseforge"];
 
@@ -92,7 +108,7 @@ export function ConnectionSection({
   const routed = !!server.route;
   const canRoute = host.routing === "on" && !!host.playersDomain;
   const [name, setName] = useState(server.route?.name ?? defaultRouteName(server.identifier));
-  const [port, setPort] = useState("");
+  const [port, setPort] = useState(DEFAULT_OWN_PORT);
   const [busy, setBusy] = useState(false);
 
   if (!routed && !canRoute) return null;
@@ -106,7 +122,9 @@ export function ConnectionSection({
   const currentAddress = routed ? nameAddress(server.route!.name) : portAddress(server.port);
   const renaming = routed && !!label && label !== server.route!.name;
   const portNumber = /^\d+$/.test(port.trim()) ? Number(port.trim()) : NaN;
-  const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
+  // 25565 is the router's on a host that routes: the field does not take it.
+  const portValid =
+    Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535 && !(host.routing === "on" && portNumber === 25565);
   const line = addressesLine(t, server);
 
   async function send(body: Record<string, unknown>) {
@@ -122,7 +140,7 @@ export function ConnectionSection({
         throw new Error(routingCodeText(t, failure.code) ?? failure.error ?? t("servers.settings.saveFailed"));
       }
       toast.success(t("servers.settings.routing.saved"));
-      setPort("");
+      setPort(DEFAULT_OWN_PORT);
       router.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("servers.settings.saveFailed"));

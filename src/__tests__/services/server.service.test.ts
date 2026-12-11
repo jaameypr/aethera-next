@@ -1195,4 +1195,24 @@ describe("starting a server reached by name", () => {
     vi.spyOn(sync, "lastRoutingState").mockReturnValue({ state: { ...state, router: "running" }, at: 0 } as never);
     expect((await serverService.getServerStatus(serverId)).reachable).toBeUndefined();
   });
+
+  it("tells a page what its routed server's start did with the players' addresses, so the line is never stale", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    const stored = (await ServerModel.findById(serverId).lean())?.route;
+
+    const status = await serverService.getServerStatus(serverId);
+    expect(stored?.proxy).toBeTruthy();
+    expect(status.routeProxy).toEqual({ proxy: stored?.proxy, why: stored?.why });
+
+    // A later start that cannot pass them on changes what the page is told.
+    await ServerModel.updateOne({ _id: serverId }, { $set: { "route.proxy": "none", "route.why": "loader" } });
+    expect((await serverService.getServerStatus(serverId)).routeProxy).toEqual({ proxy: "none", why: "loader" });
+  });
+
+  it("tells a server without a route nothing about the players' addresses", async () => {
+    const serverId = await routedPaper();
+    await ServerModel.updateOne({ _id: serverId }, { $unset: { route: 1 } });
+    expect((await serverService.getServerStatus(serverId)).routeProxy).toBeUndefined();
+  });
 });

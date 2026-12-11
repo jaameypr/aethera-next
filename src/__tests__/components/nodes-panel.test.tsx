@@ -350,6 +350,24 @@ describe("a node's players' domain and its router", () => {
     expect(JSON.parse((patch![1] as RequestInit).body as string)).toEqual({ playersDomain: "node2.mc.example.com" });
     const { toast } = await import("sonner");
     expect(toast.message).toHaveBeenCalledWith("2 servers get a new address. The old ones stop working.");
+    // The warning stays on the page after the toast is gone.
+    expect(screen.getByTestId("addresses-change").textContent).toBe("2 servers get a new address. The old ones stop working.");
+  });
+
+  it("shows an AAAA record for an IPv6 address and a CNAME for a name", async () => {
+    for (const [address, record] of [
+      ["2001:db8::1", /\*\.node2\.mc\.example\.com\s+AAAA\s+2001:db8::1/],
+      ["play.example.net", /\*\.node2\.mc\.example\.com\s+CNAME\s+play\.example\.net/],
+    ] as const) {
+      const { unmount } = render(
+        <NodesPanel initialLocal={LOCAL} initialNodes={[{ ...ROUTED, address }]} setup={{ ready: true }} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Settings berlin" }));
+      fireEvent.change(await screen.findByLabelText("Players' domain"), { target: { value: "node2.mc.example.com" } });
+      expect(screen.getByText(record)).toBeTruthy();
+      cleanup();
+      unmount();
+    }
   });
 
   it("says each refusal in its own words", async () => {

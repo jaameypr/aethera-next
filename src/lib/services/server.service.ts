@@ -1534,6 +1534,8 @@ export async function beginRecreateServer(
 
 export interface ServerStatusInfo {
   status: IServer["status"];
+  /** Of a routed server: the kind of PROXY the last start set up, and why there was none. */
+  routeProxy?: { proxy?: string; why?: string };
   /** Docker's state word, or the reason the server is in "error" */
   containerStatus?: string;
   /** Milliseconds the container has been up */
@@ -1626,6 +1628,8 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)
       ? { reachable: false as const }
       : {}),
+    // What the last start did with the players' addresses; the page's line follows it, not its own render.
+    ...(server.route ? { routeProxy: { proxy: server.route.proxy, why: server.route.why } } : {}),
   };
 }
 

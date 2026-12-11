@@ -641,8 +641,10 @@ describe("how players connect", () => {
   it.each(wizards)("in %s goes back to an own port when it is chosen, and sends no route", async (_where, wizard) => {
     const choices = await toResources(wizard);
     await chooseHost(choices, 1);
+    expect(screen.queryByText("Port 25565 belongs to the router on this host.")).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: /Own port/ }));
     expect(portField()).not.toBeNull();
+    expect(screen.getByText("Port 25565 belongs to the router on this host.")).toBeTruthy();
     expect(screen.queryByLabelText("Name in the address")).toBeNull();
     await waitFor(() =>
       expect(actions.checkPortAction).toHaveBeenLastCalledWith({ projectKey: "proj", port: 25565, blueprintId: undefined, host: BERLIN }),

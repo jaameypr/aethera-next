@@ -205,6 +205,8 @@ export function ConnectionChoice({
         ))}
       </div>
 
+      {!byName && <p className="text-xs text-muted-foreground">{t("servers.settings.routing.routerOwnsPort")}</p>}
+
       {byName && (
         <RouteNameField
           id="w-route-name"
