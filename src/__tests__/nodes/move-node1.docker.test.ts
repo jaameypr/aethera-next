@@ -21,10 +21,11 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 //
 // A routed server's move is the last case: node1 routes under node1.test and
 // this machine never routes (it has no players' domain, and no aethera-router
-// is made here at any point). A routed stand-in (the fixture in
-// ../host/fixtures/stand-in-server) answers on node1 as <name>.node1.test,
-// moves here with a port of its own, is out of node1's routes and published on
-// that port here, and going back gives it its name on node1 again.
+// is made here at any point, and no server is started here). A routed
+// stand-in (the fixture in ../host/fixtures/stand-in-server) answers on node1
+// as <name>.node1.test, moves here with a port of its own (the records say so,
+// and node1 has neither its route nor its container), and going back gives it
+// its name on node1 again.
 //
 // Not here: a running server moved and started on its target. The harness
 // has one node, and this machine's Docker is not the test's to start a
@@ -304,7 +305,7 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
     expect(await exists(backup.path)).toBe(false);
   }, 20 * 60_000);
   it("moves a routed server to this machine, which never routes, as an own port, and back to its name", async () => {
-    // The stand-in that answers with its name, on node1 (and here, for its own port).
+    // The stand-in that answers with its name, on node1.
     exec(NODE1.name, "rm -rf /harness/stand-in");
     const copied = docker(["cp", STAND_IN_DIR, `${NODE1.name}:/harness/stand-in`]);
     if (copied.status !== 0) throw new Error(`copy the stand-in: ${copied.out}`);
@@ -312,7 +313,6 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
       timeoutMs: 300_000,
     });
     expect(builtThere.out).toContain("built");
-    expect(docker(["build", "-q", "-t", "nodes-test-mc:routed", STAND_IN_DIR], { timeoutMs: 300_000 }).status).toBe(0);
     // This machine never routes: no domain here, and no router container at any point.
     const noRouterHere = () => expect(docker(["ps", "-aq", "--filter", "name=aethera-router"]).out.trim()).toBe("");
     noRouterHere();
@@ -364,16 +364,14 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
     await expect(moves.requestMove(serverId, "local", OWNER)).rejects.toMatchObject({ code: "PORT_NEEDED" });
     await moves.requestMove(serverId, "local", OWNER, { port: LOCAL_PORT });
     expect((await moveEnded()).state).toBe("moved");
-    expect((await stored()).route ?? null).toBeNull();
-    expect((await stored()).port).toBe(LOCAL_PORT);
+    // Only the records and node1 are looked at: nothing is started on this machine.
+    const here = await ServerModel.findById(serverId).lean();
+    expect(here!.host ?? null).toBeNull();
+    expect(here!.port).toBe(LOCAL_PORT);
+    expect(here!.route ?? null).toBeNull();
+    expect(here!.routeKey ?? null).toBeNull();
     expect(routedOnNode1()).toBe(false);
-
-    // Here it answers on its own port.
-    await servers.startServer(serverId, OWNER);
-    await until("the server runs here", async () => (await stored()).status === "running", 120_000);
-    const published = docker(["ps", "--filter", "label=aethera.type", "--format", "{{.Names}} {{.Ports}}"]).out;
-    expect(published).toContain(`:${LOCAL_PORT}->`);
-    await servers.stopServer(serverId, OWNER);
+    expect(inNode1("docker ps -aq --filter label=aethera.type --filter name=routed-mover")).toBe("");
     noRouterHere();
 
     // Back: its name on node1 again.
