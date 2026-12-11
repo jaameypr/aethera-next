@@ -74,9 +74,10 @@ export async function isRouteNameFree(
     $or: [
       { routeKey: routeKeyOf(key, name) },
       { ...onHost(key), "route.name": name },
-      // A server on its way here takes the name it was given for the move, or its own.
+      // A server on its way here takes the name it was given for the move, or its
+      // own; one given a port of its own here (`move.port`) takes none.
       { "move.to": key, "move.routeName": name },
-      { "move.to": key, "move.routeName": null, "route.name": name },
+      { "move.to": key, "move.routeName": null, "move.port": null, "route.name": name },
     ],
   });
   if (other) return false;
@@ -89,9 +90,9 @@ export async function isRouteNameFree(
 
 /**
  * The routes a host holds: its servers reached by name, those on their way to
- * it with a name (by their mark, or by a move that gives them one there), and
- * those away on a move that may bring theirs back (mayBringBack). Each server
- * counts once.
+ * it with a name (by their mark, or by a move that gives them one there; not
+ * one given a port of its own there), and those away on a move that may bring
+ * theirs back (mayBringBack). Each server counts once.
  */
 export async function routesHeld(host: string | null | undefined): Promise<number> {
   await connectDB();
@@ -100,7 +101,7 @@ export async function routesHeld(host: string | null | undefined): Promise<numbe
     ServerModel.find({
       $or: [
         { ...onHost(key), "route.name": { $type: "string" } },
-        { "move.to": key, "route.name": { $type: "string" } },
+        { "move.to": key, "move.port": null, "route.name": { $type: "string" } },
         { "move.to": key, "move.routeName": { $type: "string" } },
       ],
     })

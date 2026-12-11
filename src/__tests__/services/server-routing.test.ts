@@ -215,6 +215,21 @@ describe("a server reached by name", () => {
     expect((await refusal(routing.assertRouteNameFree(node, "renamed"))).code).toBe("ROUTE_NAME_TAKEN");
   });
 
+  it("keeps no name or route's place on a host a moving server gets a port of its own on (M2)", async () => {
+    const node = await makeNode();
+    // Reached by name here, and given a port there (a host without a domain), or going back to its own port.
+    await seed("mover", {
+      route: { name: "traveller" },
+      routeKey: "local:traveller",
+      move: { id: new mongoose.Types.ObjectId(), to: node, since: new Date(), port: 27000 },
+    });
+    expect(await routing.isRouteNameFree(node, "traveller")).toBe(true);
+    expect(await routing.routesHeld(node)).toBe(0);
+    // On its own host it still has both.
+    expect(await routing.isRouteNameFree("local", "traveller")).toBe(false);
+    expect(await routing.routesHeld("local")).toBe(1);
+  });
+
   it("refuses a switch of a running server, and renames a running one with one apply", async () => {
     const running = await seed("run", { status: "running" });
     expect(await refusal(routing.setServerRouting(running.id, { mode: "routed", name: "run" }, actor))).toMatchObject({
