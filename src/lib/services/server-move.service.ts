@@ -457,19 +457,32 @@ async function clearMark(move: IServerMove): Promise<void> {
   await ServerModel.updateOne({ _id: move.serverId, "move.id": move._id }, { $unset: { move: 1 } });
 }
 
+/**
+ * Writes down a move's end. `went`: the server's address changed with it, to
+ * the target (a move) or back to the source (a going back): what players
+ * typed before and type after.
+ */
 async function audit(
   move: IServerMove,
   result: "moved" | "failed" | "reverted" | "givenUp",
   actor: string,
   error?: string,
+  went?: "there" | "back",
 ) {
   const [from, to] = await Promise.all([hostName(move.from), hostName(move.to)]);
+  const address = went
+    ? await addressChange(move, went).catch((err) => {
+        console.warn(`[move] ${move._id}: its addresses could not be worked out for the audit log:`, messageOf(err));
+        return null;
+      })
+    : null;
   await logAction(move.projectKey, "SERVER_MOVED", actor, {
     serverId: move.serverId.toString(),
     name: move.serverName,
     // A revert goes the other way.
     ...(result === "reverted" ? { from: to, to: from, fromId: move.to, toId: move.from } : { from, to, fromId: move.from, toId: move.to }),
     result,
+    ...(address ? { addressBefore: address.before, addressAfter: address.after } : {}),
     ...(error ? { error } : {}),
     ...(move.runId ? { runId: move.runId.toString() } : {}),
   }).catch((err) => console.error("[move] Could not write the audit log:", err));
@@ -1394,7 +1407,7 @@ async function stepSetAside(move: IServerMove): Promise<void> {
   });
   await clearMark(move);
   syncLater(move.to);
-  await audit(move, "moved", move.startedBy.toString());
+  await audit(move, "moved", move.startedBy.toString(), undefined, "there");
   if (!aside) scheduleSettle();
 }
 
@@ -1843,7 +1856,7 @@ async function revertStep(move: IServerMove): Promise<void> {
       );
       await clearMark(move);
       syncLater(move.from);
-      await audit(move, "reverted", actor, error);
+      await audit(move, "reverted", actor, error, "back");
       return;
     }
     default:
@@ -2018,6 +2031,7 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
     if (ended.matchedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
   };
   let backOnTarget = false;
+  let backOnSource = false;
   if (taken.state === "confirming") {
     const hostId = leftOn(taken);
     let folder: string | null = `.aethera-left-${id}`;
@@ -2058,13 +2072,15 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
       errorParams: null,
       ...(aside ? {} : { givenUp: { host: taken.to, folder: targetFolder(taken), archives: [] } }),
     });
+    backOnSource = true;
   }
   await clearMark(taken);
   // After the end: a failure is logged, and the minute's rebuild of the routes sends them again.
   if (backOnTarget) await syncHosts(taken);
   syncLater(taken.from);
   syncLater(taken.to);
-  await audit(taken, "givenUp", userId, taken.error);
+  // Ended as it was before going back, or back on the source: only the latter changed its address.
+  await audit(taken, "givenUp", userId, taken.error, backOnSource ? "back" : undefined);
   return (await viewOf(taken._id, userId))!;
 }
 
@@ -2380,8 +2396,8 @@ async function addressesOf(from: string, to: string, before: Reach, after: Reach
   return { before: was, after: will };
 }
 
-/** A move's addresses and target as its record says: what the server had, and what it gets. */
-async function reachOf(move: IServerMove): Promise<Pick<MoveView, "address" | "target">> {
+/** How players reach the server as its move's record says: on the source before it, on the target after it. */
+async function reachesOf(move: IServerMove): Promise<{ before: Reach; after: Reach }> {
   // A move from before moves kept the server's port: its port now.
   const own =
     move.previousPort ??
@@ -2394,6 +2410,29 @@ async function reachOf(move: IServerMove): Promise<Pick<MoveView, "address" | "t
       : { port: own };
   const port = move.port ?? own;
   const after: Reach = move.route ? { port: ROUTER_PORT, route: move.route } : port === null ? null : { port };
+  return { before, after };
+}
+
+/**
+ * What players typed before a move ended and type after it: from the source
+ * to the target (`there`), or for a going back from what the server had on the
+ * target when it began (its name or port there since) to the source (`back`).
+ */
+async function addressChange(move: IServerMove, went: "there" | "back"): Promise<MoveAddressView> {
+  const { before, after } = await reachesOf(move);
+  if (went === "there") return addressesOf(move.from, move.to, before, after);
+  const onTarget: Reach = move.targetRoute
+    ? { port: ROUTER_PORT, route: move.targetRoute }
+    : move.targetPort !== undefined
+      ? { port: move.targetPort }
+      : after;
+  const [was, will] = await Promise.all([addressOn(move.to, onTarget), addressOn(move.from, before)]);
+  return { before: was, after: will };
+}
+
+/** A move's addresses and target as its record says: what the server had, and what it gets. */
+async function reachOf(move: IServerMove): Promise<Pick<MoveView, "address" | "target">> {
+  const { before, after } = await reachesOf(move);
   const [address, routing, nameTaken] = await Promise.all([
     addressesOf(move.from, move.to, before, after),
     hostRouting(move.to),

@@ -2780,6 +2780,10 @@ describe("a server reached by name", () => {
     expect(await exists(path.join(serversDir(b), `proj-${server.identifier}`))).toBe(true);
     expect(await exists(leftDir(b, moveId))).toBe(false);
     expect(await exists(leftDir(a, moveId))).toBe(true);
+    // It ended as it was before going back: no new address for the players.
+    const logged = await ProjectLogModel.findOne({ action: "SERVER_MOVED", "details.result": "givenUp" }).lean();
+    expect(logged?.details).toBeDefined();
+    expect(logged?.details).not.toHaveProperty("addressBefore");
   }
 
   it("ends a going back an admin gives up before it sends the routes: the minute's settling cannot take it over (I3)", async () => {
@@ -3116,6 +3120,26 @@ describe("a server reached by name", () => {
     });
     expect((await moveOf(id))?.state).toBe("moved");
     expect(await ServerModel.findById(id).lean()).toMatchObject({ host: b.nodeId, port: 25565 });
+  }, 60_000);
+
+  it("writes down what players typed before a move or a going back, and type after it (M1)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby");
+    const entry = async (result: string) =>
+      (await ProjectLogModel.findOne({ action: "SERVER_MOVED", "details.result": result }).lean())?.details;
+
+    await moves.requestMove(id, b.nodeId, OWNER, { route: { name: "hub" } });
+    expect((await finished(id)).state).toBe("moved");
+    expect(await entry("moved")).toMatchObject({ addressBefore: "lobby.a.example.com", addressAfter: "hub.b.example.com" });
+
+    // Renamed on the target since: going back changes that address back to the source's.
+    await serverRouting.setServerRouting(id, { mode: "routed", name: "arena" }, OWNER);
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    expect(await entry("reverted")).toMatchObject({ addressBefore: "arena.b.example.com", addressAfter: "lobby.a.example.com" });
   }, 60_000);
 
   it("shows the new address in the move view before the move", async () => {
