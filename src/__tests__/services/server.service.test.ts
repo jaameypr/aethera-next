@@ -1156,6 +1156,21 @@ describe("starting a server reached by name", () => {
     expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBe("paper");
   });
 
+  it("turns off the kind it set up once its version takes none, and keeps none", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    await serverService.stopServer(serverId, ACTOR_ID);
+    // Paper before 1.19 takes no PROXY header.
+    await ServerModel.updateOne({ _id: serverId }, { $set: { version: "1.18.2" } });
+    specs.length = 0;
+
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(specs[0].routing).toEqual({ proxy: "none" });
+    expect(specs[0].proxyOff).toBe("paper");
+    expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBeUndefined();
+  });
+
   it("refuses to start it on a host whose runner is too old to route", async () => {
     const serverId = await routedPaper();
     const sync = await import("@/lib/routing/routes-sync");

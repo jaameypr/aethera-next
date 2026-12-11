@@ -219,6 +219,27 @@ describe("prepareRoute", () => {
     expect(stored?.route).toEqual({ name: "play", proxy: "paper" });
   });
 
+  it("drops the mod it kept when the loader changed away from Fabric", async () => {
+    const created = await ServerModel.create({
+      name: "MC",
+      projectKey: "proj",
+      identifier: "mc-loader",
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: 25565,
+      memory: 2048,
+      serverType: "paper",
+      version: "1.21.1",
+      route: { name: "play", proxy: "fabric", modVersion: "pvePrqOz", modFile: "p.jar", modFor: "fabric@1.21.1" },
+    });
+
+    const prepared = await proxy.prepareRoute(created);
+
+    expect(prepared.route?.proxy).toBe("paper");
+    expect((await ServerModel.findById(created._id).lean())?.route).toEqual({ name: "play", proxy: "paper" });
+  });
+
   it("leaves a server without a route alone", async () => {
     const plain = server({ route: undefined });
     expect(await proxy.prepareRoute(plain)).toBe(plain);
