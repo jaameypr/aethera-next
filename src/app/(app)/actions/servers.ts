@@ -30,6 +30,7 @@ import {
 } from "@/lib/services/blueprint.service";
 import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
 import { assertProjectAdmin } from "@/lib/services/project-access";
+import { CREATE_ROUTING_CODES } from "@/lib/routing/refusals";
 import { isRouteNameFree } from "@/lib/routing/server-routing.service";
 import { normaliseRouteName } from "@/host/rules/routing";
 import { hostsOpenTo, placementFor, type HostChoice } from "@/lib/nodes/node.service";
@@ -51,11 +52,16 @@ function revalidateServer(serverId: string, projectKey?: string) {
 // Create
 // ---------------------------------------------------------------------------
 
+/**
+ * Creates a server. A refusal about how players connect (the route name, the
+ * host's routing) comes back as `{ refusal: code }`, so the wizard shows it in
+ * the user's language; every other failure throws.
+ */
 export async function createServerAction(data: {
   projectKey: string;
   input: ServerCreateInput;
   autoStartNow?: boolean;
-}): Promise<{ serverId: string }> {
+}): Promise<{ serverId: string } | { refusal: string }> {
   const session = await requireSession();
   assertNotInMaintenance();
 
@@ -78,6 +84,8 @@ export async function createServerAction(data: {
     revalidateServer(serverId, data.projectKey);
     return { serverId };
   } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (typeof code === "string" && CREATE_ROUTING_CODES.has(code)) return { refusal: code };
     throw new Error(
       publicErrorMessage(err, "Failed to create server"),
     );

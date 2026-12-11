@@ -943,12 +943,15 @@ export const en = {
     routing: {
       errors: {
         KEPT_BY_ROUTING: "Routing keeps this mod: it passes players' addresses on. Switch the server to its own port to remove it.",
-        ROUTING_OFF: "This host has no players' domain, so servers cannot be reached by name on it.",
+        ROUTING_OFF: "Servers cannot be reached by name on this host: it has no players' domain, or its runner needs an update.",
         ROUTE_NAME_INVALID: "A name is 1 to 63 letters, digits or dashes. It does not start or end with a dash, and its third and fourth characters are not both dashes.",
         ROUTE_NAME_TAKEN: "Another server of this host has that name.",
-        ROUTES_FULL: "This host reaches as many servers by name as it can (1000).",
+        ROUTES_FULL: "This host already routes 1000 servers by name; it takes no more.",
         ROUTE_CONTAINER_NAME: "This server's project key and identifier are too long to be reached by name.",
         SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",
+        ROUTING_NEEDS_UPDATE: "Routing needs a newer runner on this host. Update the runner first.",
+        SERVER_MOVING: "The server is being moved. Try again when that is done.",
+        HOST_UNREACHABLE: "This host cannot be reached right now.",
       },
     },    page: {
       notReachable: "Not reachable",
@@ -1302,7 +1305,6 @@ export const en = {
         nextStart: "From the next start: {line}",
         nextStartTries: "From the next start, the server takes players' real addresses from the router if this version can.",
         routerOwnsPort: "Port 25565 belongs to the router on this host.",
-        routesFull: "This host already routes 1000 servers by name; it takes no more.",
       },
       cardTitle: "Server Configuration",
       restartPending: "Saved changes apply with the next restart.",

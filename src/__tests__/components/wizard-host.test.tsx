@@ -598,6 +598,46 @@ describe("how players connect", () => {
     expect(await screen.findByText("This name is taken on this host.")).toBeTruthy();
   });
 
+  it.each(wizards)("in %s does not go on while the name is taken, and goes on once it is free", async (_where, wizard) => {
+    actions.checkRouteNameAction.mockResolvedValue(false);
+    const choices = await toResources(wizard);
+    await chooseHost(choices, 1);
+    await screen.findByText("This name is taken on this host.");
+    next();
+    // Still on the step with the name.
+    expect(screen.getByLabelText("Name in the address")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create Server" })).toBeNull();
+
+    actions.checkRouteNameAction.mockResolvedValue(true);
+    fireEvent.change(screen.getByLabelText("Name in the address"), { target: { value: "lobby" } });
+    await waitFor(() => expect(screen.queryByText("This name is taken on this host.")).toBeNull(), { timeout: 3000 });
+    await new Promise((r) => setTimeout(r, 700));
+    next();
+    expect(screen.queryByLabelText("Name in the address")).toBeNull();
+  });
+
+  const REFUSALS: [string, string][] = [
+    ["ROUTE_NAME_TAKEN", "Another server of this host has that name."],
+    ["ROUTE_NAME_INVALID", "A name is 1 to 63 letters, digits or dashes."],
+    ["ROUTES_FULL", "This host already routes 1000 servers by name; it takes no more."],
+    ["ROUTE_CONTAINER_NAME", "too long to be reached by name"],
+    ["ROUTING_OFF", "no players' domain, or its runner needs an update"],
+    ["ROUTING_NEEDS_UPDATE", "Routing needs a newer runner on this host."],
+  ];
+  for (const [code, text] of REFUSALS) {
+    it.each(wizards)(`in %s shows ${code} in the user's words when the create is refused`, async (_where, wizard) => {
+      actions.createServerAction.mockResolvedValue({ refusal: code });
+      const choices = await toResources(wizard);
+      await chooseHost(choices, 1);
+      next();
+      next();
+      fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      expect(toast.error.mock.calls.at(-1)?.[0]).toContain(text);
+      expect(toast.success).not.toHaveBeenCalledWith("Server created!");
+    });
+  }
+
   it.each(wizards)("in %s goes back to an own port when it is chosen, and sends no route", async (_where, wizard) => {
     const choices = await toResources(wizard);
     await chooseHost(choices, 1);
@@ -638,10 +678,8 @@ describe("how players connect", () => {
     render(<BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} blueprintId="65f000000000000000000b01" blueprintHost={BERLIN} blueprintHostName="berlin" />);
     for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
       if (screen.queryByLabelText(/Server name/i)) fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
-      if (portField()) {
-        expect(screen.queryByText("How players connect")).toBeNull();
-        expect(screen.queryByRole("radio", { name: /By name/ })).toBeNull();
-      }
+      expect(screen.queryByText("How players connect")).toBeNull();
+      expect(screen.queryByRole("radio", { name: /By name/ })).toBeNull();
       next();
     }
     fireEvent.click(screen.getByRole("button", { name: "Create Server" }));

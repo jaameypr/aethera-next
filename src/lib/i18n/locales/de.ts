@@ -951,12 +951,15 @@ export const de = {
     routing: {
       errors: {
         KEPT_BY_ROUTING: "Das Routing hält dieses Mod: Es gibt die Adressen der Spieler weiter. Stelle den Server auf einen eigenen Port um, um es zu entfernen.",
-        ROUTING_OFF: "Dieser Host hat keine Spieler-Domain, deshalb sind Server auf ihm nicht über einen Namen erreichbar.",
+        ROUTING_OFF: "Server sind auf diesem Host nicht über einen Namen erreichbar: Er hat keine Spieler-Domain, oder sein Runner braucht ein Update.",
         ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen. Er beginnt und endet nicht mit einem Bindestrich, und sein drittes und viertes Zeichen sind nicht beide Bindestriche.",
         ROUTE_NAME_TAKEN: "Ein anderer Server dieses Hosts hat diesen Namen.",
-        ROUTES_FULL: "Auf diesem Host sind schon 1000 Server über ihren Namen erreichbar; mehr geht nicht.",
+        ROUTES_FULL: "Dieser Host leitet schon 1000 Server über ihren Namen; mehr nimmt er nicht.",
         ROUTE_CONTAINER_NAME: "Der Projektschlüssel und der Bezeichner dieses Servers sind zu lang, um über einen Namen erreicht zu werden.",
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
+        ROUTING_NEEDS_UPDATE: "Routing braucht einen neueren Runner auf diesem Host. Aktualisiere zuerst den Runner.",
+        SERVER_MOVING: "Der Server wird gerade umgezogen. Versuche es noch einmal, wenn der Umzug fertig ist.",
+        HOST_UNREACHABLE: "Dieser Host ist gerade nicht erreichbar.",
       },
     },    page: {
       notReachable: "Nicht erreichbar",
@@ -1311,7 +1314,6 @@ export const de = {
         nextStart: "Ab dem nächsten Start: {line}",
         nextStartTries: "Ab dem nächsten Start übernimmt der Server die echten Adressen der Spieler vom Router, wenn diese Version das kann.",
         routerOwnsPort: "Port 25565 gehört auf diesem Host dem Router.",
-        routesFull: "Auf diesem Host sind schon 1000 Server über ihren Namen erreichbar; mehr gehen nicht.",
       },
       cardTitle: "Server-Konfiguration",
       restartPending: "Gespeicherte Änderungen gelten ab dem nächsten Neustart.",

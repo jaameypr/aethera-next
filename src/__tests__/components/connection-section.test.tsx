@@ -127,6 +127,29 @@ describe("the Connection section of a routed server", () => {
   });
 });
 
+describe("every refusal of the switch has a text (B-I4)", () => {
+  const CASES: [string, string][] = [
+    ["ROUTE_NAME_TAKEN", "Another server of this host has that name."],
+    ["ROUTE_NAME_INVALID", "A name is 1 to 63 letters, digits or dashes."],
+    ["SERVER_MOVING", "The server is being moved. Try again when that is done."],
+    ["HOST_UNREACHABLE", "This host cannot be reached right now."],
+    ["ROUTING_NEEDS_UPDATE", "Routing needs a newer runner on this host. Update the runner first."],
+    // True for a host without a domain and for one that needs an update.
+    ["ROUTING_OFF", "no players' domain, or its runner needs an update"],
+  ];
+  for (const [code, text] of CASES) {
+    it(`shows ${code} in the user's words`, async () => {
+      answer = () => Response.json({ error: "raw server text", code }, { status: 409 });
+      renderSection(OWN_PORT);
+      fireEvent.click(screen.getByRole("button", { name: "Switch to “by name”" }));
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      const shown = toast.error.mock.calls.at(-1)?.[0] as string;
+      expect(shown).not.toBe("raw server text");
+      expect(shown).toContain(text);
+    });
+  }
+});
+
 describe("what happens to the players' addresses", () => {
   const running = (route: ConnectionServer["route"], serverType = "fabric") =>
     renderSection({ ...ROUTED, status: "running", route, serverType });

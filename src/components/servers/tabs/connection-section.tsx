@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLocale } from "@/context/locale-context";
 import type { TFunction } from "@/lib/i18n";
 import { RouteNameField } from "@/components/servers/connection-choice";
+import { routingCodeText } from "@/components/servers/routing-errors";
 import { defaultRouteName } from "@/lib/routing/names";
 import { normaliseRouteName, routeHostname } from "@/host/rules/routing";
 
@@ -118,12 +119,7 @@ export function ConnectionSection({
       });
       if (!res.ok) {
         const failure = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
-        const key =
-          failure.code === "ROUTES_FULL"
-            ? "servers.settings.routing.routesFull"
-            : `servers.routing.errors.${failure.code}`;
-        const text = failure.code && t(key) !== key ? t(key) : failure.error;
-        throw new Error(text ?? t("servers.settings.saveFailed"));
+        throw new Error(routingCodeText(t, failure.code) ?? failure.error ?? t("servers.settings.saveFailed"));
       }
       toast.success(t("servers.settings.routing.saved"));
       setPort("");

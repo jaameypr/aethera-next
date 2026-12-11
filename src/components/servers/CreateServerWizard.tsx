@@ -1,6 +1,6 @@
 "use client";
 
-import { useReducer, useState, useEffect, useCallback, useTransition } from "react";
+import { useReducer, useState, useEffect, useCallback, useTransition, useRef, type MutableRefObject } from "react";
 import { useRouter } from "next/navigation";
 import { z } from "zod";
 import { motion, AnimatePresence } from "framer-motion";
@@ -69,12 +69,15 @@ import {
 import type { IPackReference } from "@/lib/db/models/server";
 import type { ResolvedPackInfo } from "@/lib/services/pack-resolution.service";
 import { useLocale } from "@/context/locale-context";
+import { routingCodeText } from "@/components/servers/routing-errors";
 import { HostPicker, LOCAL_HOST, useProjectHosts, type HostChoice } from "@/components/hosts/host-picker";
 import {
   ConnectionChoice,
   connectionMode,
   routedAddress,
+  nameRefused,
   type ConnectionChoiceState,
+  type NameStatus,
 } from "@/components/servers/connection-choice";
 import { defaultRouteName } from "@/lib/routing/names";
 import { normaliseRouteName } from "@/host/rules/routing";
@@ -905,6 +908,7 @@ function Step3Resources({
   hosts,
   projectKey,
   blueprint,
+  nameStatusRef,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
@@ -914,6 +918,8 @@ function Step3Resources({
   projectKey: string;
   /** A blueprint's server gets its own port. */
   blueprint: boolean;
+  /** What the check of the route name found; the wizard reads it on Next. */
+  nameStatusRef: MutableRefObject<NameStatus>;
 }) {
   const { t } = useLocale();
   const chosenHost = hosts?.find((h) => h.id === state.host);
@@ -963,6 +969,7 @@ function Step3Resources({
         onModeChange={(mode) => dispatch({ type: "SET_FIELD", field: "routeMode", value: mode })}
         name={state.routeName ?? defaultRouteName(state.identifier)}
         onNameChange={(name) => dispatch({ type: "SET_FIELD", field: "routeName", value: name })}
+        nameStatusRef={nameStatusRef}
       />
 
       {/* Port */}
@@ -1337,6 +1344,7 @@ interface Props {
 export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blueprintHostName, maxRam }: Props) {
   const { t } = useLocale();
   const router = useRouter();
+  const nameStatusRef = useRef<NameStatus>("idle");
   const [state, dispatch] = useReducer(reducer, {
     ...initialState,
     memory: Math.min(initialState.memory, maxRam ?? 32768),
@@ -1389,6 +1397,8 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
 
     // A name that cannot be a label stays on the step; the field says why.
     if (state.step === 3 && connection === "name" && normaliseRouteName(routeName) === null) return false;
+    // The name the check found taken stays on the step too, as the field says.
+    if (state.step === 3 && connection === "name" && nameRefused(nameStatusRef.current)) return false;
 
     const result = schema.safeParse(data);
     if (result.success) return true;
@@ -1474,6 +1484,11 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
               input,
               autoStartNow: needsPostCreation ? false : state.autoStart,
             });
+        if ("refusal" in result) {
+          // How players connect was refused: said in the user's words.
+          toast.error(routingCodeText(t, result.refusal) ?? t("servers.create.createFailed"));
+          return;
+        }
 
         // Restore main backup
         // A restore is a job: followed until it has ended.
@@ -1558,6 +1573,7 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
                   hosts={hosts}
                   projectKey={projectKey}
                   blueprint={!!blueprintId}
+                  nameStatusRef={nameStatusRef}
                 />
               )}
               {state.step === 4 && <Step4Settings state={state} dispatch={dispatch} />}

@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
 import type { TFunction } from "@/lib/i18n/index";
+import { routingCodeText } from "@/components/servers/routing-errors";
 import { normaliseDomain } from "@/host/rules/routing";
 
 interface DnsView {
@@ -41,7 +42,7 @@ export function routingErrorText(
     case "LOCAL_HOST_OFF":
       return t("admin.routing.localHostOff");
     default:
-      return body.error ?? fallback;
+      return routingCodeText(t, body.code) ?? body.error ?? fallback;
   }
 }
 

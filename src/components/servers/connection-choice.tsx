@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MutableRefObject } from "react";
 import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -35,7 +35,7 @@ export function routedAddress(host: HostChoice | undefined, name: string): strin
   return label && host?.playersDomain ? routeHostname(label, host.playersDomain) : null;
 }
 
-type NameStatus = "idle" | "checking" | "free" | "taken" | "invalid";
+export type NameStatus = "idle" | "checking" | "free" | "taken" | "invalid";
 
 /**
  * The name in a routed server's address, checked on the host 500 ms after the
@@ -51,6 +51,7 @@ export function RouteNameField({
   address,
   current,
   disabled,
+  statusRef,
 }: {
   id: string;
   projectKey: string;
@@ -60,9 +61,16 @@ export function RouteNameField({
   address: string | null;
   current?: string;
   disabled?: boolean;
+  /** Holds what the check found, so a wizard can stay on its step while the name is taken or invalid. */
+  statusRef?: MutableRefObject<NameStatus>;
 }) {
   const { t } = useLocale();
   const [status, setStatus] = useState<NameStatus>("idle");
+
+  // A ref, not state: the wizard reads it when Next is pressed, and a render of the wizard from here is not needed.
+  useEffect(() => {
+    if (statusRef) statusRef.current = status;
+  }, [status, statusRef]);
 
   useEffect(() => {
     if (!hostId) {
@@ -135,6 +143,7 @@ export function ConnectionChoice({
   onModeChange,
   name,
   onNameChange,
+  nameStatusRef,
 }: {
   projectKey: string;
   host: HostChoice | undefined;
@@ -144,6 +153,7 @@ export function ConnectionChoice({
   onModeChange: (mode: ConnectionMode) => void;
   name: string;
   onNameChange: (name: string) => void;
+  nameStatusRef?: MutableRefObject<NameStatus>;
 }) {
   const { t } = useLocale();
   const byName = mode === "name";
@@ -203,8 +213,14 @@ export function ConnectionChoice({
           name={name}
           onNameChange={onNameChange}
           address={address}
+          statusRef={nameStatusRef}
         />
       )}
     </div>
   );
+}
+
+/** Whether the check has found the name unusable: a wizard does not go on with it. */
+export function nameRefused(status: NameStatus | undefined): boolean {
+  return status === "taken" || status === "invalid";
 }

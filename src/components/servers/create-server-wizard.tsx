@@ -1,6 +1,6 @@
 "use client";
 
-import { useReducer, useEffect, useTransition, useCallback, useState } from "react";
+import { useReducer, useEffect, useTransition, useCallback, useState, useRef, type MutableRefObject } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { z } from "zod";
@@ -74,12 +74,15 @@ import { uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils
 import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
+import { routingCodeText } from "@/components/servers/routing-errors";
 import { HostPicker, LOCAL_HOST, useProjectHosts, type HostChoice } from "@/components/hosts/host-picker";
 import {
   ConnectionChoice,
   connectionMode,
   routedAddress,
+  nameRefused,
   type ConnectionChoiceState,
+  type NameStatus,
 } from "@/components/servers/connection-choice";
 import { defaultRouteName } from "@/lib/routing/names";
 import { normaliseRouteName } from "@/host/rules/routing";
@@ -729,6 +732,7 @@ function StepResources({
   hosts,
   projectKey,
   blueprint,
+  nameStatusRef,
 }: {
   state: WizardState;
   dispatch: React.Dispatch<WizardAction>;
@@ -737,6 +741,8 @@ function StepResources({
   projectKey: string;
   /** A blueprint's server gets its own port. */
   blueprint: boolean;
+  /** What the check of the route name found; the wizard reads it on Next. */
+  nameStatusRef: MutableRefObject<NameStatus>;
 }) {
   const { t } = useLocale();
   const chosenHost = hosts?.find((h) => h.id === state.host);
@@ -816,6 +822,7 @@ function StepResources({
         onModeChange={(mode) => dispatch({ type: "SET_FIELD", field: "routeMode", value: mode })}
         name={state.routeName ?? defaultRouteName(state.identifier)}
         onNameChange={(name) => dispatch({ type: "SET_FIELD", field: "routeName", value: name })}
+        nameStatusRef={nameStatusRef}
       />
 
       {connection === "port" && (
@@ -1227,6 +1234,7 @@ export function CreateServerWizard({
 }: CreateServerWizardProps) {
   const { t } = useLocale();
   const router = useRouter();
+  const nameStatusRef = useRef<NameStatus>("idle");
   const [state, dispatch] = useReducer(reducer, {
     ...INITIAL_STATE,
     maxRam: maxRam ?? INITIAL_STATE.maxRam,
@@ -1298,6 +1306,8 @@ export function CreateServerWizard({
 
     // A name that cannot be a label stays on the step; the field says why.
     if (state.step === 3 && connection === "name" && normaliseRouteName(routeName) === null) return false;
+    // The name the check found taken stays on the step too, as the field says.
+    if (state.step === 3 && connection === "name" && nameRefused(nameStatusRef.current)) return false;
 
     const result = schema.safeParse(data);
     if (result.success) return true;
@@ -1390,6 +1400,11 @@ export function CreateServerWizard({
               input,
               autoStartNow: needsPostCreation ? false : state.autoStart,
             });
+        if ("refusal" in result) {
+          // How players connect was refused: said in the user's words.
+          toast.error(routingCodeText(t, result.refusal) ?? t("servers.create.createFailed"));
+          return;
+        }
 
         // Restore main backup
         // A restore is a job: followed until it has ended.
@@ -1527,7 +1542,7 @@ export function CreateServerWizard({
                 {state.step === 1 && <StepBasis state={state} dispatch={dispatch} />}
                 {state.step === 2 && <StepVersion state={state} dispatch={dispatch} />}
                 {state.step === 3 && (
-                  <StepResources state={state} dispatch={dispatch} hosts={hosts} projectKey={projectKey} blueprint={!!blueprintId} />
+                  <StepResources state={state} dispatch={dispatch} hosts={hosts} projectKey={projectKey} blueprint={!!blueprintId} nameStatusRef={nameStatusRef} />
                 )}
                 {state.step === 4 && <StepEinstellungen state={state} dispatch={dispatch} />}
                 {state.step === 5 && (
