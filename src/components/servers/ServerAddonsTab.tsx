@@ -18,6 +18,8 @@ interface AddonEntry {
   size: number;
   modifiedAt: string;
   enabled: boolean;
+  /** The routing's PROXY mod: it stays, so players' addresses reach the server. */
+  keptByRouting?: boolean;
 }
 
 type AddonType = "mods" | "plugins" | "datapacks";
@@ -28,6 +30,14 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The panel refused to touch the mod the routing keeps (409 KEPT_BY_ROUTING). */
+class KeptByRouting extends Error {}
+
+async function refusal(res: Response): Promise<Error> {
+  const body = (await res.json().catch(() => ({}))) as { code?: string };
+  return body.code === "KEPT_BY_ROUTING" ? new KeptByRouting() : new Error();
 }
 
 function AddonSection({
@@ -106,11 +116,11 @@ function AddonSection({
           `/api/servers/${serverId}/${type}/${encodeURIComponent(filename)}`,
           { method: "DELETE" },
         );
-        if (!res.ok) throw new Error();
+        if (!res.ok) throw await refusal(res);
         toast.success(t("servers.addons.deleted"));
         fetchItems();
-      } catch {
-        toast.error(t("servers.addons.deleteFailed"));
+      } catch (err) {
+        toast.error(err instanceof KeptByRouting ? t("servers.routing.errors.KEPT_BY_ROUTING") : t("servers.addons.deleteFailed"));
       }
     });
   }
@@ -126,11 +136,11 @@ function AddonSection({
             body: JSON.stringify({ enabled }),
           },
         );
-        if (!res.ok) throw new Error();
+        if (!res.ok) throw await refusal(res);
         toast.success(enabled ? t("servers.addons.enabled") : t("servers.addons.disabled"));
         fetchItems();
-      } catch {
-        toast.error(t("servers.addons.toggleFailed"));
+      } catch (err) {
+        toast.error(err instanceof KeptByRouting ? t("servers.routing.errors.KEPT_BY_ROUTING") : t("servers.addons.toggleFailed"));
       }
     });
   }
@@ -223,33 +233,39 @@ function AddonSection({
                       {item.filename}
                     </p>
                     <p className="text-xs text-muted-foreground">{formatSize(item.size)}</p>
+                    {item.keptByRouting && (
+                      <p className="text-xs text-brand">{t("servers.addons.keptByRouting")}</p>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  {supportsToggle && (
+                {/* The routing's mod can be neither removed nor switched off. */}
+                {!item.keptByRouting && (
+                  <div className="flex items-center gap-1">
+                    {supportsToggle && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={isPending}
+                        onClick={() => handleToggle(item.filename, !item.enabled)}
+                        title={item.enabled ? t("servers.addons.disableTitle") : t("servers.addons.enableTitle")}
+                      >
+                        {item.enabled ? (
+                          <ToggleRight className="h-4 w-4 text-brand transition-transform active:scale-90" />
+                        ) : (
+                          <ToggleLeft className="h-4 w-4 text-muted-foreground transition-transform active:scale-90" />
+                        )}
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon"
                       disabled={isPending}
-                      onClick={() => handleToggle(item.filename, !item.enabled)}
-                      title={item.enabled ? t("servers.addons.disableTitle") : t("servers.addons.enableTitle")}
+                      onClick={() => handleDelete(item.filename)}
                     >
-                      {item.enabled ? (
-                        <ToggleRight className="h-4 w-4 text-brand transition-transform active:scale-90" />
-                      ) : (
-                        <ToggleLeft className="h-4 w-4 text-muted-foreground transition-transform active:scale-90" />
-                      )}
+                      <Trash2 className="h-4 w-4 text-muted-foreground transition-colors hover:text-destructive" />
                     </Button>
-                  )}
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    disabled={isPending}
-                    onClick={() => handleDelete(item.filename)}
-                  >
-                    <Trash2 className="h-4 w-4 text-muted-foreground transition-colors hover:text-destructive" />
-                  </Button>
-                </div>
+                  </div>
+                )}
               </li>
             ))}
           </ul>

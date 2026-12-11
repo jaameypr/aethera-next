@@ -38,6 +38,91 @@ export function routedAddress(host: HostChoice | undefined, name: string): strin
 type NameStatus = "idle" | "checking" | "free" | "taken" | "invalid";
 
 /**
+ * The name in a routed server's address, checked on the host 500 ms after the
+ * last key (as the port is), with the address players will use. `current` is
+ * the name the server has now: it is not "taken" by itself.
+ */
+export function RouteNameField({
+  id,
+  projectKey,
+  hostId,
+  name,
+  onNameChange,
+  address,
+  current,
+  disabled,
+}: {
+  id: string;
+  projectKey: string;
+  hostId: string | undefined;
+  name: string;
+  onNameChange: (name: string) => void;
+  address: string | null;
+  current?: string;
+  disabled?: boolean;
+}) {
+  const { t } = useLocale();
+  const [status, setStatus] = useState<NameStatus>("idle");
+
+  useEffect(() => {
+    if (!hostId) {
+      setStatus("idle");
+      return;
+    }
+    const label = normaliseRouteName(name);
+    if (label === null) {
+      setStatus("invalid");
+      return;
+    }
+    if (label === current) {
+      setStatus("idle");
+      return;
+    }
+    let live = true;
+    setStatus("checking");
+    const timer = setTimeout(() => {
+      checkRouteNameAction({ projectKey, name, host: hostId })
+        .then((free) => live && setStatus(free ? "free" : "taken"))
+        .catch(() => live && setStatus("idle"));
+    }, 500);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [hostId, name, projectKey, current]);
+
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{t("servers.wizard.routing.nameLabel")}</Label>
+      <div className="relative">
+        <Input
+          id={id}
+          value={name}
+          disabled={disabled}
+          onChange={(e) => onNameChange(e.target.value)}
+          className={cn(
+            "pr-8 font-mono transition-colors",
+            status === "free" && "border-brand",
+            (status === "taken" || status === "invalid") && "border-destructive",
+          )}
+        />
+        {status === "checking" && (
+          <Loader2 className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
+        )}
+        {status === "free" && <CheckCircle2 className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-brand" />}
+        {(status === "taken" || status === "invalid") && (
+          <AlertCircle className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-destructive" />
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">{t("servers.wizard.routing.nameHint")}</p>
+      {address && <p className="text-xs font-mono">{t("servers.hosts.address", { address })}</p>}
+      {status === "taken" && <p className="text-xs text-destructive">{t("servers.wizard.routing.taken")}</p>}
+      {status === "invalid" && <p className="text-xs text-destructive">{t("servers.wizard.routing.invalid")}</p>}
+    </div>
+  );
+}
+
+/**
  * "How players connect": by name (an address under the host's players' domain,
  * with the name checked while typing) or an own port. The wizard keeps the
  * choice and the name; it shows its port field when `mode` is "port".
@@ -61,32 +146,7 @@ export function ConnectionChoice({
   onNameChange: (name: string) => void;
 }) {
   const { t } = useLocale();
-  const [status, setStatus] = useState<NameStatus>("idle");
-  const hostId = host?.id;
   const byName = mode === "name";
-
-  // The name is checked on the host 500 ms after the last key, as the port is.
-  useEffect(() => {
-    if (!byName || !hostId) {
-      setStatus("idle");
-      return;
-    }
-    if (normaliseRouteName(name) === null) {
-      setStatus("invalid");
-      return;
-    }
-    let current = true;
-    setStatus("checking");
-    const timer = setTimeout(() => {
-      checkRouteNameAction({ projectKey, name, host: hostId })
-        .then((free) => current && setStatus(free ? "free" : "taken"))
-        .catch(() => current && setStatus("idle"));
-    }, 500);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [byName, hostId, name, projectKey]);
 
   if (blueprint || !host) return null;
 
@@ -136,32 +196,14 @@ export function ConnectionChoice({
       </div>
 
       {byName && (
-        <div className="space-y-1.5">
-          <Label htmlFor="w-route-name">{t("servers.wizard.routing.nameLabel")}</Label>
-          <div className="relative">
-            <Input
-              id="w-route-name"
-              value={name}
-              onChange={(e) => onNameChange(e.target.value)}
-              className={cn(
-                "pr-8 font-mono transition-colors",
-                status === "free" && "border-brand",
-                (status === "taken" || status === "invalid") && "border-destructive",
-              )}
-            />
-            {status === "checking" && (
-              <Loader2 className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
-            )}
-            {status === "free" && <CheckCircle2 className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-brand" />}
-            {(status === "taken" || status === "invalid") && (
-              <AlertCircle className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-destructive" />
-            )}
-          </div>
-          <p className="text-xs text-muted-foreground">{t("servers.wizard.routing.nameHint")}</p>
-          {address && <p className="text-xs font-mono">{t("servers.hosts.address", { address })}</p>}
-          {status === "taken" && <p className="text-xs text-destructive">{t("servers.wizard.routing.taken")}</p>}
-          {status === "invalid" && <p className="text-xs text-destructive">{t("servers.wizard.routing.invalid")}</p>}
-        </div>
+        <RouteNameField
+          id="w-route-name"
+          projectKey={projectKey}
+          hostId={host.id}
+          name={name}
+          onNameChange={onNameChange}
+          address={address}
+        />
       )}
     </div>
   );

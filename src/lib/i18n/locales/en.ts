@@ -938,6 +938,7 @@ export const en = {
   servers: {
     routing: {
       errors: {
+        KEPT_BY_ROUTING: "Routing keeps this mod: it passes players' addresses on. Switch the server to its own port to remove it.",
         ROUTING_OFF: "This host has no players' domain, so servers cannot be reached by name on it.",
         ROUTE_NAME_INVALID: "A name is 1 to 63 letters, digits or dashes. It does not start or end with a dash, and its third and fourth characters are not both dashes.",
         ROUTE_NAME_TAKEN: "Another server of this host has that name.",
@@ -945,7 +946,11 @@ export const en = {
         ROUTE_CONTAINER_NAME: "This server's project key and identifier are too long to be reached by name.",
         SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",
       },
+    },    page: {
+      notReachable: "Not reachable",
+      notReachableTitle: "Not reachable: the router of {host} is not running.",
     },
+
     hosts: {
       title: "Host",
       pickHint: "Where the server runs: this panel's machine or a node open to this project.",
@@ -1274,6 +1279,27 @@ export const en = {
       following: "Following",
     },
     settings: {
+      routing: {
+        title: "Connection",
+        connect: "Players connect to {address}.",
+        saveName: "Save name",
+        saved: "Connection saved",
+        switchToPort: "Switch to own port",
+        switchToName: "Switch to “by name”",
+        stopToSwitch: "Stop the server to switch.",
+        fromNextStart: "From the next start, players connect to {address}. {old} stops working then.",
+        renamed: "Players who saved {old} must use {address} from now on.",
+        addressesReal: "Players' real addresses reach the server.",
+        addressesRouter: "The server sees the router's address for every player: IP bans do not work.",
+        whyLoader: "{type} cannot take the addresses from the router.",
+        whyVersion: "This version cannot take the addresses from the router.",
+        whyNoMod: "There is no mod for this version that does it.",
+        whyModrinthAway: "Modrinth could not be reached; the next start tries again.",
+        nextStart: "From the next start: {line}",
+        nextStartTries: "From the next start, the server takes players' real addresses from the router if this version can.",
+        routerOwnsPort: "Port 25565 belongs to the router on this host.",
+        routesFull: "This host already routes 1000 servers by name; it takes no more.",
+      },
       cardTitle: "Server Configuration",
       restartPending: "Saved changes apply with the next restart.",
       savedPending: "Saved. Applies with the next restart.",
@@ -1548,6 +1574,7 @@ export const en = {
       permSettings: "Settings",
     },
     addons: {
+      keptByRouting: "Kept by routing: passes players' addresses on",
       loading: "Loading…",
       uploading: "Uploading",
       empty: "No {label} installed",

@@ -1630,7 +1630,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
 }
 
 /** The last answer of the host's router says it does not run. No answer yet: not known to be down. */
-function routerIsDown(hostId: string): boolean {
+export function routerIsDown(hostId: string): boolean {
   const last = lastRoutingState(hostId);
   return !!last && last.state.router !== "running";
 }

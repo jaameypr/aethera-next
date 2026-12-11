@@ -131,3 +131,51 @@ describe("saving a server's settings", () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Settings saved"));
   });
 });
+
+describe("the settings of a routed server", () => {
+  const HOST = {
+    id: "65f0000000000000000000a1",
+    name: "Node 1",
+    address: "203.0.113.5",
+    playersDomain: "node1.mc.example.com",
+    routing: "on" as const,
+  };
+
+  function renderRouted(routingHost = HOST) {
+    return render(
+      <SettingsTab
+        server={{ ...SERVER, status: "stopped", identifier: "survival", route: { name: "survival" } }}
+        projectKey="proj"
+        live={{ status: "stopped", restartPending: false, refresh }}
+        routingHost={routingHost}
+      />,
+    );
+  }
+
+  it("has the Connection section in place of the port field, and saves without a port", async () => {
+    renderRouted();
+
+    expect(screen.getByText("Players connect to survival.node1.mc.example.com.")).toBeTruthy();
+    // The only port field is the one of the switch.
+    expect(document.getElementById("s-port")).toBeNull();
+
+    await saveWithRam("2048");
+    expect(sent[0]).not.toHaveProperty("port");
+  });
+
+  it("keeps the port field and offers the switch for a server on its own port", async () => {
+    render(
+      <SettingsTab
+        server={{ ...SERVER, status: "stopped", identifier: "survival", port: 30001 }}
+        projectKey="proj"
+        live={{ status: "stopped", restartPending: false, refresh }}
+        routingHost={HOST}
+      />,
+    );
+
+    expect(document.getElementById("s-port")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch to “by name”" })).toBeTruthy();
+    await saveWithRam("2048");
+    expect(sent[0]).toHaveProperty("port", 30001);
+  });
+});

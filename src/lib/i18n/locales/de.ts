@@ -946,6 +946,7 @@ export const de = {
   servers: {
     routing: {
       errors: {
+        KEPT_BY_ROUTING: "Das Routing hält dieses Mod: Es gibt die Adressen der Spieler weiter. Stelle den Server auf einen eigenen Port um, um es zu entfernen.",
         ROUTING_OFF: "Dieser Host hat keine Spieler-Domain, deshalb sind Server auf ihm nicht über einen Namen erreichbar.",
         ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen. Er beginnt und endet nicht mit einem Bindestrich, und sein drittes und viertes Zeichen sind nicht beide Bindestriche.",
         ROUTE_NAME_TAKEN: "Ein anderer Server dieses Hosts hat diesen Namen.",
@@ -953,7 +954,11 @@ export const de = {
         ROUTE_CONTAINER_NAME: "Der Projektschlüssel und der Bezeichner dieses Servers sind zu lang, um über einen Namen erreicht zu werden.",
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
       },
+    },    page: {
+      notReachable: "Nicht erreichbar",
+      notReachableTitle: "Nicht erreichbar: der Router von {host} läuft nicht.",
     },
+
     hosts: {
       title: "Host",
       pickHint: "Wo der Server läuft: auf der Maschine dieses Panels oder auf einem Node, der für dieses Projekt offen ist.",
@@ -1283,6 +1288,27 @@ export const de = {
       following: "Folgt",
     },
     settings: {
+      routing: {
+        title: "Verbindung",
+        connect: "Spieler verbinden sich mit {address}.",
+        saveName: "Name speichern",
+        saved: "Verbindung gespeichert",
+        switchToPort: "Auf eigenen Port umstellen",
+        switchToName: "Auf „Über Namen“ umstellen",
+        stopToSwitch: "Stoppe den Server, um umzustellen.",
+        fromNextStart: "Ab dem nächsten Start verbinden sich Spieler mit {address}. {old} funktioniert dann nicht mehr.",
+        renamed: "Spieler, die {old} gespeichert haben, müssen ab jetzt {address} nutzen.",
+        addressesReal: "Die echten Adressen der Spieler kommen beim Server an.",
+        addressesRouter: "Der Server sieht für jeden Spieler die Adresse des Routers: Bans nach IP wirken nicht.",
+        whyLoader: "{type} kann die Adressen nicht vom Router übernehmen.",
+        whyVersion: "Diese Version kann die Adressen nicht vom Router übernehmen.",
+        whyNoMod: "Für diese Version gibt es das nötige Mod nicht.",
+        whyModrinthAway: "Modrinth war nicht erreichbar; beim nächsten Start wird es erneut versucht.",
+        nextStart: "Ab dem nächsten Start: {line}",
+        nextStartTries: "Ab dem nächsten Start übernimmt der Server die echten Adressen der Spieler vom Router, wenn diese Version das kann.",
+        routerOwnsPort: "Port 25565 gehört auf diesem Host dem Router.",
+        routesFull: "Auf diesem Host sind schon 1000 Server über ihren Namen erreichbar; mehr gehen nicht.",
+      },
       cardTitle: "Server-Konfiguration",
       restartPending: "Gespeicherte Änderungen gelten ab dem nächsten Neustart.",
       savedPending: "Gespeichert. Gilt ab dem nächsten Neustart.",
@@ -1557,6 +1583,7 @@ export const de = {
       permSettings: "Einstellungen",
     },
     addons: {
+      keptByRouting: "Vom Routing gehalten: gibt die Adressen der Spieler weiter",
       loading: "Lade…",
       uploading: "Hochladen",
       empty: "Keine {label} installiert",

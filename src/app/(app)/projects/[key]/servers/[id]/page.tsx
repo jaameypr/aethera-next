@@ -13,6 +13,11 @@ import { ServerCog } from "lucide-react";
 import { nodeViews } from "@/lib/nodes/node.service";
 import { resolveProjectRole } from "@/lib/services/project-access";
 import { ServerMoveProvider } from "@/components/servers/move/server-move-context";
+import { ServerAddress } from "@/components/servers/server-address";
+import { hostRouting, playersDomainOf } from "@/lib/routing/routes-sync";
+import { serverAddress } from "@/lib/routing/address";
+import { routerIsDown } from "@/lib/services/server.service";
+import { LOCAL_HOST_ID } from "@/lib/hosts";
 
 interface Props {
   params: Promise<{ key: string; id: string }>;
@@ -59,6 +64,21 @@ export default async function ServerDetailPage({ params }: Props) {
   // The node it runs on, if it is not on this machine.
   const node = server.host ? ((await nodeViews([server.host])).get(server.host) ?? null) : null;
 
+  // What its host does for routing: the domain and whether the router runs.
+  const hostId = server.host ?? LOCAL_HOST_ID;
+  const [playersDomain, routing] = await Promise.all([playersDomainOf(hostId), hostRouting(hostId)]);
+  const route = server.route?.name
+    ? {
+        name: server.route.name,
+        ...(server.route.proxy ? { proxy: server.route.proxy } : {}),
+        ...(server.route.why ? { why: server.route.why } : {}),
+      }
+    : null;
+  const address = serverAddress(
+    { port: server.port, route },
+    { address: node?.address ?? null, playersDomain },
+  );
+
   // Sanitized DTO — never serialize env or properties (may contain secrets).
   const plain = {
     _id: server._id.toString(),
@@ -89,6 +109,14 @@ export default async function ServerDetailPage({ params }: Props) {
     hostRemoved: node ? node.removed : false,
     /** Its node's runner is one this panel does not serve: it must be updated (or the panel). */
     hostRunner: node?.runner ?? null,
+    route,
+    routingHost: {
+      id: hostId,
+      name: node?.name ?? "",
+      address: node?.address ?? null,
+      playersDomain,
+      routing,
+    },
   };
 
   return (
@@ -114,9 +142,13 @@ export default async function ServerDetailPage({ params }: Props) {
                 {node.name}
               </Badge>
             )}
-            <Badge variant="outline" className="font-mono font-medium">
-              {node?.address ? `${node.address}:${plain.port}` : `:${plain.port}`}
-            </Badge>
+            <ServerAddress
+              serverId={plain._id}
+              address={address ?? (route ? route.name : `${node?.address ?? ""}:${plain.port}`)}
+              routed={!!route}
+              hostName={node?.name ?? ""}
+              notReachable={!!route && plain.status === "running" && routerIsDown(hostId)}
+            />
             <span className="font-mono text-xs">{plain.identifier}</span>
           </span>
         }

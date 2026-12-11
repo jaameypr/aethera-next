@@ -31,6 +31,7 @@ import { PackModsTab } from "./PackModsTab";
 import { ServerBackupsTab } from "./ServerBackupsTab";
 import { ServerAccessTab } from "./ServerAccessTab";
 import { SettingsTab } from "./tabs/SettingsTab";
+import type { ConnectionHost } from "./tabs/connection-section";
 import { ConfigurationTab } from "./tabs/ConfigurationTab";
 import { PlayersTab } from "./tabs/PlayersTab";
 import { DiscordTab } from "./tabs/DiscordTab";
@@ -66,6 +67,10 @@ interface ServerPlain {
   hostRemoved?: boolean;
   /** The node's runner calls, but this panel does not serve it: one of the two must be updated. */
   hostRunner?: "too-old" | "too-new" | null;
+  /** Reached by name through its host's router; none: by its own port. */
+  route?: { name: string; proxy?: string; why?: string } | null;
+  /** What its host does for routing (the settings' Connection section). */
+  routingHost?: ConnectionHost;
 }
 
 interface Props {
@@ -328,6 +333,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions,
               live={live}
               hostRemoved={server.hostRemoved}
               canMove={canMove}
+              routingHost={server.routingHost}
             />
           </TabsContent>
         )}
