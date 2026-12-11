@@ -2835,6 +2835,37 @@ describe("a server reached by name", () => {
     await endedOnTarget(given);
   }, 60_000);
 
+  it("waits for a try of going back that runs when an admin gives it up, then undoes it (I3)", async () => {
+    // The settling's next try puts the source's folder back, slowly.
+    let slow: ReturnType<typeof gate> | null = null;
+    const given = await stuckGoingBack((host) => ({
+      ...host,
+      transfer: {
+        ...host.transfer,
+        restoreAside: async (...args: Parameters<Host["transfer"]["restoreAside"]>) => {
+          await slow?.pass();
+          return host.transfer.restoreAside(...args);
+        },
+      },
+    }));
+    const { a, id, server, restore } = given;
+    const at = (slow = gate());
+    restore.state.failing = false;
+    await at.reached;
+    const givingUp = moves.giveUpMove(id, await nodesAdmin());
+    // Taken by the give-up (or, had it not waited, ended by it already).
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.driver?.startsWith("given-up-") || now?.state !== "reverting";
+    });
+    at.open();
+    expect(await givingUp).toMatchObject({ state: "moved" });
+    await moves.movesDriven(given.moveId);
+    await endedOnTarget(given);
+    // The source's folder is set aside, not left in place for no server.
+    expect(await exists(path.join(serversDir(a), `proj-${server.identifier}`))).toBe(false);
+  }, 60_000);
+
   it("leaves a give-up a panel restart cut as it stood, to be given up again (I3)", async () => {
     const given = await stuckGoingBack();
     const { id, restore } = given;

@@ -2018,7 +2018,11 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
     { new: true },
   );
   if (!taken) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
-  moves().driving.delete(taken._id.toString());
+  // A try this process runs meanwhile (the settling's) ends first: what it did
+  // on a host is undone below, not after; it writes nothing to the move (save).
+  await moves()
+    .driving.get(taken._id.toString())
+    ?.catch(() => {});
 
   const id = taken._id.toString();
   const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
