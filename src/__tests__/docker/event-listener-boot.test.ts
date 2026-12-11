@@ -33,6 +33,12 @@ vi.mock("@/lib/services/discord-module.service", () => ({
   sendServerEventToDiscordModule: vi.fn(),
 }));
 
+// The panel's own routing has no database or router here.
+vi.mock("@/lib/routing/routes-sync", () => ({
+  syncRoutes: vi.fn(async () => null),
+  forgetRoutes: vi.fn(),
+}));
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();

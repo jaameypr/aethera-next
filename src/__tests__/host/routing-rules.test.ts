@@ -19,6 +19,13 @@ describe("routing rules", () => {
     expect(normaliseRouteName(5)).toBeNull();
   });
 
+  it("refuses a name with two dashes as its third and fourth character (xn--, a look-alike in punycode)", () => {
+    for (const bad of ["xn--80ak6aa92e", "XN--80AK6AA92E", "ab--cd"]) expect(normaliseRouteName(bad)).toBeNull();
+    for (const ok of ["a--b", "abc--d", "survival--1"]) expect(normaliseRouteName(ok)).toBe(ok);
+    // A domain may be entered in its xn-- form.
+    expect(normaliseDomain("xn--bcher-kva.de")).toBe("xn--bcher-kva.de");
+  });
+
   it("normalises a domain and refuses what is none", () => {
     expect(normaliseDomain("Node1.MC.Example.com. ")).toBe("node1.mc.example.com");
     const long = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(60)}.de`; // 191

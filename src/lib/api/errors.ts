@@ -48,6 +48,26 @@ export class VersionUpdateAvailableError extends HttpError {
   }
 }
 
+/** A players' domain cannot be cleared while routed servers are on the host (or moving to it): how many. */
+export class RoutedServersError extends HttpError {
+  constructor(public readonly count: number) {
+    super(
+      409,
+      `${count} servers on this host are reached by name: switch them to their own ports first`,
+      "ROUTED_SERVERS",
+    );
+    this.name = "RoutedServersError";
+  }
+}
+
+/** How the panel says that a node's runner is too old to route by name, wherever it says it. */
+export const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
+
+/** 409 ROUTING_NEEDS_UPDATE: the node has a players' domain, but its runner cannot route yet. */
+export function routingNeedsUpdate(): HttpError {
+  return new HttpError(409, ROUTING_NEEDS_UPDATE_TEXT, "ROUTING_NEEDS_UPDATE");
+}
+
 export const INTERNAL_ERROR = "INTERNAL_ERROR";
 export const INTERNAL_ERROR_TEXT = "Internal error";
 
@@ -119,6 +139,7 @@ export function errorResponse(error: unknown) {
     body.current = error.current;
     body.latest = error.latest;
   }
+  if (error instanceof RoutedServersError) body.count = error.count;
   return Response.json(body, { status });
 }
 

@@ -23,6 +23,12 @@ vi.mock("@/lib/hosts", () => ({
   }),
 }));
 
+/** The players' domain of each host that has one. */
+const domains: Record<string, string> = {};
+vi.mock("@/lib/routing/routes-sync", () => ({
+  playersDomainOf: async (host: string) => domains[host] ?? null,
+}));
+
 let svc: typeof import("@/lib/services/port-check.service");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let HttpError: typeof import("@/lib/api/errors").HttpError;
@@ -51,6 +57,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await ServerModel.deleteMany({});
   asked.length = 0;
+  for (const key of Object.keys(domains)) delete domains[key];
   hostAnswer = () => ({ status: "free" });
 });
 
@@ -193,4 +200,49 @@ describe("what is not a port", () => {
       expect(asked).toEqual([]);
     },
   );
+});
+
+describe("a server reached by name", () => {
+  it("does not hold its game port, but holds its RCON port", async () => {
+    await seedServer({ port: 25565, rconPort: 25575, route: { name: "alpha" }, routeKey: "local:alpha" });
+
+    expect(await svc.findPortUse({ ports: [25565] })).toBeNull();
+    expect(await svc.findPortUse({ ports: [25575] })).toEqual({ port: 25575, by: "server" });
+    expect(await svc.findPortUse({ ports: [25565, 25575] })).toEqual({ port: 25575, by: "server" });
+  });
+
+  it("does not hold the game port it gets on a move to the host", async () => {
+    await seedServer({
+      port: 25565,
+      route: { name: "alpha" },
+      routeKey: "local:alpha",
+      host: "node-1",
+      move: { id: new mongoose.Types.ObjectId(), to: "node-2", since: new Date(), port: 25570, routeName: "alpha" },
+    });
+    await seedServer({ port: 25580, move: { id: new mongoose.Types.ObjectId(), to: "node-2", since: new Date(), port: 25581 } });
+
+    expect(await svc.findPortUse({ ports: [25570], host: "node-2" })).toBeNull();
+    expect(await svc.findPortUse({ ports: [25565], host: "node-2" })).toBeNull();
+    expect(await svc.findPortUse({ ports: [25581], host: "node-2" })).toEqual({ port: 25581, by: "server" });
+  });
+});
+
+describe("port 25565 on a host that routes by name", () => {
+  it("belongs to the router, and says so", async () => {
+    domains.local = "mc.example.com";
+
+    expect(await svc.findPortUse({ ports: [25565] })).toEqual({ port: 25565, by: "router" });
+    expect(await svc.findPortUse({ ports: [25570, 25565] })).toEqual({ port: 25565, by: "router" });
+    expect(await svc.findPortUse({ ports: [25570] })).toBeNull();
+    const refusal = await svc.assertPortsFree({ ports: [25565] }).catch((e) => e);
+    expect(refusal).toMatchObject({ statusCode: 409, code: "PORT_IN_USE" });
+    // Another host, without a domain: as before.
+    expect(await svc.findPortUse({ ports: [25565], host: "node-9" })).toBeNull();
+  });
+
+  it("is a node's own when the node has the domain", async () => {
+    domains["node-9"] = "n9.example.com";
+    expect(await svc.findPortUse({ ports: [25565], host: "node-9" })).toEqual({ port: 25565, by: "router" });
+    expect(await svc.findPortUse({ ports: [25565] })).toBeNull();
+  });
 });

@@ -498,6 +498,7 @@ export const en = {
           BACKUP_NOT_ON_HOST: "The backup is not on this host any more.",
           BACKUP_OUTSIDE: "Its file is not in the backup folder.",
           BACKUP_CHANGED: "The backup changed while it was copied.",
+          ROUTED_SERVER_MOVE: "Switch this server to its own port before you move it.",
         },
       },
     },
@@ -900,6 +901,16 @@ export const en = {
     },
   },
   servers: {
+    routing: {
+      errors: {
+        ROUTING_OFF: "This host has no players' domain, so servers cannot be reached by name on it.",
+        ROUTE_NAME_INVALID: "A name is 1 to 63 letters, digits or dashes. It does not start or end with a dash, and its third and fourth characters are not both dashes.",
+        ROUTE_NAME_TAKEN: "Another server of this host has that name.",
+        ROUTES_FULL: "This host reaches as many servers by name as it can (1000).",
+        ROUTE_CONTAINER_NAME: "This server's project key and identifier are too long to be reached by name.",
+        SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",
+      },
+    },
     hosts: {
       title: "Host",
       pickHint: "Where the server runs: this panel's machine or a node open to this project.",
@@ -1077,6 +1088,7 @@ export const en = {
         EMPTY_RUNNING: "This host is being emptied already.",
         EMPTY_UNCONFIRMED:
           "An earlier run of this host waits for its confirmation. Confirm it under the host's row first.",
+        ROUTED_SERVER_MOVE: "Switch this server to its own port before you move it.",
       },
     },
     tabs: {
@@ -1944,6 +1956,12 @@ export const en = {
       SERVER_MOVE_MARKED_AGAIN:
         "{actor} marked the folder of server {server} on {host} for its move again, and going back went on",
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
+      ROUTING_CHANGED: "{actor} changed the players' domain of the panel's machine",
+      ROUTER_RESTARTED: "{actor} restarted the router of {host}",
+      ROUTER_RESTARTED_FAILED: "{actor} tried to restart the router of {host}: the restart failed",
+      SERVER_ROUTING_CHANGED: "{actor} made server {server} reachable by the name {to}",
+      SERVER_ROUTING_CHANGED_RENAMED: "{actor} renamed the address of server {server} from {from} to {to}",
+      SERVER_ROUTING_CHANGED_PORT: "{actor} switched server {server} back to its own port {to}",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "size not known",
@@ -2035,6 +2053,9 @@ export const en = {
         SERVER_MOVE_SOURCE_DELETED: "Move copy deleted",
         SERVER_MOVE_MARKED_AGAIN: "Move folder marked again",
         HOST_EMPTIED: "Host emptied",
+        ROUTING_CHANGED: "Players' domain changed",
+        ROUTER_RESTARTED: "Router restarted",
+        SERVER_ROUTING_CHANGED: "Address changed",
       },
       nodesLog: "Nodes",
     },

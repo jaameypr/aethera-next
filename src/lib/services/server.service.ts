@@ -12,7 +12,7 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
-import { fingerprintDataDir, getLocalHost, hostFor, isLocalHost, panelStore, serverRef } from "@/lib/hosts";
+import { fingerprintDataDir, getLocalHost, hostFor, isLocalHost, LOCAL_HOST_ID, panelStore, serverRef } from "@/lib/hosts";
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
@@ -30,7 +30,7 @@ import {
   versionTracksLatest,
   isUpdateAvailable,
 } from "@/lib/services/minecraft-version.service";
-import { badRequest, HttpError, publicErrorMessage, VersionUpdateAvailableError } from "@/lib/api/errors";
+import { badRequest, HttpError, publicErrorMessage, routingNeedsUpdate, VersionUpdateAvailableError } from "@/lib/api/errors";
 import {
   DEFAULT_SERVER_IMAGE,
   IMAGE_MAX_LENGTH,
@@ -40,6 +40,8 @@ import {
 } from "@/host/rules/images";
 import { assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
+import { prepareRoute } from "@/lib/routing/proxy";
+import { hostRouting, lastRoutingState } from "@/lib/routing/routes-sync";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
 import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-check.service";
@@ -55,6 +57,16 @@ import {
 import { assertNotRestoring } from "@/lib/services/server-restore";
 import { assertNoMoveLeft, assertNotMoving } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
+import {
+  assertHostRoutes,
+  assertRouteNameFree,
+  assertRouteRoom,
+  assertRoutableContainer,
+  parseRouteName,
+  routeKeyOf,
+  syncAfterChange,
+} from "@/lib/routing/server-routing.service";
+import { ROUTER_PORT } from "@/host/rules/routing";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -109,6 +121,11 @@ export interface ServerCreateInput {
    * node's id for a node open to the project.
    */
   host?: string;
+  /**
+   * Reached by hostname through the host's router instead of its own port:
+   * the name in front of the host's players' domain. The host must route.
+   */
+  route?: { name: string };
 }
 
 /**
@@ -259,6 +276,16 @@ export async function createServer(
   // allows, and no other server of the host has, or may have, the folder and
   // container name it gives.
   data = { ...data, identifier: normaliseIdentifier(data.identifier) };
+
+  // Reached by name: a name the host takes, and no game port of its own (the
+  // router has the players' port).
+  const asked = (dataInput as { route?: unknown }).route;
+  let routeName: string | null = null;
+  if (asked !== undefined && asked !== null) {
+    routeName = parseRouteName((asked as { name?: unknown }).name);
+    assertRoutableContainer({ projectKey, identifier: data.identifier });
+    data = { ...data, port: ROUTER_PORT };
+  }
   const named = data;
 
   // The check of the ports and the names, the record and the folder as one
@@ -267,8 +294,13 @@ export async function createServer(
   const server = await withServerNamesLock(host, async () => {
     // No other server of the host may have the ports, and the host itself must
     // have nothing on them. The same port on another host is fine.
+    if (routeName) {
+      await assertHostRoutes(host);
+      await assertRouteNameFree(host, routeName);
+      await assertRouteRoom(host);
+    }
     await assertPortsFree({
-      ports: [named.port, ...(named.rconPort != null ? [named.rconPort] : [])],
+      ports: [...(routeName ? [] : [named.port]), ...(named.rconPort != null ? [named.rconPort] : [])],
       host,
     });
     await assertServerNamesFree({ projectKey, identifier: named.identifier, host });
@@ -280,6 +312,7 @@ export async function createServer(
         projectKey,
         // The database refuses a second server with this folder on the host.
         folderKey: folderKeyOf({ projectKey, identifier: named.identifier, host }),
+        ...(routeName ? { route: { name: routeName }, routeKey: routeKeyOf(host, routeName) } : {}),
         // The wizard's values go into server.properties at the first start,
         // also over a file that a restore puts there before it.
         seedProperties: true,
@@ -289,6 +322,9 @@ export async function createServer(
         access: [],
       });
     } catch (err) {
+      if (routeName && (err as { code?: number }).code === 11000 && /routeKey/.test(String((err as Error).message))) {
+        throw new HttpError(409, "Another server of this host has that name", "ROUTE_NAME_TAKEN");
+      }
       // Another server of the host has the folder, created where the check
       // above could not see it.
       if (isFolderKeyTaken(err)) {
@@ -369,6 +405,8 @@ export async function createServer(
       }
     }
   }
+
+  if (routeName) await syncAfterChange(host);
 
   await logAction(projectKey, "SERVER_CREATED", actorId, {
     serverId: server._id.toString(),
@@ -561,6 +599,8 @@ export async function deleteServer(
   });
 
   await ServerModel.findByIdAndDelete(serverId);
+  // Its route goes from the host's router.
+  if (server.route?.name) await syncAfterChange(server.host);
 
   // Release any blueprint that was linked to this server
   await BlueprintModel.updateOne(
@@ -764,6 +804,34 @@ async function destroyContainer(server: IServer, containerId: string): Promise<v
 }
 
 /**
+ * What every start of a server reached by name does before its container is
+ * made (a start and a version update's start): a host whose runner is too old
+ * to route refuses it, the PROXY kind is settled (the container is made from
+ * it), and the kind the host is about to set up is written down first. A start
+ * that then fails or is cancelled has set it up all the same, and a later
+ * deploy without it turns it off (proxyOff). Returns the record as it is now;
+ * its `proxySetUp` is still the one before, which this deploy turns off.
+ */
+async function readyRoutedStart(server: IServer): Promise<IServer> {
+  if (!server.route) return server;
+  if ((await hostRouting(server.host ?? LOCAL_HOST_ID)) === "needs-update") {
+    throw routingNeedsUpdate();
+  }
+  const ready = await prepareRoute(server);
+  const kind = ready.route?.proxy;
+  if (kind && kind !== "none" && ready.proxySetUp !== kind) {
+    await ServerModel.updateOne({ _id: ready._id }, { $set: { proxySetUp: kind } });
+  }
+  return ready;
+}
+
+/** What a successful deploy leaves of the PROXY kind: the kind set up, or none (turned off). */
+function proxySetUpAfterDeploy(server: IServer): { $set: Record<string, unknown>; $unset: Record<string, 1> } {
+  const kind = server.route?.proxy;
+  return kind && kind !== "none" ? { $set: { proxySetUp: kind }, $unset: {} } : { $set: {}, $unset: { proxySetUp: 1 } };
+}
+
+/**
  * Brings the server's container up and stores the result.
  * Expects the status to be "starting", claimed by the caller.
  */
@@ -780,6 +848,7 @@ async function _executeStartServer(
   await applyPropertiesBeforeStart(server);
 
   try {
+    server = await readyRoutedStart(server);
     if (!containerId || !(await startExistingContainer(server, containerId))) {
       const result = await deployContainer(server);
       containerId = result.containerId;
@@ -808,6 +877,7 @@ async function _executeStartServer(
     throw err;
   }
 
+  const proxy = proxySetUpAfterDeploy(server);
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
@@ -818,7 +888,9 @@ async function _executeStartServer(
         // The settings this start was given, not the ones stored by now:
         // a change saved in the meantime still waits for a restart.
         runningRevision: server.configRevision ?? 0,
+        ...proxy.$set,
       },
+      ...(Object.keys(proxy.$unset).length ? { $unset: proxy.$unset } : {}),
     },
   );
   if (!stored) {
@@ -1123,14 +1195,18 @@ async function _executeVersionUpdateAndStart(
     fresh = await ServerModel.findById(serverId);
     if (!fresh) throw new Error("Server not found");
 
-    // 4) Deploy. A container kept from before the update is replaced.
+    // 4) Deploy. A container kept from before the update is replaced; one
+    //    reached by name is made ready as on every start (its PROXY mod
+    //    follows the new version).
     await applyPropertiesBeforeStart(fresh);
+    fresh = await readyRoutedStart(fresh);
     result = await deployContainer(fresh);
   } catch (err) {
     await fail(errorText(err, "deploy failed"));
     throw err;
   }
 
+  const proxy = proxySetUpAfterDeploy(fresh);
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
@@ -1139,7 +1215,9 @@ async function _executeVersionUpdateAndStart(
         containerId: result.containerId,
         containerStatus: result.status,
         runningRevision: fresh.configRevision ?? 0,
+        ...proxy.$set,
       },
+      ...(Object.keys(proxy.$unset).length ? { $unset: proxy.$unset } : {}),
     },
   );
   if (!stored) {
@@ -1484,6 +1562,8 @@ export interface ServerStatusInfo {
    * was stored last, and no action is offered.
    */
   hostReachable: boolean;
+  /** False: routed, running, and its host's router is not: players cannot reach it by name. */
+  reachable?: false;
 }
 
 /**
@@ -1510,7 +1590,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   const observed = await syncServerStatus(serverId);
   const server = await ServerModel.findById(serverId)
     .select(
-      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host",
+      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route",
     )
     .lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
@@ -1543,7 +1623,16 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
     restartPending: isRestartPending(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
+    ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)
+      ? { reachable: false as const }
+      : {}),
   };
+}
+
+/** The last answer of the host's router says it does not run. No answer yet: not known to be down. */
+function routerIsDown(hostId: string): boolean {
+  const last = lastRoutingState(hostId);
+  return !!last && last.state.router !== "running";
 }
 
 // ---------------------------------------------------------------------------

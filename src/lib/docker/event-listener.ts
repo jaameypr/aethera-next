@@ -3,7 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer, type IServerCrash } from "@/lib/db/models/server";
 import { nextCrash } from "@/host/rules/crash";
-import { getLocalHost, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
+import { getLocalHost, hostFor, LOCAL_HOST_ID, localHostOff, onHost } from "@/lib/hosts";
 import type { HostContainerEvent } from "@/host/types";
 import { RecentSignals } from "@/lib/docker/recent-signals";
 import {
@@ -447,6 +447,30 @@ async function syncAll(): Promise<void> {
   } catch (err) {
     console.warn("[event-listener] Sending nodes their lists failed:", err);
   }
+  await syncAllRoutes();
+}
+
+/**
+ * Each host's routes, every minute: sent when they changed; otherwise its
+ * router's state is asked (so a crash shows), and a router that does not run
+ * (it crashed, or the host lost its file) is sent the whole wish again. A host
+ * without a domain is neither sent nor asked anything.
+ */
+export async function syncAllRoutes(): Promise<void> {
+  try {
+    const { listNodeIdsOnline } = await import("@/lib/nodes/node.service");
+    const { syncRoutes } = await import("@/lib/routing/routes-sync");
+    const hostIds = [...(localHostOff() ? [] : [LOCAL_HOST_ID]), ...(await listNodeIdsOnline())];
+    for (const hostId of hostIds) {
+      try {
+        await syncRoutes(hostId, { check: true });
+      } catch (err) {
+        console.warn(`[event-listener] Sending host ${hostId} its routes failed:`, err);
+      }
+    }
+  } catch (err) {
+    console.warn("[event-listener] Sending the hosts their routes failed:", err);
+  }
 }
 
 /**
@@ -486,6 +510,14 @@ export async function compareNode(nodeId: string): Promise<void> {
   await syncHostServerStatuses(nodeId);
   forgetAutonomy(nodeId);
   await syncAutonomy(nodeId);
+  // Its router may have been away, or lost its file: the whole wish again.
+  try {
+    const { forgetRoutes, syncRoutes } = await import("@/lib/routing/routes-sync");
+    forgetRoutes(nodeId);
+    await syncRoutes(nodeId, { force: true });
+  } catch (err) {
+    console.warn(`[event-listener] Sending node ${nodeId} its routes failed:`, err);
+  }
 }
 
 /**
@@ -503,6 +535,18 @@ export async function startEventListener(): Promise<void> {
   timer.unref?.();
 
   await listenToNodes();
+
+  // The panel's own router: started, and told its routes.
+  void (async () => {
+    try {
+      const { startLocalRouting } = await import("@/lib/hosts");
+      await startLocalRouting();
+      const { syncRoutes } = await import("@/lib/routing/routes-sync");
+      await syncRoutes(LOCAL_HOST_ID, { force: true });
+    } catch (err) {
+      console.warn("[event-listener] Starting the routing of this machine failed:", err);
+    }
+  })();
 
   // Said once, not on every retry: a Docker daemon that is down for an hour
   // would otherwise fill the log with the same stack trace every few seconds.

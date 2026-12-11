@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
@@ -1049,5 +1049,150 @@ describe("createServer with version 'latest'", () => {
 
     expect(server.version).toBe("1.20.1");
     expect(server.resolvedMinecraftVersion).toBeUndefined();
+  });
+});
+
+describe("starting a server reached by name", () => {
+  type Spec = { routing?: { proxy: string }; proxyOff?: string };
+  const specs: Spec[] = [];
+
+  beforeEach(async () => {
+    specs.length = 0;
+    // A routed deploy needs a router on the host; what the panel hands the
+    // host is what is looked at here.
+    const hosts = await import("@/lib/hosts");
+    vi.spyOn(hosts.getLocalHost().containers, "deploy").mockImplementation(async (_ref, spec) => {
+      specs.push(spec as Spec);
+      containers.set("routed-1", { running: true, config: settings });
+      return { containerId: "routed-1", status: "running" };
+    });
+    // The real config for these: routing and proxyOff come from the record.
+    const helpers = await import("@/lib/docker/helpers");
+    const real = await vi.importActual<typeof import("@/lib/docker/helpers")>("@/lib/docker/helpers");
+    vi.mocked(helpers.deployConfigFromDoc).mockImplementation((server, dir) => {
+      const config = real.deployConfigFromDoc(server, dir);
+      return { ...config, labels: { ...config.labels, "aethera.config": settings } };
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function routedPaper() {
+    const server = await createTestServer({ serverType: "paper", version: "1.21.1" });
+    await ServerModel.updateOne({ _id: server._id }, { $set: { route: { name: "play" } } });
+    return String(server._id);
+  }
+
+  it("deploys it with its PROXY kind and keeps the kind it set up", async () => {
+    const serverId = await routedPaper();
+
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(specs).toHaveLength(1);
+    expect(specs[0].routing).toEqual({ proxy: "paper" });
+    expect(specs[0].proxyOff).toBeUndefined();
+    const stored = await ServerModel.findById(serverId).lean();
+    expect(stored?.proxySetUp).toBe("paper");
+    expect(stored?.route?.proxy).toBe("paper");
+  });
+
+  it("turns the kind off with the next deploy after a switch back to its own port", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    await serverService.stopServer(serverId, ACTOR_ID);
+    await ServerModel.updateOne({ _id: serverId }, { $unset: { route: 1, routeKey: 1 } });
+    specs.length = 0;
+
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(specs).toHaveLength(1);
+    expect(specs[0].proxyOff).toBe("paper");
+    expect(specs[0].routing).toBeUndefined();
+    expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBeUndefined();
+  });
+
+  it("writes the kind down before the deploy: after a failed first start and a switch back, the next deploy turns it off", async () => {
+    const serverId = await routedPaper();
+    const hosts = await import("@/lib/hosts");
+    vi.mocked(hosts.getLocalHost().containers.deploy).mockImplementationOnce(async (_ref, spec) => {
+      // The host wrote Paper's switch, then the container could not be made.
+      specs.push(spec as Spec);
+      throw new Error("pull access denied");
+    });
+
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow("pull access denied");
+    const failed = await ServerModel.findById(serverId).lean();
+    expect(failed?.status).toBe("error");
+    expect(failed?.proxySetUp).toBe("paper");
+
+    // Switched back to its own port, as setServerRouting does.
+    await ServerModel.updateOne(
+      { _id: serverId },
+      { $set: { port: 25570 }, $unset: { route: 1, routeKey: 1 }, $inc: { configRevision: 1 } },
+    );
+    specs.length = 0;
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(specs).toHaveLength(1);
+    expect(specs[0].routing).toBeUndefined();
+    expect(specs[0].proxyOff).toBe("paper");
+    expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBeUndefined();
+  });
+
+  it("keeps the kind written down when a stop cancels the first start", async () => {
+    const serverId = await routedPaper();
+    const hosts = await import("@/lib/hosts");
+    vi.mocked(hosts.getLocalHost().containers.deploy).mockImplementationOnce(async (_ref, spec) => {
+      specs.push(spec as Spec);
+      containers.set("routed-1", { running: true, config: settings });
+      // A stop was asked for while the container came up.
+      await ServerModel.updateOne({ _id: serverId }, { $set: { status: "stopping" } });
+      return { containerId: "routed-1", status: "running" };
+    });
+
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow("cancelled");
+    expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBe("paper");
+  });
+
+  it("turns off the kind it set up once its version takes none, and keeps none", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    await serverService.stopServer(serverId, ACTOR_ID);
+    // Paper before 1.19 takes no PROXY header.
+    await ServerModel.updateOne({ _id: serverId }, { $set: { version: "1.18.2" } });
+    specs.length = 0;
+
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(specs[0].routing).toEqual({ proxy: "none" });
+    expect(specs[0].proxyOff).toBe("paper");
+    expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBeUndefined();
+  });
+
+  it("refuses to start it on a host whose runner is too old to route", async () => {
+    const serverId = await routedPaper();
+    const sync = await import("@/lib/routing/routes-sync");
+    vi.spyOn(sync, "hostRouting").mockResolvedValue("needs-update");
+
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "ROUTING_NEEDS_UPDATE",
+    });
+    expect(specs).toHaveLength(0);
+  });
+
+  it("says a running routed server is not reachable while its router does not run", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    const sync = await import("@/lib/routing/routes-sync");
+    const state = { router: "stopped", current: true, startedAt: null, detail: null };
+    vi.spyOn(sync, "lastRoutingState").mockReturnValue({ state, at: Date.now() } as never);
+
+    expect((await serverService.getServerStatus(serverId)).reachable).toBe(false);
+
+    vi.spyOn(sync, "lastRoutingState").mockReturnValue({ state: { ...state, router: "running" }, at: 0 } as never);
+    expect((await serverService.getServerStatus(serverId)).reachable).toBeUndefined();
   });
 });

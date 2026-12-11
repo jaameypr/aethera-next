@@ -1,6 +1,8 @@
 import {
   Activity,
   ArrowRightLeft,
+  Network,
+  RotateCw,
   Play,
   Square,
   PlusCircle,
@@ -40,6 +42,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   SERVER_MOVED: { Icon: ArrowRightLeft, className: "text-info" },
   SERVER_MOVE_SOURCE_DELETED: { Icon: Trash2, className: "text-muted-foreground" },
   SERVER_MOVE_MARKED_AGAIN: { Icon: ArrowRightLeft, className: "text-warning" },
+  SERVER_ROUTING_CHANGED: { Icon: Network, className: "text-info" },
   BACKUP_CREATED: { Icon: Database, className: "text-info" },
   BACKUP_STARTED: { Icon: Database, className: "text-info" },
   BACKUP_COMPLETED: { Icon: Database, className: "text-info" },
@@ -61,6 +64,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   PANEL_MOVE_PREPARED: { Icon: Truck, className: "text-warning" },
   PANEL_MAINTENANCE_ENDED: { Icon: Wrench, className: "text-brand" },
   HOST_EMPTIED: { Icon: ArrowRightLeft, className: "text-info" },
+  ROUTING_CHANGED: { Icon: Network, className: "text-warning" },
+  ROUTER_RESTARTED: { Icon: RotateCw, className: "text-warning" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };

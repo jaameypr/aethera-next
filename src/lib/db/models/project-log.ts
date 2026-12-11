@@ -42,6 +42,12 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_MOVE_MARKED_AGAIN",
   /** A run of "empty this host" ended (in the nodes log). */
   "HOST_EMPTIED",
+  /** An admin set or cleared the players' domain of the panel's own machine (in the nodes log). */
+  "ROUTING_CHANGED",
+  /** An admin restarted a host's router (who, host; `result: "failed"` and `error` when it failed). */
+  "ROUTER_RESTARTED",
+  /** A server was switched to a name, renamed, or switched back to its own port (`change`, `from`, `to`). */
+  "SERVER_ROUTING_CHANGED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

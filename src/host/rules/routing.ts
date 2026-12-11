@@ -32,11 +32,15 @@ export function isRoutableServer(server: { projectKey: string; identifier: strin
   return ROUTABLE_PART.test(server.projectKey) && ROUTABLE_PART.test(server.identifier);
 }
 
-/** Trimmed, lower case; null unless it is a ROUTE_NAME. */
+/**
+ * Trimmed, lower case; null unless it is a ROUTE_NAME. Not one with two
+ * dashes as its third and fourth character either: that form is reserved
+ * (`xn--` is punycode, which tools show as Unicode look-alikes).
+ */
 export function normaliseRouteName(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const name = value.trim().toLowerCase();
-  return ROUTE_NAME.test(name) ? name : null;
+  return ROUTE_NAME.test(name) && name.slice(2, 4) !== "--" ? name : null;
 }
 
 /**

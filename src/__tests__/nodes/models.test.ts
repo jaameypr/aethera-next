@@ -13,6 +13,7 @@ import { de } from "@/lib/i18n/locales/de";
 let mongo: MongoMemoryServer;
 let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
 let InstallTokenModel: typeof import("@/lib/db/models/install-token").InstallTokenModel;
+let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 const someone = new mongoose.Types.ObjectId();
 
 beforeAll(async () => {
@@ -23,7 +24,9 @@ beforeAll(async () => {
   await (await import("@/lib/db/connection")).connectDB();
   NodeModel = (await import("@/lib/db/models/node")).NodeModel;
   InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
+  ServerModel = (await import("@/lib/db/models/server")).ServerModel;
   await NodeModel.syncIndexes();
+  await ServerModel.syncIndexes();
   await InstallTokenModel.syncIndexes();
 });
 
@@ -35,6 +38,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await NodeModel.deleteMany({});
   await InstallTokenModel.deleteMany({});
+  await ServerModel.deleteMany({});
 });
 
 describe("a node record", () => {
@@ -102,5 +106,49 @@ describe("the permission and the audit actions", () => {
       expect(en.activity.audit.actionLabels[action]).toBeTypeOf("string");
       expect(de.activity.audit.actionLabels[action]).toBeTypeOf("string");
     }
+  });
+});
+
+describe("the records of hostname routing", () => {
+  let n = 0;
+  const server = (extra: Record<string, unknown> = {}) => {
+    n += 1;
+    return {
+      name: `s${n}`,
+      projectKey: "proj",
+      identifier: `s${n}`,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "latest",
+      port: 25000 + n,
+      memory: 1024,
+      ...extra,
+    };
+  };
+
+  it("refuses two servers with one routeKey, but takes many without one", async () => {
+    await ServerModel.create(server({ routeKey: "local:smp", route: { name: "smp" } }));
+    await expect(ServerModel.create(server({ routeKey: "local:smp", route: { name: "smp" } }))).rejects.toThrow(/E11000/);
+    await expect(ServerModel.create(server())).resolves.toBeTruthy();
+    await expect(ServerModel.create(server())).resolves.toBeTruthy();
+    await expect(ServerModel.create(server({ routeKey: "local:other" }))).resolves.toBeTruthy();
+  });
+
+  it("keeps a route with its proxy, its reason and the add-on's mark", async () => {
+    const made = await ServerModel.create(
+      server({ route: { name: "smp", proxy: "fabric", why: "no-mod", modFile: "a.jar", modFor: "fabric@1.21", modVersion: "1" }, proxySetUp: "fabric" }),
+    );
+    const read = await ServerModel.findById(made._id).lean();
+    expect(read?.route).toEqual({ name: "smp", proxy: "fabric", why: "no-mod", modFile: "a.jar", modFor: "fabric@1.21", modVersion: "1" });
+    expect(read?.proxySetUp).toBe("fabric");
+  });
+
+  it("refuses one players' domain on two live nodes, and frees it when a node is revoked", async () => {
+    const first = await NodeModel.create({ name: "n1", createdBy: someone, playersDomain: "mc.test" });
+    await expect(NodeModel.create({ name: "n2", createdBy: someone, playersDomain: "mc.test" })).rejects.toThrow(/E11000/);
+    await expect(NodeModel.create({ name: "n3", createdBy: someone })).resolves.toBeTruthy();
+    await expect(NodeModel.create({ name: "n4", createdBy: someone })).resolves.toBeTruthy();
+    await NodeModel.updateOne({ _id: first._id }, { state: "revoked", revokedAt: new Date() });
+    await expect(NodeModel.create({ name: "n5", createdBy: someone, playersDomain: "mc.test" })).resolves.toBeTruthy();
   });
 });

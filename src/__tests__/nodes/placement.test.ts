@@ -467,6 +467,21 @@ describe("a blueprint that names a host", () => {
     expect((await ServerModel.findById(serverId).lean())?.host).toBe(theirs);
   });
 
+  it("gives the claimed server its own port, whatever route the claimer sends", async () => {
+    // Routing a claimed server by name is not offered (spec non-goal): the host routes, the claim does not.
+    const theirs = await node("berlin", { playersDomain: "berlin.example.com", runnerProtocol: 3 });
+    const blueprint = await blueprints.createBlueprint("proj", { name: "B", maxRam: 4096, host: theirs }, OWNER.toString());
+    const { serverId } = await blueprints.initializeBlueprint(
+      blueprint._id.toString(),
+      input({ port: 25690, route: { name: "lobby" } }),
+      MANAGER.toString(),
+    );
+    const stored = await ServerModel.findById(serverId).lean();
+    expect(stored?.route).toBeUndefined();
+    expect(stored?.routeKey).toBeUndefined();
+    expect(stored?.port).toBe(25690);
+  });
+
   it("is not claimed onto a node that was closed to the project since", async () => {
     const nodeId = await node("berlin");
     const blueprint = await blueprints.createBlueprint("proj", { name: "B", maxRam: 4096, host: nodeId }, OWNER.toString());

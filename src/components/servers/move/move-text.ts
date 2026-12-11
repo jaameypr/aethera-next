@@ -72,6 +72,7 @@ const KNOWN_CODES = new Set([
   "SERVER_BUSY",
   "EMPTY_RUNNING",
   "EMPTY_UNCONFIRMED",
+  "ROUTED_SERVER_MOVE",
 ]);
 
 export interface ApiError {

@@ -126,6 +126,7 @@ describe("server actions in maintenance", () => {
         "lookupPackModAction",
         "listHostsAction",
         "checkPortAction",
+        "checkRouteNameAction",
         "listBlueprintsAction",
       ],
     };

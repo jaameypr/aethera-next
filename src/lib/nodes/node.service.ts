@@ -34,6 +34,10 @@ import { panelUrl, scriptCommand } from "./setup";
 import { recordedSupport, settleRunnerUpdates, updatesItself } from "./node-update.service";
 import { supportOf, type RunnerSupport } from "./runner-support";
 import { APP_VERSION } from "@/lib/version";
+import { getSystemSettings } from "@/lib/db/models/system-settings";
+import { ROUTING_PROTOCOL } from "@/host/protocol/messages";
+import { protocolOf, routingOf } from "@/lib/routing/routes-sync";
+import { setPlayersDomain } from "@/lib/routing/routing.service";
 
 /** An install token is good for this long, once. */
 export const INSTALL_TOKEN_TTL_MS = 15 * 60_000;
@@ -347,6 +351,8 @@ export interface NodeRow {
   address: string | null;
   /** The address the runner last connected from, offered for `address`. */
   seenAddress: string | null;
+  /** The domain players' hostnames are under; null: no routing here. */
+  playersDomain: string | null;
   /** The projects that may place servers on it; null for all. */
   allowedProjects: string[] | null;
   serverCount: number;
@@ -388,6 +394,7 @@ export async function listNodes(): Promise<NodeRow[]> {
         createdAt: n.createdAt.toISOString(),
         address: n.address ?? null,
         seenAddress: n.seenAddress ?? null,
+        playersDomain: n.playersDomain ?? null,
         allowedProjects: n.allowedProjects ?? null,
         serverCount: counts[id] ?? 0,
         runnerSupport: n.state === "active" ? recordedSupport(n) : null,
@@ -457,6 +464,10 @@ export interface HostChoice {
   /** As last reported (a node) or asked now (the local host). */
   capacity: NodeCapacity | null;
   capacityAt: string | null;
+  /** The domain players' hostnames are under on this host; null: no routing. */
+  playersDomain: string | null;
+  /** on: routed by name; needs-update: a domain is set but the node's runner is too old to route. */
+  routing: "on" | "off" | "needs-update";
 }
 
 /** The panel's own machine and every active node open to the project. */
@@ -466,11 +477,23 @@ export async function hostsOpenTo(projectKey: string): Promise<HostChoice[]> {
     .system.capacity()
     .catch(() => null);
   const docs = await NodeModel.find({ state: "active" }).sort({ name: 1 }).lean<INode[]>();
+  const localDomain = localHostOff() ? null : (await getSystemSettings()).playersDomain;
   return [
     // Not when a runner on this machine is its host (see localHostOff).
     ...(localHostOff()
       ? []
-      : [{ id: LOCAL_HOST_ID, name: null, online: true, address: null, capacity: local, capacityAt: null }]),
+      : [
+          {
+            id: LOCAL_HOST_ID,
+            name: null,
+            online: true,
+            address: null,
+            capacity: local,
+            capacityAt: null,
+            playersDomain: localDomain,
+            routing: routingOf(localDomain, ROUTING_PROTOCOL),
+          },
+        ]),
     ...docs
       .filter((n) => isOpenTo(n, projectKey))
       .map((n) => {
@@ -482,6 +505,8 @@ export async function hostsOpenTo(projectKey: string): Promise<HostChoice[]> {
           address: n.address ?? null,
           capacity: n.capacity ?? null,
           capacityAt: n.capacityAt?.toISOString() ?? null,
+          playersDomain: n.playersDomain ?? null,
+          routing: routingOf(n.playersDomain ?? null, protocolOf(id, n)),
         };
       }),
   ];
@@ -527,21 +552,28 @@ export async function placementFor(
 /** A host name or an IP address players can type. */
 const ADDRESS = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$|^[0-9a-f:]{2,45}$/i;
 
+/** Whether a text is what players may connect to: a host name or an IP address (a node's `address`). */
+export function isPlayersAddress(value: string): boolean {
+  return ADDRESS.test(value);
+}
+
 /**
- * Sets what players connect to (`address`, "" to clear it) and which
- * projects may place servers on the node (`allowedProjects`, null for all).
- * Only for an active or pending node; a project must exist.
+ * Sets what players connect to (`address`, "" to clear it), which
+ * projects may place servers on the node (`allowedProjects`, null for all)
+ * and the domain of its players' hostnames (`playersDomain`, "" to clear it).
+ * Only for an active or pending node; a project must exist. With
+ * `playersDomain`, says how many servers got a new address by it.
  */
 export async function updateNode(
   nodeId: string,
   patch: unknown,
   actorId: string,
-): Promise<void> {
+): Promise<{ changedAddresses?: number }> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw badRequest("Not a change");
   const p = patch as Record<string, unknown>;
   for (const key of Object.keys(p)) {
-    if (key !== "address" && key !== "allowedProjects") throw badRequest(`A node has no setting "${key.slice(0, 40)}"`);
+    if (key !== "address" && key !== "allowedProjects" && key !== "playersDomain") throw badRequest(`A node has no setting "${key.slice(0, 40)}"`);
   }
   const $set: Record<string, unknown> = {};
   const $unset: Record<string, 1> = {};
@@ -550,7 +582,7 @@ export async function updateNode(
     if (typeof p.address !== "string") throw badRequest("Not an address");
     const address = p.address.trim();
     if (address === "") $unset.address = 1;
-    else if (!ADDRESS.test(address)) throw badRequest("Not a host name or IP address");
+    else if (!isPlayersAddress(address)) throw badRequest("Not a host name or IP address");
     else $set.address = address.toLowerCase();
   }
 
@@ -569,10 +601,13 @@ export async function updateNode(
   }
 
   await connectDB();
+  // Saved first: what it refuses leaves the other settings as they were.
+  const domain = p.playersDomain !== undefined ? await setPlayersDomain(nodeId, p.playersDomain, actorId) : null;
+  const result = domain ? { changedAddresses: domain.changedAddresses } : {};
   const update: Record<string, unknown> = {};
   if (Object.keys($set).length) update.$set = $set;
   if (Object.keys($unset).length) update.$unset = $unset;
-  if (!Object.keys(update).length) return;
+  if (!Object.keys(update).length) return result;
   const changed = await NodeModel.findOneAndUpdate({ _id: nodeId, state: { $in: ["pending", "active"] } }, update);
   if (!changed) throw notFound("Node not found");
   await audit("NODE_CHANGED", actorId, {
@@ -581,6 +616,7 @@ export async function updateNode(
     ...(p.address !== undefined ? { address: $set.address ?? null } : {}),
     ...(p.allowedProjects !== undefined ? { allowedProjects: $set.allowedProjects } : {}),
   });
+  return result;
 }
 
 /** How many servers each host has: "local" and node ids. */

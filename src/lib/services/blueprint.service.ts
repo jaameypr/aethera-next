@@ -169,8 +169,11 @@ export async function initializeBlueprint(
   // Copy quota caps onto the server so they survive blueprint deletion
   // and can be re-enforced on subsequent updateServer calls. The host is
   // the blueprint's, whatever the claimer sent; createServer checks it is
-  // still open to the project.
-  const { host: _claimerHost, ...claimed } = serverData;
+  // still open to the project. A claimed server has its own port: being
+  // reached by name is not offered on a claim.
+  const claimed: ServerCreateInput = { ...serverData };
+  delete claimed.host;
+  delete claimed.route;
   const serverDataWithQuota: ServerCreateInput = {
     ...claimed,
     // A blueprint names no image: the claimer gets the configured default,

@@ -154,3 +154,29 @@ describe("an admin who had a move's folder set aside anyway", () => {
     );
   });
 });
+
+describe("formatActivityLabel for hostname routing", () => {
+  const server = { serverId: "s1", serverName: "mc-1" };
+
+  it("says how a server's address changed, in English and in German", () => {
+    const label = (tr: typeof t, change: string, from: string, to: string) =>
+      formatActivityLabel(tr, "SERVER_ROUTING_CHANGED", "alice", { ...server, change, from, to });
+    const tde = buildT(de);
+    expect(label(t, "routed", "25570", "lobby")).toBe("alice made server mc-1 reachable by the name lobby");
+    expect(label(t, "renamed", "lobby", "hub")).toBe("alice renamed the address of server mc-1 from lobby to hub");
+    expect(label(t, "port", "hub", "25580")).toBe("alice switched server mc-1 back to its own port 25580");
+    expect(label(tde, "routed", "25570", "lobby")).toBe("alice hat Server mc-1 über den Namen lobby erreichbar gemacht");
+    expect(label(tde, "renamed", "lobby", "hub")).toBe("alice hat die Adresse von Server mc-1 von lobby in hub umbenannt");
+    expect(label(tde, "port", "hub", "25580")).toBe("alice hat Server mc-1 wieder auf seinen eigenen Port 25580 umgestellt");
+  });
+
+  it("says that a router restart failed", () => {
+    expect(formatActivityLabel(t, "ROUTER_RESTARTED", "alice", { host: "berlin", result: "failed", error: "x" })).toBe(
+      "alice tried to restart the router of berlin: the restart failed",
+    );
+    expect(formatActivityLabel(buildT(de), "ROUTER_RESTARTED", "alice", { host: "local", result: "failed" })).toBe(
+      "alice wollte den Router von Diese Maschine neu starten: Der Neustart ist fehlgeschlagen",
+    );
+    expect(formatActivityLabel(t, "ROUTER_RESTARTED", "alice", { host: "berlin" })).toBe("alice restarted the router of berlin");
+  });
+});

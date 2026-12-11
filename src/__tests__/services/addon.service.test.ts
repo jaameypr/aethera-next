@@ -287,3 +287,54 @@ async function exists(file: string): Promise<boolean> {
     () => false,
   );
 }
+
+describe("the PROXY mod routing keeps", () => {
+  const route = { name: "play", proxy: "fabric", modVersion: "abc", modFile: "proxy-protocol-support-1.1.0.jar" };
+
+  async function routed() {
+    const server = await seedServer({
+      "mods/proxy-protocol-support-1.1.0.jar": "kept",
+      "mods/other.jar": "other",
+    });
+    await ServerModel.updateOne({ _id: server.id }, { $set: { route } });
+    return server;
+  }
+
+  it("is marked in the list, another mod is not", async () => {
+    const server = await routed();
+
+    const mods = await svc.listMods(server.id);
+
+    expect(mods.find((m) => m.filename === route.modFile)?.keptByRouting).toBe(true);
+    expect(mods.find((m) => m.filename === "other.jar")?.keptByRouting).toBeUndefined();
+  });
+
+  it("is refused to be deleted or excluded (409)", async () => {
+    const server = await routed();
+
+    await expect(svc.deleteMod(server.id, route.modFile)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "KEPT_BY_ROUTING",
+    });
+    await expect(svc.excludeMod(server.id, route.modFile)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await server.exists(`mods/${route.modFile}`)).toBe(true);
+  });
+
+  it("lets another mod be deleted", async () => {
+    const server = await routed();
+
+    await svc.deleteMod(server.id, "other.jar");
+
+    expect(await server.exists("mods/other.jar")).toBe(false);
+  });
+
+  it("marks nothing when routing set up no mod", async () => {
+    const server = await seedServer({ "mods/proxy-protocol-support-1.1.0.jar": "x" });
+    await ServerModel.updateOne({ _id: server.id }, { $set: { route: { name: "play", proxy: "paper", modFile: route.modFile } } });
+
+    const mods = await svc.listMods(server.id);
+
+    expect(mods[0].keptByRouting).toBeUndefined();
+    await svc.deleteMod(server.id, route.modFile);
+  });
+});

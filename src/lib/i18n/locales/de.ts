@@ -502,6 +502,7 @@ export const de = {
           BACKUP_NOT_ON_HOST: "Das Backup ist nicht mehr auf diesem Host.",
           BACKUP_OUTSIDE: "Seine Datei liegt nicht im Backup-Ordner.",
           BACKUP_CHANGED: "Das Backup hat sich beim Kopieren geändert.",
+          ROUTED_SERVER_MOVE: "Stelle diesen Server auf einen eigenen Port um, bevor du ihn umziehst.",
         },
       },
     },
@@ -908,6 +909,16 @@ export const de = {
     },
   },
   servers: {
+    routing: {
+      errors: {
+        ROUTING_OFF: "Dieser Host hat keine Spieler-Domain, deshalb sind Server auf ihm nicht über einen Namen erreichbar.",
+        ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen. Er beginnt und endet nicht mit einem Bindestrich, und sein drittes und viertes Zeichen sind nicht beide Bindestriche.",
+        ROUTE_NAME_TAKEN: "Ein anderer Server dieses Hosts hat diesen Namen.",
+        ROUTES_FULL: "Dieser Host erreicht bereits die höchste Zahl an Servern über einen Namen (1000).",
+        ROUTE_CONTAINER_NAME: "Der Projektschlüssel und der Bezeichner dieses Servers sind zu lang, um über einen Namen erreicht zu werden.",
+        SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
+      },
+    },
     hosts: {
       title: "Host",
       pickHint: "Wo der Server läuft: auf der Maschine dieses Panels oder auf einem Node, der für dieses Projekt offen ist.",
@@ -1085,6 +1096,7 @@ export const de = {
         EMPTY_RUNNING: "Dieser Host wird bereits geleert.",
         EMPTY_UNCONFIRMED:
           "Ein früherer Lauf dieses Hosts wartet auf seine Bestätigung. Bestätige ihn zuerst unter der Zeile des Hosts.",
+        ROUTED_SERVER_MOVE: "Stelle diesen Server auf einen eigenen Port um, bevor du ihn umziehst.",
       },
     },
     tabs: {
@@ -1955,6 +1967,12 @@ export const de = {
       SERVER_MOVE_MARKED_AGAIN:
         "{actor} hat den Ordner des Servers {server} auf {host} wieder für seinen Umzug markiert, die Rückkehr ging weiter",
       HOST_EMPTIED: "{actor} hat {from} nach {to} geleert: umgezogen {moved}, fehlgeschlagen {failed}, übersprungen {skipped}",
+      ROUTING_CHANGED: "{actor} hat die Spieler-Domain der Maschine des Panels geändert",
+      ROUTER_RESTARTED: "{actor} hat den Router von {host} neu gestartet",
+      ROUTER_RESTARTED_FAILED: "{actor} wollte den Router von {host} neu starten: Der Neustart ist fehlgeschlagen",
+      SERVER_ROUTING_CHANGED: "{actor} hat Server {server} über den Namen {to} erreichbar gemacht",
+      SERVER_ROUTING_CHANGED_RENAMED: "{actor} hat die Adresse von Server {server} von {from} in {to} umbenannt",
+      SERVER_ROUTING_CHANGED_PORT: "{actor} hat Server {server} wieder auf seinen eigenen Port {to} umgestellt",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
@@ -2046,6 +2064,9 @@ export const de = {
         SERVER_MOVE_SOURCE_DELETED: "Umzugskopie gelöscht",
         SERVER_MOVE_MARKED_AGAIN: "Umzugsordner wieder markiert",
         HOST_EMPTIED: "Host geleert",
+        ROUTING_CHANGED: "Spieler-Domain geändert",
+        ROUTER_RESTARTED: "Router neu gestartet",
+        SERVER_ROUTING_CHANGED: "Adresse geändert",
       },
       nodesLog: "Nodes",
     },

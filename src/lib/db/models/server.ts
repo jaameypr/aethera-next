@@ -109,6 +109,34 @@ export interface IServerMoveMark {
   since: Date;
   /** The game port it gets there, when not its own (taken on that host). */
   port?: number;
+  /** The route name it gets there, when not its own (taken on that host). */
+  routeName?: string;
+}
+
+/** The kind of proxy-protocol a server's software takes (see the host's proxy-setup). */
+export type ProxyKind = "paper" | "fabric" | "neoforge";
+
+/**
+ * A server reached by hostname through its host's router: the name in front
+ * of the host's players' domain, and how the server is made ready for it.
+ */
+export interface IServerRoute {
+  name: string;
+  /**
+   * The PROXY kind the next container is made with, settled before each
+   * start (proxy.ts prepareRoute) and stored then, before the deploy: what
+   * the server is to run with, not what it runs with. "none": it takes no
+   * PROXY header (see `why`). What a running server has is this kind while
+   * its status is "running" (or its container's `aethera.route.proxy` label).
+   */
+  proxy?: ProxyKind | "none";
+  /** Why the proxy-protocol could not be set up. */
+  why?: "loader" | "version" | "no-mod" | "modrinth-away";
+  modVersion?: string;
+  /** The jar's file name from Modrinth, for the add-on mark. */
+  modFile?: string;
+  /** "<loader>@<version>" the lookup for the add-on was for. */
+  modFor?: string;
 }
 
 export interface IServer extends Document {
@@ -218,6 +246,19 @@ export interface IServer extends Document {
    * meanwhile, and its ports and folder name count on `to` as well.
    */
   move?: IServerMoveMark | null;
+  /** Reached by hostname through its host's router; none: by its own port. */
+  route?: IServerRoute | null;
+  /** `<host>:<route name>`, unique: no two servers of a host have one name. */
+  routeKey?: string;
+  /**
+   * The PROXY kind the host may have set up in the server's folder, to be
+   * turned off when the server leaves it (sent as the deploy's `proxyOff`).
+   * Written before the deploy that sets it up, so a start that fails or is
+   * cancelled is counted too; cleared only after a deploy that turned it off
+   * succeeded. Not proof that it is set up: a page shows the server's PROXY
+   * state from `route.proxy` of a running server.
+   */
+  proxySetUp?: ProxyKind;
   access: IServerAccess[];
   createdAt: Date;
   updatedAt: Date;
@@ -363,11 +404,28 @@ const ServerSchema = new Schema<IServer>(
           to: { type: String, required: true },
           since: { type: Date, required: true },
           port: { type: Number },
+          routeName: { type: String },
         },
         { _id: false },
       ),
       default: undefined,
     },
+    route: {
+      type: new Schema(
+        {
+          name: { type: String, required: true },
+          proxy: { type: String, enum: ["paper", "fabric", "neoforge", "none"] },
+          why: { type: String, enum: ["loader", "version", "no-mod", "modrinth-away"] },
+          modVersion: { type: String },
+          modFile: { type: String },
+          modFor: { type: String },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    routeKey: { type: String },
+    proxySetUp: { type: String, enum: ["paper", "fabric", "neoforge"] },
     access: [ServerAccessSchema],
   },
   { timestamps: true },
@@ -380,6 +438,12 @@ ServerSchema.index({ projectKey: 1, identifier: 1 }, { unique: true });
 ServerSchema.index(
   { folderKey: 1 },
   { unique: true, partialFilterExpression: { folderKey: { $exists: true } } },
+);
+
+// One route name per host, like the folder name.
+ServerSchema.index(
+  { routeKey: 1 },
+  { unique: true, partialFilterExpression: { routeKey: { $exists: true } } },
 );
 
 export const ServerModel: Model<IServer> =

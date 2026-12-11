@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
@@ -321,5 +321,93 @@ describe("auto-update — backup failure", () => {
     expect(after!.containerStatus).toBe("pre-update backup failed");
     expect(after!.resolvedMinecraftVersion).toBe("1.21.3");
     expect(mockDeploy).not.toHaveBeenCalled();
+  });
+});
+
+describe("a version update of a server reached by name", () => {
+  // Modrinth's answer for the PROXY mod, per Minecraft version asked for.
+  const lookups: string[] = [];
+  beforeEach(async () => {
+    lookups.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const version = JSON.parse(new URL(url).searchParams.get("game_versions") ?? "[]")[0] as string;
+        lookups.push(version);
+        const id = version === "1.21.4" ? "NewVer04" : "OldVer03";
+        const body = [
+          {
+            id,
+            project_id: "mfONdVnp",
+            version_type: "release",
+            files: [{ primary: true, filename: `proxy-protocol-support-${version}.jar` }],
+          },
+        ];
+        return new Response(JSON.stringify(body), { status: 200 });
+      }),
+    );
+    const { BackupModel } = await import("@/lib/db/models/backup");
+    mockCreateBackup.mockImplementation(async (serverId: string) => {
+      const b = await BackupModel.create({
+        serverId, name: "pre-update", filename: "f.tar.gz", path: "/p/f.tar.gz",
+        size: 1, components: ["world"], status: "completed", strategy: "sync",
+        createdBy: ACTOR,
+      });
+      return b.toObject();
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const routedFabric = () =>
+    makeLatestServer({
+      serverType: "fabric",
+      resolvedMinecraftVersion: "1.21.3",
+      route: {
+        name: "play",
+        proxy: "fabric",
+        modVersion: "OldVer03",
+        modFile: "proxy-protocol-support-1.21.3.jar",
+        modFor: "fabric@1.21.3",
+      },
+      routeKey: "local:play",
+      proxySetUp: "fabric",
+    });
+
+  it("looks the PROXY mod up again for the new version, and keeps the kind it set up", async () => {
+    const s = await routedFabric();
+
+    await svc.beginStartServer(String(s._id), ACTOR, { versionAction: "update" });
+    await vi.waitFor(async () => {
+      expect((await ServerModel.findById(s._id))!.status).toBe("running");
+    });
+
+    expect(lookups).toEqual(["1.21.4"]);
+    const after = (await ServerModel.findById(s._id).lean())!;
+    expect(after.resolvedMinecraftVersion).toBe("1.21.4");
+    expect(after.route).toMatchObject({
+      proxy: "fabric",
+      modVersion: "NewVer04",
+      modFile: "proxy-protocol-support-1.21.4.jar",
+      modFor: "fabric@1.21.4",
+    });
+    expect(after.proxySetUp).toBe("fabric");
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+  });
+
+  it("is refused on a host whose runner is too old to route, before anything is deployed", async () => {
+    const sync = await import("@/lib/routing/routes-sync");
+    vi.spyOn(sync, "hostRouting").mockResolvedValue("needs-update");
+    const s = await routedFabric();
+
+    await svc.beginStartServer(String(s._id), ACTOR, { versionAction: "update" });
+    await vi.waitFor(async () => {
+      expect((await ServerModel.findById(s._id))!.status).toBe("error");
+    });
+
+    expect(mockDeploy).not.toHaveBeenCalled();
+    expect(lookups).toEqual([]);
   });
 });

@@ -27,6 +27,7 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "SERVER_MOVED",
       "SERVER_MOVE_SOURCE_DELETED",
       "SERVER_MOVE_MARKED_AGAIN",
+      "SERVER_ROUTING_CHANGED",
     ],
   },
   {
@@ -58,6 +59,8 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "NODE_UPDATED",
       "NODE_REMOVED",
       "HOST_EMPTIED",
+      "ROUTING_CHANGED",
+      "ROUTER_RESTARTED",
       "PANEL_MOVE_PREPARED",
       "PANEL_MAINTENANCE_ENDED",
     ],

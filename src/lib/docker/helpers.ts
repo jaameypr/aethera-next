@@ -6,6 +6,8 @@ import { CONTAINER_PREFIX_MC } from "@/host/container-spec";
 import { CONFIG_LABEL, fingerprintConfig } from "./config-fingerprint";
 import { STOP_TIMEOUT_SECONDS } from "./lifecycle-ops";
 import { getDockerType } from "@/lib/config/server-types";
+import { routingEnv } from "@/lib/routing/proxy";
+import type { ProxyKind } from "../db/models/server";
 
 /**
  * Deterministic container name from a server document.
@@ -147,10 +149,12 @@ export function serverEnvFromDoc(server: IServer): Record<string, string> {
 export function deployConfigFromDoc(
   server: IServer,
   dataDir: string,
-): ContainerConfig {
-  const ports: ContainerConfig["ports"] = [
-    { container: server.port, host: server.port, protocol: "tcp" as const },
-  ];
+): ContainerConfig & { routing?: { proxy: ProxyKind | "none" }; proxyOff?: ProxyKind } {
+  // A routed server is reached through its host's router: it publishes no game port.
+  const routed = !!server.route;
+  const ports: ContainerConfig["ports"] = routed
+    ? []
+    : [{ container: server.port, host: server.port, protocol: "tcp" as const }];
 
   if (server.rconPort) {
     ports.push({
@@ -160,7 +164,7 @@ export function deployConfigFromDoc(
     });
   }
 
-  const config: ContainerConfig = {
+  const config: ContainerConfig & { routing?: { proxy: ProxyKind | "none" }; proxyOff?: ProxyKind } = {
     preset: "minecraft",
     name: containerName(server),
     image: server.image,
@@ -168,7 +172,7 @@ export function deployConfigFromDoc(
     tag: (server.image === "itzg/minecraft-server" && server.javaVersion)
       ? `java${server.javaVersion}`
       : server.tag,
-    env: serverEnvFromDoc(server),
+    env: routed ? routingEnv(server, serverEnvFromDoc(server)) : serverEnvFromDoc(server),
     ports,
     mounts: [
       {
@@ -193,7 +197,14 @@ export function deployConfigFromDoc(
     interactive: true,
   };
 
+  // Part of what the container is made of, so before the stamp.
+  if (server.route) config.routing = { proxy: server.route.proxy ?? "none" };
+
   // Stamped last, so it covers everything above.
   config.labels = { ...config.labels, [CONFIG_LABEL]: fingerprintConfig(config) };
+
+  // What is to be turned off first is no part of the container: after the stamp.
+  const kindNow = server.route?.proxy && server.route.proxy !== "none" ? server.route.proxy : undefined;
+  if (server.proxySetUp && server.proxySetUp !== kindNow) config.proxyOff = server.proxySetUp;
   return config;
 }
