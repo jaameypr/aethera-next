@@ -487,7 +487,15 @@ describe.skipIf(!ENABLED)("hostname routing on node1: two projects' servers thro
       expect(address).toBe(clientAddress);
       expect(address).not.toBe(router().NetworkSettings.Networks["aethera-route-p4"].IPAddress);
       // Paper filled in the rest of its file, and kept the switch.
-      expect(inNode1(`grep -A1 '^proxies:' ${DATA}/p4-paper/config/paper-global.yml`)).toContain("proxy-protocol: true");
+      // The proxies block alone: Paper puts bungee-cord before proxy-protocol.
+      const proxies = inNode1(
+        `awk '/^proxies:/{p=1;next} /^[^ #]/{p=0} p' ${DATA}/p4-paper/config/paper-global.yml`,
+      );
+      expect(proxies.split("\n")).toContain("  proxy-protocol: true");
+      // Paper owns its config folder, so it could write the rest of it.
+      expect(inNode1(`stat -c '%u:%g' ${DATA}/p4-paper/config ${DATA}/p4-paper/config/paper-global.yml`)).toBe(
+        "1000:1000\n1000:1000",
+      );
     },
     25 * 60_000,
   );
