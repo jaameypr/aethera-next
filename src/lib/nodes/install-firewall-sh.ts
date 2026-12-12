@@ -5,6 +5,9 @@ import { FIREWALL_DIR, FIREWALL_SSH_PORTS_MAX, PORTS_FILE } from "@/host/rules/f
  * TEMPLATE: a backslash and a dollar sign before a brace are escaped.
  */
 
+/** Seconds after --firewall until the rollback turns it off again, unless confirmed. */
+const ROLLBACK_SECONDS = 120;
+
 /**
  * The firewall's part of the install script, put in before its main(): the
  * system paths the firewall touches, each in one constant; the checks
@@ -64,6 +67,17 @@ firewall_check_machine() {
   [ -n "$SSH_PORTS" ] || fail "sshd -T does not say SSH's port: --firewall turns nothing on."
   [ "$fw_count" -le "$SSH_PORTS_MAX" ] ||
     fail "SSH listens on more than $SSH_PORTS_MAX ports. --firewall keeps at most $SSH_PORTS_MAX SSH ports open."
+
+  # An owner's deny or reject for an SSH port, for everyone, would shut SSH
+  # out once ufw is on; an allow or a limit is fine.
+  if command -v ufw >/dev/null 2>&1; then
+    fw_owners=$(LC_ALL=C LANGUAGE=C ufw show added 2>/dev/null) || fw_owners=
+    for fw_port in $SSH_PORTS; do
+      fw_rule=$(printf '%s\\n' "$fw_owners" | grep -E "^ufw (deny|reject)( in)?( log| log-all)? ($fw_port|$fw_port/tcp)( |\\$)" | head -n 1)
+      [ -z "$fw_rule" ] ||
+        fail "ufw has a rule of yours that would shut SSH out: $fw_rule. Remove it first, then run --firewall again."
+    done
+  fi
   say "SSH listens on port(s) $SSH_PORTS: they stay open."
 }
 
@@ -240,7 +254,7 @@ AETHERA_FIREWALL_UNIT
   # a new SSH session, it turns the firewall off again after 2 minutes.
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl reset-failed aethera-firewall-rollback.timer aethera-firewall-rollback.service >/dev/null 2>&1 || true
-  fw_out=$(systemd-run --on-active=120 --unit=aethera-firewall-rollback "$SBIN_DIR/aethera-firewall" off --rollback 2>&1) || {
+  fw_out=$(systemd-run --on-active=${ROLLBACK_SECONDS} --unit=aethera-firewall-rollback "$SBIN_DIR/aethera-firewall" off --rollback 2>&1) || {
     printf '%s\\n' "$fw_out" >&2
     firewall_undo "$fw_failed"
   }
@@ -289,13 +303,19 @@ firewall_uninstall() {
 
 /**
  * aethera-firewall: root's sh in /usr/local/sbin, which --firewall writes
- * out. It turns the firewall off (and is what the rollback runs). The
- * installer's turning on tells what it writes in the state and the snapshot.
+ * out. It says what the firewall lets in, takes the confirmation from a new
+ * SSH session, and turns the firewall off (which is what the rollback runs).
+ * The installer's turning on tells what it writes in the state and the
+ * snapshot.
  */
 export const FIREWALL_COMMAND = `#!/bin/sh
 # aethera-firewall: Aethera's firewall on this node, put here by the node
 # installer's --firewall.
 #
+#   aethera-firewall status             what it lets in, and whether it waits
+#                                       for confirm
+#   aethera-firewall confirm            keep it on: run from a new SSH session
+#                                       within 2 minutes of --firewall
 #   aethera-firewall off [--rollback]   turn it off: the machine's firewall
 #                                       is as it was before --firewall
 set -eu
@@ -305,6 +325,9 @@ UNIT_DIR=/etc/systemd/system
 LIB_DIR=/usr/local/lib/aethera
 SBIN_DIR=/usr/local/sbin
 FW_STATE_DIR=/var/lib/aethera/firewall
+
+# Seconds from --firewall to the rollback, which confirm stops.
+ROLLBACK_SECONDS=${ROLLBACK_SECONDS}
 
 # ufw answers in English: its rules are looked for in what it prints.
 LC_ALL=C
@@ -319,8 +342,13 @@ fail() {
 }
 
 usage() {
-  printf '%s\\n' "Usage: aethera-firewall off [--rollback]" >&2
+  printf '%s\\n' "Usage: aethera-firewall status | confirm | off [--rollback]" >&2
   exit 2
+}
+
+# $1, the verb, is root's.
+root() {
+  [ "$(id -u)" = 0 ] || fail "aethera-firewall must run as root: sudo aethera-firewall $1"
 }
 
 # A value in one of the firewall's key=value files ($FW_STATE_DIR/$2), which
@@ -329,11 +357,95 @@ value() {
   sed -n "s/^$1=//p" "$FW_STATE_DIR/$2" 2>/dev/null | head -n 1
 }
 
+# Whether $1 is a whole number.
+digits() {
+  case "$1" in
+    "" | *[!0-9]*) return 1 ;;
+  esac
+}
+
+# What the firewall lets in, as the sync last applied it, and whether the
+# rollback still waits for confirm. It changes nothing.
+status() {
+  root status
+  if [ ! -f "$FW_STATE_DIR/state" ]; then
+    say "Aethera's firewall is not on here."
+    return 0
+  fi
+  if ufw status 2>/dev/null | grep -qx 'Status: active'; then
+    say "Aethera's firewall: on"
+  else
+    say "Aethera's firewall: off (ufw is inactive)"
+  fi
+  shown=0
+  "$LIB_DIR/firewall-sync" --data "$(value data_dir state)" --show || shown=$?
+  if systemctl is-active --quiet aethera-firewall-rollback.timer; then
+    say "Waiting for your confirmation: sudo aethera-firewall confirm, from a new SSH session."
+    # From when --firewall turned it on, which is just after it armed the
+    # rollback; systemd may run the rollback a little later.
+    enabled=$(value enabled_at state)
+    now=$(sed -n 's/^\\([0-9]*\\).*/\\1/p' /proc/uptime)
+    if digits "$enabled" && digits "$now"; then
+      left=$((enabled + ROLLBACK_SECONDS - now))
+      if [ "$left" -gt 0 ]; then
+        say "Without it, the firewall is turned off again in about $left s."
+      else
+        say "Without it, the firewall is turned off again any moment now."
+      fi
+    fi
+  fi
+  return "$shown"
+}
+
+# When the SSH session this runs in began, in whole seconds since boot: the
+# start of the nearest process above this one named sshd or sshd-session,
+# which is the session's own. Nothing without one. It reads the kernel's
+# process files only, never a variable its caller could set.
+session_start() {
+  pid=$$
+  hops=0
+  while [ "$hops" -lt 100 ]; do
+    name=$(sed -n 's/^Name:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null) || return 0
+    case "$name" in
+      sshd | sshd-session)
+        # Field 22 of stat, counted after the last ")" (the name's): its start
+        # in clock ticks since boot.
+        ticks=$(awk '{ sub(/.*\\) /, ""); print $20 }' "/proc/$pid/stat" 2>/dev/null) || return 0
+        hertz=$(getconf CLK_TCK) || return 0
+        digits "$ticks" && digits "$hertz" && [ "$hertz" -gt 0 ] || return 0
+        printf '%s\\n' "$((ticks / hertz))"
+        return 0
+        ;;
+    esac
+    pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null) || return 0
+    digits "$pid" && [ "$pid" -gt 0 ] || return 0
+    hops=$((hops + 1))
+  done
+}
+
+# Keeps the firewall on: stops the rollback. Only from an SSH session that
+# began after the firewall went on, which shows that SSH still gets through;
+# the session that ran --firewall began before.
+confirm() {
+  root confirm
+  systemctl is-active --quiet aethera-firewall-rollback.timer || fail "There is nothing to confirm."
+  enabled=$(value enabled_at state)
+  started=$(session_start)
+  digits "$enabled" && digits "$started" && [ "$started" -gt "$enabled" ] ||
+    fail "Run this from a NEW SSH session, opened after the firewall went on: that proves SSH still lets you in."
+  systemctl stop aethera-firewall-rollback.timer
+  # A rollback that began already turns the firewall off all the same.
+  if systemctl is-active --quiet aethera-firewall-rollback.service; then
+    fail "Too late: the firewall is being turned off again."
+  fi
+  say "Confirmed: the firewall stays on."
+}
+
 # Turns the firewall off and puts the machine's firewall back as it was before
 # --firewall. Each step is tried, also after one that failed: a step left out
 # could keep SSH shut. $1 is "rollback" when no confirmation came.
 off() {
-  [ "$(id -u)" = 0 ] || fail "aethera-firewall must run as root: sudo aethera-firewall off"
+  root off
   if [ ! -f "$FW_STATE_DIR/state" ] && [ ! -f "$UNIT_DIR/aethera-firewall.path" ] && [ ! -f "$UNIT_DIR/aethera-firewall.service" ]; then
     say "Aethera's firewall is not on here."
     return 0
@@ -415,6 +527,14 @@ off() {
 }
 
 case "\${1:-}" in
+  status)
+    [ "$#" = 1 ] || usage
+    status
+    ;;
+  confirm)
+    [ "$#" = 1 ] || usage
+    confirm
+    ;;
   off)
     shift
     case "$#:\${1:-}" in

@@ -1,0 +1,240 @@
+import { describe, it, expect } from "vitest";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-sh";
+import { CHANGES, FILES, FIREWALL_CHANGES, firewallKit, shell } from "./fixtures/firewall-kit";
+
+// aethera-firewall's status and confirm, run with the kit of
+// install-firewall.test.ts on a machine --firewall turned on; and the owner's
+// SSH rules that make --firewall refuse. confirm asks /proc which process an
+// SSH session's is: the test's is a copy of sh by the name of sshd, which
+// starts as the command is run.
+
+const WAITING = "Waiting for your confirmation: sudo aethera-firewall confirm, from a new SSH session.";
+const NEW_SESSION = "Run this from a NEW SSH session, opened after the firewall went on: that proves SSH still lets you in.";
+const USAGE = "Usage: aethera-firewall status | confirm | off [--rollback]";
+
+/** Seconds since boot, whole, as /proc/uptime says. */
+const uptime = () => Math.floor(Number(readFileSync("/proc/uptime", "utf-8").split(" ")[0]));
+
+/** Whether an sshd process is above this one: the tests run in an SSH session. */
+function inSsh() {
+  for (let pid = process.pid; pid > 0; ) {
+    const status = readFileSync(`/proc/${pid}/status`, "utf-8");
+    if (/^Name:\s*sshd(-session)?$/m.test(status)) return true;
+    pid = Number(status.match(/^PPid:\s*(\d+)$/m)?.[1] ?? 0);
+  }
+  return false;
+}
+
+describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
+  const fw = firewallKit();
+  const { ready, run, firewallCommand, node, sys, files, fwDir, rewrite, ufwStub, ufwState, inOrder } = fw;
+
+  /** Notes in the state that the firewall went on at that second since boot. */
+  const wentOn = (second: number | "") =>
+    writeFileSync(sys(FILES.state), readFileSync(sys(FILES.state), "utf-8").replace(/^enabled_at=.*$/m, `enabled_at=${second}`));
+  /** A machine --firewall turned on, its rollback armed; with `at`, it went on at that second since boot. */
+  function on(at?: number) {
+    ready();
+    const res = run(["--firewall"], node());
+    expect(res.status, res.out).toBe(0);
+    if (at !== undefined) wentOn(at);
+  }
+  const armed = () => existsSync(path.join(fw.dir, "armed"));
+  /** The changes to the firewall in calls. */
+  const changes = (calls: string) => calls.split("\n").filter((line) => FIREWALL_CHANGES.test(line));
+
+  // ── confirm ───────────────────────────────────────────────────────────────
+
+  it("confirm says there is nothing to confirm when no rollback is armed", () => {
+    on(uptime() - 100);
+    rmSync(path.join(fw.dir, "armed"));
+    const { status, out, calls } = firewallCommand(["confirm"], {}, "sshd");
+    expect(status).toBe(1);
+    expect(out).toBe("There is nothing to confirm.\n");
+    expect(calls).toMatch(/^systemctl is-active --quiet aethera-firewall-rollback\.timer$/m);
+    expect(changes(calls)).toEqual([]);
+
+    // The command is root's, armed or not.
+    writeFileSync(path.join(fw.dir, "armed"), "");
+    const user = firewallCommand(["confirm"], { STUB_UID: "1000" }, "sshd");
+    expect(user.status).toBe(1);
+    expect(user.out).toBe("aethera-firewall must run as root: sudo aethera-firewall confirm\n");
+    expect(user.calls).not.toMatch(/^systemctl /m);
+    expect(armed()).toBe(true);
+  });
+
+  it("confirm refuses a caller without an sshd process above it, and one whose SSH session is older than the firewall; the rollback stays armed", () => {
+    on(uptime() - 100);
+    const before = files();
+    const refused = (res: { status: number | null; out: string; calls: string }, what: string) => {
+      expect(res.status, what).toBe(1);
+      expect(res.out, what).toBe(`${NEW_SESSION}\n`);
+      expect(changes(res.calls), what).toEqual([]);
+      expect(armed(), what).toBe(true);
+    };
+    // No sshd above it: SSH's variables, which anyone can set, are not one.
+    // (Where the tests themselves run in an SSH session, there is one.)
+    const forged = { SSH_CONNECTION: "203.0.113.5 50022 10.0.0.2 22", SSH_CLIENT: "203.0.113.5 50022 22", SSH_TTY: "/dev/pts/3" };
+    if (!inSsh()) refused(firewallCommand(["confirm"], forged), "no sshd");
+    // A process started now, but no sshd's: a name is sshd or sshd-session, exactly.
+    for (const name of ["tmux", "sshd-agent", "xsshd"]) refused(firewallCommand(["confirm"], forged, name), name);
+    // An SSH session older than the firewall, as the one that ran --firewall.
+    on(uptime() + 1000);
+    for (const name of ["sshd", "sshd-session"]) refused(firewallCommand(["confirm"], {}, name), name);
+    // A firewall not on yet: --firewall has not noted when.
+    on();
+    wentOn("");
+    refused(firewallCommand(["confirm"], {}, "sshd"), "no enabled_at");
+    expect(Object.keys(files())).toEqual(Object.keys(before));
+  });
+
+  it("confirm takes a caller under an sshd process started after the firewall went on, and stops the rollback", () => {
+    on(uptime() - 100);
+    const ufw = ufwState();
+    for (const name of ["sshd", "sshd-session"]) {
+      writeFileSync(path.join(fw.dir, "armed"), "");
+      const { status, out, calls } = firewallCommand(["confirm"], {}, name);
+      expect(status, `${name}\n${out}`).toBe(0);
+      expect(out).toBe("Confirmed: the firewall stays on.\n");
+      inOrder(calls, ["systemctl is-active --quiet aethera-firewall-rollback.timer", "systemctl stop aethera-firewall-rollback.timer"]);
+      // That alone changes.
+      expect(changes(calls)).toEqual(["systemctl stop aethera-firewall-rollback.timer"]);
+      expect(armed()).toBe(false);
+      expect(ufwState()).toEqual(ufw);
+    }
+    expect(firewallCommand(["confirm"], {}, "sshd").out).toBe("There is nothing to confirm.\n");
+  });
+
+  it("confirm takes an SSH session started in a later second than the firewall went on, not in the same one", async () => {
+    on();
+    // enabled_at is the whole second it went on: a session in that second may have begun before.
+    const same = await fw.firewallCommandFrom("sshd", ["confirm"], (started) => wentOn(started));
+    expect(same.status, same.out).toBe(1);
+    expect(same.out).toBe(`${NEW_SESSION}\n`);
+    expect(armed()).toBe(true);
+    const later = await fw.firewallCommandFrom("sshd", ["confirm"], (started) => wentOn(started - 1));
+    expect(later.status, later.out).toBe(0);
+    expect(later.out).toBe("Confirmed: the firewall stays on.\n");
+    expect(armed()).toBe(false);
+  });
+
+  it("confirm says it is too late once the rollback runs", () => {
+    on(uptime() - 100);
+    writeFileSync(path.join(fw.dir, "rolling"), "");
+    const { status, out, calls } = firewallCommand(["confirm"], {}, "sshd");
+    expect(status).toBe(1);
+    expect(out).toBe("Too late: the firewall is being turned off again.\n");
+    inOrder(calls, ["systemctl stop aethera-firewall-rollback.timer", "systemctl is-active --quiet aethera-firewall-rollback.service"]);
+  });
+
+  // ── status ────────────────────────────────────────────────────────────────
+
+  it("status says on or off, the open ports, the last change and the error, and that it waits while the rollback is armed", () => {
+    // The command alone: the firewall is not on.
+    writeFileSync(sys(FILES.command), rewrite(FIREWALL_COMMAND));
+    chmodSync(sys(FILES.command), 0o755);
+    const none = firewallCommand(["status"]);
+    expect(none.status, none.out).toBe(0);
+    expect(none.out).toBe("Aethera's firewall is not on here.\n");
+
+    // On 100 s ago: the rollback, 120 s after, comes in about 20 s.
+    const at = uptime() - 100;
+    on(at);
+    const appliedAt = JSON.parse(readFileSync(path.join(fwDir(), "status.json"), "utf-8")).appliedAt;
+    expect(appliedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    const before = files();
+    const status = firewallCommand(["status"]);
+    expect(status.status, status.out).toBe(0);
+    const shown = status.out.match(
+      new RegExp(
+        `^Aethera's firewall: on\nOpen for Aethera's servers: 25565/tcp\nSSH: 22/tcp\nLast change: ${appliedAt}\n` +
+          `${WAITING}\nWithout it, the firewall is turned off again in about (\\d+) s\\.\n$`,
+      ),
+    );
+    expect(shown, status.out).not.toBeNull();
+    expect(Number(shown?.[1])).toBeLessThanOrEqual(20);
+    expect(Number(shown?.[1])).toBeGreaterThanOrEqual(at + 120 - uptime());
+    // It changes nothing.
+    expect(changes(status.calls)).toEqual([]);
+    expect(status.calls).not.toMatch(CHANGES);
+    expect(files()).toEqual(before);
+
+    // Past its time, the rollback may still be about to run.
+    wentOn(uptime() - 200);
+    expect(firewallCommand(["status"]).out).toContain(`${WAITING}\nWithout it, the firewall is turned off again any moment now.\n`);
+
+    // Confirmed, ufw off, and the sync's last error.
+    rmSync(path.join(fw.dir, "armed"));
+    rmSync(path.join(fw.dir, "ufw-stub", "active"));
+    const written = JSON.parse(readFileSync(path.join(fwDir(), "status.json"), "utf-8"));
+    writeFileSync(path.join(fwDir(), "status.json"), JSON.stringify({ ...written, error: "ports.json is not a list of ports" }));
+    const off = firewallCommand(["status"]);
+    expect(off.status, off.out).toBe(0);
+    expect(off.out).toBe(
+      `Aethera's firewall: off (ufw is inactive)\nOpen for Aethera's servers: 25565/tcp\nSSH: 22/tcp\nLast change: ${appliedAt}\nError: ports.json is not a list of ports\n`,
+    );
+
+    // The command is root's.
+    const user = firewallCommand(["status"], { STUB_UID: "1000" });
+    expect(user.status).toBe(1);
+    expect(user.out).toBe("aethera-firewall must run as root: sudo aethera-firewall status\n");
+    expect(user.calls).not.toMatch(/^(ufw|systemctl) /m);
+  });
+
+  it("prints the usage and exits 2 for an unknown verb", () => {
+    on(uptime() - 100);
+    for (const args of [[], ["nonsense"], ["status", "now"], ["confirm", "--yes"], ["off", "--now"], ["off", "--rollback", "x"], ["--rollback"]]) {
+      const { status, out, calls } = firewallCommand(args, {}, "sshd");
+      expect(status, args.join(" ")).toBe(2);
+      expect(out, args.join(" ")).toBe(`${USAGE}\n`);
+      expect(calls, args.join(" ")).toBe("");
+    }
+    expect(armed()).toBe(true);
+  });
+
+  // ── The owner's rules that would shut SSH out ─────────────────────────────
+
+  it("refuses --firewall, before anything changes, while the owner has a deny or reject rule for an SSH port", () => {
+    ready();
+    const env = { ...node(), STUB_SSH_PORTS: "22 2222" };
+    for (const rule of ["ufw deny 22/tcp", "ufw reject 2222", "ufw deny log-all 22/tcp comment 'no ssh'", "ufw reject in 2222/tcp"]) {
+      const rules = `ufw allow 80/tcp\n${rule}\nufw allow 2222/tcp\n`;
+      ufwStub({ rules });
+      const before = files();
+      const { status, out, calls } = run(["--firewall"], env);
+      expect(status, rule).not.toBe(0);
+      expect(out, rule).toContain(`ufw has a rule of yours that would shut SSH out: ${rule}. Remove it first, then run --firewall again.`);
+      expect(calls, rule).not.toMatch(CHANGES);
+      expect(files(), rule).toEqual(before);
+      expect(ufwState().rules, rule).toBe(rules);
+    }
+
+    // In one command with --token too, before Docker or the runner.
+    ufwStub({ rules: "ufw deny 22/tcp\n" });
+    const install = run([...fw.good(), "--firewall"]);
+    expect(install.status).not.toBe(0);
+    expect(install.out).toContain("ufw has a rule of yours that would shut SSH out: ufw deny 22/tcp.");
+    expect(install.calls).not.toMatch(CHANGES);
+  });
+
+  it("turns on beside the owner's allow and limit rules for SSH, and a deny or reject for anything else", () => {
+    ready();
+    const rules = [
+      "ufw allow 22/tcp",
+      "ufw limit 2222/tcp",
+      "ufw deny 2223/tcp",
+      "ufw deny 220/tcp",
+      "ufw reject 22/udp",
+      "ufw deny out 22/tcp",
+      "ufw deny from 203.0.113.9 to any port 22",
+      "",
+    ].join("\n");
+    ufwStub({ rules });
+    const { status, out } = run(["--firewall"], { ...node(), STUB_SSH_PORTS: "22 2222" });
+    expect(status, out).toBe(0);
+    expect(out).toContain("The firewall is on.");
+    expect(ufwState().rules).toBe(rules);
+  });
+});
