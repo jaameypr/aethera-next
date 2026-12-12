@@ -4,15 +4,21 @@
  * command the panel shows once. POSIX sh, since it is piped into `sh`.
  */
 
-import { FIREWALL_FUNCTIONS } from "./install-firewall";
+import { FIREWALL_SYNC } from "./install-firewall";
+import { FIREWALL_COMMAND, FIREWALL_FUNCTIONS } from "./install-firewall-sh";
 
 const SAFE = /^[A-Za-z0-9.:/@_-]+$/;
+
+/** A script as the body of a heredoc: the line that ends the heredoc follows its last line. */
+const heredoc = (text: string) => text.replace(/\n$/, "");
 
 export function installScript({ panelUrl, runnerImage }: { panelUrl: string; runnerImage: string }): string {
   // Both stand in single quotes as they are: nothing in them may end the quote.
   if (!SAFE.test(panelUrl) || !SAFE.test(runnerImage)) throw new Error("Not a value for the install script");
-  // The firewall's part first, so that no value can stand in for its token.
+  // The firewall's parts first, so that no value can stand in for their tokens.
   return TEMPLATE.replace("__FIREWALL_FUNCTIONS__", () => FIREWALL_FUNCTIONS)
+    .replace("__FIREWALL_COMMAND__", () => heredoc(FIREWALL_COMMAND))
+    .replace("__FIREWALL_SYNC__", () => heredoc(FIREWALL_SYNC))
     .replace("__PANEL_URL__", panelUrl)
     .replace("__RUNNER_IMAGE__", runnerImage);
 }
@@ -47,10 +53,10 @@ const TEMPLATE = `#!/bin/sh
 #   --update            replace the runner with the panel's runner image; it keeps
 #                       its key, its settings and its networks, the servers keep
 #                       running (the panel does the same from Admin > Nodes)
-#   --uninstall         remove the runner, its key, the servers' containers, and
-#                       the hostname router with its networks (after the node was
-#                       removed in the panel); the servers' files and the backups
-#                       stay
+#   --uninstall         remove the runner, its key, the servers' containers, the
+#                       hostname router with its networks, and Aethera's firewall
+#                       (after the node was removed in the panel); the servers'
+#                       files and the backups stay
 #   --purge             with --uninstall: delete the data and the backup
 #                       directory too, with every server's files and backup
 #   --firewall          turn on Aethera's firewall (ufw; Debian and Ubuntu):
@@ -225,17 +231,20 @@ uninstall_runner() {
   if [ -z "$has_runner" ] && [ -z "$SERVERS" ] && ! docker volume inspect "$STATE_VOLUME" >/dev/null 2>&1; then
     [ -z "$PURGE" ] || fail "There is no runner on this machine to say which folders are its own: nothing is deleted."
     say "There is no runner on this machine."
+    firewall_uninstall ""
     return 0
   fi
   count=$(printf '%s' "$SERVERS" | wc -w | tr -d ' ')
+  with_firewall=
+  [ ! -f "$SBIN_DIR/aethera-firewall" ] || with_firewall=", Aethera's firewall"
   if [ -n "$PURGE" ]; then
     [ -n "$DATA" ] && [ -n "$BACKUP" ] ||
       fail "The runner does not say its data and backup directories: nothing is removed. Run --uninstall without --purge, and delete them by hand."
     check_dir "The data directory" "$DATA"
     check_dir "The backup directory" "$BACKUP"
-    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks, and DELETE $DATA and $BACKUP with every server's files and every backup in them?"
+    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks$with_firewall, and DELETE $DATA and $BACKUP with every server's files and every backup in them?"
   else
-    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks? The servers' files and the backups stay\${DATA:+ (in $DATA and $BACKUP)}."
+    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks$with_firewall? The servers' files and the backups stay\${DATA:+ (in $DATA and $BACKUP)}."
   fi
   set +e
   ask_yes "$question"
@@ -264,6 +273,7 @@ uninstall_runner() {
     $(docker network ls --filter label=aethera.type=router-net --format '{{.Name}}'); do
     docker network rm "$network" >/dev/null || fail "Could not remove the routing network $network"
   done
+  firewall_uninstall "$DATA"
   if docker volume inspect "$STATE_VOLUME" >/dev/null 2>&1; then
     docker volume rm "$STATE_VOLUME" >/dev/null || fail "Could not remove the runner's key: docker volume rm $STATE_VOLUME"
   fi
@@ -318,6 +328,11 @@ if [ -n "$FIREWALL" ]; then
 fi
 if [ "$MODE" != install ]; then
   [ -z "$INSTALL_OPTION" ] || fail "$INSTALL_OPTION is for installing a runner, not with --$MODE."
+  # Turning the firewall off asks nothing of Docker: it works when Docker does not.
+  if [ "$MODE" = firewall-off ]; then
+    firewall_off
+    return 0
+  fi
   command -v docker >/dev/null 2>&1 || fail "Docker is not installed: there is no runner on this machine."
   docker info >/dev/null 2>&1 || fail "Docker does not answer. Is it running? (systemctl start docker)"
   case "$MODE" in

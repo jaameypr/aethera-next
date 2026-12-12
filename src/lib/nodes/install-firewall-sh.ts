@@ -1,0 +1,428 @@
+import { FIREWALL_DIR, FIREWALL_SSH_PORTS_MAX, PORTS_FILE } from "@/host/rules/firewall";
+
+/**
+ * The sh parts of a node's firewall. Same escaping as the install script's
+ * TEMPLATE: a backslash and a dollar sign before a brace are escaped.
+ */
+
+/**
+ * The firewall's part of the install script, put in before its main(): the
+ * system paths the firewall touches, each in one constant; the checks
+ * --firewall runs before anything changes; turning the firewall on, which
+ * writes out firewall-sync and aethera-firewall (__FIREWALL_SYNC__ and
+ * __FIREWALL_COMMAND__, in quoted heredocs); and what --firewall-off and
+ * --uninstall do with it.
+ */
+export const FIREWALL_FUNCTIONS = `# ── The firewall (--firewall) ───────────────────────────────────────────────
+
+# Every path of the system the firewall touches is in one of these.
+UFW_DIR=/etc/ufw
+UFW_DEFAULTS=/etc/default/ufw
+UNIT_DIR=/etc/systemd/system
+LIB_DIR=/usr/local/lib/aethera
+SBIN_DIR=/usr/local/sbin
+FW_STATE_DIR=/var/lib/aethera/firewall
+SSHD_RUN_DIR=/run/sshd
+SSHD_FALLBACK=/usr/sbin/sshd
+
+# SSH ports the firewall keeps open at most, as many as its status names.
+SSH_PORTS_MAX=${FIREWALL_SSH_PORTS_MAX}
+
+# What --firewall needs of the machine, asked without Docker. SSH_PORTS gets
+# the ports SSH listens on, which stay open: those of sshd -T's port lines,
+# and the port of each of its listenaddress lines (a ListenAddress with a
+# port of its own listens on that port only).
+firewall_check_machine() {
+  systemctl show -p Version --value >/dev/null 2>&1 || fail "--firewall needs systemd."
+  command -v apt-get >/dev/null 2>&1 || fail "--firewall needs a system with apt (Debian, Ubuntu)."
+  if systemctl is-active --quiet firewalld; then
+    fail "firewalld is active. --firewall uses ufw and does not run beside another firewall."
+  fi
+  # Aethera's block takes what comes in on docker0 and br-* as Docker's own:
+  # with the default route through one of them, the outside would be too.
+  fw_bridge=$(ip route show default 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | grep -Ex 'docker0|br-.*' | head -n 1)
+  [ -z "$fw_bridge" ] ||
+    fail "This machine's default route leaves through $fw_bridge, a Docker bridge: --firewall cannot tell outside from inside."
+
+  fw_sshd=$(command -v sshd 2>/dev/null) || fw_sshd=$SSHD_FALLBACK
+  [ -x "$fw_sshd" ] || fail "No SSH server found. --firewall keeps SSH open and must know its port."
+  # Ubuntu's socket-activated SSH makes this folder only when a connection
+  # comes in, and sshd -T fails without it.
+  mkdir -p -m 0755 "$SSHD_RUN_DIR"
+  fw_config=$("$fw_sshd" -T) || fail "sshd -T does not say SSH's port: --firewall turns nothing on."
+  SSH_PORTS=
+  fw_count=0
+  for fw_port in $(printf '%s\\n' "$fw_config" | sed -n -e 's/^port \\([1-9][0-9]\\{0,4\\}\\)$/\\1/p' \\
+    -e 's/^listenaddress [^ ]*:\\([1-9][0-9]\\{0,4\\}\\)\\( .*\\)\\{0,1\\}$/\\1/p'); do
+    [ "$fw_port" -le 65535 ] || continue
+    case " $SSH_PORTS " in
+      *" $fw_port "*) continue ;;
+    esac
+    SSH_PORTS=\${SSH_PORTS:+$SSH_PORTS }$fw_port
+    fw_count=$((fw_count + 1))
+  done
+  [ -n "$SSH_PORTS" ] || fail "sshd -T does not say SSH's port: --firewall turns nothing on."
+  [ "$fw_count" -le "$SSH_PORTS_MAX" ] ||
+    fail "SSH listens on more than $SSH_PORTS_MAX ports. --firewall keeps at most $SSH_PORTS_MAX SSH ports open."
+  say "SSH listens on port(s) $SSH_PORTS: they stay open."
+}
+
+# What --firewall needs of Docker, once it answers: rules in iptables, and a
+# DOCKER-USER chain with nothing of the owner's, since every reload of ufw
+# with Aethera's block in it empties that chain.
+firewall_check_docker() {
+  # An older Docker has no FirewallBackend: it uses iptables.
+  fw_backend=$(docker info --format '{{json .FirewallBackend}}' 2>/dev/null) || fw_backend=
+  case "$fw_backend" in
+    "" | null | *'"Driver":"iptables"'*) ;;
+    *)
+      fw_driver=$(printf '%s' "$fw_backend" | sed -n 's/.*"Driver":"\\([^"]*\\)".*/\\1/p')
+      fail "Docker's firewall backend is \${fw_driver:-$fw_backend}. --firewall needs iptables."
+      ;;
+  esac
+  for fw_tool in iptables ip6tables; do
+    command -v "$fw_tool" >/dev/null 2>&1 || continue
+    fw_rules=$("$fw_tool" -S DOCKER-USER 2>/dev/null) || continue
+    if printf '%s\\n' "$fw_rules" | grep -v '^#' |
+      grep -Fvx -e '-N DOCKER-USER' -e '-A DOCKER-USER -j RETURN' -e '-A DOCKER-USER -j aethera-forward' -e '' >/dev/null; then
+      fail "DOCKER-USER holds rules of your own. --firewall would replace them: move them into $UFW_DIR/after.rules first."
+    fi
+  done
+}
+
+# The data directory of the runner on this machine, for --firewall alone.
+firewall_runner_data() {
+  docker inspect --type container "$RUNNER_NAME" >/dev/null 2>&1 ||
+    fail "There is no runner on this machine. Install it with the command the panel shows, adding --firewall."
+  DATA_DIR=$(runner_env AETHERA_DATA_DIR)
+  check_dir "The data directory" "$DATA_DIR"
+}
+
+# ── Turning it on and off ───────────────────────────────────────────────────
+
+# Writes what comes on stdin to the file $1 at once, with the mode $2.
+fw_put() {
+  cat > "$1.new" && chmod "$2" "$1.new" && mv -f "$1.new" "$1"
+}
+
+# A value in one of the firewall's key=value files ($FW_STATE_DIR/$2), which
+# are read, never sourced.
+fw_value() {
+  sed -n "s/^$1=//p" "$FW_STATE_DIR/$2" 2>/dev/null | head -n 1
+}
+
+# Whether ufw is active, asked in English.
+fw_ufw_active() {
+  LC_ALL=C LANGUAGE=C ufw status 2>/dev/null | grep -qx 'Status: active'
+}
+
+# The firewall's state, for aethera-firewall and the sync.
+fw_write_state() {
+  printf '%s\\n' "data_dir=$DATA_DIR" "panel_url=$PANEL_URL" "ssh_ports=$SSH_PORTS" \\
+    "ssh_rules_added=$fw_added" "enabled_at=$fw_enabled_at" | fw_put "$FW_STATE_DIR/state" 0600
+}
+
+# Turns off what firewall_on did so far, then fails with $1.
+firewall_undo() {
+  "$SBIN_DIR/aethera-firewall" off || true
+  fail "$1"
+}
+
+# Waits until the runner has written its list of ports. A runner older than
+# this installer never does, and nothing has changed when this gives up.
+firewall_wait_ports() {
+  fw_tries=0
+  until [ -f "$DATA_DIR/${FIREWALL_DIR}/${PORTS_FILE}" ]; do
+    if [ "$fw_tries" -ge 30 ]; then
+      fw_why="The runner has not written its list of ports in 30 s: it is older than this installer. Update it (--update), then run --firewall again."
+      [ "$MODE" != install ] || fw_why="The runner runs, but the firewall was not turned on: $fw_why"
+      fail "$fw_why"
+    fi
+    fw_tries=$((fw_tries + 1))
+    sleep 1
+  done
+}
+
+# Turns the firewall on, once every check has passed. SSH is allowed and the
+# rollback armed before ufw denies anything new; a step that fails turns off
+# what the ones before it did.
+firewall_on() {
+  firewall_wait_ports
+  # Root's files: none is more open than its own chmod makes it.
+  umask 077
+  fw_failed="The firewall was not turned on (see above)."
+
+  fw_installed=no
+  if ! command -v ufw >/dev/null 2>&1; then
+    say "Installing ufw..."
+    { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw; } >/dev/null &&
+      command -v ufw >/dev/null 2>&1 || fail "ufw could not be installed."
+    fw_installed=yes
+  fi
+
+  # The machine's firewall as it was before the first --firewall, which off
+  # puts back. Another --firewall keeps it.
+  mkdir -p "$FW_STATE_DIR" && chmod 0700 "$FW_STATE_DIR" || fail "$fw_failed"
+  if [ ! -f "$FW_STATE_DIR/before" ]; then
+    fw_active=no
+    if fw_ufw_active; then fw_active=yes; fi
+    # ufw's DEFAULT_INPUT_POLICY: DROP (also when it is not set), ACCEPT or REJECT.
+    case "$(sed -n 's/^DEFAULT_INPUT_POLICY="*\\([A-Z]*\\)"*$/\\1/p' "$UFW_DEFAULTS" 2>/dev/null | tail -n 1)" in
+      ACCEPT) fw_incoming=allow ;;
+      REJECT) fw_incoming=reject ;;
+      *) fw_incoming=deny ;;
+    esac
+    printf '%s\\n' "ufw_active=$fw_active" "default_incoming=$fw_incoming" "ufw_installed=$fw_installed" |
+      fw_put "$FW_STATE_DIR/before" 0600 || fail "$fw_failed"
+  fi
+
+  # The SSH rules a run before added stay noted, for off.
+  fw_added=$(fw_value ssh_rules_added state)
+  fw_enabled_at=
+  fw_write_state || fail "$fw_failed"
+
+  # The command first: from here on, its off undoes what was done.
+  mkdir -p "$SBIN_DIR" "$LIB_DIR" || fail "$fw_failed"
+  fw_put "$SBIN_DIR/aethera-firewall" 0755 <<'AETHERA_FIREWALL_COMMAND' || fail "$fw_failed"
+__FIREWALL_COMMAND__
+AETHERA_FIREWALL_COMMAND
+  fw_put "$LIB_DIR/firewall-sync" 0755 <<'AETHERA_FIREWALL_SYNC' || firewall_undo "$fw_failed"
+__FIREWALL_SYNC__
+AETHERA_FIREWALL_SYNC
+  fw_put "$UNIT_DIR/aethera-firewall.path" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
+[Unit]
+Description=Aethera firewall: follow the ports of Aethera's servers
+
+[Path]
+PathChanged=$DATA_DIR/${FIREWALL_DIR}/${PORTS_FILE}
+Unit=aethera-firewall.service
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_FIREWALL_UNIT
+  fw_put "$UNIT_DIR/aethera-firewall.service" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
+[Unit]
+Description=Aethera firewall: apply the ports of Aethera's servers
+After=ufw.service
+
+[Service]
+Type=oneshot
+ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR
+AETHERA_FIREWALL_UNIT
+  mkdir -p -m 0755 "$DATA_DIR/${FIREWALL_DIR}" || firewall_undo "$fw_failed"
+  { systemctl daemon-reload && systemctl enable --now aethera-firewall.path; } || firewall_undo "$fw_failed"
+
+  # SSH stays open: an allow rule for each of its ports, unless the owner has
+  # a rule for that port, which ufw would change. A port is noted before its
+  # rule is added; off deletes a rule only while it still has the comment.
+  fw_rules=$(LC_ALL=C LANGUAGE=C ufw show added) || firewall_undo "$fw_failed"
+  for fw_port in $SSH_PORTS; do
+    if printf '%s\\n' "$fw_rules" | grep -Fqx "ufw allow $fw_port/tcp comment 'aethera-ssh'"; then
+      fw_new=
+    elif printf '%s\\n' "$fw_rules" | grep -Eq "^ufw (allow|limit|deny|reject)( in)?( log| log-all)? $fw_port/tcp( |\\$)"; then
+      continue
+    else
+      fw_new=1
+    fi
+    case " $fw_added " in
+      *" $fw_port "*) ;;
+      *) fw_added=\${fw_added:+$fw_added }$fw_port ;;
+    esac
+    fw_write_state || firewall_undo "$fw_failed"
+    if [ -n "$fw_new" ]; then
+      ufw allow "$fw_port/tcp" comment aethera-ssh >/dev/null || firewall_undo "$fw_failed"
+    fi
+  done
+
+  "$LIB_DIR/firewall-sync" --data "$DATA_DIR" || firewall_undo "$fw_failed"
+
+  # The rollback, armed before ufw denies anything new: unless confirmed from
+  # a new SSH session, it turns the firewall off again after 2 minutes.
+  systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
+  systemctl reset-failed aethera-firewall-rollback.timer aethera-firewall-rollback.service >/dev/null 2>&1 || true
+  fw_out=$(systemd-run --on-active=120 --unit=aethera-firewall-rollback "$SBIN_DIR/aethera-firewall" off --rollback 2>&1) || {
+    printf '%s\\n' "$fw_out" >&2
+    firewall_undo "$fw_failed"
+  }
+
+  if [ "$(fw_value ufw_active before)" = yes ]; then
+    say "ufw was on already: its rules stay. Incoming connections are now denied unless a rule allows them."
+  fi
+  ufw default deny incoming >/dev/null || firewall_undo "$fw_failed"
+  if fw_ufw_active; then
+    ufw reload >/dev/null || firewall_undo "$fw_failed"
+  else
+    ufw --force enable >/dev/null || firewall_undo "$fw_failed"
+  fi
+
+  # Seconds since boot: confirm takes an SSH session started after it.
+  fw_enabled_at=$(sed -n 's/^\\([0-9]*\\).*/\\1/p' /proc/uptime)
+  fw_write_state || firewall_undo "$fw_failed"
+
+  say "The firewall is on. Open: SSH and the ports of Aethera's servers."
+  say "Open a NEW SSH session to this machine within 2 minutes and run: sudo aethera-firewall confirm"
+  say "Without it, the firewall is turned off again."
+}
+
+# --firewall-off: off, where --firewall put the firewall on. No Docker needed.
+firewall_off() {
+  if [ -f "$SBIN_DIR/aethera-firewall" ]; then
+    "$SBIN_DIR/aethera-firewall" off
+  else
+    say "Aethera's firewall is not on here."
+  fi
+}
+
+# --uninstall: the firewall off, and the runner's folder for it gone. The data
+# directory is the runner's ($1), or else the one in the firewall's state.
+firewall_uninstall() {
+  fw_data=$1
+  [ -n "$fw_data" ] || fw_data=$(fw_value data_dir state)
+  if [ -f "$SBIN_DIR/aethera-firewall" ]; then
+    "$SBIN_DIR/aethera-firewall" off
+  fi
+  if [ -n "$fw_data" ] && { [ -e "$fw_data/${FIREWALL_DIR}" ] || [ -L "$fw_data/${FIREWALL_DIR}" ]; }; then
+    check_dir "The data directory" "$fw_data"
+    rm -rf -- "$fw_data/${FIREWALL_DIR}"
+  fi
+}`;
+
+/**
+ * aethera-firewall: root's sh in /usr/local/sbin, which --firewall writes
+ * out. It turns the firewall off (and is what the rollback runs). The
+ * installer's turning on tells what it writes in the state and the snapshot.
+ */
+export const FIREWALL_COMMAND = `#!/bin/sh
+# aethera-firewall: Aethera's firewall on this node, put here by the node
+# installer's --firewall.
+#
+#   aethera-firewall off [--rollback]   turn it off: the machine's firewall
+#                                       is as it was before --firewall
+set -eu
+
+# Every path of the system it touches is in one of these.
+UNIT_DIR=/etc/systemd/system
+LIB_DIR=/usr/local/lib/aethera
+SBIN_DIR=/usr/local/sbin
+FW_STATE_DIR=/var/lib/aethera/firewall
+
+# ufw answers in English: its rules are looked for in what it prints.
+LC_ALL=C
+LANGUAGE=C
+export LC_ALL LANGUAGE
+umask 077
+
+say() { printf '%s\\n' "$*"; }
+fail() {
+  printf '%s\\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  printf '%s\\n' "Usage: aethera-firewall off [--rollback]" >&2
+  exit 2
+}
+
+# A value in one of the firewall's key=value files ($FW_STATE_DIR/$2), which
+# are read, never sourced.
+value() {
+  sed -n "s/^$1=//p" "$FW_STATE_DIR/$2" 2>/dev/null | head -n 1
+}
+
+# Turns the firewall off and puts the machine's firewall back as it was before
+# --firewall. Each step is tried, also after one that failed: a step left out
+# could keep SSH shut. $1 is "rollback" when no confirmation came.
+off() {
+  [ "$(id -u)" = 0 ] || fail "aethera-firewall must run as root: sudo aethera-firewall off"
+  if [ ! -f "$FW_STATE_DIR/state" ] && [ ! -f "$UNIT_DIR/aethera-firewall.path" ] && [ ! -f "$UNIT_DIR/aethera-firewall.service" ]; then
+    say "Aethera's firewall is not on here."
+    return 0
+  fi
+  data=$(value data_dir state)
+  panel=$(value panel_url state)
+  added=$(value ssh_rules_added state)
+  active=$(value ufw_active before)
+  incoming=$(value default_incoming before)
+  installed=$(value ufw_installed before)
+  failed=
+
+  systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
+  systemctl disable --now aethera-firewall.path >/dev/null 2>&1 || true
+  rm -f "$UNIT_DIR/aethera-firewall.path" "$UNIT_DIR/aethera-firewall.service" || failed=1
+  systemctl daemon-reload || failed=1
+
+  # The block out of ufw's after-files; the rollback says why in the status.
+  if [ -n "$data" ]; then
+    if [ "$1" = rollback ]; then
+      "$LIB_DIR/firewall-sync" --data "$data" --remove --reason "Not confirmed within 2 minutes: turned off again." || failed=1
+    else
+      "$LIB_DIR/firewall-sync" --data "$data" --remove || failed=1
+    fi
+  fi
+
+  if command -v ufw >/dev/null 2>&1; then
+    # Only the SSH rules --firewall added, and only while they still have its
+    # comment: an owner's rule for the same port stays.
+    rules=$(ufw show added 2>/dev/null) || rules=
+    for port in $added; do
+      case "$port" in
+        *[!0-9]*) continue ;;
+      esac
+      if printf '%s\\n' "$rules" | grep -Fqx "ufw allow $port/tcp comment 'aethera-ssh'"; then
+        ufw delete allow "$port/tcp" >/dev/null || failed=1
+      fi
+    done
+    case "$incoming" in
+      deny | allow | reject) ufw default "$incoming" incoming >/dev/null || failed=1 ;;
+    esac
+    if [ "$active" = no ]; then
+      ufw --force disable >/dev/null || failed=1
+    else
+      ufw reload >/dev/null || failed=1
+    fi
+  fi
+
+  # The block's chain, which ufw leaves in place when it reloads or stops.
+  for tool in iptables ip6tables; do
+    command -v "$tool" >/dev/null 2>&1 || continue
+    tries=0
+    while [ "$tries" -lt 100 ] && "$tool" -D DOCKER-USER -j aethera-forward >/dev/null 2>&1; do
+      tries=$((tries + 1))
+    done
+    "$tool" -F aethera-forward >/dev/null 2>&1 || true
+    "$tool" -X aethera-forward >/dev/null 2>&1 || true
+  done
+
+  if [ "$installed" = yes ]; then
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq ufw >/dev/null || failed=1
+  fi
+
+  # Its own files, this command last.
+  rm -f "$LIB_DIR/firewall-sync" || failed=1
+  rm -rf "$FW_STATE_DIR" || failed=1
+  rm -f "$SBIN_DIR/aethera-firewall" || failed=1
+
+  if [ "$1" = rollback ]; then
+    told="Aethera's firewall was turned off again: it was not confirmed from a new SSH session within 2 minutes. To try again: curl -fsSL $panel/api/nodes/install.sh | sudo sh -s -- --firewall"
+    say "$told"
+    if command -v wall >/dev/null 2>&1; then
+      printf '%s\\n' "$told" | wall >/dev/null 2>&1 || true
+    fi
+  elif [ -z "$failed" ]; then
+    say "Aethera's firewall is off. The machine's firewall is as it was before."
+  fi
+  [ -z "$failed" ] || fail "Aethera's firewall is off, but not every step went through (see above)."
+}
+
+case "\${1:-}" in
+  off)
+    shift
+    case "$#:\${1:-}" in
+      0:) off "" ;;
+      1:--rollback) off rollback ;;
+      *) usage ;;
+    esac
+    ;;
+  *) usage ;;
+esac
+`;

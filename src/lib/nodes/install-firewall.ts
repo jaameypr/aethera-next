@@ -11,6 +11,7 @@ import {
 /**
  * The parts of a node's firewall that the node installer puts on the machine
  * with --firewall. Each is the text of a script; the installer writes it out.
+ * The sh parts (the installer's own and aethera-firewall): install-firewall-sh.ts.
  */
 
 /**
@@ -623,94 +624,3 @@ def main(argv):
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 `;
-
-/**
- * The firewall's part of the install script, put in before its main(): the
- * system paths the firewall touches, each in one constant, and the checks
- * --firewall runs before anything changes. Same escaping as the script's
- * TEMPLATE: a backslash and a dollar sign before a brace are escaped.
- */
-export const FIREWALL_FUNCTIONS = `# ── The firewall (--firewall) ───────────────────────────────────────────────
-
-# Every path of the system the firewall touches is in one of these.
-UFW_DIR=/etc/ufw
-UFW_DEFAULTS=/etc/default/ufw
-UNIT_DIR=/etc/systemd/system
-LIB_DIR=/usr/local/lib/aethera
-SBIN_DIR=/usr/local/sbin
-FW_STATE_DIR=/var/lib/aethera/firewall
-SSHD_RUN_DIR=/run/sshd
-SSHD_FALLBACK=/usr/sbin/sshd
-
-# SSH ports the firewall keeps open at most, as many as its status names.
-SSH_PORTS_MAX=${FIREWALL_SSH_PORTS_MAX}
-
-# What --firewall needs of the machine, asked without Docker. SSH_PORTS gets
-# the ports SSH listens on, which stay open.
-firewall_check_machine() {
-  systemctl show -p Version --value >/dev/null 2>&1 || fail "--firewall needs systemd."
-  command -v apt-get >/dev/null 2>&1 || fail "--firewall needs a system with apt (Debian, Ubuntu)."
-  if systemctl is-active --quiet firewalld; then
-    fail "firewalld is active. --firewall uses ufw and does not run beside another firewall."
-  fi
-  # Aethera's block takes what comes in on docker0 and br-* as Docker's own:
-  # with the default route through one of them, the outside would be too.
-  fw_bridge=$(ip route show default 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | grep -Ex 'docker0|br-.*' | head -n 1)
-  [ -z "$fw_bridge" ] ||
-    fail "This machine's default route leaves through $fw_bridge, a Docker bridge: --firewall cannot tell outside from inside."
-
-  fw_sshd=$(command -v sshd 2>/dev/null) || fw_sshd=$SSHD_FALLBACK
-  [ -x "$fw_sshd" ] || fail "No SSH server found. --firewall keeps SSH open and must know its port."
-  # Ubuntu's socket-activated SSH makes this folder only when a connection
-  # comes in, and sshd -T fails without it.
-  mkdir -p -m 0755 "$SSHD_RUN_DIR"
-  fw_config=$("$fw_sshd" -T) || fail "sshd -T does not say SSH's port: --firewall turns nothing on."
-  SSH_PORTS=
-  fw_count=0
-  for fw_port in $(printf '%s\\n' "$fw_config" | sed -n 's/^port \\([1-9][0-9]\\{0,4\\}\\)$/\\1/p'); do
-    [ "$fw_port" -le 65535 ] || continue
-    case " $SSH_PORTS " in
-      *" $fw_port "*) continue ;;
-    esac
-    SSH_PORTS=\${SSH_PORTS:+$SSH_PORTS }$fw_port
-    fw_count=$((fw_count + 1))
-  done
-  [ -n "$SSH_PORTS" ] || fail "sshd -T does not say SSH's port: --firewall turns nothing on."
-  [ "$fw_count" -le "$SSH_PORTS_MAX" ] ||
-    fail "SSH listens on more than $SSH_PORTS_MAX ports. --firewall keeps at most $SSH_PORTS_MAX SSH ports open."
-  say "SSH listens on port(s) $SSH_PORTS: they stay open."
-}
-
-# What --firewall needs of Docker, once it answers: rules in iptables, and a
-# DOCKER-USER chain with nothing of the owner's, since every reload of ufw
-# with Aethera's block in it empties that chain.
-firewall_check_docker() {
-  # An older Docker has no FirewallBackend: it uses iptables.
-  fw_backend=$(docker info --format '{{json .FirewallBackend}}' 2>/dev/null) || fw_backend=
-  case "$fw_backend" in
-    "" | null | *'"Driver":"iptables"'*) ;;
-    *)
-      fw_driver=$(printf '%s' "$fw_backend" | sed -n 's/.*"Driver":"\\([^"]*\\)".*/\\1/p')
-      fail "Docker's firewall backend is \${fw_driver:-$fw_backend}. --firewall needs iptables."
-      ;;
-  esac
-  for fw_tool in iptables ip6tables; do
-    command -v "$fw_tool" >/dev/null 2>&1 || continue
-    fw_rules=$("$fw_tool" -S DOCKER-USER 2>/dev/null) || continue
-    if printf '%s\\n' "$fw_rules" | grep -v '^#' |
-      grep -Fvx -e '-N DOCKER-USER' -e '-A DOCKER-USER -j RETURN' -e '-A DOCKER-USER -j aethera-forward' -e '' >/dev/null; then
-      fail "DOCKER-USER holds rules of your own. --firewall would replace them: move them into $UFW_DIR/after.rules first."
-    fi
-  done
-}
-
-# The data directory of the runner on this machine, for --firewall alone.
-firewall_runner_data() {
-  docker inspect --type container "$RUNNER_NAME" >/dev/null 2>&1 ||
-    fail "There is no runner on this machine. Install it with the command the panel shows, adding --firewall."
-  DATA_DIR=$(runner_env AETHERA_DATA_DIR)
-  check_dir "The data directory" "$DATA_DIR"
-}
-
-# Turns the firewall on, once every check has passed.
-firewall_on() { :; }`;

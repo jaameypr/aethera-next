@@ -4,7 +4,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import os from "node:os";
 import path from "node:path";
 import { installScript } from "@/lib/nodes/install-script";
-import { FIREWALL_FUNCTIONS, FIREWALL_SYNC } from "@/lib/nodes/install-firewall";
+import { FIREWALL_SYNC } from "@/lib/nodes/install-firewall";
+import { FIREWALL_COMMAND, FIREWALL_FUNCTIONS } from "@/lib/nodes/install-firewall-sh";
 
 // The install script, run by `sh` with uname, id and docker stood in for:
 // what it refuses, and what it asks Docker to do. The real thing on a fresh
@@ -27,6 +28,12 @@ const SYSTEM_PATHS: [string, string][] = [
   ["SSHD_FALLBACK", "/usr/sbin/sshd"],
 ];
 
+/** The scripts the installer writes out through quoted heredocs, by the line that ends each. */
+const HEREDOCS: [string, string][] = [
+  ["AETHERA_FIREWALL_SYNC", FIREWALL_SYNC],
+  ["AETHERA_FIREWALL_COMMAND", FIREWALL_COMMAND],
+];
+
 describe("the install script's values", () => {
   it("takes no value that could end its quotes", () => {
     expect(() => installScript({ panelUrl: "https://x.example.com/'; rm -rf /", runnerImage: IMAGE })).toThrow();
@@ -43,12 +50,29 @@ describe("the install script's values", () => {
     expect(header).not.toContain("It changes no firewall rule.");
   });
 
+  it("writes the sync and the command through quoted heredocs, each as it is", () => {
+    for (const [end, text] of HEREDOCS) {
+      // No line of the script ends its heredoc early.
+      expect(text.split("\n"), end).not.toContain(end);
+      const start = script.indexOf(`<<'${end}'`);
+      expect(start, end).toBeGreaterThan(-1);
+      expect(script.indexOf(`<<'${end}'`, start + 1), end).toBe(-1);
+      const from = script.indexOf("\n", start) + 1;
+      expect(script.slice(from, script.indexOf(`\n${end}\n`, from) + 1), end).toBe(text);
+    }
+  });
+
   it("each system path appears once in each script, in its constant", () => {
     const count = (text: string, part: string) => text.split(part).length - 1;
-    // The installer: each of them, as NAME=path.
+    // The installer, less the scripts it writes out: each of them, as NAME=path.
+    const installer = HEREDOCS.reduce(
+      (text, [end]) => text.replace(new RegExp(`(<<'${end}'[^\\n]*\\n)[\\s\\S]*?\\n(${end}\\n)`), "$1$2"),
+      script,
+    );
+    expect(installer.length).toBe(script.length - FIREWALL_SYNC.length - FIREWALL_COMMAND.length);
     for (const [name, at] of SYSTEM_PATHS) {
-      expect(count(script, at), at).toBe(1);
-      expect(script).toContain(`\n${name}=${at}\n`);
+      expect(count(installer, at), at).toBe(1);
+      expect(installer).toContain(`\n${name}=${at}\n`);
     }
     // The sync: the three it uses, as NAME = "path".
     expect(SYSTEM_PATHS.filter(([, at]) => FIREWALL_SYNC.includes(at)).map(([name]) => name)).toEqual([
@@ -60,15 +84,29 @@ describe("the install script's values", () => {
       expect(count(FIREWALL_SYNC, at), at).toBe(1);
       expect(FIREWALL_SYNC).toContain(`\n${name} = "${at}"\n`);
     }
-    // The firewall's part of the installer names no other path of the
-    // system: what it says or runs is built from the constants (/dev/null
-    // and /proc aside).
-    const rest = FIREWALL_FUNCTIONS.split("\n")
-      .filter((line) => !/^[A-Z_]+=\//.test(line))
-      .join("\n")
-      .replaceAll("/dev/null", "")
-      .replace(/\/proc\/[\w./-]*/g, "");
-    expect(rest).not.toMatch(/(^|[\s"'=(])\/[a-z]/m);
+    // The command: the four it uses, as NAME=path.
+    expect(SYSTEM_PATHS.filter(([, at]) => FIREWALL_COMMAND.includes(at)).map(([name]) => name)).toEqual([
+      "UNIT_DIR",
+      "LIB_DIR",
+      "SBIN_DIR",
+      "FW_STATE_DIR",
+    ]);
+    for (const [name, at] of SYSTEM_PATHS.filter(([, p]) => FIREWALL_COMMAND.includes(p))) {
+      expect(count(FIREWALL_COMMAND, at), at).toBe(1);
+      expect(FIREWALL_COMMAND).toContain(`\n${name}=${at}\n`);
+    }
+    // The firewall's part of the installer and the command name no other path
+    // of the system: what they say or run is built from the constants
+    // (/dev/null, /proc and the command's #!/bin/sh aside).
+    for (const text of [FIREWALL_FUNCTIONS, FIREWALL_COMMAND.replace(/^#!\/bin\/sh\n/, "")]) {
+      const rest = text
+        .split("\n")
+        .filter((line) => !/^[A-Z_]+=\//.test(line))
+        .join("\n")
+        .replaceAll("/dev/null", "")
+        .replace(/\/proc\/[\w./-]*/g, "");
+      expect(rest).not.toMatch(/(^|[\s"'=(])\/[a-z]/m);
+    }
   });
 
   // Read, not run, so it holds on every system; the run below is Linux only.
