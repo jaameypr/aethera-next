@@ -4,8 +4,9 @@
  * command the panel shows once. POSIX sh, since it is piped into `sh`.
  */
 
-import { FIREWALL_SYNC } from "./install-firewall";
-import { FIREWALL_COMMAND, FIREWALL_FUNCTIONS } from "./install-firewall-sh";
+import { FIREWALL_SYNC } from "./firewall-sync";
+import { FIREWALL_COMMAND } from "./install-firewall-command";
+import { FIREWALL_FUNCTIONS } from "./install-firewall-sh";
 
 const SAFE = /^[A-Za-z0-9.:/@_-]+$/;
 

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-sh";
+import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-command";
 import { CHANGES, FILES, FIREWALL_CHANGES, IPV6, OUTSIDE, PENDING, firewallKit, shell } from "./fixtures/firewall-kit";
 
 // aethera-firewall's status and confirm, run with the kit of

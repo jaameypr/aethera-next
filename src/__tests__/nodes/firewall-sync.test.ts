@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FIREWALL_SYNC } from "@/lib/nodes/install-firewall";
+import { FIREWALL_SYNC } from "@/lib/nodes/firewall-sync";
 import {
   FIREWALL_DIR,
   FIREWALL_ERROR_MAX,

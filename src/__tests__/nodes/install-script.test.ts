@@ -4,8 +4,9 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import os from "node:os";
 import path from "node:path";
 import { installScript } from "@/lib/nodes/install-script";
-import { FIREWALL_SYNC } from "@/lib/nodes/install-firewall";
-import { FIREWALL_COMMAND, FIREWALL_FUNCTIONS } from "@/lib/nodes/install-firewall-sh";
+import { FIREWALL_SYNC } from "@/lib/nodes/firewall-sync";
+import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-command";
+import { FIREWALL_FUNCTIONS } from "@/lib/nodes/install-firewall-sh";
 
 // The install script, run by `sh` with uname, id and docker stood in for:
 // what it refuses, and what it asks Docker to do. The real thing on a fresh

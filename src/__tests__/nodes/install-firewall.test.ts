@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { FIREWALL_SYNC } from "@/lib/nodes/install-firewall";
-import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-sh";
+import { FIREWALL_SYNC } from "@/lib/nodes/firewall-sync";
+import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-command";
 import { CHANGES, FILES, FIREWALL_CHANGES, PENDING, TOKEN, TRY_AGAIN, firewallKit, shell, terminal } from "./fixtures/firewall-kit";
 
 // The install script's firewall part (--firewall, --firewall-off) and the

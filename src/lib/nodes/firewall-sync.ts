@@ -7,14 +7,13 @@ import {
   PORTS_FILE,
   STATUS_FILE,
 } from "@/host/rules/firewall";
+import { FIREWALL_PATHS } from "./install-firewall-paths";
 
 /**
- * The parts of a node's firewall that the node installer puts on the machine
- * with --firewall. Each is the text of a script; the installer writes it out.
- * The sh parts (the installer's own and aethera-firewall): install-firewall-sh.ts.
- */
-
-/**
+ * firewall-sync, the text of the script that the node installer's --firewall
+ * puts on the machine. The installer's own firewall part:
+ * install-firewall-sh.ts; aethera-firewall: install-firewall-command.ts.
+ *
  * firewall-sync: root's python3 (which ufw depends on anyway), started by a
  * systemd path unit whenever the runner rewrites its list of ports. It puts
  * Aethera's block for that list at the end of ufw's after-files and reloads
@@ -53,9 +52,9 @@ import tempfile
 import time
 
 # Every path of the system is in one of these three.
-UFW_DIR = "/etc/ufw"
-FW_STATE_DIR = "/var/lib/aethera/firewall"
-KERNEL_IPV6 = "/proc/sys/net/ipv6"
+UFW_DIR = ${JSON.stringify(FIREWALL_PATHS.UFW_DIR)}
+FW_STATE_DIR = ${JSON.stringify(FIREWALL_PATHS.FW_STATE_DIR)}
+KERNEL_IPV6 = ${JSON.stringify(FIREWALL_PATHS.KERNEL_IPV6)}
 
 FIREWALL_DIR = ${JSON.stringify(FIREWALL_DIR)}
 PORTS_FILE = ${JSON.stringify(PORTS_FILE)}
