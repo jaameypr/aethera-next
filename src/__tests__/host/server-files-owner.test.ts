@@ -1,6 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWriteStream } from "node:fs";
-import { chown, lstat, mkdir, mkdtemp, open, readFile, rm, symlink, writeFile, type FileHandle } from "node:fs/promises";
+import {
+  chown,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -67,6 +79,13 @@ function pretendUid(uid: number) {
   });
 }
 
+/** The prototype all FileHandles share: a spy on it sees every handle. */
+async function handlePrototype(): Promise<FileHandle> {
+  const probe = await open(server, "r");
+  await probe.close();
+  return Object.getPrototypeOf(probe) as FileHandle;
+}
+
 function streamOf(text: string): ReadableStream<Uint8Array> {
   return new ReadableStream({
     start(controller) {
@@ -117,11 +136,8 @@ describe("what the host makes in a server's folder", () => {
 
   beforeEach(async () => {
     given = [];
-    const probe = await open(server, "r");
-    const handles = Object.getPrototypeOf(probe) as FileHandle;
-    await probe.close();
     const spy = vi
-      .spyOn(handles, "chown")
+      .spyOn(await handlePrototype(), "chown")
       .mockImplementation(async function (this: FileHandle, uid: number, gid: number) {
         given.push({ ino: (await this.stat({ bigint: true })).ino, uid, gid });
       });
@@ -234,6 +250,74 @@ describe("what the host makes in a server's folder", () => {
     await host.addons.setEnabled(SERVER, "mods", "New.jar", false);
     await unpackArchive(await archiveOf({ "datapacks/": null, "x/y/z.txt": "z" }), server);
     expect(given).toEqual([]);
+  });
+});
+
+describe("a host that runs as root and may not give what it makes away", () => {
+  // CAP_CHOWN dropped, a data folder on root-squashed NFS, a file system
+  // without owners: the change of owner is refused. What was written stays,
+  // root's, as before the host gave anything away.
+  async function refuseChown(code: string) {
+    pretendUid(0);
+    const spy = vi.spyOn(await handlePrototype(), "chown").mockImplementation(async () => {
+      throw Object.assign(new Error(`${code}: chown refused`), { code });
+    });
+    undo.push(() => spy.mockRestore());
+  }
+
+  it.each(["EPERM", "EINVAL", "ENOSYS", "ENOTSUP"])(
+    "writes, uploads, moves, adds and restores all the same when the change of owner fails with %s",
+    async (code) => {
+      await refuseChown(code);
+      await writeFile(path.join(server, "a.txt"), "x");
+      await host.files.write(SERVER, "plugins/NewPlugin/config.yml", "a: 1\n");
+      await host.files.upload(SERVER, "world/region/r.0.0.mca", new Uint8Array([1, 2]));
+      await host.files.uploadStream(SERVER, "plugins/Big/data.bin", streamOf("data"));
+      await host.files.move(SERVER, "a.txt", "newdir/sub/a.txt");
+      await host.addons.upload(SERVER, "mods", "New.jar", new Uint8Array([7]));
+      await host.addons.setEnabled(SERVER, "mods", "New.jar", false);
+      await unpackArchive(await archiveOf({ "datapacks/": null, "x/y/z.txt": "z" }), server);
+
+      const read = (...parts: string[]) => readFile(path.join(server, ...parts), "utf-8");
+      expect(await read("plugins", "NewPlugin", "config.yml")).toBe("a: 1\n");
+      expect([...(await readFile(path.join(server, "world", "region", "r.0.0.mca")))]).toEqual([1, 2]);
+      expect(await read("plugins", "Big", "data.bin")).toBe("data");
+      expect(await read("newdir", "sub", "a.txt")).toBe("x");
+      expect([...(await readFile(path.join(server, "mods", ".disabled", "New.jar")))]).toEqual([7]);
+      expect(await read("x", "y", "z.txt")).toBe("z");
+      expect((await lstat(path.join(server, "datapacks"))).isDirectory()).toBe(true);
+    },
+  );
+
+  it("fails on any other error, and leaves no empty file of its own behind", async () => {
+    await refuseChown("EIO");
+    // The folders are there: only the new file's change of owner fails.
+    await mkdir(path.join(server, "plugins"));
+    await mkdir(path.join(server, "world"));
+    await expect(host.addons.upload(SERVER, "plugins", "New.jar", new Uint8Array([1]))).rejects.toMatchObject({
+      code: "EIO",
+    });
+    await expect(host.files.write(SERVER, "plugins/a.yml", "a: 1\n")).rejects.toMatchObject({ code: "EIO" });
+    await expect(unpackArchive(await archiveOf({ "world/level.dat": "level" }), server)).rejects.toMatchObject({
+      code: "EIO",
+    });
+    expect(await readdir(path.join(server, "plugins"))).toEqual([]);
+    expect(await readdir(path.join(server, "world"))).toEqual([]);
+  });
+});
+
+describe("whether the host runs as root", () => {
+  it("is decided in one place: contained-file's runsAsRoot", async () => {
+    const hostDir = path.resolve(__dirname, "..", "..", "host");
+    const own: string[] = [];
+    for (const entry of await readdir(hostDir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".ts")) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      if (/function\s+runsAsRoot\b/.test(await readFile(file, "utf-8"))) {
+        own.push(path.relative(hostDir, file).split(path.sep).join("/"));
+      }
+    }
+    expect(own).toEqual(["local/contained-file.ts"]);
   });
 });
 
