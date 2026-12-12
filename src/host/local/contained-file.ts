@@ -709,10 +709,12 @@ export function runsAsRoot(): boolean {
  *
  * The owner is read from the server's folder, not fixed, so the tenant can
  * steer it: the image's start gives /data to the UID and GID in the server's
- * env. That is acceptable: the host never gives away more than the game
- * already writes as. It gives only what it makes for the tenant, inside that
- * server's own folder and with the modes it always had, to the user the game
- * runs as. Nothing may trust this value or use it outside a server's folder.
+ * env (the panel sets those to 1000 over the user's own, but nothing here
+ * relies on that). That is acceptable: the host never gives away more than
+ * the game already writes as. It gives only what it makes for the tenant,
+ * inside that server's own folder and with the modes it always had, to the
+ * user the game runs as. Nothing may trust this value or use it outside a
+ * server's folder.
  */
 export async function serverOwner(dir: string): Promise<Owner | undefined> {
   if (!runsAsRoot()) return undefined;

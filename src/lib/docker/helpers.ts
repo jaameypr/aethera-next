@@ -17,6 +17,21 @@ export function containerName(server: IServer): string {
 }
 
 /**
+ * The user the game runs as, given to itzg's start after the user's own env.
+ * The start runs as root and then drops to UID:GID: with UID or GID 0 it stays
+ * root, with SKIP_SUDO it never drops, and with SKIP_CHOWN_DATA it does not
+ * give /data to the game's user. Anyone who may change a server's env could
+ * so run the game as root in its container: these are the panel's. They are
+ * the image's own defaults (its Dockerfile sets UID and GID to 1000).
+ */
+export const GAME_USER_ENV: Readonly<Record<string, string>> = {
+  UID: "1000",
+  GID: "1000",
+  SKIP_SUDO: "false",
+  SKIP_CHOWN_DATA: "false",
+};
+
+/**
  * Map IServer fields to itzg/minecraft-server environment variables.
  * Handles both legacy modLoader-based servers and new serverType-based ones,
  * including pack-driven types (CurseForge, Modrinth).
@@ -140,7 +155,24 @@ export function serverEnvFromDoc(server: IServer): Record<string, string> {
     }
   }
 
+  // --- The user the game runs as (the panel's, over the user's own) ---
+  Object.assign(env, GAME_USER_ENV);
+
   return env;
+}
+
+/**
+ * The configuration without the game's user in its env, to stamp: it is the
+ * same for every container and the image's own default, so a container made
+ * before the panel set it runs as the same user and stays the same one. One
+ * made with the user's own UID, GID or SKIP_* in its env does not: its stamp
+ * held them, and it is made anew.
+ */
+function withoutGameUser<T extends { env?: Record<string, string> }>(config: T): T {
+  if (!config.env) return config;
+  const env = { ...config.env };
+  for (const key of Object.keys(GAME_USER_ENV)) delete env[key];
+  return { ...config, env };
 }
 
 /**
@@ -200,8 +232,8 @@ export function deployConfigFromDoc(
   // Part of what the container is made of, so before the stamp.
   if (server.route) config.routing = { proxy: server.route.proxy ?? "none" };
 
-  // Stamped last, so it covers everything above.
-  config.labels = { ...config.labels, [CONFIG_LABEL]: fingerprintConfig(config) };
+  // Stamped last, so it covers everything above but the game's user.
+  config.labels = { ...config.labels, [CONFIG_LABEL]: fingerprintConfig(withoutGameUser(config)) };
 
   // What is to be turned off first is no part of the container: after the stamp.
   const kindNow = server.route?.proxy && server.route.proxy !== "none" ? server.route.proxy : undefined;

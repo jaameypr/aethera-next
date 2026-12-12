@@ -1,0 +1,86 @@
+import { describe, it, expect, vi } from "vitest";
+import type { IServer } from "@/lib/db/models/server";
+
+vi.mock("@/lib/docker/orchestrator", () => ({
+  CONTAINER_PREFIX_MC: "aethera-mc-",
+}));
+
+import { deployConfigFromDoc, serverEnvFromDoc } from "@/lib/docker/helpers";
+import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
+import { toContainerSpec } from "@/host/container-spec";
+
+// itzg's start (/image/scripts/start) runs as root and then drops to UID:GID.
+// With UID=0 or GID=0 it stays root, with SKIP_SUDO=true it never drops, and
+// with SKIP_CHOWN_DATA=true it does not give /data to the game's user. Anyone
+// who may change a server's env (server.settings) could so run the game as
+// root in its container. The panel sets these itself, after the user's env.
+
+const GAME_USER = { UID: "1000", GID: "1000", SKIP_SUDO: "false", SKIP_CHOWN_DATA: "false" };
+const AS_ROOT = { UID: "0", GID: "0", SKIP_SUDO: "true", SKIP_CHOWN_DATA: "true" };
+
+function server(overrides: Partial<IServer> = {}): IServer {
+  return {
+    name: "MC",
+    projectKey: "proj",
+    identifier: "mc",
+    runtime: "minecraft",
+    serverType: "paper",
+    version: "1.21.4",
+    image: "itzg/minecraft-server",
+    tag: "java21",
+    port: 25565,
+    rconPort: 25575,
+    memory: 4096,
+    cpu: 2,
+    env: { MOTD: "Hello" },
+    properties: {},
+    ...overrides,
+  } as unknown as IServer;
+}
+
+const env = (values: Record<string, string>) => values as unknown as IServer["env"];
+
+describe("the user a server's game runs as", () => {
+  it("is uid and gid 1000 in the container spec, whatever the server's env says", () => {
+    const envs: Record<string, string>[] = [{}, { MOTD: "Hello" }, AS_ROOT, { UID: "1001", GID: "1001" }, { UID: "0" }];
+    for (const own of envs) {
+      const spec = toContainerSpec(deployConfigFromDoc(server({ env: env(own) }), "/d"));
+      expect(spec.env).toMatchObject(GAME_USER);
+    }
+  });
+
+  it("is the panel's for a routed server, and for an env kept as a Map, too", () => {
+    const routed = deployConfigFromDoc(
+      server({ env: env(AS_ROOT), route: { name: "play", proxy: "paper" } }),
+      "/d",
+    );
+    expect(toContainerSpec(routed).env).toMatchObject(GAME_USER);
+
+    const map = new Map(Object.entries(AS_ROOT)) as unknown as IServer["env"];
+    expect(serverEnvFromDoc(server({ env: map }))).toMatchObject(GAME_USER);
+  });
+
+  it("leaves the rest of the user's env as it is", () => {
+    expect(serverEnvFromDoc(server({ env: env({ ...AS_ROOT, MOTD: "Hi", UMASK: "0022" }) }))).toMatchObject({
+      ...GAME_USER,
+      MOTD: "Hi",
+      UMASK: "0022",
+    });
+  });
+
+  it("keeps the container of a server that never set them: its fingerprint does not move", () => {
+    delete process.env.CURSEFORGE_API_KEY;
+    // container-config.test.ts: what the panel has been stamping on it.
+    expect(deployConfigFromDoc(server(), "/data/run/proj-mc").labels?.[CONFIG_LABEL]).toBe("83177c483ccc1ec2");
+  });
+
+  it("makes a container that was made to run as root anew", () => {
+    delete process.env.CURSEFORGE_API_KEY;
+    // What the panel stamped on a container made from this env before the user was the panel's.
+    const before = "8576c956d1061836";
+    const now = deployConfigFromDoc(server({ env: env({ MOTD: "Hello", ...AS_ROOT }) }), "/data/run/proj-mc");
+    expect(now.labels?.[CONFIG_LABEL]).not.toBe(before);
+    // The same container as for a server that never set them.
+    expect(now.labels?.[CONFIG_LABEL]).toBe("83177c483ccc1ec2");
+  });
+});
