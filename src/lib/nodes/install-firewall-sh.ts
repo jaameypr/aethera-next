@@ -125,6 +125,15 @@ fw_value() {
   sed -n "s/^$1=//p" "$FW_STATE_DIR/$2" 2>/dev/null | head -n 1
 }
 
+# The policies of the built-in chains of iptables or ip6tables ($1), as
+# CHAIN:POLICY words: ufw's disable sets them all to ACCEPT, Docker's DROP for
+# FORWARD too, and off puts them back.
+fw_policies() {
+  command -v "$1" >/dev/null 2>&1 || return 0
+  fw_listed=$("$1" -S 2>/dev/null | sed -n 's/^-P \\([A-Z]*\\) \\([A-Z]*\\)$/\\1:\\2/p') || fw_listed=
+  printf '%s' "$(echo $fw_listed)"
+}
+
 # Whether ufw is active, asked in English.
 fw_ufw_active() {
   LC_ALL=C LANGUAGE=C ufw status 2>/dev/null | grep -qx 'Status: active'
@@ -186,7 +195,8 @@ firewall_on() {
       REJECT) fw_incoming=reject ;;
       *) fw_incoming=deny ;;
     esac
-    printf '%s\\n' "ufw_active=$fw_active" "default_incoming=$fw_incoming" "ufw_installed=$fw_installed" |
+    printf '%s\\n' "ufw_active=$fw_active" "default_incoming=$fw_incoming" "ufw_installed=$fw_installed" \\
+      "iptables_policies=$(fw_policies iptables)" "ip6tables_policies=$(fw_policies ip6tables)" |
       fw_put "$FW_STATE_DIR/before" 0600 || fail "$fw_failed"
   fi
 
@@ -561,6 +571,7 @@ off() {
   incoming=$(value default_incoming before)
   installed=$(value ufw_installed before)
   failed=
+  disabled=
 
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl disable --now aethera-firewall.path >/dev/null 2>&1 || true
@@ -592,7 +603,7 @@ off() {
       deny | allow | reject) ufw default "$incoming" incoming >/dev/null || failed=1 ;;
     esac
     if [ "$active" = no ]; then
-      ufw --force disable >/dev/null || failed=1
+      if ufw --force disable >/dev/null; then disabled=1; else failed=1; fi
     else
       ufw reload >/dev/null || failed=1
     fi
@@ -611,6 +622,22 @@ off() {
 
   if [ "$installed" = yes ]; then
     DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq ufw >/dev/null || failed=1
+  fi
+
+  # ufw's disable set the built-in chains' policies to ACCEPT: as they were
+  # before, Docker's DROP for FORWARD among them. Not after a disable that
+  # failed, which may have left ufw on.
+  if [ -n "$disabled" ]; then
+    for tool in iptables ip6tables; do
+      command -v "$tool" >/dev/null 2>&1 || continue
+      for policy in $(value "\${tool}_policies" before); do
+        case "$policy" in
+          INPUT:ACCEPT | INPUT:DROP | FORWARD:ACCEPT | FORWARD:DROP | OUTPUT:ACCEPT | OUTPUT:DROP)
+            "$tool" -P "\${policy%%:*}" "\${policy#*:}" || failed=1
+            ;;
+        esac
+      done
+    done
   fi
 
   # Its own files, this command last.

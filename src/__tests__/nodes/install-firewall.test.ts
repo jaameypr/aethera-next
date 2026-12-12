@@ -286,7 +286,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(had(calls, "systemctl daemon-reload")).toEqual(Object.values(FILES));
     expect(calls.split("\n").filter((line) => FIREWALL_CHANGES.test(line)).at(-1)).toBe("ufw --force enable");
 
-    expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=yes\n");
+    expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=yes\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\n");
     const state = readFileSync(sys(FILES.state), "utf-8");
     expect(state).toMatch(
       new RegExp(`^data_dir=${dataDir()}\npanel_url=https://panel\\.example\\.com\nssh_ports=22\nssh_rules_added=22\nenabled_at=[0-9]+\n$`),
@@ -367,7 +367,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     const { status, out, calls } = run(["--firewall"], node());
     expect(status, out).toBe(0);
     expect(out).toContain("[aethera] ufw was on already: its rules stay. Incoming connections are now denied unless a rule allows them.\n");
-    expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=yes\ndefault_incoming=allow\nufw_installed=no\n");
+    expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=yes\ndefault_incoming=allow\nufw_installed=no\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\n");
     inOrder(calls, ["ufw allow 22/tcp", "systemd-run", "ufw default deny incoming"]);
     // Its own reload comes after the rollback is armed and incoming is denied.
     expect(calls.lastIndexOf("\nufw reload\n")).toBeGreaterThan(calls.indexOf("\nufw default deny incoming\n"));
@@ -394,7 +394,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     ready();
     expect(run(["--firewall"], { ...node(), STUB_SSH_PORTS: "22 2222" }).status).toBe(0);
     const snapshot = readFileSync(sys(FILES.before), "utf-8");
-    expect(snapshot).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=no\n");
+    expect(snapshot).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=no\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\n");
     rmSync(path.join(fw.dir, "armed"));
 
     // ufw is on now, by the first run: the snapshot still says it was off.
@@ -470,6 +470,13 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "ip6tables -F aethera-forward",
       "ip6tables -X aethera-forward",
       "apt-get remove -y -qq ufw",
+      // ufw's disable set them to ACCEPT: Docker's DROP for FORWARD is back.
+      "iptables -P INPUT ACCEPT",
+      "iptables -P FORWARD DROP",
+      "iptables -P OUTPUT ACCEPT",
+      "ip6tables -P INPUT ACCEPT",
+      "ip6tables -P FORWARD DROP",
+      "ip6tables -P OUTPUT ACCEPT",
     ]);
     // The jump is deleted until there is none left.
     expect(calls.match(/^iptables -D .*$/gm)).toHaveLength(3);
@@ -503,6 +510,8 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     inOrder(off.calls, ["ufw delete allow 2222/tcp", "ufw default reject incoming", "ufw reload"]);
     expect(off.calls).not.toMatch(/^ufw --force/m);
     expect(off.calls).not.toMatch(/^apt-get /m);
+    // ufw's own policies stay: its reload set them.
+    expect(off.calls).not.toMatch(/^ip6?tables -P/m);
     expect(ufwState()).toEqual({ active: true, rules: "ufw allow 22/tcp\n", incoming: "reject" });
     expect(files()).toEqual(before);
 
@@ -514,6 +523,28 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(taken.status, taken.out).toBe(0);
     expect(taken.calls).not.toMatch(/^ufw delete/m);
     expect(ufwState().rules).toBe("ufw allow 22/tcp\nufw allow 2222/tcp\n");
+  });
+
+  it("off puts back the built-in chains' policies as they were before, which ufw's disable sets to ACCEPT", () => {
+    ready();
+    // The owner's own INPUT policy, and no ip6tables policy that can be read.
+    const policies = "-P INPUT DROP\n-P FORWARD DROP\n-P OUTPUT ACCEPT";
+    expect(run(["--firewall"], { ...node(), STUB_POLICIES: policies }).status).toBe(0);
+    expect(value(FILES.before, "iptables_policies")).toBe("INPUT:DROP FORWARD:DROP OUTPUT:ACCEPT");
+    expect(value(FILES.before, "ip6tables_policies")).toBe("INPUT:DROP FORWARD:DROP OUTPUT:ACCEPT");
+    writeFileSync(sys(FILES.before), readFileSync(sys(FILES.before), "utf-8").replace(/^ip6tables_policies=.*$/m, "ip6tables_policies=FORWARD:REJECT x:DROP"));
+
+    const off = firewallCommand(["off"], { STUB_POLICIES: "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT" });
+    expect(off.status, off.out).toBe(0);
+    expect(off.calls.match(/^ip6?tables -P .*$/gm)).toEqual(["iptables -P INPUT DROP", "iptables -P FORWARD DROP", "iptables -P OUTPUT ACCEPT"]);
+    inOrder(off.calls, ["ufw --force disable", "iptables -P INPUT DROP"]);
+
+    // A disable that failed may have left ufw on: its DROP stays.
+    expect(run(["--firewall"], node()).status).toBe(0);
+    const failed = firewallCommand(["off"], { STUB_UFW_DISABLE_FAIL: "1" });
+    expect(failed.status).toBe(1);
+    expect(failed.out).toContain("Aethera's firewall is off, but not every step went through (see above).");
+    expect(failed.calls).not.toMatch(/^ip6?tables -P/m);
   });
 
   it("off --rollback writes the reason to status.json and tells how to try again", () => {

@@ -123,7 +123,9 @@ const STUBS: Record<string, string[]> = {
     '    else echo "Could not delete non-existent rule"; fi ;;',
     '  "default "*) echo "$2" > "$s/default"; echo "Default incoming policy changed to \'$2\'" ;;',
     '  "--force enable") : > "$s/active"; echo "Firewall is active and enabled on system startup" ;;',
-    '  "--force disable") rm -f "$s/active"; echo "Firewall stopped and disabled on system startup" ;;',
+    '  "--force disable")',
+    '    if [ -n "${STUB_UFW_DISABLE_FAIL:-}" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
+    '    rm -f "$s/active"; echo "Firewall stopped and disabled on system startup" ;;',
     '  reload) if [ -f "$s/active" ]; then echo "Firewall reloaded"; else echo "Firewall not enabled (skipping reload)"; fi ;;',
     '  *) echo "ERROR: Invalid syntax" >&2; exit 1 ;;',
     "esac",
@@ -173,9 +175,12 @@ const STUBS: Record<string, string[]> = {
     'echo "permitrootlogin without-password"',
   ],
   // -S DOCKER-USER prints STUB_DOCKER_USER, or fails as for no chain. Aethera's
-  // jump is in DOCKER-USER as often as $STUB_DIR/iptables-jumps says.
+  // jump is in DOCKER-USER as often as $STUB_DIR/iptables-jumps says. -S lists
+  // the built-in chains' policies, STUB_POLICIES's lines (or else Docker's),
+  // among other lines.
   iptables: [
     'case "$*" in',
+    '  "-S") printf "%b\\n" "${STUB_POLICIES:--P INPUT ACCEPT\\n-P FORWARD DROP\\n-P OUTPUT ACCEPT}" "-N DOCKER-USER" "-A FORWARD -j DOCKER-USER" ;;',
     '  "-S DOCKER-USER")',
     '    if [ -z "${STUB_DOCKER_USER+x}" ]; then echo "iptables: No chain/target/match by that name." >&2; exit 1; fi',
     '    printf "%b\\n" "$STUB_DOCKER_USER" ;;',
@@ -204,10 +209,10 @@ STUBS["ip6tables-restore"] = STUBS["iptables-restore"].map((line) => line.replac
 
 /** A change to the firewall: any of these in calls.log. */
 export const FIREWALL_CHANGES =
-  /^(ufw (allow|delete|default|--force|reload)|apt-get (update|install|remove)|systemctl (enable|disable|start|stop|reset-failed|daemon-reload)|systemd-run|iptables -[ADFX]|ip6tables -[ADFX])/m;
+  /^(ufw (allow|delete|default|--force|reload)|apt-get (update|install|remove)|systemctl (enable|disable|start|stop|reset-failed|daemon-reload)|systemd-run|iptables -[ADFXP]|ip6tables -[ADFXP])/m;
 /** What a refused run must not have done: any of these in calls.log is a change to the machine. */
 export const CHANGES =
-  /^(ufw (allow|delete|default|--force|reload)|apt-get (update|install|remove)|systemctl (enable|disable|start|stop|reset-failed|daemon-reload)|systemd-run|docker (pull|run|rm|volume rm)|curl|iptables -[ADFX]|ip6tables -[ADFX])/m;
+  /^(ufw (allow|delete|default|--force|reload)|apt-get (update|install|remove)|systemctl (enable|disable|start|stop|reset-failed|daemon-reload)|systemd-run|docker (pull|run|rm|volume rm)|curl|iptables -[ADFXP]|ip6tables -[ADFXP])/m;
 
 /** The panel's command to turn the firewall on, as the rollback tells it. */
 export const TRY_AGAIN = "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --firewall";
