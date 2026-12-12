@@ -220,15 +220,36 @@ async function makeFolder(file: string): Promise<boolean> {
 }
 
 /**
- * Gives a folder that was just made to `owner`: through its open handle, or
- * by path through a handle checked to be the folder its name holds, with no
- * link on the way. Never through a name that may lead elsewhere. The folder
- * is closed if this fails.
+ * The codes with which a change of owner is refused rather than failed: the
+ * process may not give anything away (root without CAP_CHOWN, a user
+ * namespace), the file system squashes root (NFS) or keeps no owners, or it
+ * knows no such ids.
+ */
+const OWNER_REFUSED = new Set(["EPERM", "EINVAL", "ENOSYS", "ENOTSUP"]);
+
+/**
+ * Gives what `handle` holds to `owner`. Where that is refused (OWNER_REFUSED)
+ * it stays this process's, as it was before the host gave anything away, and
+ * the write goes on: as for a file that is replaced. Any other error fails.
+ */
+async function giveThrough(handle: FileHandle, owner: Owner): Promise<void> {
+  try {
+    await handle.chown(owner.uid, owner.gid);
+  } catch (err) {
+    if (!OWNER_REFUSED.has(codeOf(err) ?? "")) throw err;
+  }
+}
+
+/**
+ * Gives a folder that was just made to `owner` (see giveThrough): through its
+ * open handle, or by path through a handle checked to be the folder its name
+ * holds, with no link on the way. Never through a name that may lead
+ * elsewhere. The folder is closed if this fails.
  */
 async function giveFolder(folder: Folder, owner: Owner): Promise<Folder> {
   try {
     if (folder.handle) {
-      await folder.handle.chown(owner.uid, owner.gid);
+      await giveThrough(folder.handle, owner);
       return folder;
     }
     const handle = await open(folder.self, constants.O_RDONLY | DIRECTORY | NOFOLLOW | NOCTTY);
@@ -245,7 +266,7 @@ async function giveFolder(folder: Folder, owner: Owner): Promise<Folder> {
       ) {
         throw new NotAPlainFileError();
       }
-      await handle.chown(owner.uid, owner.gid);
+      await giveThrough(handle, owner);
       return folder;
     } finally {
       await handle.close();
@@ -256,14 +277,30 @@ async function giveFolder(folder: Folder, owner: Owner): Promise<Folder> {
   }
 }
 
-/** Gives a file that was just created to `owner`, through its handle; closes it if that fails. */
-async function giveFile(handle: FileHandle, owner: Owner | undefined): Promise<FileHandle> {
+/**
+ * Gives the file `name` this call just created in the folder, open as
+ * `handle`, to `owner` (see giveThrough). If that fails, the file is closed
+ * and removed again while its name still holds it: a write that failed
+ * leaves no empty file behind.
+ */
+async function giveNewFile(
+  folder: Folder,
+  name: string,
+  handle: FileHandle,
+  owner: Owner | undefined,
+): Promise<FileHandle> {
   if (!owner) return handle;
   try {
-    await handle.chown(owner.uid, owner.gid);
+    await giveThrough(handle, owner);
     return handle;
   } catch (err) {
+    const made = await handle.stat({ bigint: true }).catch(() => null);
     await handle.close().catch(() => {});
+    const named = await lstat(folder.at(name), { bigint: true }).catch(() => null);
+    // Windows names no device for a path (0), only for an open file.
+    if (made && named?.isFile() && named.ino === made.ino && (named.dev === BigInt(0) || named.dev === made.dev)) {
+      await unlinkName(folder.at(name)).catch(() => {});
+    }
     throw err;
   }
 }
@@ -650,10 +687,39 @@ export interface WriteOptions {
    * file where it creates one. For a host that runs as root, so that the
    * server's user may write there. Given through the open handle, never
    * through a name. A folder or file that is there keeps its owner, and so
-   * does the server's folder itself. Without it, what is made is this
-   * process's.
+   * does the server's folder itself. Without it, or where the system refuses
+   * the change of owner (see giveThrough), what is made is this process's.
    */
   owner?: Owner;
+}
+
+/** Whether this process may hand what it makes to another user: only root may. */
+export function runsAsRoot(): boolean {
+  return process.getuid?.() === 0;
+}
+
+/**
+ * Who gets what the host makes in the server's folder `dir` (WriteOptions.owner).
+ * As root: the folder's own owner, or the game cannot write into a folder or
+ * file the host made (a plugin's folder, an uploaded region file). Otherwise
+ * nobody else: what this process makes is its own, as before. The folder
+ * itself is looked at, never through a link: where it is missing or a link
+ * stands in its place there is no owner, and the writer refuses or makes it
+ * as before.
+ *
+ * The owner is read from the server's folder, not fixed, so the tenant can
+ * steer it: the image's start gives /data to the UID and GID in the server's
+ * env (the panel sets those to 1000 over the user's own, but nothing here
+ * relies on that). That is acceptable: the host never gives away more than
+ * the game already writes as. It gives only what it makes for the tenant,
+ * inside that server's own folder and with the modes it always had, to the
+ * user the game runs as. Nothing may trust this value or use it outside a
+ * server's folder.
+ */
+export async function serverOwner(dir: string): Promise<Owner | undefined> {
+  if (!runsAsRoot()) return undefined;
+  const folder = await lstatOrNull(dir).catch(() => null);
+  return folder?.isDirectory() ? { uid: folder.uid, gid: folder.gid } : undefined;
 }
 
 /**
@@ -693,12 +759,14 @@ export async function openForReplaceInside(
 
   try {
     for (let attempt = 0; attempt < 5; attempt++) {
+      let created: FileHandle | null = null;
       try {
         // Only if nothing has the name, and never where a link leads.
-        return await giveFile(await createFileIn(folder, name), options.owner);
+        created = await createFileIn(folder, name);
       } catch (err) {
         if (codeOf(err) !== "EEXIST") throw err;
       }
+      if (created) return await giveNewFile(folder, name, created, options.owner);
 
       // Something has the name.
       const seen = await lstatOrNull(folder.at(name));
@@ -779,7 +847,7 @@ export async function replaceFileInside(
         await handle.chown(before.uid, before.gid).catch(() => {});
       } else if (options.owner) {
         // A new file: the owner's, through the open file, never through its name.
-        await handle.chown(options.owner.uid, options.owner.gid);
+        await giveThrough(handle, options.owner);
       }
       await handle.datasync().catch(() => {});
     } catch (err) {
@@ -1188,7 +1256,8 @@ export async function removeInside(root: string, segments: readonly string[]): P
 
 /**
  * Gives what `from` names in `root` the name `to`, creating the folders on
- * the way to it. A link is moved as the link it is.
+ * the way to it (each given to `options.owner`, as WriteOptions says). A
+ * link is moved as the link it is; what is moved keeps its owner.
  *
  * @throws NotAPlainFileError if either way leads through a link
  * @throws ENOENT if nothing has the name `from`
@@ -1197,13 +1266,14 @@ export async function moveInside(
   root: string,
   from: readonly string[],
   to: readonly string[],
+  options: Pick<WriteOptions, "owner"> = {},
 ): Promise<void> {
   const source = split(from);
   const target = split(to);
 
   const fromFolder = await enterFolder(root, source.parent);
   try {
-    const toFolder = await enterFolder(root, target.parent, { create: true });
+    const toFolder = await enterFolder(root, target.parent, { create: true, owner: options.owner });
     if (!toFolder) throw missingError(target.parent);
     try {
       if (!fromFolder || !(await lstatOrNull(fromFolder.at(source.name)))) {

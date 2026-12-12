@@ -7,6 +7,7 @@ import { CONFIG_LABEL, fingerprintConfig } from "./config-fingerprint";
 import { STOP_TIMEOUT_SECONDS } from "./lifecycle-ops";
 import { getDockerType } from "@/lib/config/server-types";
 import { routingEnv } from "@/lib/routing/proxy";
+import { GAME_USER_ENV, isServerEnvKey } from "./reserved-env";
 import type { ProxyKind } from "../db/models/server";
 
 /**
@@ -130,17 +131,34 @@ export function serverEnvFromDoc(server: IServer): Record<string, string> {
   // above stay the panel's, which is why OVERRIDE_SERVER_PROPERTIES is on.
 
   // --- User-defined env vars (override all above) ---
+  // Only a plain name that is not the panel's (reserved-env): one a record still holds
+  // from before it was refused is dropped here.
   if (server.env) {
-    if (server.env instanceof Map) {
-      server.env.forEach((value, key) => {
-        env[key] = String(value);
-      });
-    } else {
-      Object.assign(env, server.env);
+    const own = server.env instanceof Map ? [...server.env.entries()] : Object.entries(server.env);
+    for (const [key, value] of own) {
+      if (isServerEnvKey(key)) env[key] = String(value);
     }
   }
 
+  // --- The user the game runs as (the panel's, over the user's own) ---
+  Object.assign(env, GAME_USER_ENV);
+
   return env;
+}
+
+/**
+ * The configuration without the game's user in its env, to stamp: it is the
+ * same for every container and the image's own default, so a container made
+ * before the panel set it runs as the same user and stays the same one. One
+ * made with the user's own UID, GID or SKIP_* in its env does not: its stamp
+ * held them, and it is made anew. So is one made with any other reserved key,
+ * which the env no longer has.
+ */
+function withoutGameUser<T extends { env?: Record<string, string> }>(config: T): T {
+  if (!config.env) return config;
+  const env = { ...config.env };
+  for (const key of Object.keys(GAME_USER_ENV)) delete env[key];
+  return { ...config, env };
 }
 
 /**
@@ -200,8 +218,8 @@ export function deployConfigFromDoc(
   // Part of what the container is made of, so before the stamp.
   if (server.route) config.routing = { proxy: server.route.proxy ?? "none" };
 
-  // Stamped last, so it covers everything above.
-  config.labels = { ...config.labels, [CONFIG_LABEL]: fingerprintConfig(config) };
+  // Stamped last, so it covers everything above but the game's user.
+  config.labels = { ...config.labels, [CONFIG_LABEL]: fingerprintConfig(withoutGameUser(config)) };
 
   // What is to be turned off first is no part of the container: after the stamp.
   const kindNow = server.route?.proxy && server.route.proxy !== "none" ? server.route.proxy : undefined;

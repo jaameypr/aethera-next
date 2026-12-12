@@ -11,6 +11,7 @@ import {
   MAX_OPEN_DEPTH,
   NotAPlainFileError,
   removeInside,
+  runsAsRoot,
   type HeldFolder,
   type OpenedFile,
   type Owner,
@@ -50,11 +51,6 @@ const PATH_MAX_CHARS = 4096;
 const NAME_MAX_BYTES = 255;
 /** A link's target, at most. */
 const LINK_MAX_CHARS = 4096;
-
-/** Whether this process may hand what it writes to the game's user. */
-function runsAsRoot(): boolean {
-  return process.getuid?.() === 0;
-}
 
 function refuse(message: string): never {
   throw new HostError("REFUSED", message);

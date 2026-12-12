@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { constants as fsConstants, type Stats } from "node:fs";
 import { lstat, open, readdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
-import { holdFolderInside, NotAPlainFileError, readTextAtMost } from "./contained-file";
+import { holdFolderInside, NotAPlainFileError, readTextAtMost, runsAsRoot } from "./contained-file";
 import { HostError } from "../errors";
 import { ASIDE_PREFIX, isPlainName, MOVE_ID, MOVE_MARKER, MOVE_MARKER_MAX_BYTES } from "../paths";
 import { NOT_THE_MOVES_FOLDER, WHY_NOT_THE_MOVES_FOLDER } from "../rules/move-mark";
@@ -56,11 +56,6 @@ async function lstatOrNull(file: string): Promise<Stats | null> {
     if (isMissing(err)) return null;
     throw err;
   }
-}
-
-/** Whether this process may hand what it writes to another user. */
-function runsAsRoot(): boolean {
-  return process.getuid?.() === 0;
 }
 
 /** The text of a mark, exactly: the move, the project and the identifier, in this order. */

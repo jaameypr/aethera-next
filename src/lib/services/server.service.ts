@@ -25,6 +25,7 @@ import {
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
+import { assertServerEnv } from "@/lib/docker/reserved-env";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
@@ -275,6 +276,7 @@ export async function createServer(
   }
 
   assertAllowedImage(data.image);
+  assertServerEnv(data.env);
 
   // The host: the panel's machine, or a node open to the project that is
   // there now (the server's folder is made on it).
@@ -507,6 +509,7 @@ export async function updateServer(
 
   // A new image must be an allowed one; a server keeps the one it has.
   if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
+  if (patch.env !== undefined) assertServerEnv(patch.env);
 
   if (patch.memory != null && server.maxRamMb != null && patch.memory > server.maxRamMb) {
     throw new Error(

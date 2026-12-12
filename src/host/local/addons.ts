@@ -4,6 +4,7 @@ import {
   moveInside,
   openForReplaceInside,
   removeInside,
+  serverOwner,
 } from "./contained-file";
 import { HostError } from "../errors";
 import { ADDONS_LIST_MAX, LISTING_MAX_BYTES } from "../limits";
@@ -121,7 +122,11 @@ export function createLocalAddons(deps: LocalHostDeps): HostAddons {
       const dir = addonDir(server, kind);
       const name = addonName(filename);
 
-      const handle = await openForReplaceInside(dir.root, [...dir.active, name]);
+      // The add-on folder it makes and the add-on are the game's: a plugin
+      // writes its data next to itself.
+      const handle = await openForReplaceInside(dir.root, [...dir.active, name], {
+        owner: await serverOwner(dir.root),
+      });
       try {
         await handle.writeFile(data);
         const s = await handle.stat();
@@ -158,7 +163,7 @@ export function createLocalAddons(deps: LocalHostDeps): HostAddons {
       const from = enabled ? dir.disabled : dir.active;
       const to = enabled ? dir.active : dir.disabled;
 
-      await moveInside(dir.root, [...from, name], [...to, name]);
+      await moveInside(dir.root, [...from, name], [...to, name], { owner: await serverOwner(dir.root) });
     },
   };
 }
