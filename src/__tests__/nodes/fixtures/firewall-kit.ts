@@ -136,6 +136,12 @@ const STUBS: Record<string, string[]> = {
     '      mv "$s/rules.new" "$s/rules"; echo "Rule deleted"',
     '    else echo "Could not delete non-existent rule"; fi ;;',
     '  "default "*) echo "$2" > "$s/default"; echo "Default incoming policy changed to \'$2\'" ;;',
+    // An app's profile, from STUB_UFW_APPS's lines "<name>|<ports>".
+    '  "app info "*)',
+    '    shift 2; name="$*"',
+    '    ports=$(printf "%s\\n" "${STUB_UFW_APPS:-}" | while IFS="|" read -r n p; do [ "$n" != "$name" ] || echo "$p"; done)',
+    '    if [ -z "$ports" ]; then echo "ERROR: Could not find profile \'$name\'" >&2; exit 1; fi',
+    '    printf "Profile: %s\\nTitle: %s\\nDescription: %s\\n\\nPort:\\n  %s\\n" "$name" "$name" "The owner\'s" "$ports" ;;',
     '  "--force enable") : > "$s/active"; echo "Firewall is active and enabled on system startup" ;;',
     '  "--force disable")',
     '    if [ -n "${STUB_UFW_DISABLE_FAIL:-}" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
@@ -469,7 +475,8 @@ export function firewallKit() {
    * server's end of a TCP connection from `peer` to `port`, as sshd holds its
    * client's. `peer` is an address of this machine (OUTSIDE when not given;
    * "" for no connection), `port` SSH's first in the state when not given.
-   * PATH lacks the names in `without`.
+   * PATH lacks the names in `without`. With `install`, it runs the install
+   * script instead.
    * With `when`, the command waits until `when` was called with the
    * process's start in hundredths of a second since boot, as /proc has it.
    */
@@ -482,13 +489,21 @@ export function firewallKit() {
       port,
       when,
       without = [],
-    }: { env?: Record<string, string>; peer?: string; port?: number; when?: (started: number) => void; without?: string[] } = {},
+      install = false,
+    }: { env?: Record<string, string>; peer?: string; port?: number; when?: (started: number) => void; without?: string[]; install?: boolean } = {},
   ) {
     fresh(without);
     const link = peer ? await connection(peer, port ?? Number(value(FILES.state, "ssh_ports")?.split(" ")[0])) : undefined;
+    // With install, the install script instead, as curl | sudo sh runs it.
+    let target = sys(FILES.command);
+    if (install) {
+      target = path.join(dir, "install.sh");
+      writeFileSync(target, script);
+      chmodSync(target, 0o755);
+    }
     try {
       // The connection is the session process's alone (fd 3): its shell does not have it, as with sshd.
-      const inner = [session(from), "-c", `read go && "$0" -c '"$0" "$@"; exit $?' "$@" 3>&-; exit $?`, sh, sys(FILES.command), ...args];
+      const inner = [session(from), "-c", `read go && "$0" -c '"$0" "$@"; exit $?' "$@" 3>&-; exit $?`, sh, target, ...args];
       const child = spawn(setsid || inner[0], setsid ? inner : inner.slice(1), {
         env: { PATH: bin, STUB_DIR: dir, ...env } as unknown as NodeJS.ProcessEnv,
         stdio: link ? ["pipe", "pipe", "pipe", link.socket] : "pipe",

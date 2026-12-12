@@ -273,6 +273,28 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     expect(armed()).toBe(false);
   });
 
+  // ── --firewall from an SSH session ────────────────────────────────────────
+
+  it("--firewall refuses from an SSH session that came in on a port sshd -T does not list, before it changes anything", async () => {
+    ready();
+    const before = files();
+    const other = await freePort();
+    // As where a socket of systemd's listens on a port of its own for sshd, which sshd -T does not know.
+    const refused = await firewallCommandFrom("sshd-session", ["--firewall"], { install: true, port: other, env: { ...node(), STUB_SSH_PORTS: String(ssh) } });
+    expect(refused.status, refused.out).not.toBe(0);
+    expect(refused.out).toContain(`This session came in on port ${other}, which sshd -T does not list.`);
+    expect(refused.calls).not.toMatch(CHANGES);
+    expect(files()).toEqual(before);
+
+    // From a session on SSH's port it goes on; without a session, as from a script on the machine, too.
+    const on = await firewallCommandFrom("sshd", ["--firewall"], { install: true, port: ssh, env: { ...node(), STUB_SSH_PORTS: String(ssh) } });
+    expect(on.status, on.out).toBe(0);
+    expect(on.out).toContain(`SSH listens on port(s) ${ssh}: they stay open.`);
+    expect(firewallCommand(["off"]).status).toBe(0);
+    const alone = await firewallCommandFrom("sh", ["--firewall"], { install: true, port: other, env: { ...node(), STUB_SSH_PORTS: String(ssh) } });
+    expect(alone.status, alone.out).toBe(0);
+  });
+
   // ── status ────────────────────────────────────────────────────────────────
 
   it("status says on or off, the open ports, the last change, the error, whether Docker's traffic passes through it, and that it waits while the rollback is armed", () => {

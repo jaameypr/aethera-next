@@ -498,17 +498,55 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(ufwState()).toEqual({ active: true, rules: `${owners}ufw allow 22/tcp comment 'aethera-ssh'\n`, incoming: "deny" });
   });
 
-  it("adds no SSH rule where the owner has the same one, and notes only its own", () => {
+  it("adds no SSH rule where the owner lets the port in over TCP already, in any form, says so, and notes only its own", () => {
     ready();
-    // The owner's for 22 and 2201; Aethera's for 2200, from a run before;
-    // none for 2222/tcp (one for 2222 of both protocols is another rule).
-    const rules = "ufw allow 22/tcp\nufw limit 2201/tcp\nufw allow 2200/tcp comment 'aethera-ssh'\nufw allow 2222\n";
+    // The owner's rules: each lets one SSH port in, but only some of it
+    // perhaps, which an allow for everyone would widen.
+    const owners: [number, string][] = [
+      [22, "ufw allow 22/tcp"],
+      [2201, "ufw limit 2201/tcp comment 'ssh, slowly'"],
+      [2202, "ufw allow 2202"],
+      [2203, "ufw allow log 2203:2205/tcp"],
+      [2206, "ufw allow 80,2206/tcp"],
+      [2207, "ufw allow from 10.0.0.0/8 to any port 2207 proto tcp"],
+      [2208, "ufw limit in on eth1 log-all to any port 2208"],
+      [2209, "ufw allow from 192.168.2.7 port 5555 to 10.1.2.3 port 2209"],
+      [2210, "ufw allow from 10.9.0.0/16 to any app 'Open SSH'"],
+      [2211, "ufw allow Custom"],
+    ];
+    // None of these lets one in over TCP: Aethera's allow goes in for each.
+    const others = [
+      "ufw allow 2230/udp",
+      "ufw allow out 2231/tcp",
+      "ufw route allow 2232/tcp",
+      "ufw deny from 10.0.0.0/8 to any port 2233",
+      "ufw allow from 10.0.0.0/8 to any port 2234 proto udp",
+      "ufw allow Other",
+    ];
+    // Aethera's for 2200, from a run before.
+    const rules = [...owners.map(([, rule]) => rule), "ufw allow 2200/tcp comment 'aethera-ssh'", ...others].join("\n") + "\n";
     ufwStub({ rules });
-    const { status, out, calls } = run(["--firewall"], { ...node(), STUB_SSH_PORTS: "22 2200 2201 2222" });
+    const ports = "22 2200 2201 2202 2203 2206 2207 2208 2209 2210 2211 2230 2231 2232 2233 2234";
+    const { status, out, calls } = run(["--firewall"], {
+      ...node(),
+      STUB_SSH_PORTS: ports,
+      STUB_UFW_APPS: "Open SSH|2210/tcp\nCustom|2211,2212/tcp\nOther|2231/udp",
+    });
     expect(status, out).toBe(0);
-    expect(calls.match(/^ufw allow .*$/gm)).toEqual(["ufw allow 2222/tcp comment aethera-ssh"]);
-    expect(value(FILES.state, "ssh_rules_added")).toBe("2200 2222");
-    expect(ufwState().rules).toBe(`${rules}ufw allow 2222/tcp comment 'aethera-ssh'\n`);
+    for (const [port, rule] of owners) expect(out).toContain(`SSH ${port}: your rule stays: ${rule}\n`);
+    expect(out.match(/your rule stays/g)).toHaveLength(owners.length);
+    expect(calls.match(/^ufw allow .*$/gm)).toEqual([2230, 2231, 2232, 2233, 2234].map((port) => `ufw allow ${port}/tcp comment aethera-ssh`));
+    expect(value(FILES.state, "ssh_rules_added")).toBe("2200 2230 2231 2232 2233 2234");
+
+    // A rule for every port, for some addresses: every SSH port's own.
+    expect(firewallCommand(["off"]).status).toBe(0);
+    ready();
+    ufwStub({ rules: "ufw allow out 22/tcp\nufw allow to 10.0.0.5\nufw allow in on eth1\n" });
+    const all = run(["--firewall"], { ...node(), STUB_SSH_PORTS: "22 2222" });
+    expect(all.status, all.out).toBe(0);
+    expect(all.out).toContain("[aethera] SSH 22: your rule stays: ufw allow to 10.0.0.5\n[aethera] SSH 2222: your rule stays: ufw allow to 10.0.0.5\n");
+    expect(all.calls).not.toMatch(/^ufw allow /m);
+    expect(value(FILES.state, "ssh_rules_added")).toBe("");
   });
 
   it("keeps the first snapshot when run again, and arms the rollback again", () => {

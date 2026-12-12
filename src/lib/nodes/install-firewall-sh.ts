@@ -83,6 +83,22 @@ firewall_check_machine() {
   [ -n "$SSH_PORTS" ] || fail "sshd -T does not say SSH's port: --firewall turns nothing on."
   [ "$fw_count" -le "$SSH_PORTS_MAX" ] ||
     fail "SSH listens on more than $SSH_PORTS_MAX ports. --firewall keeps at most $SSH_PORTS_MAX SSH ports open."
+  # From an SSH session, the port it came in on must be one of them: one
+  # that a socket of systemd's listens on for sshd, say, is not.
+  fw_came=
+  for fw_hex in $(fw_session_ports); do
+    case "$fw_hex" in
+      "" | *[!0-9A-F]*) continue ;;
+    esac
+    case " $SSH_PORTS " in
+      *" $((0x$fw_hex)) "*)
+        fw_came=
+        break
+        ;;
+    esac
+    [ -n "$fw_came" ] || fw_came=$((0x$fw_hex))
+  done
+  [ -z "$fw_came" ] || fail "This session came in on port $fw_came, which sshd -T does not list."
 
   # An owner's deny or reject for an SSH port, for everyone, would shut SSH
   # out once ufw is on; an allow or a limit is fine.
@@ -95,6 +111,49 @@ firewall_check_machine() {
     done
   fi
   say "SSH listens on port(s) $SSH_PORTS: they stay open."
+}
+
+# The local ports of the SSH session --firewall runs in, if it runs in one,
+# found as aethera-firewall confirm finds the session: the nearest sshd or
+# sshd-session above it, and its sockets that are established on a port
+# something listens on (an outgoing connection it forwards is not). In hex,
+# as the kernel's tcp and tcp6 tables have them.
+fw_session_ports() {
+  fw_pid=$$
+  fw_hops=0
+  fw_session=
+  while [ "$fw_hops" -lt 100 ]; do
+    fw_name=$(sed -n 's/^Name:[[:space:]]*//p' "/proc/$fw_pid/status" 2>/dev/null) || return 0
+    case "$fw_name" in
+      sshd | sshd-session)
+        fw_session=$fw_pid
+        break
+        ;;
+    esac
+    fw_pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$fw_pid/status" 2>/dev/null) || return 0
+    case "$fw_pid" in
+      "" | 0 | *[!0-9]*) return 0 ;;
+    esac
+    fw_hops=$((fw_hops + 1))
+  done
+  [ -n "$fw_session" ] || return 0
+  fw_inodes=
+  for fw_fd in "/proc/$fw_session/fd/"*; do
+    fw_link=$(readlink "$fw_fd" 2>/dev/null) || continue
+    case "$fw_link" in
+      "socket:["*"]")
+        fw_link=\${fw_link#socket:?}
+        fw_inodes="$fw_inodes \${fw_link%?}"
+        ;;
+    esac
+  done
+  awk -v inodes="$fw_inodes" '
+    BEGIN { n = split(inodes, list, " "); for (i = 1; i <= n; i++) mine[list[i]] = 1 }
+    { split($2, here, ":") }
+    $4 == "0A" { listening[here[2]] = 1 }
+    $4 == "01" && ($10 in mine) { session[here[2]] = 1 }
+    END { for (port in session) if (port in listening) print port }
+  ' "/proc/$fw_session/net/tcp" "/proc/$fw_session/net/tcp6" 2>/dev/null || true
 }
 
 # What --firewall needs of Docker, once it answers: its rules in iptables,
@@ -182,6 +241,97 @@ fw_since_boot() {
 # Whether ufw is active, asked in English.
 fw_ufw_active() {
   LC_ALL=C LANGUAGE=C ufw status 2>/dev/null | grep -qx 'Status: active'
+}
+
+# awk: whether SSH's port (port) is among the ports spec ("any", or ports and
+# ranges: 22,2200:2300) for the protocol proto ("any" or "tcp" let it in).
+FW_COVERS='
+  function covers(spec, proto,    n, i, part, range) {
+    if (proto != "any" && proto != "tcp") return 0
+    if (spec == "any") return 1
+    n = split(spec, part, ",")
+    for (i = 1; i <= n; i++) {
+      if (split(part[i], range, ":") == 2) {
+        if (port + 0 >= range[1] + 0 && port + 0 <= range[2] + 0) return 1
+      } else if (part[i] + 0 == port + 0) return 1
+    }
+    return 0
+  }'
+
+# Whether ufw's app $2 lets SSH's port $1 in over TCP, as ufw app info lists
+# its ports.
+fw_app_covers() {
+  LC_ALL=C LANGUAGE=C ufw app info "$2" 2>/dev/null | awk -v port="$1" "$FW_COVERS"'
+    /^Ports?:/ { listed = 1; next }
+    listed && /^  [^ ]/ {
+      spec = $1
+      proto = "any"
+      at = index(spec, "/")
+      if (at) { proto = substr(spec, at + 1); spec = substr(spec, 1, at - 1) }
+      if (covers(spec, proto)) found = 1
+    }
+    END { exit !found }'
+}
+
+# The first of the owner's rules in ufw ($2, as ufw show added prints them)
+# that lets SSH's port $1 in over TCP: an allow or a limit in any form, also
+# one for some sources, addresses or an interface only, or an app's. Not
+# Aethera's own. Nothing without one.
+fw_owner_rule() {
+  printf '%s\\n' "$2" | awk -v port="$1" -v q="'" "$FW_COVERS"'
+    BEGIN { own = sprintf("ufw allow %s/tcp comment %saethera-ssh%s", port, q, q) }
+    $1 == "ufw" && $0 != own {
+      rule = $0
+      c = index(rule, " comment " q)
+      if (c) rule = substr(rule, 1, c - 1)
+      n = split(rule, w, " ")
+      if (w[2] != "allow" && w[2] != "limit") next
+      i = 3
+      if (w[i] == "in" && w[i + 1] == "on") i += 3
+      if (w[i] == "out") next
+      if (w[i] == "log" || w[i] == "log-all") i++
+      spec = "any"
+      proto = "any"
+      app = ""
+      if (i <= n && w[i] != "from" && w[i] != "to" && w[i] != "proto") {
+        # The short form: ports with their protocol, or an app.
+        if (w[i] ~ /^[0-9][0-9,:]*(\\/[a-z0-9]+)?$/) {
+          spec = w[i]
+          at = index(spec, "/")
+          if (at) { proto = substr(spec, at + 1); spec = substr(spec, 1, at - 1) }
+        } else {
+          app = w[i]
+          for (j = i + 1; j <= n; j++) app = app " " w[j]
+        }
+      } else {
+        # The long form: [from ADDR [port P | app A]] [to ADDR [port P | app A]] [proto P].
+        for (; i <= n; i++) {
+          if (w[i] == "proto") proto = w[++i]
+          else if (w[i] == "from" || w[i] == "to") {
+            to = w[i] == "to"
+            i++
+            if (w[i + 1] == "port") {
+              i += 2
+              if (to) spec = w[i]
+            } else if (w[i + 1] == "app") {
+              i += 2
+              name = w[i]
+              if (substr(name, 1, 1) == q) while (substr(w[i], length(w[i])) != q && i < n) name = name " " w[++i]
+              if (to) app = name
+            }
+          }
+        }
+      }
+      if (app != "") {
+        if (substr(app, 1, 1) == q) app = substr(app, 2, length(app) - 2)
+        print "app|" app "|" $0
+      } else if (covers(spec, proto)) print "rule||" $0
+    }' | while IFS='|' read -r fw_kind fw_app fw_rule; do
+    if [ "$fw_kind" = rule ] || fw_app_covers "$1" "$fw_app"; then
+      printf '%s\\n' "$fw_rule"
+      break
+    fi
+  done
 }
 
 # Whether ufw reads IPV6=yes, both where ufw-init sources its defaults and
@@ -379,16 +529,20 @@ AETHERA_FIREWALL_UNIT
       firewall_undo "ufw does not read IPV6=yes from $UFW_DEFAULTS, and without it Docker's containers stay open over IPv6: the firewall was not turned on."
   fi
 
-  # SSH stays open: an allow rule for each of its ports, unless the owner has
-  # a rule for that port, which ufw would change. A port is noted before its
-  # rule is added; off deletes a rule only while it still has the comment.
+  # SSH stays open: an allow rule for each of its ports, unless the owner lets
+  # that port in already, in any form: an allow for everyone would widen a
+  # rule for some sources only. A port is noted before its rule is added;
+  # off deletes a rule only while it still has the comment.
   fw_rules=$(LC_ALL=C LANGUAGE=C ufw show added) || firewall_undo "$fw_failed"
   for fw_port in $SSH_PORTS; do
     if printf '%s\\n' "$fw_rules" | grep -Fqx "ufw allow $fw_port/tcp comment 'aethera-ssh'"; then
       fw_new=
-    elif printf '%s\\n' "$fw_rules" | grep -Eq "^ufw (allow|limit|deny|reject)( in)?( log| log-all)? $fw_port/tcp( |\\$)"; then
-      continue
     else
+      fw_rule=$(fw_owner_rule "$fw_port" "$fw_rules")
+      if [ -n "$fw_rule" ]; then
+        say "SSH $fw_port: your rule stays: $fw_rule"
+        continue
+      fi
       fw_new=1
     fi
     case " $fw_added " in
