@@ -28,6 +28,10 @@ const LIST = [{ port: 8080, proto: "tcp" }, { port: 19132, proto: "udp" }];
 /** node1's key, which each machine lets in as root. */
 const KEY = "/harness/fw/id";
 const ROLLBACK_REASON = "Not confirmed within 2 minutes: turned off again.";
+const RESTARTED_REASON = "The machine restarted before the firewall was confirmed.";
+const JUMP = "-A DOCKER-USER -j aethera-forward";
+/** A rule of the owner's, put in DOCKER-USER after --firewall. */
+const OWNERS = "-A DOCKER-USER -s 203.0.113.0/24 -j DROP";
 
 let harness: Harness;
 let mongo: MongoMemoryServer;
@@ -84,8 +88,13 @@ const opened = (states: Map<number, string>) =>
   [...states].filter(([, state]) => state === "open").map(([port]) => port).sort((a, b) => a - b);
 
 /** A new SSH session from node1, as root. */
+const sshFromNode1 = (ip: string, command: string) => `ssh -i ${KEY} -o StrictHostKeyChecking=no -o ConnectTimeout=5 root@${ip} ${quote(command)}`;
 function overSsh(ip: string, command: string): Run {
-  return exec(NODE1.name, `ssh -i ${KEY} -o StrictHostKeyChecking=no -o ConnectTimeout=5 root@${ip} ${quote(command)}`);
+  return exec(NODE1.name, sshFromNode1(ip, command));
+}
+/** overSsh() for a command that asks the test's panel, which answers only while this process does not wait. */
+function overSshAsync(ip: string, command: string, timeoutMs: number): Promise<Run> {
+  return execAsync(NODE1.name, sshFromNode1(ip, command), { timeoutMs });
 }
 
 // ── The machine ─────────────────────────────────────────────────────────────
@@ -146,6 +155,7 @@ for t in iptables ip6tables; do
 done
 systemctl list-units --all --no-legend --plain 'aethera-firewall*' | sed 's/^/unit: /'
 for f in /etc/systemd/system/aethera-firewall.path /etc/systemd/system/aethera-firewall.service \\
+  /etc/systemd/system/aethera-firewall-early.service /etc/systemd/system/aethera-firewall-pending.service \\
   /usr/local/lib/aethera/firewall-sync /usr/local/sbin/aethera-firewall /var/lib/aethera/firewall; do
   [ ! -e "$f" ] || echo "file: $f"
 done
@@ -162,11 +172,11 @@ function writeList(name: string, list: { port: number; proto: string }[]): void 
 /**
  * Listeners in the machine's Docker, from the runner image: published TCP and
  * UDP, and one on the host's network. nmap resets each connection it made: a
- * socket's error is no reason to stop.
+ * socket's error is no reason to stop. They start again with Docker.
  */
 function listeners(name: string): void {
   const node = (args: string, script: string) =>
-    ok(exec(name, `docker run -d ${args} --entrypoint node ${harness.runnerImage} -e ${quote(script)}`), `listener ${args}`);
+    ok(exec(name, `docker run -d --restart unless-stopped ${args} --entrypoint node ${harness.runnerImage} -e ${quote(script)}`), `listener ${args}`);
   const tcp = 'const listen = (port) => require("net").createServer((s) => { s.on("error", () => {}); s.end(); }).listen(port);';
   node("--name fw-tcp -p 8080:8080 -p 8081:8081", `${tcp} listen(8080); listen(8081);`);
   node(
@@ -178,6 +188,22 @@ function listeners(name: string): void {
 
 /** The test's listeners that still run. */
 const listening = (name: string) => exec(name, "docker ps --format '{{.Names}}' --filter name=^fw-").out.trim().split("\n").sort();
+const LISTENERS = ["fw-host", "fw-tcp", "fw-udp"];
+
+/** The rules (-A lines) of DOCKER-USER in iptables or ip6tables; null without the chain. */
+function dockerUser(name: string, tool: "iptables" | "ip6tables"): string[] | null {
+  const listed = exec(name, `${tool} -S DOCKER-USER`);
+  return listed.status === 0 ? listed.out.split("\n").filter((line) => line.startsWith("-A ")) : null;
+}
+/** The tools whose DOCKER-USER Docker's published ports pass: ip6tables too where Docker keeps IPv6 rules. */
+const dockerTools = (name: string): ("iptables" | "ip6tables")[] =>
+  exec(name, "ip6tables -S DOCKER >/dev/null 2>&1").status === 0 ? ["iptables", "ip6tables"] : ["iptables"];
+/** Whether the jump to Aethera's block is DOCKER-USER's first rule, once, wherever Docker's ports pass. */
+const jumpFirst = (name: string) =>
+  dockerTools(name).every((tool) => {
+    const rules = dockerUser(name, tool);
+    return rules !== null && rules[0] === JUMP && rules.filter((rule) => rule === JUMP).length === 1;
+  });
 
 describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
   let publicKey = "";
@@ -282,7 +308,11 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(status).toContain("Aethera's firewall: on");
       expect(status).toContain("Open for Aethera's servers: 8080/tcp, 19132/udp");
       expect(status).toContain("SSH: 22/tcp");
+      expect(status).toContain("Docker's published ports: filtered");
       expect(status).toMatch(/Waiting for your confirmation: .*\nWithout it, the firewall is turned off again in about \d+ s\./);
+      expect(jumpFirst(m.name)).toBe(true);
+      // Pending until confirmed: a restart before then turns the firewall off again.
+      expect(exec(m.name, "test -f /var/lib/aethera/firewall/pending").status).toBe(0);
     }, 1_200_000);
 
     it("confirms from a new SSH session; a scan finds only SSH and the listed ports open", ({ skip }) => {
@@ -291,6 +321,7 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(confirm.out).toContain("Confirmed: the firewall stays on.");
       expect(confirm.status).toBe(0);
       expect(exec(m.name, "systemctl is-active aethera-firewall-rollback.timer").out.trim()).toBe("inactive");
+      expect(exec(m.name, "test -e /var/lib/aethera/firewall/pending").status).not.toBe(0);
       // The rule as ufw itself writes it back, which off looks for to delete it.
       expect(exec(m.name, "LC_ALL=C ufw show added").out.split("\n")).toContain("ufw allow 22/tcp comment 'aethera-ssh'");
 
@@ -313,6 +344,81 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(exec(m.name, "aethera-firewall status").out).toContain("Open for Aethera's servers: 8081/tcp, 19132/udp");
     }, 300_000);
 
+    it("follows a burst of 10 changes in 5 s to the last list, and goes on following", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      const file = `${SHARED}/${PORTS_FILE}`;
+      const lists = Array.from({ length: 10 }, (_, i) => JSON.stringify(i % 2 ? [...LIST, { port: 8081, proto: "tcp" }] : LIST));
+      ok(
+        exec(m.name, lists.map((list) => `printf '%s' ${quote(list)} > ${file}.test.tmp && mv -f ${file}.test.tmp ${file} && sleep 0.5`).join("\n"), {
+          timeoutMs: 60_000,
+        }),
+        "the burst",
+      );
+      // The last had 8081.
+      expect(await within(15_000, () => opened(tcpScan(m.ip, "8080,8081")).join() === "8080,8081"), "the last list").toBe(true);
+      // No start limit stopped the path unit.
+      expect(exec(m.name, "systemctl is-active aethera-firewall.path").out.trim()).toBe("active");
+      expect(exec(m.name, "systemctl is-failed --quiet aethera-firewall.service").status).not.toBe(0);
+      writeList(m.name, LIST);
+      expect(await within(15_000, () => tcpScan(m.ip, "8081").get(8081) === "filtered"), "8081 shut").toBe(true);
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080]);
+      expect(exec(m.name, "aethera-firewall status").out).toContain("Open for Aethera's servers: 8080/tcp, 19132/udp");
+    }, 300_000);
+
+    it("keeps an owner's rule in DOCKER-USER through ufw reload and a sync, the jump first", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      ok(exec(m.name, `iptables ${OWNERS}`), "the owner's rule");
+      ok(exec(m.name, "ufw reload"), "ufw reload");
+      expect(dockerUser(m.name, "iptables")).toContain(OWNERS);
+      expect(jumpFirst(m.name)).toBe(true);
+      // A sync, which reloads ufw too.
+      writeList(m.name, [...LIST, { port: 8081, proto: "tcp" }]);
+      expect(await within(15_000, () => tcpScan(m.ip, "8081").get(8081) === "open"), "8081 open").toBe(true);
+      expect(dockerUser(m.name, "iptables")).toContain(OWNERS);
+      expect(jumpFirst(m.name)).toBe(true);
+      writeList(m.name, LIST);
+      expect(await within(15_000, () => tcpScan(m.ip, "8081").get(8081) === "filtered"), "8081 shut").toBe(true);
+      ok(exec(m.name, `iptables ${OWNERS.replace("-A", "-D")}`), "the owner's rule out again");
+    }, 300_000);
+
+    it("keeps the jump first when Docker restarts: the scan is the same", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      ok(exec(m.name, "systemctl restart docker", { timeoutMs: 180_000 }), "systemctl restart docker");
+      expect(await within(60_000, () => listening(m.name).join() === LISTENERS.join()), "the listeners again").toBe(true);
+      expect(jumpFirst(m.name)).toBe(true);
+      expect(exec(m.name, "aethera-firewall status").out).toContain("Docker's published ports: filtered");
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080]);
+      expect(udpScan(m.ip, "19132,19133")).toEqual(new Map([[19132, "open"], [19133, "open|filtered"]]));
+    }, 300_000);
+
+    it("puts the jump first again after a restart: ufw, then the early unit, then Docker", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      // As at boot: Docker down, its chains and Aethera's jump gone; ufw loads
+      // its rules, the early unit runs before Docker, then Docker starts.
+      ok(
+        exec(
+          m.name,
+          [
+            "systemctl stop docker.socket docker.service",
+            "for t in iptables ip6tables; do",
+            "  while $t -D FORWARD -j DOCKER-USER 2>/dev/null; do :; done",
+            "  $t -F DOCKER-USER 2>/dev/null; $t -X DOCKER-USER 2>/dev/null",
+            "done",
+            "ufw reload",
+            "systemctl start aethera-firewall-early.service",
+            "systemctl start docker.socket docker.service",
+          ].join("\n"),
+          { timeoutMs: 180_000 },
+        ),
+        "the restart",
+      );
+      expect(await within(60_000, () => listening(m.name).join() === LISTENERS.join()), "the listeners again").toBe(true);
+      expect(jumpFirst(m.name)).toBe(true);
+      expect(exec(m.name, "aethera-firewall status").out).toContain("Docker's published ports: filtered");
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080]);
+      expect(udpScan(m.ip, "19132,19133")).toEqual(new Map([[19132, "open"], [19133, "open|filtered"]]));
+    }, 300_000);
+
     it("--firewall-off leaves the machine as before", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
       const off = await execAsync(m.name, setup.scriptCommand(harness.panelUrl, "--firewall-off"), { timeoutMs: 300_000 });
@@ -320,7 +426,22 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(off.status).toBe(0);
       expect(firewallState(m.name)).toBe(before);
       expect(exec(m.name, `test -e ${SHARED}/${STATUS_FILE}`).status).not.toBe(0);
-      expect(listening(m.name)).toEqual(["fw-host", "fw-tcp", "fw-udp"]);
+      expect(listening(m.name)).toEqual(LISTENERS);
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080, 8081, 9000]);
+    }, 600_000);
+
+    it("turns off again when the machine restarts before the confirmation", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      const on = await execAsync(m.name, setup.scriptCommand(harness.panelUrl, "--firewall"), { timeoutMs: 600_000 });
+      expect(on.out).toContain("The firewall is on.");
+      expect(on.status).toBe(0);
+      // A restart loses the rollback's timer; at boot, the pending unit runs before anyone confirms.
+      ok(exec(m.name, "systemctl stop aethera-firewall-rollback.timer"), "the timer, lost");
+      const boot = exec(m.name, "systemctl start aethera-firewall-pending.service", { timeoutMs: 180_000 });
+      expect(boot.status, boot.out).toBe(0);
+      expect(await within(30_000, () => firewallState(m.name) === before), firewallState(m.name)).toBe(true);
+      const status = JSON.parse(ok(exec(m.name, `cat ${SHARED}/${STATUS_FILE}`), "status.json")) as Record<string, unknown>;
+      expect(status).toMatchObject({ on: false, ports: [], error: RESTARTED_REASON });
       expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080, 8081, 9000]);
     }, 600_000);
 
@@ -347,7 +468,9 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
     it("--uninstall removes the firewall with the runner", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
       // On once more, after a rollback that ran: its units' name is free again.
-      const on = await execAsync(m.name, setup.scriptCommand(harness.panelUrl, "--firewall"), { timeoutMs: 600_000 });
+      // From an SSH session this time, which came in on SSH's port.
+      const on = await overSshAsync(m.ip, setup.scriptCommand(harness.panelUrl, "--firewall"), 600_000);
+      expect(on.out).toContain("The firewall is on.");
       expect(on.status).toBe(0);
       expect(overSsh(m.ip, "aethera-firewall confirm").out).toContain("Confirmed: the firewall stays on.");
 
