@@ -42,11 +42,26 @@ firewall_check_machine() {
   if systemctl is-active --quiet firewalld; then
     fail "firewalld is active. --firewall uses ufw and does not run beside another firewall."
   fi
+  # What would load rules of its own at boot, beside ufw's and Docker's.
+  if systemctl is-enabled --quiet firewalld 2>/dev/null; then
+    fail "firewalld is enabled: it would start at the next boot. --firewall uses ufw and does not run beside another firewall."
+  fi
+  if systemctl is-enabled --quiet nftables.service 2>/dev/null; then
+    fail "nftables.service is enabled: at boot it loads rules of its own, which may flush ufw's and Docker's. --firewall does not run beside it: disable it (systemctl disable nftables), or do not use --firewall."
+  fi
+  for fw_package in netfilter-persistent iptables-persistent; do
+    if [ "$(dpkg-query -W -f='\${db:Status-Status}' "$fw_package" 2>/dev/null)" = installed ]; then
+      fail "$fw_package is installed: at boot it loads saved iptables rules, beside ufw's and Docker's. --firewall does not run beside it: remove it (apt-get remove $fw_package), or do not use --firewall."
+    fi
+  done
   # Aethera's block takes what comes in on docker0 and br-* as Docker's own:
-  # with the default route through one of them, the outside would be too.
+  # with a default route through one of them, the outside would be too.
   fw_bridge=$(ip route show default 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | grep -Ex 'docker0|br-.*' | head -n 1)
   [ -z "$fw_bridge" ] ||
     fail "This machine's default route leaves through $fw_bridge, a Docker bridge: --firewall cannot tell outside from inside."
+  fw_bridge=$(ip -6 route show default 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | grep -Ex 'docker0|br-.*' | head -n 1)
+  [ -z "$fw_bridge" ] ||
+    fail "This machine's IPv6 default route leaves through $fw_bridge, a Docker bridge: --firewall cannot tell outside from inside."
 
   fw_sshd=$(command -v sshd 2>/dev/null) || fw_sshd=$SSHD_FALLBACK
   [ -x "$fw_sshd" ] || fail "No SSH server found. --firewall keeps SSH open and must know its port."
@@ -112,6 +127,20 @@ firewall_check_docker() {
       grep -Fvx -e '-N DOCKER-USER' -e '-A DOCKER-USER -j RETURN' -e '-A DOCKER-USER -j aethera-forward' -e '' >/dev/null; then
       fail "DOCKER-USER holds rules of your own, which --firewall does not run beside: remove them, or do not use --firewall."
     fi
+  done
+  # The block takes what comes in on a br-* interface for Docker's own: each
+  # must be a Docker network's bridge, named br- and the first 12 of its id,
+  # or as its options name it.
+  fw_ids=$(docker network ls -q --no-trunc --filter driver=bridge 2>/dev/null) || fw_ids=
+  fw_names=
+  if [ -n "$fw_ids" ]; then
+    # $fw_ids unquoted: one id per word.
+    fw_names=$(docker network inspect --format '{{.Id}} {{index .Options "com.docker.network.bridge.name"}}' $fw_ids 2>/dev/null |
+      awk '{ if (NF > 1 && $2 != "<no") print $2; else print "br-" substr($1, 1, 12) }') || fw_names=
+  fi
+  for fw_link in $(ip -o link show 2>/dev/null | awk -F': ' '{ sub(/@.*/, "", $2); print $2 }' | grep '^br-'); do
+    printf '%s\\n' "$fw_names" | grep -Fqx -- "$fw_link" ||
+      fail "$fw_link is not the bridge of a Docker network, but --firewall takes every br-* interface for Docker's: rename it, or do not use --firewall."
   done
 }
 

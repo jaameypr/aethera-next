@@ -17,6 +17,22 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
   const fw = firewallKit();
   const { dataDir, good, node, fwDir, sys, rewrite, mode, value, ready, ufwStub, ufwState, index, inOrder, had, run, firewallCommand, onTerminal, files } = fw;
 
+  const FIREWALLD_ENABLED = "firewalld is enabled: it would start at the next boot. --firewall uses ufw and does not run beside another firewall.";
+  const NFTABLES =
+    "nftables.service is enabled: at boot it loads rules of its own, which may flush ufw's and Docker's. --firewall does not run beside it: disable it (systemctl disable nftables), or do not use --firewall.";
+  const PERSISTENT = (name: string) =>
+    `${name} is installed: at boot it loads saved iptables rules, beside ufw's and Docker's. --firewall does not run beside it: remove it (apt-get remove ${name}), or do not use --firewall.`;
+  const NOT_DOCKERS = (name: string) =>
+    `${name} is not the bridge of a Docker network, but --firewall takes every br-* interface for Docker's: rename it, or do not use --firewall.`;
+  /** The kit's interfaces, as ip -o link show prints them when STUB_LINKS is unset. */
+  const LINKS = [
+    "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536",
+    "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500",
+    "3: docker0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500",
+    "4: br-0123456789ab: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500",
+    "5: veth1a2b3c4@if2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500",
+  ].join("\n");
+
   const OWN_RULES = "DOCKER-USER holds rules of your own, which --firewall does not run beside: remove them, or do not use --firewall.";
   const LEGACY = "This machine has rules in both iptables-legacy and iptables-nft: --firewall needs Docker and ufw in the same one.";
   const NO_DOCKER_USER =
@@ -55,6 +71,34 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       { STUB_FIREWALLD: "1" },
       [],
       "firewalld is active. --firewall uses ufw and does not run beside another firewall.",
+    ],
+    // Each would load rules of its own at boot, beside ufw's.
+    ["an enabled firewalld that is not running", ["--firewall"], { STUB_FIREWALLD_ENABLED: "1" }, [], FIREWALLD_ENABLED],
+    ["an enabled nftables.service", ["--firewall"], { STUB_NFTABLES_ENABLED: "1" }, [], NFTABLES],
+    ["netfilter-persistent", ["--firewall"], { STUB_DPKG_INSTALLED: "netfilter-persistent" }, [], PERSISTENT("netfilter-persistent")],
+    ["iptables-persistent", ["--firewall"], { STUB_DPKG_INSTALLED: "iptables-persistent" }, [], PERSISTENT("iptables-persistent")],
+    [
+      "an IPv6 default route through br-1a2b3c",
+      ["--firewall"],
+      { STUB_ROUTE6_DEV: "br-1a2b3c" },
+      [],
+      "This machine's IPv6 default route leaves through br-1a2b3c, a Docker bridge: --firewall cannot tell outside from inside.",
+    ],
+    [
+      "an IPv6 default route through docker0",
+      ["--firewall"],
+      { STUB_ROUTE6_DEV: "docker0" },
+      [],
+      "This machine's IPv6 default route leaves through docker0, a Docker bridge: --firewall cannot tell outside from inside.",
+    ],
+    // The block takes what comes in on br-* as Docker's.
+    ["a bridge of the owner's named br-lan", ["--firewall"], { STUB_LINKS: `${LINKS}\n7: br-lan: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500` }, [], NOT_DOCKERS("br-lan")],
+    [
+      "a bridge named as a Docker network's that is gone",
+      ["--firewall"],
+      { STUB_LINKS: `${LINKS}\n7: br-fedcba987654: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500` },
+      [],
+      NOT_DOCKERS("br-fedcba987654"),
     ],
     [
       "a default route through br-1a2b3c",
@@ -133,6 +177,13 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       { STUB_DOCKER_USER: "-N DOCKER-USER" },
       { STUB_DOCKER_USER: "-N DOCKER-USER\n-A DOCKER-USER -j RETURN" },
       { STUB_DOCKER_USER: "-N DOCKER-USER\n-A DOCKER-USER -j aethera-forward\n-A DOCKER-USER -j RETURN" },
+      // Docker networks whose bridges have names of their own, br-* too.
+      {
+        STUB_BRIDGES: `${"a".repeat(64)} docker0\n${"b".repeat(64)} br-lan\n${"c".repeat(64)} mybridge`,
+        STUB_LINKS: `${LINKS.replace("br-0123456789ab", "br-lan")}\n7: mybridge: <BROADCAST> mtu 1500`,
+      },
+      // netfilter-persistent removed, its files kept.
+      { STUB_DPKG_CONFIG_FILES: "netfilter-persistent" },
     ] as Record<string, string>[]) {
       const { status, out, calls } = run(["--firewall"], { ...node(), ...env });
       expect(status, `${JSON.stringify(env)}\n${out}`).toBe(0);
@@ -140,6 +191,11 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       expect(calls).toContain("docker info --format {{json .FirewallBackend}}\n");
       expect(calls).toContain("iptables -S DOCKER-USER\n");
       expect(calls).toContain("ip6tables -S DOCKER-USER\n");
+      // firewalld and nftables.service there, but disabled.
+      expect(calls).toContain("systemctl is-enabled --quiet firewalld\n");
+      expect(calls).toContain("systemctl is-enabled --quiet nftables.service\n");
+      expect(calls).toContain("ip -6 route show default\n");
+      expect(calls).toContain("ip -o link show\n");
     }
     // Without ip6tables, iptables' chain alone is looked at.
     const { status, calls } = run(["--firewall"], { ...node(), STUB_DOCKER_USER: "-N DOCKER-USER" }, { without: ["ip6tables"] });

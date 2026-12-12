@@ -81,6 +81,8 @@ const STUBS: Record<string, string[]> = {
   // As in install-script.test.ts; info --format answers STUB_FW_BACKEND, or
   // fails as an old Docker does when STUB_FW_ERROR is set.
   docker: [
+    'BRIDGES=$(printf "%s docker0\\n0123456789ab%s \\n" "$(printf "%064d" 0 | tr 0 a)" "$(printf "%052d" 0 | tr 0 c)")',
+    '[ -z "${STUB_BRIDGES:-}" ] || BRIDGES=$STUB_BRIDGES',
     'case "$1" in',
     "  info) case \"$*\" in *--format*)",
     '    if [ -n "${STUB_FW_ERROR:-}" ]; then echo "template: :1:8: executing \\"\\" at <.FirewallBackend>: can\'t evaluate field FirewallBackend" >&2; exit 1; fi',
@@ -100,6 +102,9 @@ const STUBS: Record<string, string[]> = {
     "  esac ;;",
     '  run) case "$*" in *" enroll "*) echo "[aethera] Enrolled as node x."; echo "[aethera] Key fingerprint: SHA256:${STUB_FP:-AbC_d-9}" ;; *" update-helper "*) exit "${STUB_HELPER_EXIT:-0}" ;; esac ;;',
     '  network) case "$*" in',
+    // Docker's bridge networks: STUB_BRIDGES's lines, each "<id> <its bridge's name option, or nothing>".
+    '    "network ls -q --no-trunc --filter driver=bridge") printf "%b\\n" "$BRIDGES" | sed "s/ .*//" ;;',
+    '    "network inspect --format "*) shift 4; for id; do printf "%b\\n" "$BRIDGES" | grep "^$id" | sed "s/ *$//; s/^[^ ]*$/& <no value>/"; done ;;',
     '    "network ls "*) want=$(printf "%s" "$*" | sed -n "s/.*label=aethera\\.type=\\([a-z-]*\\).*/\\1/p")',
     '      printf "%b" "${STUB_NETS:-}" | while read -r name type; do',
     '        if [ -z "$want" ] || [ "$type" = "$want" ]; then echo "$name"; fi',
@@ -160,6 +165,8 @@ const STUBS: Record<string, string[]> = {
     '    if [ -n "${STUB_NO_SYSTEMD:-}" ]; then echo "System has not been booted with systemd as init system (PID 1). Can\'t operate." >&2; exit 1; fi',
     "    echo 252 ;;",
     '  *is-active*firewalld*) [ -n "${STUB_FIREWALLD:-}" ] || exit 3 ;;',
+    '  *is-enabled*firewalld*) [ -n "${STUB_FIREWALLD_ENABLED:-}" ] || exit 1 ;;',
+    '  *is-enabled*nftables.service*) [ -n "${STUB_NFTABLES_ENABLED:-}" ] || exit 1 ;;',
     '  *is-active*aethera-firewall-rollback.timer*) [ -f "$STUB_DIR/armed" ] || exit 3 ;;',
     '  *is-active*aethera-firewall-rollback.service*) [ -f "$STUB_DIR/rolling" ] || exit 3 ;;',
     '  stop*aethera-firewall-rollback.timer*) rm -f "$STUB_DIR/armed" ;;',
@@ -220,15 +227,26 @@ const STUBS: Record<string, string[]> = {
     'cat > "$STUB_DIR/iptables-restore.in"',
     'if [ "${STUB_RESTORE_EXIT:-0}" != 0 ]; then echo "iptables-restore: line 9 failed" >&2; exit "$STUB_RESTORE_EXIT"; fi',
   ],
-  // -o addr show lists STUB_IP_ADDR's lines, or else lo's two addresses.
+  // -o addr show lists STUB_IP_ADDR's lines, or else lo's two addresses;
+  // -o link show STUB_LINKS's, or else lo, eth0, Docker's two bridges and a veth.
   ip: [
     'case "$*" in',
     '  "route show default") echo "default via 10.0.0.1 dev ${STUB_ROUTE_DEV:-eth0}" ;;',
+    '  "-6 route show default") echo "default via fe80::1 dev ${STUB_ROUTE6_DEV:-eth0} proto ra metric 1024 pref medium" ;;',
+    '  "-o link show") printf "%b\\n" "${STUB_LINKS:-1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536\\n2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\\n3: docker0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\\n4: br-0123456789ab: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\\n5: veth1a2b3c4@if2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500}" ;;',
     '  "-o addr show") printf "%s\\n" "${STUB_IP_ADDR:-1: lo    inet 127.0.0.1/8 scope host lo',
     '1: lo    inet6 ::1/128 scope host noprefixroute}" ;;',
     "esac",
   ],
   wall: ['[ $# -gt 0 ] || cat >> "$STUB_DIR/calls.log"'],
+  // A package's status: installed for those in STUB_DPKG_INSTALLED,
+  // config-files for those in STUB_DPKG_CONFIG_FILES, unknown for the rest.
+  "dpkg-query": [
+    "for p; do :; done",
+    'case " ${STUB_DPKG_INSTALLED:-} " in *" $p "*) printf "installed"; exit 0 ;; esac',
+    'case " ${STUB_DPKG_CONFIG_FILES:-} " in *" $p "*) printf "config-files"; exit 0 ;; esac',
+    'echo "dpkg-query: no packages found matching $p" >&2; exit 1',
+  ],
 };
 STUBS.ip6tables = STUBS.iptables.map((line) => line.replaceAll("iptables", "ip6tables"));
 STUBS["ip6tables-restore"] = STUBS["iptables-restore"].map((line) => line.replaceAll("iptables", "ip6tables"));
