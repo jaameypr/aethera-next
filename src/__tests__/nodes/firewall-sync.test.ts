@@ -121,6 +121,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
   let bin: string;
   let ufwDir: string;
   let defaults: string;
+  let kernelIpv6: string;
   let stateDir: string;
   let data: string;
   let fwDir: string;
@@ -148,6 +149,9 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     bin = path.join(dir, "bin");
     ufwDir = path.join(dir, "ufw");
     defaults = path.join(dir, "default-ufw");
+    // The kernel's IPv6, as ufw asks for it.
+    kernelIpv6 = path.join(dir, "proc-sys-net-ipv6");
+    mkdirSync(kernelIpv6);
     stateDir = path.join(dir, "state");
     data = path.join(dir, "data");
     fwDir = path.join(data, FIREWALL_DIR);
@@ -230,6 +234,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     }
 
     const text = FIREWALL_SYNC.replaceAll("/etc/default/ufw", defaults)
+      .replaceAll("/proc/sys/net/ipv6", kernelIpv6)
       .replaceAll("/etc/ufw", ufwDir)
       .replaceAll("/var/lib/aethera/firewall", stateDir);
     // A run must never reach the machine's own firewall.
@@ -647,14 +652,47 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(status().error).toBe("y".repeat(1023));
   });
 
-  it("leaves after6.rules alone when ufw's IPV6 is no", () => {
-    writeFileSync(defaults, "IPV6=no\n");
+  it("puts the block in after6.rules too whatever ufw's IPV6 says, which ufw may read otherwise than the sync", () => {
+    for (const ipv6 of ["IPV6=no\n", "IPV6=yes # ufw's own frontend takes this for no\n", ""]) {
+      writeFileSync(defaults, ipv6);
+      writeFileSync(after(), SAMPLE);
+      writeFileSync(after6(), SAMPLE6);
+      forget();
 
-    expect(sync().code).toBe(0);
+      expect(sync(), ipv6).toMatchObject({ code: 0, err: "" });
+
+      expect(rules()).toBe(SAMPLE + BLOCK);
+      expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK}`);
+      expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
+    }
+  });
+
+  it("without after6.rules puts the block in after.rules alone; without the kernel's IPv6 never asks ip6tables-restore", () => {
+    rmSync(after6());
+
+    expect(sync()).toMatchObject({ code: 0, err: "" });
 
     expect(rules()).toBe(SAMPLE + BLOCK);
-    expect(rules6()).toBe(SAMPLE6);
+    expect(existsSync(after6())).toBe(false);
     expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\n");
+    expect(sync(["--remove"]).code).toBe(0);
+    expect(rules()).toBe(SAMPLE);
+
+    // No IPv6 in the kernel: ip6tables-restore cannot test anything, and ufw loads no after6.rules.
+    rmSync(kernelIpv6, { recursive: true });
+    writeFileSync(after6(), SAMPLE6);
+    forget();
+
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+
+    expect(rules()).toBe(SAMPLE + BLOCK);
+    expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK}`);
+    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\n");
+
+    // after.rules is ufw's own: without it, nothing.
+    rmSync(after());
+    expect(sync().code).toBe(1);
+    expect(status().error).toBe(`${after()} is missing`);
   });
 
   it("--remove takes the block out and deletes status.json; with --reason it writes the reason", () => {

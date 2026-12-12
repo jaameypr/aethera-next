@@ -39,6 +39,7 @@ const SYSTEM_PATHS = [
   "/var/lib/aethera/firewall",
   "/run/sshd",
   "/usr/sbin/sshd",
+  "/proc/sys/net/ipv6",
 ];
 
 /** The machine's own tools on PATH; every other name there is a stub. */
@@ -119,6 +120,8 @@ const STUBS: Record<string, string[]> = {
     "    echo \"Added user rules (see 'ufw status' for running firewall):\"",
     '    if [ -s "$s/rules" ]; then cat "$s/rules"; else echo "(None)"; fi ;;',
     '  "allow "*)',
+    // ufw's frontend adds an IPv6 rule too only with IPV6=yes: what it saw then.
+    '    l=$(grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1); echo "  has ${l:-no IPV6 line}" >> "$STUB_DIR/calls.log"',
     '    if grep -Eq "^ufw allow $2( |\\$)" "$s/rules"; then echo "Skipping adding existing rule"',
     '    elif [ "${3:-}" = comment ]; then echo "ufw allow $2 comment \'$4\'" >> "$s/rules"; echo "Rule added"',
     '    else echo "ufw allow $2" >> "$s/rules"; echo "Rule added"; fi ;;',
@@ -325,7 +328,10 @@ export function firewallKit() {
    * What --firewall finds on a node whose runner writes its list of ports: the
    * list and, unless ufw is not installed, ufw's files.
    */
-  function ready({ ufw = true, ports = true, defaults = 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n' } = {}) {
+  function ready({ ufw = true, ports = true, defaults = 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n', ipv6 = true } = {}) {
+    // The kernel's IPv6, as ufw asks for it.
+    if (ipv6) mkdirSync(sys("proc/sys/net/ipv6"), { recursive: true });
+    else rmSync(sys("proc"), { recursive: true, force: true });
     if (ports) {
       mkdirSync(fwDir(), { recursive: true });
       writeFileSync(path.join(fwDir(), "ports.json"), '[{"port":25565,"proto":"tcp"}]');

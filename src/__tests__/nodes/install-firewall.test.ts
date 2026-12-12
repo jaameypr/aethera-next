@@ -509,6 +509,72 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(ufwState()).toMatchObject({ active: false, rules: "" });
   });
 
+  // ── IPv6 ──────────────────────────────────────────────────────────────────
+
+  it("sets ufw's IPV6=yes where the kernel has IPv6, before it allows SSH; off puts the line before back", () => {
+    for (const [defaults, line, set] of [
+      ['# ufw\nIPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n', "IPV6=no", '# ufw\nIPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n'],
+      // ufw-init sources the file: its last line counts.
+      ['IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\nIPV6=no\n', "IPV6=no", 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\nIPV6=yes\n'],
+      // ufw-init reads yes, but ufw's frontend, which adds the rules, reads "yes # ..." and "Yes" otherwise.
+      ['IPV6=yes # the owner\'s note\nDEFAULT_INPUT_POLICY="DROP"\n', "IPV6=yes # the owner's note", 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n'],
+      ['IPV6=Yes\nDEFAULT_INPUT_POLICY="DROP"\n', "IPV6=Yes", 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n'],
+      ['DEFAULT_INPUT_POLICY="DROP"\n', "none", 'DEFAULT_INPUT_POLICY="DROP"\nIPV6=yes\n'],
+    ]) {
+      ready({ defaults });
+      const on = run(["--firewall"], node());
+      expect(on.status, on.out).toBe(0);
+      expect(readFileSync(sys("/etc/default/ufw"), "utf-8"), defaults).toBe(set);
+      expect(mode(sys("/etc/default/ufw"))).toBe(0o644);
+      expect(value(FILES.before, "ipv6_line")).toBe(line);
+      // ufw's frontend added SSH's rule for IPv6 too.
+      expect(had(on.calls, "ufw allow 22/tcp")).toEqual(["IPV6=yes"]);
+
+      // Another --firewall keeps the line from before the first.
+      expect(run(["--firewall"], node()).status).toBe(0);
+      expect(value(FILES.before, "ipv6_line")).toBe(line);
+
+      const off = firewallCommand(["off"]);
+      expect(off.status, off.out).toBe(0);
+      inOrder(off.calls, ["ufw delete allow 22/tcp", "ufw default deny incoming"]);
+      expect(readFileSync(sys("/etc/default/ufw"), "utf-8"), defaults).toBe(defaults);
+      expect(mode(sys("/etc/default/ufw"))).toBe(0o644);
+    }
+  });
+
+  it("leaves ufw's IPV6 as it is where both of ufw's readers say yes, and where the kernel has no IPv6", () => {
+    for (const [defaults, ipv6] of [
+      ['IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n', true],
+      ['IPV6="yes"\nDEFAULT_INPUT_POLICY="DROP"\n', true],
+      ['IPV6=YES\nDEFAULT_INPUT_POLICY="DROP"\n', true],
+      ['IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n', false],
+    ] as const) {
+      ready({ defaults, ipv6 });
+      const on = run(["--firewall"], node());
+      expect(on.status, on.out).toBe(0);
+      expect(readFileSync(sys("/etc/default/ufw"), "utf-8")).toBe(defaults);
+      expect(value(FILES.before, "ipv6_line")).toBeUndefined();
+      expect(firewallCommand(["off"]).status).toBe(0);
+      expect(readFileSync(sys("/etc/default/ufw"), "utf-8")).toBe(defaults);
+    }
+  });
+
+  it("turns everything off again when ufw still does not read IPV6=yes, and says why", () => {
+    // A later line the installer does not look at sets it again.
+    const defaults = 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n[ -z "$IPV6" ] || IPV6=no\n';
+    ready({ defaults });
+    ufwStub({});
+    const before = files();
+    const { status, out } = run(["--firewall"], node());
+    expect(status).not.toBe(0);
+    expect(out).toContain("Aethera's firewall is off. The machine's firewall is as it was before.");
+    expect(out.endsWith(
+      `[aethera] ufw does not read IPV6=yes from ${sys("/etc/default/ufw")}, and without it Docker's containers stay open over IPv6: the firewall was not turned on.\n`,
+    ), out).toBe(true);
+    expect(files()).toEqual(before);
+    expect(readFileSync(sys("/etc/default/ufw"), "utf-8")).toBe(defaults);
+  });
+
   it("turns everything off again when Docker's published ports would not pass through the block, and says why", () => {
     ready();
     ufwStub({});

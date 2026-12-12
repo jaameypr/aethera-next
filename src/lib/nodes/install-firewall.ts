@@ -54,8 +54,8 @@ import time
 
 # Every path of the system is in one of these three.
 UFW_DIR = "/etc/ufw"
-UFW_DEFAULTS = "/etc/default/ufw"
 FW_STATE_DIR = "/var/lib/aethera/firewall"
+KERNEL_IPV6 = "/proc/sys/net/ipv6"
 
 FIREWALL_DIR = ${JSON.stringify(FIREWALL_DIR)}
 PORTS_FILE = ${JSON.stringify(PORTS_FILE)}
@@ -297,21 +297,6 @@ def said(code, out, err):
     return err.strip() or out.strip() or "exit code " + str(code)
 
 
-def ipv6_on():
-    """Whether ufw keeps IPv6 rules too: IPV6=yes in its defaults."""
-    try:
-        with open(UFW_DEFAULTS, encoding="latin-1") as defaults:
-            lines = defaults.read().split("\\n")
-    except OSError:
-        return False
-    value = ""
-    for line in lines:
-        line = line.strip()
-        if line.startswith("IPV6="):
-            value = line[len("IPV6="):].strip().strip('"' + "'").lower()
-    return value == "yes"
-
-
 def read_rules(name):
     """(path, text, mode) of one of ufw's after-files. The text keeps every byte."""
     path = os.path.join(UFW_DIR, name)
@@ -391,16 +376,25 @@ def put_block(block):
     """Puts the block in ufw's after-files and reloads an active ufw: whether
     ufw is active, so that the rules are live. Every check comes before the
     first change."""
-    ipv6 = ipv6_on()
     changes = []
-    for name in AFTER_FILES if ipv6 else AFTER_FILES[:1]:
-        path, old, mode = read_rules(name)
+    tests = ["iptables-restore"]
+    # In every after-file there is, whatever ufw's IPV6 says: ufw-init and
+    # ufw's frontend read it each in their own way. after.rules is always ufw's.
+    for name in AFTER_FILES:
+        try:
+            path, old, mode = read_rules(name)
+        except Missing:
+            if name == AFTER_FILES[0]:
+                raise
+            continue
+        # Without the kernel's IPv6, ip6tables-restore has nothing to test it in.
+        if name != AFTER_FILES[0] and os.path.isdir(KERNEL_IPV6):
+            tests.append("ip6tables-restore")
         new = replace_in(path, old, block)
         if new != old:
             changes.append((path, old, new, mode))
-    test_block("iptables-restore", block)
-    if ipv6:
-        test_block("ip6tables-restore", block)
+    for command in tests:
+        test_block(command, block)
     write_new(changes)
     if not ufw_active():
         return False

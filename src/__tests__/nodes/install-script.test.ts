@@ -26,6 +26,7 @@ const SYSTEM_PATHS: [string, string][] = [
   ["FW_STATE_DIR", "/var/lib/aethera/firewall"],
   ["SSHD_RUN_DIR", "/run/sshd"],
   ["SSHD_FALLBACK", "/usr/sbin/sshd"],
+  ["KERNEL_IPV6", "/proc/sys/net/ipv6"],
 ];
 
 /** The scripts the installer writes out through quoted heredocs, by the line that ends each. */
@@ -77,15 +78,16 @@ describe("the install script's values", () => {
     // The sync: the three it uses, as NAME = "path".
     expect(SYSTEM_PATHS.filter(([, at]) => FIREWALL_SYNC.includes(at)).map(([name]) => name)).toEqual([
       "UFW_DIR",
-      "UFW_DEFAULTS",
       "FW_STATE_DIR",
+      "KERNEL_IPV6",
     ]);
     for (const [name, at] of SYSTEM_PATHS.filter(([, p]) => FIREWALL_SYNC.includes(p))) {
       expect(count(FIREWALL_SYNC, at), at).toBe(1);
       expect(FIREWALL_SYNC).toContain(`\n${name} = "${at}"\n`);
     }
-    // The command: the four it uses, as NAME=path.
+    // The command: the five it uses, as NAME=path.
     expect(SYSTEM_PATHS.filter(([, at]) => FIREWALL_COMMAND.includes(at)).map(([name]) => name)).toEqual([
+      "UFW_DEFAULTS",
       "UNIT_DIR",
       "LIB_DIR",
       "SBIN_DIR",

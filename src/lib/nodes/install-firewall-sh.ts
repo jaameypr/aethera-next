@@ -27,6 +27,7 @@ SBIN_DIR=/usr/local/sbin
 FW_STATE_DIR=/var/lib/aethera/firewall
 SSHD_RUN_DIR=/run/sshd
 SSHD_FALLBACK=/usr/sbin/sshd
+KERNEL_IPV6=/proc/sys/net/ipv6
 
 # SSH ports the firewall keeps open at most, as many as its status names.
 SSH_PORTS_MAX=${FIREWALL_SSH_PORTS_MAX}
@@ -152,6 +153,51 @@ fw_since_boot() {
 # Whether ufw is active, asked in English.
 fw_ufw_active() {
   LC_ALL=C LANGUAGE=C ufw status 2>/dev/null | grep -qx 'Status: active'
+}
+
+# Whether ufw reads IPV6=yes, both where ufw-init sources its defaults and
+# ufw.conf (yes or YES) and where ufw's frontend, which adds the rules, parses
+# them (the last ipv6 key's value up to another =, lowercased, without quotes).
+fw_ipv6_yes() {
+  fw_init=$( (
+    set +eu
+    IPV6=
+    . "$UFW_DEFAULTS" >/dev/null 2>&1
+    [ ! -s "$UFW_DIR/ufw.conf" ] || . "$UFW_DIR/ufw.conf" >/dev/null 2>&1
+    printf '%s' "$IPV6"
+  ) 2>/dev/null) || fw_init=
+  case "$fw_init" in
+    yes | YES) ;;
+    *) return 1 ;;
+  esac
+  fw_frontend=$(cat "$UFW_DEFAULTS" "$UFW_DIR/ufw.conf" 2>/dev/null | awk '
+    /^[A-Za-z0-9_]+="?[A-Za-z0-9_]/ {
+      line = $0
+      sub(/[ \\t\\r]+$/, "", line)
+      split(line, part, "=")
+      if (tolower(part[1]) == "ipv6") {
+        value = tolower(part[2])
+        gsub(/^["\\047]+|["\\047]+$/, "", value)
+      }
+    }
+    END { print value }')
+  [ "$fw_frontend" = yes ]
+}
+
+# Puts $1 in place of the last IPV6= line of ufw's defaults, or after their
+# last line where there is none; "" takes that line out.
+fw_put_ipv6() {
+  [ -f "$UFW_DEFAULTS" ] &&
+    fw_line=$1 awk '
+      { line[NR] = $0 }
+      /^IPV6=/ { last = NR }
+      END {
+        for (i = 1; i <= NR; i++) {
+          if (i != last) print line[i]
+          else if (ENVIRON["fw_line"] != "") print ENVIRON["fw_line"]
+        }
+        if (!last && ENVIRON["fw_line"] != "") print ENVIRON["fw_line"]
+      }' "$UFW_DEFAULTS" > "$UFW_DEFAULTS.new" && chmod 0644 "$UFW_DEFAULTS.new" && mv -f "$UFW_DEFAULTS.new" "$UFW_DEFAULTS"
 }
 
 # The firewall's state, for aethera-firewall and the sync.
@@ -290,6 +336,20 @@ AETHERA_FIREWALL_UNIT
   { systemctl daemon-reload && systemctl enable aethera-firewall.service && systemctl enable aethera-firewall-early.service &&
     systemctl enable aethera-firewall-pending.service && systemctl enable --now aethera-firewall.path; } || firewall_undo "$fw_failed"
 
+  # ufw keeps IPv6 rules, SSH's among them, only with IPV6=yes. Where the
+  # kernel has IPv6, it is set before SSH is allowed, and the line before
+  # noted for off: the one from before the first --firewall.
+  if [ -d "$KERNEL_IPV6" ] && ! fw_ipv6_yes; then
+    if [ -z "$(fw_value ipv6_line before)" ]; then
+      fw_line=$(grep '^IPV6=' "$UFW_DEFAULTS" 2>/dev/null | tail -n 1)
+      fw_before=$(cat "$FW_STATE_DIR/before") &&
+        printf '%s\\n' "$fw_before" "ipv6_line=\${fw_line:-none}" | fw_put "$FW_STATE_DIR/before" 0600 || firewall_undo "$fw_failed"
+    fi
+    fw_put_ipv6 IPV6=yes || firewall_undo "$fw_failed"
+    fw_ipv6_yes ||
+      firewall_undo "ufw does not read IPV6=yes from $UFW_DEFAULTS, and without it Docker's containers stay open over IPv6: the firewall was not turned on."
+  fi
+
   # SSH stays open: an allow rule for each of its ports, unless the owner has
   # a rule for that port, which ufw would change. A port is noted before its
   # rule is added; off deletes a rule only while it still has the comment.
@@ -399,6 +459,7 @@ export const FIREWALL_COMMAND = `#!/bin/sh
 set -eu
 
 # Every path of the system it touches is in one of these.
+UFW_DEFAULTS=/etc/default/ufw
 UNIT_DIR=/etc/systemd/system
 LIB_DIR=/usr/local/lib/aethera
 SBIN_DIR=/usr/local/sbin
@@ -643,6 +704,22 @@ confirm() {
   say "Confirmed: the firewall stays on."
 }
 
+# Puts $1 in place of the last IPV6= line of ufw's defaults; "" takes that
+# line out.
+put_ipv6() {
+  [ -f "$UFW_DEFAULTS" ] || return 0
+  ipv6_line=$1 awk '
+    { line[NR] = $0 }
+    /^IPV6=/ { last = NR }
+    END {
+      for (i = 1; i <= NR; i++) {
+        if (i != last) print line[i]
+        else if (ENVIRON["ipv6_line"] != "") print ENVIRON["ipv6_line"]
+      }
+      if (!last && ENVIRON["ipv6_line"] != "") print ENVIRON["ipv6_line"]
+    }' "$UFW_DEFAULTS" > "$UFW_DEFAULTS.new" && chmod 0644 "$UFW_DEFAULTS.new" && mv -f "$UFW_DEFAULTS.new" "$UFW_DEFAULTS"
+}
+
 # Turns the firewall off and puts the machine's firewall back as it was before
 # --firewall. Each step is tried, also after one that failed: a step left out
 # could keep SSH shut. $1 is "rollback" when no confirmation came in time, and
@@ -666,6 +743,7 @@ off() {
   active=$(value ufw_active before)
   incoming=$(value default_incoming before)
   installed=$(value ufw_installed before)
+  ipv6=$(value ipv6_line before)
   failed=
   disabled=
 
@@ -702,6 +780,11 @@ off() {
         ufw delete allow "$port/tcp" >/dev/null || failed=1
       fi
     done
+    # ufw's IPV6 line as it was, where --firewall set it.
+    if [ -n "$ipv6" ]; then
+      [ "$ipv6" != none ] || ipv6=
+      put_ipv6 "$ipv6" || failed=1
+    fi
     case "$incoming" in
       deny | allow | reject) ufw default "$incoming" incoming >/dev/null || failed=1 ;;
     esac
