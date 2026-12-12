@@ -3,7 +3,7 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node
 import net from "node:net";
 import path from "node:path";
 import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-sh";
-import { CHANGES, FILES, FIREWALL_CHANGES, IPV6, OUTSIDE, firewallKit, shell } from "./fixtures/firewall-kit";
+import { CHANGES, FILES, FIREWALL_CHANGES, IPV6, OUTSIDE, PENDING, firewallKit, shell } from "./fixtures/firewall-kit";
 
 // aethera-firewall's status and confirm, run with the kit of
 // install-firewall.test.ts on a machine --firewall turned on; and the owner's
@@ -16,7 +16,12 @@ const WAITING = "Waiting for your confirmation: sudo aethera-firewall confirm, f
 const NEW_SESSION = "Run this from a NEW SSH session, opened after the firewall went on: that proves SSH still lets you in.";
 const FROM_HERE =
   "Run this from a NEW SSH session that comes from outside this machine: one from this machine itself proves nothing about the firewall.";
-const USAGE = "Usage: aethera-firewall status | confirm | off [--rollback]";
+const USAGE = "Usage: aethera-firewall status | confirm | off [--rollback [--restarted]]";
+const CONFIRMED = "Confirmed: the firewall stays on.\n";
+const ALREADY = "Already confirmed: the firewall stays on.\n";
+const TOO_LATE = "Too late: the firewall was turned off again.\n";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Hundredths of a second since boot, as /proc/uptime says. */
 function uptime() {
@@ -46,7 +51,7 @@ async function freePort() {
 
 describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   const fw = firewallKit();
-  const { ready, run, firewallCommand, firewallCommandFrom, node, sys, files, fwDir, rewrite, ufwStub, ufwState, inOrder } = fw;
+  const { ready, run, firewallCommand, firewallCommandFrom, holdLock, node, sys, files, fwDir, rewrite, ufwStub, ufwState } = fw;
 
   /** SSH's port in this test: one the session's connection can listen on. */
   let ssh = 0;
@@ -65,27 +70,42 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     if (at !== undefined) wentOn(at);
   }
   const armed = () => existsSync(path.join(fw.dir, "armed"));
+  /** Whether --firewall's pending is there: not confirmed yet. */
+  const pending = () => existsSync(sys(PENDING));
+  /** Armed again, as --firewall arms it. */
+  const arm = () => {
+    writeFileSync(path.join(fw.dir, "armed"), "");
+    writeFileSync(sys(PENDING), "deadline=1\n");
+  };
   /** The changes to the firewall in calls. */
   const changes = (calls: string) => calls.split("\n").filter((line) => FIREWALL_CHANGES.test(line));
 
   // ── confirm ───────────────────────────────────────────────────────────────
 
-  it("confirm says there is nothing to confirm when no rollback is armed", async () => {
+  it("confirm says it is confirmed already once pending is gone, and too late once the firewall is off", async () => {
     on(uptime() - 100 * SECONDS);
-    rmSync(path.join(fw.dir, "armed"));
-    const { status, out, calls } = await firewallCommandFrom("sshd", ["confirm"]);
-    expect(status).toBe(1);
-    expect(out).toBe("There is nothing to confirm.\n");
-    expect(calls).toMatch(/^systemctl is-active --quiet aethera-firewall-rollback\.timer$/m);
-    expect(changes(calls)).toEqual([]);
+    // Confirmed before: pending is gone, the firewall stays on.
+    rmSync(sys(PENDING));
+    const again = await firewallCommandFrom("sshd", ["confirm"]);
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).toBe(ALREADY);
+    expect(changes(again.calls)).toEqual([]);
+
+    // Turned off meanwhile, by the rollback or the owner: its state is gone.
+    rmSync(sys("/var/lib/aethera/firewall"), { recursive: true });
+    const late = await firewallCommandFrom("sshd", ["confirm"], { port: ssh });
+    expect(late.status).toBe(1);
+    expect(late.out).toBe(TOO_LATE);
+    expect(changes(late.calls)).toEqual([]);
 
     // The command is root's, armed or not.
-    writeFileSync(path.join(fw.dir, "armed"), "");
+    on(uptime() - 100 * SECONDS);
     const user = await firewallCommandFrom("sshd", ["confirm"], { env: { STUB_UID: "1000" } });
     expect(user.status).toBe(1);
     expect(user.out).toBe("aethera-firewall must run as root: sudo aethera-firewall confirm\n");
     expect(user.calls).not.toMatch(/^systemctl /m);
     expect(armed()).toBe(true);
+    expect(pending()).toBe(true);
   });
 
   it("confirm refuses a caller without an sshd process above it, and one whose SSH session is older than the firewall; the rollback stays armed", async () => {
@@ -96,6 +116,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
       expect(res.out, what).toBe(`${NEW_SESSION}\n`);
       expect(changes(res.calls), what).toEqual([]);
       expect(armed(), what).toBe(true);
+      expect(pending(), what).toBe(true);
     };
     // No sshd above it: SSH's variables, which anyone can set, are not one.
     // (Where the tests themselves run in an SSH session, there is one.)
@@ -110,24 +131,25 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     on();
     wentOn("");
     refused(await firewallCommandFrom("sshd", ["confirm"]), "no enabled_at");
-    expect(Object.keys(files())).toEqual(Object.keys(before));
+    // Besides the lock that confirm takes.
+    expect(Object.keys(files()).filter((at) => !at.endsWith("/firewall/lock"))).toEqual(Object.keys(before));
   });
 
-  it.skipIf(!OUTSIDE)("confirm takes a caller under an sshd process started after the firewall went on, and stops the rollback", async () => {
+  it.skipIf(!OUTSIDE)("confirm takes a caller under an sshd process started after the firewall went on, takes pending away and stops the rollback", async () => {
     on(uptime() - 100 * SECONDS);
     const ufw = ufwState();
     for (const name of ["sshd", "sshd-session"]) {
-      writeFileSync(path.join(fw.dir, "armed"), "");
+      arm();
       const { status, out, calls } = await firewallCommandFrom(name, ["confirm"]);
       expect(status, `${name}\n${out}`).toBe(0);
-      expect(out).toBe("Confirmed: the firewall stays on.\n");
-      inOrder(calls, ["systemctl is-active --quiet aethera-firewall-rollback.timer", "systemctl stop aethera-firewall-rollback.timer"]);
-      // That alone changes.
+      expect(out).toBe(CONFIRMED);
+      // That alone changes, besides pending.
       expect(changes(calls)).toEqual(["systemctl stop aethera-firewall-rollback.timer"]);
+      expect(pending()).toBe(false);
       expect(armed()).toBe(false);
       expect(ufwState()).toEqual(ufw);
     }
-    expect((await firewallCommandFrom("sshd", ["confirm"])).out).toBe("There is nothing to confirm.\n");
+    expect((await firewallCommandFrom("sshd", ["confirm"])).out).toBe(ALREADY);
   });
 
   it.skipIf(!OUTSIDE)("confirm takes an SSH session started a hundredth of a second after the firewall went on, not in the same one", async () => {
@@ -138,19 +160,52 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     expect(same.status, same.out).toBe(1);
     expect(same.out).toBe(`${NEW_SESSION}\n`);
     expect(armed()).toBe(true);
+    expect(pending()).toBe(true);
     const later = await firewallCommandFrom("sshd", ["confirm"], { when: (started) => wentOn(started - 1) });
     expect(later.status, later.out).toBe(0);
-    expect(later.out).toBe("Confirmed: the firewall stays on.\n");
+    expect(later.out).toBe(CONFIRMED);
     expect(armed()).toBe(false);
+    expect(pending()).toBe(false);
   });
 
-  it.skipIf(!OUTSIDE)("confirm says it is too late once the rollback runs", async () => {
+  it.skipIf(!OUTSIDE)("confirm and off take turns: a confirm that waited for off is too late, an off --rollback that waited for confirm changes nothing", async () => {
+    /** The run, and whether it has ended yet. */
+    const started = (run: Promise<{ status: number | null; out: string; calls: string }>) => {
+      const watched = { ended: false, run };
+      void run.then(() => (watched.ended = true));
+      return watched;
+    };
+
+    // The rollback's off holds the lock and turns everything off: a confirm
+    // started meanwhile waits for it, then finds the firewall off.
     on(uptime() - 100 * SECONDS);
-    writeFileSync(path.join(fw.dir, "rolling"), "");
-    const { status, out, calls } = await firewallCommandFrom("sshd", ["confirm"]);
-    expect(status).toBe(1);
-    expect(out).toBe("Too late: the firewall is being turned off again.\n");
-    inOrder(calls, ["systemctl stop aethera-firewall-rollback.timer", "systemctl is-active --quiet aethera-firewall-rollback.service"]);
+    let lock = await holdLock();
+    const confirm = started(firewallCommandFrom("sshd", ["confirm"], { port: ssh }));
+    await sleep(700);
+    expect(confirm.ended, "confirm waits").toBe(false);
+    rmSync(sys("/var/lib/aethera/firewall"), { recursive: true });
+    await lock.release();
+    const late = await confirm.run;
+    expect(late.status, late.out).toBe(1);
+    expect(late.out).toBe(TOO_LATE);
+    expect(changes(late.calls)).toEqual([]);
+
+    // A confirm holds the lock and takes pending away: the rollback's off,
+    // started meanwhile, waits for it, then changes nothing.
+    on(uptime() - 100 * SECONDS);
+    const ufw = ufwState();
+    lock = await holdLock();
+    const rollback = started(firewallCommandFrom("sshd", ["off", "--rollback"], { peer: "" }));
+    await sleep(700);
+    expect(rollback.ended, "off waits").toBe(false);
+    rmSync(sys(PENDING));
+    await lock.release();
+    const kept = await rollback.run;
+    expect(kept.status, kept.out).toBe(0);
+    expect(kept.out).toBe("Confirmed in time: the firewall stays on.\n");
+    expect(changes(kept.calls)).toEqual([]);
+    expect(existsSync(sys(FILES.state))).toBe(true);
+    expect(ufwState()).toEqual(ufw);
   });
 
   it.skipIf(!OUTSIDE)("confirm refuses an SSH session from this machine itself, which ufw always lets in, and one it sees no connection of", async () => {
@@ -170,11 +225,12 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
 
     // From outside: over IPv4, and IPv4 to an sshd that listens on both.
     for (const peer of [OUTSIDE, ...(IPV6 ? [`::ffff:${OUTSIDE}`] : [])]) {
-      writeFileSync(path.join(fw.dir, "armed"), "");
+      arm();
       const res = await firewallCommandFrom("sshd", ["confirm"], { peer });
       expect(res.status, `${peer}\n${res.out}`).toBe(0);
-      expect(res.out).toBe("Confirmed: the firewall stays on.\n");
+      expect(res.out).toBe(CONFIRMED);
       expect(armed()).toBe(false);
+      expect(pending()).toBe(false);
     }
   });
 
@@ -273,7 +329,18 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
 
   it("prints the usage and exits 2 for an unknown verb", async () => {
     on(uptime() - 100 * SECONDS);
-    for (const args of [[], ["nonsense"], ["status", "now"], ["confirm", "--yes"], ["off", "--now"], ["off", "--rollback", "x"], ["--rollback"]]) {
+    for (const args of [
+      [],
+      ["nonsense"],
+      ["status", "now"],
+      ["confirm", "--yes"],
+      ["off", "--now"],
+      ["off", "--rollback", "x"],
+      ["off", "--restarted"],
+      ["off", "--restarted", "--rollback"],
+      ["off", "--rollback", "--restarted", "x"],
+      ["--rollback"],
+    ]) {
       const { status, out, calls } = await firewallCommandFrom("sshd", args);
       expect(status, args.join(" ")).toBe(2);
       expect(out, args.join(" ")).toBe(`${USAGE}\n`);

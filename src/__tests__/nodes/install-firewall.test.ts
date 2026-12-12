@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symli
 import path from "node:path";
 import { FIREWALL_SYNC } from "@/lib/nodes/install-firewall";
 import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-sh";
-import { CHANGES, FILES, FIREWALL_CHANGES, TOKEN, TRY_AGAIN, firewallKit, shell, terminal } from "./fixtures/firewall-kit";
+import { CHANGES, FILES, FIREWALL_CHANGES, PENDING, TOKEN, TRY_AGAIN, firewallKit, shell, terminal } from "./fixtures/firewall-kit";
 
 // The install script's firewall part (--firewall, --firewall-off) and the
 // aethera-firewall command it writes, run by `sh` with their system paths
@@ -270,6 +270,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "apt-get update -qq",
       "apt-get install -y -qq ufw",
       "systemctl daemon-reload",
+      "systemctl enable aethera-firewall-pending.service",
       "systemctl enable --now aethera-firewall.path",
       "ufw show added",
       "ufw allow 22/tcp comment aethera-ssh",
@@ -284,6 +285,8 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     // Nothing of its own was there when ufw was installed; everything when the units were loaded.
     expect(had(calls, "apt-get install")).toEqual([]);
     expect(had(calls, "systemctl daemon-reload")).toEqual(Object.values(FILES));
+    // A restart before confirm turns it off again: pending was there before the rollback was armed.
+    expect(had(calls, "systemd-run")).toContain(PENDING);
     expect(calls.split("\n").filter((line) => FIREWALL_CHANGES.test(line)).at(-1)).toBe("ufw --force enable");
 
     expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=yes\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\n");
@@ -295,6 +298,11 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     const [seconds, hundredths] = readFileSync("/proc/uptime", "utf-8").split(" ")[0].split(".");
     expect(Number(value(FILES.state, "enabled_at"))).toBeLessThanOrEqual(Number(seconds) * 100 + Number(hundredths));
     expect(Number(value(FILES.state, "enabled_at"))).toBeGreaterThan(Number(seconds) * 100 - 30 * 100);
+    // The rollback's time, in the same unit, written as it was armed.
+    expect(readFileSync(sys(PENDING), "utf-8")).toMatch(/^deadline=[0-9]+\n$/);
+    const ahead = Number(value(PENDING, "deadline")) - Number(value(FILES.state, "enabled_at"));
+    expect(ahead).toBeGreaterThan(110 * 100);
+    expect(ahead).toBeLessThanOrEqual(120 * 100);
     expect(ufwState()).toEqual({ active: true, rules: "ufw allow 22/tcp comment 'aethera-ssh'\n", incoming: "deny" });
     expect(existsSync(path.join(fw.dir, "armed"))).toBe(true);
     // The sync ran: the block is in both after-files.
@@ -326,6 +334,21 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       `ExecStart=${sys(FILES.sync)} --data ${dataDir()}`,
       "",
     ].join("\n");
+    // At boot, while pending is there: the machine restarted before confirm.
+    const pendingUnit = [
+      "[Unit]",
+      "Description=Aethera firewall: off again after a restart before it was confirmed",
+      "After=ufw.service",
+      `ConditionPathExists=${sys(PENDING)}`,
+      "",
+      "[Service]",
+      "Type=oneshot",
+      `ExecStart=${sys(FILES.command)} off --rollback --restarted`,
+      "",
+      "[Install]",
+      "WantedBy=multi-user.target",
+      "",
+    ].join("\n");
     // A state folder from before is closed again.
     mkdirSync(sys("/var/lib/aethera/firewall"), { recursive: true, mode: 0o755 });
     chmodSync(sys("/var/lib/aethera/firewall"), 0o755);
@@ -336,11 +359,13 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       expect(status, `${umask}\n${out}`).toBe(0);
       expect(readFileSync(sys(FILES.path), "utf-8")).toBe(pathUnit);
       expect(readFileSync(sys(FILES.service), "utf-8")).toBe(serviceUnit);
+      expect(readFileSync(sys(FILES.pendingUnit), "utf-8")).toBe(pendingUnit);
       expect(readFileSync(sys(FILES.sync), "utf-8")).toBe(rewrite(FIREWALL_SYNC));
       expect(readFileSync(sys(FILES.command), "utf-8")).toBe(rewrite(FIREWALL_COMMAND));
-      expect([FILES.sync, FILES.command, FILES.path, FILES.service, FILES.before, FILES.state].map((at) => mode(sys(at))), umask).toEqual([
-        0o755, 0o755, 0o644, 0o644, 0o600, 0o600,
-      ]);
+      expect(
+        [FILES.sync, FILES.command, FILES.path, FILES.service, FILES.pendingUnit, FILES.before, FILES.state, PENDING].map((at) => mode(sys(at))),
+        umask,
+      ).toEqual([0o755, 0o755, 0o644, 0o644, 0o644, 0o600, 0o600, 0o600]);
       expect(mode(sys("/var/lib/aethera/firewall")), umask).toBe(0o700);
       // The folder it makes for the sync, which root runs, is no one else's to write in.
       expect(mode(sys("/usr/local/lib/aethera")) & 0o022, umask).toBe(0);
@@ -462,6 +487,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     inOrder(calls, [
       "systemctl stop aethera-firewall-rollback.timer",
       "systemctl disable --now aethera-firewall.path",
+      "systemctl disable aethera-firewall-pending.service",
       "systemctl daemon-reload",
       "ufw delete allow 22/tcp",
       "ufw default deny incoming",
@@ -485,10 +511,10 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(calls.match(/^iptables -D .*$/gm)).toHaveLength(3);
     expect(calls.match(/^ip6tables -D .*$/gm)).toHaveLength(2);
     // The units were gone when systemd loaded the rest again.
-    expect(had(calls, "systemctl daemon-reload")).toEqual([FILES.before, FILES.state, FILES.command, FILES.sync]);
+    expect(had(calls, "systemctl daemon-reload")).toEqual([FILES.before, FILES.state, FILES.command, FILES.sync, PENDING]);
     expect(calls).not.toMatch(/^ufw reload/m);
 
-    for (const at of Object.values(FILES)) expect(existsSync(sys(at)), at).toBe(false);
+    for (const at of [...Object.values(FILES), PENDING]) expect(existsSync(sys(at)), at).toBe(false);
     expect(existsSync(sys("/var/lib/aethera/firewall"))).toBe(false);
     expect(existsSync(path.join(fw.bin, "ufw"))).toBe(false);
     expect(ufwState()).toEqual({ active: false, rules: "", incoming: "deny" });
@@ -570,6 +596,43 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(ufwState()).toEqual({ active: false, rules: "", incoming: "deny" });
   });
 
+  it("off --rollback --restarted, as aethera-firewall-pending runs it at boot, says the machine restarted before confirm", () => {
+    ready();
+    expect(run(["--firewall"], node()).status).toBe(0);
+    const { status, out, calls } = firewallCommand(["off", "--rollback", "--restarted"]);
+    expect(status, out).toBe(0);
+    const told = `Aethera's firewall was turned off again: the machine restarted before it was confirmed from a new SSH session. To try again: ${TRY_AGAIN}`;
+    expect(out).toBe(`${told}\n`);
+    expect(calls).toContain(`\nwall \n${told}\n`);
+    expect(JSON.parse(readFileSync(path.join(fwDir(), "status.json"), "utf-8"))).toMatchObject({
+      on: false,
+      error: "The machine restarted before the firewall was confirmed.",
+    });
+    expect(ufwState()).toEqual({ active: false, rules: "", incoming: "deny" });
+    for (const at of [...Object.values(FILES), PENDING]) expect(existsSync(sys(at)), at).toBe(false);
+  });
+
+  it("off --rollback changes nothing once confirm took pending away: the firewall was confirmed in time", () => {
+    ready();
+    expect(run(["--firewall"], node()).status).toBe(0);
+    rmSync(sys(PENDING));
+    const ufw = ufwState();
+    // The lock, which the first run makes, is no change of the firewall's.
+    const kept = () => Object.fromEntries(Object.entries(files()).filter(([at]) => !at.endsWith("/firewall/lock")));
+    const before = kept();
+    for (const args of [["off", "--rollback"], ["off", "--rollback", "--restarted"]]) {
+      const res = firewallCommand(args);
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toBe("Confirmed in time: the firewall stays on.\n");
+      expect(res.calls).not.toMatch(FIREWALL_CHANGES);
+      expect(kept()).toEqual(before);
+      expect(ufwState()).toEqual(ufw);
+    }
+    // The owner's own off turns it off all the same.
+    expect(firewallCommand(["off"]).status).toBe(0);
+    expect(existsSync(sys(FILES.state))).toBe(false);
+  });
+
   it("--firewall-off turns it off, or says it is not on", () => {
     // Not on here: it says so and changes nothing, Docker or not.
     for (const without of [[], ["docker"]]) {
@@ -596,7 +659,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
 
     // The command without its state and units says it is not on, and goes nowhere.
     expect(run(["--firewall"], node()).status).toBe(0);
-    for (const at of [FILES.state, FILES.path, FILES.service]) rmSync(sys(at));
+    for (const at of [FILES.state, FILES.path, FILES.service, FILES.pendingUnit]) rmSync(sys(at));
     const gone = firewallCommand(["off"]);
     expect(gone.status, gone.out).toBe(0);
     expect(gone.out).toBe("Aethera's firewall is not on here.\n");

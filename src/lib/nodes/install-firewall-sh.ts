@@ -134,6 +134,11 @@ fw_policies() {
   printf '%s' "$(echo $fw_listed)"
 }
 
+# Hundredths of a second since boot, as /proc/uptime counts them.
+fw_since_boot() {
+  awk '{ split($1, t, "."); printf "%.0f\\n", t[1] * 100 + t[2] }' /proc/uptime
+}
+
 # Whether ufw is active, asked in English.
 fw_ufw_active() {
   LC_ALL=C LANGUAGE=C ufw status 2>/dev/null | grep -qx 'Status: active'
@@ -233,8 +238,24 @@ After=ufw.service
 Type=oneshot
 ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR
 AETHERA_FIREWALL_UNIT
+  # A restart loses the rollback's timer, but not ufw's enable: while pending
+  # is there at boot, this turns the firewall off again.
+  fw_put "$UNIT_DIR/aethera-firewall-pending.service" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
+[Unit]
+Description=Aethera firewall: off again after a restart before it was confirmed
+After=ufw.service
+ConditionPathExists=$FW_STATE_DIR/pending
+
+[Service]
+Type=oneshot
+ExecStart=$SBIN_DIR/aethera-firewall off --rollback --restarted
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_FIREWALL_UNIT
   mkdir -p -m 0755 "$DATA_DIR/${FIREWALL_DIR}" || firewall_undo "$fw_failed"
-  { systemctl daemon-reload && systemctl enable --now aethera-firewall.path; } || firewall_undo "$fw_failed"
+  { systemctl daemon-reload && systemctl enable aethera-firewall-pending.service &&
+    systemctl enable --now aethera-firewall.path; } || firewall_undo "$fw_failed"
 
   # SSH stays open: an allow rule for each of its ports, unless the owner has
   # a rule for that port, which ufw would change. A port is noted before its
@@ -261,7 +282,11 @@ AETHERA_FIREWALL_UNIT
   "$LIB_DIR/firewall-sync" --data "$DATA_DIR" || firewall_undo "$fw_failed"
 
   # The rollback, armed before ufw denies anything new: unless confirmed from
-  # a new SSH session, it turns the firewall off again after 2 minutes.
+  # a new SSH session, it turns the firewall off again after 2 minutes. Until
+  # confirm takes pending away, which the rollback looks for: also after a
+  # restart, which loses the timer.
+  printf '%s\\n' "deadline=$(($(fw_since_boot) + ${ROLLBACK_SECONDS} * 100))" | fw_put "$FW_STATE_DIR/pending" 0600 ||
+    firewall_undo "$fw_failed"
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl reset-failed aethera-firewall-rollback.timer aethera-firewall-rollback.service >/dev/null 2>&1 || true
   # On the second: systemd's default accuracy of a minute would let it come later.
@@ -280,9 +305,9 @@ AETHERA_FIREWALL_UNIT
     ufw --force enable >/dev/null || firewall_undo "$fw_failed"
   fi
 
-  # Hundredths of a second since boot, as /proc/uptime counts them: confirm
-  # takes an SSH session started after it, also one a script opens right away.
-  fw_enabled_at=$(awk '{ split($1, t, "."); printf "%.0f\\n", t[1] * 100 + t[2] }' /proc/uptime)
+  # In hundredths of a second: confirm takes an SSH session started after it,
+  # also one a script opens right away.
+  fw_enabled_at=$(fw_since_boot)
   fw_write_state || firewall_undo "$fw_failed"
 
   say "The firewall is on. Open: SSH and the ports of Aethera's servers."
@@ -330,6 +355,9 @@ export const FIREWALL_COMMAND = `#!/bin/sh
 #                                       within 2 minutes of --firewall
 #   aethera-firewall off [--rollback]   turn it off: the machine's firewall
 #                                       is as it was before --firewall
+#
+# The rollback runs off --rollback, and after a restart before confirm,
+# aethera-firewall-pending.service runs off --rollback --restarted.
 set -eu
 
 # Every path of the system it touches is in one of these.
@@ -354,8 +382,16 @@ fail() {
 }
 
 usage() {
-  printf '%s\\n' "Usage: aethera-firewall status | confirm | off [--rollback]" >&2
+  printf '%s\\n' "Usage: aethera-firewall status | confirm | off [--rollback [--restarted]]" >&2
   exit 2
+}
+
+# Takes the firewall's lock, held until this command ends: confirm and off
+# run one after the other, never at once. Nothing that runs under it takes it
+# again. Without the state folder there is nothing to take turns on.
+lock() {
+  { command exec 9>>"$FW_STATE_DIR/lock"; } 2>/dev/null || return 0
+  flock 9
 }
 
 # $1, the verb, is root's.
@@ -538,10 +574,18 @@ own_addresses() {
 # began after the firewall went on and comes from outside this machine, which
 # shows that SSH still gets through: the session that ran --firewall began
 # before, and ufw always lets this machine itself in (whatever its address:
-# a connection to itself goes over lo).
+# a connection to itself goes over lo). It takes pending away, which the
+# rollback looks for, before it stops the rollback's timer.
 confirm() {
   root confirm
-  systemctl is-active --quiet aethera-firewall-rollback.timer || fail "There is nothing to confirm."
+  lock
+  if [ ! -f "$FW_STATE_DIR/pending" ]; then
+    if [ -f "$FW_STATE_DIR/state" ]; then
+      say "Already confirmed: the firewall stays on."
+      return 0
+    fi
+    fail "Too late: the firewall was turned off again."
+  fi
   enabled=$(value enabled_at state)
   session=$(session_process)
   start=
@@ -555,21 +599,27 @@ confirm() {
   for peer in $peers; do
     if loopback "$peer" || printf '%s\\n' "$own" | grep -Fqx "$peer"; then fail "$outside"; fi
   done
-  systemctl stop aethera-firewall-rollback.timer
-  # A rollback that began already turns the firewall off all the same.
-  if systemctl is-active --quiet aethera-firewall-rollback.service; then
-    fail "Too late: the firewall is being turned off again."
-  fi
+  rm -f "$FW_STATE_DIR/pending"
+  # A rollback that fires all the same finds pending gone and changes nothing.
+  systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   say "Confirmed: the firewall stays on."
 }
 
 # Turns the firewall off and puts the machine's firewall back as it was before
 # --firewall. Each step is tried, also after one that failed: a step left out
-# could keep SSH shut. $1 is "rollback" when no confirmation came.
+# could keep SSH shut. $1 is "rollback" when no confirmation came in time, and
+# "restarted" when the machine restarted before it came: neither changes
+# anything once confirm has taken pending away.
 off() {
   root off
-  if [ ! -f "$FW_STATE_DIR/state" ] && [ ! -f "$UNIT_DIR/aethera-firewall.path" ] && [ ! -f "$UNIT_DIR/aethera-firewall.service" ]; then
+  lock
+  if [ ! -f "$FW_STATE_DIR/state" ] && [ ! -f "$UNIT_DIR/aethera-firewall.path" ] && [ ! -f "$UNIT_DIR/aethera-firewall.service" ] &&
+    [ ! -f "$UNIT_DIR/aethera-firewall-pending.service" ]; then
     say "Aethera's firewall is not on here."
+    return 0
+  fi
+  if [ -n "$1" ] && [ ! -f "$FW_STATE_DIR/pending" ]; then
+    say "Confirmed in time: the firewall stays on."
     return 0
   fi
   data=$(value data_dir state)
@@ -583,16 +633,19 @@ off() {
 
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl disable --now aethera-firewall.path >/dev/null 2>&1 || true
-  rm -f "$UNIT_DIR/aethera-firewall.path" "$UNIT_DIR/aethera-firewall.service" || failed=1
+  # Not --now: off may run in it, at boot.
+  systemctl disable aethera-firewall-pending.service >/dev/null 2>&1 || true
+  rm -f "$UNIT_DIR/aethera-firewall.path" "$UNIT_DIR/aethera-firewall.service" "$UNIT_DIR/aethera-firewall-pending.service" ||
+    failed=1
   systemctl daemon-reload || failed=1
 
   # The block out of ufw's after-files; the rollback says why in the status.
   if [ -n "$data" ]; then
-    if [ "$1" = rollback ]; then
-      "$LIB_DIR/firewall-sync" --data "$data" --remove --reason "Not confirmed within 2 minutes: turned off again." || failed=1
-    else
-      "$LIB_DIR/firewall-sync" --data "$data" --remove || failed=1
-    fi
+    case "$1" in
+      rollback) "$LIB_DIR/firewall-sync" --data "$data" --remove --reason "Not confirmed within 2 minutes: turned off again." || failed=1 ;;
+      restarted) "$LIB_DIR/firewall-sync" --data "$data" --remove --reason "The machine restarted before the firewall was confirmed." || failed=1 ;;
+      *) "$LIB_DIR/firewall-sync" --data "$data" --remove || failed=1 ;;
+    esac
   fi
 
   if command -v ufw >/dev/null 2>&1; then
@@ -653,8 +706,10 @@ off() {
   rm -rf "$FW_STATE_DIR" || failed=1
   rm -f "$SBIN_DIR/aethera-firewall" || failed=1
 
-  if [ "$1" = rollback ]; then
-    told="Aethera's firewall was turned off again: it was not confirmed from a new SSH session within 2 minutes. To try again: curl -fsSL $panel/api/nodes/install.sh | sudo sh -s -- --firewall"
+  if [ -n "$1" ]; then
+    told="it was not confirmed from a new SSH session within 2 minutes"
+    [ "$1" != restarted ] || told="the machine restarted before it was confirmed from a new SSH session"
+    told="Aethera's firewall was turned off again: $told. To try again: curl -fsSL $panel/api/nodes/install.sh | sudo sh -s -- --firewall"
     say "$told"
     if command -v wall >/dev/null 2>&1; then
       printf '%s\\n' "$told" | wall >/dev/null 2>&1 || true
@@ -676,9 +731,10 @@ case "\${1:-}" in
     ;;
   off)
     shift
-    case "$#:\${1:-}" in
-      0:) off "" ;;
-      1:--rollback) off rollback ;;
+    case "$#:\${1:-}:\${2:-}" in
+      0::) off "" ;;
+      1:--rollback:) off rollback ;;
+      2:--rollback:--restarted) off restarted ;;
       *) usage ;;
     esac
     ;;

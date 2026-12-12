@@ -44,7 +44,7 @@ const SYSTEM_PATHS = [
 /** The machine's own tools on PATH; every other name there is a stub. */
 const LINKS = [
   "sh", "grep", "sed", "awk", "cat", "cp", "mv", "rm", "mkdir", "chmod", "sort", "tr", "cut", "head", "tail", "wc",
-  "dirname", "basename", "tee", "getconf", "readlink", "python3",
+  "dirname", "basename", "tee", "getconf", "readlink", "python3", "flock",
 ];
 
 /** The firewall's files, by their path on the machine. */
@@ -55,10 +55,15 @@ export const FILES = {
   sync: "/usr/local/lib/aethera/firewall-sync",
   path: "/etc/systemd/system/aethera-firewall.path",
   service: "/etc/systemd/system/aethera-firewall.service",
+  pendingUnit: "/etc/systemd/system/aethera-firewall-pending.service",
 };
+/** There from --firewall until confirm, or the rollback, takes it away. */
+export const PENDING = "/var/lib/aethera/firewall/pending";
+/** What confirm and off take, one after the other. */
+export const LOCK = "/var/lib/aethera/firewall/lock";
 
-/** Logs, under the call, which of the firewall's files are there at that moment. */
-const HAS = `for f in ${Object.values(FILES).join(" ")}; do if [ -f "$STUB_DIR/root$f" ]; then echo "  has $f" >> "$STUB_DIR/calls.log"; fi; done`;
+/** Logs, under the call, which of the firewall's files (and pending) are there at that moment. */
+const HAS = `for f in ${[...Object.values(FILES), PENDING].join(" ")}; do if [ -f "$STUB_DIR/root$f" ]; then echo "  has $f" >> "$STUB_DIR/calls.log"; fi; done`;
 
 /**
  * The stubs, by name. Each logs its call to calls.log (the name and its
@@ -157,7 +162,7 @@ const STUBS: Record<string, string[]> = {
     `  daemon-reload) ${HAS} ;;`,
     "esac",
   ],
-  "systemd-run": [': > "$STUB_DIR/armed"'],
+  "systemd-run": [HAS, ': > "$STUB_DIR/armed"'],
   // sshd -T: a port line for each of STUB_SSH_PORTS (22 when unset), and a
   // listenaddress line, with its port as sshd -T prints it, for each line of
   // STUB_SSH_LISTEN (when unset: [::] and 0.0.0.0 on each port), among lines
@@ -463,6 +468,29 @@ export function firewallKit() {
     }
   }
 
+  /**
+   * Holds the firewall's lock as confirm or off holds it, until release():
+   * a confirm or an off started meanwhile waits for it.
+   */
+  async function holdLock() {
+    const held = path.join(dir, "held");
+    rmSync(held, { force: true });
+    const child = spawn(where("flock"), [sys(LOCK), sh, "-c", ': > "$0"; read go', held], { stdio: ["pipe", "ignore", "pipe"] });
+    let err = "";
+    child.stderr?.on("data", (chunk) => (err += chunk));
+    const closed = new Promise<number | null>((resolve) => child.on("close", resolve));
+    for (let tries = 0; !existsSync(held); tries++) {
+      if (tries > 400) throw new Error(`flock did not take the lock: ${err}`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return {
+      release: () => {
+        child.stdin?.end("go\n");
+        return closed;
+      },
+    };
+  }
+
   /** Runs the script on a terminal, as an owner does who answers its question with `answer`. */
   function onTerminal(args: string[], env: Record<string, string>, answer: string) {
     fresh([]);
@@ -521,6 +549,7 @@ export function firewallKit() {
     run,
     firewallCommand,
     firewallCommandFrom,
+    holdLock,
     onTerminal,
     files,
   };
