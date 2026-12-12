@@ -126,3 +126,36 @@ describe("a key of a server's env that runs code as root before the game starts"
     expect(now.labels?.[CONFIG_LABEL]).toBe("83177c483ccc1ec2");
   });
 });
+
+describe("a name in a server's env that is no plain env name", () => {
+  // Docker takes the text before the first `=` as the name (review round 2, B1).
+  const STORED = {
+    MOTD: "Hello",
+    "BASH_ENV=$(sh /data/x)": "",
+    "PATH=/data:": "/usr/bin",
+    "UID=0": "",
+    "GLIBC_TUNABLES=glibc.malloc.check": "1",
+    "1ABC": "x",
+    GLIBC_TUNABLES: "glibc.malloc.check=1",
+    MALLOC_TRACE: "/data/t",
+  };
+
+  it("never reaches the container spec, from a stored object or Map", () => {
+    const map = new Map(Object.entries(STORED)) as unknown as IServer["env"];
+    for (const stored of [env(STORED), map]) {
+      const spec = toContainerSpec(deployConfigFromDoc(server({ env: stored }), "/d")).env ?? {};
+      for (const key of Object.keys(spec)) expect(key).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/);
+      for (const key of ["GLIBC_TUNABLES", "MALLOC_TRACE", "BASH_ENV", "PATH"]) expect(Object.keys(spec)).not.toContain(key);
+      expect(spec).toMatchObject({ MOTD: "Hello", ...GAME_USER });
+    }
+  });
+
+  it("makes a container that was made with one anew", () => {
+    delete process.env.CURSEFORGE_API_KEY;
+    // What the panel stamped on a container made from this env while such names passed.
+    const before = "b7d2a73f210f5f73";
+    const now = deployConfigFromDoc(server({ env: env({ MOTD: "Hello", "PATH=/data:": "/usr/bin" }) }), "/data/run/proj-mc");
+    expect(now.labels?.[CONFIG_LABEL]).not.toBe(before);
+    expect(now.labels?.[CONFIG_LABEL]).toBe("83177c483ccc1ec2");
+  });
+});

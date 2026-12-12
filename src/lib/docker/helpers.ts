@@ -7,7 +7,7 @@ import { CONFIG_LABEL, fingerprintConfig } from "./config-fingerprint";
 import { STOP_TIMEOUT_SECONDS } from "./lifecycle-ops";
 import { getDockerType } from "@/lib/config/server-types";
 import { routingEnv } from "@/lib/routing/proxy";
-import { GAME_USER_ENV, isReservedEnvKey } from "./reserved-env";
+import { GAME_USER_ENV, isServerEnvKey } from "./reserved-env";
 import type { ProxyKind } from "../db/models/server";
 
 /**
@@ -131,12 +131,12 @@ export function serverEnvFromDoc(server: IServer): Record<string, string> {
   // above stay the panel's, which is why OVERRIDE_SERVER_PROPERTIES is on.
 
   // --- User-defined env vars (override all above) ---
-  // Never a key that is the panel's (reserved-env): one a record still holds
+  // Only a plain name that is not the panel's (reserved-env): one a record still holds
   // from before it was refused is dropped here.
   if (server.env) {
     const own = server.env instanceof Map ? [...server.env.entries()] : Object.entries(server.env);
     for (const [key, value] of own) {
-      if (!isReservedEnvKey(key)) env[key] = String(value);
+      if (isServerEnvKey(key)) env[key] = String(value);
     }
   }
 

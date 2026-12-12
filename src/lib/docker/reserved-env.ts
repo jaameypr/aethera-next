@@ -34,26 +34,67 @@ const RESERVED_KEYS = new Set([
   "IFS",
   "PATH",
   "HOME",
+  // What glibc keeps from setuid programs: they steer its loader, its
+  // conversions and its resolver in a root process (GLIBC_TUNABLES was
+  // CVE-2023-4911, and a tenant picks the image's tag).
+  "GLIBC_TUNABLES",
+  "GCONV_PATH",
+  "LOCPATH",
+  "NLSPATH",
+  "HOSTALIASES",
+  "RES_OPTIONS",
+  "LOCALDOMAIN",
   ...Object.keys(GAME_USER_ENV),
 ]);
-const RESERVED_PREFIXES = ["LD_", "BASH_FUNC_"];
+const RESERVED_PREFIXES = ["LD_", "BASH_FUNC_", "MALLOC_"];
+
+/**
+ * A plain env name, the one the node guard takes too. Docker takes the text
+ * before the first `=` as a variable's name, so a key such as
+ * `BASH_ENV=$(...)` or `PATH=/data:` would set a reserved variable under a
+ * name no list matches. Only names like this reach a container.
+ */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Whether `key` is a plain env name (see ENV_NAME). */
+export function isPlainEnvName(key: string): boolean {
+  return ENV_NAME.test(key);
+}
 
 /** Whether a server's env may not set `key` (see RESERVED_KEYS). */
 export function isReservedEnvKey(key: string): boolean {
   return RESERVED_KEYS.has(key) || RESERVED_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
+/**
+ * Whether a key of a server's env may reach its container: a plain name that
+ * is not the panel's. What fails is dropped when the spec is built.
+ */
+export function isServerEnvKey(key: string): boolean {
+  return isPlainEnvName(key) && !isReservedEnvKey(key);
+}
+
+export const ENV_KEY_INVALID = "ENV_KEY_INVALID";
 export const ENV_KEY_RESERVED = "ENV_KEY_RESERVED";
 
 /**
- * Refuses (400 ENV_KEY_RESERVED) a server's env, as a create or a save sends
- * it, that sets a key that is the panel's. The one check for every way a
- * server's env is written.
+ * Refuses a server's env, as a create or a save sends it, with a key that is
+ * no plain env name (400 ENV_KEY_INVALID) or that is the panel's (400
+ * ENV_KEY_RESERVED). The one check for every way a server's env is written.
  */
 export function assertServerEnv(env: unknown): void {
   if (env === null || typeof env !== "object") return;
   const keys = env instanceof Map ? [...env.keys()] : Object.keys(env);
-  const reserved = keys.filter((key): key is string => typeof key === "string" && isReservedEnvKey(key));
+  const invalid = keys.filter((key) => typeof key !== "string" || !isPlainEnvName(key));
+  if (invalid.length > 0) {
+    throw new HttpError(
+      400,
+      `These are not names of environment variables: ${invalid.map((key) => JSON.stringify(String(key))).join(", ")}. ` +
+        "A name is letters, digits and underscores, and does not start with a digit",
+      ENV_KEY_INVALID,
+    );
+  }
+  const reserved = keys.filter((key): key is string => isReservedEnvKey(key as string));
   if (reserved.length > 0) {
     throw new HttpError(
       400,

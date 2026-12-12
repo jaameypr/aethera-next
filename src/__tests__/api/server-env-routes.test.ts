@@ -66,8 +66,25 @@ const RESERVED = [
   "GID",
   "SKIP_SUDO",
   "SKIP_CHOWN_DATA",
-  "BASH_FUNC_id%%",
+  "BASH_FUNC_id",
+  // glibc's names it keeps from setuid programs: they reach the loader of a root process.
+  "GLIBC_TUNABLES",
+  "GCONV_PATH",
+  "LOCPATH",
+  "NLSPATH",
+  "HOSTALIASES",
+  "RES_OPTIONS",
+  "LOCALDOMAIN",
+  "MALLOC_TRACE",
+  "MALLOC_ARENA_MAX",
 ];
+
+/**
+ * Names that are not plain env names. Docker takes the text before the first
+ * `=` as the name: `BASH_ENV=$(sh /data/x)` sets BASH_ENV, `PATH=/data:` sets
+ * PATH with /data first (review round 2, B1).
+ */
+const INVALID = ["BASH_ENV=$(sh /data/x)", "BASH_FUNC_id%%", "PATH=/data:", "UID=0", "1ABC", "MY-KEY", "MOTD ", "", "A.B"];
 
 /** Keys a server's env may set: what the image reads, and names that only look alike. */
 const ALLOWED = {
@@ -181,6 +198,36 @@ describe("a server's env", () => {
     expect(created.status).toBe(400);
     expect(((await created.json()) as { code: string }).code).toBe("ENV_KEY_RESERVED");
     expect(await ServerModel.countDocuments()).toBe(before);
+  });
+
+  it("refuses the round-2 probes: a create and a save whose key holds `=`", async () => {
+    const before = await ServerModel.countDocuments();
+    const created = await create({ "BASH_ENV=$(sh /data/x)": "" });
+    expect(created.status).toBe(400);
+    expect(((await created.json()) as { code: string }).code).toBe("ENV_KEY_INVALID");
+    expect(await ServerModel.countDocuments()).toBe(before);
+
+    const made = await create({ MOTD: "Hi" });
+    const id = String(((await made.json()) as { _id: string })._id);
+    const saved = await patch(id, { env: { "PATH=/data:": "/usr/bin" } });
+    expect(saved.status).toBe(400);
+    expect(await saved.json()).toEqual({
+      error:
+        'These are not names of environment variables: "PATH=/data:". A name is letters, digits and underscores, and does not start with a digit',
+      code: "ENV_KEY_INVALID",
+    });
+    expect(await storedEnv(id)).toEqual({ MOTD: "Hi" });
+  });
+
+  it.each(INVALID)("refuses the name %j on a save and a create", async (key) => {
+    const made = await create({});
+    const id = String(((await made.json()) as { _id: string })._id);
+    const saved = await patch(id, { env: { [key]: "x" } });
+    expect(saved.status).toBe(400);
+    expect(((await saved.json()) as { code: string }).code).toBe("ENV_KEY_INVALID");
+    const created = await create({ [key]: "x" });
+    expect(created.status).toBe(400);
+    expect(((await created.json()) as { code: string }).code).toBe("ENV_KEY_INVALID");
   });
 
   it("names every reserved key it refuses", async () => {
