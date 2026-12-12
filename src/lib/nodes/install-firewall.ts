@@ -24,11 +24,16 @@ import {
 export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 # Aethera's firewall sync. It renders Aethera's block from the list of ports
 # the runner writes, puts it at the end of ufw's after-files, reloads an
-# active ufw and says what it did in the status next to the list.
+# active ufw and says what it did in the status next to the list. The block
+# fills its own chain, aethera-forward; a jump first in Docker's DOCKER-USER
+# leads there, which the sync puts after each reload, and never more.
 #
 #   firewall-sync --data <dir>                              apply the list
 #   firewall-sync --data <dir> --remove [--reason <text>]   take the block out
 #   firewall-sync --data <dir> --show                       print the status
+#   firewall-sync --data <dir> --jump                       put the jump first
+#   firewall-sync --data <dir> --check                      whether Docker's
+#                                                           traffic passes it
 #
 # The runner writes the list, so nothing in it is trusted: no link is
 # followed, and anything but a short list of { port, proto } is refused. A
@@ -211,7 +216,9 @@ def read_ports(dir_fd):
 
 def render_block(ports):
     """Aethera's block: a NEW connection from outside to a container passes
-    only on a port of the list."""
+    only on a port of the list. It never names DOCKER-USER: ufw loads its
+    after-files with iptables-restore -n, which empties each chain they
+    declare, the owner's rules in DOCKER-USER with it."""
     for port, proto in ports:
         if not is_port(port) or proto not in PROTOS:
             raise Refused("Not a port: " + repr((port, proto)))
@@ -220,8 +227,6 @@ def render_block(ports):
         "# Aethera's firewall (aethera-firewall-sync): replaced whenever the servers' ports change.",
         "*filter",
         ":aethera-forward - [0:0]",
-        ":DOCKER-USER - [0:0]",
-        "-A DOCKER-USER -j aethera-forward",
         "-A aethera-forward -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
         "-A aethera-forward -i docker0 -j RETURN",
         "-A aethera-forward -i br-+ -j RETURN",
@@ -414,6 +419,55 @@ def put_block(block):
     return True
 
 
+# ── Docker's path ───────────────────────────────────────────────────────────
+
+TOOLS = ("iptables", "ip6tables")
+JUMP = "-A DOCKER-USER -j aethera-forward"
+
+
+def ensure_jump():
+    """Puts the jump from DOCKER-USER to the block's chain first, unless it is
+    there, in iptables and ip6tables wherever ufw loaded that chain. Makes
+    DOCKER-USER where Docker has not yet: at boot, before Docker starts.
+    What failed, one text per tool."""
+    failed = []
+    for tool in TOOLS:
+        if run([tool, "-S", "aethera-forward"])[0] != 0:
+            continue
+        run([tool, "-N", "DOCKER-USER"])
+        if run([tool, "-C", "DOCKER-USER", "-j", "aethera-forward"])[0] == 0:
+            continue
+        code, out, err = run([tool, "-I", "DOCKER-USER", "1", "-j", "aethera-forward"])
+        if code != 0:
+            failed.append(tool + ": the jump to aethera-forward could not be put first in DOCKER-USER (" + said(code, out, err) + ")")
+    return failed
+
+
+def bypasses():
+    """Why Docker's published ports do not pass through the block: in
+    iptables, and in ip6tables where Docker keeps rules too, FORWARD passes
+    through DOCKER-USER and its first rule is the jump. Nothing when they do.
+    It changes nothing."""
+    found = []
+    for tool in TOOLS:
+        if tool != "iptables" and run([tool, "-S", "DOCKER"])[0] != 0:
+            continue
+        code, out, _err = run([tool, "-S", "FORWARD"])
+        if code != 0 or "-A FORWARD -j DOCKER-USER" not in out.splitlines():
+            found.append(tool + ": FORWARD does not pass through DOCKER-USER")
+        code, out, _err = run([tool, "-S", "DOCKER-USER"])
+        rules = [line for line in out.splitlines() if line.startswith("-A ")] if code == 0 else []
+        if not rules or rules[0] != JUMP:
+            found.append(tool + ": DOCKER-USER does not begin with the jump to aethera-forward")
+    return found
+
+
+def jump():
+    failed = ensure_jump()
+    if failed:
+        raise Refused("; ".join(failed))
+
+
 # ── The status ──────────────────────────────────────────────────────────────
 
 
@@ -537,7 +591,11 @@ def apply(data):
             except OSError as error:
                 raise Refused(str(refused) + " (" + STATUS_FILE + " cannot be written: " + why(error) + ")") from None
             raise
-        write_status(dir_fd, {"on": on, "ports": ports, "sshPorts": ssh, "appliedAt": now(), "error": None})
+        # ufw loaded the block: Docker's traffic reaches it through the jump.
+        failed = "; ".join(ensure_jump()) if on else ""
+        write_status(dir_fd, {"on": on, "ports": ports, "sshPorts": ssh, "appliedAt": now(), "error": failed or None})
+        if failed:
+            raise Refused(failed)
     finally:
         os.close(dir_fd)
 
@@ -626,6 +684,8 @@ def show(data):
     print("Last change: " + (status["appliedAt"] or "never"))
     if status["error"]:
         print("Error: " + clean(status["error"]))
+    found = bypasses()
+    print("Docker's published ports: " + ("NOT filtered: " + "; ".join(found) if found else "filtered"))
 
 
 @contextlib.contextmanager
@@ -649,6 +709,8 @@ def main(argv):
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--remove", action="store_true", help="take the block out; ufw is not reloaded")
     what.add_argument("--show", action="store_true", help="print the status")
+    what.add_argument("--jump", action="store_true", help="put the jump to the block first in DOCKER-USER; nothing is applied")
+    what.add_argument("--check", action="store_true", help="whether Docker's published ports pass through the block")
     parser.add_argument("--reason", help="with --remove: why, for the status")
     args = parser.parse_args(argv)
     if args.reason is not None and not args.remove:
@@ -659,10 +721,17 @@ def main(argv):
     try:
         if args.show:
             show(args.data)
+        elif args.check:
+            found = bypasses()
+            if found:
+                print("Docker's published ports do not pass through the firewall: " + "; ".join(found), file=sys.stderr)
+                return 1
         else:
             with locked():
                 if args.remove:
                     remove(args.data, args.reason)
+                elif args.jump:
+                    jump()
                 else:
                     apply_settled(args.data)
     except Refused as refused:

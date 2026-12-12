@@ -37,8 +37,6 @@ const BLOCK = [
   "# Aethera's firewall (aethera-firewall-sync): replaced whenever the servers' ports change.",
   "*filter",
   ":aethera-forward - [0:0]",
-  ":DOCKER-USER - [0:0]",
-  "-A DOCKER-USER -j aethera-forward",
   "-A aethera-forward -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
   "-A aethera-forward -i docker0 -j RETURN",
   "-A aethera-forward -i br-+ -j RETURN",
@@ -139,8 +137,11 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
   const writePorts = (text: string) => writeFileSync(portsPath(), text);
   const setState = (text: string) => writeFileSync(path.join(stateDir, "state"), text);
   const forget = () => {
-    for (const name of ["ufw.log", "restore.log", "reload-1.rules", "reload-2.rules"]) rmSync(path.join(dir, name), { force: true });
+    for (const name of ["ufw.log", "restore.log", "iptables.log", "reload-1.rules", "reload-2.rules"]) rmSync(path.join(dir, name), { force: true });
   };
+  /** The stub's DOCKER-USER (-A lines) of iptables or ip6tables; null without the chain. */
+  const dockerUser = (tool: string) => (existsSync(path.join(dir, `${tool}.user`)) ? readFileSync(path.join(dir, `${tool}.user`), "utf-8") : null);
+  const JUMP = "-A DOCKER-USER -j aethera-forward\n";
 
   beforeEach(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), "aethera-fw-sync-"));
@@ -198,6 +199,34 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
         'if [ "${STUB_RESTORE_EXIT:-0}" != 0 ]; then printf "%s\\n" "${STUB_RESTORE_ERR:-$(basename "$0"): line 12 failed}" >&2; fi',
         'exit "${STUB_RESTORE_EXIT:-0}"',
       ]);
+    }
+
+    // iptables and ip6tables, their chains in files: <tool>.chain is there with
+    // the block's chain, which ufw loaded; <tool>.user holds DOCKER-USER's rules
+    // and is there with the chain; <tool>.forward holds FORWARD's rules;
+    // <tool>.docker is there with Docker's own chain, DOCKER.
+    for (const name of ["iptables", "ip6tables"]) {
+      stub(name, [
+        't=$(basename "$0"); s="$STUB_DIR/$t"',
+        'echo "$t $*" >> "$STUB_DIR/iptables.log"',
+        'none() { echo "$t: No chain/target/match by that name." >&2; exit 1; }',
+        'case "$*" in',
+        '  "-S aethera-forward") [ -f "$s.chain" ] || none; echo "-N aethera-forward" ;;',
+        '  "-S DOCKER") [ -f "$s.docker" ] || none; echo "-N DOCKER" ;;',
+        '  "-S DOCKER-USER") [ -f "$s.user" ] || none; echo "-N DOCKER-USER"; cat "$s.user" ;;',
+        '  "-S FORWARD") echo "-P FORWARD DROP"; cat "$s.forward" 2>/dev/null ;;',
+        '  "-N DOCKER-USER") if [ -f "$s.user" ]; then echo "$t: Chain already exists." >&2; exit 1; fi; : > "$s.user" ;;',
+        '  "-C DOCKER-USER -j aethera-forward") [ -f "$s.user" ] || none; grep -qx -e "-A DOCKER-USER -j aethera-forward" "$s.user" || { echo "$t: Bad rule (does a matching rule exist in that chain?)." >&2; exit 1; } ;;',
+        '  "-I DOCKER-USER 1 -j aethera-forward")',
+        '    [ -f "$s.chain" ] && [ -f "$s.user" ] && [ -z "${STUB_JUMP_FAIL:-}" ] || { echo "$t: Couldn\'t load target aethera-forward" >&2; exit 2; }',
+        '    { echo "-A DOCKER-USER -j aethera-forward"; cat "$s.user"; } > "$s.user.new" && mv "$s.user.new" "$s.user" ;;',
+        '  *) echo "$t: not stood in for: $*" >&2; exit 9 ;;',
+        "esac",
+      ]);
+      writeFileSync(path.join(dir, `${name}.chain`), "");
+      writeFileSync(path.join(dir, `${name}.user`), "");
+      writeFileSync(path.join(dir, `${name}.forward`), "-A FORWARD -j DOCKER-USER\n-A FORWARD -j DOCKER-FORWARD\n");
+      writeFileSync(path.join(dir, `${name}.docker`), "");
     }
 
     const text = FIREWALL_SYNC.replaceAll("/etc/default/ufw", defaults)
@@ -260,6 +289,9 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
 
     expect(rules()).toBe(SAMPLE + BLOCK);
     expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK}`);
+    // It never names DOCKER-USER: declared in a restore with -n, as ufw loads
+    // its after-files, that chain would be emptied, the owner's rules with it.
+    expect(BLOCK).not.toContain("DOCKER-USER");
     expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
     expect(stubFile("iptables-restore.in")).toBe(BLOCK);
     expect(stubFile("ip6tables-restore.in")).toBe(BLOCK);
@@ -487,6 +519,96 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(rules()).toBe(SAMPLE + BLOCK);
     expect(stubFile("ufw.log")).toBe("status\n");
     expect(status()).toMatchObject({ on: false, ports: GOOD_PORTS, error: null });
+    // Nothing loaded the block: no jump to it.
+    expect(stubFile("iptables.log")).toBe("");
+  });
+
+  const OWNER = "-A DOCKER-USER -s 10.0.0.0/8 -j DROP\n-A DOCKER-USER -j RETURN\n";
+
+  it("after each reload, puts the jump from DOCKER-USER to aethera-forward first, once, and keeps the owner's rules there", () => {
+    writeFileSync(path.join(dir, "iptables.user"), OWNER);
+
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+    expect(dockerUser("iptables")).toBe(JUMP + OWNER);
+    expect(dockerUser("ip6tables")).toBe(JUMP);
+    expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: null });
+
+    // Again, and after a reload of its own: never twice.
+    forget();
+    expect(sync().code).toBe(0);
+    expect(stubFile("ufw.log")).toBe("status\nreload\n");
+    expect(dockerUser("iptables")).toBe(JUMP + OWNER);
+    expect(dockerUser("ip6tables")).toBe(JUMP);
+    expect(stubFile("iptables.log")).not.toMatch(/ -I /);
+
+    // A jump that cannot be put: the list is applied, and the status says why.
+    writeFileSync(path.join(dir, "iptables.user"), OWNER);
+    const failed = sync([], { STUB_JUMP_FAIL: "1" });
+    expect(failed.code).toBe(1);
+    const why = "iptables: the jump to aethera-forward could not be put first in DOCKER-USER (iptables: Couldn't load target aethera-forward)";
+    expect(failed.err.trim()).toBe(why);
+    expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: why });
+  });
+
+  it("--jump, as at boot before Docker: makes DOCKER-USER where it is missing and puts the jump first where the block's chain is", () => {
+    // No DOCKER-USER yet; ufw loaded no IPv6 block.
+    rmSync(path.join(dir, "iptables.user"));
+    rmSync(path.join(dir, "ip6tables.user"));
+    rmSync(path.join(dir, "ip6tables.chain"));
+
+    expect(sync(["--jump"])).toMatchObject({ code: 0, err: "" });
+    expect(dockerUser("iptables")).toBe(JUMP);
+    expect(dockerUser("ip6tables")).toBeNull();
+    // It applies nothing.
+    expect(stubFile("ufw.log")).toBe("");
+    expect(stubFile("restore.log")).toBe("");
+    expect(rules()).toBe(SAMPLE);
+    expect(existsSync(statusPath())).toBe(false);
+
+    // Again: once. Docker's own DOCKER-USER, made meanwhile, gets it too.
+    writeFileSync(path.join(dir, "ip6tables.chain"), "");
+    writeFileSync(path.join(dir, "ip6tables.user"), "-A DOCKER-USER -j RETURN\n");
+    expect(sync(["--jump"]).code).toBe(0);
+    expect(dockerUser("iptables")).toBe(JUMP);
+    expect(dockerUser("ip6tables")).toBe(`${JUMP}-A DOCKER-USER -j RETURN\n`);
+
+    rmSync(path.join(dir, "iptables.user"));
+    const failed = sync(["--jump"], { STUB_JUMP_FAIL: "1" });
+    expect(failed.code).toBe(1);
+    expect(failed.err.trim()).toBe(
+      "iptables: the jump to aethera-forward could not be put first in DOCKER-USER (iptables: Couldn't load target aethera-forward)",
+    );
+  });
+
+  const NOT_FIRST = (tool: string) => `${tool}: DOCKER-USER does not begin with the jump to aethera-forward`;
+
+  it("--check says whether Docker's published ports pass through the block, and changes nothing", () => {
+    const check = () => sync(["--check"]);
+    const not = (...why: string[]) => ({ code: 1, out: "", err: `Docker's published ports do not pass through the firewall: ${why.join("; ")}\n` });
+
+    // Before the jump.
+    expect(check()).toEqual(not(NOT_FIRST("iptables"), NOT_FIRST("ip6tables")));
+    expect(sync(["--jump"]).code).toBe(0);
+    forget();
+    expect(check()).toEqual({ code: 0, out: "", err: "" });
+    expect(stubFile("iptables.log")).not.toMatch(/ -[NIDAC] /);
+
+    // An owner's rule put above the jump.
+    writeFileSync(path.join(dir, "iptables.user"), `-A DOCKER-USER -s 10.0.0.0/8 -j DROP\n${JUMP}`);
+    expect(check()).toEqual(not(NOT_FIRST("iptables")));
+    writeFileSync(path.join(dir, "iptables.user"), JUMP);
+
+    // Docker's rules in another iptables than ufw's (legacy and nft): FORWARD never reaches DOCKER-USER.
+    writeFileSync(path.join(dir, "iptables.forward"), "-A FORWARD -j ufw-before-forward\n");
+    rmSync(path.join(dir, "iptables.user"));
+    expect(check()).toEqual(not("iptables: FORWARD does not pass through DOCKER-USER", NOT_FIRST("iptables")));
+    writeFileSync(path.join(dir, "iptables.forward"), "-A FORWARD -j DOCKER-USER\n");
+    writeFileSync(path.join(dir, "iptables.user"), JUMP);
+
+    // Docker keeps no IPv6 rules: ip6tables is not looked at.
+    rmSync(path.join(dir, "ip6tables.docker"));
+    writeFileSync(path.join(dir, "ip6tables.user"), "");
+    expect(check()).toEqual({ code: 0, out: "", err: "" });
   });
 
   it("writes status.json 0644 as { on, ports, sshPorts, appliedAt, error }, never through a link", () => {
@@ -558,22 +680,23 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(status()).toEqual({ on: false, ports: [], sshPorts: [], appliedAt: expect.stringMatching(APPLIED_AT), error: reason });
   });
 
-  it("--show prints the open ports, SSH, the last change and the error", () => {
+  it("--show prints the open ports, SSH, the last change, the error and whether Docker's published ports pass through it", () => {
+    const FILTERED = "Docker's published ports: filtered\n";
     // Before the first sync.
     expect(sync(["--show"])).toEqual({
       code: 0,
-      out: "Open for Aethera's servers: none\nSSH: 22/tcp, 2222/tcp\nLast change: never\n",
+      out: `Open for Aethera's servers: none\nSSH: 22/tcp, 2222/tcp\nLast change: never\nDocker's published ports: NOT filtered: ${NOT_FIRST("iptables")}; ${NOT_FIRST("ip6tables")}\n`,
       err: "",
     });
 
     expect(sync().code).toBe(0);
     const lines = `Open for Aethera's servers: 25565/tcp, 19132/udp\nSSH: 22/tcp, 2222/tcp\nLast change: ${status().appliedAt}\n`;
-    expect(sync(["--show"])).toEqual({ code: 0, out: lines, err: "" });
+    expect(sync(["--show"])).toEqual({ code: 0, out: lines + FILTERED, err: "" });
 
     // A refusal adds its reason; the last list stays.
     rmSync(portsPath());
     expect(sync().code).toBe(1);
-    expect(sync(["--show"]).out).toBe(`${lines}Error: The runner has not written the list of ports yet\n`);
+    expect(sync(["--show"]).out).toBe(`${lines}Error: The runner has not written the list of ports yet\n${FILTERED}`);
 
     writePorts("[]");
     expect(sync().code).toBe(0);
@@ -585,7 +708,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
       statusPath(),
       JSON.stringify({ on: true, ports: [], sshPorts: [22], appliedAt: null, error: "\u001b[2Jgone\nnext" }),
     );
-    expect(sync(["--show"]).out).toBe("Open for Aethera's servers: none\nSSH: 22/tcp\nLast change: never\nError: ?[2Jgone next\n");
+    expect(sync(["--show"]).out).toBe(`Open for Aethera's servers: none\nSSH: 22/tcp\nLast change: never\nError: ?[2Jgone next\n${FILTERED}`);
   });
 
   it("keeps the after-files' mode (0640)", () => {

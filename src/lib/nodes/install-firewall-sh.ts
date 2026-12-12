@@ -81,9 +81,9 @@ firewall_check_machine() {
   say "SSH listens on port(s) $SSH_PORTS: they stay open."
 }
 
-# What --firewall needs of Docker, once it answers: rules in iptables, and a
-# DOCKER-USER chain with nothing of the owner's, since every reload of ufw
-# with Aethera's block in it empties that chain.
+# What --firewall needs of Docker, once it answers: its rules in iptables,
+# in the same iptables as ufw's, and a DOCKER-USER chain with nothing of the
+# owner's, where the jump to Aethera's block goes first.
 firewall_check_docker() {
   # An older Docker has no FirewallBackend: it uses iptables.
   fw_backend=$(docker info --format '{{json .FirewallBackend}}' 2>/dev/null) || fw_backend=
@@ -94,12 +94,22 @@ firewall_check_docker() {
       fail "Docker's firewall backend is \${fw_driver:-$fw_backend}. --firewall needs iptables."
       ;;
   esac
+  # iptables-nft warns of rules in iptables-legacy: Docker's may be there,
+  # where the block cannot reach them.
+  for fw_tool in iptables ip6tables; do
+    command -v "$fw_tool" >/dev/null 2>&1 || continue
+    if "$fw_tool" -S 2>&1 | grep -q -- '-legacy tables present'; then
+      fail "This machine has rules in both iptables-legacy and iptables-nft: --firewall needs Docker and ufw in the same one."
+    fi
+  done
+  { command -v iptables >/dev/null 2>&1 && iptables -S DOCKER-USER >/dev/null 2>&1; } ||
+    fail "Docker keeps no DOCKER-USER chain in iptables: --firewall needs Docker's iptables rules (is iptables off in Docker's daemon.json?)."
   for fw_tool in iptables ip6tables; do
     command -v "$fw_tool" >/dev/null 2>&1 || continue
     fw_rules=$("$fw_tool" -S DOCKER-USER 2>/dev/null) || continue
     if printf '%s\\n' "$fw_rules" | grep -v '^#' |
       grep -Fvx -e '-N DOCKER-USER' -e '-A DOCKER-USER -j RETURN' -e '-A DOCKER-USER -j aethera-forward' -e '' >/dev/null; then
-      fail "DOCKER-USER holds rules of your own. --firewall would replace them: move them into $UFW_DIR/after.rules first."
+      fail "DOCKER-USER holds rules of your own, which --firewall does not run beside: remove them, or do not use --firewall."
     fi
   done
 }
@@ -245,12 +255,28 @@ ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR
 [Install]
 WantedBy=multi-user.target
 AETHERA_FIREWALL_UNIT
+  # At boot, the jump to the block, which ufw loaded, before Docker starts
+  # the containers: none is reached from outside unfiltered.
+  fw_put "$UNIT_DIR/aethera-firewall-early.service" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
+[Unit]
+Description=Aethera firewall: in Docker's path before Docker starts
+After=ufw.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR --jump
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_FIREWALL_UNIT
   # A restart loses the rollback's timer, but not ufw's enable: while pending
-  # is there at boot, this turns the firewall off again.
+  # is there at boot, this turns the firewall off again. After the early
+  # unit, whose jump it would otherwise race.
   fw_put "$UNIT_DIR/aethera-firewall-pending.service" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
 [Unit]
 Description=Aethera firewall: off again after a restart before it was confirmed
-After=ufw.service
+After=ufw.service aethera-firewall-early.service
 ConditionPathExists=$FW_STATE_DIR/pending
 
 [Service]
@@ -261,8 +287,8 @@ ExecStart=$SBIN_DIR/aethera-firewall off --rollback --restarted
 WantedBy=multi-user.target
 AETHERA_FIREWALL_UNIT
   mkdir -p -m 0755 "$DATA_DIR/${FIREWALL_DIR}" || firewall_undo "$fw_failed"
-  { systemctl daemon-reload && systemctl enable aethera-firewall.service && systemctl enable aethera-firewall-pending.service &&
-    systemctl enable --now aethera-firewall.path; } || firewall_undo "$fw_failed"
+  { systemctl daemon-reload && systemctl enable aethera-firewall.service && systemctl enable aethera-firewall-early.service &&
+    systemctl enable aethera-firewall-pending.service && systemctl enable --now aethera-firewall.path; } || firewall_undo "$fw_failed"
 
   # SSH stays open: an allow rule for each of its ports, unless the owner has
   # a rule for that port, which ufw would change. A port is noted before its
@@ -311,6 +337,11 @@ AETHERA_FIREWALL_UNIT
   else
     ufw --force enable >/dev/null || firewall_undo "$fw_failed"
   fi
+  # ufw loaded the block: the jump to it first in DOCKER-USER, and Docker's
+  # published ports must pass through it, or the firewall goes off again.
+  "$LIB_DIR/firewall-sync" --data "$DATA_DIR" --jump || firewall_undo "$fw_failed"
+  "$LIB_DIR/firewall-sync" --data "$DATA_DIR" --check ||
+    firewall_undo "The firewall was not turned on: Docker's published ports would not pass through it (see above)."
 
   # In hundredths of a second: confirm takes an SSH session started after it,
   # also one a script opens right away.
@@ -621,7 +652,7 @@ off() {
   root off
   lock
   if [ ! -f "$FW_STATE_DIR/state" ] && [ ! -f "$UNIT_DIR/aethera-firewall.path" ] && [ ! -f "$UNIT_DIR/aethera-firewall.service" ] &&
-    [ ! -f "$UNIT_DIR/aethera-firewall-pending.service" ]; then
+    [ ! -f "$UNIT_DIR/aethera-firewall-early.service" ] && [ ! -f "$UNIT_DIR/aethera-firewall-pending.service" ]; then
     say "Aethera's firewall is not on here."
     return 0
   fi
@@ -643,10 +674,11 @@ off() {
   # It waits for a sync that runs: one could put the block back after --remove.
   systemctl stop aethera-firewall.service >/dev/null 2>&1 || true
   systemctl disable aethera-firewall.service >/dev/null 2>&1 || true
+  systemctl disable aethera-firewall-early.service >/dev/null 2>&1 || true
   # Not --now: off may run in it, at boot.
   systemctl disable aethera-firewall-pending.service >/dev/null 2>&1 || true
-  rm -f "$UNIT_DIR/aethera-firewall.path" "$UNIT_DIR/aethera-firewall.service" "$UNIT_DIR/aethera-firewall-pending.service" ||
-    failed=1
+  rm -f "$UNIT_DIR/aethera-firewall.path" "$UNIT_DIR/aethera-firewall.service" "$UNIT_DIR/aethera-firewall-early.service" \\
+    "$UNIT_DIR/aethera-firewall-pending.service" || failed=1
   systemctl daemon-reload || failed=1
 
   # The block out of ufw's after-files; the rollback says why in the status.
@@ -680,7 +712,8 @@ off() {
     fi
   fi
 
-  # The block's chain, which ufw leaves in place when it reloads or stops.
+  # The block's chain, which ufw leaves in place when it reloads or stops,
+  # and every jump to it in DOCKER-USER first.
   for tool in iptables ip6tables; do
     command -v "$tool" >/dev/null 2>&1 || continue
     tries=0

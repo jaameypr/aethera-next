@@ -275,7 +275,8 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
 
   // ── status ────────────────────────────────────────────────────────────────
 
-  it("status says on or off, the open ports, the last change and the error, and that it waits while the rollback is armed", () => {
+  it("status says on or off, the open ports, the last change, the error, whether Docker's traffic passes through it, and that it waits while the rollback is armed", () => {
+    const FILTERED = "Docker's published ports: filtered";
     // The command alone: the firewall is not on.
     writeFileSync(sys(FILES.command), rewrite(FIREWALL_COMMAND));
     chmodSync(sys(FILES.command), 0o755);
@@ -293,7 +294,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     expect(status.status, status.out).toBe(0);
     const shown = status.out.match(
       new RegExp(
-        `^Aethera's firewall: on\nOpen for Aethera's servers: 25565/tcp\nSSH: ${ssh}/tcp\nLast change: ${appliedAt}\n` +
+        `^Aethera's firewall: on\nOpen for Aethera's servers: 25565/tcp\nSSH: ${ssh}/tcp\nLast change: ${appliedAt}\n${FILTERED}\n` +
           `${WAITING}\nWithout it, the firewall is turned off again in about (\\d+) s\\.\n$`,
       ),
     );
@@ -304,6 +305,13 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     expect(changes(status.calls)).toEqual([]);
     expect(status.calls).not.toMatch(CHANGES);
     expect(files()).toEqual(before);
+
+    // Docker's traffic that would not pass through the block.
+    const bypassed = firewallCommand(["status"], { STUB_iptables_NO_FORWARD: "1" });
+    expect(bypassed.status, bypassed.out).toBe(0);
+    expect(bypassed.out).toContain(
+      "Last change: " + appliedAt + "\nDocker's published ports: NOT filtered: iptables: FORWARD does not pass through DOCKER-USER\n",
+    );
 
     // Past its time, the rollback may still be about to run.
     wentOn(uptime() - 200 * SECONDS);
@@ -317,7 +325,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     const off = firewallCommand(["status"]);
     expect(off.status, off.out).toBe(0);
     expect(off.out).toBe(
-      `Aethera's firewall: off (ufw is inactive)\nOpen for Aethera's servers: 25565/tcp\nSSH: ${ssh}/tcp\nLast change: ${appliedAt}\nError: ports.json is not a list of ports\n`,
+      `Aethera's firewall: off (ufw is inactive)\nOpen for Aethera's servers: 25565/tcp\nSSH: ${ssh}/tcp\nLast change: ${appliedAt}\nError: ports.json is not a list of ports\n${FILTERED}\n`,
     );
 
     // The command is root's.

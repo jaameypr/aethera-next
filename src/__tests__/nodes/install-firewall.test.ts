@@ -17,6 +17,11 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
   const fw = firewallKit();
   const { dataDir, good, node, fwDir, sys, rewrite, mode, value, ready, ufwStub, ufwState, index, inOrder, had, run, firewallCommand, onTerminal, files } = fw;
 
+  const OWN_RULES = "DOCKER-USER holds rules of your own, which --firewall does not run beside: remove them, or do not use --firewall.";
+  const LEGACY = "This machine has rules in both iptables-legacy and iptables-nft: --firewall needs Docker and ufw in the same one.";
+  const NO_DOCKER_USER =
+    "Docker keeps no DOCKER-USER chain in iptables: --firewall needs Docker's iptables rules (is iptables off in Docker's daemon.json?).";
+
   const SIXTEEN = Array.from({ length: 16 }, (_, i) => String(2200 + i)).join(" ");
   const SEVENTEEN = `${SIXTEEN} 2216`;
 
@@ -71,15 +76,13 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       ["--firewall"],
       { STUB_DOCKER_USER: "-N DOCKER-USER\n-A DOCKER-USER -s 192.168.1.0/24 -j DROP\n-A DOCKER-USER -j RETURN" },
       [],
-      "DOCKER-USER holds rules of your own. --firewall would replace them: move them into <root>/etc/ufw/after.rules first.",
+      OWN_RULES,
     ],
-    [
-      "an owner's rule in IPv6's DOCKER-USER",
-      ["--firewall"],
-      { STUB_DOCKER_USER: "-N DOCKER-USER\n-A DOCKER-USER -i eth0 -j DROP" },
-      ["iptables"],
-      "DOCKER-USER holds rules of your own. --firewall would replace them: move them into <root>/etc/ufw/after.rules first.",
-    ],
+    ["an owner's rule in IPv6's DOCKER-USER", ["--firewall"], { STUB_ip6tables_OWN: "-A DOCKER-USER -i eth0 -j DROP" }, [], OWN_RULES],
+    // Docker's rules may be in the other one, where the block cannot reach them.
+    ["iptables-legacy tables beside iptables-nft's", ["--firewall"], { STUB_LEGACY: "1" }, [], LEGACY],
+    ["no DOCKER-USER, while Docker says it uses iptables", ["--firewall"], { STUB_NO_DOCKER_USER: "1" }, [], NO_DOCKER_USER],
+    ["no iptables at all", ["--firewall"], {}, ["iptables"], NO_DOCKER_USER],
     ["no sshd", ["--firewall"], {}, ["sshd"], "No SSH server found. --firewall keeps SSH open and must know its port."],
     ["sshd -T failing", ["--firewall"], { STUB_SSHD_FAIL: "1" }, [], "sshd -T does not say SSH's port: --firewall turns nothing on."],
     ["sshd -T without a port", ["--firewall"], { STUB_SSH_PORTS: "" }, [], "sshd -T does not say SSH's port: --firewall turns nothing on."],
@@ -130,8 +133,6 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       { STUB_DOCKER_USER: "-N DOCKER-USER" },
       { STUB_DOCKER_USER: "-N DOCKER-USER\n-A DOCKER-USER -j RETURN" },
       { STUB_DOCKER_USER: "-N DOCKER-USER\n-A DOCKER-USER -j aethera-forward\n-A DOCKER-USER -j RETURN" },
-      // iptables-nft's note about legacy tables is no rule.
-      { STUB_DOCKER_USER: "-N DOCKER-USER\n# Warning: iptables-legacy tables present, use iptables-legacy to see them" },
     ] as Record<string, string>[]) {
       const { status, out, calls } = run(["--firewall"], { ...node(), ...env });
       expect(status, `${JSON.stringify(env)}\n${out}`).toBe(0);
@@ -271,6 +272,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "apt-get install -y -qq ufw",
       "systemctl daemon-reload",
       "systemctl enable aethera-firewall.service",
+      "systemctl enable aethera-firewall-early.service",
       "systemctl enable aethera-firewall-pending.service",
       "systemctl enable --now aethera-firewall.path",
       "ufw show added",
@@ -282,13 +284,21 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       `systemd-run --on-active=120 --timer-property=AccuracySec=1s --unit=aethera-firewall-rollback ${sys(FILES.command)} off --rollback`,
       "ufw default deny incoming",
       "ufw --force enable",
+      // ufw loaded the block: the jump to it, first in DOCKER-USER, where Docker's traffic passes.
+      "iptables -C DOCKER-USER -j aethera-forward",
+      "iptables -I DOCKER-USER 1 -j aethera-forward",
+      "ip6tables -I DOCKER-USER 1 -j aethera-forward",
+      "iptables -S FORWARD",
+      "ip6tables -S FORWARD",
     ]);
     // Nothing of its own was there when ufw was installed; everything when the units were loaded.
     expect(had(calls, "apt-get install")).toEqual([]);
     expect(had(calls, "systemctl daemon-reload")).toEqual(Object.values(FILES));
     // A restart before confirm turns it off again: pending was there before the rollback was armed.
     expect(had(calls, "systemd-run")).toContain(PENDING);
-    expect(calls.split("\n").filter((line) => FIREWALL_CHANGES.test(line)).at(-1)).toBe("ufw --force enable");
+    expect(calls.split("\n").filter((line) => FIREWALL_CHANGES.test(line)).at(-1)).toBe("ip6tables -I DOCKER-USER 1 -j aethera-forward");
+    // Once each: the sync before ufw was on put none, with nothing to jump to.
+    expect(calls.match(/^ip6?tables -I .*$/gm)).toHaveLength(2);
 
     expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=yes\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\n");
     const state = readFileSync(sys(FILES.state), "utf-8");
@@ -346,12 +356,28 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     const pendingUnit = [
       "[Unit]",
       "Description=Aethera firewall: off again after a restart before it was confirmed",
-      "After=ufw.service",
+      // After the early unit, which would put a jump back that off takes out.
+      "After=ufw.service aethera-firewall-early.service",
       `ConditionPathExists=${sys(PENDING)}`,
       "",
       "[Service]",
       "Type=oneshot",
       `ExecStart=${sys(FILES.command)} off --rollback --restarted`,
+      "",
+      "[Install]",
+      "WantedBy=multi-user.target",
+      "",
+    ].join("\n");
+    // At boot, between ufw loading the block and Docker starting its containers.
+    const earlyUnit = [
+      "[Unit]",
+      "Description=Aethera firewall: in Docker's path before Docker starts",
+      "After=ufw.service",
+      "Before=docker.service",
+      "",
+      "[Service]",
+      "Type=oneshot",
+      `ExecStart=${sys(FILES.sync)} --data ${dataDir()} --jump`,
       "",
       "[Install]",
       "WantedBy=multi-user.target",
@@ -368,12 +394,15 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       expect(readFileSync(sys(FILES.path), "utf-8")).toBe(pathUnit);
       expect(readFileSync(sys(FILES.service), "utf-8")).toBe(serviceUnit);
       expect(readFileSync(sys(FILES.pendingUnit), "utf-8")).toBe(pendingUnit);
+      expect(readFileSync(sys(FILES.earlyUnit), "utf-8")).toBe(earlyUnit);
       expect(readFileSync(sys(FILES.sync), "utf-8")).toBe(rewrite(FIREWALL_SYNC));
       expect(readFileSync(sys(FILES.command), "utf-8")).toBe(rewrite(FIREWALL_COMMAND));
       expect(
-        [FILES.sync, FILES.command, FILES.path, FILES.service, FILES.pendingUnit, FILES.before, FILES.state, PENDING].map((at) => mode(sys(at))),
+        [FILES.sync, FILES.command, FILES.path, FILES.service, FILES.pendingUnit, FILES.earlyUnit, FILES.before, FILES.state, PENDING].map((at) =>
+          mode(sys(at)),
+        ),
         umask,
-      ).toEqual([0o755, 0o755, 0o644, 0o644, 0o644, 0o600, 0o600, 0o600]);
+      ).toEqual([0o755, 0o755, 0o644, 0o644, 0o644, 0o644, 0o600, 0o600, 0o600]);
       expect(mode(sys("/var/lib/aethera/firewall")), umask).toBe(0o700);
       // The folder it makes for the sync, which root runs, is no one else's to write in.
       expect(mode(sys("/usr/local/lib/aethera")) & 0o022, umask).toBe(0);
@@ -480,6 +509,21 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(ufwState()).toMatchObject({ active: false, rules: "" });
   });
 
+  it("turns everything off again when Docker's published ports would not pass through the block, and says why", () => {
+    ready();
+    ufwStub({});
+    const before = files();
+    // Docker's rules in another iptables than ufw's: FORWARD never reaches DOCKER-USER.
+    const { status, out, calls } = run(["--firewall"], { ...node(), STUB_iptables_NO_FORWARD: "1" });
+    expect(status).not.toBe(0);
+    expect(out).toContain("Docker's published ports do not pass through the firewall: iptables: FORWARD does not pass through DOCKER-USER\n");
+    expect(out).toContain("Aethera's firewall is off. The machine's firewall is as it was before.");
+    expect(out).toMatch(/\[aethera\] The firewall was not turned on: Docker's published ports would not pass through it \(see above\)\.\n$/);
+    inOrder(calls, ["ufw --force enable", "iptables -I DOCKER-USER 1 -j aethera-forward", "iptables -S FORWARD", "ufw --force disable", "iptables -D DOCKER-USER -j aethera-forward"]);
+    expect(files()).toEqual(before);
+    expect(ufwState()).toMatchObject({ active: false, rules: "" });
+  });
+
   // ── Turning it off ────────────────────────────────────────────────────────
 
   it("turns off what it turned on, in order", () => {
@@ -498,6 +542,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       // A run in progress ends first: it could put the block back.
       "systemctl stop aethera-firewall.service",
       "systemctl disable aethera-firewall.service",
+      "systemctl disable aethera-firewall-early.service",
       "systemctl disable aethera-firewall-pending.service",
       "systemctl daemon-reload",
       "ufw delete allow 22/tcp",
@@ -672,7 +717,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
 
     // The command without its state and units says it is not on, and goes nowhere.
     expect(run(["--firewall"], node()).status).toBe(0);
-    for (const at of [FILES.state, FILES.path, FILES.service, FILES.pendingUnit]) rmSync(sys(at));
+    for (const at of [FILES.state, FILES.path, FILES.service, FILES.pendingUnit, FILES.earlyUnit]) rmSync(sys(at));
     const gone = firewallCommand(["off"]);
     expect(gone.status, gone.out).toBe(0);
     expect(gone.out).toBe("Aethera's firewall is not on here.\n");

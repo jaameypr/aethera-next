@@ -56,6 +56,7 @@ export const FILES = {
   path: "/etc/systemd/system/aethera-firewall.path",
   service: "/etc/systemd/system/aethera-firewall.service",
   pendingUnit: "/etc/systemd/system/aethera-firewall-pending.service",
+  earlyUnit: "/etc/systemd/system/aethera-firewall-early.service",
 };
 /** There from --firewall until confirm, or the rollback, takes it away. */
 export const PENDING = "/var/lib/aethera/firewall/pending";
@@ -181,18 +182,33 @@ const STUBS: Record<string, string[]> = {
     'else for port in ${STUB_SSH_PORTS-22}; do echo "listenaddress [::]:$port"; echo "listenaddress 0.0.0.0:$port"; done; fi',
     'echo "permitrootlogin without-password"',
   ],
-  // -S DOCKER-USER prints STUB_DOCKER_USER, or fails as for no chain. Aethera's
-  // jump is in DOCKER-USER as often as $STUB_DIR/iptables-jumps says. -S lists
-  // the built-in chains' policies, STUB_POLICIES's lines (or else Docker's),
-  // among other lines.
+  // Docker's chains are there: DOCKER, and DOCKER-USER (unless
+  // STUB_NO_DOCKER_USER), which starts with Aethera's jump as often as
+  // $STUB_DIR/iptables-jumps says, then has STUB_DOCKER_USER's and
+  // STUB_iptables_OWN's lines; FORWARD passes through it unless
+  // STUB_iptables_NO_FORWARD. -S lists the built-in chains' policies,
+  // STUB_POLICIES's lines (or else Docker's), among other lines, and warns of
+  // legacy tables with STUB_LEGACY. (ip6tables: the same, with ip6tables for
+  // iptables in each name.)
   iptables: [
+    'n=$(cat "$STUB_DIR/iptables-jumps" 2>/dev/null || echo 0)',
+    'none() { echo "iptables: No chain/target/match by that name." >&2; exit 1; }',
     'case "$*" in',
-    '  "-S") printf "%b\\n" "${STUB_POLICIES:--P INPUT ACCEPT\\n-P FORWARD DROP\\n-P OUTPUT ACCEPT}" "-N DOCKER-USER" "-A FORWARD -j DOCKER-USER" ;;',
+    '  "-S")',
+    '    [ -z "${STUB_LEGACY:-}" ] || echo "# Warning: iptables-legacy tables present, use iptables-legacy to see them" >&2',
+    '    printf "%b\\n" "${STUB_POLICIES:--P INPUT ACCEPT\\n-P FORWARD DROP\\n-P OUTPUT ACCEPT}" "-N DOCKER-USER" "-A FORWARD -j DOCKER-USER" ;;',
     '  "-S DOCKER-USER")',
-    '    if [ -z "${STUB_DOCKER_USER+x}" ]; then echo "iptables: No chain/target/match by that name." >&2; exit 1; fi',
-    '    printf "%b\\n" "$STUB_DOCKER_USER" ;;',
+    '    [ -z "${STUB_NO_DOCKER_USER:-}" ] || none',
+    '    echo "-N DOCKER-USER"',
+    '    i=0; while [ "$i" -lt "$n" ]; do echo "-A DOCKER-USER -j aethera-forward"; i=$((i + 1)); done',
+    '    printf "%b\\n" "${STUB_DOCKER_USER:-}" "${STUB_iptables_OWN:-}" | grep -vx -e "-N DOCKER-USER" -e "" || true ;;',
+    '  "-S FORWARD") echo "-P FORWARD DROP"; [ -n "${STUB_iptables_NO_FORWARD:-}" ] || echo "-A FORWARD -j DOCKER-USER" ;;',
+    '  "-S DOCKER") echo "-N DOCKER" ;;',
+    '  "-S aethera-forward") echo "-N aethera-forward" ;;',
+    '  "-N DOCKER-USER") echo "iptables: Chain already exists." >&2; exit 1 ;;',
+    '  "-C DOCKER-USER -j aethera-forward") [ "$n" -gt 0 ] || { echo "iptables: Bad rule (does a matching rule exist in that chain?)." >&2; exit 1; } ;;',
+    '  "-I DOCKER-USER 1 -j aethera-forward") echo $((n + 1)) > "$STUB_DIR/iptables-jumps" ;;',
     '  "-D DOCKER-USER -j aethera-forward")',
-    '    n=$(cat "$STUB_DIR/iptables-jumps" 2>/dev/null || echo 0)',
     '    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB_DIR/iptables-jumps"; else echo "iptables: Bad rule (does a matching rule exist in that chain?)." >&2; exit 1; fi ;;',
     "esac",
   ],
@@ -216,10 +232,10 @@ STUBS["ip6tables-restore"] = STUBS["iptables-restore"].map((line) => line.replac
 
 /** A change to the firewall: any of these in calls.log. */
 export const FIREWALL_CHANGES =
-  /^(ufw (allow|delete|default|--force|reload)|apt-get (update|install|remove)|systemctl (enable|disable|start|stop|reset-failed|daemon-reload)|systemd-run|iptables -[ADFXP]|ip6tables -[ADFXP])/m;
+  /^(ufw (allow|delete|default|--force|reload)|apt-get (update|install|remove)|systemctl (enable|disable|start|stop|reset-failed|daemon-reload)|systemd-run|iptables -[ADFINXP]|ip6tables -[ADFINXP])/m;
 /** What a refused run must not have done: any of these in calls.log is a change to the machine. */
 export const CHANGES =
-  /^(ufw (allow|delete|default|--force|reload)|apt-get (update|install|remove)|systemctl (enable|disable|start|stop|reset-failed|daemon-reload)|systemd-run|docker (pull|run|rm|volume rm)|curl|iptables -[ADFXP]|ip6tables -[ADFXP])/m;
+  /^(ufw (allow|delete|default|--force|reload)|apt-get (update|install|remove)|systemctl (enable|disable|start|stop|reset-failed|daemon-reload)|systemd-run|docker (pull|run|rm|volume rm)|curl|iptables -[ADFINXP]|ip6tables -[ADFINXP])/m;
 
 /** The panel's command to turn the firewall on, as the rollback tells it. */
 export const TRY_AGAIN = "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --firewall";
