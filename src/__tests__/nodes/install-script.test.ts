@@ -4,19 +4,71 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import os from "node:os";
 import path from "node:path";
 import { installScript } from "@/lib/nodes/install-script";
+import { FIREWALL_FUNCTIONS, FIREWALL_SYNC } from "@/lib/nodes/install-firewall";
 
 // The install script, run by `sh` with uname, id and docker stood in for:
 // what it refuses, and what it asks Docker to do. The real thing on a fresh
 // Debian and Ubuntu: install-distros.docker.test.ts, on the node harness.
+// Its firewall part, run: install-firewall.test.ts.
 
 const IMAGE = `ghcr.io/jaameypr/aethera-runner:1.2.3@sha256:${"b".repeat(64)}`;
 const TOKEN = "A".repeat(43);
 const script = installScript({ panelUrl: "https://panel.example.com", runnerImage: IMAGE });
 
+/** The system paths the firewall touches, by the constant each is in. */
+const SYSTEM_PATHS: [string, string][] = [
+  ["UFW_DIR", "/etc/ufw"],
+  ["UFW_DEFAULTS", "/etc/default/ufw"],
+  ["UNIT_DIR", "/etc/systemd/system"],
+  ["LIB_DIR", "/usr/local/lib/aethera"],
+  ["SBIN_DIR", "/usr/local/sbin"],
+  ["FW_STATE_DIR", "/var/lib/aethera/firewall"],
+  ["SSHD_RUN_DIR", "/run/sshd"],
+  ["SSHD_FALLBACK", "/usr/sbin/sshd"],
+];
+
 describe("the install script's values", () => {
   it("takes no value that could end its quotes", () => {
     expect(() => installScript({ panelUrl: "https://x.example.com/'; rm -rf /", runnerImage: IMAGE })).toThrow();
     expect(() => installScript({ panelUrl: "https://x.example.com", runnerImage: "x$(id)" })).toThrow();
+  });
+
+  it("the header names --firewall and --firewall-off", () => {
+    const header = script.slice(0, script.indexOf("\nset -eu\n"));
+    expect(header).toMatch(/^# {3}--firewall {2,}\S/m);
+    expect(header).toMatch(/^# {3}--firewall-off {2,}\S/m);
+    expect(header).toContain("| sudo sh -s -- --firewall\n");
+    expect(header).toContain("| sudo sh -s -- --firewall-off\n");
+    expect(header).toContain("\n# It changes no firewall rule unless --firewall is given.");
+    expect(header).not.toContain("It changes no firewall rule.");
+  });
+
+  it("each system path appears once in each script, in its constant", () => {
+    const count = (text: string, part: string) => text.split(part).length - 1;
+    // The installer: each of them, as NAME=path.
+    for (const [name, at] of SYSTEM_PATHS) {
+      expect(count(script, at), at).toBe(1);
+      expect(script).toContain(`\n${name}=${at}\n`);
+    }
+    // The sync: the three it uses, as NAME = "path".
+    expect(SYSTEM_PATHS.filter(([, at]) => FIREWALL_SYNC.includes(at)).map(([name]) => name)).toEqual([
+      "UFW_DIR",
+      "UFW_DEFAULTS",
+      "FW_STATE_DIR",
+    ]);
+    for (const [name, at] of SYSTEM_PATHS.filter(([, p]) => FIREWALL_SYNC.includes(p))) {
+      expect(count(FIREWALL_SYNC, at), at).toBe(1);
+      expect(FIREWALL_SYNC).toContain(`\n${name} = "${at}"\n`);
+    }
+    // The firewall's part of the installer names no other path of the
+    // system: what it says or runs is built from the constants (/dev/null
+    // and /proc aside).
+    const rest = FIREWALL_FUNCTIONS.split("\n")
+      .filter((line) => !/^[A-Z_]+=\//.test(line))
+      .join("\n")
+      .replaceAll("/dev/null", "")
+      .replace(/\/proc\/[\w./-]*/g, "");
+    expect(rest).not.toMatch(/(^|[\s"'=(])\/[a-z]/m);
   });
 
   // Read, not run, so it holds on every system; the run below is Linux only.
@@ -220,7 +272,7 @@ describe.skipIf(!shell)("the install script, run", () => {
         [["--update"], {}, /no runner on this machine to update/],
         [["--update", "--token", TOKEN], { STUB_RUNNER: "1" }, /--token is for installing/],
         [["--update", "--purge"], { STUB_RUNNER: "1" }, /--purge goes with --uninstall only/],
-        [["--update", "--uninstall"], { STUB_RUNNER: "1" }, /one of --update and --uninstall/],
+        [["--update", "--uninstall"], { STUB_RUNNER: "1" }, /Give one of --update, --uninstall and --firewall-off/],
         [["--update"], { STUB_RUNNER: "1", STUB_HELPER: "1" }, /under way/],
       ] as [string[], Record<string, string>, RegExp][]) {
         const { status, out } = run(args, env);
