@@ -430,8 +430,10 @@ started() {
 
 # Where process $1's connections to SSH's ports come from: the peer of each
 # of its sockets that the kernel's tcp and tcp6 tables of its network show
-# established, on a local port SSH listens on. Each is as the kernel prints it: hex, in 32-bit
-# words, each little-endian on amd64 and arm64, the machines a node runs on.
+# established, on a local port SSH listens on. Each in hex, in network order:
+# 8 digits for IPv4 (an IPv4 client of an IPv6 socket, ::ffff:a.b.c.d, too)
+# and 32 for IPv6. The kernel prints them in 32-bit words, each little-endian
+# on amd64 and arm64, the machines a node runs on.
 session_peers() {
   inodes=
   for fd in "/proc/$1/fd/"*; do
@@ -448,27 +450,77 @@ session_peers() {
     if digits "$port"; then ports="$ports $(printf '%04X' "$port")"; fi
   done
   awk -v inodes="$inodes" -v ports="$ports" '
+    function order(hex,    out, w, i) {
+      out = ""
+      for (w = 1; w < length(hex); w += 8)
+        for (i = 6; i >= 0; i -= 2) out = out substr(hex, w + i, 2)
+      if (substr(out, 1, 24) == "00000000000000000000FFFF") out = substr(out, 25)
+      return out
+    }
     BEGIN {
       n = split(inodes, list, " "); for (i = 1; i <= n; i++) mine[list[i]] = 1
       n = split(ports, list, " "); for (i = 1; i <= n; i++) ssh[list[i]] = 1
     }
-    $4 == "01" && ($10 in mine) && split($2, here, ":") == 2 && (here[2] in ssh) { split($3, peer, ":"); print peer[1] }
+    $4 == "01" && ($10 in mine) && split($2, here, ":") == 2 && (here[2] in ssh) { split($3, peer, ":"); print order(peer[1]) }
   ' "/proc/$1/net/tcp" "/proc/$1/net/tcp6" 2>/dev/null || true
 }
 
-# Whether a peer of session_peers is this machine itself: 127.0.0.0/8, ::1
-# or ::ffff:127.0.0.0/104.
+# Whether a peer of session_peers is loopback: 127.0.0.0/8 or ::1.
 loopback() {
   case "$1" in
-    ??????7F | 00000000000000000000000001000000 | 0000000000000000FFFF0000??????7F) return 0 ;;
+    7F?????? | 00000000000000000000000000000001) return 0 ;;
   esac
   return 1
+}
+
+# This machine's own addresses, on every interface, in session_peers' form:
+# as ip -o addr show lists them or, without ip, as the kernel's tables have
+# them (the LOCAL entries of fib_trie, and if_inet6).
+own_addresses() {
+  {
+    if command -v ip >/dev/null 2>&1; then
+      ip -o addr show 2>/dev/null | awk '$3 == "inet" || $3 == "inet6" { sub(/\\/.*/, "", $4); print $4 }'
+    else
+      awk '$1 == "|--" { at = $2 } / host LOCAL/ { print at }' /proc/net/fib_trie 2>/dev/null
+      awk '{ print $1 }' /proc/net/if_inet6 2>/dev/null
+    fi
+  } | awk '
+    function group(g) { return toupper(substr("0000" g, length(g) + 1)) }
+    {
+      a = $1
+      out = ""
+      if (a ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/) {
+        split(a, o, ".")
+        out = sprintf("%02X%02X%02X%02X", o[1], o[2], o[3], o[4])
+      } else if (index(a, ":")) {
+        # An IPv4 tail (::ffff:a.b.c.d) as two groups; then :: as the groups it stands for.
+        n = split(a, part, ":")
+        if (index(part[n], ".")) {
+          split(part[n], o, ".")
+          a = substr(a, 1, length(a) - length(part[n])) sprintf("%X:%X", o[1] * 256 + o[2], o[3] * 256 + o[4])
+        }
+        c = index(a, "::")
+        head = c ? substr(a, 1, c - 1) : a
+        tail = c ? substr(a, c + 2) : ""
+        h = (head == "") ? 0 : split(head, hp, ":")
+        t = (tail == "") ? 0 : split(tail, tp, ":")
+        for (i = 1; i <= h; i++) out = out group(hp[i])
+        for (i = h + t; i < 8; i++) out = out "0000"
+        for (i = 1; i <= t; i++) out = out group(tp[i])
+      } else if (length(a) == 32) {
+        out = toupper(a)
+      }
+      if (substr(out, 1, 24) == "00000000000000000000FFFF") out = substr(out, 25)
+      if (out != "") print out
+    }
+  '
 }
 
 # Keeps the firewall on: stops the rollback. Only from an SSH session that
 # began after the firewall went on and comes from outside this machine, which
 # shows that SSH still gets through: the session that ran --firewall began
-# before, and ufw always lets this machine itself in.
+# before, and ufw always lets this machine itself in (whatever its address:
+# a connection to itself goes over lo).
 confirm() {
   root confirm
   systemctl is-active --quiet aethera-firewall-rollback.timer || fail "There is nothing to confirm."
@@ -481,8 +533,9 @@ confirm() {
   outside="Run this from a NEW SSH session that comes from outside this machine: one from this machine itself proves nothing about the firewall."
   peers=$(session_peers "$session")
   [ -n "$peers" ] || fail "$outside"
+  own=$(own_addresses)
   for peer in $peers; do
-    if loopback "$peer"; then fail "$outside"; fi
+    if loopback "$peer" || printf '%s\\n' "$own" | grep -Fqx "$peer"; then fail "$outside"; fi
   done
   systemctl stop aethera-firewall-rollback.timer
   # A rollback that began already turns the firewall off all the same.

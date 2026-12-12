@@ -189,7 +189,14 @@ const STUBS: Record<string, string[]> = {
     'cat > "$STUB_DIR/iptables-restore.in"',
     'if [ "${STUB_RESTORE_EXIT:-0}" != 0 ]; then echo "iptables-restore: line 9 failed" >&2; exit "$STUB_RESTORE_EXIT"; fi',
   ],
-  ip: ['if [ "$*" = "route show default" ]; then echo "default via 10.0.0.1 dev ${STUB_ROUTE_DEV:-eth0}"; fi'],
+  // -o addr show lists STUB_IP_ADDR's lines, or else lo's two addresses.
+  ip: [
+    'case "$*" in',
+    '  "route show default") echo "default via 10.0.0.1 dev ${STUB_ROUTE_DEV:-eth0}" ;;',
+    '  "-o addr show") printf "%s\\n" "${STUB_IP_ADDR:-1: lo    inet 127.0.0.1/8 scope host lo',
+    '1: lo    inet6 ::1/128 scope host noprefixroute}" ;;',
+    "esac",
+  ],
   wall: ['[ $# -gt 0 ] || cat >> "$STUB_DIR/calls.log"'],
 };
 STUBS.ip6tables = STUBS.iptables.map((line) => line.replaceAll("iptables", "ip6tables"));
@@ -410,15 +417,22 @@ export function firewallKit() {
    * server's end of a TCP connection from `peer` to `port`, as sshd holds its
    * client's. `peer` is an address of this machine (OUTSIDE when not given;
    * "" for no connection), `port` SSH's first in the state when not given.
+   * PATH lacks the names in `without`.
    * With `when`, the command waits until `when` was called with the
    * process's start in whole seconds since boot, as /proc has it.
    */
   async function firewallCommandFrom(
     from: string,
     args: string[],
-    { env = {}, peer = OUTSIDE, port, when }: { env?: Record<string, string>; peer?: string; port?: number; when?: (started: number) => void } = {},
+    {
+      env = {},
+      peer = OUTSIDE,
+      port,
+      when,
+      without = [],
+    }: { env?: Record<string, string>; peer?: string; port?: number; when?: (started: number) => void; without?: string[] } = {},
   ) {
-    fresh([]);
+    fresh(without);
     const link = peer ? await connection(peer, port ?? Number(value(FILES.state, "ssh_ports")?.split(" ")[0])) : undefined;
     try {
       // The connection is the session process's alone (fd 3): its shell does not have it, as with sshd.

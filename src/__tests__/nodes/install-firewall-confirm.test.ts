@@ -173,6 +173,45 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     }
   });
 
+  it.skipIf(!OUTSIDE)("confirm refuses a session from one of this machine's own addresses, as ip -o addr show lists them or, without ip, the kernel's tables", async () => {
+    on(uptime() - 100);
+    const refused = async (what: string, options: { peer?: string; env?: Record<string, string>; without?: string[] }) => {
+      const res = await firewallCommandFrom("sshd", ["confirm"], options);
+      expect(res.status, `${what}\n${res.out}`).toBe(1);
+      expect(res.out, what).toBe(`${FROM_HERE}\n`);
+      expect(changes(res.calls), what).toEqual([]);
+      expect(armed(), what).toBe(true);
+    };
+    /** What ip -o addr show prints with this address on eth0, beside lo's. */
+    const listed = (address: string) => ({
+      STUB_IP_ADDR: `1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    ${address} scope global eth0`,
+    });
+    // OUTSIDE, an address of this machine, in ip's IPv4 and IPv6 forms; the
+    // session from it over IPv4 and, as an IPv4 client of an IPv6 socket, over IPv6.
+    const [a, b, c, d] = OUTSIDE.split(".").map(Number);
+    const groups = `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+    const forms = [
+      `inet ${OUTSIDE}/16 brd 10.255.255.255`,
+      `inet ${OUTSIDE} peer 10.9.9.9/32`,
+      `inet6 ::ffff:${OUTSIDE}/128`,
+      `inet6 ::ffff:${groups}/128`,
+      `inet6 0:0:0:0:0:FFFF:${groups}/128`,
+    ];
+    for (const form of forms) {
+      for (const peer of [OUTSIDE, ...(IPV6 ? [`::ffff:${OUTSIDE}`] : [])]) await refused(`${form} / ${peer}`, { peer, env: listed(form) });
+    }
+    // Without ip: the kernel's own tables, which have OUTSIDE.
+    for (const peer of [OUTSIDE, ...(IPV6 ? [`::ffff:${OUTSIDE}`] : [])]) await refused(`without ip / ${peer}`, { peer, without: ["ip"] });
+
+    // Other addresses of this machine are no reason.
+    const other = await firewallCommandFrom("sshd", ["confirm"], {
+      env: { STUB_IP_ADDR: `${listed("inet 10.20.30.40/24").STUB_IP_ADDR}\n2: eth0    inet6 2001:db8::5/64 scope global` },
+    });
+    expect(other.status, other.out).toBe(0);
+    expect(other.calls).toMatch(/^ip -o addr show$/m);
+    expect(armed()).toBe(false);
+  });
+
   // ── status ────────────────────────────────────────────────────────────────
 
   it("status says on or off, the open ports, the last change and the error, and that it waits while the rollback is armed", () => {
