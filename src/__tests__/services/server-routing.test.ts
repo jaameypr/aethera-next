@@ -215,6 +215,21 @@ describe("a server reached by name", () => {
     expect((await refusal(routing.assertRouteNameFree(node, "renamed"))).code).toBe("ROUTE_NAME_TAKEN");
   });
 
+  it("keeps no name or route's place on a host a moving server gets a port of its own on (M2)", async () => {
+    const node = await makeNode();
+    // Reached by name here, and given a port there (a host without a domain), or going back to its own port.
+    await seed("mover", {
+      route: { name: "traveller" },
+      routeKey: "local:traveller",
+      move: { id: new mongoose.Types.ObjectId(), to: node, since: new Date(), port: 27000 },
+    });
+    expect(await routing.isRouteNameFree(node, "traveller")).toBe(true);
+    expect(await routing.routesHeld(node)).toBe(0);
+    // On its own host it still has both.
+    expect(await routing.isRouteNameFree("local", "traveller")).toBe(false);
+    expect(await routing.routesHeld("local")).toBe(1);
+  });
+
   it("refuses a switch of a running server, and renames a running one with one apply", async () => {
     const running = await seed("run", { status: "running" });
     expect(await refusal(routing.setServerRouting(running.id, { mode: "routed", name: "run" }, actor))).toMatchObject({
@@ -423,43 +438,12 @@ describe("serverAddress", () => {
   });
 });
 
-describe("a routed server and the move code (moves keep no route until they carry one)", () => {
-  it("refuses to move a routed server, also with another game port (ROUTED_SERVER_MOVE)", async () => {
-    const node = await makeNode();
-    const routed = await seed("lobby", { route: { name: "lobby" }, routeKey: "local:lobby", port: 25565 });
-    const moves = await import("@/lib/services/server-move.service");
-    const { ServerMoveModel } = await import("@/lib/db/models/server-move");
-
-    for (const port of [undefined, 30001]) {
-      const refused = await refusal(moves.beginMove(routed.id, node, actor, { port }));
-      expect(refused).toMatchObject({ statusCode: 409, code: "ROUTED_SERVER_MOVE" });
-      expect(refused.message).toBe("Switch this server to its own port before you move it.");
-    }
-    expect((await ServerModel.findById(routed.id).lean())?.move ?? null).toBeNull();
-    expect(await ServerMoveModel.countDocuments({})).toBe(0);
-  });
-
-  it("skips a routed server when its host is emptied, and says why", async () => {
-    const node = await makeNode();
-    const routed = await seed("lobby", { route: { name: "lobby" }, routeKey: "local:lobby", port: 25565 });
-    const empty = await import("@/lib/services/host-empty.service");
-    const { HostEmptyRunModel } = await import("@/lib/db/models/host-empty-run");
-
-    await empty.startHostEmptying("local", node, actor);
-    const run = (await HostEmptyRunModel.findOne({ from: "local" }).lean())!;
-    await empty.runDriven(run._id.toString());
-
-    const view = await empty.emptyRunView("local");
-    expect(view?.items).toEqual([
-      expect.objectContaining({ id: routed.id, state: "skipped", reasonCode: "ROUTED_SERVER_MOVE" }),
-    ]);
-    expect((await ServerModel.findById(routed.id).lean())?.move ?? null).toBeNull();
-  });
-
-  it("refuses to go back on a move once the server was switched to a name on the target (round 2's probe)", async () => {
+describe("a routed server and the move code", () => {
+  it("refuses to go back on a move that kept no port once the server was switched to a name on the target", async () => {
     // Alpha's survival is routed on the panel's machine. Beta's server was moved
-    // from there to a node, on another game port; the move waits for its
-    // confirmation, and has given up its mark on the server.
+    // from there to a node by a panel that kept no port of it (the record has
+    // neither port nor previousPort); the move waits for its confirmation, and
+    // has given up its mark. Its port on the source is known nowhere any more.
     const node = await makeNode();
     const { ProjectModel } = await import("@/lib/db/models/project");
     const { ServerMoveModel } = await import("@/lib/db/models/server-move");
@@ -478,8 +462,6 @@ describe("a routed server and the move code (moves keep no route until they carr
       startedBy: actor,
       state: "moved",
       step: "done",
-      port: 30050,
-      previousPort: 30051,
       sourceFolder: "proj-beta",
       asideOnSource: true,
       pending: [],
@@ -490,6 +472,7 @@ describe("a routed server and the move code (moves keep no route until they carr
     const refused = await refusal(moves.revertMove(beta.id, actor, { understood: true }));
 
     expect(refused).toMatchObject({ statusCode: 409, code: "ROUTED_SERVER_MOVE" });
+    expect(refused.message).toBe("Switch this server to its own port before you go back.");
     expect((await ServerMoveModel.findById(move._id).lean())?.state).toBe("moved");
     const stays = (await ServerModel.findById(beta.id).lean())!;
     expect(stays).toMatchObject({ host: node, route: { name: "survival" }, routeKey: `${node}:survival` });
@@ -498,6 +481,62 @@ describe("a routed server and the move code (moves keep no route until they carr
     expect(localWish.routes).toEqual([{ name: "survival", server: { id: alpha.id, projectKey: "alpha", identifier: "alpha" } }]);
     expect(await sync.wishFor("local")).toEqual(localWish);
     await ProjectModel.deleteMany({ key: "beta" });
+  });
+
+  it("keeps a server's name and its place on the host it moved from while the move may still bring it back", async () => {
+    const node = await makeNode();
+    const { ServerMoveModel } = await import("@/lib/db/models/server-move");
+    const moveId = new mongoose.Types.ObjectId();
+    // Switched onto the node, its start there not through yet.
+    const mover = await seed("mover", {
+      host: node,
+      folderKey: `${node}:proj-mover`,
+      route: { name: "lobby" },
+      routeKey: `${node}:lobby`,
+      port: 25565,
+      move: { id: moveId, to: node, since: new Date(), routeName: "lobby" },
+    });
+    const move = await ServerMoveModel.create({
+      _id: moveId,
+      serverId: mover._id,
+      projectKey: "proj",
+      identifier: "mover",
+      serverName: "mover",
+      from: "local",
+      to: node,
+      startedBy: actor,
+      state: "moving",
+      step: "placed",
+      route: { name: "lobby" },
+      previousRoute: { name: "lobby" },
+      previousPort: 25565,
+    });
+    await ServerModel.insertMany(
+      Array.from({ length: 999 }, (_, i) => ({
+        name: `s${i}`,
+        projectKey: "big",
+        identifier: `s${i}`,
+        folderKey: `local:big-s${i}`,
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "latest",
+        port: 25565,
+        memory: 512,
+        status: "stopped",
+        route: { name: `s${i}` },
+        routeKey: `local:s${i}`,
+      })),
+    );
+
+    expect(await routing.isRouteNameFree("local", "lobby")).toBe(false);
+    expect(await routing.isRouteNameFree("local", "lobby", mover.id)).toBe(true);
+    expect((await refusal(routing.assertRouteRoom("local"))).code).toBe("ROUTES_FULL");
+
+    // Moved: the source has given it up.
+    await ServerMoveModel.updateOne({ _id: move._id }, { $set: { state: "moved", step: "done" } });
+    await ServerModel.updateOne({ _id: mover._id }, { $unset: { move: 1 } });
+    expect(await routing.isRouteNameFree("local", "lobby")).toBe(true);
+    await routing.assertRouteRoom("local");
   });
 
   it("sees a server on the host by its name, whatever host its routeKey names (a record the move code switched)", async () => {

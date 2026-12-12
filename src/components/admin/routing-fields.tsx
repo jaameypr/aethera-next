@@ -39,6 +39,8 @@ export function routingErrorText(
       return t("admin.nodes.routing.needsUpdate");
     case "ROUTED_SERVERS":
       return t("admin.nodes.routing.serversRouted", { count: String(body.count ?? 0) });
+    case "PORT_IN_USE":
+      return t("admin.nodes.routing.portHeld");
     case "LOCAL_HOST_OFF":
       return t("admin.routing.localHostOff");
     default:

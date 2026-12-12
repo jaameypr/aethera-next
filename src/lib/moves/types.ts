@@ -108,6 +108,42 @@ export interface MoveView {
   givenUp: { host: MoveHostView; folder: string | null; archives: string[] } | null;
   /** Part of an "empty this host" run. */
   runId: string | null;
+  /** What players type to reach the server: on its source before the move, on its target after it. */
+  address: MoveAddressView;
+  /** The target as the move finds it: whether it routes by name, and whether the server's name there is another's. */
+  target: MoveTargetView;
+}
+
+/**
+ * What players type to reach a server (a name under the host's players'
+ * domain, or the host's address and a port): before a move, on its source,
+ * and after it, on its target. Null where nothing is known to type: no domain,
+ * no address, or a port not given yet.
+ */
+export interface MoveAddressView {
+  before: string | null;
+  after: string | null;
+}
+
+export interface MoveTargetView {
+  /**
+   * "on": a server reached by name keeps its name there (or takes another);
+   * "off" (no players' domain) or "needs-update" (its runner cannot route): it
+   * gets a port of its own there, which the move needs.
+   */
+  routing: "on" | "off" | "needs-update";
+  /** The name the server would have there is another server's (409 ROUTE_NAME_TAKEN): another is needed. */
+  nameTaken: boolean;
+}
+
+/**
+ * GET /api/servers/<id>/move?to=<host>[&name=<name>][&port=<port>] (the
+ * project's owner or an admin): what a move there would give, before it
+ * starts. `name` is the name asked for there, `port` the game port.
+ */
+export interface MovePreview {
+  address: MoveAddressView;
+  target: MoveTargetView;
 }
 
 /** POST /api/servers/<id>/move */
@@ -116,8 +152,14 @@ export interface MoveRequest {
   to: string;
   /** Seconds of chat warning before the stop; 0 or absent: none. At most 300. */
   warnSeconds?: number;
-  /** Another game port on the target, when the server's own is taken there. */
+  /**
+   * Another game port on the target, when the server's own is taken there;
+   * needed (400 PORT_NEEDED) for a server reached by name moving to a host
+   * that does not route by name.
+   */
   port?: number;
+  /** The name a server reached by name gets on a host that routes, when its own is taken there. */
+  route?: { name: string };
 }
 
 /** POST /api/servers/<id>/move/revert */

@@ -12,7 +12,16 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
-import { fingerprintDataDir, getLocalHost, hostFor, isLocalHost, LOCAL_HOST_ID, panelStore, serverRef } from "@/lib/hosts";
+import {
+  fingerprintDataDir,
+  getLocalHost,
+  hostFor,
+  isLocalHost,
+  LOCAL_HOST_ID,
+  onHost,
+  panelStore,
+  serverRef,
+} from "@/lib/hosts";
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
@@ -48,6 +57,7 @@ import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-c
 import { PORT_IN_USE_STATUS, saysPortInUse } from "@/host/rules/ports";
 import {
   assertServerNamesFree,
+  assertStillOn,
   folderKeyOf,
   IDENTIFIER_TAKEN,
   isFolderKeyTaken,
@@ -55,7 +65,7 @@ import {
   withServerNamesLock,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
-import { assertNoMoveLeft, assertNotMoving } from "@/lib/services/server-move-gate";
+import { assertNoMoveLeft, assertNotMoving, SERVER_MOVING, SERVER_MOVING_MESSAGE } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
 import {
   assertHostRoutes,
@@ -528,26 +538,33 @@ export async function updateServer(
       !isDeepStrictEqual(stored[field], value),
   );
 
-  const write = () =>
-    ServerModel.findByIdAndUpdate(
-      serverId,
+  const write = (guard: Record<string, unknown> = {}) =>
+    ServerModel.findOneAndUpdate(
+      { _id: serverId, ...guard },
       { $set: patch, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
       { returnDocument: "after" },
     ).lean<IServer>();
 
   // A new port: its check and the write as one step among the creates and
   // changes on this host (the lock of createServer), so two that ask for the
-  // same port cannot both pass.
+  // same port cannot both pass. Checked and written for the host the server
+  // is on under that lock: one a move took elsewhere meanwhile is refused.
   const updated =
     newPorts.length > 0
       ? await withServerNamesLock(server.host, async () => {
+          const now = await ServerModel.findById(serverId).select("host move").lean<IServer>();
+          if (!now) throw new Error("Server not found");
+          assertNotMoving(now);
+          assertStillOn(now, server.host);
           await assertPortsFree({
             ports: newPorts,
             host: server.host,
             exceptServerId: serverId,
             ignoreContainerId: server.containerId ?? undefined,
           });
-          return write();
+          const done = await write({ move: null, ...onHost(server.host) });
+          if (!done) throw new HttpError(409, SERVER_MOVING_MESSAGE, SERVER_MOVING);
+          return done;
         })
       : await write();
   if (!updated) throw new Error("Server not found");

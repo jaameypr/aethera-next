@@ -449,6 +449,7 @@ export function SettingsTab({
           projectKey={projectKey}
           currentHost={server.hostId ?? "local"}
           disabled={away}
+          routeName={server.route?.name ?? null}
         />
       )}
 

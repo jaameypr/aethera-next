@@ -17,9 +17,10 @@ import {
   type MoveCleanup,
   type MoveStep,
 } from "@/lib/db/models/server-move";
-import { HttpError, badRequest, notFound, publicErrorMessage } from "@/lib/api/errors";
+import { HttpError, badRequest, notFound, publicErrorMessage, routingNeedsUpdate } from "@/lib/api/errors";
 import { HostError, isHostError } from "@/host/errors";
 import { saysMarkLost } from "@/host/rules/move-mark";
+import { ROUTER_PORT } from "@/host/rules/routing";
 import type { FolderListing, Host, ServerRef, TransferFor } from "@/host/types";
 import {
   getLocalHost,
@@ -47,7 +48,18 @@ import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
 import { syncServerStatus } from "@/lib/docker/status-sync";
 import { archiveToCopy, passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
-import type { MoveHostView, MoveView } from "@/lib/moves/types";
+import type { MoveAddressView, MoveHostView, MovePreview, MoveView } from "@/lib/moves/types";
+import { serverAddress } from "@/lib/routing/address";
+import { hostRouting, playersDomainOf, speaksRouting } from "@/lib/routing/routes-sync";
+import {
+  assertHostRoutes,
+  assertRouteRoom,
+  hostAddressOf,
+  isRouteNameFree,
+  parseRouteName,
+  routeKeyOf,
+  syncAfterChange,
+} from "@/lib/routing/server-routing.service";
 
 /**
  * Moving a server to another host (design 6.7).
@@ -316,6 +328,88 @@ async function serverToHost(
   }
 }
 
+/** A change to a server's record beside its host and folder key (serverToHost). */
+interface RecordChange {
+  set: Record<string, unknown>;
+  unset: Record<string, 1>;
+}
+
+/**
+ * The record's route under `name`: only the name changes on a record that is
+ * reached by name now (what its next start settles stays), a new route on one
+ * that is not.
+ */
+function routeNamed(current: Pick<IServer, "route"> | null, name: string): Record<string, unknown> {
+  return current?.route ? { "route.name": name } : { route: { name } };
+}
+
+/**
+ * What the server's record gets on the target with the switch: its route
+ * there (`route`, under the target's routeKey), or the game port it gets
+ * there with its route dropped (a server reached by name on a host that does
+ * not route), or the port picked for it.
+ */
+function onTarget(move: IServerMove, current: Pick<IServer, "route"> | null): RecordChange {
+  if (move.route) {
+    return { set: { ...routeNamed(current, move.route.name), routeKey: routeKeyOf(move.to, move.route.name) }, unset: {} };
+  }
+  return {
+    set: move.port ? { port: move.port } : {},
+    unset: move.previousRoute ? { route: 1, routeKey: 1 } : {},
+  };
+}
+
+/**
+ * What the server's record gets back on the source (going back, or returning
+ * after a failure): what the move says it had there. Its route there
+ * (`previousRoute`) under the source's routeKey, or its port then and no
+ * route: a name it took on the target since never goes with it. The PROXY
+ * switch the source's folder may have on (`previousProxySetUp`) is owed again,
+ * though a deploy on the target turned off the target's and cleared the
+ * record's: the next deploy there without it turns it off (a redundant turning
+ * off is harmless).
+ */
+function onSource(move: IServerMove, current: Pick<IServer, "route" | "proxySetUp"> | null): RecordChange {
+  const proxy = move.previousProxySetUp && !current?.proxySetUp ? { proxySetUp: move.previousProxySetUp } : {};
+  if (move.previousRoute) {
+    const name = move.previousRoute.name;
+    return {
+      set: {
+        ...routeNamed(current, name),
+        routeKey: routeKeyOf(move.from, name),
+        port: move.previousPort ?? ROUTER_PORT,
+        ...proxy,
+      },
+      unset: {},
+    };
+  }
+  return { set: { ...(move.previousPort ? { port: move.previousPort } : {}), ...proxy }, unset: { route: 1, routeKey: 1 } };
+}
+
+/**
+ * What the server's record gets on the target again when an admin gives up a
+ * going back (giveUpMove): what it had there when going back began
+ * (`targetRoute`, `targetPort`; a going back begun before they were kept: the
+ * move's port, its route being none).
+ */
+function againOnTarget(move: IServerMove, current: Pick<IServer, "route"> | null): RecordChange {
+  if (move.targetRoute) {
+    const name = move.targetRoute.name;
+    return {
+      set: { ...routeNamed(current, name), routeKey: routeKeyOf(move.to, name), port: move.targetPort ?? ROUTER_PORT },
+      unset: {},
+    };
+  }
+  const port = move.targetPort ?? move.port;
+  return { set: port ? { port } : {}, unset: { route: 1, routeKey: 1 } };
+}
+
+/** The record's route went from one host to the other: both are sent their routes (a failure is logged). */
+async function syncHosts(move: Pick<IServerMove, "from" | "to">): Promise<void> {
+  await syncAfterChange(move.from);
+  await syncAfterChange(move.to);
+}
+
 function unreachable(err: unknown): boolean {
   return isHostError(err) && err.code === "HOST_UNREACHABLE";
 }
@@ -363,19 +457,32 @@ async function clearMark(move: IServerMove): Promise<void> {
   await ServerModel.updateOne({ _id: move.serverId, "move.id": move._id }, { $unset: { move: 1 } });
 }
 
+/**
+ * Writes down a move's end. `went`: the server's address changed with it, to
+ * the target (a move) or back to the source (a going back): what players
+ * typed before and type after.
+ */
 async function audit(
   move: IServerMove,
   result: "moved" | "failed" | "reverted" | "givenUp",
   actor: string,
   error?: string,
+  went?: "there" | "back",
 ) {
   const [from, to] = await Promise.all([hostName(move.from), hostName(move.to)]);
+  const address = went
+    ? await addressChange(move, went).catch((err) => {
+        console.warn(`[move] ${move._id}: its addresses could not be worked out for the audit log:`, messageOf(err));
+        return null;
+      })
+    : null;
   await logAction(move.projectKey, "SERVER_MOVED", actor, {
     serverId: move.serverId.toString(),
     name: move.serverName,
     // A revert goes the other way.
     ...(result === "reverted" ? { from: to, to: from, fromId: move.to, toId: move.from } : { from, to, fromId: move.from, toId: move.to }),
     result,
+    ...(address ? { addressBefore: address.before, addressAfter: address.after } : {}),
     ...(error ? { error } : {}),
     ...(move.runId ? { runId: move.runId.toString() } : {}),
   }).catch((err) => console.error("[move] Could not write the audit log:", err));
@@ -395,8 +502,26 @@ export interface MoveOptions {
   warnSeconds?: number;
   /** The run of "empty this host" it is part of. */
   runId?: mongoose.Types.ObjectId;
-  /** Another game port on the target, for one whose own port is taken there. */
+  /**
+   * Another game port on the target, for one whose own port is taken there;
+   * for a server reached by name moving to a host that does not route, the
+   * port it gets there (needed). Not used for one that keeps its name.
+   */
   port?: number;
+  /**
+   * The name a server reached by name gets on a host that routes, when not
+   * its own (taken there). Not used for any other move.
+   */
+  route?: { name: string };
+}
+
+/** `route` of a move's request: `{ name }` with a name (400 ROUTE_NAME_INVALID otherwise); absent: none. */
+function parseMoveRoute(value: unknown): { name: string } | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw badRequest('The route is { "name": … }');
+  const { name, ...rest } = value as { name?: unknown };
+  if (Object.keys(rest).length) throw badRequest(`Unknown fields of the route: ${Object.keys(rest).join(", ")}`);
+  return { name: parseRouteName(name) };
 }
 
 function assertGamePort(port: unknown): asserts port is number | undefined {
@@ -426,17 +551,54 @@ export const MOVE_PENDING = "MOVE_PENDING";
 export const MOVE_SAME_HOST = "MOVE_SAME_HOST";
 export const NOT_ENOUGH_DISK = "NOT_ENOUGH_DISK";
 export const MOVE_VERIFY_FAILED = "MOVE_VERIFY_FAILED";
+/** A server reached by name moves to a host that does not route by name: it needs a port of its own there. */
+export const PORT_NEEDED = "PORT_NEEDED";
+const PORT_NEEDED_TEXT =
+  "The server is reached by name, which that host does not do: give it a game port of its own there";
 /**
- * A server reached by name is not moved, nor taken back by going back on a
- * move: a move does not carry its route yet. Every switch of a record's host
- * (serverToHost) needs the move's mark, and the two ways to set one, beginMove
- * and revertMove, refuse such a server; setServerRouting refuses a marked one.
+ * Going back on a move made before moves kept the server's port
+ * (`previousPort`), once the server was switched to a name on the target: its
+ * port on the source is known nowhere any more. Switched back to a port of its
+ * own, it goes back with that one.
  */
 export const ROUTED_SERVER_MOVE = "ROUTED_SERVER_MOVE";
-export const ROUTED_SERVER_MOVE_TEXT = "Switch this server to its own port before you move it.";
+const ROUTED_SERVER_MOVE_TEXT = "Switch this server to its own port before you go back.";
 
 function routedServerMove(): HttpError {
   return new HttpError(409, ROUTED_SERVER_MOVE_TEXT, ROUTED_SERVER_MOVE);
+}
+
+/** What a server gets on the target, and the ports checked there for it. */
+interface MovePlan {
+  /** Its name there, on a host that routes; null: it is reached by a port of its own there. */
+  route: { name: string } | null;
+  /** The game port it gets there, when not its own (always, for a route dropped). */
+  port?: number;
+  ports: number[];
+}
+
+/**
+ * A server reached by name keeps its name on a host that routes (or takes
+ * `name`, its own being taken there): no game port is checked there. Anywhere
+ * else it needs a port of its own (400 PORT_NEEDED without one). A server of
+ * its own port keeps it, or takes `port`; on a host that routes, never 25565
+ * (the router's: port-check refuses it).
+ */
+async function planMove(server: IServer, target: string, port: number | undefined, name: string | undefined): Promise<MovePlan> {
+  const rcon = typeof server.rconPort === "number" ? [server.rconPort] : [];
+  const routed = server.route?.name;
+  if (routed && (await hostRouting(target)) === "on") return { route: { name: name ?? routed }, ports: rcon };
+  if (routed) {
+    if (port === undefined) throw new HttpError(400, PORT_NEEDED_TEXT, PORT_NEEDED);
+    if (port === server.rconPort) throw badRequest("The game port cannot be the server's RCON port");
+    return { route: null, port, ports: [port, ...rcon] };
+  }
+  // Its own port is no other port.
+  const other = port !== undefined && port !== server.port ? port : undefined;
+  if (other !== undefined && other === server.rconPort) {
+    throw badRequest("The game port cannot be the server's RCON port");
+  }
+  return { route: null, ...(other !== undefined ? { port: other } : {}), ports: [other ?? server.port, ...rcon] };
 }
 
 /**
@@ -457,16 +619,9 @@ export async function beginMove(
   }
   const target = normaliseHost(to);
   assertGamePort(options.port);
+  const asked = parseMoveRoute(options.route);
   const server = await ServerModel.findById(serverId).lean<IServer>();
   if (!server) throw notFound("Server not found");
-  // The move would switch its record with its route and routeKey left as they
-  // were: its name would then be on two hosts' minds at once.
-  if (server.route) throw routedServerMove();
-  // Its own port is no other port.
-  const port = options.port !== undefined && options.port !== server.port ? options.port : undefined;
-  if (port !== undefined && port === server.rconPort) {
-    throw badRequest("The game port cannot be the server's RCON port");
-  }
   const from = hostIdOf(server);
   if (from === target) throw new HttpError(400, "The server is on that host already", MOVE_SAME_HOST);
   if (target !== LOCAL_HOST_ID && (await isRemovedNode(target))) throw badRequest("No such node");
@@ -475,6 +630,9 @@ export async function beginMove(
       throw new HttpError(503, "Both hosts must be reachable to move a server", "HOST_UNREACHABLE");
     }
   }
+  // A PROXY switch the source may have set in its folder is turned off by the
+  // first deploy on the target (proxyOff), which a runner too old for routing refuses.
+  if (server.proxySetUp && !(await speaksRouting(target))) throw routingNeedsUpdate();
   if (await openMoveOf(server._id)) {
     throw new HttpError(
       409,
@@ -486,15 +644,15 @@ export async function beginMove(
     throw new HttpError(409, "A backup of the server is being made; try again when it has ended", "BACKUP_RUNNING");
   }
 
+  const routed = server.route?.name;
   const move = await withServerNamesLock(target, async () => {
-    // Its ports and folder name on the target: free now, and kept for it by
-    // its mark until it is there (port-check, server-folders).
-    await assertPortsFree({
-      ports: [port ?? server.port, server.rconPort].filter((p): p is number => typeof p === "number"),
-      host: target,
-      exceptServerId: serverId,
-    });
-    await assertMoveNamesFree(server, target);
+    // Its ports, folder name and route name on the target: free now, and kept
+    // for it by its mark until it is there (port-check, server-folders,
+    // server-routing), as is a route's place there.
+    const plan = await planMove(server, target, options.port, asked?.name);
+    await assertPortsFree({ ports: plan.ports, host: target, exceptServerId: serverId });
+    await assertMoveNamesFree(server, target, plan.route?.name);
+    if (plan.route) await assertRouteRoom(target);
 
     const created = await ServerMoveModel.create({
       serverId: server._id,
@@ -505,7 +663,12 @@ export async function beginMove(
       to: target,
       startedBy: userId,
       ...(options.runId ? { runId: options.runId } : {}),
-      ...(port !== undefined ? { port, previousPort: server.port } : {}),
+      // What it had, for going back; what it gets.
+      previousPort: server.port,
+      ...(routed ? { previousRoute: { name: routed } } : {}),
+      ...(server.proxySetUp ? { previousProxySetUp: server.proxySetUp } : {}),
+      ...(plan.port !== undefined ? { port: plan.port } : {}),
+      ...(plan.route ? { route: plan.route } : {}),
       state: "moving",
       // It waits for its turn first, the server still running (MOVES_PER_NODE).
       step: "queued",
@@ -517,18 +680,28 @@ export async function beginMove(
         _id: server._id,
         move: null,
         restoringSince: null,
-        // Switched to a name meanwhile: not moved either.
-        route: null,
+        // Switched or renamed meanwhile: the checks were for what it had.
+        ...(routed ? { "route.name": routed } : { route: null }),
         status: { $in: ["running", "stopped", "error"] },
         ...onHost(from),
       },
-      { $set: { move: { id: created._id, to: target, since: new Date(), ...(port !== undefined ? { port } : {}) } } },
+      {
+        $set: {
+          move: {
+            id: created._id,
+            to: target,
+            since: new Date(),
+            ...(plan.port !== undefined ? { port: plan.port } : {}),
+            ...(plan.route ? { routeName: plan.route.name } : {}),
+          },
+        },
+      },
     );
     if (marked.modifiedCount === 0) {
       await ServerMoveModel.deleteOne({ _id: created._id });
       throw new HttpError(
         409,
-        "The server cannot be moved right now: it is starting, stopping, being restored or moved",
+        "The server cannot be moved right now: it is starting, stopping, being restored or moved, or how players reach it changed",
         "SERVER_BUSY",
       );
     }
@@ -543,13 +716,15 @@ export async function beginMove(
 
 /**
  * A user's move of one server (design 6.10): the project's owner or an
- * admin, onto a host open to the project and online.
+ * admin, onto a host open to the project and online. A server reached by
+ * name takes `route.name` there when its own is taken there, or `port` on a
+ * host that does not route (planMove).
  */
 export async function requestMove(
   serverId: string,
   to: unknown,
   userId: string,
-  options: { warnSeconds?: unknown; port?: unknown } = {},
+  options: { warnSeconds?: unknown; port?: unknown; route?: unknown } = {},
 ): Promise<MoveView> {
   await connectDB();
   const server = await ServerModel.findById(serverId).select("projectKey").lean<IServer>();
@@ -561,9 +736,59 @@ export async function requestMove(
     throw badRequest(`The chat warning must be 0 to ${WARN_SECONDS_MAX} seconds`);
   }
   assertGamePort(options.port);
+  const route = parseMoveRoute(options.route);
   if (target !== LOCAL_HOST_ID) await placementFor(server.projectKey, target, { mustBeOnline: true });
-  const { move } = await beginMove(serverId, target, userId, { warnSeconds: warn, port: options.port });
+  const { move } = await beginMove(serverId, target, userId, {
+    warnSeconds: warn,
+    port: options.port,
+    ...(route ? { route } : {}),
+  });
   return (await viewOf(move._id, userId))!;
+}
+
+/**
+ * What a move of the server to `to` would give, before it starts (the move
+ * dialog): what players type now and after it, whether the target routes by
+ * name, and whether the name the server would have there is another's. For
+ * whoever may move the server, onto a host open to its project. `name`: the
+ * name asked for there; `port`: the game port asked for there.
+ */
+export async function movePreview(
+  serverId: string,
+  to: unknown,
+  userId: string,
+  options: { name?: unknown; port?: unknown } = {},
+): Promise<MovePreview> {
+  await connectDB();
+  const server = mongoose.isValidObjectId(serverId)
+    ? await ServerModel.findById(serverId).select("projectKey host port route").lean<IServer>()
+    : null;
+  if (!server) throw notFound("Server not found");
+  await assertProjectAdmin(server.projectKey, userId);
+  const target = normaliseHost(to);
+  const from = hostIdOf(server);
+  if (from === target) throw new HttpError(400, "The server is on that host already", MOVE_SAME_HOST);
+  if (target !== LOCAL_HOST_ID) await placementFor(server.projectKey, target, { mustBeOnline: false });
+  const name = options.name === undefined ? undefined : parseRouteName(options.name);
+  assertGamePort(options.port);
+  const port = options.port;
+
+  const routing = await hostRouting(target);
+  const routed = server.route?.name;
+  // As planMove gives it: its name there, or a port of its own (one given, for a server reached by name).
+  const there = routed && routing === "on" ? (name ?? routed) : null;
+  const after: Reach = there
+    ? { port: ROUTER_PORT, route: { name: there } }
+    : routed
+      ? port === undefined
+        ? null
+        : { port }
+      : { port: port ?? server.port };
+  const before: Reach = routed ? { port: server.port, route: { name: routed } } : { port: server.port };
+  return {
+    address: await addressesOf(from, target, before, after),
+    target: { routing, nameTaken: there ? !(await isRouteNameFree(target, there, serverId)) : false },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1025,21 +1250,23 @@ async function stepBackups(move: IServerMove): Promise<void> {
 // --- 7: switch ---------------------------------------------------------------
 
 async function stepSwitch(move: IServerMove): Promise<void> {
-  const server = await ServerModel.findById(move.serverId).select("host move").lean<IServer>();
+  const server = await ServerModel.findById(move.serverId).select("host move route").lean<IServer>();
   if (!server?.move || !server.move.id.equals(move._id)) {
     throw moveFailure("The server is no longer marked for this move", "MOVE_MARK_LOST");
   }
   if (hostIdOf(server) === move.from) {
-    // The one write everything else follows: from here on the server is on the target.
-    await serverToHost(
-      { _id: move.serverId, "move.id": move._id, ...onHost(move.from) },
-      move.to,
-      move,
-      { ...(move.port ? { set: { port: move.port } } : {}), unset: { nodeReports: 1 } },
-    );
+    // The one write everything else follows: from here on the server is on
+    // the target, with its route there (or a port of its own there).
+    const there = onTarget(move, server);
+    await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.from) }, move.to, move, {
+      set: there.set,
+      unset: { ...there.unset, nodeReports: 1 },
+    });
     if (!(await switched(move))) throw moveFailure("The server's record could not be switched", "MOVE_SWITCH_FAILED");
   }
   await switchBackups(move, "forward");
+  // The source's router drops its name, the target's takes it (made live by its start there).
+  await syncHosts(move);
   await save(move, { step: "switched" });
 }
 
@@ -1180,7 +1407,7 @@ async function stepSetAside(move: IServerMove): Promise<void> {
   });
   await clearMark(move);
   syncLater(move.to);
-  await audit(move, "moved", move.startedBy.toString());
+  await audit(move, "moved", move.startedBy.toString(), undefined, "there");
   if (!aside) scheduleSettle();
 }
 
@@ -1368,12 +1595,16 @@ async function finishReturn(move: IServerMove): Promise<void> {
     }
   }
 
-  // The record back: the server, then each archive.
+  // The record back: the server, with its route or port there, then each
+  // archive. The source kept its name for it meanwhile (server-routing).
+  const current = await ServerModel.findById(move.serverId).select("route proxySetUp").lean<IServer>();
+  const back = onSource(move, current);
   await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.to) }, move.from, move, {
-    set: { status: "stopped", ...(move.previousPort ? { port: move.previousPort } : {}) },
-    unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1 },
+    set: { status: "stopped", ...back.set },
+    unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1, ...back.unset },
   });
   await switchBackups(move, "back");
+  await syncHosts(move);
 
   // The target's folder: once in place it is set aside there for the
   // confirmation, with the archive copies; before, only the move's own copy
@@ -1484,25 +1715,42 @@ export async function revertMove(serverId: string, userId: string, body: unknown
   }
   const server = await ServerModel.findById(move.serverId).lean<IServer>();
   if (!server) throw notFound("Server not found");
-  // Switched to a name on the target since the move (its mark was gone):
-  // going back would take the name, and the target's routeKey, to the source.
-  if (server.route) throw routedServerMove();
-  const back = move.previousPort ?? server.port;
+  // It goes back to what the move says it had on the source (onSource): a
+  // name it took on the target since never goes with it. A move from before
+  // moves kept its port has nothing to say for one switched to a name since.
+  const name = move.previousRoute?.name;
+  if (!name && move.previousPort === undefined && server.route) throw routedServerMove();
+  const back = name ? undefined : (move.previousPort ?? server.port);
+  // A PROXY switch set on the target, or still on in the source's folder (which
+  // a deploy on the target did not touch), is turned off by its first deploy on the source.
+  if ((server.proxySetUp ?? move.previousProxySetUp) && !(await speaksRouting(move.from))) throw routingNeedsUpdate();
+  const now = server.route?.name;
   await withServerNamesLock(move.from, async () => {
-    // What it had there may have been given to another server since the move.
+    // What it had there may have been given to another server since the move,
+    // and the source may route no more.
+    if (name) await assertHostRoutes(move.from);
     await assertPortsFree({
       ports: [back, server.rconPort].filter((p): p is number => typeof p === "number"),
       host: move.from,
       exceptServerId: serverId,
     });
-    await assertMoveNamesFree(server, move.from);
+    await assertMoveNamesFree(server, move.from, name);
+    if (name) await assertRouteRoom(move.from);
     // The move first: a confirmation at the same moment finds it taken (and
     // a revert finds a confirmation's claim), so no mark is ever left behind.
+    // It keeps what the server has on the target, for an admin giving up.
     const claimed = await ServerMoveModel.updateOne(
       { _id: move._id, state: "moved", pending: [] },
       {
-        $set: { state: "reverting", step: "revertStopping", driver: moves().driver, revertedBy: userId },
-        $unset: { error: 1, errorCode: 1, errorParams: 1 },
+        $set: {
+          state: "reverting",
+          step: "revertStopping",
+          driver: moves().driver,
+          revertedBy: userId,
+          targetPort: server.port,
+          ...(now ? { targetRoute: { name: now } } : {}),
+        },
+        $unset: { error: 1, errorCode: 1, errorParams: 1, ...(now ? {} : { targetRoute: 1 }) },
       },
     );
     if (claimed.modifiedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", MOVE_PENDING);
@@ -1511,26 +1759,25 @@ export async function revertMove(serverId: string, userId: string, body: unknown
         _id: move.serverId,
         move: null,
         restoringSince: null,
-        // Switched to a name meanwhile: not taken back either.
-        route: null,
+        // Switched or renamed meanwhile: the claim kept what it had.
+        ...(now ? { "route.name": now } : { route: null }),
         status: { $in: ["running", "stopped", "error"] },
         ...onHost(move.to),
       },
       {
         $set: {
-          move: { id: move._id, to: move.from, since: new Date(), ...(back !== server.port ? { port: back } : {}) },
+          move: { id: move._id, to: move.from, since: new Date(), ...(name ? { routeName: name } : { port: back }) },
         },
       },
     );
     if (marked.modifiedCount === 0) {
       await ServerMoveModel.updateOne(
         { _id: move._id, state: "reverting", step: "revertStopping" },
-        { $set: { state: "moved", step: "done" }, $unset: { revertedBy: 1 } },
+        { $set: { state: "moved", step: "done" }, $unset: { revertedBy: 1, targetRoute: 1, targetPort: 1 } },
       );
-      if (await ServerModel.exists({ _id: move.serverId, route: { $ne: null } })) throw routedServerMove();
       throw new HttpError(
         409,
-        "The server cannot go back right now: it is starting, stopping or being restored",
+        "The server cannot go back right now: it is starting, stopping or being restored, or how players reach it changed",
         "SERVER_BUSY",
       );
     }
@@ -1553,14 +1800,19 @@ async function revertStep(move: IServerMove): Promise<void> {
       await save(move, { step: "revertSwitching" });
       return;
     }
-    case "revertSwitching":
+    case "revertSwitching": {
+      // What the move says it had on the source; the target's route stays there.
+      const current = await ServerModel.findById(move.serverId).select("route proxySetUp").lean<IServer>();
+      const back = onSource(move, current);
       await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.to) }, move.from, move, {
-        ...(move.previousPort ? { set: { port: move.previousPort } } : {}),
-        unset: { nodeReports: 1 },
+        set: back.set,
+        unset: { ...back.unset, nodeReports: 1 },
       });
       await switchBackups(move, "back");
+      await syncHosts(move);
       await save(move, { step: "revertRestoring" });
       return;
+    }
     case "revertRestoring":
       await hostOf(move.from).transfer.restoreAside(id, move.sourceFolder!);
       await save(move, { step: "revertSettingAside", asideOnSource: false });
@@ -1604,7 +1856,7 @@ async function revertStep(move: IServerMove): Promise<void> {
       );
       await clearMark(move);
       syncLater(move.from);
-      await audit(move, "reverted", actor, error);
+      await audit(move, "reverted", actor, error, "back");
       return;
     }
     default:
@@ -1731,6 +1983,18 @@ export const NOTHING_TO_GIVE_UP = "NOTHING_TO_GIVE_UP";
 const NO_REASON = { error: 1, errorCode: 1, errorParams: 1 } as const;
 
 /**
+ * The driver of a move an admin gives up (giveUpMove): it is never taken over
+ * (settleMoves), so nothing drives it on between the give-up's decision and
+ * the move's end. One cut by a panel restart stays as it stood, and is given
+ * up again.
+ */
+const GIVING_UP = "given-up-";
+
+function beingGivenUp(move: Pick<IServerMove, "driver">): boolean {
+  return !!move.driver?.startsWith(GIVING_UP);
+}
+
+/**
  * An admin's way out (nodes.manage) for a confirmation or a going back that
  * keeps failing: the move stops being tried, and stops counting as under
  * way. A confirmation ends as confirmed with what is left listed for the
@@ -1745,18 +2009,33 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
   if (!move || (move.state !== "reverting" && move.state !== "confirming") || !move.error) {
     throw new HttpError(409, "There is no confirmation or going back that keeps failing", NOTHING_TO_GIVE_UP);
   }
-  // Taken from whoever drives it: a loop that wakes up meanwhile writes nothing (save).
-  const token = `given-up-${randomUUID()}`;
+  // Taken from whoever drives it: a loop that wakes up meanwhile writes nothing
+  // (save), and the settling never takes it over (GIVING_UP).
+  const token = `${GIVING_UP}${randomUUID()}`;
   const taken = await ServerMoveModel.findOneAndUpdate(
     { _id: move._id, state: move.state, step: move.step, error: { $exists: true } },
     { $set: { driver: token } },
     { new: true },
   );
   if (!taken) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
-  moves().driving.delete(taken._id.toString());
+  // A try this process runs meanwhile (the settling's) ends first: what it did
+  // on a host is undone below, not after; it writes nothing to the move (save).
+  await moves()
+    .driving.get(taken._id.toString())
+    ?.catch(() => {});
 
   const id = taken._id.toString();
   const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
+  /** Writes the move's end while this give-up holds it (another give-up that took it over ends it). */
+  const endAs = async (set: Record<string, unknown>, unset?: Record<string, 1>) => {
+    const ended = await ServerMoveModel.updateOne(
+      { _id: taken._id, driver: token },
+      { $set: { ...end, ...set }, ...(unset ? { $unset: unset } : {}) },
+    );
+    if (ended.matchedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+  };
+  let backOnTarget = false;
+  let backOnSource = false;
   if (taken.state === "confirming") {
     const hostId = leftOn(taken);
     let folder: string | null = `.aethera-left-${id}`;
@@ -1765,10 +2044,7 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
       if (size === null) folder = null;
     }
     const archives = (await leftArchives(taken, hostId)).map((a) => a.path);
-    await ServerMoveModel.updateOne(
-      { _id: taken._id, driver: token },
-      { $set: { ...end, state: "confirmed", step: "done", givenUp: { host: hostId, folder, archives } }, $unset: NO_REASON },
-    );
+    await endAs({ state: "confirmed", step: "done", givenUp: { host: hostId, folder, archives } }, NO_REASON);
   } else if (["revertStopping", "revertSwitching", "revertRestoring"].includes(taken.step)) {
     // Not back on the source yet: it stays on the target, as after the move.
     if (taken.step === "revertRestoring" && taken.sourceFolder && reachable(taken.from)) {
@@ -1776,41 +2052,39 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
         .transfer.setAside(id, taken.sourceFolder)
         .catch((err) => console.warn(`[move] ${id}: the source's folder could not be set aside again:`, messageOf(err)));
     }
-    await serverToHost(
-      { _id: taken.serverId, "move.id": taken._id, ...onHost(taken.from) },
-      taken.to,
-      taken,
-      { ...(taken.port ? { set: { port: taken.port } } : {}), unset: { nodeReports: 1 } },
-    );
+    // With what it had there when going back began (the target kept its name).
+    const current = await ServerModel.findById(taken.serverId).select("route").lean<IServer>();
+    const there = againOnTarget(taken, current);
+    await serverToHost({ _id: taken.serverId, "move.id": taken._id, ...onHost(taken.from) }, taken.to, taken, {
+      set: there.set,
+      unset: { ...there.unset, nodeReports: 1 },
+    });
     await switchBackups(taken, "forward");
-    // The move stands: why going back failed is no reason shown for it (the audit keeps it).
-    await ServerMoveModel.updateOne(
-      { _id: taken._id, driver: token },
-      { $set: { ...end, state: "moved", step: "done" }, $unset: NO_REASON },
-    );
+    // The move stands: why going back failed is no reason shown for it (the
+    // audit keeps it). Ended before the routes are sent, which may be slow.
+    await endAs({ state: "moved", step: "done" }, NO_REASON);
+    backOnTarget = true;
   } else {
     // On its source again: it stays there; what the target has is left where it is.
     const aside = taken.asideOnTarget;
-    await ServerMoveModel.updateOne(
-      { _id: taken._id, driver: token },
-      {
-        $set: {
-          ...end,
-          state: "reverted",
-          step: "done",
-          asideOnTarget: true,
-          error: "An admin gave the move up before going back ended",
-          errorCode: "MOVE_GIVEN_UP",
-          errorParams: null,
-          ...(aside ? {} : { givenUp: { host: taken.to, folder: targetFolder(taken), archives: [] } }),
-        },
-      },
-    );
+    await endAs({
+      state: "reverted",
+      step: "done",
+      asideOnTarget: true,
+      error: "An admin gave the move up before going back ended",
+      errorCode: "MOVE_GIVEN_UP",
+      errorParams: null,
+      ...(aside ? {} : { givenUp: { host: taken.to, folder: targetFolder(taken), archives: [] } }),
+    });
+    backOnSource = true;
   }
   await clearMark(taken);
+  // After the end: a failure is logged, and the minute's rebuild of the routes sends them again.
+  if (backOnTarget) await syncHosts(taken);
   syncLater(taken.from);
   syncLater(taken.to);
-  await audit(taken, "givenUp", userId, taken.error);
+  // Ended as it was before going back, or back on the source: only the latter changed its address.
+  await audit(taken, "givenUp", userId, taken.error, backOnSource ? "back" : undefined);
   return (await viewOf(taken._id, userId))!;
 }
 
@@ -1967,6 +2241,8 @@ async function settleAll(): Promise<boolean> {
   for (const move of active) {
     const id = move._id.toString();
     if (move.driver === s.driver && s.driving.has(id)) continue;
+    // An admin gives it up: driven on, it would undo what the give-up decided.
+    if (beingGivenUp(move)) continue;
     const taken = await ServerMoveModel.updateOne(
       { _id: move._id, driver: move.driver ?? null, state: move.state },
       { $set: { driver: s.driver } },
@@ -2109,6 +2385,66 @@ async function hostView(id: string): Promise<MoveHostView> {
 
 const FAILED_SHOWN_MS = 24 * 60 * 60_000;
 
+/** How players reach a server on a host: by its name there, or by a port of its own; null: not known yet. */
+type Reach = { port: number; route?: { name: string } | null } | null;
+
+async function addressOn(hostId: string, reach: Reach): Promise<string | null> {
+  if (!reach) return null;
+  const [playersDomain, address] = await Promise.all([playersDomainOf(hostId), hostAddressOf(hostId)]);
+  return serverAddress(reach, { address, playersDomain });
+}
+
+/** What players type before a move, on its source (`before`), and after it, on its target (`after`). */
+async function addressesOf(from: string, to: string, before: Reach, after: Reach): Promise<MoveAddressView> {
+  const [was, will] = await Promise.all([addressOn(from, before), addressOn(to, after)]);
+  return { before: was, after: will };
+}
+
+/** How players reach the server as its move's record says: on the source before it, on the target after it. */
+async function reachesOf(move: IServerMove): Promise<{ before: Reach; after: Reach }> {
+  // A move from before moves kept the server's port: its port now.
+  const own =
+    move.previousPort ??
+    (await ServerModel.findById(move.serverId).select("port").lean<{ port: number }>())?.port ??
+    null;
+  const before: Reach = move.previousRoute
+    ? { port: ROUTER_PORT, route: move.previousRoute }
+    : own === null
+      ? null
+      : { port: own };
+  const port = move.port ?? own;
+  const after: Reach = move.route ? { port: ROUTER_PORT, route: move.route } : port === null ? null : { port };
+  return { before, after };
+}
+
+/**
+ * What players typed before a move ended and type after it: from the source
+ * to the target (`there`), or for a going back from what the server had on the
+ * target when it began (its name or port there since) to the source (`back`).
+ */
+async function addressChange(move: IServerMove, went: "there" | "back"): Promise<MoveAddressView> {
+  const { before, after } = await reachesOf(move);
+  if (went === "there") return addressesOf(move.from, move.to, before, after);
+  const onTarget: Reach = move.targetRoute
+    ? { port: ROUTER_PORT, route: move.targetRoute }
+    : move.targetPort !== undefined
+      ? { port: move.targetPort }
+      : after;
+  const [was, will] = await Promise.all([addressOn(move.to, onTarget), addressOn(move.from, before)]);
+  return { before: was, after: will };
+}
+
+/** A move's addresses and target as its record says: what the server had, and what it gets. */
+async function reachOf(move: IServerMove): Promise<Pick<MoveView, "address" | "target">> {
+  const { before, after } = await reachesOf(move);
+  const [address, routing, nameTaken] = await Promise.all([
+    addressesOf(move.from, move.to, before, after),
+    hostRouting(move.to),
+    move.route ? isRouteNameFree(move.to, move.route.name, move.serverId.toString()).then((free) => !free) : false,
+  ]);
+  return { address, target: { routing, nameTaken } };
+}
+
 async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: string): Promise<MoveView | null> {
   const move = await ServerMoveModel.findById(moveId).lean<IServerMove>();
   if (!move) return null;
@@ -2150,6 +2486,7 @@ async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: string):
       ? { host: await hostView(move.givenUp.host), folder: move.givenUp.folder ?? null, archives: move.givenUp.archives }
       : null,
     runId: move.runId?.toString() ?? null,
+    ...(await reachOf(move)),
   };
 }
 

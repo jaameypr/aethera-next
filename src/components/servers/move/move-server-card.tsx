@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ArrowRightLeft, Info, Loader2 } from "lucide-react";
@@ -18,7 +18,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
-import type { MoveRequest } from "@/lib/moves/types";
+import type { MovePreview, MoveRequest } from "@/lib/moves/types";
+import { normaliseRouteName } from "@/host/rules/routing";
+import { RouteNameField, nameRefused, type NameStatus } from "@/components/servers/connection-choice";
 import { LOCAL_HOST, MOVE_BUSY, hostName, moveBlocksNew, readError, toastError } from "./move-text";
 import { useServerMove } from "./server-move-context";
 import { TargetHosts, type TargetHost } from "./target-hosts";
@@ -42,6 +44,7 @@ export function MoveServerCard({
   projectKey,
   currentHost,
   disabled = false,
+  routeName = null,
 }: {
   serverId: string;
   serverName: string;
@@ -52,6 +55,8 @@ export function MoveServerCard({
   currentHost: string;
   /** Nothing can be moved now (the server's node cannot be reached). */
   disabled?: boolean;
+  /** The name the server has in its address: it is reached by name, not by a port of its own. */
+  routeName?: string | null;
 }) {
   const router = useRouter();
   const { t } = useLocale();
@@ -63,7 +68,19 @@ export function MoveServerCard({
   const [seconds, setSeconds] = useState(String(WARN_DEFAULT));
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [port, setPort] = useState(String(serverPort));
+  // A server reached by name has no port of its own to keep: one is asked for where it needs one.
+  const [port, setPort] = useState(routeName ? "" : String(serverPort));
+  const [name, setName] = useState(routeName ?? "");
+  const nameStatus = useRef<NameStatus>("idle");
+  /** What the move would give on the target, with the query it answers. */
+  const [preview, setPreview] = useState<{
+    query: string;
+    value: MovePreview | null;
+  } | null>(null);
+  /** The panel refused the name as taken: the preview is asked for again. */
+  const [recheck, setRecheck] = useState(0);
+  /** The name field stays once it was asked for, while another name is typed. */
+  const [nameOpen, setNameOpen] = useState(false);
   /** The panel's message when the port was taken on the target. */
   const [portTaken, setPortTaken] = useState<string | null>(null);
   const portInput = useRef<HTMLInputElement>(null);
@@ -97,9 +114,59 @@ export function MoveServerCard({
   const warnSeconds = Number(seconds);
   const warnValid = !warn || (Number.isInteger(warnSeconds) && warnSeconds >= WARN_MIN && warnSeconds <= WARN_MAX);
   const portNumber = Number(port);
-  const portValid = port.trim() !== "" && Number.isInteger(portNumber) && portNumber >= PORT_MIN && portNumber <= PORT_MAX;
+  const portValid =
+    port.trim() !== "" && Number.isInteger(portNumber) && portNumber >= PORT_MIN && portNumber <= PORT_MAX;
+  const routed = routeName !== null;
+  const nameAsked = routed && name !== routeName ? normaliseRouteName(name) : null;
+  const nameInvalid = routed && normaliseRouteName(name) === null;
+
+  // What players will type after the move, asked from the panel as the target, name and port change.
+  const query = useMemo(() => {
+    if (!chosen) return null;
+    const params = new URLSearchParams({ to: chosen.id });
+    if (nameAsked) params.set("name", nameAsked);
+    if (portValid && (!routed || port.trim() !== "")) params.set("port", String(portNumber));
+    return params.toString();
+  }, [chosen, nameAsked, portValid, portNumber, port, routed]);
+
+  useEffect(() => {
+    if (!query) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      fetch(`/api/servers/${serverId}/move?${query}`, { cache: "no-store" })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(String(res.status));
+          const body = (await res.json()) as { preview?: MovePreview };
+          if (current) setPreview({ query, value: body.preview ?? null });
+        })
+        .catch(() => current && setPreview({ query, value: null }));
+    }, 300);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [query, serverId, recheck]);
+
+  const shown = preview && preview.query === query ? preview.value : null;
+  const answered = preview !== null && preview.query === query;
+  const byName = routed && shown?.target.routing === "on";
+  const nameTaken = byName && shown.target.nameTaken;
+  useEffect(() => {
+    if (nameTaken) setNameOpen(true);
+  }, [nameTaken]);
+  // A server reached by name needs a port wherever it is not reached by name; one by port always has one.
+  const portAsked = !routed || (answered && !!shown && !byName);
+  const routedKnown = !routed || (answered && !!shown);
   const otherPort = portValid && portNumber !== serverPort;
-  const canMove = !disabled && !blocked && !!chosen && warnValid && portValid && !busy;
+  const canMove =
+    !disabled &&
+    !blocked &&
+    !!chosen &&
+    warnValid &&
+    !busy &&
+    routedKnown &&
+    (!portAsked || portValid) &&
+    (!byName || (!nameTaken && !nameInvalid && !nameRefused(nameStatus.current)));
 
   const start = async () => {
     if (!chosen) return;
@@ -109,7 +176,9 @@ export function MoveServerCard({
         to: chosen.id,
         ...(warn ? { warnSeconds } : {}),
         // The server's own port is the default there: sent only when another was entered.
-        ...(otherPort ? { port: portNumber } : {}),
+        // A server reached by name has none: a target that does not route by name needs one.
+        ...(routed ? (byName ? {} : { port: portNumber }) : otherPort ? { port: portNumber } : {}),
+        ...(byName && nameAsked ? { route: { name: nameAsked } } : {}),
       };
       const res = await fetch(`/api/servers/${serverId}/move`, {
         method: "POST",
@@ -120,6 +189,11 @@ export function MoveServerCard({
         const refused = await readError(res);
         toastError(refused, t, "servers.move.startFailed");
         // The port is taken there: say so at the field, and let another be entered.
+        if (refused.code === "ROUTE_NAME_TAKEN") {
+          setNameOpen(true);
+          setRecheck((n) => n + 1);
+          setConfirming(false);
+        }
         if (refused.code === "PORT_IN_USE") {
           setPortTaken(refused.error ?? t("servers.move.errors.PORT_IN_USE"));
           focusPort.current = true;
@@ -127,7 +201,12 @@ export function MoveServerCard({
         }
         return;
       }
-      toast.success(t("servers.move.started", { server: serverName, host: hostName(chosen, t) }));
+      toast.success(
+        t("servers.move.started", {
+          server: serverName,
+          host: hostName(chosen, t),
+        }),
+      );
       setConfirming(false);
       router.refresh();
       await ctx?.reload();
@@ -140,11 +219,7 @@ export function MoveServerCard({
 
   // Why nothing can be started now, if so (a node away is said at the top of the tab).
   const reason =
-    move && MOVE_BUSY.has(move.state)
-      ? t("servers.move.busy")
-      : blocked
-        ? t("servers.move.awaitingConfirm")
-        : null;
+    move && MOVE_BUSY.has(move.state) ? t("servers.move.busy") : blocked ? t("servers.move.awaitingConfirm") : null;
 
   return (
     <Card data-testid="move-server-card">
@@ -158,7 +233,10 @@ export function MoveServerCard({
 
       <CardContent className="space-y-4">
         {reason && (
-          <div role="status" className="rounded-md border border-warning/40 bg-warning-muted p-3 text-sm text-foreground">
+          <div
+            role="status"
+            className="rounded-md border border-warning/40 bg-warning-muted p-3 text-sm text-foreground"
+          >
             {reason}
           </div>
         )}
@@ -178,39 +256,95 @@ export function MoveServerCard({
             <TargetHosts
               hosts={targets}
               value={target}
-              onChange={setTarget}
+              onChange={(id) => {
+                setTarget(id);
+                setNameOpen(false);
+                setName(routeName ?? "");
+                setPreview(null);
+              }}
               label={t("servers.move.target")}
               disabled={disabled || blocked}
             />
           )}
         </div>
 
-        <div className="space-y-1">
-          <Label htmlFor="move-port">{t("servers.move.port")}</Label>
-          <Input
-            id="move-port"
-            ref={portInput}
-            type="number"
-            min={PORT_MIN}
-            max={PORT_MAX}
-            step={1}
-            value={port}
-            disabled={disabled || blocked}
-            onChange={(e) => {
-              setPort(e.target.value);
-              setPortTaken(null);
-            }}
-            className="w-32"
-            aria-invalid={!portValid || !!portTaken}
-            aria-describedby="move-port-hint"
-          />
-          <div id="move-port-hint" className="space-y-0.5 text-xs">
-            {portTaken && <p className="text-destructive">{portTaken}</p>}
-            <p className={portValid ? "text-muted-foreground" : "text-destructive"}>
-              {t("servers.move.portHint", { port: serverPort })}
+        {chosen && routed && answered && !shown && (
+          <p role="alert" className="text-sm text-destructive">
+            {t("servers.move.routing.previewFailed")}
+          </p>
+        )}
+
+        {chosen && shown?.address.after && (
+          <p data-testid="move-address" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
+            {t("servers.move.routing.after", { address: shown.address.after })}
+            {shown.address.before && shown.address.before !== shown.address.after
+              ? ` ${t("servers.move.routing.stops", { old: shown.address.before })}`
+              : ""}
+          </p>
+        )}
+
+        {chosen && byName && (nameTaken || nameOpen) && (
+          <div className="space-y-1">
+            <p className="text-sm">
+              {t("servers.move.routing.nameTaken", {
+                name: routeName ?? "",
+                host: hostName(chosen, t),
+              })}
             </p>
+            <RouteNameField
+              id="move-route-name"
+              projectKey={projectKey}
+              hostId={chosen.id}
+              name={name}
+              onNameChange={setName}
+              address={null}
+              disabled={disabled || blocked}
+              statusRef={nameStatus}
+            />
           </div>
-        </div>
+        )}
+
+        {chosen && routed && portAsked && (
+          <p className="text-sm">
+            {t(
+              shown?.target.routing === "needs-update"
+                ? "servers.move.routing.needsUpdate"
+                : "servers.move.routing.noDomain",
+              {
+                host: hostName(chosen, t),
+              },
+            )}
+          </p>
+        )}
+
+        {portAsked && (
+          <div className="space-y-1">
+            <Label htmlFor="move-port">{t("servers.move.port")}</Label>
+            <Input
+              id="move-port"
+              ref={portInput}
+              type="number"
+              min={PORT_MIN}
+              max={PORT_MAX}
+              step={1}
+              value={port}
+              disabled={disabled || blocked}
+              onChange={(e) => {
+                setPort(e.target.value);
+                setPortTaken(null);
+              }}
+              className="w-32"
+              aria-invalid={!portValid || !!portTaken}
+              aria-describedby="move-port-hint"
+            />
+            <div id="move-port-hint" className="space-y-0.5 text-xs">
+              {portTaken && <p className="text-destructive">{portTaken}</p>}
+              <p className={portValid ? "text-muted-foreground" : "text-destructive"}>
+                {routed ? t("servers.move.portHintRouted") : t("servers.move.portHint", { port: serverPort })}
+              </p>
+            </div>
+          </div>
+        )}
 
         <div className="flex items-start gap-2 rounded-md border border-info/30 bg-info-muted px-3 py-2 text-sm text-foreground">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-info" />
@@ -246,7 +380,10 @@ export function MoveServerCard({
                 id="move-warn-seconds-hint"
                 className={warnValid ? "text-xs text-muted-foreground" : "text-xs text-destructive"}
               >
-                {t("servers.move.warnSecondsHint", { min: WARN_MIN, max: WARN_MAX })}
+                {t("servers.move.warnSecondsHint", {
+                  min: WARN_MIN,
+                  max: WARN_MAX,
+                })}
               </p>
             </div>
           )}
@@ -278,7 +415,10 @@ export function MoveServerCard({
         >
           <DialogHeader>
             <DialogTitle>
-              {t("servers.move.dialogTitle", { server: serverName, host: hostName(chosen, t) })}
+              {t("servers.move.dialogTitle", {
+                server: serverName,
+                host: hostName(chosen, t),
+              })}
             </DialogTitle>
             <DialogDescription>
               {t("servers.move.dialogFromTo", {
@@ -289,15 +429,16 @@ export function MoveServerCard({
           </DialogHeader>
           <div className="space-y-2 text-sm text-muted-foreground">
             <p>{t("servers.move.notice")}</p>
-            {otherPort && (
+            {(routed ? portAsked : otherPort) && (
               <p className="text-foreground">
-                {t("servers.move.dialogPort", { host: hostName(chosen, t), port: portNumber })}
+                {t("servers.move.dialogPort", {
+                  host: hostName(chosen, t),
+                  port: portNumber,
+                })}
               </p>
             )}
             <p className="text-foreground">
-              {warn
-                ? t("servers.move.dialogWarn", { seconds: warnSeconds })
-                : t("servers.move.dialogNoWarn")}
+              {warn ? t("servers.move.dialogWarn", { seconds: warnSeconds }) : t("servers.move.dialogNoWarn")}
             </p>
           </div>
           <DialogFooter>
