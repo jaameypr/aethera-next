@@ -7,6 +7,7 @@ import { CONFIG_LABEL, fingerprintConfig } from "./config-fingerprint";
 import { STOP_TIMEOUT_SECONDS } from "./lifecycle-ops";
 import { getDockerType } from "@/lib/config/server-types";
 import { routingEnv } from "@/lib/routing/proxy";
+import { GAME_USER_ENV, isReservedEnvKey } from "./reserved-env";
 import type { ProxyKind } from "../db/models/server";
 
 /**
@@ -15,21 +16,6 @@ import type { ProxyKind } from "../db/models/server";
 export function containerName(server: IServer): string {
   return `${CONTAINER_PREFIX_MC}${server.projectKey}-${server.identifier}`;
 }
-
-/**
- * The user the game runs as, given to itzg's start after the user's own env.
- * The start runs as root and then drops to UID:GID: with UID or GID 0 it stays
- * root, with SKIP_SUDO it never drops, and with SKIP_CHOWN_DATA it does not
- * give /data to the game's user. Anyone who may change a server's env could
- * so run the game as root in its container: these are the panel's. They are
- * the image's own defaults (its Dockerfile sets UID and GID to 1000).
- */
-export const GAME_USER_ENV: Readonly<Record<string, string>> = {
-  UID: "1000",
-  GID: "1000",
-  SKIP_SUDO: "false",
-  SKIP_CHOWN_DATA: "false",
-};
 
 /**
  * Map IServer fields to itzg/minecraft-server environment variables.
@@ -145,13 +131,12 @@ export function serverEnvFromDoc(server: IServer): Record<string, string> {
   // above stay the panel's, which is why OVERRIDE_SERVER_PROPERTIES is on.
 
   // --- User-defined env vars (override all above) ---
+  // Never a key that is the panel's (reserved-env): one a record still holds
+  // from before it was refused is dropped here.
   if (server.env) {
-    if (server.env instanceof Map) {
-      server.env.forEach((value, key) => {
-        env[key] = String(value);
-      });
-    } else {
-      Object.assign(env, server.env);
+    const own = server.env instanceof Map ? [...server.env.entries()] : Object.entries(server.env);
+    for (const [key, value] of own) {
+      if (!isReservedEnvKey(key)) env[key] = String(value);
     }
   }
 
@@ -166,7 +151,8 @@ export function serverEnvFromDoc(server: IServer): Record<string, string> {
  * same for every container and the image's own default, so a container made
  * before the panel set it runs as the same user and stays the same one. One
  * made with the user's own UID, GID or SKIP_* in its env does not: its stamp
- * held them, and it is made anew.
+ * held them, and it is made anew. So is one made with any other reserved key,
+ * which the env no longer has.
  */
 function withoutGameUser<T extends { env?: Record<string, string> }>(config: T): T {
   if (!config.env) return config;

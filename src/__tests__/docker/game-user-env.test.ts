@@ -84,3 +84,45 @@ describe("the user a server's game runs as", () => {
     expect(now.labels?.[CONFIG_LABEL]).toBe("83177c483ccc1ec2");
   });
 });
+
+describe("a key of a server's env that runs code as root before the game starts", () => {
+  // Stored before the panel refused them: dropped when the container is made.
+  const STORED = {
+    MOTD: "Hello",
+    LD_PRELOAD: "/data/x.so",
+    LD_LIBRARY_PATH: "/data",
+    BASH_ENV: "/data/x.sh",
+    PATH: "/data:/usr/bin",
+    HOME: "/data",
+    IFS: "/",
+    "BASH_FUNC_id%%": "() { /data/x; }",
+  };
+  const DROPPED = ["LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "PATH", "HOME", "IFS", "BASH_FUNC_id%%"];
+
+  it("never reaches the container spec, from a stored object or Map", () => {
+    const fromObject = toContainerSpec(deployConfigFromDoc(server({ env: env(STORED) }), "/d")).env ?? {};
+    const map = new Map(Object.entries(STORED)) as unknown as IServer["env"];
+    const fromMap = toContainerSpec(deployConfigFromDoc(server({ env: map }), "/d")).env ?? {};
+    const routed = toContainerSpec(
+      deployConfigFromDoc(server({ env: env(STORED), route: { name: "play", proxy: "paper" } }), "/d"),
+    ).env ?? {};
+    for (const spec of [fromObject, fromMap, routed]) {
+      for (const key of DROPPED) expect(Object.keys(spec)).not.toContain(key);
+      expect(spec).toMatchObject({ MOTD: "Hello", ...GAME_USER });
+    }
+  });
+
+  it("lets the keys that are allowed through", () => {
+    const allowed = { MEMORY: "6G", TYPE: "FABRIC", VERSION: "1.21.1", MODRINTH_PROJECTS: "lithium", ld_preload: "x" };
+    expect(toContainerSpec(deployConfigFromDoc(server({ env: env(allowed) }), "/d")).env).toMatchObject(allowed);
+  });
+
+  it("makes a container that was made with one anew", () => {
+    delete process.env.CURSEFORGE_API_KEY;
+    // What the panel stamped on a container made from this env before it dropped LD_PRELOAD.
+    const before = "24df37f45e277f83";
+    const now = deployConfigFromDoc(server({ env: env({ MOTD: "Hello", LD_PRELOAD: "/data/x.so" }) }), "/data/run/proj-mc");
+    expect(now.labels?.[CONFIG_LABEL]).not.toBe(before);
+    expect(now.labels?.[CONFIG_LABEL]).toBe("83177c483ccc1ec2");
+  });
+});
