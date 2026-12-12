@@ -66,6 +66,8 @@ STATUS_KEYS = ("on", "ports", "sshPorts", "appliedAt", "error")
 APPLIED_AT = re.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 DIGITS = re.compile("[0-9]{1,5}")
 COMMAND_SECONDS = 120
+# Times a list is applied at most while it keeps changing as it is applied.
+SETTLE_ROUNDS = 5
 # The commands answer in English: "Status: active" is what is looked for.
 ENV = dict(os.environ, LC_ALL="C", LANGUAGE="C")
 
@@ -537,6 +539,39 @@ def apply(data):
         os.close(dir_fd)
 
 
+def list_stamp(data):
+    """What tells the list from one written after it: its file's identity,
+    size and times (the runner replaces it by a rename). None without one.
+    Never through a link."""
+    try:
+        dir_fd = open_folder(data)
+    except Refused:
+        return None
+    try:
+        info = os.stat(PORTS_FILE, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return None
+    finally:
+        os.close(dir_fd)
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def apply_settled(data):
+    """Applies the list, and again while it changed meanwhile: systemd's path
+    unit does not start the sync again for a change while the sync runs. At
+    most SETTLE_ROUNDS times; the last one's outcome stands."""
+    for turn in range(1, SETTLE_ROUNDS + 1):
+        stamp = list_stamp(data)
+        try:
+            apply(data)
+        except Refused:
+            if turn == SETTLE_ROUNDS or list_stamp(data) == stamp:
+                raise
+            continue
+        if list_stamp(data) == stamp:
+            return
+
+
 def remove(data, reason):
     """Takes the block out of both after-files, then deletes the status or,
     with a reason, writes it. It never reloads: the caller reloads ufw or
@@ -611,7 +646,7 @@ def main(argv):
         elif args.remove:
             remove(args.data, args.reason)
         else:
-            apply(args.data)
+            apply_settled(args.data)
     except Refused as refused:
         print(clean(str(refused)), file=sys.stderr)
         return 1

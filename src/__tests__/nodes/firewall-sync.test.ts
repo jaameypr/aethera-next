@@ -181,9 +181,19 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
       "esac",
     ]);
     // Each records its arguments and stdin, and exits with STUB_RESTORE_EXIT.
+    // iptables-restore also writes STUB_LIST as the list, as the runner does
+    // (a temp file renamed over it), its first STUB_LIST_WRITES times.
     for (const name of ["iptables-restore", "ip6tables-restore"]) {
       stub(name, [
         'echo "$(basename "$0") $*" >> "$STUB_DIR/restore.log"',
+        ...(name === "iptables-restore"
+          ? [
+              'if [ "$(cat "$STUB_DIR/list-writes" 2>/dev/null || echo 0)" -lt "${STUB_LIST_WRITES:-0}" ]; then',
+              '  echo $(($(cat "$STUB_DIR/list-writes" 2>/dev/null || echo 0) + 1)) > "$STUB_DIR/list-writes"',
+              '  printf "%s" "$STUB_LIST" > "$STUB_PORTS.new" && mv -f "$STUB_PORTS.new" "$STUB_PORTS"',
+              "fi",
+            ]
+          : []),
         'cat > "$STUB_DIR/$(basename "$0").in"',
         'if [ "${STUB_RESTORE_EXIT:-0}" != 0 ]; then printf "%s\\n" "${STUB_RESTORE_ERR:-$(basename "$0"): line 12 failed}" >&2; fi',
         'exit "${STUB_RESTORE_EXIT:-0}"',
@@ -383,6 +393,33 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(rules6()).toBe(SAMPLE6 + BLOCK);
     expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, appliedAt: applied.appliedAt });
     expect(status().error).toMatch(/^ufw did not reload .*ERROR: problem running ufw-init.* The rules from before are back/);
+  });
+
+  it("applies the list again when the runner wrote a new one meanwhile, which systemd's path unit does not start it again for", () => {
+    const changed = { STUB_LIST: OTHER, STUB_PORTS: portsPath(), STUB_LIST_WRITES: "1" };
+    expect(sync([], changed)).toMatchObject({ code: 0, err: "" });
+    expect(stubFile("ufw.log")).toBe("status\nreload\nstatus\nreload\n");
+    expect(stubFile("reload-1.rules")).toContain("--ctorigdstport 25565 ");
+    expect(rules()).toContain("--ctorigdstport 8080 ");
+    expect(rules()).not.toContain("25565");
+    expect(status()).toMatchObject({ on: true, ports: [{ port: 8080, proto: "tcp" }], error: null });
+
+    // Refused, then a new list: that one is tried too.
+    writePorts(GOOD);
+    rmSync(path.join(dir, "list-writes"));
+    forget();
+    const refused = sync([], { ...changed, STUB_RESTORE_EXIT: "1" });
+    expect(refused.code).toBe(1);
+    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\niptables-restore --test --noflush\n");
+    expect(status().error).toMatch(/^iptables-restore --test rejects the block/);
+
+    // A list that keeps changing: 5 rounds, the last one's stays.
+    writePorts(GOOD);
+    rmSync(path.join(dir, "list-writes"));
+    forget();
+    expect(sync([], { ...changed, STUB_LIST_WRITES: "100" }).code).toBe(0);
+    expect(stubFile("ufw.log")).toBe("status\nreload\n".repeat(5));
+    expect(status()).toMatchObject({ ports: [{ port: 8080, proto: "tcp" }], error: null });
   });
 
   it("does not reload an inactive ufw; status.json says on: false", () => {
