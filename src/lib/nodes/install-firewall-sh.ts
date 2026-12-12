@@ -42,7 +42,8 @@ firewall_check_machine() {
   if systemctl is-active --quiet firewalld; then
     fail "firewalld is active. --firewall uses ufw and does not run beside another firewall."
   fi
-  # What would load rules of its own at boot, beside ufw's and Docker's.
+  # What would load rules of its own at boot, beside ufw's and Docker's, or
+  # what installing ufw would remove.
   if systemctl is-enabled --quiet firewalld 2>/dev/null; then
     fail "firewalld is enabled: it would start at the next boot. --firewall uses ufw and does not run beside another firewall."
   fi
@@ -51,7 +52,7 @@ firewall_check_machine() {
   fi
   for fw_package in netfilter-persistent iptables-persistent; do
     if [ "$(dpkg-query -W -f='\${db:Status-Status}' "$fw_package" 2>/dev/null)" = installed ]; then
-      fail "$fw_package is installed: at boot it loads saved iptables rules, beside ufw's and Docker's. --firewall does not run beside it: remove it (apt-get remove $fw_package), or do not use --firewall."
+      fail "$fw_package is installed, which ufw's package breaks: installing ufw would remove it, and the rules it loads at boot. --firewall does not run beside it: remove it (apt-get remove $fw_package), or do not use --firewall."
     fi
   done
   # Aethera's block takes what comes in on docker0 and br-* as Docker's own:

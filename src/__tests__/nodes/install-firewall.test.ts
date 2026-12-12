@@ -21,7 +21,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
   const NFTABLES =
     "nftables.service is enabled: at boot it loads rules of its own, which may flush ufw's and Docker's. --firewall does not run beside it: disable it (systemctl disable nftables), or do not use --firewall.";
   const PERSISTENT = (name: string) =>
-    `${name} is installed: at boot it loads saved iptables rules, beside ufw's and Docker's. --firewall does not run beside it: remove it (apt-get remove ${name}), or do not use --firewall.`;
+    `${name} is installed, which ufw's package breaks: installing ufw would remove it, and the rules it loads at boot. --firewall does not run beside it: remove it (apt-get remove ${name}), or do not use --firewall.`;
   const NOT_DOCKERS = (name: string) =>
     `${name} is not the bridge of a Docker network, but --firewall takes every br-* interface for Docker's: rename it, or do not use --firewall.`;
   /** The kit's interfaces, as ip -o link show prints them when STUB_LINKS is unset. */
