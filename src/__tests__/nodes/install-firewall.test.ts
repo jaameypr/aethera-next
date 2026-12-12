@@ -276,7 +276,8 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "iptables-restore --test --noflush",
       "ip6tables-restore --test --noflush",
       "systemctl stop aethera-firewall-rollback.timer",
-      `systemd-run --on-active=120 --unit=aethera-firewall-rollback ${sys(FILES.command)} off --rollback`,
+      // On the second: systemd's default AccuracySec of 1 min would let it come up to a minute late.
+      `systemd-run --on-active=120 --timer-property=AccuracySec=1s --unit=aethera-firewall-rollback ${sys(FILES.command)} off --rollback`,
       "ufw default deny incoming",
       "ufw --force enable",
     ]);
@@ -402,7 +403,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(again.status, again.out).toBe(0);
     expect(readFileSync(sys(FILES.before), "utf-8")).toBe(snapshot);
     expect(again.out).not.toContain("ufw was on already");
-    inOrder(again.calls, ["systemctl stop aethera-firewall-rollback.timer", "systemd-run --on-active=120 --unit=aethera-firewall-rollback"]);
+    inOrder(again.calls, ["systemctl stop aethera-firewall-rollback.timer", "systemd-run --on-active=120 --timer-property=AccuracySec=1s --unit=aethera-firewall-rollback"]);
     expect(existsSync(path.join(fw.dir, "armed"))).toBe(true);
     expect(again.calls).not.toMatch(/^ufw --force enable/m);
     expect(again.calls).toMatch(/^ufw reload$/m);

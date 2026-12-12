@@ -15,6 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { installScript } from "@/lib/nodes/install-script";
@@ -43,7 +44,7 @@ const SYSTEM_PATHS = [
 /** The machine's own tools on PATH; every other name there is a stub. */
 const LINKS = [
   "sh", "grep", "sed", "awk", "cat", "cp", "mv", "rm", "mkdir", "chmod", "sort", "tr", "cut", "head", "tail", "wc",
-  "dirname", "basename", "tee", "getconf", "python3",
+  "dirname", "basename", "tee", "getconf", "readlink", "python3",
 ];
 
 /** The firewall's files, by their path on the machine. */
@@ -210,6 +211,44 @@ const where = (tool: string) => spawnSync("sh", ["-c", `command -v ${tool}`]).st
 /** Whether util-linux's script is here: a terminal to answer the installer's question on. */
 export const terminal = shell && where("script") !== "";
 
+/** An address of this machine that is not loopback, as an SSH client from outside has: its first IPv4 one ("" without). */
+export const OUTSIDE =
+  Object.values(os.networkInterfaces())
+    .flat()
+    .find((at) => at?.family === "IPv4" && !at.internal)?.address ?? "";
+/** Whether this machine has IPv6's loopback, ::1. */
+export const IPV6 = shell && existsSync("/proc/net/if_inet6") && /^0{31}1 /m.test(readFileSync("/proc/net/if_inet6", "utf-8"));
+
+/**
+ * A TCP connection from `peer` to `port`, both on this machine, and the
+ * server's end of it. "::ffff:<IPv4>" is an IPv4 client of a server that
+ * listens on IPv6 and IPv4 at once, as the kernel shows it then.
+ */
+async function connection(peer: string, port: number) {
+  const mapped = peer.startsWith("::ffff:");
+  const client = mapped ? peer.slice("::ffff:".length) : peer;
+  const server = net.createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen({ port, host: mapped ? "::" : peer, ipv6Only: !mapped && net.isIPv6(peer) }, resolve);
+  });
+  const accepted = new Promise<net.Socket>((resolve) => server.once("connection", resolve));
+  const own = net.connect({ host: client, port, localAddress: client });
+  await new Promise<void>((resolve, reject) => {
+    own.once("connect", resolve);
+    own.once("error", reject);
+  });
+  const socket = await accepted;
+  return {
+    socket,
+    close: () => {
+      own.destroy();
+      socket.destroy();
+      server.close();
+    },
+  };
+}
+
 /**
  * The kit, for one describe: a temp folder for each test, with the stubs and
  * the installer rewritten into it, and what runs and reads them there.
@@ -348,47 +387,61 @@ export function firewallKit() {
    * not set shows). PATH holds the stubs and the links only, less the names
    * in `without`; each run starts with all the others there again. With
    * `command`, it runs the aethera-firewall command the script wrote instead,
-   * as root runs it: with `from` too, from a shell under a process of that
-   * name (see session()).
+   * as root runs it.
    */
-  function run(args: string[], env: Record<string, string> = {}, { without = [] as string[], umask = "077", command = false, from = "" } = {}) {
+  function run(args: string[], env: Record<string, string> = {}, { without = [] as string[], umask = "077", command = false } = {}) {
     fresh(without);
-    const inner = !command
-      ? [sh, "-c", `umask ${umask} && exec sh -s -- "$@"`, "sh", ...args]
-      : from
-        ? [session(from), "-c", `umask ${umask} && "$0" -c '"$0" "$@"; exit $?' "$@"; exit $?`, sh, sys(FILES.command), ...args]
-        : [sh, "-c", `umask ${umask} && exec "$0" "$@"`, sys(FILES.command), ...args];
-    const res = spawnSync(setsid || inner[0], setsid ? inner : inner.slice(1), {
+    const inner = command
+      ? [sh, "-c", `umask ${umask} && exec "$0" "$@"`, sys(FILES.command), ...args]
+      : [sh, "-c", `umask ${umask} && exec sh -s -- "$@"`, "sh", ...args];
+    const res = spawnSync(setsid || sh, setsid ? inner : inner.slice(1), {
       input: command ? "" : script,
       env: { PATH: bin, STUB_DIR: dir, ...env } as unknown as NodeJS.ProcessEnv,
       timeout: 20_000,
     });
     return { status: res.status, out: `${res.stdout}${res.stderr}`, stdout: `${res.stdout}`, calls: callsLog() };
   }
-  /** Runs the aethera-firewall command the script wrote, as root runs it; with `from`, from a shell under a process of that name. */
-  const firewallCommand = (args: string[], env: Record<string, string> = {}, from = "") => run(args, env, { command: true, from });
+  /** Runs the aethera-firewall command the script wrote, as root runs it. */
+  const firewallCommand = (args: string[], env: Record<string, string> = {}) => run(args, env, { command: true });
 
   /**
-   * Runs the command from a shell under a process named `from`, as
-   * firewallCommand does, once `when` was called with that process's start
-   * in whole seconds since boot, as /proc has it: the process waits for it.
+   * Runs the command the script wrote as root runs it from an SSH session:
+   * from a shell under a process named `from` (see session()) that holds the
+   * server's end of a TCP connection from `peer` to `port`, as sshd holds its
+   * client's. `peer` is an address of this machine (OUTSIDE when not given;
+   * "" for no connection), `port` SSH's first in the state when not given.
+   * With `when`, the command waits until `when` was called with the
+   * process's start in whole seconds since boot, as /proc has it.
    */
-  async function firewallCommandFrom(from: string, args: string[], when: (started: number) => void) {
+  async function firewallCommandFrom(
+    from: string,
+    args: string[],
+    { env = {}, peer = OUTSIDE, port, when }: { env?: Record<string, string>; peer?: string; port?: number; when?: (started: number) => void } = {},
+  ) {
     fresh([]);
-    const inner = [session(from), "-c", `read go && "$0" -c '"$0" "$@"; exit $?' "$@"; exit $?`, sh, sys(FILES.command), ...args];
-    const child = spawn(setsid || inner[0], setsid ? inner : inner.slice(1), {
-      env: { PATH: bin, STUB_DIR: dir } as unknown as NodeJS.ProcessEnv,
-    });
-    let out = "";
-    child.stdout.on("data", (chunk) => (out += chunk));
-    child.stderr.on("data", (chunk) => (out += chunk));
-    const status = new Promise<number | null>((resolve) => child.on("close", resolve));
-    // Field 22 of stat, after the name's ")": the start in clock ticks since boot.
-    const stat = readFileSync(`/proc/${child.pid}/stat`, "utf-8");
-    const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
-    when(Math.floor(ticks / Number(spawnSync("getconf", ["CLK_TCK"]).stdout.toString())));
-    child.stdin.end("go\n");
-    return { status: await status, out, calls: callsLog() };
+    const link = peer ? await connection(peer, port ?? Number(value(FILES.state, "ssh_ports")?.split(" ")[0])) : undefined;
+    try {
+      // The connection is the session process's alone (fd 3): its shell does not have it, as with sshd.
+      const inner = [session(from), "-c", `read go && "$0" -c '"$0" "$@"; exit $?' "$@" 3>&-; exit $?`, sh, sys(FILES.command), ...args];
+      const child = spawn(setsid || inner[0], setsid ? inner : inner.slice(1), {
+        env: { PATH: bin, STUB_DIR: dir, ...env } as unknown as NodeJS.ProcessEnv,
+        stdio: link ? ["pipe", "pipe", "pipe", link.socket] : "pipe",
+      });
+      let out = "";
+      child.stdout?.on("data", (chunk) => (out += chunk));
+      child.stderr?.on("data", (chunk) => (out += chunk));
+      const status = new Promise<number | null>((resolve) => child.on("close", resolve));
+      if (when) {
+        // Field 22 of stat, after the name's ")": the start in clock ticks since boot.
+        const stat = readFileSync(`/proc/${child.pid}/stat`, "utf-8");
+        const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
+        when(Math.floor(ticks / Number(spawnSync("getconf", ["CLK_TCK"]).stdout.toString())));
+      }
+      child.stdin?.end("go\n");
+      return { status: await status, out, calls: callsLog() };
+    } finally {
+      link?.close();
+    }
   }
 
   /** Runs the script on a terminal, as an owner does who answers its question with `answer`. */

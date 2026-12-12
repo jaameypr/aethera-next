@@ -254,7 +254,8 @@ AETHERA_FIREWALL_UNIT
   # a new SSH session, it turns the firewall off again after 2 minutes.
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl reset-failed aethera-firewall-rollback.timer aethera-firewall-rollback.service >/dev/null 2>&1 || true
-  fw_out=$(systemd-run --on-active=${ROLLBACK_SECONDS} --unit=aethera-firewall-rollback "$SBIN_DIR/aethera-firewall" off --rollback 2>&1) || {
+  # On the second: systemd's default accuracy of a minute would let it come later.
+  fw_out=$(systemd-run --on-active=${ROLLBACK_SECONDS} --timer-property=AccuracySec=1s --unit=aethera-firewall-rollback "$SBIN_DIR/aethera-firewall" off --rollback 2>&1) || {
     printf '%s\\n' "$fw_out" >&2
     firewall_undo "$fw_failed"
   }
@@ -382,7 +383,7 @@ status() {
   if systemctl is-active --quiet aethera-firewall-rollback.timer; then
     say "Waiting for your confirmation: sudo aethera-firewall confirm, from a new SSH session."
     # From when --firewall turned it on, which is just after it armed the
-    # rollback; systemd may run the rollback a little later.
+    # rollback.
     enabled=$(value enabled_at state)
     now=$(sed -n 's/^\\([0-9]*\\).*/\\1/p' /proc/uptime)
     if digits "$enabled" && digits "$now"; then
@@ -397,23 +398,18 @@ status() {
   return "$shown"
 }
 
-# When the SSH session this runs in began, in whole seconds since boot: the
-# start of the nearest process above this one named sshd or sshd-session,
-# which is the session's own. Nothing without one. It reads the kernel's
-# process files only, never a variable its caller could set.
-session_start() {
+# The process of the SSH session this runs in: the nearest one above this
+# one named sshd or sshd-session, which is the session's own. Nothing without
+# one. It reads the kernel's process files only, never a variable its caller
+# could set.
+session_process() {
   pid=$$
   hops=0
   while [ "$hops" -lt 100 ]; do
     name=$(sed -n 's/^Name:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null) || return 0
     case "$name" in
       sshd | sshd-session)
-        # Field 22 of stat, counted after the last ")" (the name's): its start
-        # in clock ticks since boot.
-        ticks=$(awk '{ sub(/.*\\) /, ""); print $20 }' "/proc/$pid/stat" 2>/dev/null) || return 0
-        hertz=$(getconf CLK_TCK) || return 0
-        digits "$ticks" && digits "$hertz" && [ "$hertz" -gt 0 ] || return 0
-        printf '%s\\n' "$((ticks / hertz))"
+        printf '%s\\n' "$pid"
         return 0
         ;;
     esac
@@ -423,16 +419,71 @@ session_start() {
   done
 }
 
+# When process $1 began, in whole seconds since boot: field 22 of its stat,
+# counted after the last ")" (its name's), in clock ticks. Nothing if unknown.
+started() {
+  ticks=$(awk '{ sub(/.*\\) /, ""); print $20 }' "/proc/$1/stat" 2>/dev/null) || return 0
+  hertz=$(getconf CLK_TCK) || return 0
+  digits "$ticks" && digits "$hertz" && [ "$hertz" -gt 0 ] || return 0
+  printf '%s\\n' "$((ticks / hertz))"
+}
+
+# Where process $1's connections to SSH's ports come from: the peer of each
+# of its sockets that the kernel's tcp and tcp6 tables of its network show
+# established, on a local port SSH listens on. Each is as the kernel prints it: hex, in 32-bit
+# words, each little-endian on amd64 and arm64, the machines a node runs on.
+session_peers() {
+  inodes=
+  for fd in "/proc/$1/fd/"*; do
+    link=$(readlink "$fd" 2>/dev/null) || continue
+    case "$link" in
+      "socket:["*"]")
+        link=\${link#socket:?}
+        inodes="$inodes \${link%?}"
+        ;;
+    esac
+  done
+  ports=
+  for port in $(value ssh_ports state); do
+    if digits "$port"; then ports="$ports $(printf '%04X' "$port")"; fi
+  done
+  awk -v inodes="$inodes" -v ports="$ports" '
+    BEGIN {
+      n = split(inodes, list, " "); for (i = 1; i <= n; i++) mine[list[i]] = 1
+      n = split(ports, list, " "); for (i = 1; i <= n; i++) ssh[list[i]] = 1
+    }
+    $4 == "01" && ($10 in mine) && split($2, here, ":") == 2 && (here[2] in ssh) { split($3, peer, ":"); print peer[1] }
+  ' "/proc/$1/net/tcp" "/proc/$1/net/tcp6" 2>/dev/null || true
+}
+
+# Whether a peer of session_peers is this machine itself: 127.0.0.0/8, ::1
+# or ::ffff:127.0.0.0/104.
+loopback() {
+  case "$1" in
+    ??????7F | 00000000000000000000000001000000 | 0000000000000000FFFF0000??????7F) return 0 ;;
+  esac
+  return 1
+}
+
 # Keeps the firewall on: stops the rollback. Only from an SSH session that
-# began after the firewall went on, which shows that SSH still gets through;
-# the session that ran --firewall began before.
+# began after the firewall went on and comes from outside this machine, which
+# shows that SSH still gets through: the session that ran --firewall began
+# before, and ufw always lets this machine itself in.
 confirm() {
   root confirm
   systemctl is-active --quiet aethera-firewall-rollback.timer || fail "There is nothing to confirm."
   enabled=$(value enabled_at state)
-  started=$(session_start)
-  digits "$enabled" && digits "$started" && [ "$started" -gt "$enabled" ] ||
+  session=$(session_process)
+  start=
+  [ -z "$session" ] || start=$(started "$session")
+  digits "$enabled" && digits "$start" && [ "$start" -gt "$enabled" ] ||
     fail "Run this from a NEW SSH session, opened after the firewall went on: that proves SSH still lets you in."
+  outside="Run this from a NEW SSH session that comes from outside this machine: one from this machine itself proves nothing about the firewall."
+  peers=$(session_peers "$session")
+  [ -n "$peers" ] || fail "$outside"
+  for peer in $peers; do
+    if loopback "$peer"; then fail "$outside"; fi
+  done
   systemctl stop aethera-firewall-rollback.timer
   # A rollback that began already turns the firewall off all the same.
   if systemctl is-active --quiet aethera-firewall-rollback.service; then
