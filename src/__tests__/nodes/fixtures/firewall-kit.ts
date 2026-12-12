@@ -159,6 +159,8 @@ const STUBS: Record<string, string[]> = {
     '  *is-active*aethera-firewall-rollback.timer*) [ -f "$STUB_DIR/armed" ] || exit 3 ;;',
     '  *is-active*aethera-firewall-rollback.service*) [ -f "$STUB_DIR/rolling" ] || exit 3 ;;',
     '  stop*aethera-firewall-rollback.timer*) rm -f "$STUB_DIR/armed" ;;',
+    // Whether the block was still in after.rules when the sync's last run ended.
+    '  "stop aethera-firewall.service") if grep -q "^# BEGIN aethera" "$STUB_DIR/root/etc/ufw/after.rules" 2>/dev/null; then echo "  has block in after.rules" >> "$STUB_DIR/calls.log"; fi ;;',
     `  daemon-reload) ${HAS} ;;`,
     "esac",
   ],

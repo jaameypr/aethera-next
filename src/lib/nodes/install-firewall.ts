@@ -35,7 +35,9 @@ export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 # refusal changes no rule and says why in the status. No shell is run.
 
 import argparse
+import contextlib
 import errno
+import fcntl
 import json
 import os
 import re
@@ -58,6 +60,7 @@ FILE_MAX_BYTES = ${FIREWALL_FILE_MAX_BYTES}
 SSH_PORTS_MAX = ${FIREWALL_SSH_PORTS_MAX}
 ERROR_MAX = ${FIREWALL_ERROR_MAX}
 
+SYNC_LOCK = "sync.lock"
 AFTER_FILES = ("after.rules", "after6.rules")
 BEGIN = "# BEGIN aethera"
 END = "# END aethera"
@@ -625,6 +628,19 @@ def show(data):
         print("Error: " + clean(status["error"]))
 
 
+@contextlib.contextmanager
+def locked():
+    """The sync's lock in the firewall's state folder, held from reading the
+    list to writing the status: one run at a time, whether the path unit,
+    the installer or off started it."""
+    fd = os.open(os.path.join(FW_STATE_DIR, SYNC_LOCK), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         prog="firewall-sync", allow_abbrev=False, description="Aethera's block in ufw's after-files, from the runner's list of ports."
@@ -643,10 +659,12 @@ def main(argv):
     try:
         if args.show:
             show(args.data)
-        elif args.remove:
-            remove(args.data, args.reason)
         else:
-            apply_settled(args.data)
+            with locked():
+                if args.remove:
+                    remove(args.data, args.reason)
+                else:
+                    apply_settled(args.data)
     except Refused as refused:
         print(clean(str(refused)), file=sys.stderr)
         return 1

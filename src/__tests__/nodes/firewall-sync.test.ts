@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -221,6 +221,37 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     return { code: result.status, out: result.stdout, err: result.stderr };
   }
 
+  /** sync(), started now; it ends when the promise does. */
+  function started(args: string[] = []) {
+    const child = spawn("sh", ["-c", 'umask 077 && exec python3 -I "$@"', "sh", script, "--data", data, ...args], {
+      env: { PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir, STUB_UFW_DIR: ufwDir } as unknown as NodeJS.ProcessEnv,
+      stdio: "ignore",
+    });
+    return new Promise<number | null>((resolve) => child.on("close", resolve));
+  }
+
+  /**
+   * The sync's lock (sync.lock in the state folder), held as another run
+   * holds it: until release(), which first notes "released" in ufw.log.
+   */
+  async function holdLock() {
+    const held = path.join(dir, "held");
+    const holder = spawn("flock", [path.join(stateDir, "sync.lock"), "sh", "-c", ': > "$0"; read go; echo released >> "$1"', held, path.join(dir, "ufw.log")], {
+      stdio: ["pipe", "ignore", "inherit"],
+    });
+    const closed = new Promise<number | null>((resolve) => holder.on("close", resolve));
+    for (let tries = 0; !existsSync(held); tries++) {
+      if (tries > 400) throw new Error("flock did not take the lock");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return {
+      release: () => {
+        holder.stdin?.end("go\n");
+        return closed;
+      },
+    };
+  }
+
   it("writes the block above at the end of after.rules and after6.rules, and keeps ufw's own lines", () => {
     // A file that does not end in a newline gets one before the block.
     writeFileSync(after6(), SAMPLE6.trimEnd());
@@ -420,6 +451,32 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(sync([], { ...changed, STUB_LIST_WRITES: "100" }).code).toBe(0);
     expect(stubFile("ufw.log")).toBe("status\nreload\n".repeat(5));
     expect(status()).toMatchObject({ ports: [{ port: 8080, proto: "tcp" }], error: null });
+  });
+
+  it("takes its lock around reading, applying and the status, and around --remove: a run started meanwhile waits for it", async () => {
+    // The lock is root's alone.
+    expect(sync().code).toBe(0);
+    expect(statSync(path.join(stateDir, "sync.lock")).mode & 0o777).toBe(0o600);
+    forget();
+
+    // The path unit's run holds it: the installer's own waits, then reads and reloads.
+    let lock = await holdLock();
+    const apply = started();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(stubFile("ufw.log")).toBe("");
+    await lock.release();
+    expect(await apply).toBe(0);
+    expect(stubFile("ufw.log")).toBe("released\nstatus\nreload\n");
+    expect(rules()).toBe(SAMPLE + BLOCK);
+
+    // off's --remove waits for a run in progress too.
+    lock = await holdLock();
+    const removed = started(["--remove"]);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(rules()).toBe(SAMPLE + BLOCK);
+    await lock.release();
+    expect(await removed).toBe(0);
+    expect(rules()).toBe(SAMPLE);
   });
 
   it("does not reload an inactive ufw; status.json says on: false", () => {

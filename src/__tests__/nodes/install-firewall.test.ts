@@ -270,6 +270,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "apt-get update -qq",
       "apt-get install -y -qq ufw",
       "systemctl daemon-reload",
+      "systemctl enable aethera-firewall.service",
       "systemctl enable aethera-firewall-pending.service",
       "systemctl enable --now aethera-firewall.path",
       "ufw show added",
@@ -319,6 +320,8 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "[Path]",
       `PathChanged=${dataDir()}/.aethera-firewall/ports.json`,
       "Unit=aethera-firewall.service",
+      // A burst of changes never stops it following (systemd 250 and later; older ones ignore the key).
+      "TriggerLimitIntervalSec=0",
       "",
       "[Install]",
       "WantedBy=multi-user.target",
@@ -327,11 +330,16 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     const serviceUnit = [
       "[Unit]",
       "Description=Aethera firewall: apply the ports of Aethera's servers",
-      "After=ufw.service",
+      // Once per boot, after ufw and Docker; and as often as the list changes, without a start limit.
+      "After=ufw.service docker.service",
+      "StartLimitIntervalSec=0",
       "",
       "[Service]",
       "Type=oneshot",
       `ExecStart=${sys(FILES.sync)} --data ${dataDir()}`,
+      "",
+      "[Install]",
+      "WantedBy=multi-user.target",
       "",
     ].join("\n");
     // At boot, while pending is there: the machine restarted before confirm.
@@ -487,6 +495,9 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     inOrder(calls, [
       "systemctl stop aethera-firewall-rollback.timer",
       "systemctl disable --now aethera-firewall.path",
+      // A run in progress ends first: it could put the block back.
+      "systemctl stop aethera-firewall.service",
+      "systemctl disable aethera-firewall.service",
       "systemctl disable aethera-firewall-pending.service",
       "systemctl daemon-reload",
       "ufw delete allow 22/tcp",
@@ -507,6 +518,8 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "ip6tables -P FORWARD DROP",
       "ip6tables -P OUTPUT ACCEPT",
     ]);
+    // The block was still in after.rules while that run ended: --remove came after.
+    expect(had(calls, "systemctl stop aethera-firewall.service")).toContain("block in after.rules");
     // The jump is deleted until there is none left.
     expect(calls.match(/^iptables -D .*$/gm)).toHaveLength(3);
     expect(calls.match(/^ip6tables -D .*$/gm)).toHaveLength(2);

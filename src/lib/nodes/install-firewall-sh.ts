@@ -225,18 +225,25 @@ Description=Aethera firewall: follow the ports of Aethera's servers
 [Path]
 PathChanged=$DATA_DIR/${FIREWALL_DIR}/${PORTS_FILE}
 Unit=aethera-firewall.service
+TriggerLimitIntervalSec=0
 
 [Install]
 WantedBy=multi-user.target
 AETHERA_FIREWALL_UNIT
+  # Once per boot too: a list written while the machine was off is applied.
+  # No start limit: a burst of changes must not stop the path unit.
   fw_put "$UNIT_DIR/aethera-firewall.service" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
 [Unit]
 Description=Aethera firewall: apply the ports of Aethera's servers
-After=ufw.service
+After=ufw.service docker.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR
+
+[Install]
+WantedBy=multi-user.target
 AETHERA_FIREWALL_UNIT
   # A restart loses the rollback's timer, but not ufw's enable: while pending
   # is there at boot, this turns the firewall off again.
@@ -254,7 +261,7 @@ ExecStart=$SBIN_DIR/aethera-firewall off --rollback --restarted
 WantedBy=multi-user.target
 AETHERA_FIREWALL_UNIT
   mkdir -p -m 0755 "$DATA_DIR/${FIREWALL_DIR}" || firewall_undo "$fw_failed"
-  { systemctl daemon-reload && systemctl enable aethera-firewall-pending.service &&
+  { systemctl daemon-reload && systemctl enable aethera-firewall.service && systemctl enable aethera-firewall-pending.service &&
     systemctl enable --now aethera-firewall.path; } || firewall_undo "$fw_failed"
 
   # SSH stays open: an allow rule for each of its ports, unless the owner has
@@ -633,6 +640,9 @@ off() {
 
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl disable --now aethera-firewall.path >/dev/null 2>&1 || true
+  # It waits for a sync that runs: one could put the block back after --remove.
+  systemctl stop aethera-firewall.service >/dev/null 2>&1 || true
+  systemctl disable aethera-firewall.service >/dev/null 2>&1 || true
   # Not --now: off may run in it, at boot.
   systemctl disable aethera-firewall-pending.service >/dev/null 2>&1 || true
   rm -f "$UNIT_DIR/aethera-firewall.path" "$UNIT_DIR/aethera-firewall.service" "$UNIT_DIR/aethera-firewall-pending.service" ||
