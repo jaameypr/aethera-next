@@ -18,8 +18,12 @@ const FROM_HERE =
   "Run this from a NEW SSH session that comes from outside this machine: one from this machine itself proves nothing about the firewall.";
 const USAGE = "Usage: aethera-firewall status | confirm | off [--rollback]";
 
-/** Seconds since boot, whole, as /proc/uptime says. */
-const uptime = () => Math.floor(Number(readFileSync("/proc/uptime", "utf-8").split(" ")[0]));
+/** Hundredths of a second since boot, as /proc/uptime says. */
+function uptime() {
+  const [seconds, hundredths] = readFileSync("/proc/uptime", "utf-8").split(" ")[0].split(".");
+  return Number(seconds) * 100 + Number(hundredths);
+}
+const SECONDS = 100;
 
 /** Whether an sshd process is above this one: the tests run in an SSH session. */
 function inSsh() {
@@ -50,10 +54,10 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     ssh = await freePort();
   });
 
-  /** Notes in the state that the firewall went on at that second since boot. */
+  /** Notes in the state that the firewall went on at that hundredth of a second since boot. */
   const wentOn = (second: number | "") =>
     writeFileSync(sys(FILES.state), readFileSync(sys(FILES.state), "utf-8").replace(/^enabled_at=.*$/m, `enabled_at=${second}`));
-  /** A machine --firewall turned on, its rollback armed; with `at`, it went on at that second since boot. */
+  /** A machine --firewall turned on, its rollback armed; with `at`, it went on at that hundredth of a second since boot. */
   function on(at?: number) {
     ready();
     const res = run(["--firewall"], { ...node(), STUB_SSH_PORTS: String(ssh) });
@@ -67,7 +71,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   // ── confirm ───────────────────────────────────────────────────────────────
 
   it("confirm says there is nothing to confirm when no rollback is armed", async () => {
-    on(uptime() - 100);
+    on(uptime() - 100 * SECONDS);
     rmSync(path.join(fw.dir, "armed"));
     const { status, out, calls } = await firewallCommandFrom("sshd", ["confirm"]);
     expect(status).toBe(1);
@@ -85,7 +89,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   });
 
   it("confirm refuses a caller without an sshd process above it, and one whose SSH session is older than the firewall; the rollback stays armed", async () => {
-    on(uptime() - 100);
+    on(uptime() - 100 * SECONDS);
     const before = files();
     const refused = (res: { status: number | null; out: string; calls: string }, what: string) => {
       expect(res.status, what).toBe(1);
@@ -100,7 +104,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     // A process started now, but no sshd's: a name is sshd or sshd-session, exactly.
     for (const name of ["tmux", "sshd-agent", "xsshd"]) refused(await firewallCommandFrom(name, ["confirm"], { env: forged }), name);
     // An SSH session older than the firewall, as the one that ran --firewall.
-    on(uptime() + 1000);
+    on(uptime() + 1000 * SECONDS);
     for (const name of ["sshd", "sshd-session"]) refused(await firewallCommandFrom(name, ["confirm"]), name);
     // A firewall not on yet: --firewall has not noted when.
     on();
@@ -110,7 +114,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   });
 
   it.skipIf(!OUTSIDE)("confirm takes a caller under an sshd process started after the firewall went on, and stops the rollback", async () => {
-    on(uptime() - 100);
+    on(uptime() - 100 * SECONDS);
     const ufw = ufwState();
     for (const name of ["sshd", "sshd-session"]) {
       writeFileSync(path.join(fw.dir, "armed"), "");
@@ -126,9 +130,10 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     expect((await firewallCommandFrom("sshd", ["confirm"])).out).toBe("There is nothing to confirm.\n");
   });
 
-  it.skipIf(!OUTSIDE)("confirm takes an SSH session started in a later second than the firewall went on, not in the same one", async () => {
+  it.skipIf(!OUTSIDE)("confirm takes an SSH session started a hundredth of a second after the firewall went on, not in the same one", async () => {
     on();
-    // enabled_at is the whole second it went on: a session in that second may have begun before.
+    // enabled_at is the hundredth of a second it went on: a session in that one may have begun before.
+    // A session in the same whole second is a new one too, such as a script opens right away.
     const same = await firewallCommandFrom("sshd", ["confirm"], { when: (started) => wentOn(started) });
     expect(same.status, same.out).toBe(1);
     expect(same.out).toBe(`${NEW_SESSION}\n`);
@@ -140,7 +145,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   });
 
   it.skipIf(!OUTSIDE)("confirm says it is too late once the rollback runs", async () => {
-    on(uptime() - 100);
+    on(uptime() - 100 * SECONDS);
     writeFileSync(path.join(fw.dir, "rolling"), "");
     const { status, out, calls } = await firewallCommandFrom("sshd", ["confirm"]);
     expect(status).toBe(1);
@@ -149,7 +154,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   });
 
   it.skipIf(!OUTSIDE)("confirm refuses an SSH session from this machine itself, which ufw always lets in, and one it sees no connection of", async () => {
-    on(uptime() - 100);
+    on(uptime() - 100 * SECONDS);
     const refused = async (what: string, options: { peer?: string; port?: number }) => {
       const res = await firewallCommandFrom("sshd", ["confirm"], options);
       expect(res.status, `${what}\n${res.out}`).toBe(1);
@@ -174,7 +179,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   });
 
   it.skipIf(!OUTSIDE)("confirm refuses a session from one of this machine's own addresses, as ip -o addr show lists them or, without ip, the kernel's tables", async () => {
-    on(uptime() - 100);
+    on(uptime() - 100 * SECONDS);
     const refused = async (what: string, options: { peer?: string; env?: Record<string, string>; without?: string[] }) => {
       const res = await firewallCommandFrom("sshd", ["confirm"], options);
       expect(res.status, `${what}\n${res.out}`).toBe(1);
@@ -223,7 +228,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     expect(none.out).toBe("Aethera's firewall is not on here.\n");
 
     // On 100 s ago: the rollback, 120 s after, comes in about 20 s.
-    const at = uptime() - 100;
+    const at = uptime() - 100 * SECONDS;
     on(at);
     const appliedAt = JSON.parse(readFileSync(path.join(fwDir(), "status.json"), "utf-8")).appliedAt;
     expect(appliedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
@@ -238,14 +243,14 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     );
     expect(shown, status.out).not.toBeNull();
     expect(Number(shown?.[1])).toBeLessThanOrEqual(20);
-    expect(Number(shown?.[1])).toBeGreaterThanOrEqual(at + 120 - uptime());
+    expect(Number(shown?.[1])).toBeGreaterThanOrEqual(Math.floor((at + 120 * SECONDS - uptime()) / SECONDS));
     // It changes nothing.
     expect(changes(status.calls)).toEqual([]);
     expect(status.calls).not.toMatch(CHANGES);
     expect(files()).toEqual(before);
 
     // Past its time, the rollback may still be about to run.
-    wentOn(uptime() - 200);
+    wentOn(uptime() - 200 * SECONDS);
     expect(firewallCommand(["status"]).out).toContain(`${WAITING}\nWithout it, the firewall is turned off again any moment now.\n`);
 
     // Confirmed, ufw off, and the sync's last error.
@@ -267,7 +272,7 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   });
 
   it("prints the usage and exits 2 for an unknown verb", async () => {
-    on(uptime() - 100);
+    on(uptime() - 100 * SECONDS);
     for (const args of [[], ["nonsense"], ["status", "now"], ["confirm", "--yes"], ["off", "--now"], ["off", "--rollback", "x"], ["--rollback"]]) {
       const { status, out, calls } = await firewallCommandFrom("sshd", args);
       expect(status, args.join(" ")).toBe(2);

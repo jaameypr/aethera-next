@@ -424,7 +424,7 @@ export function firewallKit() {
    * "" for no connection), `port` SSH's first in the state when not given.
    * PATH lacks the names in `without`.
    * With `when`, the command waits until `when` was called with the
-   * process's start in whole seconds since boot, as /proc has it.
+   * process's start in hundredths of a second since boot, as /proc has it.
    */
   async function firewallCommandFrom(
     from: string,
@@ -451,10 +451,10 @@ export function firewallKit() {
       child.stderr?.on("data", (chunk) => (out += chunk));
       const status = new Promise<number | null>((resolve) => child.on("close", resolve));
       if (when) {
-        // Field 22 of stat, after the name's ")": the start in clock ticks since boot.
+        // Field 22 of stat, after the name's ")": the start in clock ticks since boot, as hundredths of a second.
         const stat = readFileSync(`/proc/${child.pid}/stat`, "utf-8");
         const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
-        when(Math.floor(ticks / Number(spawnSync("getconf", ["CLK_TCK"]).stdout.toString())));
+        when(Math.floor((ticks * 100) / Number(spawnSync("getconf", ["CLK_TCK"]).stdout.toString())));
       }
       child.stdin?.end("go\n");
       return { status: await status, out, calls: callsLog() };

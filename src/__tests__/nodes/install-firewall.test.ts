@@ -291,7 +291,10 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(state).toMatch(
       new RegExp(`^data_dir=${dataDir()}\npanel_url=https://panel\\.example\\.com\nssh_ports=22\nssh_rules_added=22\nenabled_at=[0-9]+\n$`),
     );
-    expect(Number(value(FILES.state, "enabled_at"))).toBeLessThanOrEqual(Number(readFileSync("/proc/uptime", "utf-8").split(".")[0]));
+    // In hundredths of a second since boot, as /proc/uptime counts them.
+    const [seconds, hundredths] = readFileSync("/proc/uptime", "utf-8").split(" ")[0].split(".");
+    expect(Number(value(FILES.state, "enabled_at"))).toBeLessThanOrEqual(Number(seconds) * 100 + Number(hundredths));
+    expect(Number(value(FILES.state, "enabled_at"))).toBeGreaterThan(Number(seconds) * 100 - 30 * 100);
     expect(ufwState()).toEqual({ active: true, rules: "ufw allow 22/tcp comment 'aethera-ssh'\n", incoming: "deny" });
     expect(existsSync(path.join(fw.dir, "armed"))).toBe(true);
     // The sync ran: the block is in both after-files.

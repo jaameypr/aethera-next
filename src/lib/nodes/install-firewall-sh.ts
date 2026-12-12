@@ -280,8 +280,9 @@ AETHERA_FIREWALL_UNIT
     ufw --force enable >/dev/null || firewall_undo "$fw_failed"
   fi
 
-  # Seconds since boot: confirm takes an SSH session started after it.
-  fw_enabled_at=$(sed -n 's/^\\([0-9]*\\).*/\\1/p' /proc/uptime)
+  # Hundredths of a second since boot, as /proc/uptime counts them: confirm
+  # takes an SSH session started after it, also one a script opens right away.
+  fw_enabled_at=$(awk '{ split($1, t, "."); printf "%.0f\\n", t[1] * 100 + t[2] }' /proc/uptime)
   fw_write_state || firewall_undo "$fw_failed"
 
   say "The firewall is on. Open: SSH and the ports of Aethera's servers."
@@ -375,6 +376,12 @@ digits() {
   esac
 }
 
+# Hundredths of a second since boot, as /proc/uptime counts them: the unit of
+# enabled_at in the state.
+since_boot() {
+  awk '{ split($1, t, "."); printf "%.0f\\n", t[1] * 100 + t[2] }' /proc/uptime
+}
+
 # What the firewall lets in, as the sync last applied it, and whether the
 # rollback still waits for confirm. It changes nothing.
 status() {
@@ -395,9 +402,9 @@ status() {
     # From when --firewall turned it on, which is just after it armed the
     # rollback.
     enabled=$(value enabled_at state)
-    now=$(sed -n 's/^\\([0-9]*\\).*/\\1/p' /proc/uptime)
+    now=$(since_boot)
     if digits "$enabled" && digits "$now"; then
-      left=$((enabled + ROLLBACK_SECONDS - now))
+      left=$(((enabled + ROLLBACK_SECONDS * 100 - now) / 100))
       if [ "$left" -gt 0 ]; then
         say "Without it, the firewall is turned off again in about $left s."
       else
@@ -429,13 +436,14 @@ session_process() {
   done
 }
 
-# When process $1 began, in whole seconds since boot: field 22 of its stat,
-# counted after the last ")" (its name's), in clock ticks. Nothing if unknown.
+# When process $1 began, in hundredths of a second since boot: field 22 of
+# its stat, counted after the last ")" (its name's), in clock ticks. Nothing
+# if unknown.
 started() {
   ticks=$(awk '{ sub(/.*\\) /, ""); print $20 }' "/proc/$1/stat" 2>/dev/null) || return 0
   hertz=$(getconf CLK_TCK) || return 0
   digits "$ticks" && digits "$hertz" && [ "$hertz" -gt 0 ] || return 0
-  printf '%s\\n' "$((ticks / hertz))"
+  printf '%s\\n' "$((ticks * 100 / hertz))"
 }
 
 # Where process $1's connections to SSH's ports come from: the peer of each
