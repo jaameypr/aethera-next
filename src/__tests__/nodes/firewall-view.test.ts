@@ -161,10 +161,16 @@ describe("the node page's view of a node's firewall", () => {
     expect(askedNode).not.toHaveBeenCalled();
   });
 
-  it("answers 404 for a node that does not exist, as /router does", async () => {
+  it("answers 404 for a node that does not exist, as /router does: revoked and removed ones too", async () => {
+    const asked = vi.spyOn(nodeHost.firewall, "status");
     await expect(firewallView(new mongoose.Types.ObjectId().toString())).rejects.toMatchObject({ statusCode: 404 });
     await expect(firewallView("not-a-node")).rejects.toMatchObject({ statusCode: 404 });
     expect((await getFirewall(new mongoose.Types.ObjectId().toString(), MANAGE)).status).toBe(404);
+    for (const state of ["revoked", "removed"]) {
+      await NodeModel.updateOne({ _id: nodeId }, { $set: { state } });
+      await expect(firewallView(nodeId), state).rejects.toMatchObject({ statusCode: 404 });
+    }
+    expect(asked).not.toHaveBeenCalled();
   });
 
   it("answers null and warns when the order fails", async () => {

@@ -20,7 +20,10 @@ export async function firewallView(nodeId: string): Promise<{ state: FirewallSta
   if (nodeId === LOCAL_HOST_ID) return { state: null };
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
   await connectDB();
-  const node = await NodeModel.findById(nodeId).select("state").lean<{ state: string }>();
+  // As for its router: a revoked or removed node is not found.
+  const node = await NodeModel.findOne({ _id: nodeId, state: { $in: ["pending", "active"] } })
+    .select("state")
+    .lean<{ state: string }>();
   if (!node) throw notFound("Node not found");
   if (node.state !== "active" || !isOnline(nodeId)) return { state: null };
   if ((runnerFactsOf(nodeId)?.protocol ?? FIREWALL_PROTOCOL) < FIREWALL_PROTOCOL) return { state: null };
