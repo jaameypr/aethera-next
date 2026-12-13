@@ -359,7 +359,9 @@ off() {
 
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl disable --now aethera-firewall.path >/dev/null 2>&1 || true
-  # It waits for a sync that runs: one could put the block back after --remove.
+  # A sync that runs could put the block back after --remove: systemd ends it
+  # with SIGTERM before the stop returns, and its lock and its writes (a temp
+  # file, then a rename) keep the files whole.
   systemctl stop aethera-firewall.service >/dev/null 2>&1 || true
   systemctl disable aethera-firewall.service >/dev/null 2>&1 || true
   systemctl disable aethera-firewall-early.service >/dev/null 2>&1 || true
