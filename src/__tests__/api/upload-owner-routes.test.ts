@@ -88,6 +88,8 @@ describe.each(["backup", "mrpack"])("a %s upload in pieces", (route) => {
     const over = new Uint8Array(8 * 1024 * 1024 + 1);
     const answer = await chunk(route, ALICE, 0, over);
     expect(answer.status).toBe(413);
+    // A size to read, and a code of its own: the page cut the piece, the file may well fit.
+    expect(await answer.json()).toEqual({ error: "A piece may be at most 8 MiB", code: "PIECE_TOO_LARGE" });
   });
 
   it("refuses a streamed piece above 8 MiB without a content-length (413)", async () => {

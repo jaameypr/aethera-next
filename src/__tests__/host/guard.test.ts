@@ -434,7 +434,12 @@ describe("what was left open (A15)", () => {
     inner.backups.stageStream = vi.fn(async (stream) => ({ staged: `imports/x-${await drain(stream)}` }));
     try {
       const host = guardHost(inner);
-      await expect(host.files.uploadStream(SERVER, "a.jar", pieces(6, 6))).rejects.toMatchObject({ code: "TOO_LARGE" });
+      // The limit goes with the refusal, for a page that says it in its user's language.
+      await expect(host.files.uploadStream(SERVER, "a.jar", pieces(6, 6))).rejects.toMatchObject({
+        code: "TOO_LARGE",
+        message: "An upload holds at most 10 bytes",
+        limit: 10,
+      });
       await expect(host.backups.stageStream(pieces(4, 4, 4))).rejects.toMatchObject({ code: "TOO_LARGE" });
       await host.files.uploadStream(SERVER, "a.jar", pieces(5, 5));
       expect(await host.backups.stageStream(pieces(10))).toEqual({ staged: "imports/x-10" });

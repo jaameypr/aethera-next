@@ -682,6 +682,52 @@ describe("a backup job in a process of its own", () => {
     expect((gone as Error).message).toBe("Not an upload to convert");
   });
 
+  it("passes on the code and the limit the worker names, and a refusal another run may mend as the host's", async () => {
+    const { HostError, JobInputError } = await import("@/host/errors");
+    const archiver = (await import("archiver")).default;
+    const uploads = path.join(dataDir, ".uploads-in-pieces");
+    await mkdir(uploads, { recursive: true });
+    const stage = async (): Promise<string> => {
+      const staged = `upload-${OWNER}-${randomUUID()}.tmp`;
+      const archive = archiver("zip");
+      const done = pipeline(archive, createWriteStream(path.join(uploads, staged)));
+      archive.append("level", { name: "world/level.dat" });
+      archive.append(Buffer.alloc(3 * 1024 * 1024), { name: "world/region/r.0.0.mca" });
+      await archive.finalize();
+      await done;
+      return staged;
+    };
+    const convert = async (staged: string) =>
+      host.backups.runJob({ type: "world:convert", staged, into: `restores/${randomUUID()}.tar.gz` }).catch((err: Error) => err);
+
+    const limitBefore = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(2 * 1024 * 1024);
+    let tooLarge: unknown;
+    try {
+      tooLarge = await convert(await stage());
+    } finally {
+      if (limitBefore === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = limitBefore;
+    }
+    expect(tooLarge).toBeInstanceOf(JobInputError);
+    expect(tooLarge).toMatchObject({ message: "The zip unpacks to more than 2 MiB", code: "ZIP_TOO_LARGE", limit: 2 * 1024 * 1024 });
+
+    // The worker sees a backup disk with no room for the converted world.
+    const optionsBefore = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = `--require ${JSON.stringify(path.resolve(__dirname, "fixtures/no-room.cjs"))}`;
+    let noRoom: unknown;
+    try {
+      noRoom = await convert(await stage());
+    } finally {
+      if (optionsBefore === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = optionsBefore;
+    }
+    expect(noRoom).toBeInstanceOf(HostError);
+    expect(noRoom).not.toBeInstanceOf(JobInputError);
+    expect(noRoom).toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
+    expect((noRoom as Error).message).toMatch(/^Not enough free space in the backup folder for the converted world/);
+  });
+
   it("fails with what the worker says went wrong", async () => {
     const s = await seedServer({});
 

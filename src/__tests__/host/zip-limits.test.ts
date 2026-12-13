@@ -77,9 +77,11 @@ describe("limits on converting a zip", () => {
     console.log(`zip with ${ZIP_MAX_ENTRIES + 1} entries built in ${Date.now() - started} ms`);
     const out = path.join(root, "many.tar.gz");
 
-    await expect(convertZipToTarGz(zip, out)).rejects.toThrow(
-      "The zip holds more than 200000 entries",
-    );
+    // The code lets the page say it in the user's language.
+    await expect(convertZipToTarGz(zip, out)).rejects.toMatchObject({
+      message: "The zip holds more than 200000 entries",
+      code: "ZIP_ENTRIES",
+    });
     expect(await exists(out)).toBe(false);
   }, 120_000);
 
@@ -92,6 +94,19 @@ describe("limits on converting a zip", () => {
     const out = path.join(root, "big.tar.gz");
 
     await expect(convertZipToTarGz(zip, out)).rejects.toThrow(/^The zip unpacks to more than 1000/);
+    expect(await exists(out)).toBe(false);
+  });
+
+  it("names the upload limit it unpacks past as a size, with a code and the limit for the page", async () => {
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(3 * 1024 * 1024);
+    const zip = await writeZip((a) => a.append(Buffer.alloc(3 * 1024 * 1024 + 1), { name: "big" }));
+    const out = path.join(root, "past-upload-limit.tar.gz");
+
+    await expect(convertZipToTarGz(zip, out)).rejects.toMatchObject({
+      message: "The zip unpacks to more than 3 MiB",
+      code: "ZIP_TOO_LARGE",
+      limit: 3 * 1024 * 1024,
+    });
     expect(await exists(out)).toBe(false);
   });
 
@@ -297,9 +312,11 @@ describe("the size of what a zip converts to", () => {
     const zip = await writeZip((a) => a.append(randomBytes(64 * 1024), { name: "random.bin" }));
     const out = path.join(root, "past-limit.tar.gz");
 
-    await expect(convertZipToTarGz(zip, out, undefined, undefined, () => 1000)).rejects.toThrow(
-      "The zip converts to more than 1000 bytes",
-    );
+    await expect(convertZipToTarGz(zip, out, undefined, undefined, () => 2048)).rejects.toMatchObject({
+      message: "The zip converts to more than 2 KiB",
+      code: "ZIP_TOO_LARGE",
+      limit: 2048,
+    });
     expect(await exists(out)).toBe(false);
   });
 });

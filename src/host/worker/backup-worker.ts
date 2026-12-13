@@ -11,7 +11,7 @@ import {
   type ArchiveProgress,
 } from "../local/backup-archives";
 import { assertRoomFor } from "../local/disk-room";
-import { JobInputError } from "../errors";
+import { isHostError, JobInputError } from "../errors";
 import {
   assertServerRef,
   isInsideDir,
@@ -67,7 +67,14 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *                                        another run with it fails the same
  *                                        way. `code`, where there is one,
  *                                        names why: NO_WORLD, ZIP_OVERLAP,
- *                                        WORLD_RATIO
+ *                                        WORLD_RATIO, ZIP_ENTRIES,
+ *                                        ZIP_TOO_LARGE, ZIP_UNREADABLE; and
+ *                                        `limit` the bytes it names
+ *                                        (ZIP_TOO_LARGE)
+ *   {"t":"error","message":"...","code":"NO_DISK_ROOM"}
+ *                                        the same, for a refusal of the
+ *                                        host's that another run may mend (no
+ *                                        room on the disk): `code` names it
  *
  * A create's result says the SHA-256 of the archive as it was written
  * (`sha256`), which the panel keeps with the backup. A world:convert's says
@@ -82,7 +89,7 @@ const FOR_A_WORLD = "in the backup folder for the converted world";
 type Line =
   | { t: "progress"; percent: number; message: string }
   | { t: "result"; result: BackupJobResult }
-  | { t: "error"; message: string; input?: true; code?: string };
+  | { t: "error"; message: string; input?: true; code?: string; limit?: number };
 
 interface Dirs {
   data: string;
@@ -257,11 +264,11 @@ const ZIP_FAULTS = new Set(["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"]);
  * inflate says of a zip they cannot read after plain words of what it means.
  */
 function conversionFailure(err: unknown): unknown {
-  if (err instanceof ZipRefused) return new JobInputError(err.message, err.code);
+  if (err instanceof ZipRefused) return new JobInputError(err.message, err.code, err.limit);
   const code = (err as { code?: unknown } | null)?.code;
   if (typeof code === "string" ? !ZIP_FAULTS.has(code) : err instanceof RangeError) return err;
   const said = err instanceof Error ? err.message : String(err);
-  return new JobInputError(`${WORLD_ZIP_UNREADABLE} (${said})`);
+  return new JobInputError(`${WORLD_ZIP_UNREADABLE} (${said})`, "ZIP_UNREADABLE");
 }
 
 /** Whether `file` is there as a plain file or a folder, and not as a link to one. */
@@ -360,6 +367,24 @@ function readInput(): Promise<string> {
   });
 }
 
+/**
+ * What an error line says of a failure besides its text: a failure for what
+ * the job was given, with its code and limit; a refusal of the host's that
+ * another run may mend, with what it is (NO_DISK_ROOM); nothing for anything
+ * else.
+ */
+function failureOf(err: unknown): Omit<Extract<Line, { t: "error" }>, "t" | "message"> {
+  if (err instanceof JobInputError) {
+    return {
+      input: true,
+      ...(err.code ? { code: err.code } : {}),
+      ...(err.limit !== undefined ? { limit: err.limit } : {}),
+    };
+  }
+  if (isHostError(err) && err.code === "REFUSED" && err.reason) return { code: err.reason };
+  return {};
+}
+
 /** Reads the job from standard input, runs it, answers and ends the process. */
 export async function main(): Promise<void> {
   let code = 0;
@@ -367,8 +392,7 @@ export async function main(): Promise<void> {
     say({ t: "result", result: await run(await readInput()) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const input = err instanceof JobInputError ? { input: true as const, ...(err.code ? { code: err.code } : {}) } : {};
-    say({ t: "error", message, ...input });
+    say({ t: "error", message, ...failureOf(err) });
     code = 1;
   }
   // Leave once the last line is out; a pipe is written to asynchronously.

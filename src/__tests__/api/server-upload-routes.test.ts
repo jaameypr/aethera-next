@@ -521,7 +521,12 @@ describe("a server upload in pieces", () => {
 
     const failed = await ended(ALICE, await startFinish(ALICE, serverA, id));
 
-    expect(failed).toMatchObject({ status: "error", error: SERVER_MOVING_MESSAGE, result: { canRetry: true } });
+    // The code lets the page say it in the user's language.
+    expect(failed).toMatchObject({
+      status: "error",
+      error: SERVER_MOVING_MESSAGE,
+      result: { canRetry: true, code: "SERVER_MOVING" },
+    });
     expect(await stagedBytes(ALICE, id)).toBe(data.byteLength);
     expect(await (await state(ALICE, serverA, id)).json()).toEqual({ size: data.byteLength });
     expect(await readdir(folderA)).toEqual([]);
@@ -540,7 +545,7 @@ describe("a server upload in pieces", () => {
 
     const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { path: "../outside.bin" }));
 
-    expect(job).toMatchObject({ status: "error", result: { canRetry: false } });
+    expect(job).toMatchObject({ status: "error", result: { canRetry: false, code: "OUTSIDE_SERVER_DIR" } });
     expect(job.error).toBeTruthy();
     expect(job.error).not.toContain(root);
     expect(await stagedOf(ALICE, id)).toEqual([]);
@@ -560,8 +565,64 @@ describe("a server upload in pieces", () => {
 
     const job = await ended(ALICE, await startFinish(ALICE, serverA, id));
 
-    expect(job).toMatchObject({ status: "error", error: "Server not found", result: { canRetry: false } });
+    expect(job).toMatchObject({ status: "error", error: "Server not found", result: { canRetry: false, code: "SERVER_NOT_FOUND" } });
     expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
+  it("names a host that cannot be reached during the hand-over for the page, and keeps the staged file", async () => {
+    const { HostError } = await import("@/host/errors");
+    const { getLocalHost } = await import("@/lib/hosts");
+    const id = randomUUID();
+    await send(ALICE, serverA, id, randomBytes(100));
+    vi.spyOn(getLocalHost().files, "uploadStream").mockRejectedValueOnce(
+      new HostError("HOST_UNREACHABLE", "The node cannot be reached"),
+    );
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id));
+
+    expect(job).toMatchObject({
+      status: "error",
+      error: "The node cannot be reached",
+      result: { canRetry: true, code: "HOST_UNREACHABLE" },
+    });
+    expect(await stagedBytes(ALICE, id)).toBe(100);
+  });
+
+  it("names a folder where the file is to go for the page (NOT_A_PLAIN_FILE), and leaves the folder", async () => {
+    await mkdir(path.join(folderA, "big.bin", "inside"), { recursive: true });
+    const id = randomUUID();
+    await send(ALICE, serverA, id, randomBytes(100));
+
+    const job = await ended(ALICE, await startFinish(ALICE, serverA, id));
+
+    expect(job).toMatchObject({ status: "error", result: { code: "NOT_A_PLAIN_FILE" } });
+    expect(await readdir(path.join(folderA, "big.bin"))).toEqual(["inside"]);
+  });
+
+  it("names a panel's disk without room for an upload for the page (NO_DISK_ROOM), and stages nothing", async () => {
+    diskFull = true;
+    const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4);
+    diskFull = false;
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      error: expect.stringMatching(/^Not enough free space for this upload: /),
+      code: "NO_DISK_ROOM",
+    });
+    expect(await staged()).toEqual({});
+  });
+
+  it("names the most an upload may hold as a size, with the limit for the page", async () => {
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(3 * MiB);
+    try {
+      const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 3 * MiB + 1);
+
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: "A file may be at most 3 MiB", code: "TOO_LARGE", limit: 3 * MiB });
+    } finally {
+      delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+    }
+    expect(await staged()).toEqual({});
   });
 
   it("lets go of the upload and ends the job when its hand-over fails to start", async () => {
@@ -829,16 +890,17 @@ describe("mods, plugins and datapacks in pieces", () => {
 
   it("refuses a kind the server's loader does not take (400, today's text), before the body is read", async () => {
     const id = randomUUID();
-    for (const [purpose, loaderName, text] of [
-      ["plugin", "fabric", PLUGINS_TEXT],
-      ["mod", "paper", MODS_TEXT],
-      ["mod", "vanilla", MODS_TEXT],
+    for (const [purpose, loaderName, text, code] of [
+      ["plugin", "fabric", PLUGINS_TEXT, "PLUGINS_UNSUPPORTED"],
+      ["mod", "paper", MODS_TEXT, "MODS_UNSUPPORTED"],
+      ["mod", "vanilla", MODS_TEXT, "MODS_UNSUPPORTED"],
     ] as const) {
       await loader(loaderName);
       const { body, seen } = counted();
       const res = await piece(ALICE, serverA, id, 0, body, 4, { "x-upload-purpose": purpose });
       expect(res.status).toBe(400);
-      expect(await res.json()).toMatchObject({ error: text });
+      // The code lets the page say it in the user's language.
+      expect(await res.json()).toMatchObject({ error: text, code });
       expect(seen.pulled).toBe(0);
     }
     expect(await staged()).toEqual({});
@@ -992,7 +1054,9 @@ describe("mods, plugins and datapacks in pieces", () => {
     const id = await staged1();
 
     for (const filename of ["../x.jar", ".hidden.jar", "a/b.jar", "ü".repeat(200) + ".jar"]) {
-      expect((await finish(ALICE, serverA, id, { filename })).status).toBe(400);
+      const res = await finish(ALICE, serverA, id, { filename });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "ADDON_NAME" });
     }
 
     expect(await AsyncJobModel.countDocuments()).toBe(0);
@@ -1006,7 +1070,7 @@ describe("mods, plugins and datapacks in pieces", () => {
 
     const job = await ended(ALICE, await startFinish(ALICE, serverA, id, { filename: "a.jar" }));
 
-    expect(job).toMatchObject({ status: "error", error: MODS_TEXT, result: { canRetry: false } });
+    expect(job).toMatchObject({ status: "error", error: MODS_TEXT, result: { canRetry: false, code: "MODS_UNSUPPORTED" } });
     expect(await stagedOf(ALICE, id)).toEqual([]);
   });
 
@@ -1290,7 +1354,7 @@ describe("a world zip in pieces", () => {
     try {
       const res = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld);
       expect(res.status).toBe(400);
-      expect(await res.json()).toMatchObject({ error: UNKNOWN });
+      expect(await res.json()).toMatchObject({ error: UNKNOWN, code: "WORLD_UNKNOWN" });
     } finally {
       fileTreeBudget.entries = before;
     }
@@ -1309,7 +1373,7 @@ describe("a world zip in pieces", () => {
     );
     const long = await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 4, asWorld);
     expect(long.status).toBe(400);
-    expect(await long.json()).toMatchObject({ error: UNKNOWN });
+    expect(await long.json()).toMatchObject({ error: UNKNOWN, code: "WORLD_UNKNOWN" });
     vi.restoreAllMocks();
 
     // Read whole, the same folder holds no world.
@@ -1437,6 +1501,30 @@ describe("a world zip in pieces", () => {
     expect(await readdir(folderA)).toEqual([]);
   });
 
+  it("ends the job for good for a zip that unpacks past the upload limit, naming the limit as a size, and removes the upload", async () => {
+    const id = randomUUID();
+    // 3 MiB of zeros: a zip of a few KiB, well within the upload limit.
+    const zip = await zipOf({ "level.dat": "level", "region/r.0.0.mca": Buffer.alloc(3 * MiB) });
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(2 * MiB);
+    let job: Job;
+    try {
+      await send(ALICE, serverA, id, zip, asWorld);
+      job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    } finally {
+      delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+    }
+
+    expect(job).toMatchObject({
+      status: "error",
+      error: "The zip unpacks to more than 2 MiB",
+      result: { canRetry: false, code: "ZIP_TOO_LARGE", limit: 2 * MiB },
+    });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await restoreJobs()).toBe(0);
+    expect(await readdir(folderA)).toEqual([]);
+  });
+
   it("ends the job for good when the server's disk has no room for the world, and removes the upload and what was converted", async () => {
     const { id } = await stagedWorld();
     // The server's disk is all but full; the backup disk, as the worker sees it, is not.
@@ -1487,7 +1575,7 @@ describe("a world zip in pieces", () => {
     const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
 
     expect(capacity).toHaveBeenCalled();
-    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true, code: "ROOM_UNKNOWN" } });
     expect(failed.error).toMatch(/free space on the server's disk could not be told/);
     expect(await stagedOf(ALICE, id)).not.toEqual([]);
     expect(await restoreCopies()).toEqual([]);
@@ -1504,7 +1592,7 @@ describe("a world zip in pieces", () => {
 
       const job = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
 
-      expect(job).toMatchObject({ status: "error", result: { canRetry: false } });
+      expect(job).toMatchObject({ status: "error", result: { canRetry: false, code: "ZIP_UNREADABLE" } });
       expect(job.error).toMatch(/^The zip could not be read as a world/);
       expect(job.error).not.toContain(root);
       expect(await stagedOf(ALICE, id)).toEqual([]);
@@ -1529,7 +1617,7 @@ describe("a world zip in pieces", () => {
       }
     })();
 
-    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true, code: "NO_DISK_ROOM" } });
     expect(failed.error).toMatch(/^Not enough free space in the backup folder for the converted world/);
     expect(await stagedOf(ALICE, id)).not.toEqual([]);
     expect(await restoreCopies()).toEqual([]);
@@ -1675,7 +1763,7 @@ describe("a world zip in pieces", () => {
 
     const failed = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
 
-    expect(failed).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(failed).toMatchObject({ status: "error", result: { canRetry: true, code: "RESTORE_IN_PROGRESS" } });
     expect(failed.error).toMatch(/being restored into this server/);
     expect(await stagedOf(ALICE, id)).not.toEqual([]);
     expect(await restoreCopies()).toEqual([]);

@@ -3,6 +3,7 @@ import {
   TRIES_WITHOUT_PROGRESS,
   UploadError,
   defaultWaitMs,
+  limitOf,
   refusal,
   sendInPieces,
   wait,
@@ -86,7 +87,12 @@ export async function uploadToServer(
       }).catch(() => null);
       if (signal?.aborted) throw new UploadError("cancelled");
       if (res && res.status < 500) {
-        const body = (await res.json().catch(() => ({}))) as { jobId?: unknown; error?: unknown; code?: unknown };
+        const body = (await res.json().catch(() => ({}))) as {
+          jobId?: unknown;
+          error?: unknown;
+          code?: unknown;
+          limit?: unknown;
+        };
         if (res.ok && typeof body.jobId === "string") return body.jobId;
         throw refusal(res.status, body);
       }
@@ -115,13 +121,15 @@ export async function uploadToServer(
         ended = true;
         return job;
       }
+      // A job that ended without a text of the panel's is said in the page's own words.
       const message = job.error || "The upload could not be finished";
       const code = typeof job.result?.code === "string" ? job.result.code : undefined;
+      const more = { limit: limitOf(job.result?.limit), fromPanel: Boolean(job.error) };
       if (job.result?.canRetry !== true) {
         removed = true;
-        throw new UploadError("refused", message, undefined, code);
+        throw new UploadError("refused", message, undefined, code, more);
       }
-      if (attempt === FINISHES - 1) throw new UploadError("refused", message, undefined, code);
+      if (attempt === FINISHES - 1) throw new UploadError("refused", message, undefined, code, more);
       await wait(waitToFinish(attempt), signal);
     }
   } catch (caught) {

@@ -194,6 +194,28 @@ describe("sendInPieces", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("says the limit the panel names with a refusal, and only a whole number of bytes", async () => {
+    const limit = 20 * 1024 * MiB;
+    script = [{ status: 413, body: { error: "A file may be at most 20 GiB", code: "TOO_LARGE", limit } }];
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toMatchObject({ kind: "refused", status: 413, code: "TOO_LARGE", limit, fromPanel: true });
+
+    for (const odd of ["20", -1, 1.5, Number.MAX_SAFE_INTEGER + 2, null]) {
+      script = [{ status: 413, body: { error: "Too large", code: "TOO_LARGE", limit: odd } }];
+      const refused = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+      expect(refused.limit).toBeUndefined();
+    }
+  });
+
+  it("tells a refusal that is not the panel's (a proxy's error page) apart", async () => {
+    script = [{ status: 413, body: "<html><body>413 Request Entity Too Large</body></html>" }];
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toBeInstanceOf(UploadError);
+    expect(err).toMatchObject({ kind: "refused", status: 413, message: "Upload refused (413)", fromPanel: false });
+    expect(err.code).toBeUndefined();
+    expect(sent).toHaveLength(1);
+  });
+
   it("stops when cancelled and sends nothing more", async () => {
     const ctrl = new AbortController();
     script = [{ status: 200 }];

@@ -16,9 +16,13 @@ export async function diskFree(dir: string): Promise<number> {
   return Number(fs.bavail) * Number(fs.bsize);
 }
 
+/** What a refusal for want of room is named for the page that says it in the user's language. */
+export const NO_DISK_ROOM = "NO_DISK_ROOM";
+
 /**
  * Refuses `size` bytes that would not fit into `dir` with their margin (an
- * archive by default). `what` says in the refusal where they would go.
+ * archive by default), as a refusal named NO_DISK_ROOM. `what` says in the
+ * refusal where they would go.
  */
 export async function assertRoomFor(
   dir: string,
@@ -33,6 +37,7 @@ export async function assertRoomFor(
       "REFUSED",
       `Not enough free space ${what}: ${Math.ceil(needed / MIB)} MiB needed ` +
         `(with room to spare), ${Math.floor(free / MIB)} MiB free`,
+      { reason: NO_DISK_ROOM },
     );
   }
 }

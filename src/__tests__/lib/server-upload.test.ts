@@ -123,6 +123,27 @@ describe("uploadToServer", () => {
     expect(err).toMatchObject({ kind: "refused", message: "no room", code: "NO_ROOM" });
   });
 
+  it("passes the limit a job's refusal names on with its code", async () => {
+    const limit = 20 * 1024 * 1024 * 1024;
+    jobs = [
+      {
+        status: "error",
+        error: "The zip unpacks to more than 20 GiB",
+        result: { canRetry: false, code: "ZIP_TOO_LARGE", limit },
+      },
+    ];
+    const err = await uploadToServer("s1", file, "world", {}, quick).catch((e) => e);
+    expect(err).toBeInstanceOf(UploadError);
+    expect(err).toMatchObject({ kind: "refused", code: "ZIP_TOO_LARGE", limit, fromPanel: true });
+  });
+
+  it("marks a job that failed without a text of the panel's, so the page says it in its own words", async () => {
+    jobs = [{ status: "error", result: { canRetry: false } }];
+    const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
+    expect(err).toBeInstanceOf(UploadError);
+    expect(err).toMatchObject({ kind: "refused", fromPanel: false });
+  });
+
   it("waits 5, 10, 20, 40 s between finishes, at most a minute", async () => {
     expect([0, 1, 2, 3, 4, 5].map(finishWaitMs)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000]);
     jobs = [{ status: "error", error: "still busy", result: { canRetry: true } }];

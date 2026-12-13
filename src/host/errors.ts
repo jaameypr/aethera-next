@@ -25,13 +25,30 @@ export type HostErrorCode =
    */
   | "REFUSED";
 
+/**
+ * What a refusal names besides its code, for a page that says it in its
+ * user's language. Only the code and the text travel from a node to the
+ * panel: a node's refusal arrives without these.
+ */
+export interface HostErrorDetail {
+  /** What the refusal is, where its code says too little (NO_DISK_ROOM for a REFUSED). */
+  reason?: string;
+  /** The limit the refusal names, in bytes. */
+  limit?: number;
+}
+
 export class HostError extends Error {
   readonly code: HostErrorCode;
+  // Declared only: an error without them has no such properties at all.
+  declare readonly reason?: string;
+  declare readonly limit?: number;
 
-  constructor(code: HostErrorCode, message: string) {
+  constructor(code: HostErrorCode, message: string, detail: HostErrorDetail = {}) {
     super(message);
     this.name = "HostError";
     this.code = code;
+    if (detail.reason !== undefined) this.reason = detail.reason;
+    if (detail.limit !== undefined) this.limit = detail.limit;
   }
 }
 
@@ -87,12 +104,15 @@ export class TooManyUploadsError extends Error {
  * system: a world zip that holds no world or cannot be read as a zip. Another
  * run with the same input fails the same way. It lives here so the panel can
  * name it without the host code that throws it. `code`, where there is one,
- * names the refusal for the browser (NO_WORLD, ZIP_OVERLAP, WORLD_RATIO).
+ * names the refusal for the browser (NO_WORLD, ZIP_OVERLAP, WORLD_RATIO,
+ * ZIP_ENTRIES, ZIP_TOO_LARGE, ZIP_UNREADABLE), and `limit` the bytes it names
+ * (ZIP_TOO_LARGE).
  */
 export class JobInputError extends Error {
   constructor(
     message: string,
     readonly code?: string,
+    readonly limit?: number,
   ) {
     super(message);
     this.name = "JobInputError";

@@ -4,7 +4,7 @@ import { badRequest, errorResponse, notFound } from "@/lib/api/errors";
 import { pieceError, pieceOffset, readPiece } from "@/lib/api/upload-pieces";
 import { HostError } from "@/host/errors";
 import { uploadMaxBytes } from "@/host/limits";
-import { formatBytes } from "@/lib/formatters";
+import { sizeText } from "@/host/rules/sizes";
 import { getServer } from "@/lib/services/server.service";
 import { assertServerPermission } from "@/lib/services/server-access";
 import {
@@ -36,7 +36,8 @@ function declaredSize(req: Request): number {
   const size = raw !== null && /^\d{1,16}$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isSafeInteger(size)) throw badRequest("Valid X-Upload-Size header required");
   const max = uploadMaxBytes();
-  if (size > max) throw new HostError("TOO_LARGE", `A file may be at most ${formatBytes(max)}`);
+  // The limit goes with the refusal, for a page that says it in its user's language.
+  if (size > max) throw new HostError("TOO_LARGE", `A file may be at most ${sizeText(max)}`, { limit: max });
   return size;
 }
 

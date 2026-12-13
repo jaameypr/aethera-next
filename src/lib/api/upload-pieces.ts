@@ -1,10 +1,14 @@
 import { HostError, TooManyUploadsError, UploadOffsetError } from "@/host/errors";
 import { PIECE_MAX_BYTES } from "@/host/guard";
+import { sizeText } from "@/host/rules/sizes";
 import { badRequest, errorResponse } from "@/lib/api/errors";
 
-/** The text of the refusal for a piece that is too large. */
+/**
+ * The refusal for a piece that is too large. The page cuts its pieces smaller:
+ * named PIECE_TOO_LARGE, it is not said as a file too large for the host.
+ */
 function pieceTooLarge(): HostError {
-  return new HostError("TOO_LARGE", `A piece may be at most ${PIECE_MAX_BYTES} bytes`);
+  return new HostError("TOO_LARGE", `A piece may be at most ${sizeText(PIECE_MAX_BYTES)}`, { reason: "PIECE_TOO_LARGE" });
 }
 
 /**

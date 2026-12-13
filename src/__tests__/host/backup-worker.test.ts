@@ -806,6 +806,31 @@ describe("the worker converting a world zip", () => {
     expect(run.code).toBe(1);
     expect(run.error).toMatch(/^Not enough free space in the backup folder for the converted world: \d+ MiB needed/);
     expect(run.lines.at(-1)).not.toHaveProperty("input");
+    // Another run may pass once there is room; the code names it for the page.
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", code: "NO_DISK_ROOM" });
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("says a world zip that unpacks past the upload limit as the zip's fault, with its code and the limit", async () => {
+    const staged = await stageZip((a) => {
+      a.append("level", { name: "world/level.dat" });
+      a.append(Buffer.alloc(3 * 1024 * 1024), { name: "world/region/r.0.0.mca" });
+    });
+    const before = await inRestores();
+    const was = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(2 * 1024 * 1024);
+
+    let run: WorkerRun;
+    try {
+      run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } });
+    } finally {
+      if (was === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = was;
+    }
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("The zip unpacks to more than 2 MiB");
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true, code: "ZIP_TOO_LARGE", limit: 2 * 1024 * 1024 });
     expect(await inRestores()).toEqual(before);
   });
 
@@ -819,7 +844,7 @@ describe("the worker converting a world zip", () => {
 
     expect(run.code).toBe(1);
     expect(run.error).toMatch(/^The zip could not be read as a world \(.+\)$/);
-    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true });
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true, code: "ZIP_UNREADABLE" });
     expect(await inRestores()).toEqual(before);
   });
 
