@@ -946,6 +946,13 @@ export const en = {
     },
   },
   servers: {
+    env: {
+      errors: {
+        ENV_KEY_INVALID:
+          "These are not names of environment variables: {keys}. A name is letters, digits and underscores, and does not start with a digit.",
+        ENV_KEY_RESERVED: "The panel sets these environment variables itself; a server cannot set them: {keys}.",
+      },
+    },
     routing: {
       errors: {
         KEPT_BY_ROUTING: "Routing keeps this mod: it passes players' addresses on. Switch the server to its own port to remove it.",

@@ -954,6 +954,13 @@ export const de = {
     },
   },
   servers: {
+    env: {
+      errors: {
+        ENV_KEY_INVALID:
+          "Das sind keine Namen von Umgebungsvariablen: {keys}. Ein Name besteht aus Buchstaben, Ziffern und Unterstrichen und beginnt nicht mit einer Ziffer.",
+        ENV_KEY_RESERVED: "Diese Umgebungsvariablen setzt das Panel selbst, ein Server kann sie nicht setzen: {keys}.",
+      },
+    },
     routing: {
       errors: {
         KEPT_BY_ROUTING: "Das Routing hält dieses Mod: Es gibt die Adressen der Spieler weiter. Stelle den Server auf einen eigenen Port um, um es zu entfernen.",

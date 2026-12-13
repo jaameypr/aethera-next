@@ -60,6 +60,22 @@ export class RoutedServersError extends HttpError {
   }
 }
 
+/**
+ * A server's env refused (400 ENV_KEY_INVALID or ENV_KEY_RESERVED, see
+ * reserved-env): the keys it refused, for the page to name them in the
+ * user's language.
+ */
+export class EnvKeysError extends HttpError {
+  constructor(
+    message: string,
+    code: string,
+    public readonly keys: string[],
+  ) {
+    super(400, message, code);
+    this.name = "EnvKeysError";
+  }
+}
+
 /** How the panel says that a node's runner is too old to route by name, wherever it says it. */
 export const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 
@@ -140,6 +156,7 @@ export function errorResponse(error: unknown) {
     body.latest = error.latest;
   }
   if (error instanceof RoutedServersError) body.count = error.count;
+  if (error instanceof EnvKeysError) body.keys = error.keys;
   return Response.json(body, { status });
 }
 
