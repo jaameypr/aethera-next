@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symli
 import path from "node:path";
 import { FIREWALL_SYNC } from "@/lib/nodes/firewall-sync";
 import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-command";
-import { CHANGES, FILES, FIREWALL_CHANGES, PENDING, TOKEN, TRY_AGAIN, firewallKit, shell, terminal } from "./fixtures/firewall-kit";
+import { CHANGES, FILES, FIREWALL_CHANGES, OFF_STARTED, PENDING, TOKEN, TRY_AGAIN, firewallKit, shell, terminal } from "./fixtures/firewall-kit";
 
 // The install script's firewall part (--firewall, --firewall-off) and the
 // aethera-firewall command it writes, run by `sh` with their system paths
@@ -824,13 +824,15 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "ip6tables -P FORWARD DROP",
       "ip6tables -P OUTPUT ACCEPT",
     ]);
+    // Off's mark was there before its first change: a confirm from then on is too late.
+    expect(had(calls, "systemctl stop aethera-firewall-rollback.timer")).toEqual([...Object.values(FILES), PENDING, OFF_STARTED]);
     // The block was still in after.rules while that run ended: --remove came after.
     expect(had(calls, "systemctl stop aethera-firewall.service")).toContain("block in after.rules");
     // The jump is deleted until there is none left.
     expect(calls.match(/^iptables -D .*$/gm)).toHaveLength(3);
     expect(calls.match(/^ip6tables -D .*$/gm)).toHaveLength(2);
     // The units were gone when systemd loaded the rest again.
-    expect(had(calls, "systemctl daemon-reload")).toEqual([FILES.before, FILES.state, FILES.command, FILES.sync, PENDING]);
+    expect(had(calls, "systemctl daemon-reload")).toEqual([FILES.before, FILES.state, FILES.command, FILES.sync, PENDING, OFF_STARTED]);
     expect(calls).not.toMatch(/^ufw reload/m);
 
     for (const at of [...Object.values(FILES), PENDING]) expect(existsSync(sys(at)), at).toBe(false);
@@ -908,7 +910,8 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     // SSH's rule stays while ufw may still deny the rest; ufw stays, to be turned off.
     expect(failed.calls).not.toMatch(/^(ufw (delete|default)|apt-get remove)/m);
     expect(ufwState()).toEqual({ active: true, rules: "ufw allow 22/tcp comment 'aethera-ssh'\n", incoming: "deny" });
-    for (const at of [FILES.command, FILES.sync, FILES.state, FILES.before]) expect(existsSync(sys(at)), at).toBe(true);
+    // Off's mark stays with them: a confirm meanwhile is too late.
+    for (const at of [FILES.command, FILES.sync, FILES.state, FILES.before, OFF_STARTED]) expect(existsSync(sys(at)), at).toBe(true);
     // The units are gone, the block too.
     for (const at of [FILES.path, FILES.service, FILES.earlyUnit, FILES.pendingUnit]) expect(existsSync(sys(at)), at).toBe(false);
     expect(readFileSync(sys("/etc/ufw/after.rules"), "utf-8")).not.toContain("aethera");

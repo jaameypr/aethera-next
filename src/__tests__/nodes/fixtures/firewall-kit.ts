@@ -65,9 +65,11 @@ const PROC_LINE = "\nPROC_DIR=/proc\n";
 export const PENDING = "/var/lib/aethera/firewall/pending";
 /** What confirm and off take, one after the other. */
 export const LOCK = "/var/lib/aethera/firewall/lock";
+/** There from off's first change until off went through: confirm is too late then. */
+export const OFF_STARTED = "/var/lib/aethera/firewall/off-started";
 
-/** Logs, under the call, which of the firewall's files (and pending) are there at that moment. */
-const HAS = `for f in ${[...Object.values(FILES), PENDING].join(" ")}; do if [ -f "$STUB_DIR/root$f" ]; then echo "  has $f" >> "$STUB_DIR/calls.log"; fi; done`;
+/** Logs, under the call, which of the firewall's files (and pending, and off's mark) are there at that moment. */
+const HAS = `for f in ${[...Object.values(FILES), PENDING, OFF_STARTED].join(" ")}; do if [ -f "$STUB_DIR/root$f" ]; then echo "  has $f" >> "$STUB_DIR/calls.log"; fi; done`;
 
 /**
  * The stubs, by name. Each logs its call to calls.log (the name and its
@@ -192,7 +194,7 @@ const STUBS: Record<string, string[]> = {
     '  *is-enabled*nftables.service*) [ -n "${STUB_NFTABLES_ENABLED:-}" ] || exit 1 ;;',
     '  *is-active*aethera-firewall-rollback.timer*) [ -f "$STUB_DIR/armed" ] || exit 3 ;;',
     '  *is-active*aethera-firewall-rollback.service*) [ -f "$STUB_DIR/rolling" ] || exit 3 ;;',
-    '  stop*aethera-firewall-rollback.timer*) rm -f "$STUB_DIR/armed" ;;',
+    `  stop*aethera-firewall-rollback.timer*) ${HAS}; rm -f "$STUB_DIR/armed" ;;`,
     // Whether the block was still in after.rules when the sync's last run ended.
     '  "stop aethera-firewall.service") if grep -q "^# BEGIN aethera" "$STUB_DIR/root/etc/ufw/after.rules" 2>/dev/null; then echo "  has block in after.rules" >> "$STUB_DIR/calls.log"; fi ;;',
     `  daemon-reload) ${HAS} ;;`,

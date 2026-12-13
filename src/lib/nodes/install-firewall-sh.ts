@@ -647,7 +647,9 @@ AETHERA_FIREWALL_UNIT
   # The rollback, armed before ufw denies anything new: unless confirmed from
   # a new SSH session, it turns the firewall off again after 2 minutes. Until
   # confirm takes pending away, which the rollback looks for: also after a
-  # restart, which loses the timer.
+  # restart, which loses the timer. The mark of an off before that did not go
+  # through goes first: confirm takes this one.
+  rm -f "$FW_STATE_DIR/off-started" || firewall_undo "$fw_failed"
   printf '%s\\n' "deadline=$(($(fw_since_boot) + ${ROLLBACK_SECONDS} * 100))" | fw_put "$FW_STATE_DIR/pending" 0600 ||
     firewall_undo "$fw_failed"
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true

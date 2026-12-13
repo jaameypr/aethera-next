@@ -33,6 +33,9 @@ FW_STATE_DIR=${FIREWALL_PATHS.FW_STATE_DIR}
 # Seconds from --firewall to the rollback, which confirm stops.
 ROLLBACK_SECONDS=${ROLLBACK_SECONDS}
 
+# What finishes an off that did not go through, as the texts name it.
+TURN_OFF="sudo aethera-firewall off"
+
 # ufw answers in English: its rules are looked for in what it prints.
 LC_ALL=C
 LANGUAGE=C
@@ -82,8 +85,9 @@ since_boot() {
   awk '{ split($1, t, "."); printf "%.0f\\n", t[1] * 100 + t[2] }' /proc/uptime
 }
 
-# What the firewall lets in, as the sync last applied it, and whether the
-# rollback still waits for confirm. It changes nothing.
+# What the firewall lets in, as the sync last applied it, whether an off did
+# not go through, and whether the rollback still waits for confirm. It
+# changes nothing.
 status() {
   root status
   if [ ! -f "$FW_STATE_DIR/state" ]; then
@@ -95,6 +99,8 @@ status() {
   else
     say "Aethera's firewall: off (ufw is inactive)"
   fi
+  [ ! -f "$FW_STATE_DIR/off-started" ] ||
+    say "Aethera's firewall is half switched off: not every step of turning it off went through. Run $TURN_OFF."
   shown=0
   "$LIB_DIR/firewall-sync" --data "$(value data_dir state)" --show || shown=$?
   if systemctl is-active --quiet aethera-firewall-rollback.timer; then
@@ -239,16 +245,20 @@ own_addresses() {
 # shows that SSH still gets through: the session that ran --firewall began
 # before, and ufw always lets this machine itself in (whatever its address:
 # a connection to itself goes over lo). It takes pending away, which the
-# rollback looks for, before it stops the rollback's timer.
+# rollback looks for, before it stops the rollback's timer. Once an off has
+# begun, it is too late: also when a step of that off failed, which leaves
+# pending, but not the firewall.
 confirm() {
   root confirm
   lock
+  late="Too late: the firewall was turned off again. If not every step of that went through, run $TURN_OFF."
+  [ ! -f "$FW_STATE_DIR/off-started" ] || fail "$late"
   if [ ! -f "$FW_STATE_DIR/pending" ]; then
     if [ -f "$FW_STATE_DIR/state" ]; then
       say "Already confirmed: the firewall stays on."
       return 0
     fi
-    fail "Too late: the firewall was turned off again."
+    fail "$late"
   fi
   enabled=$(value enabled_at state)
   session=$(session_process)
@@ -340,6 +350,13 @@ off() {
   failed=
   disabled=
 
+  # Its mark, under the lock and before its first change: from here on a
+  # confirm is too late, also when a step fails. It goes with the state.
+  # (true, not the special builtin :, whose failed redirection ends sh.)
+  if [ -d "$FW_STATE_DIR" ]; then
+    true > "$FW_STATE_DIR/off-started" || failed=1
+  fi
+
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl disable --now aethera-firewall.path >/dev/null 2>&1 || true
   # It waits for a sync that runs: one could put the block back after --remove.
@@ -429,7 +446,7 @@ off() {
   elif [ -z "$failed" ]; then
     say "Aethera's firewall is off. The machine's firewall is as it was before."
   fi
-  [ -z "$failed" ] || fail "Not every step of turning Aethera's firewall off went through (see above): once that is fixed, run sudo aethera-firewall off again."
+  [ -z "$failed" ] || fail "Not every step of turning Aethera's firewall off went through (see above): once that is fixed, run $TURN_OFF again."
 }
 
 case "\${1:-}" in
