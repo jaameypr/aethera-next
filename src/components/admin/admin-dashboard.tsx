@@ -398,7 +398,35 @@ function MovePanelCard({ maintenance }: { maintenance: MaintenanceNotice | null 
   );
 }
 
+/**
+ * Admin → System. Someone who may not see the system (`admin.system` or
+ * `admin.users`) but may manage nodes gets the routing card alone: the page
+ * sends no system data for them, and nothing of the system is asked.
+ */
 export function AdminDashboardClient({
+  data,
+  canViewSystem = true,
+  canManageNodes = false,
+  ...system
+}: {
+  /** Null for someone who may not see the system. */
+  data: SystemData | null;
+  /** `admin.system` or `admin.users`: the system's cards. Without it only the routing card is shown. */
+  canViewSystem?: boolean;
+  /** `nodes.manage`: may set the players' domain of this machine and restart its router. */
+  canManageNodes?: boolean;
+  hosts?: HostRowView[];
+  canMovePanel?: boolean;
+  maintenance?: MaintenanceNotice | null;
+  sharedFolders?: SharedFolderView[];
+}) {
+  if (!canViewSystem || !data) {
+    return <div className="space-y-6">{canManageNodes && <RoutingCard />}</div>;
+  }
+  return <SystemDashboard data={data} canManageNodes={canManageNodes} {...system} />;
+}
+
+function SystemDashboard({
   data,
   hosts = [],
   canMovePanel = false,

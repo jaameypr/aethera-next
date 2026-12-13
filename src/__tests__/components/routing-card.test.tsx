@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent, act } from "@testing-library/react";
 import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 
 // Admin → System: the routing card for the panel's own machine.
@@ -11,7 +11,7 @@ vi.mock("@/context/locale-context", async () => {
   return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
 });
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
-vi.mock("@/components/admin/SystemMetricsCharts", () => ({ default: () => null }));
+vi.mock("@/components/admin/SystemMetricsCharts", () => ({ default: () => <div data-testid="system-charts" /> }));
 vi.mock("@/components/ui/animated-counter", () => ({
   AnimatedCounter: ({ value }: { value: number }) => <span>{value}</span>,
 }));
@@ -23,7 +23,10 @@ const DATA = {
   containerCount: { total: 0, running: 0 },
 };
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 function answer(body: unknown) {
   globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => body }) as Response) as unknown as typeof fetch;
@@ -113,6 +116,48 @@ describe("the routing card of Admin → System", () => {
       fireEvent.change(screen.getByLabelText("Players' domain"), { target: { value: "Node1.MC.example.com." } });
       expect(document.body.textContent).toContain("*.node1.mc.example.com  A  ");
     });
+  });
+});
+
+describe("Admin → System for someone who may manage nodes only", () => {
+  it("shows the routing card and none of the system's cards, and asks nothing of the system", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const urls: string[] = [];
+    globalThis.fetch = vi.fn(async (url: string) => {
+      urls.push(String(url));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ domain: null, routing: "off", online: true, localHostOff: false, state: null }),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    render(<AdminDashboardClient data={null} canViewSystem={false} canManageNodes />);
+
+    expect(screen.getByTestId("routing-card")).toBeTruthy();
+    await screen.findByLabelText("Players' domain");
+    for (const text of ["Containers", "Docker Daemon", "Docker Status", "Memory", "Active Streams", "Hosts"]) {
+      expect(screen.queryByText(text)).toBeNull();
+    }
+    expect(screen.queryByTestId("system-charts")).toBeNull();
+    expect(screen.queryByTestId("move-panel-card")).toBeNull();
+    expect(screen.queryByTestId("shared-folders-card")).toBeNull();
+    expect(screen.queryAllByTestId("host-row")).toHaveLength(0);
+
+    // The system's own refresh (every 10 s) is not started: it would be refused anyway.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    expect(urls.filter((u) => u.startsWith("/api/admin/system"))).toEqual([]);
+  });
+
+  it("still shows every card to a system admin", () => {
+    answer({ domain: null, routing: "off", online: true, localHostOff: false, state: null });
+    render(<AdminDashboardClient data={DATA} canManageNodes canMovePanel />);
+    expect(screen.getByTestId("routing-card")).toBeTruthy();
+    expect(screen.getByTestId("system-charts")).toBeTruthy();
+    expect(screen.getByText("Memory")).toBeTruthy();
+    expect(screen.getByTestId("move-panel-card")).toBeTruthy();
   });
 });
 
