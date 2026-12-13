@@ -130,6 +130,22 @@ async function runJobOnce(
   const targetId = typeof hostId === "string" ? hostId : undefined;
   const onNode = !isLocalHost({ host: targetId });
   let leftToNode = false;
+  let restoreSettled = false;
+  // A restore's claim is given back (or left to the node) before the job
+  // reads as ended: whoever sees it done or failed may start the server.
+  const settleRestore = async () => {
+    if (type !== "backup:restore" || restoreSettled) return;
+    restoreSettled = true;
+    if (leftToNode) {
+      leaveRestoreToNode(restoredServerId(workerPayload));
+      settleLater();
+    } else {
+      // The claim of restoreBackupViaWorker: the server may be started again.
+      await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
+        console.warn("[backup-runner] Could not give the server free after the restore:", e),
+      );
+    }
+  };
 
   try {
     const fields = { ...workerPayload };
@@ -193,6 +209,7 @@ async function runJobOnce(
     }
     await writes;
 
+    await settleRestore();
     await recordResult(jobId, type, result);
   } catch (err) {
     failure = messageOf(err);
@@ -209,6 +226,7 @@ async function runJobOnce(
       await BackupModel.updateOne({ jobId }, { $set: { archiveLeft: true } }).catch(() => {});
       settleLater();
     }
+    await settleRestore();
     await recordFailure(jobId, type, failure).catch((e) =>
       console.warn(`[backup-runner] Could not record the failure of job ${jobId}:`, e),
     );
@@ -218,17 +236,6 @@ async function runJobOnce(
     await afterCreate(jobId, failure).catch((e) =>
       console.warn("[backup-runner] Post-worker cleanup failed:", e),
     );
-  }
-  if (type === "backup:restore") {
-    if (leftToNode) {
-      leaveRestoreToNode(restoredServerId(workerPayload));
-      settleLater();
-    } else {
-      // The claim of restoreBackupViaWorker: the server may be started again.
-      await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
-        console.warn("[backup-runner] Could not give the server free after the restore:", e),
-      );
-    }
   }
 }
 
