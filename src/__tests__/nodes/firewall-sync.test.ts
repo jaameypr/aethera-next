@@ -400,6 +400,77 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     }
   });
 
+  it("never opens what is not a plain file: the writer of a FIFO in a file's place never gets a reader", async () => {
+    /** A FIFO at `at`, and a writer that waits for its reader: it notes "opened" only if something opens it. */
+    async function fifo(at: string) {
+      rmSync(at);
+      expect(spawnSync("mkfifo", [at]).status).toBe(0);
+      const ready = path.join(dir, "ready");
+      const opened = path.join(dir, "opened");
+      rmSync(ready, { force: true });
+      rmSync(opened, { force: true });
+      const writer = spawn("sh", ["-c", ': > "$1"; exec 3>"$0"; : > "$2"', at, ready, opened], { stdio: "ignore" });
+      for (let tries = 0; !existsSync(ready); tries++) {
+        if (tries > 400) throw new Error("the writer did not start");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      // Waiting in its open by now.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return {
+        opened: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          writer.kill("SIGKILL");
+          return existsSync(opened);
+        },
+      };
+    }
+
+    // The runner's list, opened relative to the folder.
+    const list = await fifo(portsPath());
+    const refused = sync();
+    expect(refused.code).toBe(1);
+    expect(refused.err.trim()).toBe("ports.json is not a plain file");
+    expect(await list.opened()).toBe(false);
+
+    // One of ufw's after-files, opened by its path.
+    rmSync(portsPath());
+    writePorts(GOOD);
+    const rules = await fifo(after6());
+    const refused6 = sync();
+    expect(refused6.code).toBe(1);
+    expect(refused6.err.trim()).toBe(`${after6()} is not a plain file`);
+    expect(await rules.opened()).toBe(false);
+  });
+
+  it("opens only the very file it looked at: one put in its place meanwhile is refused", () => {
+    // The sync as a module, its open_plain run with ports.json replaced by
+    // another plain file between its look and its open.
+    const probe = [
+      "import importlib.machinery, importlib.util, os, sys",
+      'loader = importlib.machinery.SourceFileLoader("sync", sys.argv[1])',
+      'sync = importlib.util.module_from_spec(importlib.util.spec_from_loader("sync", loader))',
+      "loader.exec_module(sync)",
+      "folder = sys.argv[2]",
+      "real = os.open",
+      "def swapped(name, *args, **kwargs):",
+      '    if name == "ports.json":',
+      '        os.replace(os.path.join(folder, "other.json"), os.path.join(folder, "ports.json"))',
+      "    return real(name, *args, **kwargs)",
+      "os.open = swapped",
+      "dir_fd = real(folder, os.O_RDONLY | os.O_DIRECTORY)",
+      "try:",
+      '    sync.open_plain("ports.json", dir_fd)',
+      "except sync.Refused as refused:",
+      "    print(refused)",
+      "else:",
+      '    print("opened")',
+    ].join("\n");
+    writeFileSync(path.join(fwDir, "other.json"), OTHER);
+    const result = spawnSync("python3", ["-I", "-c", probe, script, fwDir], { encoding: "utf-8" });
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe("ports.json was replaced while it was opened\n");
+  });
+
   it("takes exactly 512 entries, and exactly 65536 bytes", () => {
     const many = Array.from({ length: 512 }, (_, i) => ({ port: 1000 + i, proto: i % 2 ? "udp" : "tcp" }));
     const text = JSON.stringify(many);

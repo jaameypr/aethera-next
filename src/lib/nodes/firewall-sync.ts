@@ -112,18 +112,33 @@ def open_folder(data):
 
 
 def open_plain(name, dir_fd=None):
-    """A plain file, opened for reading without following a link (nor waiting on a FIFO)."""
+    """A plain file, opened for reading. It is looked at first, without
+    following a link, and opened only if it is a plain file: opening a FIFO
+    or a device can do something by itself. Then it is opened without
+    following a link, waiting or taking a terminal, and only as the very file
+    looked at."""
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+        seen = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        raise Missing(name + " is missing") from None
+    except OSError as error:
+        raise Refused("Cannot open " + name + ": " + why(error)) from None
+    if stat.S_ISLNK(seen.st_mode):
+        raise Refused(name + " is a link")
+    if not stat.S_ISREG(seen.st_mode):
+        raise Refused(name + " is not a plain file")
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=dir_fd)
     except FileNotFoundError:
         raise Missing(name + " is missing") from None
     except OSError as error:
         if error.errno == errno.ELOOP:
             raise Refused(name + " is a link") from None
         raise Refused("Cannot open " + name + ": " + why(error)) from None
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
+    opened = os.fstat(fd)
+    if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (seen.st_dev, seen.st_ino):
         os.close(fd)
-        raise Refused(name + " is not a plain file")
+        raise Refused(name + " was replaced while it was opened")
     return fd
 
 
