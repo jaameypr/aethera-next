@@ -215,9 +215,12 @@ def read_ports(dir_fd):
 
 def render_block(ports):
     """Aethera's block: a NEW connection from outside to a container passes
-    only on a port of the list. It never names DOCKER-USER: ufw loads its
-    after-files with iptables-restore -n, which empties each chain they
-    declare, the owner's rules in DOCKER-USER with it."""
+    only on a port of the list, and only where Docker DNATed it to the
+    container: a published port, never one a neighbour routes straight to a
+    container's own address (--ctstate ORs its states, so DNAT is a second
+    match). It never names DOCKER-USER: ufw loads its after-files with
+    iptables-restore -n, which empties each chain they declare, the owner's
+    rules in DOCKER-USER with it."""
     for port, proto in ports:
         if not is_port(port) or proto not in PROTOS:
             raise Refused("Not a port: " + repr((port, proto)))
@@ -233,7 +236,11 @@ def render_block(ports):
     ]
     for port, proto in ordered(ports):
         lines.append(
-            "-A aethera-forward -p " + proto + " -m conntrack --ctstate NEW --ctorigdstport " + str(port) + " --ctdir ORIGINAL -j RETURN"
+            "-A aethera-forward -p "
+            + proto
+            + " -m conntrack --ctstate NEW --ctorigdstport "
+            + str(port)
+            + " --ctdir ORIGINAL -m conntrack --ctstate DNAT -j RETURN"
         )
     lines += [
         "-A aethera-forward -o docker0 -m conntrack --ctstate NEW -j DROP",

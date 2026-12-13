@@ -115,13 +115,13 @@ function probe(name: string): string | null {
         name,
         [
           `${tool} -N nodes-test-probe`,
-          `${tool} -A nodes-test-probe -p tcp -m conntrack --ctstate NEW --ctorigdstport 8080 --ctdir ORIGINAL -j RETURN`,
+          `${tool} -A nodes-test-probe -p tcp -m conntrack --ctstate NEW --ctorigdstport 8080 --ctdir ORIGINAL -m conntrack --ctstate DNAT -j RETURN`,
           "added=$?",
           `${tool} -F nodes-test-probe; ${tool} -X nodes-test-probe`,
           'exit "$added"',
         ].join("\n"),
       );
-      if (rule.status !== 0) return `the kernel lacks xt_conntrack's --ctorigdstport for ${tool} (${rule.out.trim()})`;
+      if (rule.status !== 0) return `the kernel lacks xt_conntrack's --ctorigdstport or --ctstate DNAT for ${tool} (${rule.out.trim()})`;
     }
     const ufw = exec(name, "ufw --version");
     if (ufw.status !== 0) return `ufw does not run (${ufw.out.trim()})`;

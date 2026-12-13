@@ -41,8 +41,9 @@ const BLOCK = [
   "-A aethera-forward -i docker0 -j RETURN",
   "-A aethera-forward -i br-+ -j RETURN",
   "-A aethera-forward -i lo -j RETURN",
-  "-A aethera-forward -p tcp -m conntrack --ctstate NEW --ctorigdstport 25565 --ctdir ORIGINAL -j RETURN",
-  "-A aethera-forward -p udp -m conntrack --ctstate NEW --ctorigdstport 19132 --ctdir ORIGINAL -j RETURN",
+  // Only what Docker DNATed: a published port, never a container reached straight on its own address.
+  "-A aethera-forward -p tcp -m conntrack --ctstate NEW --ctorigdstport 25565 --ctdir ORIGINAL -m conntrack --ctstate DNAT -j RETURN",
+  "-A aethera-forward -p udp -m conntrack --ctstate NEW --ctorigdstport 19132 --ctdir ORIGINAL -m conntrack --ctstate DNAT -j RETURN",
   "-A aethera-forward -o docker0 -m conntrack --ctstate NEW -j DROP",
   "-A aethera-forward -o br-+ -m conntrack --ctstate NEW -j DROP",
   "COMMIT",
