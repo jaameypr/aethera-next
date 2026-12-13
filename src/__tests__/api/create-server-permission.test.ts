@@ -9,6 +9,7 @@ import mongoose from "mongoose";
 // any logged-in user could create a server in any project.
 
 const mockCreateServer = vi.fn();
+const mockInitializeBlueprint = vi.fn();
 vi.mock("@/lib/services/server.service", () => ({
   createServer: (...args: unknown[]) => mockCreateServer(...args),
   listServers: vi.fn(),
@@ -27,7 +28,7 @@ vi.mock("@/lib/services/blueprint.service", () => ({
   createBlueprint: vi.fn(),
   deleteBlueprint: vi.fn(),
   updateBlueprint: vi.fn(),
-  initializeBlueprint: vi.fn(),
+  initializeBlueprint: (...args: unknown[]) => mockInitializeBlueprint(...args),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
@@ -186,5 +187,38 @@ describe("createServerAction", () => {
     mockCreateServer.mockRejectedValue(new Error("Something broke"));
 
     await expect(callAction()).rejects.toThrow("Something broke");
+  });
+});
+
+describe("initializeBlueprintAction", () => {
+  const claim = async () => {
+    const { initializeBlueprintAction } = await import("@/app/(app)/actions/servers");
+    return initializeBlueprintAction({ blueprintId: "bp1", projectKey: PROJECT_KEY, input: INPUT });
+  };
+
+  beforeEach(() => {
+    currentUser = OWNER;
+    mockInitializeBlueprint.mockReset();
+  });
+
+  it("gives the new server's id", async () => {
+    mockInitializeBlueprint.mockResolvedValue({ serverId: "claimed-server" });
+    await expect(claim()).resolves.toEqual({ serverId: "claimed-server" });
+    expect(mockInitializeBlueprint).toHaveBeenCalledWith("bp1", INPUT, OWNER);
+  });
+
+  it.each(["ROUTE_NAME_TAKEN", "ROUTE_NAME_INVALID", "ROUTES_FULL", "ROUTE_CONTAINER_NAME", "ROUTING_OFF", "ROUTING_NEEDS_UPDATE"])(
+    "passes the refusal %s on as a code, as the create does, for the wizard's own words",
+    async (code) => {
+      const { HttpError } = await import("@/lib/api/errors");
+      mockInitializeBlueprint.mockRejectedValue(new HttpError(409, "English server text", code));
+
+      await expect(claim()).resolves.toEqual({ refusal: code });
+    },
+  );
+
+  it("still throws for any other error", async () => {
+    mockInitializeBlueprint.mockRejectedValue(new Error("Blueprint already claimed"));
+    await expect(claim()).rejects.toThrow("Blueprint already claimed");
   });
 });

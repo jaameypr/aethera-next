@@ -658,12 +658,17 @@ export async function updateBlueprintAction(data: {
   }
 }
 
+/**
+ * Claims a blueprint: creates its server. As with createServerAction, a
+ * refusal about how players connect comes back as `{ refusal: code }`, so the
+ * wizard shows it in the user's language; every other failure throws.
+ */
 export async function initializeBlueprintAction(data: {
   blueprintId: string;
   projectKey: string;
   input: ServerCreateInput;
   autoStartNow?: boolean;
-}): Promise<{ serverId: string }> {
+}): Promise<{ serverId: string } | { refusal: string }> {
   const session = await requireSession();
   assertNotInMaintenance();
 
@@ -686,6 +691,8 @@ export async function initializeBlueprintAction(data: {
     revalidatePath(`/projects/${data.projectKey}`);
     return { serverId };
   } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (typeof code === "string" && CREATE_ROUTING_CODES.has(code)) return { refusal: code };
     throw new Error(
       publicErrorMessage(err, "Failed to initialize blueprint"),
     );
