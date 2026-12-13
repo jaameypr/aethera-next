@@ -135,6 +135,8 @@ export function RoutingFields({
   // The record is shown only for a domain the panel would accept, in the form it would store.
   const recordDomain = normaliseDomain(typed);
   const changed = typed !== (saved ?? "");
+  // Only a question about the domain in the field counts: one answered after the admin typed on is dropped.
+  const asking = question !== null && question.domain === typed;
 
   /** Saves the domain: at once when it changes no address, else once the admin confirmed. */
   const store = async (next: string) => {
@@ -242,13 +244,13 @@ export function RoutingFields({
           autoComplete="off"
           spellCheck={false}
         />
-        <Button type="button" variant="outline" disabled={busy || !changed || !!question} onClick={() => void save()}>
+        <Button type="button" variant="outline" disabled={busy || !changed || asking} onClick={() => void save()}>
           {busy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
           {t("admin.nodes.routing.save")}
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">{t("admin.nodes.routing.hint")}</p>
-      {question && question.domain === typed && (
+      {asking && question && (
         <div className="space-y-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2">
           <p className="text-sm text-foreground">
             {t("admin.nodes.routing.confirmChange", { count: String(question.count) })}

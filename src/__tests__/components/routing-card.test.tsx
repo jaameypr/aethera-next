@@ -233,6 +233,28 @@ describe("a change of the players' domain", () => {
     expect(patches(calls)).toHaveLength(0);
   });
 
+  it("drops an answer about a domain the admin has typed past, and lets the new one be saved", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const calls = routes({ status: 200, body: { domain: "new.example.com", changedAddresses: 2 } });
+    const answerOf = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/admin/routing/preview") await held;
+      return answerOf(url, init);
+    }) as unknown as typeof fetch;
+    render(<AdminDashboardClient data={DATA} canManageNodes />);
+    await typeAndSave("new.example.com");
+
+    fireEvent.change(screen.getByLabelText("Players' domain"), { target: { value: "other.example.com" } });
+    await act(async () => release());
+
+    expect(screen.queryByText(CONFIRM)).toBeNull();
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Save domain" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(patches(calls)).toHaveLength(0);
+  });
+
   it("saves at once when no server gets a new address", async () => {
     const calls = routes({ status: 200, body: { domain: "new.example.com", changedAddresses: 0 } });
     render(<AdminDashboardClient data={DATA} canManageNodes />);
