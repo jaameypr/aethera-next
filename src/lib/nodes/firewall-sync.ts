@@ -25,7 +25,9 @@ export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 # the runner writes, puts it at the end of ufw's after-files, reloads an
 # active ufw and says what it did in the status next to the list. The block
 # fills its own chain, aethera-forward; a jump first in Docker's DOCKER-USER
-# leads there, which the sync puts after each reload, and never more.
+# leads there, which the sync puts after each reload, and never more. In
+# after6.rules it also lets the list's ports in through ufw's
+# ufw6-after-input, where Docker's userland proxy serves them over IPv6.
 #
 #   firewall-sync --data <dir>                              apply the list
 #   firewall-sync --data <dir> --remove [--reason <text>]   take the block out
@@ -233,14 +235,27 @@ def read_ports(dir_fd):
 # ── The block ───────────────────────────────────────────────────────────────
 
 
-def render_block(ports):
+FORWARD_CHAIN = ":aethera-forward - [0:0]"
+INPUT6 = "ufw6-after-input"
+
+
+def render_block(ports, ipv6=False):
     """Aethera's block: a NEW connection from outside to a container passes
     only on a port of the list, and only where Docker DNATed it to the
     container: a published port, never one a neighbour routes straight to a
     container's own address (--ctstate ORs its states, so DNAT is a second
     match). It never names DOCKER-USER: ufw loads its after-files with
     iptables-restore -n, which empties each chain they declare, the owner's
-    rules in DOCKER-USER with it."""
+    rules in DOCKER-USER with it.
+
+    The block for after6.rules (ipv6) also lets each port of the list in
+    through ufw6-after-input: where a published port's container network has
+    no IPv6, Docker's userland proxy serves it on [::], and an IPv6 client
+    reaches it through INPUT, not FORWARD. Over IPv4 Docker DNATs it, through
+    FORWARD alone, so after.rules has no such line. ufw6-after-input is ufw's
+    own chain, declared earlier in after6.rules: the block never declares it,
+    which would empty it. An owner's deny in ufw's user chains comes before
+    it, and wins."""
     for port, proto in ports:
         if not is_port(port) or proto not in PROTOS:
             raise Refused("Not a port: " + repr((port, proto)))
@@ -248,7 +263,7 @@ def render_block(ports):
         BEGIN,
         "# Aethera's firewall (aethera-firewall-sync): replaced whenever the servers' ports change.",
         "*filter",
-        ":aethera-forward - [0:0]",
+        FORWARD_CHAIN,
         "-A aethera-forward -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
         "-A aethera-forward -i docker0 -j RETURN",
         "-A aethera-forward -i br-+ -j RETURN",
@@ -265,10 +280,19 @@ def render_block(ports):
     lines += [
         "-A aethera-forward -o docker0 -m conntrack --ctstate NEW -j DROP",
         "-A aethera-forward -o br-+ -m conntrack --ctstate NEW -j DROP",
-        "COMMIT",
-        END,
     ]
+    if ipv6:
+        for port, proto in ordered(ports):
+            lines.append("-A " + INPUT6 + " -p " + proto + " --dport " + str(port) + " -j ACCEPT")
+    lines += ["COMMIT", END]
     return "\\n".join(lines) + "\\n"
+
+
+def tested6(block):
+    """The IPv6 block as ip6tables-restore --test takes it, with
+    ufw6-after-input declared: ufw's chain is not there while ufw is inactive.
+    The test loads nothing, so that declaration empties nothing."""
+    return block.replace(FORWARD_CHAIN + "\\n", FORWARD_CHAIN + "\\n:" + INPUT6 + " - [0:0]\\n", 1)
 
 
 def replace_block(text, block):
@@ -398,12 +422,13 @@ def ufw_active():
     return code == 0 and out.startswith("Status: active")
 
 
-def put_block(block):
-    """Puts the block in ufw's after-files and reloads an active ufw: whether
-    ufw is active, so that the rules are live. Every check comes before the
-    first change."""
+def put_block(ports):
+    """Puts the block for the list in ufw's after-files, each its own, and
+    reloads an active ufw: whether ufw is active, so that the rules are
+    live. Every check comes before the first change."""
+    blocks = {AFTER_FILES[0]: render_block(ports), AFTER_FILES[1]: render_block(ports, ipv6=True)}
     changes = []
-    tests = ["iptables-restore"]
+    tests = [("iptables-restore", blocks[AFTER_FILES[0]])]
     # In every after-file there is, whatever ufw's IPV6 says: ufw-init and
     # ufw's frontend read it each in their own way. after.rules is always ufw's.
     for name in AFTER_FILES:
@@ -415,11 +440,11 @@ def put_block(block):
             continue
         # Without the kernel's IPv6, ip6tables-restore has nothing to test it in.
         if name != AFTER_FILES[0] and os.path.isdir(KERNEL_IPV6):
-            tests.append("ip6tables-restore")
-        new = replace_in(path, old, block)
+            tests.append(("ip6tables-restore", tested6(blocks[name])))
+        new = replace_in(path, old, blocks[name])
         if new != old:
             changes.append((path, old, new, mode))
-    for command in tests:
+    for command, block in tests:
         test_block(command, block)
     write_new(changes)
     if not ufw_active():
@@ -638,7 +663,7 @@ def apply(data):
     try:
         try:
             ports = read_ports(dir_fd)
-            on = put_block(render_block(ports))
+            on = put_block(ports)
         except Refused as refused:
             ensure_jump()
             try:

@@ -52,6 +52,17 @@ const BLOCK = [
 ].join("\n");
 /** The block for an empty list: no RETURN line for a port. */
 const EMPTY_BLOCK = BLOCK.replace(/^-A aethera-forward -p .*\n/gm, "");
+/**
+ * The block in after6.rules: each port of the list let in through ufw's own
+ * ufw6-after-input too, where Docker's userland proxy serves a published
+ * port over IPv6 (INPUT, not FORWARD). An empty list has none: EMPTY_BLOCK.
+ */
+const BLOCK6 = BLOCK.replace(
+  "COMMIT\n",
+  "-A ufw6-after-input -p tcp --dport 25565 -j ACCEPT\n-A ufw6-after-input -p udp --dport 19132 -j ACCEPT\nCOMMIT\n",
+);
+/** BLOCK6 as ip6tables-restore --test gets it: ufw's chain, missing while ufw is inactive, declared for the test alone. */
+const TESTED6 = BLOCK6.replace(":aethera-forward - [0:0]\n", ":aethera-forward - [0:0]\n:ufw6-after-input - [0:0]\n");
 
 const GOOD = '[{"port":25565,"proto":"tcp"},{"port":19132,"proto":"udp"}]';
 const GOOD_PORTS = [
@@ -294,20 +305,55 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     };
   }
 
-  it("writes the block above at the end of after.rules and after6.rules, and keeps ufw's own lines", () => {
+  it("writes the blocks above at the end of after.rules and after6.rules, and keeps ufw's own lines", () => {
     // A file that does not end in a newline gets one before the block.
     writeFileSync(after6(), SAMPLE6.trimEnd());
 
     expect(sync()).toMatchObject({ code: 0, err: "" });
 
     expect(rules()).toBe(SAMPLE + BLOCK);
-    expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK}`);
+    expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK6}`);
     // It never names DOCKER-USER: declared in a restore with -n, as ufw loads
     // its after-files, that chain would be emptied, the owner's rules with it.
-    expect(BLOCK).not.toContain("DOCKER-USER");
+    // Nor does it declare ufw's ufw6-after-input, which after6.rules declares
+    // before it: that would empty ufw's own rules there.
+    for (const block of [BLOCK, BLOCK6]) expect(block).not.toContain("DOCKER-USER");
+    expect(BLOCK6).not.toContain(":ufw6-after-input");
     expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
     expect(stubFile("iptables-restore.in")).toBe(BLOCK);
-    expect(stubFile("ip6tables-restore.in")).toBe(BLOCK);
+    expect(stubFile("ip6tables-restore.in")).toBe(TESTED6);
+  });
+
+  it("in after6.rules alone, lets each port of the list in through ufw6-after-input, tcp and udp in the list's order, after the block's own lines", () => {
+    writePorts('[{"port":19132,"proto":"udp"},{"port":8080,"proto":"tcp"},{"port":25565,"proto":"tcp"},{"port":7777,"proto":"udp"}]');
+
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+
+    // As the list is applied: tcp first, then by number.
+    const input = [
+      "-A ufw6-after-input -p tcp --dport 8080 -j ACCEPT",
+      "-A ufw6-after-input -p tcp --dport 25565 -j ACCEPT",
+      "-A ufw6-after-input -p udp --dport 7777 -j ACCEPT",
+      "-A ufw6-after-input -p udp --dport 19132 -j ACCEPT",
+    ];
+    expect(status().ports).toEqual([
+      { port: 8080, proto: "tcp" },
+      { port: 25565, proto: "tcp" },
+      { port: 7777, proto: "udp" },
+      { port: 19132, proto: "udp" },
+    ]);
+    const block6 = rules6().slice(SAMPLE6.length).split("\n");
+    expect(block6.filter((line) => line.includes("ufw6-after-input"))).toEqual(input);
+    // In the block's own *filter section, after the aethera-forward lines and before COMMIT.
+    const at = block6.indexOf(input[0]);
+    expect(block6.slice(at - 1, at + input.length + 2)).toEqual(["-A aethera-forward -o br-+ -m conntrack --ctstate NEW -j DROP", ...input, "COMMIT", "# END aethera"]);
+    // Over IPv4 Docker DNATs a published port: it passes FORWARD, never INPUT.
+    expect(rules().slice(SAMPLE.length)).not.toMatch(/input/);
+
+    // An empty list lets nothing in.
+    writePorts("[]");
+    expect(sync().code).toBe(0);
+    expect(rules6()).toBe(SAMPLE6 + EMPTY_BLOCK);
   });
 
   it("gives the same bytes when run twice, and replaces only its own block", () => {
@@ -321,7 +367,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     writeFileSync(after(), SAMPLE + EMPTY_BLOCK + owner);
     expect(sync().code).toBe(0);
     expect(rules()).toBe(SAMPLE + owner + BLOCK);
-    expect(rules6()).toBe(SAMPLE6 + BLOCK);
+    expect(rules6()).toBe(SAMPLE6 + BLOCK6);
   });
 
   it("renders each port once and in order, whatever the order of the list", () => {
@@ -487,6 +533,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(sync()).toMatchObject({ code: 0, err: "" });
 
     expect(rules().match(/--ctorigdstport/g)).toHaveLength(512);
+    expect(rules6().match(/^-A ufw6-after-input .* -j ACCEPT$/gm)).toHaveLength(512);
     expect(status().ports).toHaveLength(512);
   });
 
@@ -537,7 +584,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(stubFile("reload-1.rules")).toContain("--ctorigdstport 8080 ");
     expect(stubFile("reload-2.rules")).toBe(SAMPLE + BLOCK);
     expect(rules()).toBe(SAMPLE + BLOCK);
-    expect(rules6()).toBe(SAMPLE6 + BLOCK);
+    expect(rules6()).toBe(SAMPLE6 + BLOCK6);
     expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, appliedAt: applied.appliedAt });
     expect(status().error).toMatch(/^ufw did not reload .*ERROR: problem running ufw-init.* The rules from before are back/);
   });
@@ -834,7 +881,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
       expect(sync(), ipv6).toMatchObject({ code: 0, err: "" });
 
       expect(rules()).toBe(SAMPLE + BLOCK);
-      expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK}`);
+      expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK6}`);
       expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
     }
   });
@@ -858,7 +905,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(sync()).toMatchObject({ code: 0, err: "" });
 
     expect(rules()).toBe(SAMPLE + BLOCK);
-    expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK}`);
+    expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK6}`);
     expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\n");
 
     // after.rules is ufw's own: without it, nothing.
