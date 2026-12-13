@@ -537,7 +537,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       {/* A container made with env keys the panel no longer allows: they run as root in it until it is made anew */}
       {live.envOutdated && (
         <div
-          role="alert"
+          role="status"
           className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"
         >
           <TriangleAlert className="h-4 w-4 shrink-0 text-warning" />
@@ -558,14 +558,17 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         >
           <RotateCcw className="h-4 w-4 shrink-0 text-warning" />
           <p className="min-w-0 flex-1 text-warning">{t("servers.overview.restartPending")}</p>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setAsking("restart")}
-            disabled={busy}
-          >
-            {t("servers.overview.restartNow")}
-          </Button>
+          {/* The same restart is offered once: by the banner above, when it shows one. */}
+          {!(live.envOutdated && isRunning) && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setAsking("restart")}
+              disabled={busy}
+            >
+              {t("servers.overview.restartNow")}
+            </Button>
+          )}
         </div>
       )}
 
