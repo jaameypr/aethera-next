@@ -499,9 +499,13 @@ describe("a download from Paperview", () => {
     paperview.downloadFromPaperview.mockResolvedValueOnce({ body, filename: "shared.tar.gz", size: archive.byteLength });
 
     const started = post(ALICE, { url: "http://pv/shares/abc" });
-    await vi.waitFor(async () => expect((await usage(ALICE)).inProgress).toBe(archive.byteLength));
-    expect((await piece(ALICE, id(1), 0, 51, bytes(1))).status).toBe(413);
-    goOn();
+    try {
+      await vi.waitFor(async () => expect((await usage(ALICE)).inProgress).toBe(archive.byteLength));
+      expect((await piece(ALICE, id(1), 0, 51, bytes(1))).status).toBe(413);
+    } finally {
+      // Let go even when the test fails: a download held forever holds the tests after it.
+      goOn();
+    }
 
     const answer = await started;
     expect(answer.status).toBe(202);
