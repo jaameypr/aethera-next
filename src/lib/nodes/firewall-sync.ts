@@ -32,7 +32,9 @@ export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 #   firewall-sync --data <dir> --show                       print the status
 #   firewall-sync --data <dir> --ports                      print the list as
 #                                                           last applied
-#   firewall-sync --data <dir> --jump                       put the jump first
+#   firewall-sync --data <dir> --jump [--boot]              put the jump first
+#                                                           (--boot: before
+#                                                           Docker starts)
 #   firewall-sync --data <dir> --check                      whether Docker's
 #                                                           traffic passes it
 #
@@ -467,16 +469,23 @@ def declarations():
     return found
 
 
-def ensure_jump():
+def ensure_jump(boot=False):
     """Puts the jump from DOCKER-USER to the block's chain first, unless it is
     there, in iptables and ip6tables wherever ufw loaded that chain. Makes
-    DOCKER-USER where Docker has not yet: at boot, before Docker starts.
-    What failed, one text per tool."""
+    DOCKER-USER in iptables where Docker has not yet. In ip6tables only at
+    boot, before Docker starts (boot), where Docker, if it keeps IPv6 rules,
+    takes that one for its own as it starts, and its containers start behind
+    the jump; off takes it away again, empty, where ip6tables had none before
+    --firewall. Else only into the one Docker made: a Docker without IPv6
+    rules makes none. What failed, one text per tool."""
     failed = []
     for tool in TOOLS:
         if run([tool, "-S", "aethera-forward"])[0] != 0:
             continue
-        run([tool, "-N", "DOCKER-USER"])
+        if tool == "iptables" or boot:
+            run([tool, "-N", "DOCKER-USER"])
+        elif run([tool, "-S", "DOCKER-USER"])[0] != 0:
+            continue
         if run([tool, "-C", "DOCKER-USER", "-j", "aethera-forward"])[0] == 0:
             continue
         code, out, err = run([tool, "-I", "DOCKER-USER", "1", "-j", "aethera-forward"])
@@ -505,8 +514,8 @@ def bypasses():
     return found + declarations()
 
 
-def jump():
-    failed = ensure_jump()
+def jump(boot):
+    failed = ensure_jump(boot)
     if failed:
         raise Refused("; ".join(failed))
 
@@ -775,9 +784,12 @@ def main(argv):
     what.add_argument("--jump", action="store_true", help="put the jump to the block first in DOCKER-USER; nothing is applied")
     what.add_argument("--check", action="store_true", help="whether Docker's published ports pass through the block")
     parser.add_argument("--reason", help="with --remove: why, for the status")
+    parser.add_argument("--boot", action="store_true", help="with --jump: at boot, before Docker starts; DOCKER-USER is made in ip6tables too")
     args = parser.parse_args(argv)
     if args.reason is not None and not args.remove:
         parser.error("--reason goes with --remove only")
+    if args.boot and not args.jump:
+        parser.error("--boot goes with --jump only")
     if not os.path.isabs(args.data):
         parser.error("--data takes an absolute path")
     sys.stdout.reconfigure(errors="replace")
@@ -796,7 +808,7 @@ def main(argv):
                 if args.remove:
                     remove(args.data, args.reason)
                 elif args.jump:
-                    jump()
+                    jump(args.boot)
                 else:
                     apply_settled(args.data)
     except Refused as refused:

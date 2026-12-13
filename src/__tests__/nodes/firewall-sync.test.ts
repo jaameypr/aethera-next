@@ -680,13 +680,13 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(dockerUser("ip6tables")).toBe("");
   });
 
-  it("--jump, as at boot before Docker: makes DOCKER-USER where it is missing and puts the jump first where the block's chain is", () => {
+  it("--jump --boot, as at boot before Docker: makes DOCKER-USER where it is missing and puts the jump first where the block's chain is", () => {
     // No DOCKER-USER yet; ufw loaded no IPv6 block.
     rmSync(path.join(dir, "iptables.user"));
     rmSync(path.join(dir, "ip6tables.user"));
     rmSync(path.join(dir, "ip6tables.chain"));
 
-    expect(sync(["--jump"])).toMatchObject({ code: 0, err: "" });
+    expect(sync(["--jump", "--boot"])).toMatchObject({ code: 0, err: "" });
     expect(dockerUser("iptables")).toBe(JUMP);
     expect(dockerUser("ip6tables")).toBeNull();
     // It applies nothing.
@@ -695,19 +695,46 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(rules()).toBe(SAMPLE);
     expect(existsSync(statusPath())).toBe(false);
 
-    // Again: once. Docker's own DOCKER-USER, made meanwhile, gets it too.
+    // ufw loaded the IPv6 block too: ip6tables gets DOCKER-USER and the jump,
+    // as Docker would get its own when it starts.
     writeFileSync(path.join(dir, "ip6tables.chain"), "");
+    expect(sync(["--jump", "--boot"]).code).toBe(0);
+    expect(dockerUser("iptables")).toBe(JUMP);
+    expect(dockerUser("ip6tables")).toBe(JUMP);
+
+    // Again: once. Docker's own DOCKER-USER, made meanwhile, gets it too.
     writeFileSync(path.join(dir, "ip6tables.user"), "-A DOCKER-USER -j RETURN\n");
-    expect(sync(["--jump"]).code).toBe(0);
+    expect(sync(["--jump", "--boot"]).code).toBe(0);
     expect(dockerUser("iptables")).toBe(JUMP);
     expect(dockerUser("ip6tables")).toBe(`${JUMP}-A DOCKER-USER -j RETURN\n`);
 
     rmSync(path.join(dir, "iptables.user"));
-    const failed = sync(["--jump"], { STUB_JUMP_FAIL: "1" });
+    const failed = sync(["--jump", "--boot"], { STUB_JUMP_FAIL: "1" });
     expect(failed.code).toBe(1);
     expect(failed.err.trim()).toBe(
       "iptables: the jump to aethera-forward could not be put first in DOCKER-USER (iptables: Couldn't load target aethera-forward)",
     );
+    // --boot goes with --jump only.
+    expect(sync(["--boot"])).toMatchObject({ code: 2, err: expect.stringContaining("--boot goes with --jump only") });
+  });
+
+  it("makes no DOCKER-USER in ip6tables but at boot: an apply and --jump put the jump in ip6tables only where Docker made the chain", () => {
+    // Docker keeps no IPv6 rules: no DOCKER-USER in ip6tables.
+    rmSync(path.join(dir, "ip6tables.user"));
+    rmSync(path.join(dir, "ip6tables.docker"));
+
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+    expect(sync(["--jump"])).toMatchObject({ code: 0, err: "" });
+    expect(dockerUser("iptables")).toBe(JUMP);
+    expect(dockerUser("ip6tables")).toBeNull();
+    expect(stubFile("iptables.log")).not.toMatch(/^ip6tables -[NI] /m);
+    // That passes: Docker's IPv6 traffic, which there is none of, is not looked at.
+    expect(sync(["--check"])).toEqual({ code: 0, out: "", err: "" });
+
+    // Docker made it meanwhile: an apply puts the jump there.
+    writeFileSync(path.join(dir, "ip6tables.user"), "");
+    expect(sync().code).toBe(0);
+    expect(dockerUser("ip6tables")).toBe(JUMP);
   });
 
   const NOT_FIRST = (tool: string) => `${tool}: DOCKER-USER does not begin with the jump to aethera-forward`;

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { FIREWALL_SYNC } from "@/lib/nodes/firewall-sync";
@@ -383,7 +384,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     // Once each: the sync before ufw was on put none, with nothing to jump to.
     expect(calls.match(/^ip6?tables -I .*$/gm)).toHaveLength(2);
 
-    expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=yes\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\n");
+    expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=yes\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_docker_user=yes\n");
     const state = readFileSync(sys(FILES.state), "utf-8");
     expect(state).toMatch(
       new RegExp(`^data_dir=${dataDir()}\npanel_url=https://panel\\.example\\.com\nssh_ports=22\nssh_rules_added=22\nenabled_at=[0-9]+\n$`),
@@ -460,7 +461,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "",
       "[Service]",
       "Type=oneshot",
-      `ExecStart=${sys(FILES.sync)} --data ${dataDir()} --jump`,
+      `ExecStart=${sys(FILES.sync)} --data ${dataDir()} --jump --boot`,
       "",
       "[Install]",
       "WantedBy=multi-user.target",
@@ -562,7 +563,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     const { status, out, calls } = run(["--firewall"], node());
     expect(status, out).toBe(0);
     expect(out).toContain("[aethera] ufw was on already: its rules stay. Incoming connections are now denied unless a rule allows them.\n");
-    expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=yes\ndefault_incoming=allow\nufw_installed=no\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\n");
+    expect(readFileSync(sys(FILES.before), "utf-8")).toBe("ufw_active=yes\ndefault_incoming=allow\nufw_installed=no\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_docker_user=yes\n");
     inOrder(calls, ["ufw allow 22/tcp", "systemd-run", "ufw default deny incoming"]);
     // Its own reload comes after the rollback is armed and incoming is denied.
     expect(calls.lastIndexOf("\nufw reload\n")).toBeGreaterThan(calls.indexOf("\nufw default deny incoming\n"));
@@ -653,7 +654,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     ready();
     expect(run(["--firewall"], { ...node(), STUB_SSH_PORTS: "22 2222" }).status).toBe(0);
     const snapshot = readFileSync(sys(FILES.before), "utf-8");
-    expect(snapshot).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=no\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\n");
+    expect(snapshot).toBe("ufw_active=no\ndefault_incoming=deny\nufw_installed=no\niptables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_policies=INPUT:ACCEPT FORWARD:DROP OUTPUT:ACCEPT\nip6tables_docker_user=yes\n");
     rmSync(path.join(fw.dir, "armed"));
 
     // ufw is on now, by the first run: the snapshot still says it was off.
@@ -778,6 +779,45 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     const v4 = run(["--firewall"], node());
     expect(v4.status, v4.out).toBe(0);
     expect(readFileSync(sys("/etc/default/ufw"), "utf-8")).toBe(NO);
+  });
+
+  it("makes no DOCKER-USER in ip6tables where Docker keeps no IPv6 rules, but at boot before Docker; off takes that one away again", () => {
+    // Docker's ip6tables is off: no DOCKER chain there, and no DOCKER-USER.
+    const noV6 = { ...node(), STUB_ip6tables_NO_DOCKER: "1" };
+    /** The environment of a run's stubs, as the kit gives it. */
+    const env = { PATH: fw.bin, STUB_DIR: fw.dir, ...noV6 } as unknown as NodeJS.ProcessEnv;
+    /** Whether ip6tables has a DOCKER-USER chain, as the stub keeps it. */
+    const chain6 = () => spawnSync(path.join(fw.bin, "ip6tables"), ["-S", "DOCKER-USER"], { env }).status === 0;
+    ready();
+    const on = run(["--firewall"], noV6);
+    expect(on.status, on.out).toBe(0);
+    const off = firewallCommand(["off"], noV6);
+    expect(off.status, off.out).toBe(0);
+    expect(chain6()).toBe(false);
+    expect(on.calls).not.toMatch(/^ip6tables -[NI] /m);
+    expect(off.calls).not.toMatch(/^ip6tables -X DOCKER-USER/m);
+
+    // At boot the early unit makes it, before Docker would: where Docker keeps
+    // IPv6 rules, the jump is first before its containers start. off takes it
+    // away again, empty, where ip6tables had none before --firewall.
+    ready();
+    expect(run(["--firewall"], noV6).status).toBe(0);
+    expect(value(FILES.before, "ip6tables_docker_user")).toBe("no");
+    const boot = spawnSync(sys(FILES.sync), ["--data", dataDir(), "--jump", "--boot"], { env, encoding: "utf-8" });
+    expect(boot.status, boot.stderr).toBe(0);
+    expect(chain6()).toBe(true);
+    const offAgain = firewallCommand(["off"], noV6);
+    expect(offAgain.status, offAgain.out).toBe(0);
+    inOrder(offAgain.calls, ["ip6tables -D DOCKER-USER -j aethera-forward", "ip6tables -X DOCKER-USER"]);
+    expect(chain6()).toBe(false);
+
+    // Docker's own, there before --firewall: off leaves it.
+    ready();
+    expect(run(["--firewall"], node()).status).toBe(0);
+    expect(value(FILES.before, "ip6tables_docker_user")).toBe("yes");
+    const kept = firewallCommand(["off"]);
+    expect(kept.status, kept.out).toBe(0);
+    expect(kept.calls).not.toMatch(/^ip6tables -X DOCKER-USER/m);
   });
 
   it("leaves ufw's IPV6 as it is where both of ufw's readers say yes, and where the kernel has no IPv6", () => {

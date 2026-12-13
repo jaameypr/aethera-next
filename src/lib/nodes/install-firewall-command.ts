@@ -405,6 +405,13 @@ off() {
     "$tool" -F aethera-forward >/dev/null 2>&1 || true
     "$tool" -X aethera-forward >/dev/null 2>&1 || true
   done
+  # Where ip6tables had no DOCKER-USER before --firewall, the one the early
+  # unit made at boot goes too while it is empty: one that Docker took for
+  # its own, which a rule of FORWARD jumps to, -X leaves.
+  if [ "$(value ip6tables_docker_user before)" = no ] && command -v ip6tables >/dev/null 2>&1 &&
+    [ "$(ip6tables -S DOCKER-USER 2>/dev/null)" = "-N DOCKER-USER" ]; then
+    ip6tables -X DOCKER-USER >/dev/null 2>&1 || true
+  fi
 
   # Not after a disable that failed: off, run again, turns ufw off with it.
   if [ "$installed" = yes ] && [ -n "$disabled" ]; then

@@ -537,8 +537,12 @@ firewall_on() {
       REJECT) fw_incoming=reject ;;
       *) fw_incoming=deny ;;
     esac
+    # Whether ip6tables has a DOCKER-USER, Docker's: where not, the one the
+    # early unit makes at boot is the firewall's, and off takes it away.
+    fw_user6=no
+    if command -v ip6tables >/dev/null 2>&1 && ip6tables -S DOCKER-USER >/dev/null 2>&1; then fw_user6=yes; fi
     printf '%s\\n' "ufw_active=$fw_active" "default_incoming=$fw_incoming" "ufw_installed=$fw_installed" \\
-      "iptables_policies=$(fw_policies iptables)" "ip6tables_policies=$(fw_policies ip6tables)" |
+      "iptables_policies=$(fw_policies iptables)" "ip6tables_policies=$(fw_policies ip6tables)" "ip6tables_docker_user=$fw_user6" |
       fw_put "$FW_STATE_DIR/before" 0600 || firewall_unnote "$fw_failed"
   fi
 
@@ -583,7 +587,8 @@ ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR
 WantedBy=multi-user.target
 AETHERA_FIREWALL_UNIT
   # At boot, the jump to the block, which ufw loaded, before Docker starts
-  # the containers: none is reached from outside unfiltered.
+  # the containers: none is reached from outside unfiltered. In ip6tables
+  # too, in a DOCKER-USER it makes there as Docker would.
   fw_put "$UNIT_DIR/aethera-firewall-early.service" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
 [Unit]
 Description=Aethera firewall: in Docker's path before Docker starts
@@ -592,7 +597,7 @@ Before=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR --jump
+ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR --jump --boot
 
 [Install]
 WantedBy=multi-user.target
