@@ -38,7 +38,8 @@ SSH_PORTS_MAX=${FIREWALL_SSH_PORTS_MAX}
 # What --firewall needs of the machine, asked without Docker. SSH_PORTS gets
 # the ports SSH listens on, which stay open: those of sshd -T's port lines,
 # and the port of each of its listenaddress lines (a ListenAddress with a
-# port of its own listens on that port only).
+# port of its own listens on that port only), as [IPv6]:port or IPv4:port:
+# a bare IPv6 address ends in a group, which is no port.
 firewall_check_machine() {
   systemctl show -p Version --value >/dev/null 2>&1 || fail "--firewall needs systemd."
   command -v apt-get >/dev/null 2>&1 || fail "--firewall needs a system with apt (Debian, Ubuntu)."
@@ -76,7 +77,8 @@ firewall_check_machine() {
   SSH_PORTS=
   fw_count=0
   for fw_port in $(printf '%s\\n' "$fw_config" | sed -n -e 's/^port \\([1-9][0-9]\\{0,4\\}\\)$/\\1/p' \\
-    -e 's/^listenaddress [^ ]*:\\([1-9][0-9]\\{0,4\\}\\)\\( .*\\)\\{0,1\\}$/\\1/p'); do
+    -e 's/^listenaddress \\[[^] ]*]:\\([1-9][0-9]\\{0,4\\}\\)\\( .*\\)\\{0,1\\}$/\\1/p' \\
+    -e 's/^listenaddress [0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}:\\([1-9][0-9]\\{0,4\\}\\)\\( .*\\)\\{0,1\\}$/\\1/p'); do
     [ "$fw_port" -le 65535 ] || continue
     case " $SSH_PORTS " in
       *" $fw_port "*) continue ;;

@@ -231,11 +231,14 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
   it("allows the port of each ListenAddress too, each port once", () => {
     ready();
     // sshd -T prints each ListenAddress with its port: Port 22 does not apply
-    // to ListenAddress 0.0.0.0:2222, which listens on 2222 alone.
+    // to ListenAddress 0.0.0.0:2222, which listens on 2222 alone. Only
+    // [IPv6]:port and IPv4:port name a port: a bare IPv6 address ends in a
+    // group, not a port.
     const { status, out, calls } = run(["--firewall"], {
       ...node(),
       STUB_SSH_PORTS: "22",
-      STUB_SSH_LISTEN: "0.0.0.0:2222\n[::1]:2200 rdomain blue\n[::]:22\n[fe80::1%eth0]:0\n10.0.0.5:65536",
+      STUB_SSH_LISTEN:
+        "0.0.0.0:2222\n[::1]:2200 rdomain blue\n[::]:22\n[fe80::1%eth0]:0\n10.0.0.5:65536\nfe80::1\n2001:db8::2223\nssh.example:2224\n10.0.0:2225",
     });
     expect(status, out).toBe(0);
     expect(out).toContain("SSH listens on port(s) 22 2222 2200: they stay open.");
