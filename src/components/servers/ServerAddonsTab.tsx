@@ -248,6 +248,9 @@ function AddonSection({
                         disabled={isPending}
                         onClick={() => handleToggle(item.filename, !item.enabled)}
                         title={item.enabled ? t("servers.addons.disableTitle") : t("servers.addons.enableTitle")}
+                        aria-label={t(item.enabled ? "servers.addons.disableLabel" : "servers.addons.enableLabel", {
+                          name: item.filename,
+                        })}
                       >
                         {item.enabled ? (
                           <ToggleRight className="h-4 w-4 text-brand transition-transform active:scale-90" />
@@ -261,6 +264,8 @@ function AddonSection({
                       size="icon"
                       disabled={isPending}
                       onClick={() => handleDelete(item.filename)}
+                      title={t("servers.addons.removeTitle")}
+                      aria-label={t("servers.addons.removeLabel", { name: item.filename })}
                     >
                       <Trash2 className="h-4 w-4 text-muted-foreground transition-colors hover:text-destructive" />
                     </Button>

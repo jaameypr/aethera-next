@@ -79,7 +79,7 @@ describe("the Connection section of a routed server", () => {
 
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "30005" } });
     expect(
-      screen.getByText("From the next start, players connect to 203.0.113.5:30005. survival.node1.mc.example.com stops working then."),
+      screen.getByText("From the next start, players connect to 203.0.113.5:30005, and survival.node1.mc.example.com stops working."),
     ).toBeTruthy();
     expect(screen.getByText("Port 25565 belongs to the router on this host.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Switch to own port" }));
@@ -206,7 +206,7 @@ describe("the Connection section of a server on its own port", () => {
 
     expect(screen.getByText("Connection")).toBeTruthy();
     expect(
-      screen.getByText("From the next start, players connect to survival.node1.mc.example.com. 203.0.113.5:30001 stops working then."),
+      screen.getByText("From the next start, players connect to survival.node1.mc.example.com, and 203.0.113.5:30001 stops working."),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Switch to “by name”" }));
 
@@ -228,6 +228,57 @@ describe("the Connection section of a server on its own port", () => {
 
     expect(screen.getByText("Stop the server to switch.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Switch to “by name”" })).toBeNull();
+  });
+});
+
+describe("the name check while typing", () => {
+  it("asks for the server's own host, as someone who may change this server's settings", async () => {
+    renderSection({ ...ROUTED, status: "running" });
+
+    fireEvent.change(screen.getByLabelText("Name in the address"), { target: { value: "lobby" } });
+
+    await waitFor(() => expect(actions.checkRouteNameAction).toHaveBeenCalled(), { timeout: 2000 });
+    // The server, not a host: the panel takes the host from the server and checks the user's right to its settings.
+    expect(actions.checkRouteNameAction).toHaveBeenLastCalledWith({ projectKey: "proj", name: "lobby", serverId: "s1" });
+  });
+
+  it("says a taken name before the save", async () => {
+    actions.checkRouteNameAction.mockResolvedValue(false);
+    renderSection({ ...ROUTED, status: "running" });
+
+    fireEvent.change(screen.getByLabelText("Name in the address"), { target: { value: "lobby" } });
+
+    await screen.findByText("This name is taken on this host.", undefined, { timeout: 2000 });
+  });
+});
+
+describe("the old address of a server on a host without an address", () => {
+  const LOCAL: ConnectionHost = { id: "local", name: "", address: null, playersDomain: "mc.example.com", routing: "on" };
+
+  it("names this machine, not an empty host, when an own-port server switches to a name", () => {
+    renderSection(OWN_PORT, LOCAL);
+
+    expect(
+      screen.getByText("From the next start, players connect to survival.mc.example.com, and port 30001 on this machine stops working."),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain(" :30001");
+  });
+
+  it("names this machine for the own port a routed server switches to", () => {
+    renderSection(ROUTED, LOCAL);
+
+    fireEvent.change(screen.getByLabelText("Port"), { target: { value: "30005" } });
+    expect(
+      screen.getByText("From the next start, players connect to port 30005 on this machine, and survival.mc.example.com stops working."),
+    ).toBeTruthy();
+  });
+
+  it("names the node when the node has no address", () => {
+    renderSection(OWN_PORT, { ...HOST, address: null });
+
+    expect(
+      screen.getByText("From the next start, players connect to survival.node1.mc.example.com, and port 30001 on Node 1 stops working."),
+    ).toBeTruthy();
   });
 });
 

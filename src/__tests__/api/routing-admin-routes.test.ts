@@ -136,6 +136,7 @@ describe("the routing routes", () => {
     const admin = await import("@/app/api/admin/routing/route");
     const adminRestart = await import("@/app/api/admin/routing/restart/route");
     const dns = await import("@/app/api/admin/routing/dns-check/route");
+    const preview = await import("@/app/api/admin/routing/preview/route");
     const p = { id: nodeId };
     const cases = [
       () => call(router.GET, `/api/nodes/${nodeId}/router`, "GET", NOT_MANAGE, undefined, p),
@@ -144,6 +145,8 @@ describe("the routing routes", () => {
       () => call(admin.PATCH, "/api/admin/routing", "PATCH", NOT_MANAGE, { playersDomain: "mc.example.com" }),
       () => call(adminRestart.POST, "/api/admin/routing/restart", "POST", NOT_MANAGE),
       () => call(dns.POST, "/api/admin/routing/dns-check", "POST", NOT_MANAGE, { domain: "mc.example.com", address: "1.2.3.4" }),
+      () => call(preview.POST, "/api/admin/routing/preview", "POST", NOT_MANAGE, { host: nodeId, playersDomain: "mc.example.com" }),
+      () => call(preview.POST, "/api/admin/routing/preview", "POST", NOT_MANAGE, { host: "local", playersDomain: "mc.example.com" }),
     ];
     for (const run of cases) expect((await run()).status).toBe(403);
     expect(await SystemSettingsModel.countDocuments()).toBe(0);
@@ -231,5 +234,67 @@ describe("the routing routes", () => {
       expect(refused.status).toBe(400);
     }
     expect(checkDns).toHaveBeenCalledTimes(3);
+  });
+
+  it("POST /api/admin/routing/preview says how many servers a domain change gives a new address, and saves nothing", async () => {
+    const { POST } = await import("@/app/api/admin/routing/preview/route");
+    await NodeModel.updateOne({ _id: nodeId }, { playersDomain: "n1.example.com" });
+    await ServerModel.create({
+      name: "a",
+      projectKey: "proj",
+      identifier: "a",
+      runtime: "minecraft",
+      image: "x",
+      tag: "latest",
+      port: 25001,
+      memory: 1024,
+      host: nodeId,
+      route: { name: "a" },
+      routeKey: `${nodeId}:a`,
+    });
+    const ask = (body: unknown) => call(POST, "/api/admin/routing/preview", "POST", MANAGE, body);
+
+    const changed = await ask({ host: nodeId, playersDomain: "N2.example.com" });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toEqual({ domain: "n2.example.com", changedAddresses: 1 });
+    // Only asked: the node keeps its domain, and nothing is sent to it.
+    expect((await NodeModel.findById(nodeId).lean())?.playersDomain).toBe("n1.example.com");
+    expect(nodeHost.routing.applied).toHaveLength(0);
+
+    // The same domain changes no address.
+    expect(await (await ask({ host: nodeId, playersDomain: "n1.example.com" })).json()).toEqual({
+      domain: "n1.example.com",
+      changedAddresses: 0,
+    });
+
+    // What the save refuses, the preview refuses alike.
+    const clearing = await ask({ host: nodeId, playersDomain: "" });
+    expect(clearing.status).toBe(409);
+    expect(await clearing.json()).toMatchObject({ code: "ROUTED_SERVERS", count: 1 });
+    const bad = await ask({ host: nodeId, playersDomain: "nonsense" });
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ code: "DOMAIN_INVALID" });
+    await SystemSettingsModel.updateOne({ key: "system" }, { playersDomain: "mc.example.com" }, { upsert: true });
+    const taken = await ask({ host: nodeId, playersDomain: "a.mc.example.com" });
+    expect(taken.status).toBe(409);
+    expect(await taken.json()).toMatchObject({ code: "DOMAIN_TAKEN" });
+
+    // A host that is neither this machine nor a live node.
+    expect((await ask({ host: new mongoose.Types.ObjectId().toString(), playersDomain: "x.example.com" })).status).toBe(404);
+    expect((await ask({ host: "not-a-host", playersDomain: "x.example.com" })).status).toBe(404);
+    expect((await ask({ playersDomain: "x.example.com" })).status).toBe(400);
+  });
+
+  it("POST /api/admin/routing/preview answers for this machine too", async () => {
+    const { POST } = await import("@/app/api/admin/routing/preview/route");
+    const res = await call(POST, "/api/admin/routing/preview", "POST", MANAGE, { host: "local", playersDomain: "mc.example.com" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ domain: "mc.example.com", changedAddresses: 0 });
+    expect(await SystemSettingsModel.countDocuments({ playersDomain: { $type: "string" } })).toBe(0);
+
+    process.env.AETHERA_LOCAL_HOST = "off";
+    const off = await call(POST, "/api/admin/routing/preview", "POST", MANAGE, { host: "local", playersDomain: "mc.example.com" });
+    expect(off.status).toBe(409);
+    expect(await off.json()).toMatchObject({ code: "LOCAL_HOST_OFF" });
   });
 });

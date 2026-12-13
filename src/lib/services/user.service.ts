@@ -10,14 +10,23 @@ import {
 import { sendPasswordResetMail } from "./smtp-module.service";
 import type { PermissionEntry } from "@/lib/api/types";
 
-export async function listAllUsers(): Promise<IUser[]> {
+/**
+ * A user as the service hands it out: to the users page, its actions and the
+ * user API, and so to a browser. The password hash stays in the database;
+ * only the login and the password changes read it.
+ */
+export type PublicUser = Omit<IUser, "passwordHash">;
+
+const NO_HASH = "-passwordHash";
+
+export async function listAllUsers(): Promise<PublicUser[]> {
   await connectDB();
-  return UserModel.find().sort({ createdAt: -1 }).lean<IUser[]>();
+  return UserModel.find().select(NO_HASH).sort({ createdAt: -1 }).lean<PublicUser[]>();
 }
 
-export async function getUserById(id: string): Promise<IUser | null> {
+export async function getUserById(id: string): Promise<PublicUser | null> {
   await connectDB();
-  return UserModel.findById(id).lean<IUser>();
+  return UserModel.findById(id).select(NO_HASH).lean<PublicUser>();
 }
 
 export async function getByUsernameOrEmail(
@@ -37,7 +46,7 @@ export async function createUser(data: {
   enabled?: boolean;
   roles?: string[];
   permissions?: PermissionEntry[];
-}): Promise<{ user: IUser; tempPassword?: string; emailSent?: boolean }> {
+}): Promise<{ user: PublicUser; tempPassword?: string; emailSent?: boolean }> {
   await connectDB();
 
   let passwordHash: string;
@@ -74,8 +83,9 @@ export async function createUser(data: {
     permissions: data.permissions || [],
   });
 
-  const userObj = user.toObject() as IUser;
-  return { user: userObj, tempPassword, emailSent };
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { passwordHash: _hash, ...userObj } = user.toObject() as IUser;
+  return { user: userObj as PublicUser, tempPassword, emailSent };
 }
 
 export async function updateUser(
@@ -87,7 +97,7 @@ export async function updateUser(
     roles?: string[];
     permissions?: PermissionEntry[];
   },
-): Promise<IUser | null> {
+): Promise<PublicUser | null> {
   await connectDB();
   const update: Record<string, unknown> = {};
   if (patch.username !== undefined) update.username = patch.username.toLowerCase();
@@ -96,7 +106,7 @@ export async function updateUser(
   if (patch.roles !== undefined) update.roles = patch.roles;
   if (patch.permissions !== undefined) update.permissions = patch.permissions;
 
-  return UserModel.findByIdAndUpdate(id, update, { returnDocument: "after" }).lean<IUser>();
+  return UserModel.findByIdAndUpdate(id, update, { returnDocument: "after" }).select(NO_HASH).lean<PublicUser>();
 }
 
 export async function setEnabled(
