@@ -281,16 +281,19 @@ export function systemdImage(base: string): string {
 }
 
 /**
- * A plain machine without Docker: Debian or Ubuntu, curl and sudo, trusting
- * the harness CA. With `systemd` it boots systemd as its first process (and
- * is privileged), so Docker can be installed and started on it as on a VM.
+ * A plain machine without Docker: Debian or Ubuntu, curl and sudo (and any
+ * `packages`), trusting the harness CA. With `systemd` it boots systemd as its
+ * first process (and is privileged), so Docker can be installed and started on
+ * it as on a VM.
  */
 export function machine(
   name: string,
   image: string,
   ip: string,
-  options: { systemd?: boolean; dockerVolume?: string } = {},
+  options: { systemd?: boolean; dockerVolume?: string; packages?: string[] } = {},
 ): void {
+  const packages = options.packages ?? [];
+  if (!packages.every((p) => /^[a-z0-9][a-z0-9.+-]*$/.test(p))) throw new Error(`Not a package name: ${packages.join(" ")}`);
   if (!name.startsWith("nodes-test-")) throw new Error(`A harness machine is named nodes-test-*: ${name}`);
   removeMachine(name, options.dockerVolume);
   const boot = options.systemd
@@ -314,7 +317,7 @@ export function machine(
   must(
     exec(
       name,
-      "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq curl ca-certificates sudo >/dev/null",
+      `export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq curl ca-certificates sudo ${packages.join(" ")} >/dev/null`,
       { timeoutMs: 600_000 },
     ),
     `${name}: apt-get`,
@@ -368,8 +371,17 @@ export function status(): Record<string, boolean> {
 
 /** Removes everything the harness made, its images too. Images it pulled stay (docker:dind, registry:2, debian, ubuntu). */
 export function down(log: (line: string) => void = console.log): void {
-  // The machines of a move of the panel (vm.ts) too.
-  for (const name of [NODE1.name, REGISTRY.name, "nodes-test-debian", "nodes-test-ubuntu", "nodes-test-vm-old", "nodes-test-vm-new"]) {
+  // The machines of a move of the panel (vm.ts) and of the firewall's test too.
+  for (const name of [
+    NODE1.name,
+    REGISTRY.name,
+    "nodes-test-debian",
+    "nodes-test-ubuntu",
+    "nodes-test-vm-old",
+    "nodes-test-vm-new",
+    "nodes-test-fw-debian",
+    "nodes-test-fw-ubuntu",
+  ]) {
     if (exists("container", name)) {
       log(`Removing ${name}`);
       docker(["rm", "-f", name]);
@@ -382,6 +394,10 @@ export function down(log: (line: string) => void = console.log): void {
     "nodes-test-ubuntu-docker-containerd",
     "nodes-test-vm-old-docker",
     "nodes-test-vm-new-docker",
+    "nodes-test-fw-debian-docker",
+    "nodes-test-fw-debian-docker-containerd",
+    "nodes-test-fw-ubuntu-docker",
+    "nodes-test-fw-ubuntu-docker-containerd",
   ]) {
     if (exists("volume", volume)) docker(["volume", "rm", volume]);
   }

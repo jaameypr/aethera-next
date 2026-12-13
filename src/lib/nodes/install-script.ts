@@ -4,21 +4,35 @@
  * command the panel shows once. POSIX sh, since it is piped into `sh`.
  */
 
+import { FIREWALL_SYNC } from "./firewall-sync";
+import { FIREWALL_COMMAND } from "./install-firewall-command";
+import { FIREWALL_FUNCTIONS } from "./install-firewall-sh";
+
 const SAFE = /^[A-Za-z0-9.:/@_-]+$/;
+
+/** A script as the body of a heredoc: the line that ends the heredoc follows its last line. */
+const heredoc = (text: string) => text.replace(/\n$/, "");
 
 export function installScript({ panelUrl, runnerImage }: { panelUrl: string; runnerImage: string }): string {
   // Both stand in single quotes as they are: nothing in them may end the quote.
   if (!SAFE.test(panelUrl) || !SAFE.test(runnerImage)) throw new Error("Not a value for the install script");
-  return TEMPLATE.replace("__PANEL_URL__", panelUrl).replace("__RUNNER_IMAGE__", runnerImage);
+  // The firewall's parts first, so that no value can stand in for their tokens.
+  return TEMPLATE.replace("__FIREWALL_FUNCTIONS__", () => FIREWALL_FUNCTIONS)
+    .replace("__FIREWALL_COMMAND__", () => heredoc(FIREWALL_COMMAND))
+    .replace("__FIREWALL_SYNC__", () => heredoc(FIREWALL_SYNC))
+    .replace("__PANEL_URL__", panelUrl)
+    .replace("__RUNNER_IMAGE__", runnerImage);
 }
 
 const TEMPLATE = `#!/bin/sh
 # Aethera node installer. Served by the panel; it holds no secret: the
 # install token comes from the command the panel shows once.
 #
-#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token>
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token> [--firewall]
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --update
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --uninstall [--purge]
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall-off
 #
 # Options:
 #   --token <token>     the install token (required)
@@ -40,19 +54,31 @@ const TEMPLATE = `#!/bin/sh
 #   --update            replace the runner with the panel's runner image; it keeps
 #                       its key, its settings and its networks, the servers keep
 #                       running (the panel does the same from Admin > Nodes)
-#   --uninstall         remove the runner, its key, the servers' containers, and
-#                       the hostname router with its networks (after the node was
-#                       removed in the panel); the servers' files and the backups
-#                       stay
+#   --uninstall         remove the runner, its key, the servers' containers, the
+#                       hostname router with its networks, and Aethera's firewall
+#                       (after the node was removed in the panel); the servers'
+#                       files and the backups stay
 #   --purge             with --uninstall: delete the data and the backup
 #                       directory too, with every server's files and backup
+#   --firewall          turn on Aethera's firewall (ufw; Debian and Ubuntu):
+#                       only SSH and the ports of Aethera's servers stay open,
+#                       and it follows them as servers come and go. With
+#                       --token after the runner is installed; alone on a node
+#                       installed before. Confirm it from a new SSH session
+#                       within 2 minutes (sudo aethera-firewall confirm), or it
+#                       turns itself off again
+#   --firewall-off      turn Aethera's firewall off: the machine's firewall is
+#                       as it was before --firewall
 #
 # It checks that this is Linux on amd64 or arm64, run as root, and not the
 # panel's own machine; installs Docker if it is missing (after asking);
 # creates the two directories; enrolls the runner with the token; and starts
 # the runner container: the Docker socket and the two directories mounted at
 # the same paths, no published port, restarted unless stopped.
-# It changes no firewall rule.
+# It changes no firewall rule unless --firewall is given. With it, it first
+# checks for systemd and apt, no firewalld, no default route through a Docker
+# bridge, an SSH server that names its ports, Docker's firewall on iptables
+# and no rule of the owner's in DOCKER-USER, and changes no rule if one fails.
 set -eu
 
 PANEL_URL='__PANEL_URL__'
@@ -73,6 +99,8 @@ ROUTING_SUBNET=
 MODE=install
 PURGE=
 INSTALL_OPTION=
+FIREWALL=
+SSH_PORTS=
 
 say() { printf '[aethera] %s\\n' "$*"; }
 fail() {
@@ -204,17 +232,20 @@ uninstall_runner() {
   if [ -z "$has_runner" ] && [ -z "$SERVERS" ] && ! docker volume inspect "$STATE_VOLUME" >/dev/null 2>&1; then
     [ -z "$PURGE" ] || fail "There is no runner on this machine to say which folders are its own: nothing is deleted."
     say "There is no runner on this machine."
+    firewall_uninstall ""
     return 0
   fi
   count=$(printf '%s' "$SERVERS" | wc -w | tr -d ' ')
+  with_firewall=
+  [ ! -f "$SBIN_DIR/aethera-firewall" ] || with_firewall=", Aethera's firewall"
   if [ -n "$PURGE" ]; then
     [ -n "$DATA" ] && [ -n "$BACKUP" ] ||
       fail "The runner does not say its data and backup directories: nothing is removed. Run --uninstall without --purge, and delete them by hand."
     check_dir "The data directory" "$DATA"
     check_dir "The backup directory" "$BACKUP"
-    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks, and DELETE $DATA and $BACKUP with every server's files and every backup in them?"
+    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks$with_firewall, and DELETE $DATA and $BACKUP with every server's files and every backup in them?"
   else
-    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks? The servers' files and the backups stay\${DATA:+ (in $DATA and $BACKUP)}."
+    question="Remove the runner, its key, the containers of $count servers and Aethera's hostname router with its networks$with_firewall? The servers' files and the backups stay\${DATA:+ (in $DATA and $BACKUP)}."
   fi
   set +e
   ask_yes "$question"
@@ -243,6 +274,7 @@ uninstall_runner() {
     $(docker network ls --filter label=aethera.type=router-net --format '{{.Name}}'); do
     docker network rm "$network" >/dev/null || fail "Could not remove the routing network $network"
   done
+  firewall_uninstall "$DATA"
   if docker volume inspect "$STATE_VOLUME" >/dev/null 2>&1; then
     docker volume rm "$STATE_VOLUME" >/dev/null || fail "Could not remove the runner's key: docker volume rm $STATE_VOLUME"
   fi
@@ -254,6 +286,8 @@ uninstall_runner() {
   fi
   say "The runner and its key are removed from this machine."
 }
+
+__FIREWALL_FUNCTIONS__
 
 # Everything runs from here, after the whole script was read: a download
 # that was cut short runs nothing.
@@ -268,8 +302,10 @@ while [ $# -gt 0 ]; do
     --server-hardening) SERVER_HARDENING=1; INSTALL_OPTION=$1; shift ;;
     --routing-subnet) need_value "$@"; ROUTING_SUBNET=$2; INSTALL_OPTION=$1; shift 2 ;;
     --yes | -y) ASSUME_YES=1; shift ;;
-    --update) [ "$MODE" = install ] || fail "Give one of --update and --uninstall"; MODE=update; shift ;;
-    --uninstall) [ "$MODE" = install ] || fail "Give one of --update and --uninstall"; MODE=uninstall; shift ;;
+    --update) [ "$MODE" = install ] || fail "Give one of --update, --uninstall and --firewall-off"; MODE=update; shift ;;
+    --uninstall) [ "$MODE" = install ] || fail "Give one of --update, --uninstall and --firewall-off"; MODE=uninstall; shift ;;
+    --firewall-off) [ "$MODE" = install ] || fail "Give one of --update, --uninstall and --firewall-off"; MODE=firewall-off; shift ;;
+    --firewall) FIREWALL=1; shift ;;
     --purge) PURGE=1; shift ;;
     *) fail "Unknown option: $1" ;;
   esac
@@ -285,11 +321,34 @@ esac
 [ "$(id -u)" = 0 ] || fail "Run this as root: ... | sudo sh -s -- --token <token>"
 
 [ -z "$PURGE" ] || [ "$MODE" = uninstall ] || fail "--purge goes with --uninstall only."
+# --firewall with an option of the install: install, then the firewall.
+# Alone: the firewall, on a node installed before.
+if [ -n "$FIREWALL" ]; then
+  [ "$MODE" = install ] || fail "--firewall goes with an install, or alone."
+  [ -n "$INSTALL_OPTION" ] || MODE=firewall
+fi
 if [ "$MODE" != install ]; then
   [ -z "$INSTALL_OPTION" ] || fail "$INSTALL_OPTION is for installing a runner, not with --$MODE."
+  # Turning the firewall off asks nothing of Docker: it works when Docker does not.
+  if [ "$MODE" = firewall-off ]; then
+    firewall_off
+    return 0
+  fi
   command -v docker >/dev/null 2>&1 || fail "Docker is not installed: there is no runner on this machine."
   docker info >/dev/null 2>&1 || fail "Docker does not answer. Is it running? (systemctl start docker)"
-  if [ "$MODE" = update ]; then update_runner; else uninstall_runner; fi
+  case "$MODE" in
+    update) update_runner ;;
+    uninstall) uninstall_runner ;;
+    firewall)
+      if panel_machine; then
+        fail "This machine runs the Aethera panel. The firewall is for nodes only."
+      fi
+      firewall_runner_data
+      firewall_check_machine
+      firewall_check_docker
+      firewall_on
+      ;;
+  esac
   return 0
 fi
 
@@ -325,6 +384,11 @@ if [ -n "$CA_CERT" ]; then
   check_path "The CA certificate" "$CA_CERT"
 fi
 
+# With --firewall, a machine it cannot go on is refused before Docker is installed.
+if [ -n "$FIREWALL" ]; then
+  firewall_check_machine
+fi
+
 # ── Docker ──────────────────────────────────────────────────────────────────
 
 
@@ -358,6 +422,9 @@ done
 
 if panel_machine; then
   fail "This machine runs the Aethera panel. A node is a machine of its own: run this command on that machine."
+fi
+if [ -n "$FIREWALL" ]; then
+  firewall_check_docker
 fi
 if docker ps -a --format '{{.Names}}' | grep -qx "$RUNNER_NAME" ||
   docker volume inspect "$STATE_VOLUME" >/dev/null 2>&1; then
@@ -426,6 +493,9 @@ say "The runner runs. The panel shows this node as online within a few seconds."
 say "Server files: $DATA_DIR   Backups: $BACKUP_DIR"
 if [ -n "$FINGERPRINT" ]; then
   say "This node's key has the fingerprint $FINGERPRINT. Admin > Nodes in the panel shows the same for this node."
+fi
+if [ -n "$FIREWALL" ]; then
+  firewall_on
 fi
 }
 
