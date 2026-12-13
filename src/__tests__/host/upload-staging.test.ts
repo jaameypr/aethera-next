@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -9,7 +9,7 @@ import {
   PIECE_UPLOAD_FOLDER,
   TooManyUploadsError,
 } from "@/host/local/upload-staging";
-import { UploadOffsetError } from "@/host/local/staging";
+import { tooLarge, UploadOffsetError } from "@/host/local/staging";
 import type { PieceUploadRecord, PieceUploads } from "@/host/types";
 
 // Uploads that arrive in pieces: one record and one file per upload, a cap on
@@ -191,9 +191,16 @@ describe("piece uploads", () => {
 
     // The whole declared size (100) is to come.
     free = 100 + margin - 1;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const refused = roomy.append(A, ID, 0, bytes(10), rec, limits);
-    await expect(refused).rejects.toMatchObject({ code: "REFUSED" });
-    await expect(refused).rejects.toThrow(/^Not enough free space for this upload: /);
+    // A refusal as any other of the host's, named for the page that says it.
+    await expect(refused).rejects.toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
+    // How much the panel's disk holds is not the user's to know: the numbers go to the log.
+    await expect(refused).rejects.toThrow(/^Not enough free space for this upload$/);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Not enough free space for this upload: 257 MiB needed \(with room to spare\), 256 MiB free/),
+    );
+    warn.mockRestore();
     expect(await readdir(dir)).toEqual([]);
     free = 100 + margin;
     expect(await roomy.append(A, ID, 0, bytes(10), rec, limits)).toBe(10);
@@ -212,6 +219,15 @@ describe("piece uploads", () => {
     expect((await roomy.get(A, ID))!.arrived).toBe(20);
     free = 80 + margin;
     expect(await roomy.append(A, ID, 20, bytes(10), rec, limits)).toBe(30);
+  });
+
+  it("names the most an upload may hold as a size, with the limit for the page", () => {
+    expect(tooLarge(150 * 1024 * 1024)).toMatchObject({
+      code: "TOO_LARGE",
+      message: "An upload may be at most 150 MiB",
+      limit: 150 * 1024 * 1024,
+    });
+    expect(tooLarge(20 * 1024 * 1024 * 1024).message).toBe("An upload may be at most 20 GiB");
   });
 
   it("refuses a piece beyond the declared size, and a declared size beyond max", async () => {

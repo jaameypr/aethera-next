@@ -23,6 +23,7 @@ import {
 import { HostError } from "../errors";
 import { uploadMaxBytes } from "../limits";
 import { isInsideDir, sanitizeBackupFilename } from "../paths";
+import { sizeText } from "../rules/sizes";
 import type { BackupComponent } from "../types";
 
 /**
@@ -402,12 +403,14 @@ export const ZIP_MAX_ENTRIES = 200_000;
  * A zip refused for what it holds: too many entries, too much unpacked, no
  * world. Its text is meant for the user; another try with the same zip ends
  * the same way. `code`, where there is one, names the refusal for the
- * browser, which says it in the user's language.
+ * browser, which says it in the user's language, and `limit` the bytes it
+ * names (ZIP_TOO_LARGE).
  */
 export class ZipRefused extends Error {
   constructor(
     message: string,
     readonly code?: string,
+    readonly limit?: number,
   ) {
     super(message);
   }
@@ -415,8 +418,16 @@ export class ZipRefused extends Error {
 
 export const ZIP_OVERLAP_TEXT = "The zip's entries overlap; it is refused";
 
-const tooManyEntries = () => new ZipRefused(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`);
-const unpacksTooMuch = (max: number) => new ZipRefused(`The zip unpacks to more than ${max} bytes`);
+const tooManyEntries = () => new ZipRefused(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`, "ZIP_ENTRIES");
+/** A zip whose entries unpack to more than the upload limit, `max`. */
+const unpacksTooMuch = (max: number) =>
+  new ZipRefused(`The zip unpacks to more than ${sizeText(max)}`, "ZIP_TOO_LARGE", max);
+/**
+ * A zip whose archive grows past the room its directory asked for: its
+ * entries hold more than their sizes say. The room is no limit a user knows,
+ * so it is not named.
+ */
+const sizesUntrue = () => new ZipRefused("The zip holds more than its directory says; it is refused", "ZIP_SIZE_MISMATCH");
 
 /** An entry whose mode, kept in the high bits of its attributes, says it is a link. */
 function isZipLink(entry: yauzl.Entry): boolean {
@@ -602,7 +613,7 @@ function writeTarGz(
       const counted = new Transform({
         transform(chunk: Buffer, _encoding, done) {
           written += chunk.length;
-          if (written > limit) done(new ZipRefused(`The zip converts to more than ${limit} bytes`));
+          if (written > limit) done(sizesUntrue());
           else done(null, chunk);
         },
       });

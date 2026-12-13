@@ -4,7 +4,7 @@ import { isHostError, JobInputError } from "@/host/errors";
 import { FILE_TREE_MAX_ENTRIES, receiveMargin, uploadMaxBytes } from "@/host/limits";
 import { restoreCopyLocation } from "@/host/paths";
 import type { BackupJobResult, BackupProgress, FileNode, OpenUploadLimits } from "@/host/types";
-import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
+import { badRequest, HttpError, notFound, publicError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
@@ -59,12 +59,14 @@ const HANDING_OVER = "Putting the file in place";
 
 /**
  * A refusal that another finish cannot mend: the staged file is removed. The
- * code, where there is one, lets the browser say it in the user's language.
+ * code, where there is one, lets the browser say it in the user's language,
+ * with the limit in bytes it names (ZIP_TOO_LARGE).
  */
 export class UploadRefused extends Error {
   constructor(
     message: string,
     readonly code?: string,
+    readonly limit?: number,
   ) {
     super(message);
     this.name = "UploadRefused";
@@ -91,6 +93,7 @@ const TOO_LARGE_CODE = "ADDON_TOO_LARGE";
 export const HAS_WORLD_TEXT = "The server already has a world; a world is only put into a server that has none";
 const HAS_WORLD = "SERVER_HAS_WORLD";
 export const WORLD_UNKNOWN_TEXT = "The server's folder holds too many entries to tell whether it has a world";
+const WORLD_UNKNOWN = "WORLD_UNKNOWN";
 /** The folders a server's world is in. */
 const WORLD_FOLDERS: readonly string[] = ["world", "world_nether", "world_the_end"];
 /** How much of a world's job its conversion is: the rest is the restore's start. */
@@ -98,6 +101,16 @@ const CONVERSION_PERCENT = 90;
 export const NO_ROOM_TEXT = "Not enough free space on the server's disk for this world";
 const NO_ROOM = "NO_ROOM";
 const ROOM_UNKNOWN_TEXT = "The free space on the server's disk could not be told; try again later";
+const ROOM_UNKNOWN = "ROOM_UNKNOWN";
+/** A server deleted while its upload waited: no finish mends that. */
+const serverGone = () => new UploadRefused("Server not found", "SERVER_NOT_FOUND");
+/** A file name an add-on may not have (the hosts refuse it as ADDON_NAME too). */
+const ADDON_NAME = "ADDON_NAME";
+
+/** The code of a refusal for an add-on of a kind the server's loader does not take. */
+function unfitCode(kind: AddonKind): string {
+  return kind === "mods" ? "MODS_UNSUPPORTED" : "PLUGINS_UNSUPPORTED";
+}
 
 /** Add-on hand-overs that hold a file whole in memory, at once: the panel's memory is small. */
 export const ADDON_HANDOVERS_AT_ONCE = 1;
@@ -273,7 +286,7 @@ function checkAddon(
   const kind = ADDON_KIND[purpose];
   if (!kind) return;
   const unfit = addonKindFits(server, kind);
-  if (unfit) throw badRequest(unfit);
+  if (unfit) throw new HttpError(400, unfit, unfitCode(kind));
   if (size > ADDON_MAX_BYTES) throw addonTooLarge();
   // Not after a hundred MB have been sent: a server that runs is told at the start.
   if (offset === 0 && server.status !== "stopped") throw new HttpError(400, NOT_STOPPED_TEXT, NOT_STOPPED);
@@ -320,7 +333,7 @@ async function checkWorldServer(server: IServer, refused: (text: string, code?: 
   assertHostReachable(server);
   const world = await hasWorld(server);
   if (world === true) throw refused(HAS_WORLD_TEXT, HAS_WORLD);
-  if (world === null) throw refused(WORLD_UNKNOWN_TEXT);
+  if (world === null) throw refused(WORLD_UNKNOWN_TEXT, WORLD_UNKNOWN);
 }
 
 /**
@@ -420,7 +433,7 @@ function targetOf(purpose: string, body: { path?: unknown; filename?: unknown })
   if (!kind) return { path: pathOf(body) };
   const { filename } = body;
   if (typeof filename !== "string" || filename.length < 1 || Buffer.byteLength(filename, "utf8") > FILENAME_MAX_BYTES) {
-    throw badRequest(`A file name of 1 to ${FILENAME_MAX_BYTES} bytes is required`);
+    throw new HttpError(400, `A file name of 1 to ${FILENAME_MAX_BYTES} bytes is required`, ADDON_NAME);
   }
   // The hosts' own rule: a node's refusal would come back as one a finish might mend.
   checkAddonUpload(kind, filename);
@@ -541,11 +554,14 @@ async function runHandOver(run: HandOverRun): Promise<void> {
     } catch (err) {
       const final = isFinal(err);
       if (final) await removeStaged(run);
-      // A refusal of the upload's own is said in its own words, with its code.
-      const refused = err instanceof UploadRefused || err instanceof UploadRefusedForNow ? err : null;
-      const text = refused ? refused.message : publicErrorMessage(err);
-      const code = refused?.code;
-      ending = { status: "error", message: text, error: text, result: { canRetry: !final, ...(code ? { code } : {}) } };
+      // A refusal of the upload's own is said in its own words, with its code;
+      // anything else as a route would answer it, with the code the page says it by.
+      const { text, code, limit } =
+        err instanceof UploadRefused || err instanceof UploadRefusedForNow
+          ? { text: err.message, code: err.code, limit: err instanceof UploadRefused ? err.limit : undefined }
+          : publicError(err);
+      const result = { canRetry: !final, ...(code ? { code } : {}), ...(limit !== undefined ? { limit } : {}) };
+      ending = { status: "error", message: text, error: text, result };
     }
   } finally {
     // Let go before the job says it has ended: a finish after that starts anew.
@@ -564,7 +580,7 @@ async function handOver(
 ): Promise<{ path: string } | { addon: AddonEntry } | { restoreJobId: string }> {
   await connectDB();
   const server = await ServerModel.findById(run.serverId);
-  if (!server) throw new UploadRefused("Server not found");
+  if (!server) throw serverGone();
   const { target } = run;
   if ("world" in target) return { restoreJobId: await handOverWorld(run, server, progress) };
   if ("path" in target) {
@@ -580,7 +596,7 @@ function checkAddonServer(server: IServer, kind: AddonKind): void {
   if (server.status !== "stopped") throw new UploadRefused(NOT_STOPPED_TEXT, NOT_STOPPED);
   // The loader may have changed since the pieces were sent.
   const unfit = addonKindFits(server, kind);
-  if (unfit) throw new UploadRefused(unfit);
+  if (unfit) throw new UploadRefused(unfit, unfitCode(kind));
 }
 
 /**
@@ -605,7 +621,7 @@ async function handOverAddon(
     await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: HANDING_OVER }).catch(() => {});
     // The wait may have changed the server: look again before reading the file.
     const now = await ServerModel.findById(run.serverId);
-    if (!now) throw new UploadRefused("Server not found");
+    if (!now) throw serverGone();
     checkAddonServer(now, target.kind);
     const data = await readStaged(run, sent);
     try {
@@ -634,7 +650,7 @@ const refusedForGood = (text: string, code?: string) => new UploadRefused(text, 
 async function checkRoomForWorld(server: IServer, unpacked: number, archive: number): Promise<void> {
   const capacity = await hostFor(server).system.capacity();
   const free = capacity.disk.data?.free;
-  if (typeof free !== "number" || !Number.isFinite(free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT);
+  if (typeof free !== "number" || !Number.isFinite(free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT, ROOM_UNKNOWN);
   const needed = isLocalHost(server) ? unpacked : unpacked + archive;
   if (free < needed + receiveMargin(needed)) throw new UploadRefused(NO_ROOM_TEXT, NO_ROOM);
 }
@@ -676,7 +692,7 @@ async function handOverWorld(run: HandOverRun, server: IServer, progress: JobPro
 
     // The conversion may have taken long: the server is looked at again.
     const now = await ServerModel.findById(run.serverId);
-    if (!now) throw new UploadRefused("Server not found");
+    if (!now) throw serverGone();
     await checkWorldServer(now, refusedForGood);
     // The restore unpacks the world on the server's host, which must have room for it.
     await checkRoomForWorld(now, result.unpacked, result.size);
@@ -689,7 +705,7 @@ async function handOverWorld(run: HandOverRun, server: IServer, progress: JobPro
   } catch (err) {
     await removeCopy();
     // The zip itself is at fault: another finish with it ends the same way.
-    if (err instanceof JobInputError) throw new UploadRefused(err.message, err.code);
+    if (err instanceof JobInputError) throw new UploadRefused(err.message, err.code, err.limit);
     throw err;
   }
 }
@@ -709,7 +725,7 @@ async function convertWorld(run: HandOverRun, location: string, progress: JobPro
     if (waited) {
       await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: HANDING_OVER }).catch(() => {});
       const now = await ServerModel.findById(run.serverId);
-      if (!now) throw new UploadRefused("Server not found");
+      if (!now) throw serverGone();
       await checkWorldServer(now, refusedForGood);
     }
     return await getLocalHost().backups.runJob(

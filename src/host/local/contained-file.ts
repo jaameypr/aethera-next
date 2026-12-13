@@ -50,6 +50,9 @@ import {
 
 /** The path is a link, leads through one, or does not end at a plain file. */
 export class NotAPlainFileError extends Error {
+  /** What it is, for a page that says it in its user's language. */
+  readonly reason = "NOT_A_PLAIN_FILE";
+
   constructor() {
     super("Not a plain file in the server's folder");
     this.name = "NotAPlainFileError";

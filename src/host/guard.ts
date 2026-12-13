@@ -1,5 +1,6 @@
 import { HostError } from "./errors";
 import { ADDON_MAX_BYTES, TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
+import { sizeText } from "./rules/sizes";
 import {
   assertFolderName,
   assertMoveId,
@@ -98,8 +99,9 @@ const STAGED_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-
 /** Not an archive yet: on its way in. */
 const NOT_YET_ARCHIVE = /(^upload-.*\.tmp$|^download-|\.part$)/i;
 
-function refuse(message: string): never {
-  throw new HostError("REFUSED", message);
+/** Refuses with `message`; `reason` names the refusal for a page that says it in its user's language. */
+function refuse(message: string, reason?: string): never {
+  throw new HostError("REFUSED", message, reason === undefined ? {} : { reason });
 }
 
 // ---------------------------------------------------------------------------
@@ -166,7 +168,7 @@ function capped(stream: unknown): ReadableStream<Uint8Array> {
       transform(chunk, controller) {
         seen += chunk.byteLength;
         if (seen > max) {
-          controller.error(new HostError("TOO_LARGE", `An upload holds at most ${max} bytes`));
+          controller.error(new HostError("TOO_LARGE", `An upload holds at most ${sizeText(max)}`, { limit: max }));
           return;
         }
         controller.enqueue(chunk);
@@ -441,8 +443,11 @@ function addonKind(value: unknown): AddonKind {
   return value as AddonKind;
 }
 
+/** What a file name an add-on may not have is refused as (ADDON_NAME). */
+const NOT_AN_ADDON_NAME = "Not the file name of an add-on";
+
 function addonFilename(value: unknown): string {
-  if (!isPlainName(value) || value.length > 255) refuse("Not the file name of an add-on");
+  if (!isPlainName(value) || value.length > 255) refuse(NOT_AN_ADDON_NAME, "ADDON_NAME");
   return value;
 }
 
@@ -453,7 +458,7 @@ function addonFilename(value: unknown): string {
  */
 export function checkAddonUpload(kind: unknown, filename: unknown): void {
   addonKind(kind);
-  if (addonFilename(filename).startsWith(".")) refuse("Not the file name of an add-on");
+  if (addonFilename(filename).startsWith(".")) refuse(NOT_AN_ADDON_NAME, "ADDON_NAME");
 }
 
 function query(value: unknown): TextFileQuery {
