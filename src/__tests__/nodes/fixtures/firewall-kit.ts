@@ -59,6 +59,8 @@ export const FILES = {
   pendingUnit: "/etc/systemd/system/aethera-firewall-pending.service",
   earlyUnit: "/etc/systemd/system/aethera-firewall-early.service",
 };
+/** The line of the installer's constant for the machine's process files, where --firewall looks for its SSH session. */
+const PROC_LINE = "\nPROC_DIR=/proc\n";
 /** There from --firewall until confirm, or the rollback, takes it away. */
 export const PENDING = "/var/lib/aethera/firewall/pending";
 /** What confirm and off take, one after the other. */
@@ -353,6 +355,7 @@ export function firewallKit() {
   let kit: string;
   let bin: string;
   let script: string;
+  let machineScript: string;
 
   const dataDir = () => path.join(dir, "srv", "run");
   const backupDir = () => path.join(dir, "srv", "backup");
@@ -438,7 +441,13 @@ export function firewallKit() {
       chmodSync(path.join(kit, name), 0o755);
     }
 
-    script = rewrite(installScript({ panelUrl: "https://panel.example.com", runnerImage: IMAGE }));
+    machineScript = rewrite(installScript({ panelUrl: "https://panel.example.com", runnerImage: IMAGE }));
+    // --firewall looks for the SSH session it runs in among the machine's
+    // processes. A run of the kit looks under its folder, where there are
+    // none: the tests pass whether or not they run in an SSH session.
+    // firewallCommandFrom's install looks at the machine's.
+    script = machineScript.replace(PROC_LINE, `\nPROC_DIR=${path.join(root, "proc")}\n`);
+    expect(script, PROC_LINE).not.toBe(machineScript);
     // A run must never reach the machine's own firewall, SSH or systemd.
     for (const p of SYSTEM_PATHS) expect(script.split(p).length, p).toBe(script.split(root + p).length);
   });
@@ -497,7 +506,8 @@ export function firewallKit() {
    * client's. `peer` is an address of this machine (OUTSIDE when not given;
    * "" for no connection), `port` SSH's first in the state when not given.
    * PATH lacks the names in `without`. With `install`, it runs the install
-   * script instead.
+   * script instead: true, looking for the SSH session it runs in among the
+   * machine's processes; "kit", looking where run() makes it look.
    * With `when`, the command waits until `when` was called with the
    * process's start in hundredths of a second since boot, as /proc has it.
    */
@@ -511,7 +521,7 @@ export function firewallKit() {
       when,
       without = [],
       install = false,
-    }: { env?: Record<string, string>; peer?: string; port?: number; when?: (started: number) => void; without?: string[]; install?: boolean } = {},
+    }: { env?: Record<string, string>; peer?: string; port?: number; when?: (started: number) => void; without?: string[]; install?: boolean | "kit" } = {},
   ) {
     fresh(without);
     const link = peer ? await connection(peer, port ?? Number(value(FILES.state, "ssh_ports")?.split(" ")[0])) : undefined;
@@ -519,7 +529,7 @@ export function firewallKit() {
     let target = sys(FILES.command);
     if (install) {
       target = path.join(dir, "install.sh");
-      writeFileSync(target, script);
+      writeFileSync(target, install === "kit" ? script : machineScript);
       chmodSync(target, 0o755);
     }
     try {

@@ -33,14 +33,19 @@ function uptime() {
 }
 const SECONDS = 100;
 
-/** Whether an sshd process is above this one: the tests run in an SSH session. */
-function inSsh() {
+/**
+ * When the nearest sshd process above this one started, in hundredths of a
+ * second since boot, where the tests run in an SSH session; 0 where not.
+ */
+function sshStarted() {
   for (let pid = process.pid; pid > 0; ) {
     const status = readFileSync(`/proc/${pid}/status`, "utf-8");
-    if (/^Name:\s*sshd(-session)?$/m.test(status)) return true;
+    if (/^Name:\s*sshd(-session)?$/m.test(status)) {
+      return Number(readFileSync(`/proc/${pid}/stat`, "utf-8").replace(/^[\s\S]*\) /, "").split(" ")[19]);
+    }
     pid = Number(status.match(/^PPid:\s*(\d+)$/m)?.[1] ?? 0);
   }
-  return false;
+  return 0;
 }
 
 /** A TCP port no one listens on here. */
@@ -112,7 +117,10 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
   });
 
   it("confirm refuses a caller without an sshd process above it, and one whose SSH session is older than the firewall; the rollback stays armed", async () => {
-    on(uptime() - 100 * SECONDS);
+    // Where the tests themselves run in an SSH session, it went on once that
+    // had started: confirm, looking past the process it runs under, meets
+    // that session as one older than the firewall.
+    on(Math.max(uptime() - 100 * SECONDS, sshStarted()));
     const before = files();
     const refused = (res: { status: number | null; out: string; calls: string }, what: string) => {
       expect(res.status, what).toBe(1);
@@ -122,9 +130,8 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
       expect(pending(), what).toBe(true);
     };
     // No sshd above it: SSH's variables, which anyone can set, are not one.
-    // (Where the tests themselves run in an SSH session, there is one.)
     const forged = { SSH_CONNECTION: "203.0.113.5 50022 10.0.0.2 22", SSH_CLIENT: "203.0.113.5 50022 22", SSH_TTY: "/dev/pts/3" };
-    if (!inSsh()) refused(firewallCommand(["confirm"], forged), "no sshd");
+    refused(firewallCommand(["confirm"], forged), "no sshd");
     // A process started now, but no sshd's: a name is sshd or sshd-session, exactly.
     for (const name of ["tmux", "sshd-agent", "xsshd"]) refused(await firewallCommandFrom(name, ["confirm"], { env: forged }), name);
     // An SSH session older than the firewall, as the one that ran --firewall.
@@ -289,13 +296,23 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     expect(refused.calls).not.toMatch(CHANGES);
     expect(files()).toEqual(before);
 
-    // From a session on SSH's port it goes on; without a session, as from a script on the machine, too.
+    // From a session on SSH's port it goes on; without a session, as from a
+    // script on the machine, too: as the kit runs it, which sees no session.
     const on = await firewallCommandFrom("sshd", ["--firewall"], { install: true, port: ssh, env: { ...node(), STUB_SSH_PORTS: String(ssh) } });
     expect(on.status, on.out).toBe(0);
     expect(on.out).toContain(`SSH listens on port(s) ${ssh}: they stay open.`);
     expect(firewallCommand(["off"]).status).toBe(0);
-    const alone = await firewallCommandFrom("sh", ["--firewall"], { install: true, port: other, env: { ...node(), STUB_SSH_PORTS: String(ssh) } });
+    const alone = await firewallCommandFrom("sh", ["--firewall"], { install: "kit", port: other, env: { ...node(), STUB_SSH_PORTS: String(ssh) } });
     expect(alone.status, alone.out).toBe(0);
+  });
+
+  it("the kit's runs of --firewall see no SSH session, also from inside one on a port sshd -T does not list", async () => {
+    ready();
+    // As where the tests themselves run in an SSH session that came in on another port.
+    const other = await freePort();
+    const res = await firewallCommandFrom("sshd-session", ["--firewall"], { install: "kit", port: other, env: { ...node(), STUB_SSH_PORTS: String(ssh) } });
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain("The firewall is on.");
   });
 
   // ── status ────────────────────────────────────────────────────────────────

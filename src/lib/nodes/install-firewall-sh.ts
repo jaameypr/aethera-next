@@ -31,6 +31,7 @@ FW_STATE_DIR=${FIREWALL_PATHS.FW_STATE_DIR}
 SSHD_RUN_DIR=${FIREWALL_PATHS.SSHD_RUN_DIR}
 SSHD_FALLBACK=${FIREWALL_PATHS.SSHD_FALLBACK}
 KERNEL_IPV6=${FIREWALL_PATHS.KERNEL_IPV6}
+PROC_DIR=${FIREWALL_PATHS.PROC_DIR}
 
 # SSH ports the firewall keeps open at most, as many as its status names.
 SSH_PORTS_MAX=${FIREWALL_SSH_PORTS_MAX}
@@ -143,14 +144,14 @@ fw_session_ports() {
   fw_hops=0
   fw_session=
   while [ "$fw_hops" -lt 100 ]; do
-    fw_name=$(sed -n 's/^Name:[[:space:]]*//p' "/proc/$fw_pid/status" 2>/dev/null) || return 0
+    fw_name=$(sed -n 's/^Name:[[:space:]]*//p' "$PROC_DIR/$fw_pid/status" 2>/dev/null) || return 0
     case "$fw_name" in
       sshd | sshd-session)
         fw_session=$fw_pid
         break
         ;;
     esac
-    fw_pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$fw_pid/status" 2>/dev/null) || return 0
+    fw_pid=$(sed -n 's/^PPid:[[:space:]]*//p' "$PROC_DIR/$fw_pid/status" 2>/dev/null) || return 0
     case "$fw_pid" in
       "" | 0 | *[!0-9]*) return 0 ;;
     esac
@@ -158,7 +159,7 @@ fw_session_ports() {
   done
   [ -n "$fw_session" ] || return 0
   fw_inodes=
-  for fw_fd in "/proc/$fw_session/fd/"*; do
+  for fw_fd in "$PROC_DIR/$fw_session/fd/"*; do
     fw_link=$(readlink "$fw_fd" 2>/dev/null) || continue
     case "$fw_link" in
       "socket:["*"]")
@@ -173,7 +174,7 @@ fw_session_ports() {
     $4 == "0A" { listening[here[2]] = 1 }
     $4 == "01" && ($10 in mine) { session[here[2]] = 1 }
     END { for (port in session) if (port in listening) print port }
-  ' "/proc/$fw_session/net/tcp" "/proc/$fw_session/net/tcp6" 2>/dev/null || true
+  ' "$PROC_DIR/$fw_session/net/tcp" "$PROC_DIR/$fw_session/net/tcp6" 2>/dev/null || true
 }
 
 # What --firewall needs of Docker, once it answers: its rules in iptables,
