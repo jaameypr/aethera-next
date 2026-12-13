@@ -3,11 +3,10 @@ import { mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import yauzl from "yauzl";
 import { HostError } from "../errors";
 import { assertPlainName, IMPORT_FOLDER } from "../paths";
-import { uploadMaxBytes } from "../limits";
 import type { PanelStore } from "../types";
 import type { LocalHostDeps } from "./deps";
 import { nodeStreamToWeb } from "./files";
-import { appendAt, assertUploadOwner, sweepOld } from "./staging";
+import { assertUploadOwner, sweepOld } from "./staging";
 import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
 
 /**
@@ -110,7 +109,7 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
     return uploadId;
   }
 
-  /** A file that is still arriving. */
+  /** A file that is still arriving (packUploads writes it). */
   // The user an upload belongs to is part of each name: another user who
   // sends a piece under the same id adds to a file of their own.
   function stagedFile(uploadId: string, owner: string): string {
@@ -154,13 +153,10 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
     // Next to the archives they become: the import renames one into place.
     importUploads: createPieceUploads(() => path.join(path.resolve(deps.storage.getBackupDir()), IMPORT_FOLDER)),
 
-    packs: {
-      async stageChunk(uploadId, offset, data, owner) {
-        const file = stagedFile(uploadId, owner);
-        await mkdir(packDir(), { recursive: true });
-        return appendAt(file, offset, data, uploadMaxBytes());
-      },
+    // Under the names `packs` reads: upload-<owner>-<id>.tmp.
+    packUploads: createPieceUploads(packDir),
 
+    packs: {
       async sweepStaged(maxAgeMs) {
         // Files that never finished arriving, and files no server took.
         return sweepOld(packDir(), (name) => PACK_FILE.test(name), maxAgeMs);

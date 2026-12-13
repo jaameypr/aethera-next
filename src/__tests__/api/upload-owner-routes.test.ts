@@ -39,7 +39,8 @@ async function chunk(route: string, user: string, offset: number | null, bytes: 
   currentUser = user;
   void route;
   const mod = await import("@/app/api/servers/mrpack/chunk/route");
-  const headers: Record<string, string> = { "x-upload-id": id };
+  // Each upload of these tests is 3 bytes in all.
+  const headers: Record<string, string> = { "x-upload-id": id, "x-upload-size": "3" };
   if (offset !== null) headers["x-upload-offset"] = String(offset);
   return mod.POST(
     new NextRequest("http://localhost/chunk", {
@@ -61,9 +62,8 @@ describe.each(["mrpack"])("a %s upload in pieces", (route) => {
     expect(answer.status).toBe(404);
     expect(answer.status).toBe(unknown.status);
     const dir = path.join(root, "run", ".mrpack-uploads");
-    const files = await readdir(dir);
-    expect(files).toEqual([`upload-${ALICE}-${ID}.tmp`]);
-    expect([...(await readFile(path.join(dir, files[0])))]).toEqual([1, 2]);
+    expect((await readdir(dir)).sort()).toEqual([`upload-${ALICE}-${ID}.json`, `upload-${ALICE}-${ID}.tmp`]);
+    expect([...(await readFile(path.join(dir, `upload-${ALICE}-${ID}.tmp`)))]).toEqual([1, 2]);
   });
 
   it("refuses a piece without an offset, and answers a repeated piece with the size it has", async () => {

@@ -819,15 +819,13 @@ export interface PanelStore {
    * them from without a copy; see PieceUploads.
    */
   importUploads: PieceUploads;
-  /** Modpack files, each under the id of its upload (a UUID). */
+  /**
+   * Modpack files uploaded in pieces, in the modpack folder of the data
+   * directory, where `packs` reads and keeps them; see PieceUploads.
+   */
+  packUploads: PieceUploads;
+  /** Modpack files, each under the id of its upload (a UUID), as packUploads stages them. */
   packs: {
-    /**
-     * One piece of a file, at `offset`. Offset 0 starts the file anew, any
-     * other offset must be the size the file has (UploadOffsetError
-     * otherwise). Says the size after the piece. TOO_LARGE beyond the size an
-     * upload may have.
-     */
-    stageChunk(uploadId: string, offset: number, data: Uint8Array, owner: string): Promise<number>;
     /** Removes files older than `maxAgeMs`, finished or not. Says how many. */
     sweepStaged(maxAgeMs: number): Promise<number>;
     /**
