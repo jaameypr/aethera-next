@@ -247,22 +247,21 @@ describe("the runner's list of ports for the node's firewall", () => {
     }
   });
 
-  it(`keeps the list there when the containers publish more than ${FIREWALL_PORTS_MAX} ports, which the sync would refuse`, async () => {
+  it(`writes all ${FIREWALL_PORTS_MAX + 1} ports when the containers publish more than ${FIREWALL_PORTS_MAX}: refusing them is the sync's, whose status says why`, async () => {
     const docker = new FakeFirewallDocker();
     docker.containers = [server("alpha", 25570)];
     const firewall = firewallOn(docker);
     await firewall.start();
-    const before = await readFile(portsFile(), "utf-8");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     docker.containers = Array.from({ length: FIREWALL_PORTS_MAX + 1 }, (_, i) => server(`s${i}`, 1000 + i));
-    await expect(firewall.refresh()).rejects.toThrow(
-      `The containers publish ${FIREWALL_PORTS_MAX + 1} ports, more than the ${FIREWALL_PORTS_MAX} the firewall's list takes`,
-    );
-    expect(await readFile(portsFile(), "utf-8")).toBe(before);
-
-    docker.containers.pop();
     await firewall.refresh();
-    expect(await written()).toHaveLength(FIREWALL_PORTS_MAX);
+
+    const list = await written();
+    expect(list).toHaveLength(FIREWALL_PORTS_MAX + 1);
+    expect(list[0]).toEqual({ port: 1000, proto: "tcp" });
+    expect(list[FIREWALL_PORTS_MAX]).toEqual({ port: 1000 + FIREWALL_PORTS_MAX, proto: "tcp" });
+    expect(logged).not.toHaveBeenCalled();
   });
 });
 

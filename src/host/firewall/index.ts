@@ -4,7 +4,7 @@ import path from "node:path";
 import { HostError } from "../errors";
 import type { LocalHostDeps } from "../local/deps";
 import { writeWhole } from "../local/write-whole";
-import { FIREWALL_DIR, FIREWALL_FILE_MAX_BYTES, FIREWALL_PORTS_MAX, PORTS_FILE, STATUS_FILE } from "../rules/firewall";
+import { FIREWALL_DIR, FIREWALL_FILE_MAX_BYTES, PORTS_FILE, STATUS_FILE } from "../rules/firewall";
 import type { FirewallState, HostFirewall } from "../types";
 import { createFirewallDocker, type FirewallDocker } from "./docker";
 import { firewallPorts, portsFileText } from "./ports";
@@ -124,14 +124,9 @@ export function createLocalFirewall(deps: LocalHostDeps, options: { docker?: Fir
 
   function refresh(): Promise<void> {
     const result = queue.then(async () => {
+      // Written whole, even past the sync's limits: the sync then refuses it,
+      // keeps its last rules and says why in status.json, which the node page shows.
       const ports = firewallPorts(await (await firewallDocker()).listAethera());
-      // The sync would refuse the whole list: the one there stays, as it would.
-      if (ports.length > FIREWALL_PORTS_MAX) {
-        throw new HostError(
-          "REFUSED",
-          `The containers publish ${ports.length} ports, more than the ${FIREWALL_PORTS_MAX} the firewall's list takes: the list stays as it was`,
-        );
-      }
       await writePortsFile(deps.storage.getDataDir(), portsFileText(ports));
     });
     queue = result.catch(() => undefined);
