@@ -397,6 +397,14 @@ firewall_undo() {
   fail "$1"
 }
 
+# Fails with $1 before the command is written: without one, nothing would
+# ever turn off what the state notes, so it goes again, and the next
+# --firewall takes a new snapshot. An earlier --firewall's command keeps it.
+firewall_unnote() {
+  [ -f "$SBIN_DIR/aethera-firewall" ] || rm -rf "$FW_STATE_DIR"
+  fail "$1"
+}
+
 # Waits until the runner has written its list of ports. A runner older than
 # this installer never does, and nothing has changed when this gives up.
 firewall_wait_ports() {
@@ -431,7 +439,7 @@ firewall_on() {
 
   # The machine's firewall as it was before the first --firewall, which off
   # puts back. Another --firewall keeps it.
-  mkdir -p "$FW_STATE_DIR" && chmod 0700 "$FW_STATE_DIR" || fail "$fw_failed"
+  mkdir -p "$FW_STATE_DIR" && chmod 0700 "$FW_STATE_DIR" || firewall_unnote "$fw_failed"
   if [ ! -f "$FW_STATE_DIR/before" ]; then
     fw_active=no
     if fw_ufw_active; then fw_active=yes; fi
@@ -443,17 +451,17 @@ firewall_on() {
     esac
     printf '%s\\n' "ufw_active=$fw_active" "default_incoming=$fw_incoming" "ufw_installed=$fw_installed" \\
       "iptables_policies=$(fw_policies iptables)" "ip6tables_policies=$(fw_policies ip6tables)" |
-      fw_put "$FW_STATE_DIR/before" 0600 || fail "$fw_failed"
+      fw_put "$FW_STATE_DIR/before" 0600 || firewall_unnote "$fw_failed"
   fi
 
   # The SSH rules a run before added stay noted, for off.
   fw_added=$(fw_value ssh_rules_added state)
   fw_enabled_at=
-  fw_write_state || fail "$fw_failed"
+  fw_write_state || firewall_unnote "$fw_failed"
 
   # The command first: from here on, its off undoes what was done.
-  mkdir -p "$SBIN_DIR" "$LIB_DIR" || fail "$fw_failed"
-  fw_put "$SBIN_DIR/aethera-firewall" 0755 <<'AETHERA_FIREWALL_COMMAND' || fail "$fw_failed"
+  mkdir -p "$SBIN_DIR" "$LIB_DIR" || firewall_unnote "$fw_failed"
+  fw_put "$SBIN_DIR/aethera-firewall" 0755 <<'AETHERA_FIREWALL_COMMAND' || firewall_unnote "$fw_failed"
 __FIREWALL_COMMAND__
 AETHERA_FIREWALL_COMMAND
   fw_put "$LIB_DIR/firewall-sync" 0755 <<'AETHERA_FIREWALL_SYNC' || firewall_undo "$fw_failed"

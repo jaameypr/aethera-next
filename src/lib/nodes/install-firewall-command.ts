@@ -285,11 +285,36 @@ put_ipv6() {
     }' "$UFW_DEFAULTS" > "$UFW_DEFAULTS.new" && chmod 0644 "$UFW_DEFAULTS.new" && mv -f "$UFW_DEFAULTS.new" "$UFW_DEFAULTS"
 }
 
+# ufw's rules and settings as they were before --firewall: the SSH rules it
+# added go (only while they still have its comment: an owner's rule for the
+# same port stays), and its IPV6 line and incoming policy come back.
+ufw_as_before() {
+  rules=$(ufw show added 2>/dev/null) || rules=
+  for port in $added; do
+    case "$port" in
+      *[!0-9]*) continue ;;
+    esac
+    if printf '%s\\n' "$rules" | grep -Fqx "ufw allow $port/tcp comment 'aethera-ssh'"; then
+      ufw delete allow "$port/tcp" >/dev/null || failed=1
+    fi
+  done
+  # ufw's IPV6 line as it was, where --firewall set it.
+  if [ -n "$ipv6" ]; then
+    [ "$ipv6" != none ] || ipv6=
+    put_ipv6 "$ipv6" || failed=1
+  fi
+  case "$incoming" in
+    deny | allow | reject) ufw default "$incoming" incoming >/dev/null || failed=1 ;;
+  esac
+}
+
 # Turns the firewall off and puts the machine's firewall back as it was before
-# --firewall. Each step is tried, also after one that failed: a step left out
-# could keep SSH shut. $1 is "rollback" when no confirmation came in time, and
-# "restarted" when the machine restarted before it came: neither changes
-# anything once confirm has taken pending away.
+# --firewall. Each step is tried, also after one that failed, unless it could
+# keep SSH shut then. After a step that failed, its command, the sync and the
+# state stay, so that off can run again. $1 is "rollback" when no
+# confirmation came in time, and "restarted" when the machine restarted
+# before it came: neither changes anything once confirm has taken pending
+# away.
 off() {
   root off
   lock
@@ -334,29 +359,18 @@ off() {
   fi
 
   if command -v ufw >/dev/null 2>&1; then
-    # Only the SSH rules --firewall added, and only while they still have its
-    # comment: an owner's rule for the same port stays.
-    rules=$(ufw show added 2>/dev/null) || rules=
-    for port in $added; do
-      case "$port" in
-        *[!0-9]*) continue ;;
-      esac
-      if printf '%s\\n' "$rules" | grep -Fqx "ufw allow $port/tcp comment 'aethera-ssh'"; then
-        ufw delete allow "$port/tcp" >/dev/null || failed=1
-      fi
-    done
-    # ufw's IPV6 line as it was, where --firewall set it.
-    if [ -n "$ipv6" ]; then
-      [ "$ipv6" != none ] || ipv6=
-      put_ipv6 "$ipv6" || failed=1
-    fi
-    case "$incoming" in
-      deny | allow | reject) ufw default "$incoming" incoming >/dev/null || failed=1 ;;
-    esac
-    if [ "$active" = no ]; then
-      if ufw --force disable >/dev/null; then disabled=1; else failed=1; fi
-    else
+    # ufw on before: its rules as before, then a reload. Off before, or a
+    # snapshot that cannot say: off first, so that deleting its SSH rules
+    # shuts nothing; after a disable that failed, ufw may be on still, and
+    # they stay.
+    if [ "$active" = yes ]; then
+      ufw_as_before
       ufw reload >/dev/null || failed=1
+    elif ufw --force disable >/dev/null; then
+      disabled=1
+      ufw_as_before
+    else
+      failed=1
     fi
   fi
 
@@ -372,7 +386,8 @@ off() {
     "$tool" -X aethera-forward >/dev/null 2>&1 || true
   done
 
-  if [ "$installed" = yes ]; then
+  # Not after a disable that failed: off, run again, turns ufw off with it.
+  if [ "$installed" = yes ] && [ -n "$disabled" ]; then
     DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq ufw >/dev/null || failed=1
   fi
 
@@ -392,10 +407,13 @@ off() {
     done
   fi
 
-  # Its own files, this command last.
-  rm -f "$LIB_DIR/firewall-sync" || failed=1
-  rm -rf "$FW_STATE_DIR" || failed=1
-  rm -f "$SBIN_DIR/aethera-firewall" || failed=1
+  # Its own files, this command last; after a step that failed, they stay
+  # for off to run again.
+  if [ -z "$failed" ]; then
+    rm -f "$LIB_DIR/firewall-sync" || failed=1
+    rm -rf "$FW_STATE_DIR" || failed=1
+    rm -f "$SBIN_DIR/aethera-firewall" || failed=1
+  fi
 
   if [ -n "$1" ]; then
     told="it was not confirmed from a new SSH session within 2 minutes"
@@ -408,7 +426,7 @@ off() {
   elif [ -z "$failed" ]; then
     say "Aethera's firewall is off. The machine's firewall is as it was before."
   fi
-  [ -z "$failed" ] || fail "Aethera's firewall is off, but not every step went through (see above)."
+  [ -z "$failed" ] || fail "Not every step of turning Aethera's firewall off went through (see above): once that is fixed, run sudo aethera-firewall off again."
 }
 
 case "\${1:-}" in

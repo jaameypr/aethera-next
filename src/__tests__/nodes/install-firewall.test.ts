@@ -734,9 +734,10 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "systemctl disable aethera-firewall-early.service",
       "systemctl disable aethera-firewall-pending.service",
       "systemctl daemon-reload",
+      // ufw was off before: off first, so that deleting its SSH rule shuts nothing.
+      "ufw --force disable",
       "ufw delete allow 22/tcp",
       "ufw default deny incoming",
-      "ufw --force disable",
       "iptables -D DOCKER-USER -j aethera-forward",
       "iptables -F aethera-forward",
       "iptables -X aethera-forward",
@@ -819,8 +820,72 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(run(["--firewall"], node()).status).toBe(0);
     const failed = firewallCommand(["off"], { STUB_UFW_DISABLE_FAIL: "1" });
     expect(failed.status).toBe(1);
-    expect(failed.out).toContain("Aethera's firewall is off, but not every step went through (see above).");
+    expect(failed.out).toContain(AGAIN);
     expect(failed.calls).not.toMatch(/^ip6?tables -P/m);
+  });
+
+  const AGAIN = "Not every step of turning Aethera's firewall off went through (see above): once that is fixed, run sudo aethera-firewall off again.";
+
+  it("off after a step that failed keeps its command, the sync and the state, leaves SSH's rule while ufw may be on, and goes through when run again", () => {
+    // ufw installed by --firewall, so off before: a disable that fails leaves it on.
+    ready({ ufw: false });
+    expect(run(["--firewall"], node(), { without: ["ufw"] }).status).toBe(0);
+    const failed = firewallCommand(["off"], { STUB_UFW_DISABLE_FAIL: "1" });
+    expect(failed.status).toBe(1);
+    expect(failed.out.endsWith(`${AGAIN}\n`), failed.out).toBe(true);
+    expect(failed.out).not.toContain("Aethera's firewall is off.");
+    // SSH's rule stays while ufw may still deny the rest; ufw stays, to be turned off.
+    expect(failed.calls).not.toMatch(/^(ufw (delete|default)|apt-get remove)/m);
+    expect(ufwState()).toEqual({ active: true, rules: "ufw allow 22/tcp comment 'aethera-ssh'\n", incoming: "deny" });
+    for (const at of [FILES.command, FILES.sync, FILES.state, FILES.before]) expect(existsSync(sys(at)), at).toBe(true);
+    // The units are gone, the block too.
+    for (const at of [FILES.path, FILES.service, FILES.earlyUnit, FILES.pendingUnit]) expect(existsSync(sys(at)), at).toBe(false);
+    expect(readFileSync(sys("/etc/ufw/after.rules"), "utf-8")).not.toContain("aethera");
+
+    // --firewall-off finds it on still; this time it goes through.
+    const again = run(["--firewall-off"]);
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).toContain("Aethera's firewall is off. The machine's firewall is as it was before.");
+    inOrder(again.calls, ["ufw --force disable", "ufw delete allow 22/tcp", "ufw default deny incoming", "apt-get remove -y -qq ufw", "iptables -P FORWARD DROP"]);
+    expect(ufwState()).toEqual({ active: false, rules: "", incoming: "deny" });
+    for (const at of [...Object.values(FILES), PENDING]) expect(existsSync(sys(at)), at).toBe(false);
+    expect(existsSync(sys("/var/lib/aethera/firewall"))).toBe(false);
+  });
+
+  it("off takes a snapshot it cannot read for one of an ufw that was off: it disables ufw, then deletes its SSH rule", () => {
+    for (const spoil of [() => rmSync(sys(FILES.before)), () => writeFileSync(sys(FILES.before), "ufw_active=maybe\n")]) {
+      ready();
+      ufwStub({});
+      expect(run(["--firewall"], node()).status).toBe(0);
+      spoil();
+      const off = firewallCommand(["off"]);
+      expect(off.status, off.out).toBe(0);
+      inOrder(off.calls, ["ufw --force disable", "ufw delete allow 22/tcp"]);
+      expect(off.calls).not.toMatch(/^ufw reload/m);
+      expect(ufwState()).toMatchObject({ active: false, rules: "" });
+    }
+  });
+
+  it("takes the state away again when it fails before its command is written, so the next --firewall takes a new snapshot", () => {
+    ready();
+    ufwStub({});
+    // The command cannot be written: its temp file's name is a folder.
+    mkdirSync(sys(`${FILES.command}.new`), { recursive: true });
+    const before = files();
+    const failed = run(["--firewall"], node());
+    expect(failed.status).not.toBe(0);
+    expect(failed.out).toMatch(/\[aethera\] The firewall was not turned on \(see above\)\.\n$/);
+    expect(failed.calls).not.toMatch(FIREWALL_CHANGES);
+    expect(existsSync(sys("/var/lib/aethera/firewall"))).toBe(false);
+    expect(files()).toEqual(before);
+
+    // The owner turns ufw on meanwhile: the next --firewall notes that, and off keeps it on.
+    rmSync(sys(`${FILES.command}.new`), { recursive: true });
+    ufwStub({ active: true });
+    expect(run(["--firewall"], node()).status).toBe(0);
+    expect(value(FILES.before, "ufw_active")).toBe("yes");
+    expect(firewallCommand(["off"]).status).toBe(0);
+    expect(ufwState().active).toBe(true);
   });
 
   it("off --rollback writes the reason to status.json and tells how to try again", () => {
