@@ -4,7 +4,8 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import tar from "tar-stream";
 
@@ -13,7 +14,9 @@ import tar from "tar-stream";
 // each declared, and their downloads under way. An upload or download that
 // would take them past the limit is refused before anything of it is stored,
 // whether it is sent alone, beside others at once, or started again; one that
-// brings more than it declared is stopped.
+// brings more than it declared is stopped. Each import counts at least 1 MiB
+// (M below). Uploads in pieces, downloads and their imports share the uploads
+// a user may have open at once (3).
 
 const paperview = vi.hoisted(() => ({
   downloadFromPaperview: vi.fn(),
@@ -36,6 +39,8 @@ const SCRIPT = path.resolve(__dirname, "../../../scripts/backup-worker.js");
 const ALICE = new mongoose.Types.ObjectId().toString();
 const BOB = new mongoose.Types.ObjectId().toString();
 const GiB = 1024 * 1024 * 1024;
+/** The least an import counts (IMPORT_MIN_BYTES). */
+const M = 1024 * 1024;
 
 type Handler = (req: NextRequest, params: never) => Promise<Response>;
 let chunkRoute: { POST: Handler; DELETE: Handler };
@@ -246,34 +251,47 @@ describe("the import limit of a user", () => {
   it("is 50 GiB until an admin sets one, and is said to the user with what they have", async () => {
     expect(await usage(ALICE)).toEqual({ stored: 0, inProgress: 0, limit: 50 * GiB });
 
-    await imported(ALICE, 30);
-    await limitIs(100);
-    expect((await piece(ALICE, id(1), 0, 20, bytes(5))).status).toBe(200);
+    await imported(ALICE, 30 * M);
+    await limitIs(100 * M);
+    expect((await piece(ALICE, id(1), 0, 20 * M, bytes(5))).status).toBe(200);
 
-    expect(await usage(ALICE)).toEqual({ stored: 30, inProgress: 20, limit: 100 });
+    expect(await usage(ALICE)).toEqual({ stored: 30 * M, inProgress: 20 * M, limit: 100 * M });
     // Another user's imports are theirs.
-    expect(await usage(BOB)).toEqual({ stored: 0, inProgress: 0, limit: 100 });
+    expect(await usage(BOB)).toEqual({ stored: 0, inProgress: 0, limit: 100 * M });
+  });
+
+  it("counts each import at least 1 MiB: many tiny ones do not fit in a limit for a few", async () => {
+    await limitIs(3 * M);
+    for (let n = 0; n < 3; n++) await imported(ALICE, 1);
+
+    expect((await usage(ALICE)).stored).toBe(3 * M);
+    const answer = await piece(ALICE, id(1), 0, 1, bytes(1));
+    expect(answer.status).toBe(413);
+    expect(await answer.json()).toMatchObject({ code: "IMPORT_LIMIT", used: 3 * M });
+    // An upload of a byte takes a MiB of the room too.
+    expect((await piece(BOB, id(1), 0, 1, bytes(1))).status).toBe(200);
+    expect((await usage(BOB)).inProgress).toBe(M);
   });
 });
 
 describe("an upload in pieces", () => {
   it("is refused before anything of it is stored when its declared size would take the user past the limit", async () => {
-    await limitIs(100);
-    await imported(ALICE, 60);
+    await limitIs(100 * M);
+    await imported(ALICE, 60 * M);
 
-    const answer = await piece(ALICE, id(1), 0, 41, bytes(10));
+    const answer = await piece(ALICE, id(1), 0, 40 * M + 1, bytes(10));
 
     expect(answer.status).toBe(413);
-    expect(await answer.json()).toMatchObject({ code: "IMPORT_LIMIT", limit: 100, used: 60 });
+    expect(await answer.json()).toMatchObject({ code: "IMPORT_LIMIT", limit: 100 * M, used: 60 * M });
     expect(await filesIn(importDir)).toEqual([]);
     // What fits is taken; another user has the whole limit.
-    expect((await piece(ALICE, id(2), 0, 40, bytes(10))).status).toBe(200);
-    expect((await piece(BOB, id(3), 0, 100, bytes(10))).status).toBe(200);
+    expect((await piece(ALICE, id(2), 0, 40 * M, bytes(10))).status).toBe(200);
+    expect((await piece(BOB, id(3), 0, 100 * M, bytes(10))).status).toBe(200);
   });
 
   it("of a user at the limit is refused before its body is read", async () => {
-    await limitIs(100);
-    await imported(ALICE, 100);
+    await limitIs(100 * M);
+    await imported(ALICE, 100 * M);
     const body = countedBody(10);
 
     const answer = await piece(ALICE, id(1), 0, 10, body.stream);
@@ -284,29 +302,29 @@ describe("an upload in pieces", () => {
   });
 
   it("counts the other uploads by their declared size, not by what has arrived of them", async () => {
-    await limitIs(100);
-    expect((await piece(ALICE, id(1), 0, 60, bytes(1))).status).toBe(200);
+    await limitIs(100 * M);
+    expect((await piece(ALICE, id(1), 0, 60 * M, bytes(1))).status).toBe(200);
 
-    expect((await piece(ALICE, id(2), 0, 41, bytes(1))).status).toBe(413);
-    expect((await piece(ALICE, id(2), 0, 40, bytes(1))).status).toBe(200);
+    expect((await piece(ALICE, id(2), 0, 40 * M + 1, bytes(1))).status).toBe(413);
+    expect((await piece(ALICE, id(2), 0, 40 * M, bytes(1))).status).toBe(200);
     expect((await piece(ALICE, id(3), 0, 1, bytes(1))).status).toBe(413);
   });
 
   it("lets only as many in as fit when several start at once", async () => {
-    await limitIs(100);
+    await limitIs(100 * M);
 
-    const answers = await Promise.all([1, 2, 3, 4].map((n) => piece(ALICE, id(n), 0, 40, bytes(4))));
+    const answers = await Promise.all([1, 2, 3, 4].map((n) => piece(ALICE, id(n), 0, 40 * M, bytes(4))));
 
     const statuses = answers.map((a) => a.status).sort();
     expect(statuses).toEqual([200, 200, 413, 413]);
     for (const refused of answers.filter((a) => a.status === 413)) {
       expect((await refused.json()).code).toBe("IMPORT_LIMIT");
     }
-    expect((await usage(ALICE)).inProgress).toBe(80);
+    expect((await usage(ALICE)).inProgress).toBe(80 * M);
   });
 
   it("never grows past the size its first piece declared, and keeps that size", async () => {
-    await limitIs(1000);
+    await limitIs(GiB);
     expect((await piece(ALICE, id(1), 0, 10, bytes(6))).status).toBe(200);
 
     const past = await piece(ALICE, id(1), 6, 10, bytes(6));
@@ -319,43 +337,45 @@ describe("an upload in pieces", () => {
     // A first piece larger than it declares is refused.
     expect((await piece(ALICE, id(2), 0, 5, bytes(6))).status).toBe(413);
 
-    expect((await usage(ALICE)).inProgress).toBe(10);
+    // It counts its 10 bytes, as the least an import counts.
+    expect((await usage(ALICE)).inProgress).toBe(M);
     expect((await piece(ALICE, id(1), 6, 10, bytes(4))).status).toBe(200);
   });
 
   it("counts while it waits, and goes on where it stands; started again, it is checked against the others", async () => {
-    await limitIs(100);
-    expect((await piece(ALICE, id(1), 0, 60, bytes(10))).status).toBe(200);
+    await limitIs(100 * M);
+    expect((await piece(ALICE, id(1), 0, 60 * M, bytes(10))).status).toBe(200);
     // Idle for two hours: no longer open, but still the user's.
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
     for (const name of await filesIn(importDir)) await utimes(path.join(importDir, name), twoHoursAgo, twoHoursAgo);
 
-    expect((await piece(ALICE, id(2), 0, 50, bytes(1))).status).toBe(413);
-    expect((await piece(ALICE, id(1), 10, 60, bytes(10))).status).toBe(200);
+    expect((await piece(ALICE, id(2), 0, 50 * M, bytes(1))).status).toBe(413);
+    expect((await piece(ALICE, id(1), 10, 60 * M, bytes(10))).status).toBe(200);
 
     // Started again from 0, it takes its own size again: the others leave room for it.
-    expect((await piece(ALICE, id(2), 0, 40, bytes(1))).status).toBe(200);
-    expect((await piece(ALICE, id(1), 0, 60, bytes(10))).status).toBe(200);
-    expect((await piece(ALICE, id(1), 0, 61, bytes(10))).status).toBe(413);
+    expect((await piece(ALICE, id(2), 0, 40 * M, bytes(1))).status).toBe(200);
+    expect((await piece(ALICE, id(1), 0, 60 * M, bytes(10))).status).toBe(200);
+    expect((await piece(ALICE, id(1), 0, 60 * M + 1, bytes(10))).status).toBe(413);
   });
 
   it("is let go by a cancel, and what it took is free again", async () => {
-    await limitIs(100);
-    expect((await piece(ALICE, id(1), 0, 60, bytes(10))).status).toBe(200);
-    expect((await piece(ALICE, id(2), 0, 50, bytes(1))).status).toBe(413);
+    await limitIs(100 * M);
+    expect((await piece(ALICE, id(1), 0, 60 * M, bytes(10))).status).toBe(200);
+    expect((await piece(ALICE, id(2), 0, 50 * M, bytes(1))).status).toBe(413);
 
     expect((await cancel(ALICE, id(1))).status).toBe(204);
 
     expect(await filesIn(importDir)).toEqual([]);
-    expect((await piece(ALICE, id(2), 0, 50, bytes(1))).status).toBe(200);
+    expect((await piece(ALICE, id(2), 0, 50 * M, bytes(1))).status).toBe(200);
     // Another user's cancel under the same id touches nothing of it.
     expect((await cancel(BOB, id(2))).status).toBe(204);
-    expect((await usage(ALICE)).inProgress).toBe(50);
+    expect((await usage(ALICE)).inProgress).toBe(50 * M);
   });
 
   it("is imported as a backup of the user's; while it is imported it counts and takes no piece, then its backup counts", async () => {
     const archive = await tarGz();
-    await limitIs(archive.byteLength + 10);
+    // Room for this import (it counts 1 MiB) and 10 bytes.
+    await limitIs(M + 10);
     expect((await piece(ALICE, id(1), 0, archive.byteLength, archive)).status).toBe(200);
 
     const finished = await post(ALICE, { uploadId: id(1), filename: "My World.tar.gz" });
@@ -378,11 +398,12 @@ describe("an upload in pieces", () => {
     // Once it has ended, the upload is gone and the backup counts in its place.
     await vi.waitFor(() => expect(imports.openImports()).toBe(0));
     expect((await filesIn(importDir)).filter((name) => name.startsWith("upload-"))).toEqual([]);
-    expect(await usage(ALICE)).toMatchObject({ stored: backup!.size, inProgress: 0 });
+    expect(backup!.size).toBeLessThan(M);
+    expect(await usage(ALICE)).toMatchObject({ stored: M, inProgress: 0 });
   });
 
   it("is not imported before all of it has arrived", async () => {
-    await limitIs(1000);
+    await limitIs(GiB);
     expect((await piece(ALICE, id(1), 0, 10, bytes(6))).status).toBe(200);
 
     expect((await post(ALICE, { uploadId: id(1), filename: "x.tar.gz" })).status).toBe(409);
@@ -390,7 +411,7 @@ describe("an upload in pieces", () => {
   });
 
   it("of a failed import is removed, and frees what it took", async () => {
-    await limitIs(1000);
+    await limitIs(GiB);
     expect((await piece(ALICE, id(1), 0, 10, bytes(10, 7))).status).toBe(200);
 
     const { jobId } = await (await post(ALICE, { uploadId: id(1), filename: "x.tar.gz" })).json();
@@ -413,8 +434,8 @@ describe("an upload in pieces", () => {
 
 describe("a download from Paperview", () => {
   it("of a user at the limit is refused before Paperview is asked", async () => {
-    await limitIs(100);
-    await imported(ALICE, 100);
+    await limitIs(100 * M);
+    await imported(ALICE, 100 * M);
 
     const answer = await post(ALICE, { url: "http://pv/shares/abc" });
 
@@ -424,9 +445,9 @@ describe("a download from Paperview", () => {
   });
 
   it("that says it is larger than the room left is refused before a byte of it is read", async () => {
-    await limitIs(100);
-    await imported(ALICE, 50);
-    const source = download([bytes(60)], 60);
+    await limitIs(100 * M);
+    await imported(ALICE, 50 * M);
+    const source = download([bytes(60)], 50 * M + 1);
 
     const answer = await post(ALICE, { url: "http://pv/shares/abc" });
 
@@ -437,7 +458,7 @@ describe("a download from Paperview", () => {
   });
 
   it("that brings more than it said is stopped, and leaves nothing", async () => {
-    await limitIs(1000);
+    await limitIs(GiB);
     download([bytes(10), bytes(10)], 10);
 
     const answer = await post(ALICE, { url: "http://pv/shares/abc" });
@@ -450,19 +471,20 @@ describe("a download from Paperview", () => {
   });
 
   it("that says no size takes the room left, and is stopped when it brings more", async () => {
-    await limitIs(100);
-    await imported(ALICE, 70);
-    download([bytes(20), bytes(20)]);
+    // The room left is a MiB and 30 bytes; the download brings two MiB.
+    await limitIs(71 * M + 30);
+    await imported(ALICE, 70 * M);
+    download([bytes(M), bytes(M)]);
 
     const answer = await post(ALICE, { url: "http://pv/shares/abc" });
 
     expect(answer.status).toBe(413);
-    expect(await answer.json()).toMatchObject({ code: "IMPORT_LIMIT", limit: 100, used: 70 });
+    expect(await answer.json()).toMatchObject({ code: "IMPORT_LIMIT", limit: 71 * M + 30, used: 70 * M });
     expect(await filesIn(importDir)).toEqual([]);
   });
 
   it("that says no size is held to what one upload may hold, where that is less than the room left", async () => {
-    await limitIs(1000);
+    await limitIs(GiB);
     process.env.AETHERA_MAX_UPLOAD_BYTES = "30";
     try {
       download([bytes(20), bytes(20)]);
@@ -479,7 +501,8 @@ describe("a download from Paperview", () => {
 
   it("counts while it arrives and while it is imported; then its backup counts", async () => {
     const archive = await tarGz();
-    await limitIs(archive.byteLength + 50);
+    // Room for this download (it counts 1 MiB) and 50 bytes.
+    await limitIs(M + 50);
     // The download waits after its first bytes until the test lets it go on.
     let goOn!: () => void;
     const held = new Promise<void>((resolve) => (goOn = resolve));
@@ -500,7 +523,7 @@ describe("a download from Paperview", () => {
 
     const started = post(ALICE, { url: "http://pv/shares/abc" });
     try {
-      await vi.waitFor(async () => expect((await usage(ALICE)).inProgress).toBe(archive.byteLength));
+      await vi.waitFor(async () => expect((await usage(ALICE)).inProgress).toBe(M));
       expect((await piece(ALICE, id(1), 0, 51, bytes(1))).status).toBe(413);
     } finally {
       // Let go even when the test fails: a download held forever holds the tests after it.
@@ -512,8 +535,102 @@ describe("a download from Paperview", () => {
     const job = await jobEnded((await answer.json()).jobId);
     expect(job.status).toBe("done");
     await vi.waitFor(() => expect(imports.openImports()).toBe(0));
-    const backup = await BackupModel.findOne({ strategy: "import" }).lean();
-    expect(await usage(ALICE)).toMatchObject({ stored: backup!.size, inProgress: 0 });
+    expect(await BackupModel.countDocuments({ strategy: "import" })).toBe(1);
+    expect(await usage(ALICE)).toMatchObject({ stored: M, inProgress: 0 });
+    expect((await filesIn(importDir)).filter((name) => name.startsWith("download-"))).toEqual([]);
+  });
+});
+
+describe("the uploads a user may have open at once", () => {
+  /** A download that sends nothing until it is let go, then fails. */
+  function heldDownload() {
+    let letGo!: () => void;
+    const gate = new Promise<void>((resolve) => (letGo = resolve));
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await gate;
+        controller.error(new Error("The share went away"));
+      },
+    });
+    paperview.downloadFromPaperview.mockResolvedValueOnce({ body, filename: "shared.tar.gz", size: 5 });
+    return letGo;
+  }
+
+  it("are taken by downloads too: a fourth download, or upload, is refused before Paperview is asked", async () => {
+    await limitIs(GiB);
+    const letGo = [heldDownload(), heldDownload(), heldDownload()];
+    const started = [1, 2, 3].map(() => post(ALICE, { url: "http://pv/shares/abc" }));
+    try {
+      await vi.waitFor(async () => expect((await usage(ALICE)).inProgress).toBe(3 * M));
+
+      const fourth = await post(ALICE, { url: "http://pv/shares/abc" });
+      expect(fourth.status).toBe(429);
+      expect((await fourth.json()).code).toBe("UPLOADS_OPEN");
+      expect(paperview.downloadFromPaperview).toHaveBeenCalledTimes(3);
+
+      const upload = await piece(ALICE, id(1), 0, 10, bytes(1));
+      expect(upload.status).toBe(429);
+      expect((await upload.json()).code).toBe("UPLOADS_OPEN");
+      // Another user's are theirs.
+      expect((await piece(BOB, id(1), 0, 10, bytes(1))).status).toBe(200);
+    } finally {
+      for (const go of letGo) go();
+    }
+    for (const answer of await Promise.all(started)) expect(answer.status).toBeGreaterThanOrEqual(400);
+
+    // Ended, they are free again.
+    await vi.waitFor(() => expect(imports.openImports()).toBe(0));
+    expect((await piece(ALICE, id(1), 0, 10, bytes(1))).status).toBe(200);
+    expect((await filesIn(importDir)).filter((name) => name.startsWith("download-"))).toEqual([]);
+  });
+
+  it("are taken by uploads in pieces: with three open, a download is refused before Paperview is asked", async () => {
+    await limitIs(GiB);
+    for (const n of [1, 2, 3]) expect((await piece(ALICE, id(n), 0, 10, bytes(1))).status).toBe(200);
+
+    const answer = await post(ALICE, { url: "http://pv/shares/abc" });
+
+    expect(answer.status).toBe(429);
+    expect((await answer.json()).code).toBe("UPLOADS_OPEN");
+    expect(paperview.downloadFromPaperview).not.toHaveBeenCalled();
+  });
+});
+
+describe("a download staged before the panel was restarted", () => {
+  it("counts by its file until it is gone, and only for its user", async () => {
+    await limitIs(3 * M);
+    await mkdir(importDir, { recursive: true });
+    // Its import was ended by the restart; nothing here knows of the download.
+    const left = path.join(importDir, `download-${ALICE}-${randomUUID()}`);
+    await writeFile(left, new Uint8Array(2 * M + 1));
+
+    expect((await usage(ALICE)).inProgress).toBe(2 * M + 1);
+    expect((await piece(ALICE, id(1), 0, M, bytes(1))).status).toBe(413);
+    expect((await usage(BOB)).inProgress).toBe(0);
+
+    await rm(left);
+    expect((await piece(ALICE, id(1), 0, M, bytes(1))).status).toBe(200);
+  });
+});
+
+describe("a download the disk has not room for", () => {
+  it("is refused before a byte of it is stored, and frees what it took", async () => {
+    await limitIs(Number.MAX_SAFE_INTEGER);
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(2 ** 52);
+    try {
+      const source = download([bytes(10)], 2 ** 51);
+
+      const answer = await post(ALICE, { url: "http://pv/shares/abc" });
+
+      expect(answer.status).toBeGreaterThanOrEqual(400);
+      expect((await answer.json()).error).toMatch(/^Not enough free space/);
+      expect(source.cancelled()).toBe(true);
+      expect(await filesIn(importDir)).toEqual([]);
+      await vi.waitFor(() => expect(imports.openImports()).toBe(0));
+      expect((await usage(ALICE)).inProgress).toBe(0);
+    } finally {
+      delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+    }
   });
 });
 
@@ -531,16 +648,16 @@ describe("the import limit setting", () => {
   });
 
   it("is told to the admins with each user's total", async () => {
-    await limitIs(1000);
-    await imported(ALICE, 30);
-    await imported(ALICE, 12);
-    await imported(BOB, 7);
-    expect((await piece(BOB, id(1), 0, 100, bytes(1))).status).toBe(200);
+    await limitIs(GiB);
+    await imported(ALICE, 30 * M);
+    await imported(ALICE, 12 * M);
+    await imported(BOB, 7 * M);
+    expect((await piece(BOB, id(1), 0, 100 * M, bytes(1))).status).toBe(200);
     const CAROL = new mongoose.Types.ObjectId().toString();
 
     expect(await imports.importTotals([ALICE, BOB, CAROL])).toEqual({
-      [ALICE]: { stored: 42, inProgress: 0 },
-      [BOB]: { stored: 7, inProgress: 100 },
+      [ALICE]: { stored: 42 * M, inProgress: 0 },
+      [BOB]: { stored: 7 * M, inProgress: 100 * M },
       [CAROL]: { stored: 0, inProgress: 0 },
     });
   });
@@ -548,7 +665,7 @@ describe("the import limit setting", () => {
 
 describe("the import folder", () => {
   it("takes no piece from another user, who is answered as for an unknown upload", async () => {
-    await limitIs(1000);
+    await limitIs(GiB);
     expect((await piece(ALICE, id(1), 0, 10, bytes(2))).status).toBe(200);
 
     const answer = await piece(BOB, id(1), 2, 10, bytes(1));
@@ -561,12 +678,12 @@ describe("the import folder", () => {
   });
 
   it("refuses an upload id in capitals: on some file systems it names the same file", async () => {
-    await limitIs(1000);
+    await limitIs(GiB);
     expect((await piece(ALICE, id(1).toUpperCase(), 0, 10, bytes(1))).status).toBe(400);
   });
 
   it("holds the uploads of the users side by side", async () => {
-    await limitIs(1000);
+    await limitIs(GiB);
     await mkdir(importDir, { recursive: true });
     expect((await piece(ALICE, id(1), 0, 10, bytes(1))).status).toBe(200);
     expect((await piece(BOB, id(1), 0, 10, bytes(1))).status).toBe(200);

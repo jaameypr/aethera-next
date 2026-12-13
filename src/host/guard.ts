@@ -93,7 +93,11 @@ const EVENT_ATTRIBUTES = new Set(["exitCode", "name", "image", "signal"]);
 const SERVER_ID = /^[a-f0-9]{24}$/;
 const ARCHIVE_FILE = /\.(tar\.gz|tgz)$/i;
 /** What the import folder holds before it is imported. */
-const STAGED_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+)$/i;
+const STAGED_FILE =
+  /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|download-[a-z0-9]{1,64}-[a-f0-9-]{36})$/i;
+/** The user a download belongs to, and its id (lowercase: case variants would be one name on some file systems). */
+const OWNER = /^[a-z0-9]{1,64}$/;
+const DOWNLOAD_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 /** Not an archive yet: on its way in. */
 const NOT_YET_ARCHIVE = /(^upload-.*\.tmp$|^download-|\.part$)/i;
 
@@ -744,7 +748,18 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         text(filename, 512, "A file name");
         return host.backups.importArchive(staged, filename);
       },
-      stageStream: async (stream) => host.backups.stageStream(capped(stream)),
+      stageStream: async (stream, by) => {
+        const b = plainObject(by, "The download");
+        if (typeof b.owner !== "string" || !OWNER.test(b.owner)) refuse("Not a user a download can belong to");
+        if (typeof b.id !== "string" || !DOWNLOAD_ID.test(b.id)) refuse("Not a download id");
+        const size = whole(b.size, 0, Number.MAX_SAFE_INTEGER, "A size");
+        return host.backups.stageStream(capped(stream), { owner: b.owner, id: b.id, size });
+      },
+      stagedDownloads: async (owner) => {
+        if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not a user a download can belong to");
+        return host.backups.stagedDownloads(owner);
+      },
+      removeStaged: async (staged) => host.backups.removeStaged(stagedLocation(staged)),
       sweepStaged: async (maxAgeMs) => {
         whole(maxAgeMs, 60_000, 365 * 24 * 3600 * 1000, "An age");
         return host.backups.sweepStaged(maxAgeMs);

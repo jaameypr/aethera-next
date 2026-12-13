@@ -518,8 +518,23 @@ export interface HostBackups {
    * (PanelStore.importUploads); a download is staged by stageStream.
    */
   importArchive(staged: string, filename: string): Promise<ImportedArchive>;
-  /** Stores a whole archive that arrives as one stream, under a name of the host's choosing. */
-  stageStream(stream: ReadableStream<Uint8Array>): Promise<{ staged: string }>;
+  /**
+   * Stores a whole archive that arrives as one stream: a download of
+   * `owner`'s, under `id` (a UUID the caller chose), in the import folder.
+   * Refused (REFUSED) when the disk has not room for `size` bytes and the
+   * margin a disk keeps; TOO_LARGE past what an upload may hold.
+   */
+  stageStream(
+    stream: ReadableStream<Uint8Array>,
+    by: { owner: string; id: string; size: number },
+  ): Promise<{ staged: string }>;
+  /**
+   * The downloads of `owner` in the import folder that are not imported (yet),
+   * whole or arriving: their ids and sizes.
+   */
+  stagedDownloads(owner: string): Promise<Array<{ id: string; size: number }>>;
+  /** Removes an upload or download in the import folder (`imports/…`). Removing what is gone is fine. */
+  removeStaged(staged: string): Promise<void>;
   /**
    * Removes uploads and downloads in the import folder that were not imported
    * within `maxAgeMs`, and copies on their way into a restore that are older.

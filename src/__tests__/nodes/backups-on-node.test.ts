@@ -468,7 +468,15 @@ describe("a node's host, for backups", () => {
     const r = await nodeRunning();
     const { host } = await serverOn(r);
     await expect(host.backups.importArchive("imports/x.tmp", "x.tar.gz")).rejects.toMatchObject({ code: "REFUSED" });
-    await expect(host.backups.stageStream(streamOf(Buffer.from("x")))).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(
+      host.backups.stageStream(streamOf(Buffer.from("x")), {
+        owner: "65f00000000000000000a0a0",
+        id: "0f8fad5b-d9cb-469f-a165-70867728950e",
+        size: 1,
+      }),
+    ).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(host.backups.removeStaged("imports/download-1-abc")).rejects.toMatchObject({ code: "REFUSED" });
+    expect(await host.backups.stagedDownloads("65f00000000000000000a0a0")).toEqual([]);
     await expect(
       host.backups.runJob({ type: "backup:import", staged: "imports/x.tmp", filename: "x.tar.gz" }),
     ).rejects.toMatchObject({ code: "REFUSED" });

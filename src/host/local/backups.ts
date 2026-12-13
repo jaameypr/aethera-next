@@ -17,7 +17,7 @@ import {
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { assertRoomFor } from "./disk-room";
 import { nodeStreamToWeb } from "./files";
-import { sweepOld, tooLarge } from "./staging";
+import { assertUploadOwner, sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
 import { HostError } from "../errors";
 import {
@@ -51,7 +51,10 @@ export { entryName } from "./backup-archives";
  * archives being converted.
  */
 const STAGED =
-  /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|\d+-.+\.tar\.gz\.part)$/i;
+  /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|download-[a-z0-9]{1,64}-[a-f0-9-]{36}|\d+-.+\.tar\.gz\.part)$/i;
+/** A download of a user's: "download-<owner>-<id>". */
+const DOWNLOAD_FILE = /^download-([a-z0-9]{1,64})-([a-f0-9-]{36})$/;
+const DOWNLOAD_ID = /^[a-f0-9-]{36}$/;
 
 /** What the folder of restore copies holds (paths.ts, restoreCopyLocation). */
 const RESTORE_COPY_NAME = /^[0-9a-f-]{36}\.tar\.gz$/;
@@ -293,12 +296,28 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       );
     },
 
-    async stageStream(stream) {
+    async stageStream(stream, by) {
+      // The owner is part of the name: what a user has staged is counted
+      // from the folder, also after the panel was restarted.
+      const owner = assertUploadOwner(by?.owner);
+      if (typeof by.id !== "string" || !DOWNLOAD_ID.test(by.id)) {
+        await stream.cancel().catch(() => {});
+        throw new HostError("INVALID_NAME", "Not a download id");
+      }
+      const size = by.size;
+      if (!Number.isSafeInteger(size) || size < 0) {
+        await stream.cancel().catch(() => {});
+        throw new HostError("INVALID_NAME", "Not a size");
+      }
       await mkdir(importDir(), { recursive: true });
-      const file = path.join(
-        importDir(),
-        `download-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      );
+      try {
+        // The folder is on the disk servers and backups are written to.
+        await assertRoomFor(importDir(), size, "for this download");
+      } catch (err) {
+        await stream.cancel().catch(() => {});
+        throw err;
+      }
+      const file = path.join(importDir(), `download-${owner}-${by.id}`);
       const nodeStream = Readable.fromWeb(stream as unknown as Parameters<typeof Readable.fromWeb>[0]);
       // As much as an upload may hold, and not a byte more.
       const max = uploadMaxBytes();
@@ -310,13 +329,39 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
           else done(null, chunk);
         },
       });
+      let created = false;
       try {
-        await pipeline(nodeStream, limit, createWriteStream(file));
+        // Never onto a file that is there: an id is used once.
+        const out = createWriteStream(file, { flags: "wx" });
+        out.once("open", () => (created = true));
+        await pipeline(nodeStream, limit, out);
       } catch (err) {
-        await rm(file, { force: true });
+        if (created) await rm(file, { force: true });
+        await stream.cancel().catch(() => {});
         throw err;
       }
       return { staged: locationOf(file) };
+    },
+
+    async stagedDownloads(owner) {
+      const who = assertUploadOwner(owner);
+      const names = await readdir(importDir()).catch(() => [] as string[]);
+      const downloads: Array<{ id: string; size: number }> = [];
+      for (const name of names) {
+        const match = DOWNLOAD_FILE.exec(name);
+        if (!match || match[1] !== who) continue;
+        const seen = await stat(path.join(importDir(), name)).catch(() => null);
+        if (seen?.isFile()) downloads.push({ id: match[2], size: seen.size });
+      }
+      return downloads;
+    },
+
+    async removeStaged(staged) {
+      const file = resolveInside(backupDir(), staged, OUTSIDE_IMPORTS);
+      if (path.dirname(file) !== importDir() || !STAGED.test(path.basename(file))) {
+        throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_IMPORTS);
+      }
+      await rm(file, { force: true });
     },
 
     async runJob(job, sink) {

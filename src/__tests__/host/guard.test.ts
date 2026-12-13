@@ -62,6 +62,8 @@ function fakeHost(): Host {
       receive: fn(),
       importArchive: fn(),
       stageStream: fn(),
+      stagedDownloads: vi.fn(async () => []),
+      removeStaged: fn(),
       sweepStaged: vi.fn(async () => 0),
       runJob: fn(),
     },
@@ -429,6 +431,7 @@ describe("what was left open (A15)", () => {
       });
     inner.files.uploadStream = vi.fn(async (_ref, _path, stream) => void (await drain(stream)));
     inner.backups.stageStream = vi.fn(async (stream) => ({ staged: `imports/x-${await drain(stream)}` }));
+    const by = { owner: "65f00000000000000000a0a0", id: "0f8fad5b-d9cb-469f-a165-70867728950e", size: 0 };
     try {
       const host = guardHost(inner);
       // The limit goes with the refusal, for a page that says it in its user's language.
@@ -437,9 +440,9 @@ describe("what was left open (A15)", () => {
         message: "An upload holds at most 10 bytes",
         limit: 10,
       });
-      await expect(host.backups.stageStream(pieces(4, 4, 4))).rejects.toMatchObject({ code: "TOO_LARGE" });
+      await expect(host.backups.stageStream(pieces(4, 4, 4), by)).rejects.toMatchObject({ code: "TOO_LARGE" });
       await host.files.uploadStream(SERVER, "a.jar", pieces(5, 5));
-      expect(await host.backups.stageStream(pieces(10))).toEqual({ staged: "imports/x-10" });
+      expect(await host.backups.stageStream(pieces(10), by)).toEqual({ staged: "imports/x-10" });
     } finally {
       if (previous === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
       else process.env.AETHERA_MAX_UPLOAD_BYTES = previous;

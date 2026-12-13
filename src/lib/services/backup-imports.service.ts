@@ -1,5 +1,6 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { HostError } from "@/host/errors";
 import { uploadMaxBytes } from "@/host/limits";
@@ -28,8 +29,14 @@ import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
  * they are removed (by the size each declared, whether it arrived or not,
  * open or idle, being imported or not), and their downloads from the start
  * until their import has ended (by the size the download said, or the room
- * that was left). A declared size is not trusted: an upload is never let
+ * that was left; a staged download whose import a restart ended, by its
+ * file). Each counts at least IMPORT_MIN_BYTES, so the limit also bounds how
+ * many there are. A declared size is not trusted: an upload is never let
  * grow past it, a download is stopped when it brings more.
+ *
+ * Uploads in pieces, downloads and the imports of either that run share the
+ * open uploads a user may have (OPEN_UPLOADS_PER_USER): a user cannot start
+ * any number of downloads, or worker processes, at once.
  *
  * Whether a new upload or download fits is decided in the user's turn, one
  * after the other, and what it takes is counted before the turn is given
@@ -43,6 +50,11 @@ const GiB = 1024 * 1024 * 1024;
 
 /** What each user may import in all while no admin has set a limit. */
 export const IMPORT_LIMIT_DEFAULT_BYTES = 50 * GiB;
+/**
+ * The least an import counts, however small: a limit of 50 GiB is at most
+ * 51200 imports, not millions of tiny ones in one folder.
+ */
+export const IMPORT_MIN_BYTES = 1024 * 1024;
 /** The highest limit there is: as many bytes as a number holds exactly (about 8 PiB). */
 export const IMPORT_LIMIT_MAX_BYTES = Number.MAX_SAFE_INTEGER;
 
@@ -64,6 +76,8 @@ const UPLOAD_GONE = "Upload not found — chunks may have expired";
 
 /** A download that is being staged or imported, and what it takes of its user's room. */
 interface Download {
+  /** A UUID: its staged file's name, and its place among the user's open uploads. */
+  id: string;
   owner: string;
   bytes: number;
 }
@@ -115,16 +129,23 @@ function userIdOf(owner: unknown): mongoose.Types.ObjectId {
   return new mongoose.Types.ObjectId(owner);
 }
 
-/** The ids of this user's uploads whose import runs: they count as open. */
+/** The ids of this user's uploads whose import runs, and of their downloads: they count as open. */
 function importing(owner: string): string[] {
   const prefix = `${owner}:`;
-  return [...running.keys()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+  const ids = [...running.keys()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+  for (const download of downloads) {
+    if (download.owner === owner) ids.push(download.id);
+  }
+  return ids;
 }
 
 /** As many uploads open as a user may have of a server's (each kind is counted on its own). */
 function openLimits(owner: string): OpenUploadLimits {
   return { maxOpen: OPEN_UPLOADS_PER_USER, idleMs: UPLOAD_IDLE_MS, alsoOpen: () => importing(owner) };
 }
+
+/** What an import counts against the limit: its bytes, and at least IMPORT_MIN_BYTES. */
+const counted = (bytes: number) => Math.max(bytes, IMPORT_MIN_BYTES);
 
 function beingImported(): HttpError {
   return new HttpError(409, "This upload is being imported");
@@ -184,20 +205,33 @@ async function storedBytes(users: mongoose.Types.ObjectId[]): Promise<Map<string
   await connectDB();
   const rows = await BackupModel.aggregate<{ _id: mongoose.Types.ObjectId; bytes: number }>([
     { $match: { strategy: "import", createdBy: { $in: users } } },
-    // A size that is not a number, or below 0, counts as nothing.
-    { $group: { _id: "$createdBy", bytes: { $sum: { $cond: [{ $gt: ["$size", 0] }, "$size", 0] } } } },
+    // Each counts at least IMPORT_MIN_BYTES (a size that is not a number, or below 0, as that).
+    {
+      $group: {
+        _id: "$createdBy",
+        bytes: { $sum: { $max: [{ $cond: [{ $gt: ["$size", 0] }, "$size", 0] }, IMPORT_MIN_BYTES] } },
+      },
+    },
   ]);
   return new Map(rows.map((row) => [String(row._id), typeof row.bytes === "number" ? row.bytes : 0]));
 }
 
-/** Bytes the user's uploads and downloads take, but for the upload `except`. */
+/** Bytes the user's uploads and downloads take, but for the upload or download `except`. */
 async function inProgressBytes(owner: string, except?: string): Promise<number> {
   let bytes = 0;
   for (const upload of await panelStore().importUploads.list(owner)) {
-    if (upload.uploadId !== except) bytes += upload.size;
+    if (upload.uploadId !== except) bytes += counted(upload.size);
   }
+  const under = new Set<string>();
   for (const download of downloads) {
-    if (download.owner === owner) bytes += download.bytes;
+    if (download.owner !== owner) continue;
+    under.add(download.id);
+    if (download.id !== except) bytes += counted(download.bytes);
+  }
+  // A staged download no download here is for: one whose import a restart
+  // ended. It is the user's until it is swept.
+  for (const staged of await getLocalHost().backups.stagedDownloads(owner)) {
+    if (!under.has(staged.id) && staged.id !== except) bytes += counted(staged.size);
   }
   return bytes;
 }
@@ -225,9 +259,10 @@ export async function importTotals(owners: string[]): Promise<Record<string, Imp
 }
 
 /**
- * What the user has against the limit (but for the upload `except`), and
- * the limit. Refuses `bytes` more when the user is at the limit already, or
- * when they would take the user past it.
+ * What the user has against the limit (but for the upload or download
+ * `except`), and the limit. Refuses an import of `bytes` (counted at least
+ * IMPORT_MIN_BYTES) when the user is at the limit already, or when it would
+ * take the user past it.
  */
 async function assertRoom(owner: string, bytes: number, except?: string): Promise<{ used: number; limit: number }> {
   const user = userIdOf(owner);
@@ -237,7 +272,7 @@ async function assertRoom(owner: string, bytes: number, except?: string): Promis
     getImportLimit(),
   ]);
   const used = stored + inProgress;
-  if (used >= limit || bytes > limit - used) throw new ImportLimitError(limit, used);
+  if (used >= limit || counted(bytes) > limit - used) throw new ImportLimitError(limit, used);
   return { used, limit };
 }
 
@@ -362,29 +397,41 @@ export async function finishImportUpload(
 // ---------------------------------------------------------------------------
 
 /**
+ * Takes one of the user's open uploads for a download, in the user's turn,
+ * before Paperview is asked: refused when the user is at the limit
+ * (ImportLimitError) or has as many uploads open as they may
+ * (TooManyUploadsError). It takes no bytes yet; sizeDownload says how many.
+ */
+function openDownload(owner: string): Promise<Download> {
+  return inTurn(ownerTurns, owner, async () => {
+    await assertRoom(owner, 0);
+    const download: Download = { id: randomUUID(), owner, bytes: 0 };
+    // Counted with the user's uploads in pieces, in the store's turn of the
+    // user: a first piece and a download cannot both take the last place.
+    await panelStore().importUploads.admit(owner, download.id, openLimits(owner), async () => {
+      downloads.add(download);
+    });
+    return download;
+  });
+}
+
+/**
  * Takes room for a download in the user's turn: the size it said, or all
  * the room that is left (at most what an upload may hold) when it said none.
+ * Says what the download is told when it brings more than that.
  */
-function reserveDownload(
-  owner: string,
-  declared: number | undefined,
-): Promise<{ download: Download; tooMuch: () => Error }> {
-  return inTurn(ownerTurns, owner, async () => {
+function sizeDownload(download: Download, declared: number | undefined): Promise<() => Error> {
+  return inTurn(ownerTurns, download.owner, async () => {
     const max = uploadMaxBytes();
     const pastMax = () => new HostError("TOO_LARGE", `A download may be at most ${formatBytes(max)}`);
     if (declared !== undefined && declared > max) throw pastMax();
-    const { used, limit } = await assertRoom(owner, declared ?? 0);
+    const { used, limit } = await assertRoom(download.owner, declared ?? 0, download.id);
     const room = limit - used;
-    const download: Download = { owner, bytes: declared ?? Math.min(room, max) };
-    downloads.add(download);
-    // What a download that brings more than it took is told.
-    const tooMuch =
-      declared !== undefined
-        ? () => new HostError("TOO_LARGE", "The download is larger than it said it would be")
-        : max < room
-          ? pastMax
-          : () => new ImportLimitError(limit, used);
-    return { download, tooMuch };
+    download.bytes = declared ?? Math.min(room, max);
+    if (declared !== undefined) {
+      return () => new HostError("TOO_LARGE", "The download is larger than it said it would be");
+    }
+    return max < room ? pastMax : () => new ImportLimitError(limit, used);
   });
 }
 
@@ -417,44 +464,50 @@ function heldTo(stream: ReadableStream<Uint8Array>, max: number, tooMuch: () => 
 
 /**
  * Imports the archive of a Paperview share, as a job, and says the job. A
- * user at the limit is refused before Paperview is asked. The download takes
- * the size it says (refused if that would take the user past the limit), or
- * else all the room that is left, and is stopped as soon as it brings more.
- * What it takes is held until its import has ended.
+ * user at the limit, or with as many uploads open as they may have, is
+ * refused before Paperview is asked. The download takes the size it says
+ * (refused if that would take the user past the limit), or else all the
+ * room that is left, and is stopped as soon as it brings more. What it
+ * takes, and its place among the user's open uploads, are held until its
+ * import has ended; then its staged file is gone.
  */
 export async function importFromUrl(owner: string, url: unknown): Promise<{ jobId: string; status: string }> {
   if (typeof url !== "string" || url.length < 1 || url.length > URL_MAX_CHARS) {
     throw badRequest("Provide 'url' or 'uploadId'");
   }
-  await assertRoom(owner, 0);
-
-  const source = await downloadFromPaperview(url);
-  let reserved: Awaited<ReturnType<typeof reserveDownload>>;
-  try {
-    reserved = await reserveDownload(owner, source.size);
-  } catch (err) {
-    await source.body.cancel().catch(() => {});
-    throw err;
-  }
-
-  const { download, tooMuch } = reserved;
+  const download = await openDownload(owner);
   let handedOver = false;
   try {
+    const source = await downloadFromPaperview(url);
+    let tooMuch: () => Error;
+    try {
+      tooMuch = await sizeDownload(download, source.size);
+    } catch (err) {
+      await source.body.cancel().catch(() => {});
+      throw err;
+    }
+
     const held = heldTo(source.body, download.bytes, tooMuch);
-    const { staged } = await getLocalHost().backups.stageStream(held.stream);
+    const backups = getLocalHost().backups;
+    const { staged } = await backups.stageStream(held.stream, {
+      owner,
+      id: download.id,
+      size: source.size ?? 0,
+    });
     // From here on it takes what it brought.
     download.bytes = held.arrived();
+    const ended = async () => {
+      // An import that failed may leave the file; its download goes with it.
+      await backups.removeStaged(staged).catch((err) => {
+        console.warn(`[backup-import] Could not remove a download whose import ended:`, err);
+      });
+      downloads.delete(download);
+    };
     let job;
     try {
-      job = await importBackupViaWorker(staged, sanitizeBackupFilename(source.filename), owner, {
-        ended: () => {
-          downloads.delete(download);
-        },
-      });
+      job = await importBackupViaWorker(staged, sanitizeBackupFilename(source.filename), owner, { ended });
     } catch (err) {
-      await getLocalHost()
-        .backups.remove(staged)
-        .catch(() => {});
+      await backups.removeStaged(staged).catch(() => {});
       throw err;
     }
     handedOver = true;
