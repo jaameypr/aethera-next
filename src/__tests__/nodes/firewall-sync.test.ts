@@ -702,6 +702,26 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(check()).toEqual({ code: 0, out: "", err: "" });
   });
 
+  it("--check and --show say so where one of ufw's rule files declares DOCKER-USER outside the block, which each load of ufw's rules empties", () => {
+    expect(sync().code).toBe(0);
+    expect(sync(["--check"])).toEqual({ code: 0, out: "", err: "" });
+    const declared = (file: string) => `${path.join(ufwDir, file)} declares DOCKER-USER: each load of ufw's rules empties it, the jump with it`;
+
+    // The owner's section before Aethera's block.
+    writeFileSync(after(), `${SAMPLE}*filter\n:DOCKER-USER - [0:0]\n-A DOCKER-USER -j RETURN\nCOMMIT\n${BLOCK}`);
+    expect(sync(["--check"])).toEqual({ code: 1, out: "", err: `Docker's published ports do not pass through the firewall: ${declared("after.rules")}\n` });
+    expect(sync(["--show"]).out).toContain(`\nDocker's published ports: NOT filtered: ${declared("after.rules")}\n`);
+
+    // In a before-file, which ufw loads the same way.
+    writeFileSync(after(), SAMPLE + BLOCK);
+    writeFileSync(path.join(ufwDir, "before6.rules"), "*filter\n:DOCKER-USER - [0:0]\nCOMMIT\n");
+    expect(sync(["--check"]).err).toBe(`Docker's published ports do not pass through the firewall: ${declared("before6.rules")}\n`);
+
+    // A comment, or a rule that names the chain without declaring it, empties nothing.
+    writeFileSync(path.join(ufwDir, "before6.rules"), "# :DOCKER-USER - [0:0]\n*filter\n-A DOCKER-USER -j RETURN\nCOMMIT\n");
+    expect(sync(["--check"])).toEqual({ code: 0, out: "", err: "" });
+  });
+
   it("writes status.json 0644 as { on, ports, sshPorts, appliedAt, error }, never through a link", () => {
     const target = path.join(dir, "elsewhere.json");
     writeFileSync(target, "keep");

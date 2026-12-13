@@ -151,6 +151,28 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     },
   );
 
+  it("refuses, before it changes anything, while one of ufw's rule files declares DOCKER-USER, which empties it at each load", () => {
+    for (const file of ["after.rules", "after6.rules", "before.rules", "before6.rules"]) {
+      ready();
+      const at = sys(`/etc/ufw/${file}`);
+      writeFileSync(at, `# The owner's ${file}\n*filter\n:DOCKER-USER - [0:0]\n-A DOCKER-USER -s 10.0.0.0/8 -j RETURN\nCOMMIT\n`);
+      const before = files();
+      const { status, out, calls } = run(["--firewall"], node());
+      expect(status, file).not.toBe(0);
+      expect(out).toContain(
+        `${at} declares DOCKER-USER: each time ufw loads its rules, that empties the chain, and Aethera's jump to its block with it. Take it out of ${at}, or do not use --firewall.`,
+      );
+      expect(calls).not.toMatch(CHANGES);
+      expect(files()).toEqual(before);
+      rmSync(at);
+    }
+    // A comment, or a rule that names the chain without declaring it, empties nothing.
+    ready();
+    writeFileSync(sys("/etc/ufw/after.rules"), "# :DOCKER-USER - [0:0]\n*filter\n-A DOCKER-USER -j RETURN\nCOMMIT\n");
+    const { status, out } = run(["--firewall"], node());
+    expect(status, out).toBe(0);
+  });
+
   it("refuses --firewall on the panel's machine", () => {
     const panel = { STUB_PS: "aethera-app ghcr.io/jaameypr/aethera-next:1.3.0\\n" };
     const alone = run(["--firewall"], { ...node(), ...panel });

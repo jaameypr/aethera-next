@@ -116,6 +116,20 @@ firewall_check_machine() {
         fail "ufw has a rule of yours that would shut SSH out: $fw_rule. Remove it first, then run --firewall again."
     done
   fi
+  # ufw loads each of its rule files with iptables-restore -n, which empties
+  # a chain the file declares: a declaration of DOCKER-USER, outside
+  # Aethera's block, would take the jump to the block out at each load.
+  for fw_file in "$UFW_DIR/before.rules" "$UFW_DIR/before6.rules" "$UFW_DIR/after.rules" "$UFW_DIR/after6.rules"; do
+    [ -f "$fw_file" ] || continue
+    if awk '
+      { sub(/\\r$/, "") }
+      $0 == "# BEGIN aethera" { inside = 1 }
+      $0 == "# END aethera" { inside = 0; next }
+      !inside && $1 == ":DOCKER-USER" { found = 1; exit }
+      END { exit !found }' "$fw_file"; then
+      fail "$fw_file declares DOCKER-USER: each time ufw loads its rules, that empties the chain, and Aethera's jump to its block with it. Take it out of $fw_file, or do not use --firewall."
+    fi
+  done
   say "SSH listens on port(s) $SSH_PORTS: they stay open."
 }
 

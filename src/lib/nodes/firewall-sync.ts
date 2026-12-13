@@ -438,6 +438,30 @@ def put_block(block):
 
 TOOLS = ("iptables", "ip6tables")
 JUMP = "-A DOCKER-USER -j aethera-forward"
+# ufw loads each with iptables-restore -n, which empties a chain a file declares.
+LOADED_FILES = ("before.rules", "before6.rules") + AFTER_FILES
+
+
+def declarations():
+    """ufw's rule files that declare DOCKER-USER outside the block: each load
+    of ufw's rules empties that chain, the jump with it. One text each."""
+    found = []
+    for name in LOADED_FILES:
+        try:
+            path, text, _mode = read_rules(name)
+        except Refused:
+            continue
+        inside = False
+        for line in text.split("\\n"):
+            mark = line.rstrip("\\r")
+            if mark == BEGIN:
+                inside = True
+            elif mark == END:
+                inside = False
+            elif not inside and mark.split()[:1] == [":DOCKER-USER"]:
+                found.append(path + " declares DOCKER-USER: each load of ufw's rules empties it, the jump with it")
+                break
+    return found
 
 
 def ensure_jump():
@@ -461,8 +485,9 @@ def ensure_jump():
 def bypasses():
     """Why Docker's published ports do not pass through the block: in
     iptables, and in ip6tables where Docker keeps rules too, FORWARD passes
-    through DOCKER-USER and its first rule is the jump. Nothing when they do.
-    It changes nothing."""
+    through DOCKER-USER and its first rule is the jump; and no rule file of
+    ufw's empties DOCKER-USER when ufw loads it. Nothing when they do. It
+    changes nothing."""
     found = []
     for tool in TOOLS:
         if tool != "iptables" and run([tool, "-S", "DOCKER"])[0] != 0:
@@ -474,7 +499,7 @@ def bypasses():
         rules = [line for line in out.splitlines() if line.startswith("-A ")] if code == 0 else []
         if not rules or rules[0] != JUMP:
             found.append(tool + ": DOCKER-USER does not begin with the jump to aethera-forward")
-    return found
+    return found + declarations()
 
 
 def jump():
