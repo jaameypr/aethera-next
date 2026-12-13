@@ -26,7 +26,7 @@ const DOCKER_PACKAGES = new Set(["@pruefertit/docker-orchestrator", "dockerode"]
  * protocol it speaks with a runner. The runner and the backup worker are
  * programs of their own.
  */
-const HOST_WORK = ["local", "runner", "worker"];
+const HOST_WORK = ["local", "runner", "worker", "cloudnet"];
 /** The old import paths of host code. They load it just the same. */
 const SHIMS = new Set([
   "@/lib/docker/orchestrator",

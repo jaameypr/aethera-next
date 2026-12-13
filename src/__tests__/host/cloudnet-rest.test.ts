@@ -1,0 +1,265 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { HostError } from "@/host/errors";
+import { RELAY_BODY_MAX, type RestCall } from "@/host/protocol/cloudnet";
+import { RestRelay } from "@/host/cloudnet/rest";
+
+// The relay against a stand-in for CloudNet's REST API on 127.0.0.1: it
+// gets a token with Basic auth, keeps it until a minute before it runs
+// out, tries again once on a 401, sends nothing but the call and its own
+// authorization, follows no redirect and reads no answer over 1 MiB.
+
+const USER = "aethera";
+const PASSWORD = "s3cret-Passw0rd";
+const BASIC = `Basic ${Buffer.from(`${USER}:${PASSWORD}`).toString("base64")}`;
+const EXPIRES_IN = 43_199_981;
+
+interface Seen {
+  method: string;
+  url: string;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
+
+let server: http.Server;
+let base: string;
+let seen: Seen[];
+let tokens: number;
+/** What the stand-in does with a call that is not the auth: the default answers 200 with the token it was sent. */
+let answer: (req: Seen, res: http.ServerResponse) => void;
+/** What it does with the auth. */
+let auth: (req: Seen, res: http.ServerResponse) => void;
+
+function json(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+const issueToken = (req: Seen, res: http.ServerResponse) => {
+  if (req.headers.authorization !== BASIC) return json(res, 401, { title: "Unauthorized" });
+  tokens++;
+  json(res, 200, {
+    accessToken: { token: `tok-${tokens}`, expiresIn: EXPIRES_IN, scopes: ["global:admin"] },
+    refreshToken: { token: `ref-${tokens}`, expiresIn: 259_199_989 },
+  });
+};
+
+beforeEach(async () => {
+  seen = [];
+  tokens = 0;
+  auth = issueToken;
+  answer = (req, res) => json(res, 200, { node: "Node-1", sawToken: req.headers.authorization });
+  server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const one: Seen = { method: req.method ?? "", url: req.url ?? "", headers: req.headers, body: Buffer.concat(chunks).toString("utf-8") };
+      seen.push(one);
+      if (one.url === "/api/v3/auth") return auth(one, res);
+      answer(one, res);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterEach(async () => {
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+function relay(options: { now?: () => number; timeoutMs?: number; credentials?: () => Promise<{ user: string; password: string }> } = {}) {
+  return new RestRelay({
+    baseUrl: base,
+    credentials: options.credentials ?? (async () => ({ user: USER, password: PASSWORD })),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+  });
+}
+
+const GET_NODE: RestCall = { method: "GET", path: "/api/v3/node", query: {} };
+
+async function refusal(promise: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await promise;
+  } catch (err) {
+    expect(err).toBeInstanceOf(HostError);
+    return (err as HostError).code;
+  }
+  throw new Error("Not refused");
+}
+
+describe("the REST relay's token", () => {
+  it("is asked for with Basic auth and the scopes body, then sent as a bearer token", async () => {
+    const answered = await relay().call(GET_NODE);
+    expect(answered).toEqual({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ node: "Node-1", sawToken: "Bearer tok-1" }),
+    });
+    expect(seen[0]).toMatchObject({ method: "POST", url: "/api/v3/auth", body: '{"scopes":[]}' });
+    expect(seen[0].headers.authorization).toBe(BASIC);
+    expect(seen[0].headers["content-type"]).toBe("application/json");
+    expect(seen[1]).toMatchObject({ method: "GET", url: "/api/v3/node", body: "" });
+  });
+
+  it("is used again by a second call, and by calls at the same time", async () => {
+    const r = relay();
+    await r.call(GET_NODE);
+    await r.call(GET_NODE);
+    await Promise.all([r.call(GET_NODE), r.call(GET_NODE), r.call(GET_NODE)]);
+    expect(seen.filter((one) => one.url === "/api/v3/auth")).toHaveLength(1);
+    expect(tokens).toBe(1);
+
+    const fresh = relay();
+    await Promise.all([fresh.call(GET_NODE), fresh.call(GET_NODE)]);
+    expect(tokens).toBe(2);
+  });
+
+  it("is kept until a minute before it runs out (expiresIn is in milliseconds)", async () => {
+    let clock = 1_000_000;
+    const r = relay({ now: () => clock });
+    await r.call(GET_NODE);
+    clock += EXPIRES_IN - 60_000 - 1;
+    await r.call(GET_NODE);
+    expect(tokens).toBe(1);
+    clock += 1;
+    await r.call(GET_NODE);
+    expect(tokens).toBe(2);
+  });
+
+  it("is asked for again once on a 401, and a second 401 gives REST_AUTH_FAILED", async () => {
+    let refuseNext = 1;
+    answer = (req, res) => {
+      if (refuseNext > 0) {
+        refuseNext--;
+        return json(res, 401, { title: "Unauthorized" });
+      }
+      json(res, 200, { sawToken: req.headers.authorization });
+    };
+    const r = relay();
+    expect(JSON.parse((await r.call(GET_NODE)).body)).toEqual({ sawToken: "Bearer tok-2" });
+    expect(tokens).toBe(2);
+
+    answer = (_req, res) => json(res, 401, { title: "Unauthorized" });
+    seen = [];
+    expect(await refusal(r.call(GET_NODE))).toBe("REST_AUTH_FAILED");
+    expect(seen.map((one) => one.url)).toEqual(["/api/v3/node", "/api/v3/auth", "/api/v3/node"]);
+  });
+
+  it("gives REST_AUTH_FAILED when CloudNet does not take the credentials, or answers no token", async () => {
+    expect(await refusal(relay({ credentials: async () => ({ user: USER, password: "wrong-password" }) }).call(GET_NODE))).toBe(
+      "REST_AUTH_FAILED",
+    );
+    expect(seen.map((one) => one.url)).toEqual(["/api/v3/auth"]);
+    for (const body of [{}, { accessToken: { token: 1, expiresIn: 5 } }, { accessToken: { token: "a b", expiresIn: 5 } }, { accessToken: { token: "t", expiresIn: -1 } }]) {
+      auth = (_req, res) => json(res, 200, body);
+      expect(await refusal(relay().call(GET_NODE)), JSON.stringify(body)).toBe("REST_AUTH_FAILED");
+    }
+    auth = (_req, res) => {
+      res.writeHead(302, { location: "/api/v3/elsewhere" });
+      res.end();
+    };
+    expect(await refusal(relay().call(GET_NODE))).toBe("REST_AUTH_FAILED");
+    expect(seen.some((one) => one.url === "/api/v3/elsewhere")).toBe(false);
+  });
+
+  it("gives REST_AUTH_FAILED, and asks nothing, when the credentials cannot be read", async () => {
+    const r = relay({ credentials: async () => Promise.reject(new Error("cloudnet-rest.json is not 0600")) });
+    expect(await refusal(r.call(GET_NODE))).toBe("REST_AUTH_FAILED");
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("a relayed call", () => {
+  it("is returned as is when CloudNet redirects, and the location is never fetched", async () => {
+    answer = (req, res) => {
+      if (req.url !== "/api/v3/node") return json(res, 200, { followed: true });
+      res.writeHead(302, { location: `${base}/api/v3/followed`, "content-type": "text/plain" });
+      res.end("moved");
+    };
+    expect(await relay().call(GET_NODE)).toEqual({ status: 302, contentType: "text/plain", body: "moved" });
+    expect(seen.map((one) => one.url)).toEqual(["/api/v3/auth", "/api/v3/node"]);
+  });
+
+  it("passes CloudNet's own errors through as they are", async () => {
+    answer = (_req, res) => json(res, 403, { title: "Auth Required Scope Missing" });
+    expect(await relay().call(GET_NODE)).toMatchObject({ status: 403, body: JSON.stringify({ title: "Auth Required Scope Missing" }) });
+  });
+
+  it("reads an answer of 1 MiB, and gives TOO_LARGE for one of 2 MiB", async () => {
+    answer = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("x".repeat(RELAY_BODY_MAX));
+    };
+    expect((await relay().call(GET_NODE)).body).toHaveLength(RELAY_BODY_MAX);
+    answer = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("x".repeat(2 * RELAY_BODY_MAX));
+    };
+    expect(await refusal(relay().call(GET_NODE))).toBe("TOO_LARGE");
+    // Without a length: read until there is too much.
+    answer = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain", "transfer-encoding": "chunked" });
+      for (let i = 0; i < 4; i++) res.write("x".repeat(RELAY_BODY_MAX / 2));
+      res.end();
+    };
+    expect(await refusal(relay().call(GET_NODE))).toBe("TOO_LARGE");
+  });
+
+  it("gives TOO_LARGE for a body of 1 MiB or more, and sends nothing of it", async () => {
+    const r = relay();
+    expect(await refusal(r.call({ method: "POST", path: "/api/v3/node", query: {}, body: "x".repeat(RELAY_BODY_MAX) }))).toBe(
+      "TOO_LARGE",
+    );
+    expect(seen.filter((one) => one.url !== "/api/v3/auth")).toEqual([]);
+  });
+
+  it("gives PATH_REFUSED for a path the relay does not take, and asks nothing", async () => {
+    for (const p of ["/api/v3/auth", "/api/v3/user/x", "/api/v3/module/cloudnet-rest/config", "/api/v3/../auth", "/api/v2/node"]) {
+      expect(await refusal(relay().call({ method: "GET", path: p, query: {} })), p).toBe("PATH_REFUSED");
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it("gives CLOUDNET_UNREACHABLE when nothing listens", async () => {
+    const r = relay();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    expect(await refusal(r.call(GET_NODE))).toBe("CLOUDNET_UNREACHABLE");
+    server = http.createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  });
+
+  it("gives CLOUDNET_UNREACHABLE when CloudNet does not answer in time", async () => {
+    answer = () => {
+      // never answers
+    };
+    expect(await refusal(relay({ timeoutMs: 300 }).call(GET_NODE))).toBe("CLOUDNET_UNREACHABLE");
+  });
+
+  it("carries no header but its authorization and a JSON content type, besides fetch's own", async () => {
+    const r = relay();
+    await r.call(GET_NODE);
+    await r.call({ method: "PUT", path: "/api/v3/service/Lobby-1", query: {}, body: { a: 1 } });
+    await r.call({ method: "DELETE", path: "/api/v3/service/Lobby-1", query: {} });
+    const FETCH_OWN = new Set(["host", "connection", "accept", "accept-language", "sec-fetch-mode", "user-agent", "accept-encoding", "content-length"]);
+    for (const one of seen) {
+      const own = Object.keys(one.headers).filter((name) => !FETCH_OWN.has(name));
+      const allowed = one.body ? ["authorization", "content-type"] : ["authorization"];
+      expect(own.sort(), `${one.method} ${one.url}`).toEqual(allowed);
+    }
+    expect(seen[2]).toMatchObject({ method: "PUT", body: '{"a":1}' });
+    expect(seen[2].headers["content-type"]).toBe("application/json");
+    expect(seen[3]).toMatchObject({ method: "DELETE", body: "" });
+  });
+
+  it("encodes the query with URLSearchParams", async () => {
+    await relay().call({ method: "GET", path: "/api/v3/service/Lobby-1/logLines", query: { a: "x y", "b.c": "1&2=3", d: "ä/#?" } });
+    expect(seen[1].url).toBe(
+      `/api/v3/service/Lobby-1/logLines?${new URLSearchParams({ a: "x y", "b.c": "1&2=3", d: "ä/#?" }).toString()}`,
+    );
+    expect(seen[1].url).toBe("/api/v3/service/Lobby-1/logLines?a=x+y&b.c=1%262%3D3&d=%C3%A4%2F%23%3F");
+  });
+});
