@@ -63,6 +63,10 @@ export class RoutedServersError extends HttpError {
 /** How the panel says that a node's runner is too old to route by name, wherever it says it. */
 export const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 
+/** How the panel says that a node's runner is too old to tell the firewall's status. */
+export const FIREWALL_NEEDS_UPDATE_TEXT =
+  "The runner on this node is too old for the firewall's status: update it (Admin → Nodes)";
+
 /** 409 ROUTING_NEEDS_UPDATE: the node has a players' domain, but its runner cannot route yet. */
 export function routingNeedsUpdate(): HttpError {
   return new HttpError(409, ROUTING_NEEDS_UPDATE_TEXT, "ROUTING_NEEDS_UPDATE");

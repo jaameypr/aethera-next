@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createFirewallDocker, type FirewallDocker } from "@/host/firewall/docker";
-import { createLocalFirewall, type LocalFirewall } from "@/host/firewall";
+import { createLocalFirewall, readFirewallStatus, type LocalFirewall } from "@/host/firewall";
+import { FIREWALL_OFF } from "@/host/firewall/status";
 import type { FirewallContainer } from "@/host/firewall/ports";
 import { defaultLocalHostDeps } from "@/host/local/deps";
 import type { DockerClient } from "@/host/local/docker-client";
-import { FIREWALL_DIR, FIREWALL_PORTS_MAX, PORTS_FILE } from "@/host/rules/firewall";
+import { FIREWALL_DIR, FIREWALL_FILE_MAX_BYTES, FIREWALL_PORTS_MAX, PORTS_FILE, STATUS_FILE } from "@/host/rules/firewall";
 
 // The runner's side of the node's firewall: it keeps <data>/.aethera-firewall/
 // ports.json in step with the ports its containers publish, which the
@@ -261,6 +263,78 @@ describe("the runner's list of ports for the node's firewall", () => {
     docker.containers.pop();
     await firewall.refresh();
     expect(await written()).toHaveLength(FIREWALL_PORTS_MAX);
+  });
+});
+
+describe("the firewall's status, as the sync wrote it", () => {
+  const statusFile = () => path.join(folder(), STATUS_FILE);
+  const UNREADABLE = { ...FIREWALL_OFF, error: "The firewall's status file cannot be read" };
+  /** status.json as the sync's python writes it: json.dumps' spaces, a newline at the end. */
+  const SYNC_TEXT =
+    '{"on": true, "ports": [{"port": 25565, "proto": "tcp"}, {"port": 19132, "proto": "udp"}], ' +
+    '"sshPorts": [22, 2222], "appliedAt": "2026-12-13T10:00:00Z", "error": "ufw said\\nno"}\n';
+
+  it("reads status.json; none is off; a link, a folder, 64 KiB + 1 or bad JSON is an error state", async () => {
+    const firewall = firewallOn(new FakeFirewallDocker());
+    // No folder, and a folder without the file: the firewall is off.
+    expect(await firewall.status()).toEqual(FIREWALL_OFF);
+    await mkdir(folder());
+    expect(await readFirewallStatus(dir)).toEqual(FIREWALL_OFF);
+
+    await writeFile(statusFile(), SYNC_TEXT);
+    expect(await firewall.status()).toEqual({
+      on: true,
+      ports: [
+        { port: 25565, proto: "tcp" },
+        { port: 19132, proto: "udp" },
+      ],
+      sshPorts: [22, 2222],
+      appliedAt: "2026-12-13T10:00:00Z",
+      error: "ufw said no",
+    });
+
+    // Exactly 64 KiB is read; one byte more is not.
+    await writeFile(statusFile(), SYNC_TEXT + " ".repeat(FIREWALL_FILE_MAX_BYTES - Buffer.byteLength(SYNC_TEXT)));
+    expect((await firewall.status()).on).toBe(true);
+    await writeFile(statusFile(), SYNC_TEXT + " ".repeat(FIREWALL_FILE_MAX_BYTES + 1 - Buffer.byteLength(SYNC_TEXT)));
+    expect(await firewall.status()).toEqual(UNREADABLE);
+
+    for (const bad of ["{", "", '{"on": true}', SYNC_TEXT.replace('"udp"', '"sctp"'), "null"]) {
+      await writeFile(statusFile(), bad);
+      expect(await firewall.status(), bad).toEqual(UNREADABLE);
+    }
+
+    // A folder where status.json belongs.
+    await rm(statusFile());
+    await mkdir(statusFile());
+    expect(await firewall.status()).toEqual(UNREADABLE);
+    await rm(statusFile(), { recursive: true });
+
+    // status.json is a link (a file link needs a privilege on Windows).
+    await writeFile(path.join(outside, "status.json"), SYNC_TEXT);
+    const fileLink = await symlink(path.join(outside, "status.json"), statusFile(), "file").then(
+      () => true,
+      () => false,
+    );
+    if (fileLink) {
+      expect(await firewall.status()).toEqual(UNREADABLE);
+      await rm(statusFile());
+    }
+
+    // .aethera-firewall is a link, or a file.
+    await rm(folder(), { recursive: true });
+    await symlink(outside, folder(), "junction");
+    expect(await firewall.status()).toEqual(UNREADABLE);
+    await rm(folder(), { recursive: true, force: true });
+    await writeFile(folder(), SYNC_TEXT);
+    expect(await firewall.status()).toEqual(UNREADABLE);
+  });
+
+  it("never waits on a pipe in the file's place", async () => {
+    if (!posix) return;
+    await mkdir(folder());
+    expect(spawnSync("mkfifo", [statusFile()]).status).toBe(0);
+    expect(await readFirewallStatus(dir)).toEqual(UNREADABLE);
   });
 });
 

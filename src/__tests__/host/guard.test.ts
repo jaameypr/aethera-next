@@ -94,6 +94,9 @@ function fakeHost(): Host {
       status: vi.fn(async () => ({ router: "off" as const, current: true, startedAt: null, detail: null, routes: [], networks: 0 })),
       restartRouter: vi.fn(async () => ({ router: "off" as const, current: true, startedAt: null, detail: null, routes: [], networks: 0 })),
     },
+    firewall: {
+      status: vi.fn(async () => ({ on: false, ports: [], sshPorts: [], appliedAt: null, error: null })),
+    },
     system: {
       ping: fn(),
       uptimeSeconds: vi.fn(async () => 1),
@@ -562,5 +565,16 @@ describe("a guarded host's routing", () => {
       preset: "minecraft",
       labels: { ...SERVER_LABELS, "aethera.routed": "x" },
     });
+  });
+});
+
+describe("a guarded host's firewall", () => {
+  it("passes firewall.status through and refuses an argument", async () => {
+    const host = guardHost(inner);
+    expect(await host.firewall.status()).toEqual({ on: false, ports: [], sshPorts: [], appliedAt: null, error: null });
+    expect(inner.firewall.status).toHaveBeenCalledTimes(1);
+    await expect((host.firewall.status as (x: unknown) => Promise<unknown>)(1)).rejects.toMatchObject(refused);
+    await expect((host.firewall.status as (x: unknown) => Promise<unknown>)({})).rejects.toMatchObject(refused);
+    expect(inner.firewall.status).toHaveBeenCalledTimes(1);
   });
 });

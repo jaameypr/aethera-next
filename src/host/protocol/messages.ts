@@ -14,6 +14,7 @@ import {
   parseBackupJobResult,
   parseBackupProgress,
   parseChecksum,
+  parseFirewallState,
   parseRoutingState,
   parseDeployed,
   parseFileRead,
@@ -69,7 +70,7 @@ export { ProtocolError };
  * runner says its own when it opens a session; one that says none is from
  * before there was a number, protocol 1.
  */
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 /**
  * The oldest protocol a panel serves. A panel serves runners of its own
  * version and the one before (design 6.13): a release that changes the
@@ -80,6 +81,8 @@ export const PROTOCOL = 3;
 export const PROTOCOL_MIN = 2;
 /** The first protocol whose runners take the routing orders and the routing fields of a container spec. */
 export const ROUTING_PROTOCOL = 3;
+/** The first protocol whose runners take firewall.status. */
+export const FIREWALL_PROTOCOL = 4;
 /** The protocol of a runner that names none: every runner before PROTOCOL 2. */
 export const PROTOCOL_UNNAMED = 1;
 
@@ -264,6 +267,11 @@ export const ORDER_TYPES = [
   "routing.apply",
   "routing.status",
   "routing.restartRouter",
+  /**
+   * What the node's firewall sync applied last (types.ts, FirewallState), as
+   * its status.json says; off where it never ran. It takes nothing.
+   */
+  "firewall.status",
   /**
    * A server's folder on its way to another node (a move): marked for the
    * move and listed on the first, sent from one and received on the other as
@@ -839,6 +847,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "routing.apply": parseRoutingState,
   "routing.status": parseRoutingState,
   "routing.restartRouter": parseRoutingState,
+  "firewall.status": parseFirewallState,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,

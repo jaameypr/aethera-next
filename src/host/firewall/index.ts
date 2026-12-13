@@ -1,11 +1,14 @@
-import { lstat, readFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { lstat, open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { HostError } from "../errors";
 import type { LocalHostDeps } from "../local/deps";
 import { writeWhole } from "../local/write-whole";
-import { FIREWALL_DIR, FIREWALL_PORTS_MAX, PORTS_FILE } from "../rules/firewall";
+import { FIREWALL_DIR, FIREWALL_FILE_MAX_BYTES, FIREWALL_PORTS_MAX, PORTS_FILE, STATUS_FILE } from "../rules/firewall";
+import type { FirewallState, HostFirewall } from "../types";
 import { createFirewallDocker, type FirewallDocker } from "./docker";
 import { firewallPorts, portsFileText } from "./ports";
+import { checkFirewallState, FIREWALL_OFF } from "./status";
 
 /**
  * The runner's side of the node's firewall: it keeps
@@ -14,7 +17,7 @@ import { firewallPorts, portsFileText } from "./ports";
  * installer's --firewall) reads it and lets those ports in. The runner runs
  * no ufw or iptables itself.
  */
-export interface LocalFirewall {
+export interface LocalFirewall extends HostFirewall {
   /** Follows Docker's events, then writes the list. The panel never calls it. */
   start(): Promise<void>;
   stop(): void;
@@ -23,6 +26,7 @@ export interface LocalFirewall {
 }
 
 const REFRESH_GAP_MS = 1000;
+const STATUS_UNREADABLE = "The firewall's status file cannot be read";
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -55,6 +59,60 @@ export async function writePortsFile(dataDir: string, text: string): Promise<boo
   if (before.kind === "file" && before.size === bytes.length && (await readFile(file)).equals(bytes)) return false;
   await writeWhole(dir, PORTS_FILE, text, { dir: 0o755, file: 0o644 });
   return true;
+}
+
+/** Reads at most `max` bytes of the opened file, and one more if there are more. */
+async function readCapped(handle: Awaited<ReturnType<typeof open>>, max: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(max + 1);
+  let length = 0;
+  while (length < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+    if (bytesRead === 0) break;
+    length += bytesRead;
+  }
+  return buffer.subarray(0, length);
+}
+
+/**
+ * What the firewall's sync applied last, from its status.json, checked. No
+ * folder or no file: the firewall is off. A link, something that is not a
+ * plain file, more than 64 KiB, bad JSON or a status that fails its check:
+ * an error state that says the file cannot be read.
+ */
+export async function readFirewallStatus(dataDir: string): Promise<FirewallState> {
+  const off = (): FirewallState => ({ ...FIREWALL_OFF, ports: [], sshPorts: [] });
+  const unreadable = (): FirewallState => ({ ...off(), error: STATUS_UNREADABLE });
+  const dir = path.join(dataDir, FIREWALL_DIR);
+  const file = path.join(dir, STATUS_FILE);
+  let bytes: Buffer;
+  try {
+    const folder = await entryKind(dir);
+    if (folder.kind === "missing") return off();
+    if (folder.kind !== "folder") return unreadable();
+    const before = await entryKind(file);
+    if (before.kind === "missing") return off();
+    if (before.kind !== "file" || before.size > FIREWALL_FILE_MAX_BYTES) return unreadable();
+    // Not through a link put in its place since, and never held up by a pipe.
+    const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+    try {
+      if (!(await handle.stat()).isFile()) return unreadable();
+      bytes = await readCapped(handle, FIREWALL_FILE_MAX_BYTES);
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    // The sync's off removes the file.
+    return code === "ENOENT" || code === "ENOTDIR" ? off() : unreadable();
+  }
+  if (bytes.length > FIREWALL_FILE_MAX_BYTES) return unreadable();
+  let value: unknown;
+  try {
+    value = JSON.parse(bytes.toString("utf-8"));
+  } catch {
+    return unreadable();
+  }
+  return checkFirewallState(value) ?? unreadable();
 }
 
 export function createLocalFirewall(deps: LocalHostDeps, options: { docker?: FirewallDocker } = {}): LocalFirewall {
@@ -115,5 +173,7 @@ export function createLocalFirewall(deps: LocalHostDeps, options: { docker?: Fir
     },
 
     refresh,
+
+    status: () => readFirewallStatus(deps.storage.getDataDir()),
   };
 }
