@@ -100,6 +100,7 @@ export async function main(args: string[]): Promise<number> {
       host,
       signal: stop.signal,
       routing: { start: () => local.routing.start() },
+      firewall: { start: () => local.firewall.start() },
       updater: {
         selfImage: () => updater.selfImage(),
         update: (image) => updater.update(image),

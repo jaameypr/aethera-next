@@ -9,6 +9,7 @@ import { createLocalServerDir, createLocalSystem } from "./system";
 import { createLocalTextFiles } from "./text-files";
 import { createLocalTransfer } from "./transfer";
 import { createLocalRouting, type LocalRouting } from "../routing";
+import { createLocalFirewall, type LocalFirewall } from "../firewall";
 
 export type { LocalHostDeps };
 export { createPanelStore, type PanelStoreDeps } from "./panel-store";
@@ -21,7 +22,7 @@ export const LOCAL_HOST_ID = "local";
  * The host that is this machine: Docker through its socket, the directories
  * on its disk.
  */
-export type LocalHost = Host & { routing: LocalRouting };
+export type LocalHost = Host & { routing: LocalRouting; firewall: LocalFirewall };
 
 export function createLocalHost(
   deps: LocalHostDeps = defaultLocalHostDeps,
@@ -31,6 +32,7 @@ export function createLocalHost(
   return {
     id: LOCAL_HOST_ID,
     routing,
+    firewall: createLocalFirewall(deps),
     containers: createLocalContainers(deps, routing),
     ports: createLocalPorts(deps),
     serverDir: createLocalServerDir(deps),

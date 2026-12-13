@@ -34,7 +34,7 @@ beforeEach(async () => {
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
 /** Runs the runner until its first request to the panel (which fails, and stops it): what happened, in order. */
-async function untilFirstRequest(start: () => Promise<void>) {
+async function untilFirstRequest(start: () => Promise<void>, firewallStart?: () => Promise<void>) {
   const seen: string[] = [];
   const logs: string[] = [];
   const stop = new AbortController();
@@ -58,6 +58,17 @@ async function untilFirstRequest(start: () => Promise<void>) {
         seen.push("routing started");
       },
     },
+    ...(firewallStart
+      ? {
+          firewall: {
+            start: async () => {
+              seen.push("firewall.start");
+              await firewallStart();
+              seen.push("firewall started");
+            },
+          },
+        }
+      : {}),
   });
   return { seen, logs };
 }
@@ -78,5 +89,28 @@ describe("the runner and its host's routing", () => {
     expect(seen[0]).toBe("routing.start");
     expect(seen.some((one) => one.startsWith("request /api/runner/"))).toBe(true);
     expect(logs).toContain("Routing could not start: Docker does not answer");
+  });
+
+  it("starts the firewall's list after routing, and logs a failed start and connects all the same", async () => {
+    const started = await untilFirstRequest(
+      () => new Promise((resolve) => setTimeout(resolve, 20)),
+      () => new Promise((resolve) => setTimeout(resolve, 20)),
+    );
+    expect(started.seen.slice(0, 4)).toEqual(["routing.start", "routing started", "firewall.start", "firewall started"]);
+    expect(started.seen[4]).toMatch(/^request \/api\/runner\//);
+    expect(started.seen.filter((one) => one === "firewall.start")).toHaveLength(1);
+
+    // A failed routing does not keep the firewall's list from starting.
+    const failed = await untilFirstRequest(
+      async () => {
+        throw new Error("Docker does not answer");
+      },
+      async () => {
+        throw new Error("/data/.aethera-firewall is not a plain folder");
+      },
+    );
+    expect(failed.seen.slice(0, 2)).toEqual(["routing.start", "firewall.start"]);
+    expect(failed.seen.some((one) => one.startsWith("request /api/runner/"))).toBe(true);
+    expect(failed.logs).toContain("Firewall ports could not start: /data/.aethera-firewall is not a plain folder");
   });
 });
