@@ -26,6 +26,7 @@ import {
   CRASH_STREAK_GAP_MS,
   describeExit,
 } from "@/lib/docker/server-state";
+import { keepIfCurrent, removeOutdatedKeptContainers } from "@/lib/docker/kept-container";
 
 /**
  * What the panel does with Docker's container events.
@@ -342,16 +343,27 @@ async function haltCrashLoop(
  * The server process ended on its own with exit code 0: someone typed "/stop"
  * in the game or the console. They want the server off, but Docker's restart
  * policy starts the container again on any exit, so the panel stops it.
- * The container is kept, as after a stop from the panel.
+ * The container is kept, as after a soft stop from the panel: only if it is
+ * the one the panel would make now (kept-container).
  */
 async function handleCleanExit(server: IServer, containerId: string): Promise<void> {
   // A start or stop by the panel is in progress: the outcome is its to store.
   if (isLifecycleOpActive(server._id.toString())) return;
 
   await stopForGood(server, containerId, {}, async () => {
+    // The record as a start reads it, so the stamp is the one a start compares.
+    const now = await ServerModel.findById(server._id);
+    const kept = now
+      ? await keepIfCurrent(now, containerId).catch((err) => {
+          console.warn(`[event-listener] Could not check the kept container of server ${server._id}:`, err);
+          return true;
+        })
+      : true;
     const stopped = await ServerModel.findOneAndUpdate(
       { _id: server._id, status: "stopping" },
-      { $set: { status: "stopped", containerStatus: "exited" } },
+      kept
+        ? { $set: { status: "stopped", containerStatus: "exited" } }
+        : { $set: { status: "stopped" }, $unset: { containerId: 1, containerStatus: 1 } },
     );
     if (stopped) notify(server, "SERVER_STOPPED", "Server was stopped from inside the server.");
   });
@@ -508,6 +520,10 @@ export async function eventsHandled(): Promise<void> {
 export async function compareNode(nodeId: string): Promise<void> {
   const { forgetAutonomy, syncAutonomy } = await import("@/lib/nodes/alone");
   await syncHostServerStatuses(nodeId);
+  // What its stopped servers kept that its next boot must not start as it is.
+  await removeOutdatedKeptContainers(nodeId).catch((err) =>
+    console.warn(`[event-listener] Checking the kept containers of node ${nodeId} failed:`, err),
+  );
   forgetAutonomy(nodeId);
   await syncAutonomy(nodeId);
   // Its router may have been away, or lost its file: the whole wish again.

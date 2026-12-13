@@ -32,8 +32,12 @@ interface FakeContainer {
   exitCode?: number;
   /** The settings fingerprint the container was created with */
   config?: string;
+  /** The env it was given beyond its image's own ("NAME=value") */
+  env?: string[];
 }
 const containers = new Map<string, FakeContainer>();
+/** What the image itself sets: a container has it whatever it was given. */
+const IMAGE_ENV = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "UID=1000", "GID=1000", "TYPE=VANILLA"];
 const mockRemove = vi.fn();
 
 function notFound(): Error {
@@ -53,7 +57,11 @@ const fakeDocker = {
           Status: c.running ? "running" : "exited",
           StartedAt: new Date(Date.now() - 5_000).toISOString(),
         },
-        Config: { Labels: c.config ? { "aethera.config": c.config } : {} },
+        Image: "sha256:image",
+        Config: {
+          Labels: c.config ? { "aethera.config": c.config } : {},
+          Env: [...IMAGE_ENV, ...(c.env ?? [])],
+        },
       };
     },
     stop: async () => {
@@ -66,6 +74,7 @@ const fakeDocker = {
       if (!containers.delete(id)) throw notFound();
     },
   }),
+  getImage: (_id: string) => ({ inspect: async () => ({ Config: { Env: IMAGE_ENV } }) }),
   listContainers: async () => [],
 };
 
@@ -213,6 +222,7 @@ beforeEach(async () => {
   mockStartContainer.mockClear();
   mockStopContainer.mockClear();
   mockRemove.mockClear();
+  (await import("@/lib/docker/kept-container")).forgetGivenEnv();
   mockApplyProperties.mockClear();
 });
 
@@ -443,6 +453,22 @@ describe("stopping a server", () => {
     expect(updated!.containerId).toBe("container-123");
   });
 
+  it("does not keep a container on a soft stop that was made from settings changed since", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    settings = "settings-v2"; // e.g. more memory, saved while it ran
+
+    await serverService.softStopServer(serverId, ACTOR_ID);
+
+    // A node's runner would start it as it is when the node boots.
+    expect(mockRemove).toHaveBeenCalledWith("container-123");
+    expect(containers.has("container-123")).toBe(false);
+    const updated = await serverService.getServer(serverId);
+    expect(updated!.status).toBe("stopped");
+    expect(updated!.containerId).toBeFalsy();
+  });
+
   it("takes a start that is still in progress down again", async () => {
     const server = await createTestServer();
     const serverId = String(server._id);
@@ -657,6 +683,28 @@ describe("restarting a server", () => {
     // The backup needs the server down. The container is kept for the next start.
     expect(mockStartContainer).not.toHaveBeenCalled();
     expect((await serverService.getServer(serverId))!.containerId).toBe("container-123");
+    await BackupModel.deleteMany({});
+  });
+
+  it("does not keep a container that holds a dropped env key when a backup ends the restart", async () => {
+    const { BackupModel } = await import("@/lib/db/models/backup");
+    const serverId = await running();
+    containers.get("container-123")!.env = ["LD_PRELOAD=/data/x.so"];
+    mockStopContainer.mockImplementationOnce(async (_docker: unknown, id: string) => {
+      containers.get(id)!.running = false;
+      await BackupModel.create({
+        serverId, name: "nightly", filename: "f.tar.gz", path: "/p/f.tar.gz",
+        size: 0, components: ["world"], status: "pending", strategy: "sync",
+        createdBy: ACTOR_ID,
+      });
+    });
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "stopped");
+
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect(containers.has("container-123")).toBe(false);
+    expect((await serverService.getServer(serverId))!.containerId).toBeFalsy();
     await BackupModel.deleteMany({});
   });
 });
@@ -961,36 +1009,51 @@ describe("settings changed while the server is running", () => {
 // after its boot and the image's healthcheck run with them. The panel's next
 // start makes it anew: its stamp was taken over an env that held them. Until
 // then the server's page says so.
-describe("a container made from env keys the panel now drops", () => {
+describe("a container that holds env keys the panel now drops", () => {
   const envOutdated = async (serverId: string) => (await serverService.getServerStatus(serverId)).envOutdated;
 
-  /** A running server whose stored env is `env`, written as it was before the panel refused such keys. */
-  async function runningWith(env: Record<string, string>) {
+  /**
+   * A running server whose container was given `env` beyond its image's own,
+   * as one made before the panel refused such keys was. The record is set to
+   * `fields`: it may say anything by now (the env saved again, without them).
+   */
+  async function runningWith(env: string[], fields: Record<string, unknown> = {}) {
     const server = await createTestServer();
     const serverId = String(server._id);
     await serverService.startServer(serverId, ACTOR_ID);
-    await ServerModel.updateOne({ _id: serverId }, { $set: { env } });
+    containers.get("container-123")!.env = env;
+    if (Object.keys(fields).length > 0) await ServerModel.updateOne({ _id: serverId }, { $set: fields });
     mockDeploy.mockClear();
     mockStartContainer.mockClear();
+    mockRemove.mockClear();
     return serverId;
   }
 
-  it.each([
-    ["LD_PRELOAD", "/data/x.so"],
-    ["BASH_ENV", "/data/x.sh"],
-    ["PATH=/data:", "/usr/bin"],
-    ["UID", "0"],
-  ])("is reported while it runs with %s", async (key, value) => {
-    const serverId = await runningWith({ MOTD: "Hi", [key]: value });
-    // What the container is made from now, without the key: not what it was made from.
-    settings = "settings-without-the-key";
+  /** Whether any container on the host still holds `entry`. */
+  const anyHolds = (entry: string) => [...containers.values()].some((c) => c.env?.includes(entry));
 
-    expect(await envOutdated(serverId)).toBe(true);
+  it.each(["LD_PRELOAD=/data/x.so", "BASH_ENV=/data/x.sh", "PATH=/data:/usr/bin", "UID=0"])(
+    "is reported while it runs with %s, though the record no longer holds it",
+    async (entry) => {
+      const serverId = await runningWith(["EULA=TRUE", entry], { env: { MOTD: "Hi" } });
+
+      expect(await envOutdated(serverId)).toBe(true);
+    },
+  );
+
+  it("is not reported for what the image or the panel sets, though the record still holds a dropped key", async () => {
+    // The image's own PATH and UID, the panel's own UID and SKIP_SUDO, a key
+    // in lower case (no loader reads it), and other settings waiting.
+    const serverId = await runningWith(["EULA=TRUE", "UID=1000", "SKIP_SUDO=false", "ld_preload=x"], {
+      env: { LD_PRELOAD: "/data/x.so" },
+    });
+    settings = "settings-v2";
+
+    expect(await envOutdated(serverId)).toBe(false);
   });
 
-  it("is made anew by a normal restart, after which nothing is reported", async () => {
-    const serverId = await runningWith({ LD_PRELOAD: "/data/x.so" });
-    settings = "settings-without-the-key";
+  it("is made anew by a normal restart, even when made from the settings as they are", async () => {
+    const serverId = await runningWith(["LD_PRELOAD=/data/x.so"]);
 
     await serverService.beginRestartServer(serverId, ACTOR_ID);
     await waitForStatus(serverId, "running");
@@ -999,34 +1062,42 @@ describe("a container made from env keys the panel now drops", () => {
     expect(mockStartContainer).not.toHaveBeenCalled();
     expect(mockRemove).toHaveBeenCalledWith("container-123");
     expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect(anyHolds("LD_PRELOAD=/data/x.so")).toBe(false);
     expect(await envOutdated(serverId)).toBe(false);
   });
 
-  it("is reported for the container a stopped server kept, which its next start makes anew", async () => {
-    const serverId = await runningWith({ LD_PRELOAD: "/data/x.so" });
+  it("does not survive a soft stop: a node's runner would start it as it is when the node boots", async () => {
+    const serverId = await runningWith(["LD_PRELOAD=/data/x.so"]);
+
     await serverService.softStopServer(serverId, ACTOR_ID);
-    settings = "settings-without-the-key";
 
-    expect(await envOutdated(serverId)).toBe(true);
+    expect(mockRemove).toHaveBeenCalledWith("container-123");
+    expect(anyHolds("LD_PRELOAD=/data/x.so")).toBe(false);
+    const stopped = await serverService.getServer(serverId);
+    expect(stopped!.status).toBe("stopped");
+    expect(stopped!.containerId).toBeFalsy();
+    expect(await envOutdated(serverId)).toBe(false);
 
+    // The next start makes it anew.
     await serverService.startServer(serverId, ACTOR_ID);
     expect(mockStartContainer).not.toHaveBeenCalled();
-    expect(await envOutdated(serverId)).toBe(false);
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
   });
 
-  it("is not reported for a container made after the panel dropped them", async () => {
-    // Made from what it would be made from now: the key never reached it.
-    const serverId = await runningWith({ LD_PRELOAD: "/data/x.so" });
-
-    expect(await envOutdated(serverId)).toBe(false);
-  });
-
-  it("is not reported for an env that holds none, whatever else waits for a restart", async () => {
-    // UID 1000 is what the panel sets itself: the container runs the same.
-    const serverId = await runningWith({ MOTD: "Hi", UID: "1000", ld_preload: "lower case is no loader key" });
-    settings = "settings-v2";
-
-    expect(await envOutdated(serverId)).toBe(false);
+  it("is not reported when the host cannot tell, as a runner from before the order cannot", async () => {
+    const serverId = await runningWith(["LD_PRELOAD=/data/x.so"]);
+    const hosts = await import("@/lib/hosts");
+    const asked = vi
+      .spyOn(hosts.getLocalHost().containers, "givenEnv")
+      .mockRejectedValue(Object.assign(new Error("This runner does not take the order"), { code: "UNKNOWN_ORDER" }));
+    try {
+      expect(await envOutdated(serverId)).toBe(false);
+      // Not asked again at every look.
+      expect(await envOutdated(serverId)).toBe(false);
+      expect(asked).toHaveBeenCalledTimes(1);
+    } finally {
+      asked.mockRestore();
+    }
   });
 
   it("is not reported for a server without a container", async () => {
@@ -1035,6 +1106,40 @@ describe("a container made from env keys the panel now drops", () => {
     await ServerModel.updateOne({ _id: serverId }, { $set: { env: { LD_PRELOAD: "/data/x.so" } } });
 
     expect(await envOutdated(serverId)).toBe(false);
+  });
+});
+
+describe("the containers stopped servers kept from before", () => {
+  it("are removed unless the panel would make them so now, when a node's runner connects", async () => {
+    const { removeOutdatedKeptContainers } = await import("@/lib/docker/kept-container");
+    const { LOCAL_HOST_ID } = await import("@/lib/hosts");
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) {
+      const server = await createTestServer({ name: `Kept ${n}`, identifier: `kept-${n}`, port: 25600 + n });
+      const serverId = String(server._id);
+      await serverService.startServer(serverId, ACTOR_ID);
+      ids.push(serverId);
+    }
+    const containerOf = async (serverId: string) => (await serverService.getServer(serverId))!.containerId;
+    const [current, holdsKey, madeBefore] = await Promise.all(ids.map(containerOf));
+    // Stopped and kept as a panel did before it checked them: one holds a
+    // key it now drops, one was made from other settings.
+    for (const serverId of ids) {
+      await ServerModel.updateOne({ _id: serverId }, { $set: { status: "stopped", containerStatus: "exited" } });
+    }
+    for (const id of [current, holdsKey, madeBefore]) containers.get(id!)!.running = false;
+    containers.get(holdsKey!)!.env = ["LD_PRELOAD=/data/x.so"];
+    containers.get(madeBefore!)!.config = "settings-v0";
+
+    await removeOutdatedKeptContainers(LOCAL_HOST_ID);
+
+    expect(containers.has(current!)).toBe(true);
+    expect(await containerOf(ids[0])).toBe(current);
+    expect(containers.has(holdsKey!)).toBe(false);
+    expect(containers.has(madeBefore!)).toBe(false);
+    expect(await containerOf(ids[1])).toBeFalsy();
+    expect(await containerOf(ids[2])).toBeFalsy();
+    for (const serverId of ids) expect((await serverService.getServer(serverId))!.status).toBe("stopped");
   });
 });
 
