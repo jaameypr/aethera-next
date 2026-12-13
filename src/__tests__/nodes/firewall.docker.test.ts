@@ -8,10 +8,11 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 // Aethera's firewall on Debian 12 and Ubuntu 24.04 stand-ins that boot
 // systemd, with Docker on them: turned on by hand on an installed node,
 // confirmed only from a new SSH session, scanned from node1, following the
-// list of ports, off again, rolled back, and removed with the runner. The list
-// of ports is the test's own: the runner of this branch writes none. Opt in:
-// it takes minutes, downloads Docker, and needs at least 2 GB of free memory
-// (one machine at a time, each removed after its cases).
+// list of ports, off again, rolled back, on and off over an owner's ufw that
+// was on before, and removed with the runner. The list of ports is the
+// test's own: the runner of this branch writes none. Opt in: it takes
+// minutes, downloads Docker, and needs at least 2 GB of free memory (one
+// machine at a time, each removed after its cases).
 //
 //   npx tsx src/__tests__/nodes/harness/cli.ts image
 //   NODES_TEST_FIREWALL=1 npx vitest run src/__tests__/nodes/firewall.docker.test.ts
@@ -457,16 +458,51 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
           m.name,
           "systemctl is-active --quiet aethera-firewall-rollback.timer || systemctl is-active --quiet aethera-firewall-rollback.service || test -e /usr/local/sbin/aethera-firewall",
         ).status !== 0;
-      expect(await within(100_000, gone), "rolled back before 100 s").toBe(false);
-      expect(await within(50_000, gone), "rolled back within 150 s").toBe(true);
-      expect(Date.now() - since).toBeLessThanOrEqual(150_000);
+      // Each bound the poll's own deadline, counted from when --firewall was done.
+      expect(await within(since + 100_000 - Date.now(), gone), "rolled back before 100 s").toBe(false);
+      expect(await within(since + 150_000 - Date.now(), gone), "rolled back within 150 s").toBe(true);
       expect(firewallState(m.name)).toBe(before);
       const status = JSON.parse(ok(exec(m.name, `cat ${SHARED}/${STATUS_FILE}`), "status.json")) as Record<string, unknown>;
       expect(status).toMatchObject({ on: false, ports: [], error: ROLLBACK_REASON });
     }, 600_000);
 
+    it("keeps the owner's ufw, on before --firewall with rules of the owner's: after off it is on again with them", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      // The owner's ufw: SSH, and a port of the machine's own, let in.
+      ok(exec(m.name, "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw >/dev/null", { timeoutMs: 600_000 }), "apt-get install ufw");
+      ok(exec(m.name, "ufw allow 22/tcp && ufw allow 9000/tcp comment 'the owner' && ufw --force enable"), "the owner's ufw");
+      const owners = ok(exec(m.name, "LC_ALL=C ufw show added"), "ufw show added");
+      expect(owners).toContain("ufw allow 9000/tcp comment 'the owner'");
+      const owned = firewallState(m.name);
+      expect(owned).toMatch(/^ufw: Status: active$/m);
+      // ufw does not shut Docker's published ports.
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080, 8081, 9000]);
+
+      const on = await overSshAsync(m.ip, setup.scriptCommand(harness.panelUrl, "--firewall"), 600_000);
+      expect(on.out).toContain("SSH 22: your rule stays: ufw allow 22/tcp");
+      // 8080 is on the list, 9000 the owner's rule lets in.
+      expect(on.out).toContain("[aethera]   published by containers other than Aethera's: 8081/tcp (fw-tcp)\n");
+      expect(on.out).not.toMatch(/on this machine: .*\b(22|9000)\/tcp/);
+      expect(on.out).toContain("ufw was on already: its rules stay.");
+      expect(on.status).toBe(0);
+      expect(overSsh(m.ip, "aethera-firewall confirm").out).toContain("Confirmed: the firewall stays on.");
+      expect(jumpFirst(m.name)).toBe(true);
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080, 9000]);
+      expect(udpScan(m.ip, "19132,19133")).toEqual(new Map([[19132, "open"], [19133, "open|filtered"]]));
+
+      const off = await execAsync(m.name, setup.scriptCommand(harness.panelUrl, "--firewall-off"), { timeoutMs: 300_000 });
+      expect(off.out).toContain("Aethera's firewall is off. The machine's firewall is as it was before.");
+      expect(off.status).toBe(0);
+      expect(firewallState(m.name)).toBe(owned);
+      expect(exec(m.name, "LC_ALL=C ufw show added").out).toBe(owners);
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080, 8081, 9000]);
+    }, 1_200_000);
+
     it("--uninstall removes the firewall with the runner", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
+      // The owner's ufw stays, on, with the owner's rules.
+      const start = firewallState(m.name);
+      expect(start).toMatch(/^ufw: Status: active$/m);
       // On once more, after a rollback that ran: its units' name is free again.
       // From an SSH session this time, which came in on SSH's port.
       const on = await overSshAsync(m.ip, setup.scriptCommand(harness.panelUrl, "--firewall"), 600_000);
@@ -480,7 +516,7 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(gone.status).toBe(0);
       expect(exec(m.name, "docker ps -aq --filter name=^aethera-runner$; docker volume ls -q --filter name=^aethera-runner$").out.trim()).toBe("");
       expect(exec(m.name, `test -e ${SHARED}`).status).not.toBe(0);
-      expect(firewallState(m.name)).toBe(before);
+      expect(firewallState(m.name)).toBe(start);
       // The machine is left as a fresh one with Docker: without the test's listeners.
       ok(exec(m.name, "docker rm -f -v fw-tcp fw-udp fw-host"), "remove the listeners");
     }, 900_000);
