@@ -145,6 +145,8 @@ describe("every refusal of the switch has a text (B-I4)", () => {
     ["ROUTE_NAME_TAKEN", "Another server of this host has that name."],
     ["ROUTE_NAME_INVALID", "A name is 1 to 63 letters, digits or dashes."],
     ["SERVER_MOVING", "The server is being moved. Try again when that is done."],
+    // Its ports changed between the page's look and the switch (another tab, another process).
+    ["SERVER_CHANGED", "The server was changed in the meantime. Reload the page and try again."],
     ["HOST_UNREACHABLE", "This host cannot be reached right now."],
     ["ROUTING_NEEDS_UPDATE", "Routing needs a newer runner on this host. Update the runner first."],
     // True for a host without a domain and for one that needs an update.

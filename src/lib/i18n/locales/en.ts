@@ -957,6 +957,7 @@ export const en = {
         SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",
         ROUTING_NEEDS_UPDATE: "Routing needs a newer runner on this host. Update the runner first.",
         SERVER_MOVING: "The server is being moved. Try again when that is done.",
+        SERVER_CHANGED: "The server was changed in the meantime. Reload the page and try again.",
         HOST_UNREACHABLE: "This host cannot be reached right now.",
       },
     },    page: {
