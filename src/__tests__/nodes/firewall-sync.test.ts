@@ -168,12 +168,19 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
       writeFileSync(path.join(bin, name), ["#!/bin/sh", ...lines, ""].join("\n"));
       chmodSync(path.join(bin, name), 0o755);
     };
-    // status reads active or inactive from a file; reload is logged, with the
-    // after.rules it saw, and fails while STUB_RELOAD_FAILS counts down above 0.
+    // status reads active or inactive from a file, and answers in German, as
+    // on a German Ubuntu, unless asked with LC_ALL=C and LANGUAGE unset or C
+    // (python's gettext, which ufw's frontend asks, takes LANGUAGE first);
+    // reload is logged, with the after.rules it saw, and fails while
+    // STUB_RELOAD_FAILS counts down above 0.
     stub("ufw", [
       'echo "$*" >> "$STUB_DIR/ufw.log"',
+      "german=1",
+      'if [ "${LC_ALL:-}" = C ]; then case "${LANGUAGE:-}" in "" | C) german= ;; esac; fi',
       'case "$1" in',
-      '  status) echo "Status: $(cat "$STUB_DIR/ufw-status")" ;;',
+      "  status)",
+      '    if [ -z "$german" ]; then echo "Status: $(cat "$STUB_DIR/ufw-status")"',
+      '    elif [ "$(cat "$STUB_DIR/ufw-status")" = active ]; then echo "Status: aktiv"; else echo "Status: inaktiv"; fi ;;',
       "  reload)",
       '    n=$(grep -c "^reload$" "$STUB_DIR/ufw.log")',
       '    cp "$STUB_UFW_DIR/after.rules" "$STUB_DIR/reload-$n.rules"',
@@ -586,6 +593,13 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     await lock.release();
     expect(await removed).toBe(0);
     expect(rules()).toBe(SAMPLE);
+  });
+
+  it("asks ufw in English on a German machine: an active ufw is reloaded", () => {
+    // As systemd runs it with the system's locale; LANGUAGE, which gettext takes first, too.
+    expect(sync([], { LANG: "de_DE.UTF-8", LANGUAGE: "de_DE:de" })).toMatchObject({ code: 0, err: "" });
+    expect(stubFile("ufw.log")).toBe("status\nreload\n");
+    expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: null });
   });
 
   it("does not reload an inactive ufw; status.json says on: false", () => {

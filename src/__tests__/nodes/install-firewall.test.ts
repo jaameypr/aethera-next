@@ -501,6 +501,32 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(ufwState()).toEqual({ active: true, rules: `${owners}ufw allow 22/tcp comment 'aethera-ssh'\n`, incoming: "deny" });
   });
 
+  it("asks ufw in English on a German machine: an active ufw is noted as on, kept on by off, and an owner's app rule for SSH is seen", () => {
+    // ufw's frontend asks python's gettext, which takes LANGUAGE before LC_ALL.
+    const GERMAN = { LANG: "de_DE.UTF-8", LANGUAGE: "de_DE:de" };
+    ready();
+    const owners = "ufw allow 80/tcp\nufw allow from 10.0.0.0/8 to any app 'Open SSH'\n";
+    ufwStub({ active: true, rules: owners });
+    const on = run(["--firewall"], { ...node(), ...GERMAN, STUB_SSH_PORTS: "22 2222", STUB_UFW_APPS: "Open SSH|2222/tcp" });
+    expect(on.status, on.out).toBe(0);
+    expect(value(FILES.before, "ufw_active")).toBe("yes");
+    expect(on.out).toContain("[aethera] ufw was on already: its rules stay.");
+    expect(on.out).toContain("[aethera] SSH 2222: your rule stays: ufw allow from 10.0.0.0/8 to any app 'Open SSH'\n");
+    expect(on.calls).not.toMatch(/^ufw --force enable/m);
+
+    const status = firewallCommand(["status"], GERMAN);
+    expect(status.status, status.out).toBe(0);
+    expect(status.out).toMatch(/^Aethera's firewall: on$/m);
+
+    const off = firewallCommand(["off"], GERMAN);
+    expect(off.status, off.out).toBe(0);
+    expect(off.calls).toMatch(/^ufw delete allow 22\/tcp$/m);
+    expect(off.calls).not.toMatch(/^ufw --force disable/m);
+    expect(ufwState()).toEqual({ active: true, rules: owners, incoming: "deny" });
+    // Each answer of ufw's that was read came in English.
+    for (const calls of [on.calls, status.calls, off.calls]) expect(calls).not.toMatch(/^ {2}in German$/m);
+  });
+
   it("adds no SSH rule where the owner lets the port in over TCP already, in any form, says so, and notes only its own", () => {
     ready();
     // The owner's rules: each lets one SSH port in, but only some of it

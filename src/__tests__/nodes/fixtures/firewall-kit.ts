@@ -114,16 +114,26 @@ const STUBS: Record<string, string[]> = {
     "esac",
   ],
   // ufw, its state in $STUB_DIR/ufw-stub: active (there or not), rules (as
-  // show added prints them) and default (the incoming policy).
+  // show added prints them) and default (the incoming policy). What the
+  // firewall reads of it, it answers in German, as on a German Ubuntu, unless
+  // asked with LC_ALL=C and LANGUAGE unset or C (ufw's frontend asks python's
+  // gettext, which takes LANGUAGE before LC_ALL); such an answer notes
+  // "  in German" under its call.
   ufw: [
     's="$STUB_DIR/ufw-stub"',
     'mkdir -p "$s"',
     '[ -f "$s/rules" ] || : > "$s/rules"',
+    'german=1',
+    'if [ "${LC_ALL:-}" = C ]; then case "${LANGUAGE:-}" in "" | C) german= ;; esac; fi',
+    '[ -z "$german" ] || case "$*" in status* | "show added" | "app info "*) echo "  in German" >> "$STUB_DIR/calls.log" ;; esac',
     'case "$*" in',
-    '  status*) if [ -f "$s/active" ]; then echo "Status: active"; else echo "Status: inactive"; fi ;;',
+    '  status*)',
+    '    if [ -n "$german" ]; then if [ -f "$s/active" ]; then echo "Status: aktiv"; else echo "Status: inaktiv"; fi',
+    '    elif [ -f "$s/active" ]; then echo "Status: active"; else echo "Status: inactive"; fi ;;',
     '  "show added")',
-    "    echo \"Added user rules (see 'ufw status' for running firewall):\"",
-    '    if [ -s "$s/rules" ]; then cat "$s/rules"; else echo "(None)"; fi ;;',
+    '    if [ -n "$german" ]; then echo "Benutzerregeln hinzugefügt (siehe »ufw status« für aktive Firewall):"',
+    "    else echo \"Added user rules (see 'ufw status' for running firewall):\"; fi",
+    '    if [ -s "$s/rules" ]; then cat "$s/rules"; elif [ -n "$german" ]; then echo "(Keine)"; else echo "(None)"; fi ;;',
     '  "allow "*)',
     // ufw's frontend adds an IPv6 rule too only with IPV6=yes: what it saw then.
     '    l=$(grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1); echo "  has ${l:-no IPV6 line}" >> "$STUB_DIR/calls.log"',
@@ -141,7 +151,8 @@ const STUBS: Record<string, string[]> = {
     '    shift 2; name="$*"',
     '    ports=$(printf "%s\\n" "${STUB_UFW_APPS:-}" | while IFS="|" read -r n p; do [ "$n" != "$name" ] || echo "$p"; done)',
     '    if [ -z "$ports" ]; then echo "ERROR: Could not find profile \'$name\'" >&2; exit 1; fi',
-    '    printf "Profile: %s\\nTitle: %s\\nDescription: %s\\n\\nPort:\\n  %s\\n" "$name" "$name" "The owner\'s" "$ports" ;;',
+    '    if [ -n "$german" ]; then printf "Profil: %s\\nTitel: %s\\nBeschreibung: %s\\n\\nPort:\\n  %s\\n" "$name" "$name" "The owner\'s" "$ports"',
+    '    else printf "Profile: %s\\nTitle: %s\\nDescription: %s\\n\\nPort:\\n  %s\\n" "$name" "$name" "The owner\'s" "$ports"; fi ;;',
     '  "--force enable") : > "$s/active"; echo "Firewall is active and enabled on system startup" ;;',
     '  "--force disable")',
     '    if [ -n "${STUB_UFW_DISABLE_FAIL:-}" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
