@@ -1,0 +1,430 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { b64url } from "@/host/protocol/codec";
+import { generateKeyPair, signBytes } from "@/host/protocol/keys";
+import {
+  ORDER_RESULTS,
+  ordersFor,
+  PROTOCOL,
+  RUNNER_ROUTES,
+  signAnnouncement,
+  statement,
+} from "@/host/protocol/messages";
+import { parseHostMetrics, type PortList, type RestCall } from "@/host/protocol/cloudnet";
+import type { CloudnetConfig } from "@/host/cloudnet/config";
+import type { HelperAnswer, HelperRequest } from "@/host/cloudnet/helper/request";
+import { createCloudnetHandlers } from "@/host/cloudnet/handlers";
+import { main, runCloudnet, SESSION_OK_FILE } from "@/host/cloudnet/main";
+import { answerError } from "@/host/runner/answer-error";
+import { readPoint } from "@/host/runner/address";
+import { saveState, StateStore, storeKey, type RunnerState } from "@/host/runner/state";
+import { RUNNER_VERSION } from "@/host/runner/version";
+
+// The CloudNet runner: its orders (the shared node ones and CloudNet's), and
+// its program (version, enroll, run, point, helper). Its port orders check
+// the rules that need no book first, then ask the root helper; its REST
+// order goes to the relay; nothing else reaches the machine.
+
+const NODE = "65f0000000000000000000c7";
+const panel = generateKeyPair();
+const linux = process.platform === "linux";
+
+const STATE: RunnerState = {
+  nodeId: NODE,
+  nodeName: "cn-1",
+  panelUrl: "https://panel.test",
+  panelPublicKey: panel.publicKey,
+  panelId: "p",
+  highestGeneration: 1,
+  enrolledAt: new Date(0).toISOString(),
+};
+
+const CONFIG_FILE = {
+  cloudnetDir: "/opt/cloudnet",
+  restUrl: "http://127.0.0.1:2812",
+  cloudnetVersion: "4.0.0-RC17",
+  proxyPort: 25565,
+  sshPorts: [2222],
+  nodePort: 1410,
+  restPort: 2812,
+  wireguardPort: 51820,
+  eulaAcceptedAt: "2026-12-13T10:00:00Z",
+};
+
+const FIXED = [
+  { port: 2222, proto: "tcp" as const, reason: "ssh" as const },
+  { port: 25565, proto: "tcp" as const, reason: "proxy" as const },
+];
+
+let dir: string;
+let config: CloudnetConfig;
+const envBefore = { ...process.env };
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "aethera-cloudnet-runner-"));
+  // A folder that is there on any machine, for the disk figures.
+  config = { ...CONFIG_FILE, cloudnetDir: dir };
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  for (const key of ["AETHERA_RUNNER_STATE", "AETHERA_CLOUDNET_CONFIG", "AETHERA_INSTALL_TOKEN"]) {
+    if (envBefore[key] === undefined) delete process.env[key];
+    else process.env[key] = envBefore[key];
+  }
+  await rm(dir, { recursive: true, force: true });
+});
+
+async function store(): Promise<StateStore> {
+  await saveState(dir, STATE);
+  return new StateStore(dir, STATE);
+}
+
+/** A helper that answers `answers` in turn (the last one again), and notes what it was asked. */
+function fakeHelper(...answers: HelperAnswer[]) {
+  const asked: HelperRequest[] = [];
+  const helper = vi.fn(async (r: HelperRequest) => {
+    asked.push(r);
+    return answers[Math.min(asked.length - 1, answers.length - 1)];
+  });
+  return { helper, asked };
+}
+
+const LIST: PortList = { opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED };
+
+async function handlers(options: { helper?: (r: HelperRequest) => Promise<HelperAnswer>; call?: (c: RestCall) => Promise<unknown> } = {}) {
+  const call = vi.fn(options.call ?? (async () => ({ status: 200, contentType: "application/json", body: "{}" })));
+  const h = createCloudnetHandlers({
+    config,
+    relay: { call } as never,
+    helper: options.helper ?? fakeHelper({ ok: true, ports: LIST }).helper,
+    store: await store(),
+    log: () => {},
+  });
+  return { h, call };
+}
+
+describe("the CloudNet runner's orders", () => {
+  it("are exactly the orders of its role", async () => {
+    const { h } = await handlers();
+    expect(Object.keys(h).sort()).toEqual([...ordersFor("cloudnet")].sort());
+  });
+
+  it("say the runner's version, its protocol and the CloudNet version the install pinned", async () => {
+    const { h } = await handlers();
+    const said = await h["node.version"]!({});
+    expect(said).toEqual({ version: RUNNER_VERSION, protocol: PROTOCOL, cloudnetVersion: "4.0.0-RC17" });
+    expect(ORDER_RESULTS["node.version"](said)).toEqual(said);
+  });
+
+  it("say the node's capacity, uptime and metrics in the shapes the panel reads", async () => {
+    const { h } = await handlers();
+    expect(ORDER_RESULTS["node.capacity"](await h["node.capacity"]!({}))).toMatchObject({ disk: { backup: null } });
+    expect(ORDER_RESULTS["node.uptime"](await h["node.uptime"]!({}))).toMatchObject({ uptimeSeconds: expect.any(Number) });
+    expect(parseHostMetrics(await h["cloudnet.hostMetrics"]!({}))).toMatchObject({ cores: expect.any(Number) });
+  });
+
+  it("refuse arguments an order does not take", async () => {
+    const { h } = await handlers();
+    for (const type of ["node.version", "node.capacity", "node.uptime", "cloudnet.hostMetrics", "cloudnet.ports", "cloudnet.restart"] as const) {
+      await expect(h[type]!({ x: 1 }), type).rejects.toMatchObject({ code: "REFUSED" });
+      await expect(h[type]!(null), type).rejects.toMatchObject({ code: "REFUSED" });
+    }
+    await expect(h["cloudnet.openPort"]!({ port: 25570, proto: "tcp", x: 1 })).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(h["cloudnet.openPort"]!({ port: "25570", proto: "tcp" })).rejects.toMatchObject({ code: "REFUSED" });
+  });
+
+  it("never ask the helper to open a reserved port", async () => {
+    const { helper } = fakeHelper({ ok: true, ports: LIST });
+    const { h } = await handlers({ helper });
+    for (const [port, proto] of [
+      [2222, "tcp"],
+      [2222, "udp"],
+      [1410, "udp"],
+      [2812, "tcp"],
+      [51820, "udp"],
+      [80, "tcp"],
+      [1023, "udp"],
+    ] as const) {
+      const refused = h["cloudnet.openPort"]!({ port, proto });
+      await expect(refused, `${port}/${proto}`).rejects.toMatchObject({ code: "RESERVED_PORT" });
+      expect(answerError(await refused.catch((e: unknown) => e)).code).toBe("RESERVED_PORT");
+    }
+    expect(helper).not.toHaveBeenCalled();
+  });
+
+  it("never ask the helper to close SSH's port or the proxy's", async () => {
+    const { helper } = fakeHelper({ ok: true, ports: LIST });
+    const { h } = await handlers({ helper });
+    for (const [port, proto] of [
+      [2222, "tcp"],
+      [2222, "udp"],
+      [25565, "tcp"],
+    ] as const) {
+      await expect(h["cloudnet.closePort"]!({ port, proto }), `${port}/${proto}`).rejects.toMatchObject({ code: "FIXED_PORT" });
+    }
+    expect(helper).not.toHaveBeenCalled();
+  });
+
+  it("ask the helper to open and close the others, and answer its list", async () => {
+    const { helper, asked } = fakeHelper({ ok: true, ports: LIST });
+    const { h } = await handlers({ helper });
+    expect(await h["cloudnet.openPort"]!({ port: 25570, proto: "tcp" })).toEqual(LIST);
+    expect(await h["cloudnet.closePort"]!({ port: 25571, proto: "udp" })).toEqual(LIST);
+    expect(await h["cloudnet.ports"]!({})).toEqual(LIST);
+    expect(asked).toEqual([
+      { verb: "openPort", port: 25570, proto: "tcp" },
+      { verb: "closePort", port: 25571, proto: "udp" },
+      { verb: "ports" },
+    ]);
+  });
+
+  it("restart CloudNet through the helper", async () => {
+    const { helper, asked } = fakeHelper({ ok: true, state: "restarting" });
+    const { h } = await handlers({ helper });
+    expect(await h["cloudnet.restart"]!({})).toEqual({ state: "restarting" });
+    expect(asked).toEqual([{ verb: "restart" }]);
+  });
+
+  it("turn the helper's refusal into its code, and any code that is not the helper's into a message", async () => {
+    for (const [code, expected] of [
+      ["NOT_OPENED", "NOT_OPENED"],
+      ["TOO_MANY_PORTS", "TOO_MANY_PORTS"],
+      ["RESERVED_PORT", "RESERVED_PORT"],
+      ["HELPER_UNREACHABLE", "HELPER_UNREACHABLE"],
+      ["HOST_MESSAGE", "HOST_MESSAGE"],
+      ["TIMEOUT", "HOST_MESSAGE"],
+      ["CONTAINER_NOT_FOUND", "HOST_MESSAGE"],
+      ["WRONG_ROLE", "HOST_MESSAGE"],
+    ]) {
+      const { helper } = fakeHelper({ ok: false, code, message: "ufw said no" });
+      const { h } = await handlers({ helper });
+      const err = await h["cloudnet.openPort"]!({ port: 25571, proto: "tcp" }).catch((e: unknown) => e);
+      expect(answerError(err), code).toEqual({ code: expected, message: "ufw said no" });
+    }
+  });
+
+  it("refuse an answer of the helper that lacks what the order answers", async () => {
+    const { h } = await handlers({ helper: fakeHelper({ ok: true }).helper });
+    await expect(h["cloudnet.ports"]!({})).rejects.toThrow(/helper/i);
+    await expect(h["cloudnet.restart"]!({})).rejects.toThrow(/helper/i);
+  });
+
+  it("ask the helper one request at a time", async () => {
+    let now = 0;
+    let most = 0;
+    const helper = async (): Promise<HelperAnswer> => {
+      most = Math.max(most, ++now);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      now--;
+      return { ok: true, ports: LIST };
+    };
+    const { h } = await handlers({ helper });
+    await Promise.all([
+      h["cloudnet.openPort"]!({ port: 25570, proto: "tcp" }),
+      h["cloudnet.openPort"]!({ port: 25571, proto: "tcp" }),
+      h["cloudnet.closePort"]!({ port: 25572, proto: "udp" }),
+      h["cloudnet.ports"]!({}),
+    ]);
+    expect(most).toBe(1);
+  });
+
+  it("go on asking the helper after one request failed", async () => {
+    let calls = 0;
+    const helper = async (): Promise<HelperAnswer> => {
+      if (++calls === 1) throw new Error("lost");
+      return { ok: true, ports: LIST };
+    };
+    const { h } = await handlers({ helper });
+    await expect(h["cloudnet.ports"]!({})).rejects.toThrow("lost");
+    expect(await h["cloudnet.ports"]!({})).toEqual(LIST);
+  });
+
+  it("hand a REST call to the relay as the panel sent it, checked", async () => {
+    const answer = { status: 200, contentType: "application/json", body: '{"services":[]}' };
+    const { h, call } = await handlers({ call: async () => answer });
+    const sent = { method: "POST", path: "/api/v3/service/lobby-1/start", query: { force: "true" }, body: { a: 1 } };
+    expect(await h["cloudnet.rest"]!(sent)).toEqual(answer);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledWith(sent);
+  });
+
+  it("never hand the relay a path it does not take, nor a call that is not one", async () => {
+    const { h, call } = await handlers();
+    await expect(h["cloudnet.rest"]!({ method: "GET", path: "/api/v3/auth", query: {} })).rejects.toMatchObject({ code: "PATH_REFUSED" });
+    await expect(h["cloudnet.rest"]!({ method: "GET", path: "/api/v3/user/x", query: {} })).rejects.toMatchObject({ code: "PATH_REFUSED" });
+    await expect(h["cloudnet.rest"]!({ method: "GET", path: "/api/v3/node", query: {}, headers: {} })).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(h["cloudnet.rest"]!({ method: "TRACE", path: "/api/v3/node", query: {} })).rejects.toMatchObject({ code: "REFUSED" });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("keep an address the panel announced, as the servers runner does", async () => {
+    const { h } = await handlers();
+    const announcement = signAnnouncement(panel.privateKeyPem, { url: "https://panel-2.test", generation: 1, issuedAt: Date.now() });
+    await h["node.announce"]!({ announcement });
+    const saved = JSON.parse(await readFile(path.join(dir, "state.json"), "utf-8")) as RunnerState;
+    expect(saved.otherUrls).toEqual(["https://panel-2.test"]);
+    expect(saved.panelUrl).toBe("https://panel.test");
+    const forged = signAnnouncement(generateKeyPair().privateKeyPem, { url: "https://evil.test", generation: 2, issuedAt: Date.now() });
+    await expect(h["node.announce"]!({ announcement: forged })).rejects.toMatchObject({ code: "REFUSED" });
+  });
+});
+
+describe("the CloudNet runner's program", () => {
+  let printed: string[];
+  let errors: string[];
+
+  beforeEach(() => {
+    printed = [];
+    errors = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void printed.push(args.join(" ")));
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => void errors.push(args.join(" ")));
+    process.env.AETHERA_RUNNER_STATE = dir;
+  });
+
+  it("prints usage and exits 2 for a command it does not know", async () => {
+    expect(await main(["frobnicate"])).toBe(2);
+    expect(await main([])).toBe(2);
+    expect(errors.join("\n")).toMatch(/Usage: aethera-runner/);
+  });
+
+  it("says its version, protocol and role", async () => {
+    expect(await main(["version"])).toBe(0);
+    expect(printed).toEqual([JSON.stringify({ version: RUNNER_VERSION, protocol: PROTOCOL, role: "cloudnet" })]);
+    expect(printed[0]).toContain('"role":"cloudnet"');
+  });
+
+  it("does not run when it is not enrolled, before it reads its CloudNet config, with the servers runner's words", async () => {
+    process.env.AETHERA_CLOUDNET_CONFIG = path.join(dir, "missing.json");
+    const listeners = process.listenerCount("SIGTERM");
+    await expect(main(["run"])).rejects.toThrow("This runner is not enrolled. Run the install command the panel shows.");
+    // No signal handler is left behind.
+    expect(process.listenerCount("SIGTERM")).toBe(listeners);
+  });
+
+  it("does not run without its CloudNet config once it is enrolled", async () => {
+    await saveState(dir, STATE);
+    await storeKey(dir, generateKeyPair().privateKeyPem);
+    const fetch = vi.fn();
+    await expect(
+      runCloudnet({ stateDir: dir, configPath: path.join(dir, "missing.json"), fetch: fetch as never, log: () => {} }),
+    ).rejects.toThrow(/cannot be read/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.runIf(linux)("does not run as root", async () => {
+    await saveState(dir, STATE);
+    await storeKey(dir, generateKeyPair().privateKeyPem);
+    const configPath = path.join(dir, "cloudnet.json");
+    await writeFile(configPath, JSON.stringify(CONFIG_FILE), { mode: 0o644 });
+    vi.spyOn(process, "getuid").mockReturnValue(0);
+    const fetch = vi.fn();
+    await expect(runCloudnet({ stateDir: dir, configPath, fetch: fetch as never, log: () => {} })).rejects.toThrow(/root/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("enrolls as a CloudNet runner with the token from its environment", async () => {
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sent.push(body);
+      const issuedAt = Date.now();
+      return new Response(
+        JSON.stringify({
+          nodeId: NODE,
+          nodeName: "cn-1",
+          panelPublicKey: panel.publicKey,
+          panelId: "p",
+          generation: 1,
+          issuedAt,
+          signature: signBytes(panel.privateKeyPem, statement("enrolled", NODE, body.publicKey as string, 1, issuedAt)),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    process.env.AETHERA_INSTALL_TOKEN = "b".repeat(43);
+    expect(await main(["enroll", "--panel", "https://panel.test"])).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].role).toBe("cloudnet");
+    expect(sent[0].token).toBe("b".repeat(43));
+    expect(printed.join("\n")).toMatch(/Enrolled as node "cn-1"/);
+  });
+
+  it("refuses to enroll without a token or a panel", async () => {
+    delete process.env.AETHERA_INSTALL_TOKEN;
+    await expect(main(["enroll", "--panel", "https://panel.test"])).rejects.toThrow(/AETHERA_INSTALL_TOKEN/);
+    process.env.AETHERA_INSTALL_TOKEN = "b".repeat(43);
+    await expect(main(["enroll"])).rejects.toThrow(/--panel/);
+  });
+
+  it("points itself to the panel's new address, as the servers runner does", async () => {
+    await saveState(dir, STATE);
+    expect(await main(["point", "https://panel-2.test/"])).toBe(0);
+    expect(await readPoint(dir)).toEqual({ url: "https://panel-2.test" });
+    expect(printed.join("\n")).toMatch(/tries https:\/\/panel-2\.test at its next connection attempt/);
+    await expect(main(["point", "http://plain.test"])).rejects.toThrow(/Not an address/);
+    await expect(main(["point"])).rejects.toThrow(/point <url>/);
+  });
+
+  it(`writes ${"session-ok"} with its version after a session the panel took`, async () => {
+    expect(SESSION_OK_FILE).toBe("session-ok");
+    await saveState(dir, STATE);
+    await storeKey(dir, generateKeyPair().privateKeyPem);
+    const configPath = path.join(dir, "cloudnet.json");
+    await writeFile(configPath, JSON.stringify(CONFIG_FILE), { mode: 0o644 });
+    const stop = new AbortController();
+    const seen: string[] = [];
+    const panelFetch: typeof fetch = async (input, init) => {
+      const route = new URL(String(input)).pathname;
+      seen.push(route);
+      const body = JSON.parse(String(init?.body ?? "{}")) as { nonce?: string };
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
+      if (route === RUNNER_ROUTES.challenge) {
+        const challenge = b64url(randomBytes(48));
+        return json({
+          challenge,
+          generation: 1,
+          signature: signBytes(panel.privateKeyPem, statement("challenge", NODE, body.nonce!, challenge, 1)),
+        });
+      }
+      if (route === RUNNER_ROUTES.session) return json({ token: "t".repeat(43), expiresInMs: 60_000, protocol: PROTOCOL });
+      stop.abort();
+      throw new TypeError("fetch failed");
+    };
+    await runCloudnet({
+      stateDir: dir,
+      configPath,
+      fetch: panelFetch,
+      signal: stop.signal,
+      timing: { backoffMinMs: 10, backoffMaxMs: 20, stopWaitMs: 100 },
+      log: () => {},
+    });
+    expect(seen.slice(0, 2)).toEqual([RUNNER_ROUTES.challenge, RUNNER_ROUTES.session]);
+    expect(await readFile(path.join(dir, SESSION_OK_FILE), "utf-8")).toBe(RUNNER_VERSION);
+    if (linux) expect((await stat(path.join(dir, SESSION_OK_FILE))).mode & 0o777).toBe(0o644);
+  });
+
+  it("writes no session-ok when the panel took no session", async () => {
+    await saveState(dir, STATE);
+    await storeKey(dir, generateKeyPair().privateKeyPem);
+    const configPath = path.join(dir, "cloudnet.json");
+    await writeFile(configPath, JSON.stringify(CONFIG_FILE), { mode: 0o644 });
+    const stop = new AbortController();
+    await runCloudnet({
+      stateDir: dir,
+      configPath,
+      fetch: async () => {
+        stop.abort();
+        throw new TypeError("fetch failed");
+      },
+      signal: stop.signal,
+      timing: { backoffMinMs: 10, backoffMaxMs: 20, stopWaitMs: 100 },
+      log: () => {},
+    });
+    await expect(stat(path.join(dir, SESSION_OK_FILE))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});

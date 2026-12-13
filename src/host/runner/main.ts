@@ -6,8 +6,7 @@ import { createLocalHost } from "../local";
 import { defaultLocalHostDeps } from "../local/deps";
 import { getDockerClient } from "../local/docker-client";
 import { pullImage } from "@pruefertit/docker-orchestrator";
-import { INTERNAL_PANEL_URL, isRunnerPanelUrl } from "../protocol/messages";
-import { removePoint, withoutTrailingSlashes, writePoint } from "./address";
+import { pointRunner } from "./address";
 import { enroll } from "./enroll";
 import { runRunner } from "./runner";
 import {
@@ -119,24 +118,7 @@ export async function main(args: string[]): Promise<number> {
   if (command === "point") {
     // Run beside `run` (docker exec): it writes a file the running runner
     // reads at its next connection attempt, and removes once it took it.
-    if (rest.length !== 1) throw new Error("point needs the panel's address, and nothing more: point <url>");
-    const url = withoutTrailingSlashes(rest[0]);
-    if (!isRunnerPanelUrl(url)) {
-      throw new Error(
-        `Not an address the runner talks to: give the panel's https address (or ${INTERNAL_PANEL_URL} on the panel's own machine)`,
-      );
-    }
-    const state = await loadState(stateDir());
-    if (!state) throw new Error("This runner is not enrolled: there is no panel to point it to.");
-    if (url === state.panelUrl) {
-      await removePoint(stateDir());
-      console.log(`[aethera] The runner talks to ${url} already.`);
-      return 0;
-    }
-    await writePoint(stateDir(), url);
-    console.log(
-      `[aethera] The runner tries ${url} at its next connection attempt: when the panel at ${state.panelUrl} stops answering, within a minute.`,
-    );
+    console.log(await pointRunner(stateDir(), rest));
     return 0;
   }
   console.error(

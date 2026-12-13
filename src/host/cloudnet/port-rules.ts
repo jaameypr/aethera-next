@@ -30,6 +30,16 @@ function isProxy(spec: PortSpec, c: CloudnetConfig): boolean {
   return spec.port === c.proxyPort && spec.proto === "tcp";
 }
 
+/** Whether `spec` is never opened: below 1024 or reserved, on either protocol. Needs no book. */
+export function isReserved(spec: PortSpec, c: CloudnetConfig): boolean {
+  return spec.port < PORT_MIN || reservedPorts(c).has(spec.port);
+}
+
+/** Whether `spec` is never closed: an SSH port on either protocol, or the proxy's over tcp. Needs no book. */
+export function isFixed(spec: PortSpec, c: CloudnetConfig): boolean {
+  return c.sshPorts.includes(spec.port) || isProxy(spec, c);
+}
+
 /** Whether `spec` is open already: the proxy's over tcp, or one opened. Opening it changes nothing. */
 export function alreadyOpen(spec: PortSpec, c: CloudnetConfig, opened: readonly PortSpec[]): boolean {
   return isProxy(spec, c) || opened.some((one) => same(one, spec));
@@ -37,7 +47,7 @@ export function alreadyOpen(spec: PortSpec, c: CloudnetConfig, opened: readonly 
 
 /** Why `spec` is not opened, or null when it may be (or already is: then nothing changes). */
 export function openProblem(spec: PortSpec, c: CloudnetConfig, opened: PortSpec[]): "RESERVED_PORT" | "TOO_MANY_PORTS" | null {
-  if (spec.port < PORT_MIN || reservedPorts(c).has(spec.port)) return "RESERVED_PORT";
+  if (isReserved(spec, c)) return "RESERVED_PORT";
   if (alreadyOpen(spec, c, opened)) return null;
   if (opened.length >= OPEN_PORTS_MAX) return "TOO_MANY_PORTS";
   return null;
@@ -45,7 +55,7 @@ export function openProblem(spec: PortSpec, c: CloudnetConfig, opened: PortSpec[
 
 /** Why `spec` is not closed, or null when it may be. */
 export function closeProblem(spec: PortSpec, c: CloudnetConfig, opened: PortSpec[]): "FIXED_PORT" | "NOT_OPENED" | null {
-  if (c.sshPorts.includes(spec.port) || isProxy(spec, c)) return "FIXED_PORT";
+  if (isFixed(spec, c)) return "FIXED_PORT";
   if (!opened.some((one) => same(one, spec))) return "NOT_OPENED";
   return null;
 }

@@ -22,6 +22,7 @@ const RUNNER_ALLOWED = new Set([
   "runner/client.ts",
   "runner/version.ts",
   "runner/address.ts",
+  "runner/announce.ts",
   "runner/stream.ts",
 ]);
 /** The one file that may start a process: the root helper's, ufw and systemctl by absolute path. */

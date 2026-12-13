@@ -15,7 +15,7 @@ import type {
   LogLine,
   StreamHandle,
 } from "../types";
-import { keepAnnouncement } from "./address";
+import { takeAnnouncement } from "./announce";
 export { answerError } from "./answer-error";
 import type { StateStore } from "./state";
 import { RUNNER_VERSION } from "./version";
@@ -328,22 +328,7 @@ export function createHandlers(ctx: {
     "node.announce": async (a) => {
       const o = args(a, ["announcement"]);
       const store = ctx.store ?? refuse("This runner keeps no address of the panel");
-      let kept: ReturnType<typeof keepAnnouncement>;
-      try {
-        kept = keepAnnouncement(store.state, o.announcement);
-      } catch (err) {
-        refuse(err instanceof Error ? err.message : String(err));
-      }
-      // Nothing is awaited between the check and the change: it is made to
-      // the state it was checked against.
-      await store.update(() => kept.state);
-      const { url, generation } = kept.announcement;
-      const { panelUrl } = kept.state;
-      ctx.log?.(
-        url === panelUrl
-          ? `The panel announced the address this runner talks to, ${url} (generation ${generation}).`
-          : `The panel announced another address, ${url} (generation ${generation}): kept, to try when ${panelUrl} stops answering.`,
-      );
+      await takeAnnouncement(store, o.announcement, ctx.log);
     },
 
     "containers.deploy": async (a) => {

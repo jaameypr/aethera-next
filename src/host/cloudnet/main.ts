@@ -1,0 +1,148 @@
+import os from "node:os";
+import path from "node:path";
+import { writeWhole } from "../local/write-whole";
+import { fingerprint, publicKeyOf } from "../protocol/keys";
+import { PROTOCOL } from "../protocol/messages";
+import { pointRunner } from "../runner/address";
+import { runChannel, type Timing } from "../runner/channel";
+import { enroll } from "../runner/enroll";
+import { OrderHandler } from "../runner/order-handler";
+import { loadKey, stateDir } from "../runner/state";
+import { RUNNER_VERSION } from "../runner/version";
+import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials } from "./config";
+import { createCloudnetHandlers } from "./handlers";
+import { askHelper } from "./helper-client";
+import { runHelper } from "./helper/main";
+import { HELPER_STATE_DIR, PortBook, PORTS_FILE } from "./helper/ports";
+import type { HelperAnswer, HelperRequest } from "./helper/request";
+import { realSystem } from "./helper/system";
+import { RestRelay } from "./rest";
+
+/**
+ * aethera-runner on a CloudNet node: one executable, run by systemd as the
+ * user aethera-runner (and, for `helper`, as root on the helper's socket).
+ *
+ *   version                      print {"version","protocol","role":"cloudnet"}
+ *   enroll --panel <https url>   enroll with the token in AETHERA_INSTALL_TOKEN, as a CloudNet node
+ *   run                          keep the connection to the panel and carry out its CloudNet orders
+ *   point <url>                  the panel's new address, to try at the next connection attempt
+ *   helper                       the root helper: one request on stdin, one answer on stdout
+ *
+ * It holds no Docker code and runs no program itself: ports and CloudNet's
+ * restart go to the root helper, CloudNet's REST API is reached on
+ * 127.0.0.1 only.
+ */
+
+/** In the state folder: the version of the last runner the panel took a session from (0644). */
+export const SESSION_OK_FILE = "session-ok";
+
+const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper | version";
+
+function option(args: string[], name: string): string | undefined {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : undefined;
+}
+
+/**
+ * The CloudNet runner's connection to the panel, until `signal` stops it.
+ * Refuses to run when it is not enrolled (before anything else), as root,
+ * or without its CloudNet config. After each session the panel took it
+ * writes SESSION_OK_FILE, which the install and an update wait for.
+ */
+export async function runCloudnet(options: {
+  stateDir: string;
+  signal?: AbortSignal;
+  fetch?: typeof fetch;
+  timing?: Partial<Timing>;
+  log?: (line: string) => void;
+  /** The CloudNet config: AETHERA_CLOUDNET_CONFIG or CLOUDNET_CONFIG_PATH when none is given. */
+  configPath?: string;
+  /** For tests: the root helper. */
+  helper?: (r: HelperRequest) => Promise<HelperAnswer>;
+}): Promise<void> {
+  const dir = options.stateDir;
+  await runChannel({
+    stateDir: dir,
+    fetch: options.fetch,
+    signal: options.signal,
+    timing: options.timing,
+    log: options.log,
+    // After the state and key are loaded: a runner that is not enrolled says so first.
+    orders: async (setup) => {
+      if (process.getuid?.() === 0) {
+        throw new Error("The CloudNet runner does not run as root: run it as the user aethera-runner (its systemd unit does).");
+      }
+      const config = await loadCloudnetConfig(options.configPath);
+      const relay = new RestRelay({ baseUrl: config.restUrl, credentials: () => loadRestCredentials(dir) });
+      const handlers = createCloudnetHandlers({
+        config,
+        relay,
+        helper: options.helper ?? ((r) => askHelper(r)),
+        store: setup.store,
+        log: setup.log,
+      });
+      return new OrderHandler({
+        nodeId: setup.store.state.nodeId,
+        panelPublicKey: setup.store.state.panelPublicKey,
+        store: setup.store,
+        ownSession: setup.ownSession,
+        role: "cloudnet",
+        handlers,
+        log: setup.log,
+      });
+    },
+    onSession: () => writeWhole(dir, SESSION_OK_FILE, RUNNER_VERSION, { file: 0o644 }),
+  });
+}
+
+export async function main(args: string[]): Promise<number> {
+  const [command, ...rest] = args;
+  if (command === "version" && rest.length === 0) {
+    console.log(JSON.stringify({ version: RUNNER_VERSION, protocol: PROTOCOL, role: "cloudnet" }));
+    return 0;
+  }
+  if (command === "enroll") {
+    const panelUrl = option(rest, "--panel");
+    const token = process.env.AETHERA_INSTALL_TOKEN ?? "";
+    if (!panelUrl) throw new Error("enroll needs --panel <https address of the panel>");
+    if (!token) throw new Error("enroll needs the install token in AETHERA_INSTALL_TOKEN");
+    const state = await enroll({ panelUrl, token, stateDir: stateDir(), hostname: os.hostname(), role: "cloudnet" });
+    console.log(`[aethera] Enrolled as node "${state.nodeName}" with the panel at ${state.panelUrl}.`);
+    const key = await loadKey(stateDir());
+    if (key) console.log(`[aethera] Key fingerprint: ${fingerprint(publicKeyOf(key))}`);
+    return 0;
+  }
+  if (command === "run" && rest.length === 0) {
+    const stop = new AbortController();
+    const abort = () => stop.abort();
+    process.once("SIGTERM", abort);
+    process.once("SIGINT", abort);
+    try {
+      console.log(`${new Date().toISOString()} aethera-runner ${RUNNER_VERSION} (cloudnet) starting.`);
+      await runCloudnet({ stateDir: stateDir(), signal: stop.signal });
+    } finally {
+      process.off("SIGTERM", abort);
+      process.off("SIGINT", abort);
+    }
+    return 0;
+  }
+  if (command === "point") {
+    console.log(await pointRunner(stateDir(), rest));
+    return 0;
+  }
+  if (command === "helper" && rest.length === 0) {
+    // As root, for one connection to the helper's socket (stdin and stdout).
+    // Its paths are fixed: nothing the runner can set moves them.
+    await runHelper({
+      input: process.stdin,
+      output: process.stdout,
+      config: () => loadCloudnetConfig(CLOUDNET_CONFIG_PATH),
+      book: () => PortBook.load(path.join(HELPER_STATE_DIR, PORTS_FILE)),
+      system: realSystem(),
+      log: (line) => console.error(`[aethera-helper] ${line}`),
+    });
+    return 0;
+  }
+  console.error(USAGE);
+  return 2;
+}
