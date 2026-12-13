@@ -133,6 +133,49 @@ describe("a folder whose change of owner fails", () => {
     await expect(ensureFolderInside(server, ["a"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
     expect(await readdir(path.join(server, "a"))).toEqual(["late.txt"]);
   });
+
+  /** The change of owner fails from the `nth` one of a write on (counted from 1). */
+  function failChownFrom(nth: number, before?: () => Promise<void>) {
+    let calls = 0;
+    chownSpy.mockImplementation(async () => {
+      calls += 1;
+      if (calls < nth) return;
+      await before?.();
+      throw Object.assign(new Error("EIO: i/o error, fchown"), { code: "EIO" });
+    });
+  }
+
+  it("is removed with the folders the same write made above it", async () => {
+    // "a" is given, "b" is not: neither stays.
+    failChownFrom(2);
+    await expect(ensureFolderInside(server, ["a", "b"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    failChownFrom(3);
+    await expect(ensureFolderInside(server, ["c", "d", "e"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    failChownFrom(2);
+    await expect(replaceFileInside(server, ["f", "g", "f.txt"], "x", { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    failChownFrom(2);
+    await expect(openForReplaceInside(server, ["h", "i", "f.txt"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    expect(await readdir(server)).toEqual([]);
+  });
+
+  it("is removed with the folders the same write made, when the new file's change of owner fails", async () => {
+    // Both folders are given; the file is not.
+    failChownFrom(3);
+    await expect(replaceFileInside(server, ["a", "b", "f.txt"], "x", { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    failChownFrom(3);
+    await expect(openForReplaceInside(server, ["c", "d", "f.txt"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    expect(await readdir(server)).toEqual([]);
+  });
+
+  it("leaves a folder that was there, and one the write made that got something meanwhile", async () => {
+    await mkdir(path.join(server, "a"));
+    // "a" is there; "b" and "c" are made; "c" fails, after something was put into "b".
+    failChownFrom(2, () => writeFile(path.join(server, "a", "b", "late.txt"), "late"));
+    await expect(ensureFolderInside(server, ["a", "b", "c"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    expect(await readdir(server)).toEqual(["a"]);
+    expect(await readdir(path.join(server, "a"))).toEqual(["b"]);
+    expect(await readdir(path.join(server, "a", "b"))).toEqual(["late.txt"]);
+  });
 });
 
 describe("the PROXY files of a host that runs as root", () => {
