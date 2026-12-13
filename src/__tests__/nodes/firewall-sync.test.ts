@@ -17,6 +17,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { FIREWALL_SYNC } from "@/lib/nodes/firewall-sync";
+import { firewallPorts, portsFileText, type FirewallContainer } from "@/host/firewall/ports";
 import {
   FIREWALL_DIR,
   FIREWALL_ERROR_MAX,
@@ -535,6 +536,27 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(rules().match(/--ctorigdstport/g)).toHaveLength(512);
     expect(rules6().match(/^-A ufw6-after-input .* -j ACCEPT$/gm)).toHaveLength(512);
     expect(status().ports).toHaveLength(512);
+  });
+
+  it("takes the longest list as the runner writes it, in the runner's order", () => {
+    // 256 servers, each with a TCP and a UDP port, given in no order.
+    const servers: FirewallContainer[] = Array.from({ length: FIREWALL_PORTS_MAX / 2 }, (_, i) => ({
+      name: `aethera-mc-p1-s${i}`,
+      labels: { "aethera.type": "minecraft", "aethera.project": "p1", "aethera.identifier": `s${i}` },
+      env: [],
+      bindings: [
+        { containerPort: 25565, proto: "tcp", hostIp: "", hostPort: String(65535 - i) },
+        { containerPort: 19132, proto: "udp", hostIp: "0.0.0.0", hostPort: String(1 + i) },
+      ],
+    }));
+    const ports = firewallPorts(servers);
+    expect(ports).toHaveLength(FIREWALL_PORTS_MAX);
+    writePorts(portsFileText(ports));
+
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+
+    expect(status().ports).toEqual(ports);
+    expect(sync(["--ports"]).out).toBe(ports.map((entry) => `${entry.port}/${entry.proto}\n`).join(""));
   });
 
   it.each([

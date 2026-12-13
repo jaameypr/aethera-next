@@ -21,3 +21,6 @@ export const FIREWALL_FILE_MAX_BYTES = 64 * 1024;
 export const FIREWALL_SSH_PORTS_MAX = 16;
 /** Characters of the status's error at most, counted as JavaScript counts them (UTF-16). */
 export const FIREWALL_ERROR_MAX = 1024;
+
+/** The container port of a server's RCON when its RCON_PORT sets none: never on the list. */
+export const RCON_PORT_DEFAULT = 25575;
