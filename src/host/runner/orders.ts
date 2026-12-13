@@ -214,9 +214,17 @@ export class OrderHandler {
         error: { code: "UNKNOWN_ORDER", message: `This runner does not take the order "${order.type.slice(0, 64)}"` },
       });
     }
+    const handler = (this.handlers as Partial<Record<OrderType, (args: unknown) => Promise<unknown>>>)[order.type];
+    if (!handler) {
+      return sized({
+        orderId: order.id,
+        ok: false,
+        error: { code: "UNKNOWN_ORDER", message: `This runner does not take the order "${order.type}"` },
+      });
+    }
     let answer: Answer;
     try {
-      answer = { orderId: order.id, ok: true, result: await this.handlers[order.type](order.args) };
+      answer = { orderId: order.id, ok: true, result: await handler(order.args) };
     } catch (err) {
       return sized({ orderId: order.id, ok: false, error: answerError(err) });
     }

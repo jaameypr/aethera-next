@@ -3,7 +3,7 @@ import { HostError, errorCode } from "../errors";
 import { checkAddonUpload } from "../guard";
 import { ADDON_MAX_BYTES, LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
 import { withoutHostPaths } from "../paths";
-import { ANSWER_MAX_BYTES, isStreamId, PROTOCOL, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
+import { ANSWER_MAX_BYTES, isStreamId, PROTOCOL, TRANSFER_MAX_BYTES, type ServersOrderType } from "../protocol/messages";
 import { ADDONS_MAX, AETHERA_LABEL, FILE_TREE_MAX_NODES } from "../protocol/results";
 import type {
   BackupJob,
@@ -31,7 +31,8 @@ import { RUNNER_VERSION } from "./version";
  * or less is refused here, before the host is asked.
  */
 
-export type Handlers = Record<OrderType, (args: unknown) => Promise<unknown>>;
+/** A servers runner's: one for every order but the CloudNet orders, which it never takes. */
+export type Handlers = Record<ServersOrderType, (args: unknown) => Promise<unknown>>;
 
 /** Where a followed log or metrics are fed, until the stream is stopped. */
 export interface StreamFeed {
