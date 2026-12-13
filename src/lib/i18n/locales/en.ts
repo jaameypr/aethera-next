@@ -314,6 +314,8 @@ export const en = {
         serversRouted: "{count} servers on this node are reached by name. Switch them to their own port before you remove the domain.",
         portHeld: "A server on its way to this node, or that a move may bring back, has port 25565 of its own. Set the domain once its move has ended.",
         addressesChange: "{count} servers get a new address. The old ones stop working.",
+        confirmChange: "{count} servers get a new address, and the old ones stop working. Change the domain?",
+        confirmSave: "Change domain",
         invalid: "That is not a valid domain.",
         idn: "Enter the domain in its xn-- form (e.g. xn--bcher-kva.de).",
         range: "Project networks on this node use the range 10.213.0.0/16 by default. If your network uses that range, reinstall the runner with --routing-subnet and another range.",

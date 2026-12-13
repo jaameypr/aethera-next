@@ -52,6 +52,8 @@ beforeEach(() => {
   calls.length = 0;
   routes = {
     "GET /api/nodes": () => ({ status: 200, body: { local: LOCAL, nodes: [NODE], setup: { ready: true } } }),
+    // Asked before a domain is saved: how many servers get a new address.
+    "POST /api/admin/routing/preview": () => ({ status: 200, body: { changedAddresses: 0 } }),
   };
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
@@ -334,6 +336,7 @@ describe("a node's players' domain and its router", () => {
   };
 
   it("saves a players' domain and shows the DNS record with the node's address", async () => {
+    routes["POST /api/admin/routing/preview"] = () => ({ status: 200, body: { changedAddresses: 2 } });
     routes[`PATCH /api/nodes/${NODE.id}`] = () => ({ status: 200, body: { changedAddresses: 2 } });
     routes["POST /api/admin/routing/dns-check"] = () => ({
       status: 200,
@@ -343,6 +346,14 @@ describe("a node's players' domain and its router", () => {
     fireEvent.change(field, { target: { value: "node2.mc.example.com" } });
     expect(screen.getByText(/\*\.node2\.mc\.example\.com\s+A\s+203\.0\.113\.5/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save domain" }));
+    // Asked first, for this node: the admin confirms the new addresses before anything is saved.
+    await screen.findByText("2 servers get a new address, and the old ones stop working. Change the domain?");
+    const preview = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      ([url]) => String(url) === "/api/admin/routing/preview",
+    );
+    expect(JSON.parse((preview![1] as RequestInit).body as string)).toEqual({ host: NODE.id, playersDomain: "node2.mc.example.com" });
+    expect(calls).not.toContain(`PATCH /api/nodes/${NODE.id}`);
+    fireEvent.click(screen.getByRole("button", { name: "Change domain" }));
     await waitFor(() => expect(screen.getByText(/The record works: aethera-check-1234abcd/)).toBeTruthy());
     const patch = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.find(
       ([, init]) => (init as RequestInit | undefined)?.method === "PATCH",

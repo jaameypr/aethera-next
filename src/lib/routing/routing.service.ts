@@ -83,6 +83,66 @@ async function assertDomainFree(hostId: string, domain: string): Promise<void> {
   }
 }
 
+/** A domain the admin asked for on a host, checked as far as it can be before the save's locks. */
+interface DomainRequest {
+  domain: string | null;
+  local: boolean;
+  node: (NodeFacts & { _id: mongoose.Types.ObjectId }) | null;
+}
+
+async function domainRequest(hostId: string, value: unknown): Promise<DomainRequest> {
+  const domain = parseDomain(value);
+  const local = hostId === LOCAL_HOST_ID;
+  if (local && localHostOff()) throw new HttpError(409, LOCAL_OFF_TEXT, "LOCAL_HOST_OFF");
+  const node = await liveNode(hostId);
+  if (node && domain && protocolOf(hostId, node) < ROUTING_PROTOCOL) {
+    throw routingNeedsUpdate();
+  }
+  await connectDB();
+  return { domain, local, node };
+}
+
+/**
+ * What saving the domain would do: how many servers get a new address, or
+ * the refusal the save gives. The save runs it under its locks; a preview runs
+ * it alone and saves nothing. `before` null with `domain` null: nothing to do.
+ */
+async function domainChange(
+  hostId: string,
+  { domain, local, node }: DomainRequest,
+): Promise<{ before: string | null; changed: boolean; changedAddresses: number }> {
+  const before = local ? (await getSystemSettings()).playersDomain : (node?.playersDomain ?? null);
+  if (before === domain && domain === null) return { before, changed: false, changedAddresses: 0 };
+  if (domain) await assertDomainFree(hostId, domain);
+  // 25565 becomes the router's: not while a move may bring a server of that port of its own here.
+  if (domain && !before && (await routerPortHeld(hostId))) {
+    throw new HttpError(
+      409,
+      "A server on its way to this host, or that a move may bring back, has port 25565 of its own: try again once its move has ended",
+      PORT_IN_USE,
+    );
+  }
+  // Its servers reached by name, those on their way to it, and those a move may bring back.
+  const routed = await routesHeld(hostId);
+  if (!domain && routed > 0) throw new RoutedServersError(routed);
+  return { before, changed: before !== domain, changedAddresses: before !== domain ? routed : 0 };
+}
+
+/**
+ * What setting the domain of a host would do, without saving it: how many of
+ * its servers would get a new address. Refuses what the save refuses, so the
+ * page can ask the admin before the save, not tell after it. Whoever may save
+ * the domain may ask (nodes.manage).
+ */
+export async function previewPlayersDomain(
+  hostId: string,
+  value: unknown,
+): Promise<{ domain: string | null; changedAddresses: number }> {
+  const request = await domainRequest(hostId, value);
+  const { changedAddresses } = await domainChange(hostId, request);
+  return { domain: request.domain, changedAddresses };
+}
+
 /**
  * Sets (or, with ""/null, clears) the domain players' hostnames of a host are
  * under: a node's, or the panel's machine's for "local". Saved alone among the
@@ -95,30 +155,12 @@ export async function setPlayersDomain(
   value: unknown,
   actorId: string,
 ): Promise<{ domain: string | null; changedAddresses: number }> {
-  const domain = parseDomain(value);
-  const local = hostId === LOCAL_HOST_ID;
-  if (local && localHostOff()) throw new HttpError(409, LOCAL_OFF_TEXT, "LOCAL_HOST_OFF");
-  const node = await liveNode(hostId);
-  if (node && domain && protocolOf(hostId, node) < ROUTING_PROTOCOL) {
-    throw routingNeedsUpdate();
-  }
-  await connectDB();
+  const request = await domainRequest(hostId, value);
+  const { domain, local, node } = request;
 
   const saved = await withServerNamesLock(DOMAINS_LOCK, () => withServerNamesLock(hostId, async () => {
-    const before = local ? (await getSystemSettings()).playersDomain : (node?.playersDomain ?? null);
-    if (before === domain && domain === null) return { changed: false, changedAddresses: 0 };
-    if (domain) await assertDomainFree(hostId, domain);
-    // 25565 becomes the router's: not while a move may bring a server of that port of its own here.
-    if (domain && !before && (await routerPortHeld(hostId))) {
-      throw new HttpError(
-        409,
-        "A server on its way to this host, or that a move may bring back, has port 25565 of its own: try again once its move has ended",
-        PORT_IN_USE,
-      );
-    }
-    // Its servers reached by name, those on their way to it, and those a move may bring back.
-    const routed = await routesHeld(hostId);
-    if (!domain && routed > 0) throw new RoutedServersError(routed);
+    const change = await domainChange(hostId, request);
+    if (change.before === null && domain === null) return change;
 
     const update = domain
       ? { $set: { playersDomain: domain }, $unset: { routingOffPending: 1 as const } }
@@ -136,7 +178,7 @@ export async function setPlayersDomain(
       }
       throw err;
     }
-    return { changed: before !== domain, changedAddresses: before !== domain ? routed : 0 };
+    return change;
   }));
 
   if (saved.changed) {

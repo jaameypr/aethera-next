@@ -317,6 +317,8 @@ export const de = {
         serversRouted: "{count} Server auf diesem Node werden über ihren Namen erreicht. Stelle sie auf einen eigenen Port um, bevor du die Domain entfernst.",
         portHeld: "Ein Server auf dem Weg zu diesem Node, oder einer, den ein Umzug zurückbringen kann, hat Port 25565 als eigenen. Setze die Domain, sobald sein Umzug beendet ist.",
         addressesChange: "{count} Server bekommen eine neue Adresse. Die alten funktionieren dann nicht mehr.",
+        confirmChange: "{count} Server bekommen eine neue Adresse, und die alten funktionieren dann nicht mehr. Domain ändern?",
+        confirmSave: "Domain ändern",
         invalid: "Das ist keine gültige Domain.",
         idn: "Gib die Domain in ihrer xn--Form ein (z.B. xn--bcher-kva.de).",
         range: "Die Netze der Projekte nutzen auf diesem Node standardmäßig den Bereich 10.213.0.0/16. Nutzt dein Netz diesen Bereich, installiere den Runner mit --routing-subnet und einem anderen Bereich neu.",

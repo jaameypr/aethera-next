@@ -115,3 +115,96 @@ describe("the routing card of Admin → System", () => {
     });
   });
 });
+
+describe("a change of the players' domain", () => {
+  const VIEW = {
+    domain: "mc.example.com",
+    routing: "on",
+    online: true,
+    localHostOff: false,
+    state: { router: "running", current: true, startedAt: 1, detail: null, routes: [], networks: 1 },
+  };
+  type Call = { method: string; url: string; body: unknown };
+
+  function routes(preview: { status: number; body: unknown }) {
+    const calls: Call[] = [];
+    const reply = (status: number, body: unknown) => ({ ok: status < 300, status, json: async () => body }) as Response;
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      calls.push({ method, url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (String(url).includes("dns-check")) return reply(200, { result: "unresolved", name: "x", ips: [] });
+      if (url === "/api/admin/routing/preview") return reply(preview.status, preview.body);
+      if (method === "PATCH") return reply(200, { domain: "new.example.com", changedAddresses: 2 });
+      return reply(200, VIEW);
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+  const patches = (calls: Call[]) => calls.filter((c) => c.method === "PATCH");
+  const CONFIRM = "2 servers get a new address, and the old ones stop working. Change the domain?";
+
+  async function typeAndSave(value: string) {
+    fireEvent.change(await screen.findByLabelText("Players' domain"), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Save domain" }));
+  }
+
+  it("says how many servers get a new address before it saves, and saves once the admin confirms", async () => {
+    const calls = routes({ status: 200, body: { domain: "new.example.com", changedAddresses: 2 } });
+    render(<AdminDashboardClient data={DATA} canManageNodes />);
+    await typeAndSave("new.example.com");
+
+    await screen.findByText(CONFIRM);
+    expect(calls.find((c) => c.url === "/api/admin/routing/preview")).toMatchObject({
+      method: "POST",
+      body: { host: "local", playersDomain: "new.example.com" },
+    });
+    expect(patches(calls)).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Change domain" }));
+    await waitFor(() => expect(patches(calls)).toHaveLength(1));
+    expect(patches(calls)[0]).toMatchObject({ url: "/api/admin/routing", body: { playersDomain: "new.example.com" } });
+    await waitFor(() => expect(screen.queryByText(CONFIRM)).toBeNull());
+  });
+
+  it("saves nothing when the admin cancels", async () => {
+    const calls = routes({ status: 200, body: { domain: "new.example.com", changedAddresses: 2 } });
+    render(<AdminDashboardClient data={DATA} canManageNodes />);
+    await typeAndSave("new.example.com");
+
+    await screen.findByText(CONFIRM);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(CONFIRM)).toBeNull();
+    expect(patches(calls)).toHaveLength(0);
+  });
+
+  it("asks again when the domain is changed while the question is open", async () => {
+    const calls = routes({ status: 200, body: { domain: "new.example.com", changedAddresses: 2 } });
+    render(<AdminDashboardClient data={DATA} canManageNodes />);
+    await typeAndSave("new.example.com");
+
+    await screen.findByText(CONFIRM);
+    fireEvent.change(screen.getByLabelText("Players' domain"), { target: { value: "other.example.com" } });
+    expect(screen.queryByText(CONFIRM)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change domain" })).toBeNull();
+    expect(patches(calls)).toHaveLength(0);
+  });
+
+  it("saves at once when no server gets a new address", async () => {
+    const calls = routes({ status: 200, body: { domain: "new.example.com", changedAddresses: 0 } });
+    render(<AdminDashboardClient data={DATA} canManageNodes />);
+    await typeAndSave("new.example.com");
+
+    await waitFor(() => expect(patches(calls)).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: "Change domain" })).toBeNull();
+  });
+
+  it("shows the refusal the save would give, and saves nothing", async () => {
+    const calls = routes({ status: 409, body: { error: "server text", code: "DOMAIN_TAKEN" } });
+    render(<AdminDashboardClient data={DATA} canManageNodes />);
+    await typeAndSave("new.example.com");
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe("Another host uses this domain, or one inside or around it."),
+    );
+    expect(patches(calls)).toHaveLength(0);
+  });
+});

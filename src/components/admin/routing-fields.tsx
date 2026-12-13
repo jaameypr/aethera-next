@@ -82,6 +82,8 @@ export function RoutingFields({
   const [dns, setDns] = useState<DnsView | null>(null);
   // How many servers got a new address by the last save: a line that stays, as a toast would not.
   const [changedCount, setChangedCount] = useState(0);
+  // Asked before the save: the domain typed and how many servers it gives a new address. The admin confirms.
+  const [question, setQuestion] = useState<{ domain: string; count: number } | null>(null);
   const [typedAddress, setTypedAddress] = useState("");
   const mounted = useRef(true);
   // What the record and the comparison use: the host's address, or the one the admin typed.
@@ -134,14 +136,16 @@ export function RoutingFields({
   const recordDomain = normaliseDomain(typed);
   const changed = typed !== (saved ?? "");
 
-  const save = async () => {
+  /** Saves the domain: at once when it changes no address, else once the admin confirmed. */
+  const store = async (next: string) => {
     setBusy(true);
     setError(null);
+    setQuestion(null);
     try {
       const res = await fetch(hostId === "local" ? "/api/admin/routing" : `/api/nodes/${hostId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ playersDomain: typed }),
+        body: JSON.stringify({ playersDomain: next }),
       });
       const body = (await res.json().catch(() => ({}))) as {
         error?: string;
@@ -155,17 +159,56 @@ export function RoutingFields({
       }
       const count = body.changedAddresses ?? 0;
       if (!mounted.current) return;
-      setSaved(typed || null);
+      setSaved(next || null);
       setDns(null);
       setChangedCount(count);
       if (count > 0) toast.message(t("admin.nodes.routing.addressesChange", { count: String(count) }));
-      onSaved(typed || null, count);
-      if (typed) void lookUp(typed);
+      onSaved(next || null, count);
+      if (next) void lookUp(next);
     } catch {
       if (mounted.current) setError(t("admin.nodes.errors.save"));
     } finally {
       if (mounted.current) setBusy(false);
     }
+  };
+
+  /**
+   * Asks the panel first what the save would do. Servers that get a new
+   * address are told before the save, and the admin confirms; a refusal the
+   * save would give is shown at once, and nothing is saved.
+   */
+  const save = async () => {
+    const next = typed;
+    setBusy(true);
+    setError(null);
+    setQuestion(null);
+    let count = 0;
+    try {
+      const res = await fetch("/api/admin/routing/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: hostId, playersDomain: next }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        code?: string;
+        count?: number;
+        changedAddresses?: number;
+      };
+      if (!res.ok) {
+        if (mounted.current) setError(routingErrorText(t, body, t("admin.nodes.errors.save")));
+        return;
+      }
+      count = body.changedAddresses ?? 0;
+    } catch {
+      if (mounted.current) setError(t("admin.nodes.errors.save"));
+      return;
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+    if (!mounted.current) return;
+    if (count > 0) setQuestion({ domain: next, count });
+    else await store(next);
   };
 
   const hint = dns
@@ -189,18 +232,37 @@ export function RoutingFields({
         <Input
           id={inputId}
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => {
+            setValue(e.target.value);
+            // The question was about the domain typed before.
+            setQuestion(null);
+          }}
           placeholder={t("admin.nodes.routing.placeholder")}
           className="font-mono"
           autoComplete="off"
           spellCheck={false}
         />
-        <Button type="button" variant="outline" disabled={busy || !changed} onClick={() => void save()}>
+        <Button type="button" variant="outline" disabled={busy || !changed || !!question} onClick={() => void save()}>
           {busy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
           {t("admin.nodes.routing.save")}
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">{t("admin.nodes.routing.hint")}</p>
+      {question && question.domain === typed && (
+        <div className="space-y-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2">
+          <p className="text-sm text-foreground">
+            {t("admin.nodes.routing.confirmChange", { count: String(question.count) })}
+          </p>
+          <div className="flex gap-2">
+            <Button type="button" size="sm" disabled={busy} onClick={() => void store(question.domain)}>
+              {t("admin.nodes.routing.confirmSave")}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setQuestion(null)}>
+              {t("common.cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}
