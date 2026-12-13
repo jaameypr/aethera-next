@@ -332,6 +332,12 @@ export const en = {
         restartConfirm: "Every player on {host} is disconnected for a moment and can join again right after.",
         restarted: "The router was restarted.",
       },
+      firewall: {
+        on: "Firewall: on — open: {ports}",
+        onMore: "Firewall: on — open: {ports} and {count} more",
+        off: "Firewall: off",
+        failed: "The firewall's last change failed: {error}",
+      },
       title: "Nodes",
       subtitle: "The machines that run servers for this panel.",
       add: "Add node",
