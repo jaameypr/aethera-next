@@ -1211,7 +1211,11 @@ export const en = {
       restartNormalDesc: "Shuts the server down and starts it again in the same container.",
       restartNormalPendingDesc:
         "Shuts the server down and starts it again with the changed settings.",
+      restartNormalEnvDesc:
+        "Shuts the server down and builds its container anew, without the environment variables the panel no longer allows.",
       restartPending: "Settings were changed. They apply with the next restart.",
+      envOutdated:
+        "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       restartNow: "Restart now",
       restartHard: "Hard restart",
       restartHardDesc:

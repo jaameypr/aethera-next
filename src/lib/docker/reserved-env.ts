@@ -74,6 +74,21 @@ export function isServerEnvKey(key: string): boolean {
   return isPlainEnvName(key) && !isReservedEnvKey(key);
 }
 
+/**
+ * The keys of a server's stored env that its container does not get (see
+ * isServerEnvKey): stored before the panel refused them. A key of the game's
+ * user that holds the panel's own value is left out: the container gets that
+ * all the same.
+ */
+export function droppedEnvKeys(env: unknown): string[] {
+  if (env === null || typeof env !== "object") return [];
+  const entries = env instanceof Map ? [...env.entries()] : Object.entries(env);
+  return entries
+    .map(([key, value]) => [String(key), String(value)] as const)
+    .filter(([key, value]) => !isServerEnvKey(key) && !(Object.hasOwn(GAME_USER_ENV, key) && GAME_USER_ENV[key] === value))
+    .map(([key]) => key);
+}
+
 export const ENV_KEY_INVALID = "ENV_KEY_INVALID";
 export const ENV_KEY_RESERVED = "ENV_KEY_RESERVED";
 

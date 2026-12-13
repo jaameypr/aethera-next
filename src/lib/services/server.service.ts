@@ -25,10 +25,10 @@ import {
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
-import { assertServerEnv } from "@/lib/docker/reserved-env";
+import { assertServerEnv, droppedEnvKeys } from "@/lib/docker/reserved-env";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
-import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
+import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS, type ContainerObservation } from "@/lib/docker/server-state";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 
 import type { ServerType, PackSource } from "@/lib/config/server-types";
@@ -1577,6 +1577,12 @@ export interface ServerStatusInfo {
    * changed since it was started and apply with its next restart.
    */
   restartPending: boolean;
+  /**
+   * The server's container may still run with env keys the panel no longer
+   * gives a container (see containerMayHoldDroppedEnv). Its next restart or
+   * start makes it anew without them.
+   */
+  envOutdated: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
   scheduledRestart?: RestartPlanInfo;
   /**
@@ -1604,6 +1610,36 @@ export function isRestartPending(
 }
 
 /**
+ * Whether the server's container may still run with env keys the panel no
+ * longer gives a container (droppedEnvKeys, reserved-env): its stored env
+ * holds some, and the container was made from other settings than it would
+ * be made from now (its stamp, CONFIG_LABEL), so before they were dropped.
+ * Until it is made anew they are in each of its processes, as root before the
+ * game drops to its user: when Docker restarts it on its own (a crash, a
+ * reboot), when a node's runner starts it after the node's boot, and in the
+ * image's healthcheck. The panel's next start makes it anew
+ * (startExistingContainer): the admin is told until then.
+ */
+async function containerMayHoldDroppedEnv(
+  serverId: string,
+  env: IServer["env"] | undefined,
+  observed: ContainerObservation,
+): Promise<boolean> {
+  if (observed.kind !== "present" || droppedEnvKeys(env).length === 0) return false;
+  // The record as a start reads it (claimStart), so the stamp is the one a start compares.
+  const server = await ServerModel.findById(serverId);
+  if (!server) return false;
+  let wanted: string | undefined;
+  try {
+    wanted = deployConfigFromDoc(server, fingerprintDataDir(server)).labels?.[CONFIG_LABEL];
+  } catch {
+    // Not to be compared: it may hold them. The status is answered all the same.
+    return true;
+  }
+  return !wanted || observed.labels?.[CONFIG_LABEL] !== wanted;
+}
+
+/**
  * The server's status, brought in line with its container first.
  */
 export async function getServerStatus(serverId: string): Promise<ServerStatusInfo> {
@@ -1612,7 +1648,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   const observed = await syncServerStatus(serverId);
   const server = await ServerModel.findById(serverId)
     .select(
-      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route",
+      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route env",
     )
     .lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
@@ -1643,6 +1679,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
           }
         : undefined,
     restartPending: isRestartPending(server),
+    envOutdated: await containerMayHoldDroppedEnv(serverId, server.env, observed),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)

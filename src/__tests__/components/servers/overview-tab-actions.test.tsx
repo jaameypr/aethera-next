@@ -366,6 +366,41 @@ describe("settings that wait for a restart", () => {
   });
 });
 
+describe("a container made with env keys the panel no longer allows", () => {
+  const OUTDATED = /environment variables the panel no longer allows; through them, code could run as root/;
+
+  function renderOutdated(status: "running" | "stopped") {
+    return render(
+      <OverviewTab server={SERVER} projectKey="proj" live={{ status, envOutdated: true, begin, refresh }} canUseConsole />,
+    );
+  }
+
+  it("is pointed out while it runs, with a restart that builds it anew", () => {
+    renderOutdated("running");
+
+    expect(screen.getByText(OUTDATED)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Restart now" }));
+
+    const normal = within(dialog()).getByRole("button", { name: "Restart" });
+    expect(normal.textContent).toMatch(/builds its container anew/);
+    expect(normal.textContent).not.toMatch(/same container/);
+    expect(sent).toEqual([]);
+  });
+
+  it("is pointed out for a stopped server too, without a restart to offer", () => {
+    renderOutdated("stopped");
+
+    expect(screen.getByText(OUTDATED)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+  });
+
+  it("is not mentioned otherwise, not even when settings wait", () => {
+    renderTab("running", true);
+
+    expect(screen.queryByText(OUTDATED)).toBeNull();
+  });
+});
+
 /** Opens the menu behind the arrow next to Restart. */
 const openRestartMenu = () =>
   fireEvent.keyDown(mainButton("More ways to restart"), { key: "Enter" });

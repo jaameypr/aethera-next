@@ -955,6 +955,89 @@ describe("settings changed while the server is running", () => {
   });
 });
 
+// The panel drops env keys that run code as root before the game starts
+// (reserved-env), and names that are not plain. A container made before keeps
+// them for as long as it lives: Docker's own restarts of it, a node's start
+// after its boot and the image's healthcheck run with them. The panel's next
+// start makes it anew: its stamp was taken over an env that held them. Until
+// then the server's page says so.
+describe("a container made from env keys the panel now drops", () => {
+  const envOutdated = async (serverId: string) => (await serverService.getServerStatus(serverId)).envOutdated;
+
+  /** A running server whose stored env is `env`, written as it was before the panel refused such keys. */
+  async function runningWith(env: Record<string, string>) {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    await ServerModel.updateOne({ _id: serverId }, { $set: { env } });
+    mockDeploy.mockClear();
+    mockStartContainer.mockClear();
+    return serverId;
+  }
+
+  it.each([
+    ["LD_PRELOAD", "/data/x.so"],
+    ["BASH_ENV", "/data/x.sh"],
+    ["PATH=/data:", "/usr/bin"],
+    ["UID", "0"],
+  ])("is reported while it runs with %s", async (key, value) => {
+    const serverId = await runningWith({ MOTD: "Hi", [key]: value });
+    // What the container is made from now, without the key: not what it was made from.
+    settings = "settings-without-the-key";
+
+    expect(await envOutdated(serverId)).toBe(true);
+  });
+
+  it("is made anew by a normal restart, after which nothing is reported", async () => {
+    const serverId = await runningWith({ LD_PRELOAD: "/data/x.so" });
+    settings = "settings-without-the-key";
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "running");
+
+    // Not started again as it was: removed, and a new one made.
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect(mockRemove).toHaveBeenCalledWith("container-123");
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect(await envOutdated(serverId)).toBe(false);
+  });
+
+  it("is reported for the container a stopped server kept, which its next start makes anew", async () => {
+    const serverId = await runningWith({ LD_PRELOAD: "/data/x.so" });
+    await serverService.softStopServer(serverId, ACTOR_ID);
+    settings = "settings-without-the-key";
+
+    expect(await envOutdated(serverId)).toBe(true);
+
+    await serverService.startServer(serverId, ACTOR_ID);
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect(await envOutdated(serverId)).toBe(false);
+  });
+
+  it("is not reported for a container made after the panel dropped them", async () => {
+    // Made from what it would be made from now: the key never reached it.
+    const serverId = await runningWith({ LD_PRELOAD: "/data/x.so" });
+
+    expect(await envOutdated(serverId)).toBe(false);
+  });
+
+  it("is not reported for an env that holds none, whatever else waits for a restart", async () => {
+    // UID 1000 is what the panel sets itself: the container runs the same.
+    const serverId = await runningWith({ MOTD: "Hi", UID: "1000", ld_preload: "lower case is no loader key" });
+    settings = "settings-v2";
+
+    expect(await envOutdated(serverId)).toBe(false);
+  });
+
+  it("is not reported for a server without a container", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await ServerModel.updateOne({ _id: serverId }, { $set: { env: { LD_PRELOAD: "/data/x.so" } } });
+
+    expect(await envOutdated(serverId)).toBe(false);
+  });
+});
+
 // server.properties belongs to the game while it runs. What is saved in the
 // meantime waits on the server record and is written while the server is down.
 describe("server.properties and the start of a server", () => {

@@ -27,6 +27,8 @@ export type ContainerObservation =
       /** Docker's own state word: running, exited, restarting, … */
       state: string;
       startedAt?: string;
+      /** The labels the container was created with (its settings' stamp among them). */
+      labels?: Record<string, string>;
     };
 
 export interface StatusPatch {

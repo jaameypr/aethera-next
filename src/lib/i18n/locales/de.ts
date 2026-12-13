@@ -1219,7 +1219,11 @@ export const de = {
       restartNormalDesc: "Fährt den Server herunter und startet ihn im selben Container wieder.",
       restartNormalPendingDesc:
         "Fährt den Server herunter und startet ihn mit den geänderten Einstellungen wieder.",
+      restartNormalEnvDesc:
+        "Fährt den Server herunter und baut seinen Container neu, ohne die Umgebungsvariablen, die das Panel nicht mehr erlaubt.",
       restartPending: "Einstellungen wurden geändert. Sie gelten ab dem nächsten Neustart.",
+      envOutdated:
+        "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
       restartNow: "Jetzt neu starten",
       restartHard: "Hard Restart",
       restartHardDesc:
