@@ -167,6 +167,7 @@ export function ConnectionSection({
             id="s-route-name"
             projectKey={projectKey}
             hostId={host.id}
+            serverId={server.id}
             name={name}
             onNameChange={setName}
             address={typedAddress}

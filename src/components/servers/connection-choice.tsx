@@ -40,12 +40,15 @@ export type NameStatus = "idle" | "checking" | "free" | "taken" | "invalid";
 /**
  * The name in a routed server's address, checked on the host 500 ms after the
  * last key (as the port is), with the address players will use. `current` is
- * the name the server has now: it is not "taken" by itself.
+ * the name the server has now: it is not "taken" by itself. With `serverId`
+ * (a server's settings) the panel checks the server's own host, for whoever
+ * may change its settings; without it, `hostId` (the wizard, the move dialog).
  */
 export function RouteNameField({
   id,
   projectKey,
   hostId,
+  serverId,
   name,
   onNameChange,
   address,
@@ -56,6 +59,8 @@ export function RouteNameField({
   id: string;
   projectKey: string;
   hostId: string | undefined;
+  /** The server whose name this is (its settings): the check is asked for it, not for a host. */
+  serverId?: string;
   name: string;
   onNameChange: (name: string) => void;
   address: string | null;
@@ -89,7 +94,7 @@ export function RouteNameField({
     let live = true;
     setStatus("checking");
     const timer = setTimeout(() => {
-      checkRouteNameAction({ projectKey, name, host: hostId })
+      checkRouteNameAction(serverId ? { projectKey, name, serverId } : { projectKey, name, host: hostId })
         .then((free) => live && setStatus(free ? "free" : "taken"))
         .catch(() => live && setStatus("idle"));
     }, 500);
@@ -97,7 +102,7 @@ export function RouteNameField({
       live = false;
       clearTimeout(timer);
     };
-  }, [hostId, name, projectKey, current]);
+  }, [hostId, serverId, name, projectKey, current]);
 
   return (
     <div className="space-y-1.5">

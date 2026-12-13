@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import mongoose from "mongoose";
 import { requireSession } from "@/lib/auth/guards";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import { connectDB } from "@/lib/db/connection";
@@ -522,13 +523,38 @@ export async function checkPortAction(data: {
   }
 }
 
-/** Whether a route name is valid and free on the host, for the wizard while the user types. */
+/**
+ * Whether a route name is valid and free, while the user types. The wizard
+ * (and the move dialog) ask for a host of the project: for its owner and
+ * admins, who place servers. A server's settings ask for the server itself
+ * (`serverId`): whoever may change its settings gets an answer for its own
+ * host only, without the name it has now, as its save checks it. Either way
+ * the answer is free or taken, nothing more.
+ */
 export async function checkRouteNameAction(data: {
   projectKey: string;
   name: string;
   host?: string | null;
+  /** A server's settings: the server whose name is typed. Its own host is checked; `host` is not read. */
+  serverId?: string;
 }): Promise<boolean> {
   const session = await requireSession();
+
+  if (data.serverId !== undefined) {
+    const serverId = data.serverId;
+    const server =
+      typeof serverId === "string" && mongoose.isValidObjectId(serverId) ? await getServer(serverId) : null;
+    // No such server, one of another project, or no right to its settings: one refusal for all.
+    if (!server || server.projectKey !== data.projectKey) throw new Error("Permission denied");
+    try {
+      await assertServerPermission(server, session.userId, "server.settings");
+    } catch {
+      throw new Error("Permission denied");
+    }
+    const name = normaliseRouteName(data.name);
+    return name !== null && (await isRouteNameFree(server.host ?? null, name, String(server._id)));
+  }
+
   await assertProjectAdmin(data.projectKey, session.userId);
   let host: string | undefined;
   try {

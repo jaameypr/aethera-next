@@ -231,6 +231,27 @@ describe("the Connection section of a server on its own port", () => {
   });
 });
 
+describe("the name check while typing", () => {
+  it("asks for the server's own host, as someone who may change this server's settings", async () => {
+    renderSection({ ...ROUTED, status: "running" });
+
+    fireEvent.change(screen.getByLabelText("Name in the address"), { target: { value: "lobby" } });
+
+    await waitFor(() => expect(actions.checkRouteNameAction).toHaveBeenCalled(), { timeout: 2000 });
+    // The server, not a host: the panel takes the host from the server and checks the user's right to its settings.
+    expect(actions.checkRouteNameAction).toHaveBeenLastCalledWith({ projectKey: "proj", name: "lobby", serverId: "s1" });
+  });
+
+  it("says a taken name before the save", async () => {
+    actions.checkRouteNameAction.mockResolvedValue(false);
+    renderSection({ ...ROUTED, status: "running" });
+
+    fireEvent.change(screen.getByLabelText("Name in the address"), { target: { value: "lobby" } });
+
+    await screen.findByText("This name is taken on this host.", undefined, { timeout: 2000 });
+  });
+});
+
 describe("the line follows the live status, not the page's render (S-M2)", () => {
   it("takes the kind of PROXY the status reports, and keeps the page's when it reports none", () => {
     const rendered = { name: "survival", proxy: "paper" };
