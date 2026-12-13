@@ -497,6 +497,18 @@ async function finished(serverId: string, ms = 20_000) {
   }, ms);
 }
 
+/**
+ * The server once its move's mark is gone. A move reads as ended a moment
+ * before (its record is written first); from this moment on its port keys
+ * are those of where it is (port-reservations' unmark).
+ */
+async function unmarked(serverId: string) {
+  return until(async () => {
+    const server = await ServerModel.findById(serverId).lean();
+    return server && !server.move ? server : null;
+  });
+}
+
 function leftDir(where: Running | "local", moveId: string): string {
   return path.join(serversDir(where), `.aethera-left-${moveId}`);
 }
@@ -1074,7 +1086,7 @@ describe("a move and a create that want one port of a host at the same moment, i
     expect(await creating).toMatchObject({ statusCode: 409, code: "PORT_IN_USE" });
     expect((await finished(id)).state).toBe("moved");
     expect(await ServerModel.countDocuments({ host: b.nodeId, port: server.port })).toBe(1);
-    expect((await ServerModel.findById(id).lean())?.portKeys).toEqual([`${b.nodeId}:${server.port}/tcp`]);
+    expect((await unmarked(id)).portKeys).toEqual([`${b.nodeId}:${server.port}/tcp`]);
   }, 60_000);
 
   it("the create writes first: the move is refused, and nothing of it is left", async () => {
@@ -1133,7 +1145,7 @@ describe("the ports of a server while it moves", () => {
 
     // It does not come up there, and goes back.
     expect((await finished(id)).state).toBe("failed");
-    const back = (await ServerModel.findById(id).lean())!;
+    const back = await unmarked(id);
     expect(back.host).toBe(a.nodeId);
     expect(back.portKeys).toEqual([`${a.nodeId}:${server.port}/tcp`]);
     expect(await ports.findPortUse({ ports: [server.port], host: b.nodeId, quick: true })).toBeNull();
@@ -1147,11 +1159,11 @@ describe("the ports of a server while it moves", () => {
 
     await moves.requestMove(id, b.nodeId, OWNER, { port: 27996 });
     expect((await finished(id)).state).toBe("moved");
-    expect((await ServerModel.findById(id).lean())?.portKeys).toEqual([`${b.nodeId}:27996/tcp`]);
+    expect((await unmarked(id)).portKeys).toEqual([`${b.nodeId}:27996/tcp`]);
 
     await moves.revertMove(id, OWNER, { understood: true });
     expect((await finished(id)).state).toBe("reverted");
-    expect((await ServerModel.findById(id).lean())?.portKeys).toEqual([`${a.nodeId}:${server.port}/tcp`]);
+    expect((await unmarked(id)).portKeys).toEqual([`${a.nodeId}:${server.port}/tcp`]);
   }, 60_000);
 });
 

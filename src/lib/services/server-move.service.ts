@@ -40,7 +40,7 @@ import {
   keyedAs,
   markKeys,
   portTakenRefusal,
-  rekeyServer,
+  unmark,
 } from "@/lib/services/port-reservations";
 import {
   assertMoveNamesFree,
@@ -461,12 +461,12 @@ async function save(move: IServerMove, set: Record<string, unknown>, extra: Reco
 }
 
 /**
- * The server's mark goes, and with it the ports it held on the host it is
- * not on (see port-reservations: its keys only grow while it is marked).
+ * The server's mark goes, and with it, in the same write, the ports it held
+ * on the host it is not on (see port-reservations: its keys only grow while
+ * it is marked).
  */
 async function clearMark(move: IServerMove): Promise<void> {
-  await ServerModel.updateOne({ _id: move.serverId, "move.id": move._id }, { $unset: { move: 1 } });
-  await rekeyServer(move.serverId);
+  await unmark(move.serverId, move._id);
 }
 
 /**
@@ -2322,8 +2322,7 @@ async function settleAll(): Promise<boolean> {
     const move = await ServerMoveModel.findById(server.move!.id).select("state pending").lean<IServerMove>();
     const over = !move || !(ACTIVE as readonly string[]).includes(move.state);
     if (over && !HOLDS_MARK.some((p) => move?.pending.includes(p))) {
-      await ServerModel.updateOne({ _id: server._id, "move.id": server.move!.id }, { $unset: { move: 1 } });
-      await rekeyServer(server._id);
+      await unmark(server._id, server.move!.id);
     }
   }
 

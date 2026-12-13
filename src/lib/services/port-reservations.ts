@@ -216,6 +216,44 @@ export async function rekeyServer(serverId: string | mongoose.Types.ObjectId): P
 }
 
 /**
+ * Takes a move's mark off a server, and in the same write every key it holds
+ * on a host it is not on: the moment the mark is gone, its keys are those of
+ * where it is. (Two writes, the mark first and the keys after it, left a
+ * moment in which a server no longer moving still held the port of the host
+ * it left, and another server there was refused it.)
+ *
+ * The write only takes keys away, so another server's key never refuses it.
+ * The rekey after it adds a key the server lacks (a record from before keys
+ * existed) and is tried again when it fails (rekeyServer).
+ */
+export async function unmark(
+  serverId: string | mongoose.Types.ObjectId,
+  moveId: string | mongoose.Types.ObjectId,
+): Promise<void> {
+  await connectDB();
+  // Where the record is: its host, or the local one for none.
+  const hostNow = { $cond: [{ $in: [{ $ifNull: ["$host", ""] }, ["", LOCAL_HOST_ID]] }, LOCAL_HOST_ID, "$host"] };
+  await ServerModel.updateOne(
+    { _id: serverId, "move.id": moveId },
+    [
+      {
+        $set: {
+          portKeys: {
+            $filter: {
+              input: { $ifNull: ["$portKeys", []] },
+              cond: { $eq: [{ $arrayElemAt: [{ $split: ["$$this", ":"] }, 0] }, hostNow] },
+            },
+          },
+        },
+      },
+      { $unset: "move" },
+    ],
+    { updatePipeline: true },
+  );
+  await rekeyServer(serverId);
+}
+
+/**
  * Writes the keys a server is to have, pinned to the record as it was read.
  * A key another server holds is left out (and said).
  */

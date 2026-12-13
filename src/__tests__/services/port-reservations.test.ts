@@ -540,6 +540,68 @@ describe("the unique index of the keys", () => {
   });
 });
 
+describe("a server whose move's mark goes", () => {
+  /** The rekey after the mark waits for as long as the test runs: only the mark's own write is seen. */
+  function rekeyNeverReads() {
+    const real = ServerModel.findById.bind(ServerModel);
+    vi.spyOn(ServerModel, "findById").mockImplementation(((id: string) => {
+      const query = real(id);
+      return {
+        lean: () => query.lean(),
+        // The rekey's read: the fields its keys come from.
+        select: (fields: string) => (/portKeys/.test(fields) ? { lean: () => new Promise(() => {}) } : query.select(fields)),
+      };
+    }) as never);
+  }
+
+  it("loses the keys of the host it left in the same write as the mark: never unmarked with them", async () => {
+    const moveId = new mongoose.Types.ObjectId();
+    const id = await stored({
+      port: 25600,
+      rconPort: 25610,
+      host: "node-1",
+      portKeys: ["node-0:25600/tcp", "node-0:25610/tcp", "node-1:25600/tcp", "node-1:25610/tcp"],
+      move: { id: moveId, to: "node-1", since: new Date() },
+    });
+    rekeyNeverReads();
+
+    void (await reservations()).unmark(id, moveId);
+
+    await until(async () => !(await ServerModel.findById(id).lean())?.move);
+    expect(await keysOf(id)).toEqual(["node-1:25600/tcp", "node-1:25610/tcp"]);
+  });
+
+  it("on the panel's own machine keeps the keys there", async () => {
+    const moveId = new mongoose.Types.ObjectId();
+    const id = await stored({
+      port: 25600,
+      portKeys: ["local:25600/tcp", "node-1:25600/tcp"],
+      move: { id: moveId, to: "local", since: new Date() },
+    });
+
+    await (await reservations()).unmark(id, moveId);
+
+    expect(await ServerModel.findById(id).lean()).not.toHaveProperty("move");
+    expect(await keysOf(id)).toEqual(["local:25600/tcp"]);
+  });
+
+  it("keeps its mark when the mark is another move's, and gets the keys it lacks once it is gone", async () => {
+    const moveId = new mongoose.Types.ObjectId();
+    const id = await stored({
+      port: 25600,
+      host: "node-1",
+      move: { id: moveId, to: "node-1", since: new Date() },
+    });
+
+    await (await reservations()).unmark(id, new mongoose.Types.ObjectId());
+    expect((await ServerModel.findById(id).lean())?.move).toBeTruthy();
+
+    // A record from before keys: it had none, and has its own after.
+    await (await reservations()).unmark(id, moveId);
+    expect(await keysOf(id)).toEqual(["node-1:25600/tcp"]);
+  });
+});
+
 describe("the keys of a server whose move is over, when they cannot be set at once", () => {
   it("are set again a while later: until then the server holds a port it left, never lacks one", async () => {
     const id = await stored({ port: 25600, host: "node-1", portKeys: ["node-0:25600/tcp", "node-1:25600/tcp"] });
