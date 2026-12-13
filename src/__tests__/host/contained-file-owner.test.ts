@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { lstat, mkdir, mkdtemp, open, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { lstat, mkdir, mkdtemp, open, readdir, rm, writeFile, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ensureFolderInside, openForReplaceInside, replaceFileInside } from "@/host/local/contained-file";
@@ -23,6 +23,8 @@ let base: string;
 let server: string;
 /** Every owner given through a handle: to what (by inode), and whom. */
 let given: { ino: bigint; uid: number; gid: number }[];
+/** The spy on every handle's chown. */
+let chownSpy: MockInstance<FileHandle["chown"]>;
 let undo: (() => void)[];
 
 beforeEach(async () => {
@@ -40,6 +42,7 @@ beforeEach(async () => {
     .mockImplementation(async function (this: FileHandle, uid: number, gid: number) {
       given.push({ ino: (await this.stat({ bigint: true })).ino, uid, gid });
     });
+  chownSpy = spy;
   undo.push(() => spy.mockRestore());
 });
 
@@ -97,6 +100,38 @@ describe("an owner for what is made in a server's folder", () => {
     await ensureFolderInside(server, ["b"]);
     await (await openForReplaceInside(server, ["c", "f.txt"])).close();
     expect(given).toEqual([]);
+  });
+});
+
+describe("a folder whose change of owner fails", () => {
+  // Not one of the refusals (EPERM, EINVAL, ENOSYS, ENOTSUP): the write fails.
+  function failChown(before?: () => Promise<void>) {
+    chownSpy.mockImplementation(async () => {
+      await before?.();
+      throw Object.assign(new Error("EIO: i/o error, fchown"), { code: "EIO" });
+    });
+  }
+
+  it("is removed again: the write leaves no empty folder behind", async () => {
+    failChown();
+    await expect(ensureFolderInside(server, ["a", "b"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    await expect(replaceFileInside(server, ["c", "f.txt"], "x", { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    await expect(openForReplaceInside(server, ["d", "f.txt"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    expect(await readdir(server)).toEqual([]);
+  });
+
+  it("is removed below a folder that was there, which stays", async () => {
+    await mkdir(path.join(server, "a"));
+    failChown();
+    await expect(ensureFolderInside(server, ["a", "b"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    expect(await readdir(server)).toEqual(["a"]);
+    expect(await readdir(path.join(server, "a"))).toEqual([]);
+  });
+
+  it("is kept when something was put into it meanwhile: nothing is lost", async () => {
+    failChown(() => writeFile(path.join(server, "a", "late.txt"), "late"));
+    await expect(ensureFolderInside(server, ["a"], { owner: OWNER })).rejects.toMatchObject({ code: "EIO" });
+    expect(await readdir(path.join(server, "a"))).toEqual(["late.txt"]);
   });
 });
 

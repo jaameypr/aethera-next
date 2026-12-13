@@ -2,7 +2,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 import { HostError } from "../errors";
-import { constants, existsSync, type Stats } from "node:fs";
+import { constants, existsSync, type BigIntStats, type Stats } from "node:fs";
 import {
   chmod,
   chown,
@@ -240,13 +240,23 @@ async function giveThrough(handle: FileHandle, owner: Owner): Promise<void> {
   }
 }
 
+/** Whether what a name holds (`named`) is what was opened (`opened`). Windows names no device for a path (0). */
+function isSameEntry(opened: BigIntStats, named: BigIntStats): boolean {
+  return opened.ino === named.ino && (named.dev === BigInt(0) || opened.dev === named.dev);
+}
+
 /**
- * Gives a folder that was just made to `owner` (see giveThrough): through its
- * open handle, or by path through a handle checked to be the folder its name
- * holds, with no link on the way. Never through a name that may lead
- * elsewhere. The folder is closed if this fails.
+ * Gives the folder `name` that was just made in `parent`, open as `folder`,
+ * to `owner` (see giveThrough): through its open handle, or by path through a
+ * handle checked to be the folder its name holds, with no link on the way.
+ * Never through a name that may lead elsewhere. If this fails, the folder is
+ * closed and removed again while its name still holds it and it is empty: a
+ * write that failed leaves no folder of its own behind, which would stay this
+ * process's.
  */
-async function giveFolder(folder: Folder, owner: Owner): Promise<Folder> {
+async function giveFolder(parent: Folder, name: string, folder: Folder, owner: Owner): Promise<Folder> {
+  // The folder as it was opened to be given away: only that one is removed.
+  let opened: BigIntStats | null = null;
   try {
     if (folder.handle) {
       await giveThrough(folder.handle, owner);
@@ -254,27 +264,38 @@ async function giveFolder(folder: Folder, owner: Owner): Promise<Folder> {
     }
     const handle = await open(folder.self, constants.O_RDONLY | DIRECTORY | NOFOLLOW | NOCTTY);
     try {
-      const opened = await handle.stat({ bigint: true });
+      const seen = await handle.stat({ bigint: true });
       const named = await lstat(folder.self, { bigint: true });
-      const sameDevice = named.dev === BigInt(0) || opened.dev === named.dev;
       if (
-        !opened.isDirectory() ||
+        !seen.isDirectory() ||
         !named.isDirectory() ||
-        opened.ino !== named.ino ||
-        !sameDevice ||
+        !isSameEntry(seen, named) ||
         (await realpath(folder.self)) !== folder.self
       ) {
         throw new NotAPlainFileError();
       }
+      opened = seen;
       await giveThrough(handle, owner);
       return folder;
     } finally {
       await handle.close();
     }
   } catch (err) {
+    if (folder.handle) opened = await folder.handle.stat({ bigint: true }).catch(() => null);
     await folder.close().catch(() => {});
+    if (opened) await removeMadeFolder(parent, name, opened);
     throw err;
   }
+}
+
+/**
+ * Removes the folder `name` in `parent` if it is still the one that was made
+ * (`made`) and still empty: rmdir removes nothing else, and never follows a
+ * link. What was put into it meanwhile is kept, and so is the folder.
+ */
+async function removeMadeFolder(parent: Folder, name: string, made: BigIntStats): Promise<void> {
+  const named = await lstat(parent.at(name), { bigint: true }).catch(() => null);
+  if (named?.isDirectory() && isSameEntry(made, named)) await rmdir(parent.at(name)).catch(() => {});
 }
 
 /**
@@ -297,8 +318,7 @@ async function giveNewFile(
     const made = await handle.stat({ bigint: true }).catch(() => null);
     await handle.close().catch(() => {});
     const named = await lstat(folder.at(name), { bigint: true }).catch(() => null);
-    // Windows names no device for a path (0), only for an open file.
-    if (made && named?.isFile() && named.ino === made.ino && (named.dev === BigInt(0) || named.dev === made.dev)) {
+    if (made && named?.isFile() && isSameEntry(made, named)) {
       await unlinkName(folder.at(name)).catch(() => {});
     }
     throw err;
@@ -356,7 +376,7 @@ async function enterAnchored(
       continue;
     }
     const folder = anchoredFolder(handle);
-    return made && options.owner ? giveFolder(folder, options.owner) : folder;
+    return made && options.owner ? giveFolder(parent, name, folder, options.owner) : folder;
   }
   throw new NotAPlainFileError();
 }
@@ -374,7 +394,7 @@ async function enterNamed(
     const seen = await lstatOrNull(next);
     if (seen?.isDirectory()) {
       const folder = namedFolder(next);
-      return made && options.owner ? giveFolder(folder, options.owner) : folder;
+      return made && options.owner ? giveFolder(parent, name, folder, options.owner) : folder;
     }
 
     if (seen) {
