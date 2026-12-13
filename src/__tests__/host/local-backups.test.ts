@@ -354,32 +354,6 @@ describe("an archive in the backup directory", () => {
 describe("an archive that is uploaded", () => {
   const UPLOAD = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
-  it("arrives in pieces: the first starts the file, the others are added", async () => {
-    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([1, 2, 3]), OWNER);
-    const second = await host.backups.stageChunk(UPLOAD, 3, new Uint8Array([4, 5]), OWNER);
-
-    expect(second).toEqual({ staged: `imports/upload-${OWNER}-${UPLOAD}.tmp`, size: 5 });
-    expect(await host.backups.stagedUpload(UPLOAD, OWNER)).toEqual({
-      staged: `imports/upload-${OWNER}-${UPLOAD}.tmp`,
-      size: 5,
-    });
-
-    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([9]), OWNER);
-    expect([...(await readFile(path.join(backupDir, "imports", `upload-${OWNER}-${UPLOAD}.tmp`)))]).toEqual([9]);
-  });
-
-  it("is unknown before its first piece", async () => {
-    expect(await host.backups.stagedUpload("11111111-2222-3333-4444-555555555555", OWNER)).toBeNull();
-  });
-
-  it.each(["../../evil", "not-a-uuid", "0f8fad5b-d9cb-469f-a165-70867728950e/../x", "", "0F8FAD5B-D9CB-469F-A165-70867728950E"])(
-    "cannot be given the id %j",
-    async (id) => {
-      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(1), OWNER))).toBe("INVALID_NAME");
-      expect(await codeOf(host.backups.stagedUpload(id, OWNER))).toBe("INVALID_NAME");
-    },
-  );
-
   it("can arrive as one stream, under a name the host chooses", async () => {
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -434,32 +408,6 @@ describe("an archive that is uploaded", () => {
     expect(await readdir(path.join(backupDir, "imports"))).toEqual(before);
   });
 
-  it("may not grow beyond the size an upload may have; what arrived is removed", async () => {
-    const id = "aaaaaaaa-0000-0000-0000-000000000003";
-    const before = process.env.AETHERA_MAX_UPLOAD_BYTES;
-    process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
-    try {
-      await host.backups.stageChunk(id, 0, new Uint8Array(8), OWNER);
-      expect(await codeOf(host.backups.stageChunk(id, 8, new Uint8Array(8), OWNER))).toBe("TOO_LARGE");
-      expect(await host.backups.stagedUpload(id, OWNER)).toBeNull();
-      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(11), OWNER))).toBe("TOO_LARGE");
-    } finally {
-      if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
-      else process.env.AETHERA_MAX_UPLOAD_BYTES = before;
-    }
-  });
-
-  it("belongs to the user who started it: another user's piece starts nothing of it", async () => {
-    const id = "aaaaaaaa-0000-0000-0000-000000000007";
-    const alice = "65f0000000000000000000a1";
-    const bob = "65f0000000000000000000b2";
-    await host.backups.stageChunk(id, 0, new Uint8Array([1, 2]), alice);
-
-    expect(await codeOf(host.backups.stageChunk(id, 2, new Uint8Array([9]), bob))).toBe("NOT_FOUND");
-    expect(await host.backups.stagedUpload(id, bob)).toBeNull();
-    expect((await host.backups.stagedUpload(id, alice))?.size).toBe(2);
-  });
-
   it("from a download stops at the size an upload may have, and leaves nothing", async () => {
     const imports = path.join(backupDir, "imports");
     await mkdir(imports, { recursive: true });
@@ -481,15 +429,6 @@ describe("an archive that is uploaded", () => {
       else process.env.AETHERA_MAX_UPLOAD_BYTES = was;
     }
     expect(await readdir(imports)).toEqual(before);
-  });
-
-  it("is not continued once it is gone", async () => {
-    expect(
-      await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", 3, new Uint8Array(1), OWNER)),
-    ).toBe("NOT_FOUND");
-    expect(await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", -1, new Uint8Array(1), OWNER))).toBe(
-      "INVALID_NAME",
-    );
   });
 
   it("is removed when it has waited more than a day; newer ones and kept archives stay", async () => {

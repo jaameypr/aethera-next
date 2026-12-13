@@ -2,7 +2,7 @@ import path from "node:path";
 import { mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import yauzl from "yauzl";
 import { HostError } from "../errors";
-import { assertPlainName } from "../paths";
+import { assertPlainName, IMPORT_FOLDER } from "../paths";
 import { uploadMaxBytes } from "../limits";
 import type { PanelStore } from "../types";
 import type { LocalHostDeps } from "./deps";
@@ -13,7 +13,8 @@ import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
 /**
  * The panel's own store on this machine: user uploads in the upload
  * directory, modpack files on their way into a server in a folder of the data
- * directory.
+ * directory, backup archives on their way into an import in the import
+ * folder of the backup directory.
  *
  * Nothing here takes a path. An upload is named by one plain file name, a
  * modpack file by the id of its upload; both are checked before a path is
@@ -25,7 +26,7 @@ const PACK_FOLDER = ".mrpack-uploads";
 const PACK_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|pack-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.mrpack)$/i;
 
 export interface PanelStoreDeps {
-  storage: Pick<LocalHostDeps["storage"], "getUploadDir" | "getDataDir">;
+  storage: Pick<LocalHostDeps["storage"], "getUploadDir" | "getDataDir" | "getBackupDir">;
 }
 
 function isMissing(err: unknown): boolean {
@@ -149,6 +150,9 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
     },
 
     pieceUploads: createPieceUploads(() => path.join(path.resolve(deps.storage.getDataDir()), PIECE_UPLOAD_FOLDER)),
+
+    // Next to the archives they become: the import renames one into place.
+    importUploads: createPieceUploads(() => path.join(path.resolve(deps.storage.getBackupDir()), IMPORT_FOLDER)),
 
     packs: {
       async stageChunk(uploadId, offset, data, owner) {

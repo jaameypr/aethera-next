@@ -17,12 +17,13 @@ import {
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { assertRoomFor } from "./disk-room";
 import { nodeStreamToWeb } from "./files";
-import { appendAt, assertUploadOwner, sweepOld, tooLarge } from "./staging";
+import { sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
 import { HostError } from "../errors";
 import {
   assertPlainName,
   assertServerRef,
+  IMPORT_FOLDER,
   isInsideDir,
   resolveInside,
   RESTORE_COPY_FOLDER,
@@ -44,9 +45,11 @@ export { entryName } from "./backup-archives";
  * backup worker (a process of its own, see backup-jobs) is built from.
  */
 
-const IMPORT_FOLDER = "imports";
-const UPLOAD_ID = /^[a-f0-9-]{36}$/;
-/** What the import folder holds before it is imported: chunked uploads and downloads. */
+/**
+ * What the import folder holds before it is imported: uploads in pieces (the
+ * panel's store keeps them there, PanelStore.importUploads), downloads, and
+ * archives being converted.
+ */
 const STAGED =
   /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|\d+-.+\.tar\.gz\.part)$/i;
 
@@ -97,17 +100,6 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       server.identifier,
       olderFolderCheck(deps, server),
     );
-  }
-
-  /**
-   * The file an upload arrives in. Its owner is part of the name: another
-   * user who sends a piece under the same id adds to an upload of their own.
-   */
-  function uploadFile(uploadId: string, owner: string): string {
-    if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) {
-      throw new HostError("INVALID_NAME", "Not an upload id");
-    }
-    return path.join(importDir(), `upload-${assertUploadOwner(owner)}-${uploadId}.tmp`);
   }
 
   return {
@@ -283,13 +275,6 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       };
     },
 
-    async stageChunk(uploadId, offset, data, owner) {
-      const file = uploadFile(uploadId, owner);
-      await mkdir(importDir(), { recursive: true });
-      const size = await appendAt(file, offset, data, uploadMaxBytes());
-      return { staged: locationOf(file), size };
-    },
-
     async sweepStaged(maxAgeMs) {
       // Uploads that never finished, and downloads that were never imported;
       // copies left by a restore that did not end (the panel or runner stopped).
@@ -306,16 +291,6 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         (await sweepOld(path.join(backupDir(), RESTORE_COPY_FOLDER), (name) => RESTORE_COPY_NAME.test(name), maxAgeMs)) +
         receiving
       );
-    },
-
-    async stagedUpload(uploadId, owner) {
-      const file = uploadFile(uploadId, owner);
-      try {
-        const s = await stat(file);
-        return { staged: locationOf(file), size: s.size };
-      } catch {
-        return null;
-      }
     },
 
     async stageStream(stream) {

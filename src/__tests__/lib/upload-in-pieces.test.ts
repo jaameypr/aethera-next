@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { sendInPieces, UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
+import { sendInPieces, uploadChunked, UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 const MiB = 1024 * 1024;
 
@@ -258,6 +258,54 @@ describe("sendInPieces", () => {
   it("sends an empty file as one empty piece", async () => {
     await sendInPieces(file(0), target, { waitMs: () => 0 });
     expect(sent.map((s) => [s.offset, s.length])).toEqual([[0, 0]]);
+  });
+});
+
+describe("uploadChunked", () => {
+  let requests: Array<{ url: string; method: string; headers: Record<string, string> }>;
+  let finishStatus: number;
+
+  beforeEach(() => {
+    requests = [];
+    finishStatus = 202;
+    vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        requests.push({ url, method: init.method ?? "GET", headers: (init.headers ?? {}) as Record<string, string> });
+        return new Response(JSON.stringify({ jobId: "j" }), { status: url === "/finish" ? finishStatus : 204 });
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const named = (bytes: number) => new File([new Uint8Array(bytes)], "b.tar.gz");
+
+  it("lets go of what the panel staged when a piece is refused", async () => {
+    script = [{ status: 413, body: { error: "x", code: "IMPORT_LIMIT" } }];
+
+    await expect(uploadChunked(named(10), "/up", "/finish", {}, () => {}, { cancelUrl: "/up" })).rejects.toMatchObject({
+      code: "IMPORT_LIMIT",
+    });
+
+    expect(requests).toEqual([{ url: "/up", method: "DELETE", headers: { "X-Upload-Id": sent[0].headers["X-Upload-Id"] } }]);
+  });
+
+  it("lets go of it when the finish is refused, and not when it is taken", async () => {
+    finishStatus = 400;
+    await uploadChunked(named(10), "/up", "/finish", {}, () => {}, { cancelUrl: "/up" });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(["POST /finish", "DELETE /up"]);
+
+    requests = [];
+    finishStatus = 202;
+    await uploadChunked(named(10), "/up", "/finish", {}, () => {}, { cancelUrl: "/up" });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(["POST /finish"]);
+  });
+
+  it("sends no cancel without a place for it", async () => {
+    script = [{ status: 413, body: { error: "x" } }];
+    await expect(uploadChunked(named(10), "/up", "/finish", {}, () => {})).rejects.toBeInstanceOf(UploadError);
+    expect(requests).toEqual([]);
   });
 });
 

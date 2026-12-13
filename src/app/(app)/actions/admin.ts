@@ -5,6 +5,7 @@ import { requirePermission } from "@/lib/auth/guards";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import * as userService from "@/lib/services/user.service";
 import * as roleService from "@/lib/services/role.service";
+import { setImportLimit } from "@/lib/services/backup-imports.service";
 import type { PermissionEntry } from "@/lib/api/types";
 
 // User actions
@@ -70,6 +71,15 @@ export async function resetUserPasswordAction(userId: string) {
   assertNotInMaintenance();
   const result = await userService.resetPassword(userId);
   return result;
+}
+
+/** Sets the most each user may import in all, in bytes (0: no imports). A panel setting: admin.system. */
+export async function setImportLimitAction(bytes: number) {
+  await requirePermission("admin.system");
+  assertNotInMaintenance();
+  const limit = await setImportLimit(bytes);
+  revalidatePath("/admin/users");
+  return limit;
 }
 
 // Role actions

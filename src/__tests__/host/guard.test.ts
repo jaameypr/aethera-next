@@ -61,8 +61,6 @@ function fakeHost(): Host {
       open: fn(),
       receive: fn(),
       importArchive: fn(),
-      stageChunk: fn(),
-      stagedUpload: fn(),
       stageStream: fn(),
       sweepStaged: vi.fn(async () => 0),
       runJob: fn(),
@@ -319,19 +317,8 @@ describe("a guarded host's backups", () => {
     expect(inner.backups.importArchive).toHaveBeenCalledWith(staged, "x.tar.gz");
   });
 
-  it("refuses an upload id in capitals", async () => {
+  it("refuses a job it cannot read", async () => {
     const host = guardHost(inner);
-    await expect(
-      host.backups.stageChunk("CCCCCCCC-0000-0000-0000-000000000001", 0, new Uint8Array(1), "u1"),
-    ).rejects.toMatchObject(refused);
-    await expect(host.backups.stagedUpload("CCCCCCCC-0000-0000-0000-000000000001", "u1")).rejects.toMatchObject(refused);
-  });
-
-  it("refuses a piece larger than a piece may be, and a job it cannot read", async () => {
-    const host = guardHost(inner);
-    await expect(
-      host.backups.stageChunk("cccccccc-0000-0000-0000-000000000001", 0, new Uint8Array(9 * 1024 * 1024), "u1"),
-    ).rejects.toMatchObject({ code: "TOO_LARGE" });
     await expect(host.backups.runJob({ type: "backup:erase" } as never)).rejects.toMatchObject(refused);
     await expect(
       host.backups.runJob({ type: "backup:create", server: SERVER, filename: "../x", components: ["world"] }),

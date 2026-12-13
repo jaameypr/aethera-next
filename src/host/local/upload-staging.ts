@@ -295,6 +295,39 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
       };
     },
 
+    async list(owner) {
+      if (typeof owner !== "string" || !OWNER.test(owner)) {
+        throw new HostError("INVALID_NAME", "Not a user an upload can belong to");
+      }
+      let names: string[];
+      try {
+        names = await readdir(dir());
+      } catch (err) {
+        if (isMissing(err)) return [];
+        throw err;
+      }
+      // Each id once, by its record or by its file: an upload whose record
+      // cannot be read (or that has none) holds what has arrived of it.
+      const prefix = `upload-${owner}-`;
+      const ids = new Set<string>();
+      for (const name of names) {
+        if (!name.startsWith(prefix)) continue;
+        if (PIECE_UPLOAD_FILE.test(name)) ids.add(name.slice(prefix.length, -".tmp".length));
+        else if (RECORD_FILE.test(name)) ids.add(name.slice(prefix.length, -".json".length));
+      }
+      const uploads: Array<{ uploadId: string; size: number }> = [];
+      for (const uploadId of ids) {
+        const record = await readRecord(jsonFile(owner, uploadId));
+        if (record !== null && record !== "damaged") {
+          uploads.push({ uploadId, size: record.size });
+          continue;
+        }
+        const arrived = await sizeOf(tmpFile(owner, uploadId));
+        if (arrived !== null) uploads.push({ uploadId, size: arrived });
+      }
+      return uploads;
+    },
+
     async open(owner, uploadId) {
       check(owner, uploadId);
       // Opened here, so that a file that is gone fails the call and not the stream.

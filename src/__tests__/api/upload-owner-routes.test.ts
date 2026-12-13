@@ -6,7 +6,8 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 
 // An upload in pieces belongs to the user who sends its first piece. Another
 // user who sends a piece under the same id is answered as for an upload that
-// was never started, and changes nothing of the first one.
+// was never started, and changes nothing of the first one. (A backup import's
+// upload: see backup-import-limit.test.ts.)
 
 let currentUser = "";
 vi.mock("@/lib/auth/guards", () => ({
@@ -36,10 +37,8 @@ afterAll(async () => {
 
 async function chunk(route: string, user: string, offset: number | null, bytes: number[] | Uint8Array, id = ID) {
   currentUser = user;
-  const mod =
-    route === "backup"
-      ? await import("@/app/api/backups/import/chunk/route")
-      : await import("@/app/api/servers/mrpack/chunk/route");
+  void route;
+  const mod = await import("@/app/api/servers/mrpack/chunk/route");
   const headers: Record<string, string> = { "x-upload-id": id };
   if (offset !== null) headers["x-upload-offset"] = String(offset);
   return mod.POST(
@@ -52,7 +51,7 @@ async function chunk(route: string, user: string, offset: number | null, bytes: 
   );
 }
 
-describe.each(["backup", "mrpack"])("a %s upload in pieces", (route) => {
+describe.each(["mrpack"])("a %s upload in pieces", (route) => {
   it("takes no piece from another user, who is answered as for an unknown upload", async () => {
     expect((await chunk(route, ALICE, 0, [1, 2])).status).toBe(200);
 
@@ -61,7 +60,7 @@ describe.each(["backup", "mrpack"])("a %s upload in pieces", (route) => {
 
     expect(answer.status).toBe(404);
     expect(answer.status).toBe(unknown.status);
-    const dir = route === "backup" ? path.join(root, "backup", "imports") : path.join(root, "run", ".mrpack-uploads");
+    const dir = path.join(root, "run", ".mrpack-uploads");
     const files = await readdir(dir);
     expect(files).toEqual([`upload-${ALICE}-${ID}.tmp`]);
     expect([...(await readFile(path.join(dir, files[0])))]).toEqual([1, 2]);

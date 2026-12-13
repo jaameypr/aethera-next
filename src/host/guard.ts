@@ -91,8 +91,6 @@ const LABEL_NAME = /^aethera\.[a-z0-9][a-z0-9._-]{0,119}$/;
 /** What of an event's attributes reaches the caller besides the Aethera labels. */
 const EVENT_ATTRIBUTES = new Set(["exitCode", "name", "image", "signal"]);
 const SERVER_ID = /^[a-f0-9]{24}$/;
-const UPLOAD_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const OWNER = /^[a-z0-9]{1,64}$/i;
 const ARCHIVE_FILE = /\.(tar\.gz|tgz)$/i;
 /** What the import folder holds before it is imported. */
 const STAGED_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+)$/i;
@@ -745,17 +743,6 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         stagedLocation(staged);
         text(filename, 512, "A file name");
         return host.backups.importArchive(staged, filename);
-      },
-      stageChunk: async (uploadId, offset, bytes, owner) => {
-        if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) refuse("Not an upload id");
-        whole(offset, 0, Number.MAX_SAFE_INTEGER, "An offset");
-        if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not an owner");
-        return host.backups.stageChunk(uploadId, offset, data(bytes, PIECE_MAX_BYTES, "A piece"), owner);
-      },
-      stagedUpload: async (uploadId, owner) => {
-        if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) refuse("Not an upload id");
-        if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not an owner");
-        return host.backups.stagedUpload(uploadId, owner);
       },
       stageStream: async (stream) => host.backups.stageStream(capped(stream)),
       sweepStaged: async (maxAgeMs) => {

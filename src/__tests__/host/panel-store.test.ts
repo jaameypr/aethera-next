@@ -11,6 +11,7 @@ import type { PanelStore } from "@/host/types";
 let root: string;
 let uploadDir: string;
 let dataDir: string;
+let backupDir: string;
 let store: PanelStore;
 
 /** The user the uploads of these tests belong to. */
@@ -20,10 +21,12 @@ beforeAll(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "aethera-panel-store-"));
   uploadDir = path.join(root, "world_upload");
   dataDir = path.join(root, "run");
+  backupDir = path.join(root, "backup");
   store = createPanelStore({
     storage: {
       getUploadDir: () => uploadDir,
       getDataDir: () => dataDir,
+      getBackupDir: () => backupDir,
     },
   });
 });
@@ -47,6 +50,25 @@ async function codeOf(promise: Promise<unknown>): Promise<unknown> {
   }
   return "nothing thrown";
 }
+
+describe("a backup archive uploaded in pieces to be imported", () => {
+  it("waits in the import folder of the backup directory, where the import takes it from", async () => {
+    const uploadId = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const record = { target: { kind: "import", id: "backups" }, purpose: "import", size: 5 };
+    const limits = { max: 100, maxOpen: 3, idleMs: 60_000, alsoOpen: () => [] as string[] };
+
+    expect(await store.importUploads.append(OWNER, uploadId, 0, new Uint8Array([1, 2, 3]), record, limits)).toBe(3);
+
+    const imports = path.join(backupDir, "imports");
+    expect((await readdir(imports)).sort()).toEqual([`upload-${OWNER}-${uploadId}.json`, `upload-${OWNER}-${uploadId}.tmp`]);
+    expect(store.importUploads.fileName(OWNER, uploadId)).toBe(`upload-${OWNER}-${uploadId}.tmp`);
+    expect(await store.importUploads.list(OWNER)).toEqual([{ uploadId, size: 5 }]);
+    // Not among the uploads for a server.
+    expect(await store.pieceUploads.list(OWNER)).toEqual([]);
+    await store.importUploads.remove(OWNER, uploadId);
+    expect(await readdir(imports)).toEqual([]);
+  });
+});
 
 const HOSTILE_NAMES = ["../escaped.txt", "a/b.txt", "a\\b.txt", "..", ".", "", "/etc/escaped.txt"];
 
