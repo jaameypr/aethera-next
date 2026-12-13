@@ -116,6 +116,17 @@ firewall_check_machine() {
       [ -z "$fw_rule" ] ||
         fail "ufw has a rule of yours that would shut SSH out: $fw_rule. Remove it first, then run --firewall again."
     done
+    # ufw wrote no IPv6 twin of a rule added while its IPV6 was not yes: where
+    # --firewall would set IPV6=yes, an owner's rule that lets SSH in does so
+    # over IPv4 alone, and SSH over IPv6 would stay shut. Widening it would
+    # let more in than the owner did.
+    if fw_ipv6_to_set; then
+      for fw_port in $SSH_PORTS; do
+        fw_rule=$(fw_owner_rule "$fw_port" "$fw_owners")
+        [ -z "$fw_rule" ] ||
+          fail "ufw's IPV6 is off, so your SSH rule covers IPv4 only: $fw_rule. Set IPV6=yes in $UFW_DEFAULTS, run ufw reload, add your SSH rule again, then run --firewall again."
+      done
+    fi
   fi
   # ufw loads each of its rule files with iptables-restore -n, which empties
   # a chain the file declares: a declaration of DOCKER-USER, outside
@@ -384,6 +395,12 @@ fw_ipv6_yes() {
   [ "$fw_frontend" = yes ]
 }
 
+# Whether --firewall sets ufw's IPV6=yes: where the kernel has IPv6 and ufw
+# does not read yes.
+fw_ipv6_to_set() {
+  [ -d "$KERNEL_IPV6" ] && ! fw_ipv6_yes
+}
+
 # Puts $1 in place of the last IPV6= line of ufw's defaults, or after their
 # last line where there is none; "" takes that line out.
 fw_put_ipv6() {
@@ -603,7 +620,7 @@ AETHERA_FIREWALL_UNIT
   # ufw keeps IPv6 rules, SSH's among them, only with IPV6=yes. Where the
   # kernel has IPv6, it is set before SSH is allowed, and the line before
   # noted for off: the one from before the first --firewall.
-  if [ -d "$KERNEL_IPV6" ] && ! fw_ipv6_yes; then
+  if fw_ipv6_to_set; then
     if [ -z "$(fw_value ipv6_line before)" ]; then
       fw_line=$(grep '^IPV6=' "$UFW_DEFAULTS" 2>/dev/null | tail -n 1)
       fw_before=$(cat "$FW_STATE_DIR/before") &&

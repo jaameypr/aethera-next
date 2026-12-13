@@ -736,6 +736,50 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     }
   });
 
+  it("refuses, before it changes anything, to set IPV6=yes while an owner's rule lets SSH in, which ufw then keeps for IPv4 alone", () => {
+    const NO = 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n';
+    const V4_ONLY = (rule: string) =>
+      `ufw's IPV6 is off, so your SSH rule covers IPv4 only: ${rule}. Set IPV6=yes in ${sys("/etc/default/ufw")}, run ufw reload, add your SSH rule again, then run --firewall again.`;
+    // ufw wrote no IPv6 twin of a rule added while IPV6 was not yes.
+    for (const [defaults, rule] of [
+      [NO, "ufw allow 22/tcp"],
+      [NO, "ufw limit from 10.0.0.0/8 to any port 22 proto tcp"],
+      // ufw-init reads yes, but ufw's frontend, which wrote the rules, no.
+      ['IPV6=yes # the owner\'s note\nDEFAULT_INPUT_POLICY="DROP"\n', "ufw allow 22/tcp"],
+    ]) {
+      ready({ defaults });
+      ufwStub({ rules: `${rule}\n` });
+      const before = files();
+      const { status, out, calls } = run(["--firewall"], node());
+      expect(status, rule).not.toBe(0);
+      expect(out).toContain(V4_ONLY(rule));
+      expect(calls).not.toMatch(CHANGES);
+      expect(files()).toEqual(before);
+      expect(ufwState()).toEqual({ active: false, rules: `${rule}\n`, incoming: null });
+    }
+
+    // IPV6=yes already: the owner's rule covers IPv6 too, and stays.
+    ready();
+    ufwStub({ rules: "ufw allow 22/tcp\n" });
+    const yes = run(["--firewall"], node());
+    expect(yes.status, yes.out).toBe(0);
+    expect(yes.out).toContain("[aethera] SSH 22: your rule stays: ufw allow 22/tcp\n");
+    expect(firewallCommand(["off"]).status).toBe(0);
+    // No rule of the owner's: Aethera's own goes in after IPV6 is set, for IPv6 too.
+    ready({ defaults: NO });
+    ufwStub({});
+    const own = run(["--firewall"], node());
+    expect(own.status, own.out).toBe(0);
+    expect(had(own.calls, "ufw allow 22/tcp")).toEqual(["IPV6=yes"]);
+    expect(firewallCommand(["off"]).status).toBe(0);
+    // A kernel without IPv6: IPV6 stays as it is, and so does the rule.
+    ready({ defaults: NO, ipv6: false });
+    ufwStub({ rules: "ufw allow 22/tcp\n" });
+    const v4 = run(["--firewall"], node());
+    expect(v4.status, v4.out).toBe(0);
+    expect(readFileSync(sys("/etc/default/ufw"), "utf-8")).toBe(NO);
+  });
+
   it("leaves ufw's IPV6 as it is where both of ufw's readers say yes, and where the kernel has no IPv6", () => {
     for (const [defaults, ipv6] of [
       ['IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n', true],
