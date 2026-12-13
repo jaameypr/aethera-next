@@ -189,6 +189,13 @@ export interface HostContainers {
   deploy(server: ServerRef, spec: ContainerSpec): Promise<DeployedContainer>;
   /** null when there is no such container. Any other failure is thrown. */
   inspect(containerId: string): Promise<ContainerInspection | null>;
+  /**
+   * The env the container was made with beyond its image's own: each
+   * variable as Docker keeps it ("NAME=value"), without those the image's
+   * configuration sets to the same. A container's env never changes. null
+   * when there is no such container. Any other failure is thrown.
+   */
+  givenEnv(containerId: string): Promise<string[] | null>;
   start(containerId: string): Promise<void>;
   stop(containerId: string, timeoutSeconds: number): Promise<void>;
   remove(containerId: string, how: ContainerRemoval): Promise<void>;

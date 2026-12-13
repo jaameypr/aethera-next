@@ -304,6 +304,21 @@ describe("a host that runs as root and may not give what it makes away", () => {
     expect(await readdir(path.join(server, "plugins"))).toEqual([]);
     expect(await readdir(path.join(server, "world"))).toEqual([]);
   });
+
+  it("fails on any other error, and leaves no empty folder of its own behind", async () => {
+    // A folder the host made and could not give away would stay root's: the
+    // game could not write into it.
+    await refuseChown("EIO");
+    await writeFile(path.join(server, "a.txt"), "x");
+    const eio = { code: "EIO" };
+    await expect(host.files.write(SERVER, "plugins/NewPlugin/config.yml", "a: 1\n")).rejects.toMatchObject(eio);
+    await expect(host.files.upload(SERVER, "world/region/r.0.0.mca", new Uint8Array([1]))).rejects.toMatchObject(eio);
+    await expect(host.files.uploadStream(SERVER, "config/Big/data.bin", streamOf("data"))).rejects.toMatchObject(eio);
+    await expect(host.files.move(SERVER, "a.txt", "newdir/sub/a.txt")).rejects.toMatchObject(eio);
+    await expect(host.addons.upload(SERVER, "mods", "New.jar", new Uint8Array([1]))).rejects.toMatchObject(eio);
+    await expect(unpackArchive(await archiveOf({ "datapacks/": null }), server)).rejects.toMatchObject(eio);
+    expect(await readdir(server)).toEqual(["a.txt"]);
+  });
 });
 
 describe("whether the host runs as root", () => {

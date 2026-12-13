@@ -260,6 +260,25 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
       };
     },
 
+    async givenEnv(containerId) {
+      const client = await docker();
+      let data;
+      try {
+        data = await client.getContainer(containerId).inspect();
+      } catch (err) {
+        if (isContainerNotFound(err)) return null;
+        throw err;
+      }
+      const env: string[] = data.Config?.Env ?? [];
+      if (env.length === 0) return [];
+      // What the image sets is the image's (its PATH, its UID): the
+      // container's own is the rest. The image a container was made from is
+      // there as long as the container is.
+      const image = await client.getImage(data.Image).inspect();
+      const own = new Set<string>(image.Config?.Env ?? []);
+      return env.filter((entry) => !own.has(entry));
+    },
+
     async start(containerId) {
       const client = await docker();
       if (routing && (await routing.domain())) {

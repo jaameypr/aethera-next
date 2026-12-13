@@ -948,6 +948,13 @@ export const en = {
     },
   },
   servers: {
+    env: {
+      errors: {
+        ENV_KEY_INVALID:
+          "These are not names of environment variables: {keys}. A name is letters, digits and underscores, and does not start with a digit.",
+        ENV_KEY_RESERVED: "The panel sets these environment variables itself; a server cannot set them: {keys}.",
+      },
+    },
     routing: {
       errors: {
         KEPT_BY_ROUTING: "Routing keeps this mod: it passes players' addresses on. Switch the server to its own port to remove it.",
@@ -1213,7 +1220,11 @@ export const en = {
       restartNormalDesc: "Shuts the server down and starts it again in the same container.",
       restartNormalPendingDesc:
         "Shuts the server down and starts it again with the changed settings.",
+      restartNormalEnvDesc:
+        "Shuts the server down and builds its container anew, without the environment variables the panel no longer allows.",
       restartPending: "Settings were changed. They apply with the next restart.",
+      envOutdated:
+        "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       restartNow: "Restart now",
       restartHard: "Hard restart",
       restartHardDesc:

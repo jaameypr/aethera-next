@@ -956,6 +956,13 @@ export const de = {
     },
   },
   servers: {
+    env: {
+      errors: {
+        ENV_KEY_INVALID:
+          "Das sind keine Namen von Umgebungsvariablen: {keys}. Ein Name besteht aus Buchstaben, Ziffern und Unterstrichen und beginnt nicht mit einer Ziffer.",
+        ENV_KEY_RESERVED: "Diese Umgebungsvariablen setzt das Panel selbst, ein Server kann sie nicht setzen: {keys}.",
+      },
+    },
     routing: {
       errors: {
         KEPT_BY_ROUTING: "Das Routing hält dieses Mod: Es gibt die Adressen der Spieler weiter. Stelle den Server auf einen eigenen Port um, um es zu entfernen.",
@@ -1221,7 +1228,11 @@ export const de = {
       restartNormalDesc: "Fährt den Server herunter und startet ihn im selben Container wieder.",
       restartNormalPendingDesc:
         "Fährt den Server herunter und startet ihn mit den geänderten Einstellungen wieder.",
+      restartNormalEnvDesc:
+        "Fährt den Server herunter und baut seinen Container neu, ohne die Umgebungsvariablen, die das Panel nicht mehr erlaubt.",
       restartPending: "Einstellungen wurden geändert. Sie gelten ab dem nächsten Neustart.",
+      envOutdated:
+        "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
       restartNow: "Jetzt neu starten",
       restartHard: "Hard Restart",
       restartHardDesc:

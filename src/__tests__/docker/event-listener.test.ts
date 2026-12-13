@@ -7,13 +7,26 @@ import { EventEmitter } from "node:events";
 // Stand-ins for Docker and the Discord module
 // ---------------------------------------------------------------------------
 
-const containers = new Map<string, { running: boolean; exitCode?: number }>();
+const containers = new Map<
+  string,
+  {
+    running: boolean;
+    exitCode?: number;
+    /** The settings stamp it was made with. */
+    config?: string;
+    /** The env it was given beyond its image's own ("NAME=value"). */
+    env?: string[];
+  }
+>();
+const removed: string[] = [];
+
+const noSuchContainer = () => Object.assign(new Error("no such container"), { statusCode: 404 });
 
 const fakeDocker = {
   getContainer: (id: string) => ({
     inspect: async () => {
       const c = containers.get(id);
-      if (!c) throw Object.assign(new Error("no such container"), { statusCode: 404 });
+      if (!c) throw noSuchContainer();
       return {
         State: {
           Running: c.running,
@@ -22,9 +35,21 @@ const fakeDocker = {
           Status: c.running ? "running" : "exited",
           StartedAt: new Date().toISOString(),
         },
+        Image: "sha256:image",
+        Config: { Labels: c.config ? { "aethera.config": c.config } : {}, Env: c.env ?? [] },
       };
     },
+    stop: async () => {
+      const c = containers.get(id);
+      if (!c) throw noSuchContainer();
+      c.running = false;
+    },
+    remove: async () => {
+      if (!containers.delete(id)) throw noSuchContainer();
+      removed.push(id);
+    },
   }),
+  getImage: () => ({ inspect: async () => ({ Config: { Env: [] } }) }),
   listContainers: async () => [],
 };
 
@@ -59,6 +84,7 @@ vi.mock("@/lib/services/discord-module.service", () => ({
 let events: typeof import("@/lib/docker/event-listener");
 let ops: typeof import("@/lib/docker/lifecycle-ops");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
+let stampOf: (server: import("@/lib/db/models/server").IServer) => string | undefined;
 let mongo: MongoMemoryServer;
 
 beforeAll(async () => {
@@ -71,6 +97,10 @@ beforeAll(async () => {
   events = await import("@/lib/docker/event-listener");
   ops = await import("@/lib/docker/lifecycle-ops");
   ServerModel = (await import("@/lib/db/models/server")).ServerModel;
+  const { deployConfigFromDoc } = await import("@/lib/docker/helpers");
+  const { fingerprintDataDir } = await import("@/lib/hosts");
+  // The stamp of what the panel would make now: a container made so is current.
+  stampOf = (server) => deployConfigFromDoc(server, fingerprintDataDir(server)).labels?.["aethera.config"];
   await (await import("@/lib/db/connection")).connectDB();
 });
 
@@ -82,6 +112,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await ServerModel.deleteMany({});
   containers.clear();
+  removed.length = 0;
   mockStopContainer.mockClear();
   mockDiscord.mockClear();
 });
@@ -92,7 +123,6 @@ let clock = Date.now();
 async function makeServer(fields: Record<string, unknown> = {}) {
   counter += 1;
   const containerId = `container-${counter}`;
-  containers.set(containerId, { running: true });
   const doc = await ServerModel.create({
     name: `Server ${counter}`,
     projectKey: "proj",
@@ -106,6 +136,8 @@ async function makeServer(fields: Record<string, unknown> = {}) {
     containerId,
     ...fields,
   });
+  // Made from the server's settings as they are: what the panel would make now.
+  containers.set(containerId, { running: true, config: stampOf(doc) });
   return { id: doc._id.toString(), containerId, identifier: `srv-${counter}` };
 }
 
@@ -261,6 +293,26 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
     expect(doc.status).toBe("stopped");
     expect(doc.crash).toBeUndefined();
     expect(mockDiscord).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["holds an env key the panel now drops", (c: { env?: string[] }) => {
+      c.env = ["LD_PRELOAD=/data/x.so"];
+    }],
+    ["was made from settings that changed since", (c: { config?: string }) => {
+      c.config = "settings-before";
+    }],
+  ])("does not keep a container that %s: a node's runner would start it as it is", async (_what, outdate) => {
+    const { id, containerId } = await makeServer();
+    outdate(containers.get(containerId)!);
+
+    await events.handleContainerEvent(cleanExit(containerId));
+
+    expect(removed).toEqual([containerId]);
+    const doc = await stored(id);
+    expect(doc.status).toBe("stopped");
+    expect(doc.containerId).toBeUndefined();
+    expect(ops.isLifecycleOpActive(id)).toBe(false);
   });
 
   it("keeps running when Docker cannot stop it (Docker restarts it anyway)", async () => {

@@ -24,8 +24,8 @@ import {
 } from "@/lib/hosts";
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
-import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
 import { assertServerEnv } from "@/lib/docker/reserved-env";
+import { containerHoldsDroppedEnv, keepIfCurrent } from "@/lib/docker/kept-container";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
@@ -772,38 +772,21 @@ async function deployContainer(server: IServer) {
 
 /**
  * Starts the container the server already has. Returns false when there is
- * nothing to reuse: the container is gone, or it was created from settings
- * that have changed since. A container keeps the memory, version and mods it
- * was created with, so restarting it would silently ignore those changes; it
- * is removed and the caller deploys a new one.
+ * nothing to reuse: the container is gone, or it is not the one the panel
+ * would make now (kept-container): it was created from settings that have
+ * changed since, or it holds an env key the panel now drops. A container
+ * keeps the memory, version, mods and env it was created with, so restarting
+ * it would silently ignore those changes; it is removed and the caller
+ * deploys a new one.
  */
 async function startExistingContainer(
   server: IServer,
   containerId: string,
 ): Promise<boolean> {
-  const host = hostFor(server);
-
-  const existing = await host.containers.inspect(containerId);
-  if (!existing) return false;
-  const createdFrom: string | undefined = existing.labels[CONFIG_LABEL];
-
-  const wanted = deployConfigFromDoc(server, fingerprintDataDir(server)).labels?.[CONFIG_LABEL];
-
-  if (!wanted || createdFrom !== wanted) {
-    try {
-      // Normally already stopped; if not, the server saves first.
-      await host.containers.remove(containerId, {
-        mode: "replace",
-        stopTimeoutSeconds: STOP_TIMEOUT_SECONDS,
-      });
-    } catch (err) {
-      if (!isContainerNotFound(err)) throw err;
-    }
-    return false;
-  }
+  if (!(await keepIfCurrent(server, containerId))) return false;
 
   try {
-    await host.containers.start(containerId);
+    await hostFor(server).containers.start(containerId);
   } catch (err) {
     if (isContainerNotFound(err)) return false;
     if (errorCode(err) !== "CONTAINER_ALREADY_RUNNING") throw err;
@@ -969,6 +952,9 @@ async function stopAndKeepContainer(server: IServer, containerId: string): Promi
 
 /**
  * Soft stop: stops the container but keeps it, so the next start is quick.
+ * Only one the panel would make now is kept (kept-container): a node's runner
+ * starts a kept container on its own when the node boots, as it is. Any other
+ * is removed, and the next start makes it anew.
  * Expects the status to be "stopping", claimed by the caller.
  */
 async function _executeSoftStopServer(
@@ -979,7 +965,9 @@ async function _executeSoftStopServer(
   let containerGone = false;
 
   try {
-    containerGone = !(await stopAndKeepContainer(server, server.containerId!));
+    containerGone =
+      !(await stopAndKeepContainer(server, server.containerId!)) ||
+      !(await keepIfCurrent(server, server.containerId!));
   } catch (err) {
     await storeStopFailure(serverId, server, err);
     throw err;
@@ -1041,6 +1029,15 @@ async function _executeRestartServer(
     console.warn(
       `[server] Restart of ${serverId} ended after the stop: a backup started in the meantime.`,
     );
+    // Stopped now, it keeps its container only as a soft stop would.
+    if (!containerGone) {
+      try {
+        containerGone = !(await keepIfCurrent(server, server.containerId!));
+      } catch (err) {
+        await storeStopFailure(serverId, server, err);
+        throw err;
+      }
+    }
     await ServerModel.updateOne(
       { _id: serverId, status: "stopping" },
       containerGone
@@ -1577,6 +1574,12 @@ export interface ServerStatusInfo {
    * changed since it was started and apply with its next restart.
    */
   restartPending: boolean;
+  /**
+   * The server's container may still run with env keys the panel no longer
+   * gives a container (see containerMayHoldDroppedEnv). Its next restart or
+   * start makes it anew without them.
+   */
+  envOutdated: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
   scheduledRestart?: RestartPlanInfo;
   /**
@@ -1612,7 +1615,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   const observed = await syncServerStatus(serverId);
   const server = await ServerModel.findById(serverId)
     .select(
-      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route",
+      "status containerId containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route",
     )
     .lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
@@ -1643,6 +1646,15 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
           }
         : undefined,
     restartPending: isRestartPending(server),
+    // Read from the container itself (kept-container): the keys a container
+    // made before the panel dropped them are in each of its processes, as root
+    // before the game drops to its user (when Docker restarts it on its own,
+    // in the image's healthcheck), whatever the record says by now. Its next
+    // start makes it anew: the admin is told until then.
+    envOutdated:
+      observed.kind === "present" && !!server.containerId
+        ? await containerHoldsDroppedEnv(server, server.containerId)
+        : false,
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)
