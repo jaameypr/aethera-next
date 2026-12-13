@@ -22,6 +22,7 @@ function fakeHost(): Host {
     containers: {
       deploy: vi.fn(async () => ({ containerId: CONTAINER, status: "running" })),
       inspect: vi.fn(async () => (labels ? { state: null, labels } : null)),
+      givenEnv: vi.fn(async () => (labels ? ["EULA=TRUE"] : null)),
       start: fn(),
       stop: fn(),
       remove: fn(),
@@ -158,6 +159,15 @@ describe("a guarded host's containers", () => {
   it("answers an inspect of another container as if there were none", async () => {
     labels = { maintainer: "someone" };
     expect(await guardHost(inner).containers.inspect(CONTAINER)).toBeNull();
+  });
+
+  it("gives the env of a server's container only: another's is as if there were none", async () => {
+    expect(await guardHost(inner).containers.givenEnv(CONTAINER)).toEqual(["EULA=TRUE"]);
+    labels = { maintainer: "someone" };
+    vi.mocked(inner.containers.givenEnv).mockClear();
+    expect(await guardHost(inner).containers.givenEnv(CONTAINER)).toBeNull();
+    expect(inner.containers.givenEnv).not.toHaveBeenCalled();
+    await expect(guardHost(inner).containers.givenEnv("../etc")).rejects.toMatchObject(refused);
   });
 
   it.each(["../etc", "abc", "g".repeat(64), "a".repeat(65), "", 42])(

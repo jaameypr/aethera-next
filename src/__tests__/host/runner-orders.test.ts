@@ -30,7 +30,7 @@ import { generateKeyPair } from "@/host/protocol/keys";
 import { signOrder } from "@/host/protocol/messages";
 import { OrderHandler } from "@/host/runner/orders";
 import { finiteMetrics, fitLog } from "@/host/runner/handlers";
-import { parseInspection, parseMetrics } from "@/host/protocol/results";
+import { parseGivenEnv, parseInspection, parseMetrics } from "@/host/protocol/results";
 import { StateStore, saveState, type RunnerState } from "@/host/runner/state";
 
 const NODE = "65f0000000000000000000a1";
@@ -64,6 +64,7 @@ function setup() {
   };
   const docker = {
     getContainer: vi.fn((id: string) => (id === OTHER_CID ? foreign : container)),
+    getImage: vi.fn(() => ({ inspect: vi.fn(async () => ({ Config: { Env: ["PATH=/usr/bin"] } })) })),
     listContainers: vi.fn(),
     ping: vi.fn().mockResolvedValue("OK"),
   };
@@ -206,6 +207,29 @@ describe("a container order", () => {
       "aethera.project": "proj",
       "aethera.identifier": "mc",
     });
+  });
+
+  it("answers the env a server's container was given, as the panel takes it, and none of another's", async () => {
+    const { host, container, foreign } = setup();
+    container.inspect.mockResolvedValue({
+      State: { Running: true, ExitCode: 0, OOMKilled: false, Status: "running" },
+      Image: "sha256:abc",
+      Config: {
+        Labels: { "aethera.type": "minecraft", "aethera.project": "proj", "aethera.identifier": "mc" },
+        Env: ["PATH=/usr/bin", "EULA=TRUE", "LD_PRELOAD=/data/x.so"],
+      },
+    } as never);
+    foreign.inspect.mockResolvedValue({
+      State: { Running: true, ExitCode: 0, OOMKilled: false, Status: "running" },
+      Image: "sha256:abc",
+      Config: { Labels: { "com.example": "owner's own" }, Env: ["SECRET=x"] },
+    } as never);
+    const h = await handler(host);
+
+    const answer = await h.handle(order("containers.givenEnv", { containerId: CID }));
+    expect(answer).toMatchObject({ ok: true });
+    expect(parseGivenEnv((answer as { result: unknown }).result)).toEqual(["EULA=TRUE", "LD_PRELOAD=/data/x.so"]);
+    expect(await h.handle(order("containers.givenEnv", { containerId: OTHER_CID }))).toMatchObject({ ok: true, result: null });
   });
 
   it("sends Docker's first metrics sample, which has no CPU figure yet, as one the panel takes", () => {

@@ -301,6 +301,7 @@ export function createRemoteHost(nodeId: string): Host {
         });
       },
       inspect: (containerId) => call<ContainerInspection | null>("containers.inspect", { containerId }),
+      givenEnv: (containerId) => call<string[] | null>("containers.givenEnv", { containerId }),
       start: (containerId) => call<void>("containers.start", { containerId }),
       stop: (containerId, timeoutSeconds) => call<void>("containers.stop", { containerId, timeoutSeconds }),
       remove: (containerId, how) => call<void>("containers.remove", { containerId, how }),

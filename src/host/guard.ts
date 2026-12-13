@@ -564,6 +564,13 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         // Another container is no business of the panel's: as if there were none.
         return seen && isServerContainer(seen.labels) ? seen : null;
       },
+      async givenEnv(id) {
+        const checked = containerId(id);
+        const seen = await c.inspect(checked);
+        // As for inspect: another container's env is no business of the panel's.
+        if (!seen || !isServerContainer(seen.labels)) return null;
+        return c.givenEnv(checked);
+      },
       start: async (id) => c.start(await serverContainer(id)),
       stop: async (id, timeout) => {
         whole(timeout, 0, STOP_TIMEOUT_MAX_SECONDS, "A stop timeout");
