@@ -1,0 +1,289 @@
+import "server-only";
+
+import mongoose from "mongoose";
+import { connectDB } from "@/lib/db/connection";
+import { ServerModel, type IServer, type IServerMoveMark } from "@/lib/db/models/server";
+import { HttpError } from "@/lib/api/errors";
+import { LOCAL_HOST_ID } from "@/lib/hosts";
+import { portKey, publishedPorts, type PublishedPort } from "@/host/rules/ports";
+
+/**
+ * The ports a server reserves on its hosts.
+ *
+ * A check alone leaves a gap: between it and the write that gives a server a
+ * port, another create, change or move (in this process or another panel
+ * process) can pass the same check. So the port is reserved by the write
+ * itself: each server carries the ports it publishes as keys,
+ * `<host>:<port>/<protocol>`, under a unique index, and the write that gives
+ * it a port writes the key with it. MongoDB applies a write to one record as
+ * a whole, so of two writes that want one key, one is refused (E11000), in
+ * whatever process it runs.
+ *
+ * What a server reserves (portKeysOf):
+ *
+ *   - on its host, the ports its container publishes there (publishedPorts:
+ *     the game port unless it is reached by name, RCON when set; per
+ *     protocol). A server reached by name reserves no game port: port 25565
+ *     of a host that routes is the router's, and never a server's.
+ *   - while it moves (its mark), also the ports it gets on the target. Its
+ *     keys only grow while the mark is on, and are worked out anew when the
+ *     mark goes (rekeyServer): a server that returns to its source after the
+ *     switch finds its ports there still its own.
+ *
+ * Every write that works its keys out from what it read pins what it read
+ * (keyedAs), so a change made meanwhile is not overwritten with keys that do
+ * not fit it.
+ */
+
+export const PORT_IN_USE = "PORT_IN_USE";
+/** A write that works out a server's ports found the server changed since it was read. */
+export const SERVER_CHANGED = "SERVER_CHANGED";
+
+type Keyed = Pick<IServer, "port" | "rconPort" | "route"> & {
+  host?: string | null;
+  move?: Pick<IServerMoveMark, "to" | "port" | "routeName"> | null;
+};
+
+export function hostIdOf(host: string | null | undefined): string {
+  return host || LOCAL_HOST_ID;
+}
+
+/** The ports a server's container publishes on its host now. */
+export function ownPorts(server: Keyed): PublishedPort[] {
+  return publishedPorts({ port: server.port, rconPort: server.rconPort, routed: !!server.route?.name });
+}
+
+/**
+ * The ports a server gets on the target of a move (its mark): reached by the
+ * name the mark keeps there, or by the port the mark picked, or else as it is
+ * reached now.
+ */
+export function portsOnTarget(
+  server: Keyed,
+  mark: Pick<IServerMoveMark, "port" | "routeName">,
+): PublishedPort[] {
+  const routed = !!mark.routeName || (mark.port == null && !!server.route?.name);
+  return publishedPorts({ port: mark.port ?? server.port, rconPort: server.rconPort, routed });
+}
+
+export function keysOn(host: string | null | undefined, ports: readonly PublishedPort[]): string[] {
+  const id = hostIdOf(host);
+  return [...new Set(ports.map((port) => portKey(id, port)))];
+}
+
+/** The keys a move's mark adds: the ports the server gets on its target. */
+export function markKeys(server: Keyed, mark: Pick<IServerMoveMark, "to" | "port" | "routeName">): string[] {
+  return keysOn(mark.to, portsOnTarget(server, mark));
+}
+
+/** Every key a server's record holds a port by: on its host, and on the target of its move. */
+export function portKeysOf(server: Keyed): string[] {
+  const own = keysOn(server.host, ownPorts(server));
+  if (!server.move) return own;
+  return [...new Set([...own, ...markKeys(server, server.move)])];
+}
+
+/**
+ * The filter that finds the record only as it was read: the fields its keys
+ * come from. A write with it does nothing (matches no record) when a change
+ * came between.
+ */
+export function keyedAs(server: Keyed): Record<string, unknown> {
+  const local = !server.host || server.host === LOCAL_HOST_ID;
+  return {
+    // A server without a host is on the local one (null also matches "not set").
+    host: local ? { $in: [null, LOCAL_HOST_ID] } : server.host,
+    port: server.port,
+    rconPort: server.rconPort ?? null,
+    "route.name": server.route?.name ?? null,
+  };
+}
+
+/** Whether an error is the database refusing a key of a port another server holds. */
+export function isPortKeyTaken(err: unknown): boolean {
+  const e = err as { code?: number; keyPattern?: Record<string, unknown>; message?: string } | null;
+  return e?.code === 11000 && (!!e.keyPattern?.portKeys || /portKeys/.test(e.message ?? ""));
+}
+
+/** The port of the key the database refused, when it says which. */
+function refusedPort(err: unknown): number | null {
+  const value = (err as { keyValue?: { portKeys?: unknown } } | null)?.keyValue?.portKeys;
+  const match = typeof value === "string" ? /:(\d{1,5})\/(?:tcp|udp)$/.exec(value) : null;
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * The refusal (409, PORT_IN_USE) for a write the database refused because
+ * another server holds one of its ports. Says which port, never whose.
+ */
+export function portTakenRefusal(err: unknown, ports: readonly PublishedPort[] = []): HttpError {
+  const port = refusedPort(err) ?? ports[0]?.port;
+  return new HttpError(
+    409,
+    port ? `Port ${port} is already used by another server` : "A port of the server is already used by another server",
+    PORT_IN_USE,
+  );
+}
+
+/** The refusal (409) for a write that found the server changed since it was read. */
+export function serverChanged(): HttpError {
+  return new HttpError(409, "The server was changed meanwhile; try again", SERVER_CHANGED);
+}
+
+type Stored = Keyed & { _id: mongoose.Types.ObjectId; portKeys?: string[]; move?: IServerMoveMark | null };
+
+const KEYED_FIELDS = "host port rconPort route move portKeys";
+
+/**
+ * Sets a server's keys to what its record holds ports by now: after its
+ * move's mark went (and the keys it held on both hosts with it). Nothing
+ * while a mark is on: the keys only grow then. A key another server holds
+ * (two servers that shared a port from before keys existed) is left out and
+ * said in the log. Never fails: it is tried again when the panel starts.
+ */
+export async function rekeyServer(serverId: string | mongoose.Types.ObjectId): Promise<void> {
+  try {
+    await connectDB();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const server = await ServerModel.findById(serverId).select(KEYED_FIELDS).lean<Stored>();
+      if (!server || server.move) return;
+      const result = await writeKeys(server, portKeysOf(server));
+      if (result !== "changed") return;
+    }
+    console.warn(`[ports] The ports of server ${String(serverId)} kept changing; they are set when the panel starts`);
+  } catch (err) {
+    console.error(`[ports] The ports of server ${String(serverId)} could not be set:`, err);
+  }
+}
+
+/**
+ * Writes the keys a server is to have, pinned to the record as it was read.
+ * A key another server holds is left out (and said).
+ */
+async function writeKeys(server: Stored, wanted: string[]): Promise<"done" | "changed"> {
+  const filter = {
+    _id: server._id,
+    ...keyedAs(server),
+    ...(server.move ? { "move.id": server.move.id } : { move: null }),
+  };
+  const held = await ServerModel.find({ _id: { $ne: server._id }, portKeys: { $in: wanted } })
+    .select("portKeys projectKey identifier")
+    .lean<{ portKeys?: string[]; projectKey: string; identifier: string }[]>();
+  const others = new Set(held.flatMap((other) => other.portKeys ?? []));
+  const keys = wanted.filter((key) => !others.has(key));
+  if (keys.length < wanted.length) {
+    console.warn(
+      `[ports] Server ${String(server._id)} does not reserve ${wanted.filter((key) => others.has(key)).join(", ")}: ` +
+        `another server (${held.map((o) => `${o.projectKey}/${o.identifier}`).join(", ")}) has it. Nothing else was changed.`,
+    );
+  }
+  if (sameKeys(server.portKeys, keys)) return "done";
+  try {
+    const result = await ServerModel.updateOne(filter, { $set: { portKeys: keys } });
+    return result.matchedCount > 0 ? "done" : "changed";
+  } catch (err) {
+    // Taken meanwhile: worked out again, without it.
+    if (isPortKeyTaken(err)) return "changed";
+    throw err;
+  }
+}
+
+function sameKeys(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  const have = a ?? [];
+  return have.length === b.length && b.every((key) => have.includes(key));
+}
+
+/**
+ * Gives each stored server the keys of the ports it publishes. Run when the
+ * panel starts: it brings servers stored before keys existed under the
+ * index, and puts right keys a process that stopped between two writes left.
+ *
+ * A key is never taken from the server that holds it. A port that two
+ * servers without its key both publish on a host (they shared it from before
+ * the check) is reserved by neither: both are said in the log, nothing is
+ * changed, and the first of them to be the only one gets it at a later start.
+ * A server that moves keeps the keys it has, and gets those it lacks.
+ */
+export async function assignPortKeys(): Promise<{ assigned: number; shared: string[] }> {
+  await connectDB();
+  try {
+    await ServerModel.createIndexes();
+  } catch (err) {
+    console.error("[ports] The index of port keys could not be built:", err);
+  }
+
+  const servers = await ServerModel.find({}).select(KEYED_FIELDS).lean<Stored[]>();
+  const wantedOf = (server: Stored) =>
+    server.move ? [...new Set([...(server.portKeys ?? []), ...portKeysOf(server)])] : portKeysOf(server);
+
+  // Which servers want a key, and which holds it now.
+  const wanting = new Map<string, Stored[]>();
+  const holder = new Map<string, Stored>();
+  for (const server of servers) {
+    for (const key of wantedOf(server)) wanting.set(key, [...(wanting.get(key) ?? []), server]);
+    for (const key of server.portKeys ?? []) holder.set(key, server);
+  }
+  const shared: string[] = [];
+  for (const [key, list] of wanting) {
+    if (list.length < 2 || holder.has(key)) continue;
+    shared.push(key);
+    console.warn(
+      `[ports] ${key} is published by more than one server: ${list.map((s) => String(s._id)).join(", ")}. ` +
+        "None of them reserves it until only one is left; nothing was changed.",
+    );
+  }
+
+  // What each server gets: what it wants, but no key another holds or two want.
+  const want = new Map<string, string[]>();
+  for (const server of servers) {
+    const wanted = wantedOf(server);
+    const another = wanted.filter((key) => holder.has(key) && holder.get(key) !== server);
+    if (another.length > 0) {
+      console.warn(
+        `[ports] Server ${String(server._id)} does not reserve ${another.join(", ")}: another server has it. Nothing else was changed.`,
+      );
+    }
+    want.set(
+      String(server._id),
+      wanted.filter((key) => !shared.includes(key) && !another.includes(key)),
+    );
+  }
+
+  // First every key that goes, so none is in the way of one that is added.
+  for (const server of servers) {
+    const keys = want.get(String(server._id))!;
+    const gone = (server.portKeys ?? []).filter((key) => !keys.includes(key));
+    if (gone.length === 0) continue;
+    try {
+      await ServerModel.updateOne({ _id: server._id, move: null }, { $pull: { portKeys: { $in: gone } } });
+    } catch (err) {
+      console.error(`[ports] The ports of server ${String(server._id)} could not be set:`, err);
+    }
+  }
+
+  let assigned = 0;
+  for (const server of servers) {
+    const keys = want.get(String(server._id))!;
+    const missing = keys.filter((key) => !(server.portKeys ?? []).includes(key));
+    if (missing.length === 0) continue;
+    try {
+      // Pinned to the record as read: one changed meanwhile has its keys from that change.
+      const result = await ServerModel.updateOne(
+        {
+          _id: server._id,
+          ...keyedAs(server),
+          ...(server.move ? { "move.id": server.move.id } : { move: null }),
+        },
+        { $addToSet: { portKeys: { $each: missing } } },
+      );
+      if (result.modifiedCount > 0) assigned++;
+    } catch (err) {
+      if (isPortKeyTaken(err)) {
+        console.warn(`[ports] A port of server ${String(server._id)} was reserved by another server meanwhile; it is tried again at the next start`);
+      } else {
+        console.error(`[ports] The ports of server ${String(server._id)} could not be set:`, err);
+      }
+    }
+  }
+  return { assigned, shared };
+}

@@ -1020,6 +1020,142 @@ describe("after a move", () => {
 });
 
 // ---------------------------------------------------------------------------
+// One port, two requests
+// ---------------------------------------------------------------------------
+
+describe("a move and a create that want one port of a host at the same moment, in two panel processes", () => {
+  /** Another panel process shares no lock with this one: it goes on while this one holds the host's. */
+  const anotherProcess = () =>
+    (globalThis as { __aetheraServerNameLocks?: Map<string, Promise<unknown>> }).__aetheraServerNameLocks?.clear();
+
+  /** The first check of a port on `r` waits at the gate; every later one answers at once. */
+  function holdFirstCheck(r: Running) {
+    const held = gate();
+    const check = r.fake.host.ports.check;
+    let first = true;
+    r.fake.host.ports.check = async (port, options) => {
+      if (first) {
+        first = false;
+        await held.pass();
+      }
+      return check(port, options);
+    };
+    return held;
+  }
+
+  const newServer = (r: Running, port: number) =>
+    ({
+      name: "Newcomer",
+      identifier: `new${++counter}`,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port,
+      memory: 1024,
+      host: r.nodeId,
+    }) as never;
+
+  it("the move marks first: the create is refused, and the move goes on", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    const servers = await import("@/lib/services/server.service");
+    const held = holdFirstCheck(b);
+    const creating = servers.createServer("proj", newServer(b, server.port), OWNER).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await held.reached;
+
+    anotherProcess();
+    await moves.requestMove(id, b.nodeId, OWNER);
+    held.open();
+
+    expect(await creating).toMatchObject({ statusCode: 409, code: "PORT_IN_USE" });
+    expect((await finished(id)).state).toBe("moved");
+    expect(await ServerModel.countDocuments({ host: b.nodeId, port: server.port })).toBe(1);
+    expect((await ServerModel.findById(id).lean())?.portKeys).toEqual([`${b.nodeId}:${server.port}/tcp`]);
+  }, 60_000);
+
+  it("the create writes first: the move is refused, and nothing of it is left", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    const servers = await import("@/lib/services/server.service");
+    const held = holdFirstCheck(b);
+    const moving = moves.requestMove(id, b.nodeId, OWNER).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await held.reached;
+
+    anotherProcess();
+    await servers.createServer("proj", newServer(b, server.port), OWNER);
+    held.open();
+
+    expect(await moving).toMatchObject({ statusCode: 409, code: "PORT_IN_USE" });
+    expect(await moveOf(id)).toBeNull();
+    const after = (await ServerModel.findById(id).lean())!;
+    expect(after.move).toBeFalsy();
+    expect(after.host).toBe(a.nodeId);
+    expect(after.portKeys ?? []).not.toContain(`${b.nodeId}:${server.port}/tcp`);
+  }, 60_000);
+});
+
+describe("the ports of a server while it moves", () => {
+  it("stay its own on the source after the switch: a failed start brings it back to them", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    b.comesUp = false;
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    const ports = await import("@/lib/services/port-check.service");
+
+    // Its start on the target waits until the ports were asked about.
+    const starting = gate();
+    const deploy = b.fake.host.containers.deploy;
+    b.fake.host.containers.deploy = async (...args: Parameters<typeof deploy>) => {
+      await starting.pass();
+      return deploy(...args);
+    };
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    // Switched to the target, where it is to start now.
+    await starting.reached;
+    expect((await ServerModel.findById(id).lean())?.host).toBe(b.nodeId);
+    expect(await ports.findPortUse({ ports: [server.port], host: a.nodeId, quick: true })).toMatchObject({
+      by: "server",
+    });
+    expect(await ports.findPortUse({ ports: [server.port], host: b.nodeId, quick: true })).toMatchObject({
+      by: "server",
+    });
+    starting.open();
+
+    // It does not come up there, and goes back.
+    expect((await finished(id)).state).toBe("failed");
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back.host).toBe(a.nodeId);
+    expect(back.portKeys).toEqual([`${a.nodeId}:${server.port}/tcp`]);
+    expect(await ports.findPortUse({ ports: [server.port], host: b.nodeId, quick: true })).toBeNull();
+  }, 60_000);
+
+  it("are those of where it is once the move is over, and those it goes back to are reserved again", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27996 });
+    expect((await finished(id)).state).toBe("moved");
+    expect((await ServerModel.findById(id).lean())?.portKeys).toEqual([`${b.nodeId}:27996/tcp`]);
+
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    expect((await ServerModel.findById(id).lean())?.portKeys).toEqual([`${a.nodeId}:${server.port}/tcp`]);
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
 // Empty a host
 // ---------------------------------------------------------------------------
 

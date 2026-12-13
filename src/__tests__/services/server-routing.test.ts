@@ -169,6 +169,29 @@ describe("a server reached by name", () => {
     expect(lastWish().routes).toEqual([]);
   });
 
+  it("reserves no game port while reached by name, never the router's, and reserves the port it switches back to", async () => {
+    const created = await serverService.createServer(
+      "proj",
+      input("alpha", { route: { name: "alpha" }, rconPort: 25610 }),
+      actor,
+    );
+    const id = String(created._id);
+    const keys = async () => [...((await ServerModel.findById(id).lean())?.portKeys ?? [])].sort();
+    expect(await keys()).toEqual(["local:25610/tcp"]);
+
+    await routing.setServerRouting(id, { mode: "port", port: 25580 }, actor);
+    expect(await keys()).toEqual(["local:25580/tcp", "local:25610/tcp"]);
+    // Another server cannot have it now, nor the RCON port.
+    expect(
+      (await refusal(serverService.createServer("proj", input("beta", { port: 25580 }), actor))).code,
+    ).toBe("PORT_IN_USE");
+
+    await routing.setServerRouting(id, { mode: "routed", name: "alpha" }, actor);
+    expect(await keys()).toEqual(["local:25610/tcp"]);
+    // Its old game port is free again.
+    await serverService.createServer("proj", input("beta", { port: 25580 }), actor);
+  });
+
   it("stores 'Survival' as survival, and refuses survival again on the host for another project (409)", async () => {
     const first = await serverService.createServer("proj", input("one", { route: { name: " Survival " } }), actor);
     expect(first.route?.name).toBe("survival");

@@ -1389,6 +1389,7 @@ export const de = {
       cpuCoresMax: "Max: {max} vCPU (Blueprint-Limit)",
       portTaken: "Dieser Port ist bereits belegt. Wähle einen anderen Port.",
       portTakenShort: "Port bereits belegt",
+      portTakenWhich: "Port {port} ist auf diesem Host bereits belegt",
     },
     configuration: {
       cardTitle: "server.properties",
@@ -1749,6 +1750,7 @@ export const de = {
       versionPlaceholder: "latest",
       portTaken: "Dieser Port ist bereits belegt. Wähle einen anderen Port.",
       portTakenShort: "Port ist bereits belegt",
+      portTakenWhich: "Port {port} ist auf diesem Host bereits belegt",
       motdPlaceholder: "A Aethera Server",
       whitelistLabel: "Whitelist aktivieren",
       seedLabel: "Seed",

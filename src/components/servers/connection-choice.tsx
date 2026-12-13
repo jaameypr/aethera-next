@@ -15,6 +15,14 @@ export type ConnectionMode = "name" | "port";
 /** What the user chose, or null for the default: by name wherever the host can route it. */
 export type ConnectionChoiceState = ConnectionMode | null;
 
+/**
+ * A port the create page names as taken: its number, with "/UDP" for one
+ * over UDP (the same number over TCP is another port).
+ */
+export function portLabel(port: number, protocol: "tcp" | "udp"): string {
+  return protocol === "udp" ? `${port}/UDP` : String(port);
+}
+
 /** Whether a server made here may be reached by name: not a blueprint's, on a host that routes. */
 export function canRouteByName(host: HostChoice | undefined, blueprint: boolean): boolean {
   return !blueprint && host?.routing === "on" && !!host.playersDomain;

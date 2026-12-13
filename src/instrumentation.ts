@@ -71,6 +71,17 @@ export async function register() {
       console.error("[instrumentation] assignFolderKeys failed:", error);
     }
 
+    // Each server's port keys (one server per port of a host, kept by the
+    // database): filled in for servers stored before them, and put right
+    // where a process stopped between two writes. A port two servers shared
+    // from before is reserved by neither, and said.
+    try {
+      const { assignPortKeys } = await import("@/lib/services/port-reservations");
+      await assignPortKeys();
+    } catch (error) {
+      console.error("[instrumentation] assignPortKeys failed:", error);
+    }
+
     try {
       const { startEventListener } = await import("@/lib/docker/event-listener");
       await startEventListener();

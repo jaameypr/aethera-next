@@ -1380,6 +1380,7 @@ export const en = {
       cpuCoresMax: "Max: {max} vCPU (blueprint cap)",
       portTaken: "This port is already in use. Choose a different port.",
       portTakenShort: "Port already in use",
+      portTakenWhich: "Port {port} is already in use on this host",
     },
     configuration: {
       cardTitle: "server.properties",
@@ -1740,6 +1741,7 @@ export const en = {
       versionPlaceholder: "latest",
       portTaken: "This port is already in use. Choose a different port.",
       portTakenShort: "Port already in use",
+      portTakenWhich: "Port {port} is already in use on this host",
       motdPlaceholder: "A Aethera Server",
       whitelistLabel: "Enable Whitelist",
       seedLabel: "Seed",
