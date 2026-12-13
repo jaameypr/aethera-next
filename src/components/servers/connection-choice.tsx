@@ -72,37 +72,39 @@ export function RouteNameField({
   const { t } = useLocale();
   const [status, setStatus] = useState<NameStatus>("idle");
 
-  // A ref, not state: the wizard reads it when Next is pressed, and a render of the wizard from here is not needed.
   useEffect(() => {
-    if (statusRef) statusRef.current = status;
-  }, [status, statusRef]);
-
-  useEffect(() => {
+    // `statusRef` is a ref, not state: the wizard reads it when Next is pressed, and a render of the wizard from
+    // here is not needed. It is written together with the state, not after the render: in between, Next went on
+    // past a name the page already showed as taken.
+    const show = (next: NameStatus) => {
+      if (statusRef) statusRef.current = next;
+      setStatus(next);
+    };
     if (!hostId) {
-      setStatus("idle");
+      show("idle");
       return;
     }
     const label = normaliseRouteName(name);
     if (label === null) {
-      setStatus("invalid");
+      show("invalid");
       return;
     }
     if (label === current) {
-      setStatus("idle");
+      show("idle");
       return;
     }
     let live = true;
-    setStatus("checking");
+    show("checking");
     const timer = setTimeout(() => {
       checkRouteNameAction(serverId ? { projectKey, name, serverId } : { projectKey, name, host: hostId })
-        .then((free) => live && setStatus(free ? "free" : "taken"))
-        .catch(() => live && setStatus("idle"));
+        .then((free) => live && show(free ? "free" : "taken"))
+        .catch(() => live && show("idle"));
     }, 500);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [hostId, serverId, name, projectKey, current]);
+  }, [hostId, serverId, name, projectKey, current, statusRef]);
 
   return (
     <div className="space-y-1.5">
