@@ -68,7 +68,8 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *                                        way. `code`, where there is one,
  *                                        names why: NO_WORLD, ZIP_OVERLAP,
  *                                        WORLD_RATIO, ZIP_ENTRIES,
- *                                        ZIP_TOO_LARGE, ZIP_UNREADABLE; and
+ *                                        ZIP_TOO_LARGE, ZIP_SIZE_MISMATCH,
+ *                                        ZIP_UNREADABLE; and
  *                                        `limit` the bytes it names
  *                                        (ZIP_TOO_LARGE)
  *   {"t":"error","message":"...","code":"NO_DISK_ROOM"}

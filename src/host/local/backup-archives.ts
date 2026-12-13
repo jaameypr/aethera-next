@@ -419,9 +419,15 @@ export class ZipRefused extends Error {
 export const ZIP_OVERLAP_TEXT = "The zip's entries overlap; it is refused";
 
 const tooManyEntries = () => new ZipRefused(`The zip holds more than ${ZIP_MAX_ENTRIES} entries`, "ZIP_ENTRIES");
-/** A zip larger than `max` bytes: unpacked, or as the archive it converts to. */
-const tooLarge = (what: "unpacks" | "converts", max: number) =>
-  new ZipRefused(`The zip ${what} to more than ${sizeText(max)}`, "ZIP_TOO_LARGE", max);
+/** A zip whose entries unpack to more than the upload limit, `max`. */
+const unpacksTooMuch = (max: number) =>
+  new ZipRefused(`The zip unpacks to more than ${sizeText(max)}`, "ZIP_TOO_LARGE", max);
+/**
+ * A zip whose archive grows past the room its directory asked for: its
+ * entries hold more than their sizes say. The room is no limit a user knows,
+ * so it is not named.
+ */
+const sizesUntrue = () => new ZipRefused("The zip holds more than its directory says; it is refused", "ZIP_SIZE_MISMATCH");
 
 /** An entry whose mode, kept in the high bits of its attributes, says it is a link. */
 function isZipLink(entry: yauzl.Entry): boolean {
@@ -527,7 +533,7 @@ function readZipDirectory(zipPath: string, rename: (name: string) => string | nu
             kept.bytes += entry.uncompressedSize;
             kept.entries++;
             kept.nameBytes += Buffer.byteLength(name);
-            if (kept.bytes > maxBytes) return fail(tooLarge("unpacks", maxBytes));
+            if (kept.bytes > maxBytes) return fail(unpacksTooMuch(maxBytes));
           }
           zipfile.readEntry();
         } catch (err) {
@@ -607,7 +613,7 @@ function writeTarGz(
       const counted = new Transform({
         transform(chunk: Buffer, _encoding, done) {
           written += chunk.length;
-          if (written > limit) done(tooLarge("converts", limit));
+          if (written > limit) done(sizesUntrue());
           else done(null, chunk);
         },
       });
@@ -669,7 +675,7 @@ function writeTarGz(
 
         // The directory was read before; the zip is checked again as it is read now.
         unpacked += entry.uncompressedSize;
-        if (unpacked > maxBytes) return reject(tooLarge("unpacks", maxBytes));
+        if (unpacked > maxBytes) return reject(unpacksTooMuch(maxBytes));
 
         entryPaths.push(name);
         progress?.onFile?.();

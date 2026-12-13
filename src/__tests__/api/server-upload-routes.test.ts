@@ -605,10 +605,8 @@ describe("a server upload in pieces", () => {
     diskFull = false;
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({
-      error: expect.stringMatching(/^Not enough free space for this upload: /),
-      code: "NO_DISK_ROOM",
-    });
+    // No numbers: how much the panel's disk holds is not the user's to know.
+    expect(await res.json()).toEqual({ error: "Not enough free space for this upload", code: "NO_DISK_ROOM" });
     expect(await staged()).toEqual({});
   });
 

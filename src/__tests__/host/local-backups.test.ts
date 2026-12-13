@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -715,17 +715,22 @@ describe("a backup job in a process of its own", () => {
     // The worker sees a backup disk with no room for the converted world.
     const optionsBefore = process.env.NODE_OPTIONS;
     process.env.NODE_OPTIONS = `--require ${JSON.stringify(path.resolve(__dirname, "fixtures/no-room.cjs"))}`;
+    const logged: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((...said: unknown[]) => void logged.push(said.join(" ")));
     let noRoom: unknown;
     try {
       noRoom = await convert(await stage());
     } finally {
       if (optionsBefore === undefined) delete process.env.NODE_OPTIONS;
       else process.env.NODE_OPTIONS = optionsBefore;
+      warn.mockRestore();
     }
     expect(noRoom).toBeInstanceOf(HostError);
     expect(noRoom).not.toBeInstanceOf(JobInputError);
     expect(noRoom).toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
-    expect((noRoom as Error).message).toMatch(/^Not enough free space in the backup folder for the converted world/);
+    expect((noRoom as Error).message).toBe("Not enough free space in the backup folder for the converted world");
+    // What the worker said besides, the numbers of the disk among it, goes to the panel's log.
+    expect(logged.join("\n")).toMatch(/\d+ MiB needed \(with room to spare\), \d+ MiB free/);
   });
 
   it("fails with what the worker says went wrong", async () => {

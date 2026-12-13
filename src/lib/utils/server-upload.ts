@@ -51,6 +51,12 @@ export function finishWaitMs(attempt: number): number {
  * lets go of its staged file, unless the panel removed it or a hand-over
  * that takes it may still run: its id is not used again.
  */
+/** The status of the last answer an error says it gave up after (see followJob), if any. */
+function statusOf(err: unknown): number | undefined {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : undefined;
+}
+
 export async function uploadToServer(
   serverId: string,
   file: Blob,
@@ -98,7 +104,12 @@ export async function uploadToServer(
       }
       failures++;
       if (failures >= TRIES_WITHOUT_PROGRESS) {
-        throw new UploadError("gaveUp", res ? `Upload not finished (${res.status})` : "The panel could not be reached");
+        // The status of the last answer goes with it, for the page to say a proxy's 5xx in its words.
+        throw new UploadError(
+          "gaveUp",
+          res ? `Upload not finished (${res.status})` : "The panel could not be reached",
+          res?.status,
+        );
       }
       await wait(waitMs(failures - 1), signal);
     }
@@ -139,7 +150,7 @@ export async function uploadToServer(
         ? caught
         : signal?.aborted
           ? new UploadError("cancelled")
-          : new UploadError("gaveUp", caught instanceof Error ? caught.message : String(caught));
+          : new UploadError("gaveUp", caught instanceof Error ? caught.message : String(caught), statusOf(caught));
     // Once a job runs, the file is handed over whatever the user says. A
     // following that gave up does not know: the panel refuses the DELETE
     // while the hand-over runs.

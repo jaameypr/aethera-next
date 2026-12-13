@@ -105,8 +105,8 @@ export class TooManyUploadsError extends Error {
  * run with the same input fails the same way. It lives here so the panel can
  * name it without the host code that throws it. `code`, where there is one,
  * names the refusal for the browser (NO_WORLD, ZIP_OVERLAP, WORLD_RATIO,
- * ZIP_ENTRIES, ZIP_TOO_LARGE, ZIP_UNREADABLE), and `limit` the bytes it names
- * (ZIP_TOO_LARGE).
+ * ZIP_ENTRIES, ZIP_TOO_LARGE, ZIP_SIZE_MISMATCH, ZIP_UNREADABLE), and `limit`
+ * the bytes it names (ZIP_TOO_LARGE).
  */
 export class JobInputError extends Error {
   constructor(

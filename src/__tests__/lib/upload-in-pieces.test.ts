@@ -142,6 +142,21 @@ describe("sendInPieces", () => {
     expect(sent).toHaveLength(10);
   });
 
+  it("gives up with the status of the last answer, so a proxy's 502 is said in the page's words", async () => {
+    fallback = { status: 502 };
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toMatchObject({ kind: "gaveUp", status: 502 });
+    expect(uploadErrorText(err, (key) => `T:${key}`, "fb")).toBe("T:uploads.proxyBadGateway");
+  });
+
+  it("gives up without a status when the last try got no answer", async () => {
+    script = [...Array(9).fill({ status: 504 }), "network"];
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toMatchObject({ kind: "gaveUp" });
+    expect(err.status).toBeUndefined();
+    expect(sent).toHaveLength(10);
+  });
+
   it("stops at once when cancelled during a wait", async () => {
     vi.useFakeTimers();
     const ctrl = new AbortController();

@@ -139,10 +139,13 @@ export function runBackupJob(
     const child = exec(
       command,
       { env: { ...process.env }, maxBuffer: MAX_OUTPUT_BYTES },
-      (err) => {
+      (err, _stdout, stderr) => {
         clearTimeout(idleTimer);
         onLine(pending);
         pending = "";
+        // What the worker said besides its lines (how full a disk is, a warning) is for the log only.
+        const said = String(stderr ?? "").trim();
+        if (said && (failure !== undefined || err)) console.warn("[backup-runner] The backup worker said:", said.slice(-4000));
 
         if (endedForSilence) {
           const span =

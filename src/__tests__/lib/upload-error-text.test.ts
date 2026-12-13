@@ -42,6 +42,7 @@ const CODES: [string, string][] = [
   ["NO_DISK_ROOM", "uploads.noDiskRoom"],
   ["ZIP_ENTRIES", "uploads.zipEntries"],
   ["ZIP_UNREADABLE", "uploads.zipUnreadable"],
+  ["ZIP_SIZE_MISMATCH", "uploads.zipSizeMismatch"],
   ["SERVER_NOT_FOUND", "uploads.serverNotFound"],
   ["SERVER_MOVING", "uploads.serverMoving"],
   ["HOST_UNREACHABLE", "uploads.hostUnreachable"],
@@ -105,6 +106,14 @@ describe("a refusal the panel did not word (a proxy's error page)", () => {
     expect(uploadErrorText(refusal(413, { error: "A file may be at most 20 GiB" }), t, "f")).toBe(
       "A file may be at most 20 GiB",
     );
+  });
+
+  it("says the last status of a proxy's 502, 503 or 504 that made it give up, and any other give-up in a general text", () => {
+    expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 502), t, "f")).toBe("t:uploads.proxyBadGateway");
+    expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 503), t, "f")).toBe("t:uploads.proxyUnavailable");
+    expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 504), t, "f")).toBe("t:uploads.proxyTimeout");
+    expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 500), t, "f")).toBe("t:uploads.gaveUp");
+    expect(uploadErrorText(new UploadError("gaveUp"), t, "f")).toBe("t:uploads.gaveUp");
   });
 
   it("says a refusal with neither the panel's text nor a status in a general text", () => {

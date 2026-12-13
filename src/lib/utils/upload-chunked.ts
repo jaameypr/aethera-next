@@ -77,7 +77,8 @@ export interface SendOptions {
 type PieceResult =
   | { type: "ok"; size?: number }
   | { type: "offset"; size: number }
-  | { type: "retry" }
+  /** `status`: the 5xx it was answered with; none when no answer came. */
+  | { type: "retry"; status?: number }
   | { type: "refused"; error: UploadError };
 
 /** The wait before try number `attempt` (0-based): 1 s, 2 s, 4 s ... at most 30 s. */
@@ -147,7 +148,7 @@ function sendPiece(
       } else if (xhr.status === 409 && body.code === "UPLOAD_OFFSET" && size !== undefined) {
         resolve({ type: "offset", size });
       } else if (xhr.status >= 500) {
-        resolve({ type: "retry" });
+        resolve({ type: "retry", status: xhr.status });
       } else {
         resolve({ type: "refused", error: refusal(xhr.status, body) });
       }
@@ -183,6 +184,8 @@ export async function sendInPieces(
   const total = file.size;
   let offset = 0;
   let failures = 0;
+  /** The status of the last try that was answered with a 5xx; none after one that got no answer. */
+  let lastStatus: number | undefined;
 
   const report = (loaded: number) =>
     onProgress?.({
@@ -205,13 +208,16 @@ export async function sendInPieces(
       const next = result.size ?? offset + piece.size;
       failures = next > offset ? 0 : failures + 1;
       offset = next;
+      lastStatus = undefined;
       report(Math.min(offset, total));
       if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp");
       continue;
     }
 
     failures++;
-    if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp");
+    lastStatus = result.status;
+    // The status of the last answer goes with it: a proxy's 502 is said in the page's words.
+    if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp", "gaveUp", lastStatus);
     await wait(waitMs(failures - 1), signal);
   } while (offset < total);
 }
@@ -230,6 +236,7 @@ const CODE_TEXTS: ReadonlyMap<string, string> = new Map([
   ["NO_DISK_ROOM", "uploads.noDiskRoom"],
   ["ZIP_ENTRIES", "uploads.zipEntries"],
   ["ZIP_UNREADABLE", "uploads.zipUnreadable"],
+  ["ZIP_SIZE_MISMATCH", "uploads.zipSizeMismatch"],
   ["SERVER_NOT_FOUND", "uploads.serverNotFound"],
   ["SERVER_MOVING", "uploads.serverMoving"],
   ["HOST_UNREACHABLE", "uploads.hostUnreachable"],
@@ -243,7 +250,11 @@ const CODE_TEXTS: ReadonlyMap<string, string> = new Map([
   ["ADDON_NAME", "uploads.addonName"],
 ]);
 
-/** The statuses a proxy in front of the panel answers most, said in the page's own words. */
+/**
+ * The statuses a proxy in front of the panel answers most, said in the page's
+ * own words: 413 and 429 as a refusal, 502, 503 and 504 when the tries they
+ * answered were given up.
+ */
 const STATUS_TEXTS: ReadonlyMap<number, string> = new Map([
   [413, "uploads.proxyTooLarge"],
   [429, "uploads.proxyTooMany"],
@@ -265,7 +276,11 @@ export function uploadErrorText(
   fallback: string,
 ): string {
   if (err instanceof UploadError) {
-    if (err.kind === "gaveUp") return t("uploads.gaveUp");
+    if (err.kind === "gaveUp") {
+      // Given up after a proxy answered 502, 503 or 504 the last time: said by that status.
+      const key = err.status !== undefined && err.status > 500 ? STATUS_TEXTS.get(err.status) : undefined;
+      return t(key ?? "uploads.gaveUp");
+    }
     if (err.kind === "cancelled") return t("uploads.cancelled");
     if (err.status === 429 && err.code === "UPLOADS_OPEN") return t("uploads.tooMany");
     const { code, limit } = err;

@@ -2252,6 +2252,7 @@ export const de = {
     zipEntries: "Die Zip enthält mehr als 200.000 Einträge.",
     zipTooLarge: "Die Zip ist entpackt größer als {size}, mehr darf ein Upload nicht sein.",
     zipUnreadable: "Die Zip konnte nicht als Welt gelesen werden. Ist es eine gültige Zip-Datei?",
+    zipSizeMismatch: "Die Zip enthält mehr, als ihr eigenes Inhaltsverzeichnis angibt; sie wird abgelehnt.",
     serverNotFound: "Den Server gibt es nicht mehr.",
     serverMoving: "Der Server wird gerade auf einen anderen Node verschoben. Versuche es nach dem Umzug erneut.",
     hostUnreachable: "Der Node des Servers ist gerade nicht erreichbar. Versuche es später erneut.",

@@ -804,7 +804,11 @@ describe("the worker converting a world zip", () => {
     ]);
 
     expect(run.code).toBe(1);
-    expect(run.error).toMatch(/^Not enough free space in the backup folder for the converted world: \d+ MiB needed/);
+    // How much the disk holds is not the user's to know: the numbers go to the log.
+    expect(run.error).toBe("Not enough free space in the backup folder for the converted world");
+    expect(run.stderr).toMatch(
+      /Not enough free space in the backup folder for the converted world: \d+ MiB needed \(with room to spare\), \d+ MiB free/,
+    );
     expect(run.lines.at(-1)).not.toHaveProperty("input");
     // Another run may pass once there is room; the code names it for the page.
     expect(run.lines.at(-1)).toMatchObject({ t: "error", code: "NO_DISK_ROOM" });

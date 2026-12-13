@@ -169,7 +169,8 @@ describe("uploadToServer", () => {
   it("lets go of the staged file with one DELETE when the pieces cannot be sent", async () => {
     pieceStatus = 503;
     const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
-    expect(err).toMatchObject({ kind: "gaveUp" });
+    // The last status goes with it: the page says a proxy's 503 in its own words.
+    expect(err).toMatchObject({ kind: "gaveUp", status: 503 });
     expect(pieces).toHaveLength(10);
     expect(finishes()).toHaveLength(0);
     expect(deletes()).toHaveLength(1);
@@ -211,11 +212,11 @@ describe("uploadToServer", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
       if (String(url).endsWith("/finish")) return Response.json({ jobId: "j1" }, { status: 202 });
-      if (String(url).startsWith("/api/jobs/")) return new Response(null, { status: 503 });
+      if (String(url).startsWith("/api/jobs/")) return new Response(null, { status: 504 });
       return new Response(null, { status: 204 });
     }));
     const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
-    expect(err).toMatchObject({ kind: "gaveUp" });
+    expect(err).toMatchObject({ kind: "gaveUp", status: 504 });
     expect(calls.filter((c) => c.url === "/api/jobs/j1")).toHaveLength(10);
     expect(finishes()).toHaveLength(1);
     // Whether the hand-over still runs is not known: the panel refuses the DELETE while it does.
@@ -318,6 +319,7 @@ describe("uploadToServer", () => {
     const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
     expect(err).toBeInstanceOf(UploadError);
     expect(err.kind).toBe("gaveUp");
+    expect(err.status).toBe(503);
     expect(finishes()).toHaveLength(10);
     expect(deletes()).toHaveLength(1);
   });

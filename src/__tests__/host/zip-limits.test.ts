@@ -313,9 +313,10 @@ describe("the size of what a zip converts to", () => {
     const out = path.join(root, "past-limit.tar.gz");
 
     await expect(convertZipToTarGz(zip, out, undefined, undefined, () => 2048)).rejects.toMatchObject({
-      message: "The zip converts to more than 2 KiB",
-      code: "ZIP_TOO_LARGE",
-      limit: 2048,
+      // The limit is the room its directory asked for, not the upload limit: not named.
+      message: "The zip holds more than its directory says; it is refused",
+      code: "ZIP_SIZE_MISMATCH",
+      limit: undefined,
     });
     expect(await exists(out)).toBe(false);
   });
