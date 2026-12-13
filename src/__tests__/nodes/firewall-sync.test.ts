@@ -641,6 +641,45 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: why });
   });
 
+  it("puts the jump first again when it refuses a list, wherever ufw loaded the block; the refusal stays as it was", () => {
+    expect(sync().code).toBe(0);
+    const last = status();
+    // As when the early unit failed at boot: no jump.
+    writeFileSync(path.join(dir, "iptables.user"), OWNER);
+    writeFileSync(path.join(dir, "ip6tables.user"), "");
+    writePorts('[{"port":25565,');
+    forget();
+
+    const refused = sync();
+
+    expect(refused).toEqual({ code: 1, out: "", err: "ports.json is not JSON\n" });
+    expect(status()).toEqual({ ...last, error: "ports.json is not JSON" });
+    expect(dockerUser("iptables")).toBe(JUMP + OWNER);
+    expect(dockerUser("ip6tables")).toBe(JUMP);
+    // It applies nothing.
+    expect(stubFile("restore.log")).toBe("");
+    expect(stubFile("ufw.log")).not.toContain("reload");
+
+    // A jump that cannot be put changes nothing of the refusal.
+    writeFileSync(path.join(dir, "iptables.user"), "");
+    expect(sync([], { STUB_JUMP_FAIL: "1" })).toEqual({ code: 1, out: "", err: "ports.json is not JSON\n" });
+    expect(status().error).toBe("ports.json is not JSON");
+    expect(dockerUser("iptables")).toBe("");
+
+    // Its folder a link, refused before the list is read: the jump all the
+    // same; none where ufw loaded no block.
+    rmSync(path.join(dir, "ip6tables.chain"));
+    writeFileSync(path.join(dir, "ip6tables.user"), "");
+    const elsewhere = path.join(dir, "elsewhere");
+    renameSync(fwDir, elsewhere);
+    symlinkSync(elsewhere, fwDir);
+    const link = sync();
+    expect(link.code).toBe(1);
+    expect(link.err.trim()).toMatch(/\.aethera-firewall is a link$/);
+    expect(dockerUser("iptables")).toBe(JUMP);
+    expect(dockerUser("ip6tables")).toBe("");
+  });
+
   it("--jump, as at boot before Docker: makes DOCKER-USER where it is missing and puts the jump first where the block's chain is", () => {
     // No DOCKER-USER yet; ufw loaded no IPv6 block.
     rmSync(path.join(dir, "iptables.user"));

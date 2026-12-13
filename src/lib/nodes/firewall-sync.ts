@@ -38,7 +38,8 @@ export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 #
 # The runner writes the list, so nothing in it is trusted: no link is
 # followed, and anything but a short list of { port, proto } is refused. A
-# refusal changes no rule and says why in the status. No shell is run.
+# refusal changes no rule but the jump, which it puts back where it is
+# missing, and says why in the status. No shell is run.
 
 import argparse
 import contextlib
@@ -615,14 +616,22 @@ def write_status(dir_fd, status):
 
 def apply(data):
     """Applies the list. A refusal keeps on, ports and appliedAt as they were
-    last applied and puts the reason in the status."""
+    last applied and puts the reason in the status. It still puts the jump to
+    the block first, as an apply does, wherever ufw loaded the block: the
+    block in place stays in Docker's path, also when the early unit failed at
+    boot. What it says of the refusal stays the same."""
     ssh = ssh_ports()
-    dir_fd = open_folder(data)
+    try:
+        dir_fd = open_folder(data)
+    except Refused:
+        ensure_jump()
+        raise
     try:
         try:
             ports = read_ports(dir_fd)
             on = put_block(render_block(ports))
         except Refused as refused:
+            ensure_jump()
             try:
                 last = read_status(dir_fd)
             except Refused:
