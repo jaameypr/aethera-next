@@ -13,7 +13,10 @@ import { CHANGES, FILES, FIREWALL_CHANGES, IPV6, OUTSIDE, PENDING, firewallKit, 
 // server's end of a TCP connection to SSH's port.
 
 const WAITING = "Waiting for your confirmation: sudo aethera-firewall confirm, from a new SSH session.";
-const NEW_SESSION = "Run this from a NEW SSH session, opened after the firewall went on: that proves SSH still lets you in.";
+// A session reused through ssh's ControlMaster, or one in tmux, screen or mosh, is no new one.
+const NEW_SESSION =
+  "Run this from a NEW SSH session, opened after the firewall went on: that proves SSH still lets you in.\n" +
+  "Open it with ssh -o ControlMaster=no -o ControlPath=none ..., and not inside tmux, screen or mosh.";
 const FROM_HERE =
   "Run this from a NEW SSH session that comes from outside this machine: one from this machine itself proves nothing about the firewall.";
 const USAGE = "Usage: aethera-firewall status | confirm | off [--rollback [--restarted]]";

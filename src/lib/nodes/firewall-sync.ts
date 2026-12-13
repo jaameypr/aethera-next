@@ -30,6 +30,8 @@ export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 #   firewall-sync --data <dir>                              apply the list
 #   firewall-sync --data <dir> --remove [--reason <text>]   take the block out
 #   firewall-sync --data <dir> --show                       print the status
+#   firewall-sync --data <dir> --ports                      print the list as
+#                                                           last applied
 #   firewall-sync --data <dir> --jump                       put the jump first
 #   firewall-sync --data <dir> --check                      whether Docker's
 #                                                           traffic passes it
@@ -728,6 +730,17 @@ def show(data):
     print("Docker's published ports: " + ("NOT filtered: " + "; ".join(found) if found else "filtered"))
 
 
+def listed(data):
+    """Prints the list as last applied, a port/proto a line, for the installer."""
+    dir_fd = open_folder(data)
+    try:
+        status = read_status(dir_fd)
+    finally:
+        os.close(dir_fd)
+    for port, proto in status["ports"]:
+        print(str(port) + "/" + proto)
+
+
 @contextlib.contextmanager
 def locked():
     """The sync's lock in the firewall's state folder, held from reading the
@@ -749,6 +762,7 @@ def main(argv):
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--remove", action="store_true", help="take the block out; ufw is not reloaded")
     what.add_argument("--show", action="store_true", help="print the status")
+    what.add_argument("--ports", action="store_true", help="print the list as last applied, a port/proto a line")
     what.add_argument("--jump", action="store_true", help="put the jump to the block first in DOCKER-USER; nothing is applied")
     what.add_argument("--check", action="store_true", help="whether Docker's published ports pass through the block")
     parser.add_argument("--reason", help="with --remove: why, for the status")
@@ -761,6 +775,8 @@ def main(argv):
     try:
         if args.show:
             show(args.data)
+        elif args.ports:
+            listed(args.data)
         elif args.check:
             found = bypasses()
             if found:

@@ -855,6 +855,20 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(sync(["--show"]).out).toBe(`Open for Aethera's servers: none\nSSH: 22/tcp\nLast change: never\nError: ?[2Jgone next\n${FILTERED}`);
   });
 
+  it("--ports prints the list as last applied, a port/proto a line, and changes nothing", () => {
+    // Nothing applied yet.
+    expect(sync(["--ports"])).toEqual({ code: 1, out: "", err: "status.json is missing\n" });
+    expect(sync().code).toBe(0);
+    forget();
+    expect(sync(["--ports"])).toEqual({ code: 0, out: "25565/tcp\n19132/udp\n", err: "" });
+    // A refusal keeps the last list.
+    writePorts("[1]");
+    expect(sync().code).toBe(1);
+    forget();
+    expect(sync(["--ports"])).toEqual({ code: 0, out: "25565/tcp\n19132/udp\n", err: "" });
+    expect([stubFile("ufw.log"), stubFile("restore.log"), stubFile("iptables.log")]).toEqual(["", "", ""]);
+  });
+
   it("keeps the after-files' mode (0640)", () => {
     chmodSync(after(), 0o640);
     chmodSync(after6(), 0o640);

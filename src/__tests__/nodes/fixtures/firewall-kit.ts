@@ -88,9 +88,13 @@ const STUBS: Record<string, string[]> = {
     '    if [ -n "${STUB_FW_ERROR:-}" ]; then echo "template: :1:8: executing \\"\\" at <.FirewallBackend>: can\'t evaluate field FirewallBackend" >&2; exit 1; fi',
     '    printf "%s\\n" "${STUB_FW_BACKEND:-}" ;;',
     "  esac ;;",
-    '  ps) case "$*" in *--filter*) printf "%b" "${STUB_SERVERS:-}" ;; *) printf "%b" "${STUB_PS:-}" ;; esac ;;',
+    // ps -q and inspect of the ports: the running containers that publish
+    // ports, STUB_PUBLISHED's lines, each "/<name>|<aethera.type>|<container
+    // port/proto>@<host address>@<host port> ...".
+    '  ps) case "$*" in *--filter*) printf "%b" "${STUB_SERVERS:-}" ;; "ps -q") [ -z "${STUB_PUBLISHED:-}" ] || echo c0ffee ;; *) printf "%b" "${STUB_PS:-}" ;; esac ;;',
     '  volume) [ -n "${STUB_VOLUME:-}" ] ;;',
     '  inspect) case "$*" in',
+    '    *NetworkSettings.Ports*) printf "%b\\n" "${STUB_PUBLISHED:-}" ;;',
     '    *Config.Labels*) [ -n "${STUB_ROUTER+x}" ] && echo "found ${STUB_ROUTER}" ;;',
     '    *State.Running*) [ -n "${STUB_HELPER:-}" ] && echo true ;;',
     '    *Config.Image*) [ -n "${STUB_RUNNER:-}" ] && echo "${STUB_RUNNER_IMAGE:-ghcr.io/jaameypr/aethera-runner@sha256:0000}" ;;',
@@ -256,6 +260,12 @@ const STUBS: Record<string, string[]> = {
     "esac",
   ],
   wall: ['[ $# -gt 0 ] || cat >> "$STUB_DIR/calls.log"'],
+  // ss -Hltn: STUB_SS's lines, or else sshd on each of STUB_SSH_PORTS (22 when unset), IPv4 and IPv6.
+  ss: [
+    '[ "$*" = -Hltn ] || exit 1',
+    'if [ -n "${STUB_SS+x}" ]; then printf "%b\\n" "$STUB_SS"',
+    'else for port in ${STUB_SSH_PORTS-22}; do echo "LISTEN 0      128          0.0.0.0:$port      0.0.0.0:*"; echo "LISTEN 0      128             [::]:$port         [::]:*"; done; fi',
+  ],
   // A package's status: installed for those in STUB_DPKG_INSTALLED,
   // config-files for those in STUB_DPKG_CONFIG_FILES, unknown for the rest.
   "dpkg-query": [

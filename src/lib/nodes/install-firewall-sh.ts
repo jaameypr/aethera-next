@@ -425,13 +425,69 @@ firewall_wait_ports() {
   fw_tries=0
   until [ -f "$DATA_DIR/${FIREWALL_DIR}/${PORTS_FILE}" ]; do
     if [ "$fw_tries" -ge 30 ]; then
-      fw_why="The runner has not written its list of ports in 30 s: it is older than this installer. Update it (--update), then run --firewall again."
-      [ "$MODE" != install ] || fw_why="The runner runs, but the firewall was not turned on: $fw_why"
-      fail "$fw_why"
+      [ "$MODE" != install ] ||
+        fail "The runner runs, but the firewall was not turned on: the runner has not written its list of ports in 30 s. It is older than this installer: update it (--update), then run --firewall again."
+      fail "The runner has not written its list of ports in 30 s: it is older than this installer. Update it (--update), then run --firewall again."
     fi
     fw_tries=$((fw_tries + 1))
     sleep 1
   done
+}
+
+# What listens now that the firewall keeps shut, said before it goes on: TCP
+# ports this machine listens on beyond loopback, and ports that containers
+# other than Aethera's publish, that are neither SSH's nor on the list as the
+# sync applied it; on this machine, nor let in by an allow or limit rule of
+# the owner's in ufw. It changes nothing, and says what it can without ss or
+# Docker's answer.
+firewall_closing() {
+  fw_list=$("$LIB_DIR/firewall-sync" --data "$DATA_DIR" --ports 2>/dev/null | tr '\\n' ' ') || fw_list=
+  # Each port a container publishes beyond loopback: <port>/<proto> <name>
+  # <1 for Aethera's own, by its label>, by number.
+  fw_published=
+  fw_ids=$(docker ps -q 2>/dev/null) || fw_ids=
+  if [ -n "$fw_ids" ]; then
+    # $fw_ids unquoted: one id per word.
+    fw_published=$(docker inspect --format '{{.Name}}|{{index .Config.Labels "aethera.type"}}|{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{$p}}@{{.HostIp}}@{{.HostPort}} {{end}}{{end}}' $fw_ids 2>/dev/null |
+      awk -F'|' '{
+        name = $1
+        sub(/^\\//, "", name)
+        own = ($2 != "" && $2 != "<no value>") ? 1 : 0
+        n = split($3, binding, " ")
+        for (i = 1; i <= n; i++) {
+          split(binding[i], part, "@")
+          proto = part[1]
+          sub(/.*\\//, "", proto)
+          if (part[3] != "" && part[2] !~ /^(127\\.|::1$)/) print part[3] "/" proto, name, own
+        }
+      }' | awk '!seen[$0]++' | sort -n) || fw_published=
+  fi
+  fw_rules=$(LC_ALL=C LANGUAGE=C ufw show added 2>/dev/null) || fw_rules=
+  fw_host=
+  if command -v ss >/dev/null 2>&1; then
+    for fw_port in $(ss -Hltn 2>/dev/null | awk '{
+        at = $4
+        port = at
+        sub(/.*:/, "", port)
+        sub(/:[^:]*$/, "", at)
+        if (at !~ /^(127\\.|\\[::1\\]$|\\[::ffff:127\\.)/ && at !~ /%lo$/) print port
+      }' | sort -un); do
+      case " $SSH_PORTS $fw_list " in
+        *" $fw_port "* | *" $fw_port/tcp "*) continue ;;
+      esac
+      # A published port is said with its container.
+      if printf '%s\\n' "$fw_published" | grep -q "^$fw_port/tcp "; then continue; fi
+      [ -z "$(fw_owner_rule "$fw_port" "$fw_rules")" ] || continue
+      fw_host=\${fw_host:+$fw_host, }$fw_port/tcp
+    done
+  fi
+  fw_others=$(printf '%s\\n' "$fw_published" | awk -v list=" $fw_list " '
+    NF == 3 && $3 == 0 && index(list, " " $1 " ") == 0 { out = out (out == "" ? "" : ", ") $1 " (" $2 ")" }
+    END { print out }') || fw_others=
+  [ -n "$fw_host$fw_others" ] || return 0
+  say "These listen now, but are neither SSH nor a port of Aethera's servers: the firewall keeps them shut."
+  [ -z "$fw_host" ] || say "  on this machine: $fw_host"
+  [ -z "$fw_others" ] || say "  published by containers other than Aethera's: $fw_others"
 }
 
 # Turns the firewall on, once every check has passed. SSH is allowed and the
@@ -584,6 +640,8 @@ AETHERA_FIREWALL_UNIT
   done
 
   "$LIB_DIR/firewall-sync" --data "$DATA_DIR" || firewall_undo "$fw_failed"
+  # Information alone: nothing in it stops the firewall going on.
+  firewall_closing || true
 
   # The rollback, armed before ufw denies anything new: unless confirmed from
   # a new SSH session, it turns the firewall off again after 2 minutes. Until

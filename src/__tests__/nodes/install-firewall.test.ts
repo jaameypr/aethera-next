@@ -320,6 +320,8 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
 
   const WAITED =
     "The runner has not written its list of ports in 30 s: it is older than this installer. Update it (--update), then run --firewall again.";
+  const WAITED_INSTALL =
+    "The runner runs, but the firewall was not turned on: the runner has not written its list of ports in 30 s. It is older than this installer: update it (--update), then run --firewall again.";
 
   it("waits 30 s for ports.json, then refuses with the update text and changes nothing", () => {
     ready({ ports: false });
@@ -338,7 +340,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     const install = run([...good(), "--firewall"]);
     expect(install.status).not.toBe(0);
     expect(install.out).toContain("The runner runs. The panel shows this node as online");
-    expect(install.out).toContain(`[aethera] The runner runs, but the firewall was not turned on: ${WAITED}\n`);
+    expect(install.out).toContain(`[aethera] ${WAITED_INSTALL}\n`);
     expect(install.calls).toMatch(/^docker run -d /m);
     expect(install.calls).not.toMatch(FIREWALL_CHANGES);
     expect(files()).toEqual(before);
@@ -504,6 +506,53 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
         "[aethera] Without it, the firewall is turned off again.",
       ]);
     }
+  });
+
+  it("says, before it goes on, what listens now that it keeps shut: this machine's TCP ports and other containers' published ports", () => {
+    ready();
+    // The owner lets 8443 in already.
+    ufwStub({ rules: "ufw allow 8443/tcp\n" });
+    const SHUT = "[aethera] These listen now, but are neither SSH nor a port of Aethera's servers: the firewall keeps them shut.";
+    const listening = [
+      "LISTEN 0      128          0.0.0.0:22        0.0.0.0:*",
+      "LISTEN 0      128             [::]:22           [::]:*",
+      "LISTEN 0      511          0.0.0.0:80        0.0.0.0:*",
+      "LISTEN 0      511             [::]:80           [::]:*",
+      "LISTEN 0      511             [::]:443          [::]:*",
+      // Loopback alone: nothing from outside reaches them anyway.
+      "LISTEN 0      4096   127.0.0.53%lo:53        0.0.0.0:*",
+      "LISTEN 0      128        127.0.0.1:5432      0.0.0.0:*",
+      "LISTEN 0      128            [::1]:6379         [::]:*",
+      // docker-proxy, for published ports: said with their container.
+      "LISTEN 0      4096         0.0.0.0:25565     0.0.0.0:*",
+      "LISTEN 0      4096         0.0.0.0:8081      0.0.0.0:*",
+      "LISTEN 0      4096               *:8443            *:*",
+    ].join("\n");
+    const published = [
+      "/aethera-mc-1|minecraft|25565/tcp@0.0.0.0@25565 25565/tcp@::@25565",
+      "/aethera-router|router|25565/tcp@@25565",
+      "/web||80/tcp@0.0.0.0@8081 80/tcp@::@8081",
+      "/dns|<no value>|53/udp@0.0.0.0@5353",
+      // On loopback alone, or on a port of the list.
+      "/db||5432/tcp@127.0.0.1@5432",
+      "/mirror||25565/tcp@0.0.0.0@25565",
+    ].join("\n");
+    const { status, out, stdout, calls } = run(["--firewall"], { ...node(), STUB_SS: listening, STUB_PUBLISHED: published });
+    expect(status, out).toBe(0);
+    expect(stdout).toContain(
+      `${SHUT}\n[aethera]   on this machine: 80/tcp, 443/tcp\n[aethera]   published by containers other than Aethera's: 5353/udp (dns), 8081/tcp (web)\n`,
+    );
+    // Before anything is denied.
+    inOrder(calls, ["docker ps -q", "ss -Hltn", "systemd-run", "ufw default deny incoming"]);
+
+    // Nothing else listens: nothing to say.
+    const quiet = run(["--firewall"], node());
+    expect(quiet.status, quiet.out).toBe(0);
+    expect(quiet.stdout).not.toContain("These listen now");
+    // Without ss, or Docker's answer, it says what it can.
+    const without = run(["--firewall"], { ...node(), STUB_PUBLISHED: published }, { without: ["ss"] });
+    expect(without.status, without.out).toBe(0);
+    expect(without.stdout).toContain(`${SHUT}\n[aethera]   published by containers other than Aethera's: 5353/udp (dns), 8081/tcp (web)\n[aethera] `);
   });
 
   it("keeps an active ufw's rules, says that incoming is now denied, and reloads instead of enabling", () => {
