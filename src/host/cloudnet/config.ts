@@ -109,9 +109,9 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
 /**
  * The text of a file that is a plain file (never a link: the last part is
  * opened without following one), of at most `max` bytes, with its owner
- * and mode for the caller to check.
+ * and mode for the caller to check. The root helper reads its port book so.
  */
-async function readSmall(file: string, max: number): Promise<{ text: string; uid: number; mode: number }> {
+export async function readSmall(file: string, max: number): Promise<{ text: string; uid: number; mode: number }> {
   const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
   let handle;
   try {
