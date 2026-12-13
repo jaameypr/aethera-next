@@ -55,6 +55,10 @@ describe("the users the service hands out", () => {
     expect(one?.username).toBe("alice");
     expect(hashIn(one)).toBe(false);
 
+    const found = await service.getByUsernameOrEmail("ALICE@example.com");
+    expect(found?.username).toBe("alice");
+    expect(hashIn(found)).toBe(false);
+
     const updated = await service.updateUser(id, { enabled: false });
     expect(updated?.enabled).toBe(false);
     expect(hashIn(updated)).toBe(false);
