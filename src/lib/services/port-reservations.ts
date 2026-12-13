@@ -135,25 +135,84 @@ type Stored = Keyed & { _id: mongoose.Types.ObjectId; portKeys?: string[]; move?
 const KEYED_FIELDS = "host port rconPort route move portKeys";
 
 /**
+ * How long a step that failed waits before it is tried again: the build of
+ * the unique index of the keys, and the keys of a server whose move is over.
+ */
+export const portRetry = { ms: 30_000 };
+
+interface Retries {
+  /** Servers whose keys are to be worked out again. */
+  rekeys: Set<string>;
+  /** Whether this process built the unique index of the keys. */
+  indexBuilt: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** The run of assignPortKeys under way: one at a time. */
+  assigning: Promise<AssignedKeys> | null;
+}
+
+// On globalThis: Next.js may load this module more than once in one process.
+const retries: Retries = ((globalThis as { __aetheraPortRetries?: Retries }).__aetheraPortRetries ??= {
+  rekeys: new Set(),
+  indexBuilt: false,
+  timer: null,
+  assigning: null,
+});
+
+const retrySeconds = () => Math.max(1, Math.round(portRetry.ms / 1000));
+
+/** Tries again what failed, after portRetry.ms; one timer for all of it. */
+function retryLater(): void {
+  if (retries.timer) return;
+  retries.timer = setTimeout(() => {
+    retries.timer = null;
+    void retryNow();
+  }, portRetry.ms);
+  retries.timer.unref?.();
+}
+
+async function retryNow(): Promise<void> {
+  // The index first: the run that builds it removes the keys in its way.
+  if (!retries.indexBuilt) {
+    try {
+      await assignPortKeys();
+    } catch (err) {
+      console.error(`[ports] Setting the servers' port keys failed; tried again in ${retrySeconds()}s:`, err);
+      retryLater();
+    }
+  }
+  const ids = [...retries.rekeys];
+  retries.rekeys.clear();
+  for (const id of ids) await rekeyServer(id);
+}
+
+/**
  * Sets a server's keys to what its record holds ports by now: after its
  * move's mark went (and the keys it held on both hosts with it). Nothing
  * while a mark is on: the keys only grow then. A key another server holds
  * (two servers that shared a port from before keys existed) is left out and
- * said in the log. Never fails: it is tried again when the panel starts.
+ * said in the log.
+ *
+ * Never fails. When it cannot set the keys (the database away for a moment,
+ * the record changing all the time), it is tried again after portRetry.ms,
+ * until it can: until then the server holds a port it left, never lacks one
+ * it has. A panel that stops before that does it at its next start.
  */
 export async function rekeyServer(serverId: string | mongoose.Types.ObjectId): Promise<void> {
+  const id = String(serverId);
   try {
     await connectDB();
     for (let attempt = 0; attempt < 3; attempt++) {
-      const server = await ServerModel.findById(serverId).select(KEYED_FIELDS).lean<Stored>();
+      const server = await ServerModel.findById(id).select(KEYED_FIELDS).lean<Stored>();
       if (!server || server.move) return;
       const result = await writeKeys(server, portKeysOf(server));
       if (result !== "changed") return;
     }
-    console.warn(`[ports] The ports of server ${String(serverId)} kept changing; they are set when the panel starts`);
+    console.warn(`[ports] The ports of server ${id} kept changing; they are set again in ${retrySeconds()}s`);
   } catch (err) {
-    console.error(`[ports] The ports of server ${String(serverId)} could not be set:`, err);
+    console.error(`[ports] The ports of server ${id} could not be set; tried again in ${retrySeconds()}s:`, err);
   }
+  retries.rekeys.add(id);
+  retryLater();
 }
 
 /**
@@ -193,35 +252,85 @@ function sameKeys(a: readonly string[] | undefined, b: readonly string[]): boole
   return have.length === b.length && b.every((key) => have.includes(key));
 }
 
+/** The unique index of the keys, as the server model declares it. */
+function portIndex(): [Record<string, unknown>, Record<string, unknown>] {
+  const declared = ServerModel.schema.indexes() as [Record<string, unknown>, Record<string, unknown>][];
+  const found = declared.find(([fields]) => Object.keys(fields).join() === "portKeys");
+  if (!found) throw new Error("The server model declares no index of port keys");
+  return found;
+}
+
+/**
+ * Builds the unique index of the keys. Without it the database refuses no
+ * port given twice: within one process the lock of a host still keeps two
+ * writes apart, between two processes nothing does. A build that fails is
+ * said as an error, and tried again (with the keys in its way removed first)
+ * after portRetry.ms, until it holds.
+ */
+async function buildPortIndex(): Promise<boolean> {
+  try {
+    const [fields, options] = portIndex();
+    await ServerModel.collection.createIndex(fields as never, options as never);
+    retries.indexBuilt = true;
+    return true;
+  } catch (err) {
+    retries.indexBuilt = false;
+    console.error(
+      "[ports] The unique index of port keys could not be built: until it is, the database does not refuse " +
+        `a port given to two servers by two panel processes. Tried again in ${retrySeconds()}s:`,
+      err,
+    );
+    retryLater();
+    return false;
+  }
+}
+
+export interface AssignedKeys {
+  assigned: number;
+  shared: string[];
+  /** Whether the unique index of the keys holds after the run. */
+  indexed: boolean;
+}
+
 /**
  * Gives each stored server the keys of the ports it publishes. Run when the
  * panel starts: it brings servers stored before keys existed under the
  * index, and puts right keys a process that stopped between two writes left.
+ * Run again while the index could not be built, until it is.
  *
- * A key is never taken from the server that holds it. A port that two
- * servers without its key both publish on a host (they shared it from before
- * the check) is reserved by neither: both are said in the log, nothing is
- * changed, and the first of them to be the only one gets it at a later start.
- * A server that moves keeps the keys it has, and gets those it lacks.
+ * A key is never taken from the server that holds it. A key two servers hold
+ * (written while the index was missing) stays with one of them: one that
+ * moves, else the last read. A port that two servers without its key both
+ * publish on a host (they shared it from before the check) is reserved by
+ * neither: both are said in the log, nothing is changed, and the first of
+ * them to be the only one gets it at a later run. A server that moves keeps
+ * the keys it has, and gets those it lacks.
+ *
+ * Order: the keys that go are removed first, then the index is built (no key
+ * held twice is in its way any more), then the keys that are missing are
+ * added, under the index.
  */
-export async function assignPortKeys(): Promise<{ assigned: number; shared: string[] }> {
+export function assignPortKeys(): Promise<AssignedKeys> {
+  return (retries.assigning ??= assignNow().finally(() => {
+    retries.assigning = null;
+  }));
+}
+
+async function assignNow(): Promise<AssignedKeys> {
   await connectDB();
-  try {
-    await ServerModel.createIndexes();
-  } catch (err) {
-    console.error("[ports] The index of port keys could not be built:", err);
-  }
 
   const servers = await ServerModel.find({}).select(KEYED_FIELDS).lean<Stored[]>();
   const wantedOf = (server: Stored) =>
     server.move ? [...new Set([...(server.portKeys ?? []), ...portKeysOf(server)])] : portKeysOf(server);
 
-  // Which servers want a key, and which holds it now.
+  // Which servers want a key, and which holds it now (of two, one that moves).
   const wanting = new Map<string, Stored[]>();
   const holder = new Map<string, Stored>();
   for (const server of servers) {
     for (const key of wantedOf(server)) wanting.set(key, [...(wanting.get(key) ?? []), server]);
-    for (const key of server.portKeys ?? []) holder.set(key, server);
+    for (const key of server.portKeys ?? []) {
+      if (!holder.get(key)?.move || server.move) holder.set(key, server);
+    }
   }
   const shared: string[] = [];
   for (const [key, list] of wanting) {
@@ -249,17 +358,24 @@ export async function assignPortKeys(): Promise<{ assigned: number; shared: stri
     );
   }
 
-  // First every key that goes, so none is in the way of one that is added.
+  // First every key that goes, so none is in the way of the index or of one
+  // that is added. Pinned to the record as read: one changed meanwhile keeps
+  // the keys of that change.
   for (const server of servers) {
     const keys = want.get(String(server._id))!;
     const gone = (server.portKeys ?? []).filter((key) => !keys.includes(key));
     if (gone.length === 0) continue;
     try {
-      await ServerModel.updateOne({ _id: server._id, move: null }, { $pull: { portKeys: { $in: gone } } });
+      await ServerModel.updateOne(
+        { _id: server._id, move: null, ...keyedAs(server) },
+        { $pull: { portKeys: { $in: gone } } },
+      );
     } catch (err) {
       console.error(`[ports] The ports of server ${String(server._id)} could not be set:`, err);
     }
   }
+
+  const indexed = await buildPortIndex();
 
   let assigned = 0;
   for (const server of servers) {
@@ -285,5 +401,5 @@ export async function assignPortKeys(): Promise<{ assigned: number; shared: stri
       }
     }
   }
-  return { assigned, shared };
+  return { assigned, shared, indexed };
 }

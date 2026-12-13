@@ -105,14 +105,18 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await ServerModel.deleteMany({});
+  // A test may have taken the index away.
+  await ServerModel.createIndexes();
   await rm(run, { recursive: true, force: true });
   await mkdir(run, { recursive: true });
   lock.off = false;
   host.check = async () => true;
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
+  const loaded = await reservations().catch(() => null);
+  if (loaded?.portRetry) loaded.portRetry.ms = 30_000;
 });
 
 function deferred() {
@@ -179,6 +183,9 @@ async function stored(fields: Record<string, unknown> = {}): Promise<string> {
   });
   return insertedId.toString();
 }
+
+const hasPortIndex = async () =>
+  (await ServerModel.collection.indexes()).some((index) => index.key.portKeys === 1 && index.unique === true);
 
 const keysOf = async (id: unknown) => [...((await ServerModel.findById(id).lean())?.portKeys ?? [])].sort();
 const inUse = { statusCode: 409, code: "PORT_IN_USE" };
@@ -482,5 +489,73 @@ describe("the keys of a server whose move is over", () => {
     await (await reservations()).rekeyServer(id);
 
     expect(await keysOf(id)).toEqual(["node-0:25600/tcp", "node-1:25600/tcp", "node-2:25600/tcp"]);
+  });
+});
+
+describe("the unique index of the keys", () => {
+  it("is built at the start once the keys two servers hold are taken off one, and refuses then what two processes ask at once", async () => {
+    // Written while the index was missing (a build that failed, a dump restored without it).
+    await ServerModel.collection.dropIndex("portKeys_1");
+    const first = await stored({ port: 25600, portKeys: ["local:25600/tcp"] });
+    const second = await stored({ port: 25600, portKeys: ["local:25600/tcp"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await (await reservations()).assignPortKeys();
+
+    expect(result.indexed).toBe(true);
+    expect(await hasPortIndex()).toBe(true);
+    expect(error).not.toHaveBeenCalled();
+    // One of the two keeps the key.
+    expect([...(await keysOf(first)), ...(await keysOf(second))]).toEqual(["local:25600/tcp"]);
+
+    // Two panel processes that want one port at once: the database refuses one.
+    lock.off = true;
+    const held = holdFirstHostCheck();
+    const a = create({ identifier: "first", port: 25700 });
+    await held.waiting();
+    await create({ identifier: "second", port: 25700 });
+    held.release();
+    await expect(a).rejects.toMatchObject(inUse);
+    expect(await ServerModel.countDocuments({ port: 25700 })).toBe(1);
+  });
+
+  it("is tried again until it holds when it cannot be built, said as an error each time", async () => {
+    await ServerModel.collection.dropIndex("portKeys_1");
+    const loaded = await reservations();
+    loaded.portRetry.ms = 20;
+    const build = vi
+      .spyOn(ServerModel.collection, "createIndex")
+      .mockRejectedValueOnce(new Error("not now"))
+      .mockRejectedValueOnce(new Error("not now"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await loaded.assignPortKeys();
+
+    expect(result.indexed).toBe(false);
+    await until(hasPortIndex);
+    const said = error.mock.calls.filter((call) => /unique index of port keys could not be built/.test(String(call[0])));
+    expect(said).toHaveLength(2);
+    expect(build).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("the keys of a server whose move is over, when they cannot be set at once", () => {
+  it("are set again a while later: until then the server holds a port it left, never lacks one", async () => {
+    const id = await stored({ port: 25600, host: "node-1", portKeys: ["node-0:25600/tcp", "node-1:25600/tcp"] });
+    const loaded = await reservations();
+    loaded.portRetry.ms = 20;
+    vi.spyOn(ServerModel, "findById").mockImplementationOnce(() => {
+      throw new Error("the database is away for a moment");
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await loaded.rekeyServer(id);
+
+    expect(error).toHaveBeenCalled();
+    expect(await keysOf(id)).toEqual(["node-0:25600/tcp", "node-1:25600/tcp"]);
+    // Tried again without a restart: the port it left on node-0 is free again.
+    await until(async () => (await keysOf(id)).join() === "node-1:25600/tcp");
+    await expect(stored({ host: "node-0", port: 25600, portKeys: ["node-0:25600/tcp"] })).resolves.toBeTruthy();
   });
 });
