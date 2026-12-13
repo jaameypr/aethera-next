@@ -1,20 +1,26 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
+import path from "node:path";
 import { FIREWALL_DIR, PORTS_FILE, STATUS_FILE } from "@/host/rules/firewall";
-import { CA_FILE, NODE1, PANEL_PORT, exec, execAsync, machine, removeMachine, up, type Harness, type Run } from "./harness/harness";
+import type { ContainerSpec, Host, ServerRef } from "@/host/types";
+import { CA_FILE, NODE1, PANEL_PORT, docker, exec, execAsync, machine, removeMachine, up, type Harness, type Run } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
 
 // Aethera's firewall on Debian 12 and Ubuntu 24.04 stand-ins that boot
 // systemd, with Docker on them: turned on by hand on an installed node,
 // confirmed only from a new SSH session, scanned from node1, following the
 // list of ports, off again, rolled back, on and off over an owner's ufw that
-// was on before, and removed with the runner. The list of ports is the
-// test's own: the runner of this branch writes none. Opt in: it takes
-// minutes, downloads Docker, and needs at least 2 GB of free memory (one
-// machine at a time, each removed after its cases).
+// was on before, and removed with the runner. In those cases the list of
+// ports is the test's own, with the runner stopped. Then a node installed
+// with --firewall in one command, whose runner writes the list: a routed
+// stand-in server with RCON and a UDP port published, the router on 25565,
+// and a scan that finds only SSH, 25565 and the server's UDP port; the node
+// page's view of it; and --uninstall. Opt in: it takes minutes, downloads
+// Docker, the router and node's image, and needs at least 2 GB of free
+// memory (one machine at a time, each removed after its cases).
 //
-//   npx tsx src/__tests__/nodes/harness/cli.ts image
+//   npx tsx src/__tests__/nodes/harness/cli.ts image   (the runner from this checkout)
 //   NODES_TEST_FIREWALL=1 npx vitest run src/__tests__/nodes/firewall.docker.test.ts
 //   npx tsx src/__tests__/nodes/harness/cli.ts down
 
@@ -33,12 +39,32 @@ const RESTARTED_REASON = "The machine restarted before the firewall was confirme
 const JUMP = "-A DOCKER-USER -j aethera-forward";
 /** A rule of the owner's, put in DOCKER-USER after --firewall. */
 const OWNERS = "-A DOCKER-USER -s 203.0.113.0/24 -j DROP";
+const STAND_IN_DIR = path.resolve(__dirname, "../host/fixtures/stand-in-server");
+/** The players' domain of the node the runner writes the list on, and its server. */
+const DOMAIN = "fw.test";
+const alpha: ServerRef = { id: new mongoose.Types.ObjectId().toString(), projectKey: "p1", identifier: "alpha" };
+/** The server's RCON, published: never on the list. Its UDP port, published: on it. */
+const RCON = { container: 25575, host: 25575 };
+const UDP = { container: 19132, host: 19132, protocol: "udp" as const };
+
+/** alpha as a stand-in reached by name, publishing the ports given. */
+const standIn = (ports: ContainerSpec["ports"]): ContainerSpec => ({
+  preset: "minecraft",
+  image: "nodes-test-mc",
+  tag: "stable",
+  env: { SERVER_PORT: "25565", RCON_PORT: "25575", STAND_IN_NAME: "alpha" },
+  ports,
+  restartPolicy: "unless-stopped",
+  routing: { proxy: "none" },
+});
 
 let harness: Harness;
 let mongo: MongoMemoryServer;
 let panel: TestPanel;
 let nodes: typeof import("@/lib/nodes/node.service");
 let setup: typeof import("@/lib/nodes/setup");
+let hosts: typeof import("@/lib/hosts");
+let firewall: typeof import("@/lib/nodes/firewall.service");
 const admin = new mongoose.Types.ObjectId().toString();
 
 const quote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
@@ -50,10 +76,10 @@ function ok(run: Run, what: string): string {
 }
 
 /** Whether check() holds within ms, asked again and again. */
-async function within(ms: number, check: () => boolean): Promise<boolean> {
+async function within(ms: number, check: () => boolean | Promise<boolean>): Promise<boolean> {
   const end = Date.now() + ms;
   for (;;) {
-    if (check()) return true;
+    if (await check()) return true;
     if (Date.now() > end) return false;
     await sleep(500);
   }
@@ -69,9 +95,20 @@ function portList(spec: string): number[] {
   });
 }
 
+const nmap = (kind: "-sT" | "-sU", ip: string, ports: string) => `nmap -Pn -n -T4 --max-retries 1 ${kind} -p${ports} ${ip} -oG -`;
+
 /** nmap's state of each port asked about; one it does not list is in its "Ignored State". */
 function scan(kind: "-sT" | "-sU", ip: string, ports: string): Map<number, string> {
-  const out = ok(exec(NODE1.name, `nmap -Pn -n -T4 --max-retries 1 ${kind} -p${ports} ${ip} -oG -`, { timeoutMs: 900_000 }), "nmap");
+  return portStates(ok(exec(NODE1.name, nmap(kind, ip, ports), { timeoutMs: 900_000 }), "nmap"), ports);
+}
+
+/** scan() without blocking: while a runner talks to the test panel, which answers from this process. */
+async function scanAsync(kind: "-sT" | "-sU", ip: string, ports: string): Promise<Map<number, string>> {
+  return portStates(ok(await execAsync(NODE1.name, nmap(kind, ip, ports), { timeoutMs: 900_000 }), "nmap"), ports);
+}
+
+/** The state of each port in nmap's grepable output. */
+function portStates(out: string, ports: string): Map<number, string> {
   const states = new Map<number, string>();
   for (const [, port, state] of out.matchAll(/(\d+)\/([a-z|]+)\/(?:tcp|udp)\//g)) states.set(Number(port), state);
   const ignored = /Ignored State: ([a-z|]+) \(\d+\)/.exec(out)?.[1];
@@ -85,6 +122,8 @@ function scan(kind: "-sT" | "-sU", ip: string, ports: string): Map<number, strin
 
 const tcpScan = (ip: string, ports = "-") => scan("-sT", ip, ports);
 const udpScan = (ip: string, ports: string) => scan("-sU", ip, ports);
+const tcpScanAsync = (ip: string, ports = "-") => scanAsync("-sT", ip, ports);
+const udpScanAsync = (ip: string, ports: string) => scanAsync("-sU", ip, ports);
 const opened = (states: Map<number, string>) =>
   [...states].filter(([, state]) => state === "open").map(([port]) => port).sort((a, b) => a - b);
 
@@ -221,6 +260,8 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
     await (await import("@/lib/db/connection")).connectDB();
     nodes = await import("@/lib/nodes/node.service");
     setup = await import("@/lib/nodes/setup");
+    hosts = await import("@/lib/hosts");
+    firewall = await import("@/lib/nodes/firewall.service");
     panel = new TestPanel({ host: harness.listenHost, port: PANEL_PORT, cert: harness.cert, key: harness.key, routes: await runnerRoutes() });
     await panel.start();
     ok(exec(NODE1.name, "apk add --no-cache nmap openssh-client >/dev/null", { timeoutMs: 300_000 }), "apk add nmap openssh-client");
@@ -231,6 +272,7 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
   afterAll(async () => {
     await panel?.stop();
     (await import("@/lib/nodes/presence")).forgetAll();
+    (await import("@/lib/nodes/outbox")).dropAll();
     await mongoose.disconnect();
     await mongo?.stop();
   }, 120_000);
@@ -520,5 +562,125 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       // The machine is left as a fresh one with Docker: without the test's listeners.
       ok(exec(m.name, "docker rm -f -v fw-tcp fw-udp fw-host"), "remove the listeners");
     }, 900_000);
+
+    // ── A node installed with --firewall, whose runner writes the list ───────
+
+    /** The node of the cases below, and its server's container. */
+    let nodeId = "";
+    let alphaId = "";
+    /** firewallState() before the install with --firewall. */
+    let beforeNode = "";
+    const host = (): Host => hosts.hostFor({ host: nodeId });
+
+    it("installs a node with --firewall in one command, confirmed from a new SSH session", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      // The owner's ufw stays on, with SSH: the rule for 9000 above would show
+      // a port that nothing listens on as closed.
+      ok(exec(m.name, "ufw --force delete allow 9000/tcp"), "the owner's rule for 9000 out");
+      expect(exec(m.name, "LC_ALL=C ufw show added").out).not.toContain("9000");
+      // The stand-in server's image, built on the machine.
+      exec(m.name, "rm -rf /root/stand-in");
+      const copied = docker(["cp", STAND_IN_DIR, `${m.name}:/root/stand-in`]);
+      expect(copied.status, copied.out).toBe(0);
+      const built = exec(m.name, "docker build -q -t nodes-test-mc:stable /root/stand-in >/dev/null && echo built", { timeoutMs: 600_000 });
+      expect(built.out, built.out).toContain("built");
+      beforeNode = firewallState(m.name);
+
+      const added = await nodes.addNode(`${m.name.replace("nodes-test-", "")}-node`, admin);
+      nodeId = added.nodeId;
+      const install = await execAsync(
+        m.name,
+        setup.installCommand(harness.panelUrl, added.token) + " --firewall --allowed-images nodes-test-mc --ca-cert " + CA_FILE,
+        { timeoutMs: 900_000 },
+      );
+      expect(install.out).toMatch(/The runner runs/);
+      expect(install.out).toContain("The firewall is on.");
+      expect(install.status, install.out).toBe(0);
+      expect(exec(m.name, "test -f /var/lib/aethera/firewall/pending").status).toBe(0);
+
+      const confirm = overSsh(m.ip, "aethera-firewall confirm");
+      expect(confirm.out).toContain("Confirmed: the firewall stays on.");
+      expect(confirm.status).toBe(0);
+      expect(await within(90_000, async () => (await nodes.nodeState(nodeId))?.online === true), "the node online").toBe(true);
+      // The runner wrote the list: nothing of Aethera's publishes a port yet.
+      expect(JSON.parse(ok(exec(m.name, `cat ${SHARED}/${PORTS_FILE}`), "ports.json"))).toEqual([]);
+      expect(opened(await tcpScanAsync(m.ip, "22,25565,25575"))).toEqual([22]);
+    }, 1_200_000);
+
+    it("shows a scan only SSH, 25565 and the server's UDP port; RCON stays shut", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      // The domain and the router first (pulled from Docker Hub): the host deploys
+      // a routed server only then. Its route waits for it, and is live once
+      // applied again after the deploy, as routing-node1.docker.test.ts does.
+      const wish = { domain: DOMAIN, routes: [{ name: "alpha", server: alpha }] };
+      const waiting = await host().routing.apply(wish);
+      expect(waiting).toMatchObject({ router: "running", routes: [{ name: "alpha", live: false, reason: "no-container" }] });
+      alphaId = (await host().containers.deploy(alpha, standIn([RCON, UDP]))).containerId;
+      expect(await host().routing.apply(wish)).toMatchObject({ router: "running", routes: [{ name: "alpha", live: true }] });
+      const list = [{ port: 25565, proto: "tcp" }, { port: 19132, proto: "udp" }];
+      expect(
+        await within(15_000, () => exec(m.name, `cat ${SHARED}/${PORTS_FILE}`).out === JSON.stringify(list)),
+        "the runner's list",
+      ).toBe(true);
+      // Applied by the sync before the scan: a ufw reload in the middle of it
+      // looks like lost packets to nmap, which then slows down past its limit.
+      const applied = () => {
+        const status = exec(m.name, `cat ${SHARED}/${STATUS_FILE}`);
+        return status.status === 0 && JSON.stringify((JSON.parse(status.out) as { ports: unknown }).ports) === JSON.stringify(list);
+      };
+      expect(await within(30_000, applied), "the sync applied the list").toBe(true);
+      expect(await within(30_000, async () => (await tcpScanAsync(m.ip, "25565")).get(25565) === "open"), "25565 open").toBe(true);
+
+      const tcp = await tcpScanAsync(m.ip);
+      expect(opened(tcp)).toEqual([22, 25565]);
+      // Published, but RCON: the firewall drops it before the container could say no.
+      expect([...tcp.values()]).not.toContain("closed");
+      expect(tcp.get(25575)).toBe("filtered");
+      const udp = await udpScanAsync(m.ip, "19132,19133");
+      // Nothing listens there in the stand-in: "closed" is its answer, so it got there.
+      expect(["open", "closed"]).toContain(udp.get(19132));
+      expect(udp.get(19133)).toBe("open|filtered");
+    }, 1_200_000);
+
+    it("shows the firewall in the node page's view: on, ports [25565/tcp, 19132/udp], sshPorts [22]", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      expect(await firewall.firewallView(nodeId)).toEqual({
+        state: {
+          on: true,
+          ports: [
+            { port: 25565, proto: "tcp" },
+            { port: 19132, proto: "udp" },
+          ],
+          sshPorts: [22],
+          appliedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/),
+          error: null,
+        },
+      });
+    }, 120_000);
+
+    it("shuts the UDP port within 15 s when the server loses its exception", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      await host().containers.remove(alphaId, { mode: "force" });
+      alphaId = (await host().containers.deploy(alpha, standIn([RCON]))).containerId;
+      expect(await within(15_000, async () => (await udpScanAsync(m.ip, "19132")).get(19132) === "open|filtered"), "19132 shut").toBe(true);
+      expect(JSON.parse(ok(exec(m.name, `cat ${SHARED}/${PORTS_FILE}`), "ports.json"))).toEqual([{ port: 25565, proto: "tcp" }]);
+      expect((await firewall.firewallView(nodeId)).state).toMatchObject({ on: true, ports: [{ port: 25565, proto: "tcp" }], error: null });
+      expect(opened(await tcpScanAsync(m.ip, "22,25565,25575"))).toEqual([22, 25565]);
+    }, 300_000);
+
+    it("--uninstall removes everything", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      const removed = await nodes.removeNode(nodeId, admin, { leaveData: false });
+      const gone = await execAsync(m.name, `${removed.uninstall} --yes`, { timeoutMs: 300_000 });
+      expect(gone.out).toContain("Aethera's firewall is off. The machine's firewall is as it was before.");
+      expect(gone.out).toContain("The runner and its key are removed from this machine.");
+      expect(gone.status, gone.out).toBe(0);
+      // No runner, router or server, no routing network, no runner's key.
+      expect(exec(m.name, "docker ps -aq").out.trim()).toBe("");
+      expect(exec(m.name, "docker network ls -q --filter label=aethera.type=route-net; docker network ls -q --filter label=aethera.type=router-net").out.trim()).toBe("");
+      expect(exec(m.name, "docker volume ls -q --filter name=^aethera-runner$").out.trim()).toBe("");
+      expect(exec(m.name, `test -e ${SHARED}`).status).not.toBe(0);
+      expect(firewallState(m.name)).toBe(beforeNode);
+    }, 600_000);
   });
 });
