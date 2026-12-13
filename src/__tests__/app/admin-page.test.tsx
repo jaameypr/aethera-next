@@ -40,6 +40,7 @@ vi.mock("@/components/layout/page-header", () => ({ PageHeader: () => null }));
 vi.mock("@/components/admin/admin-dashboard", () => ({ AdminDashboardClient: () => null }));
 
 import AdminDashboardPage from "@/app/(app)/admin/page";
+import AdminLayout from "@/app/(app)/admin/layout";
 import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 
 /** Every element of a tree (props and children) of the given component. */
@@ -115,5 +116,36 @@ describe("Admin → System", () => {
     const props = await dashboardProps();
 
     expect(props).toMatchObject({ canViewSystem: true, canManageNodes: true, canMovePanel: true });
+  });
+});
+
+describe("the admin area", () => {
+  // The layout lets in whoever may open one of its pages; each page checks its own permission again.
+  it("lets nodes.manage alone through to Admin → System, with the routing card", async () => {
+    user.permissions = allow("nodes.manage");
+
+    const tree = await AdminLayout({ children: await AdminDashboardPage() });
+
+    const found = find(tree, AdminDashboardClient);
+    expect(found).toHaveLength(1);
+    expect(found[0].props).toMatchObject({ canViewSystem: false, canManageNodes: true });
+  });
+
+  it.each([["admin.users"], ["admin.roles"], ["admin.system"], ["admin.mail"]])("lets %s in as before", async (permission) => {
+    user.permissions = allow(permission);
+    await expect(AdminLayout({ children: null })).resolves.toBeDefined();
+  });
+
+  it.each([[[] as string[]], [["module.access"]], [["project.*", "files.manage"]]])(
+    "sends %j away",
+    async (names) => {
+      user.permissions = allow(...names);
+      await expect(AdminLayout({ children: null })).rejects.toThrow("redirect /unauthorized");
+    },
+  );
+
+  it("sends nodes.manage away when it is denied", async () => {
+    user.permissions = [{ name: "*", allow: true }, ...["admin.users", "admin.roles", "admin.system", "admin.mail", "nodes.manage"].map((name) => ({ name, allow: false }))];
+    await expect(AdminLayout({ children: null })).rejects.toThrow("redirect /unauthorized");
   });
 });

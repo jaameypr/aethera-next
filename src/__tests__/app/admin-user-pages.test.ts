@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Admin → Users and Admin → Roles. The admin area lets in any of admin.users,
-// admin.roles, admin.system and admin.mail; each of these pages lists what
-// only its own permission may see, as its API does.
+// admin.roles, admin.system, admin.mail and nodes.manage; each of these pages
+// lists what only its own permission may see, as its API does.
 
 const granted = vi.hoisted(() => ({ names: new Set<string>() }));
 const asked = vi.hoisted(() => [] as string[]);
@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 
 describe("Admin → Users", () => {
-  it.each([["admin.roles"], ["admin.mail"], ["admin.system"]])(
+  it.each([["admin.roles"], ["admin.mail"], ["admin.system"], ["nodes.manage"]])(
     "lists no user for %s alone",
     async (permission) => {
       granted.names.add(permission);
@@ -49,7 +49,7 @@ describe("Admin → Users", () => {
 });
 
 describe("Admin → Roles", () => {
-  it.each([["admin.users"], ["admin.mail"], ["admin.system"]])("lists no role for %s alone", async (permission) => {
+  it.each([["admin.users"], ["admin.mail"], ["admin.system"], ["nodes.manage"]])("lists no role for %s alone", async (permission) => {
     granted.names.add(permission);
     await expect(AdminRolesPage()).rejects.toThrow("redirect /unauthorized");
     expect(asked).toEqual(["admin.roles"]);
