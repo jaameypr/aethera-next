@@ -437,6 +437,32 @@ describe("the helper", () => {
     expect(calls).toEqual([]);
   });
 
+  it("finishes what it began, and ends, when the runner hangs up while ufw runs", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const calls: string[] = [];
+    const system = {
+      ufwAllow: async (s: PortSpec) => {
+        // The runner gave up (its timeout) and reset the connection: both sides fail.
+        input.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+        output.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        calls.push(`allow ${s.port}/${s.proto}`);
+      },
+      ufwDelete: async () => {
+        calls.push("delete");
+      },
+      restartCloudnet: async () => {},
+    };
+    const logs: string[] = [];
+    const done = runHelper({ input, output, config: async () => CONFIG, book: () => PortBook.load(bookFile), system, log: (l) => logs.push(l) });
+    input.write('{"verb":"openPort","port":25570,"proto":"tcp"}\n');
+    await done;
+    expect(calls).toEqual(["allow 25570/tcp"]);
+    expect(JSON.parse((await bookText())!)).toEqual({ opened: [{ port: 25570, proto: "tcp" }] });
+    expect(logs).toEqual(["openPort 25570/tcp: done"]);
+  });
+
   it("keeps its book in root's folder for it", () => {
     expect(HELPER_STATE_DIR).toBe("/var/lib/aethera/cloudnet-helper");
     expect(PORTS_FILE).toBe("ports.json");

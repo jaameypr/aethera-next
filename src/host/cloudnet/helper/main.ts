@@ -102,6 +102,11 @@ export async function runHelper(o: {
   system: HelperSystem;
   log: (line: string) => void;
 }): Promise<void> {
+  // The runner may hang up at any time (its own timeout ran out): that ends
+  // nothing the helper began, and its answer then goes nowhere.
+  const hungUp = () => {};
+  o.input.on("error", hungUp);
+  o.output.on("error", hungUp);
   let request: HelperRequest | null = null;
   let answer: HelperAnswer;
   try {
