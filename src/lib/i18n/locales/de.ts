@@ -108,6 +108,7 @@ export const de = {
       dockerDaemon: "Docker Daemon",
       activeStreams: "Aktive Streams",
       pendingOps: "ausstehend",
+      serverHardening: "Server-Härtung auf diesem Rechner",
       dockerStatus: "Docker-Status",
       daemon: "Daemon",
       circuitBreaker: "Circuit Breaker",
@@ -363,6 +364,14 @@ export const de = {
       runnerVersion: "Runner {version}",
       key: "Schlüssel {fingerprint}",
       panelVersion: "Panel {version}",
+      hardening: {
+        on: "Gehärtet",
+        off: "Nicht gehärtet",
+        unknown: "Härtung unbekannt (Runner braucht ein Update)",
+        onTitle: "Die Container seiner Server bekommen no-new-privileges und nur die Capabilities, die das Image braucht (AETHERA_SERVER_HARDENING).",
+        offTitle: "Die Container seiner Server werden gemacht, wie Docker es standardmäßig tut (AETHERA_SERVER_HARDENING aus oder nicht gesetzt).",
+        unknownTitle: "Sein Runner sagt nicht, ob er die Container seiner Server härtet: Aktualisiere ihn.",
+      },
       memory: "Arbeitsspeicher",
       disk: "Speicher",
       free: "{free} frei von {total}",
@@ -1248,11 +1257,16 @@ export const de = {
         "Fährt den Server herunter und startet ihn mit den geänderten Einstellungen wieder.",
       restartNormalEnvDesc:
         "Fährt den Server herunter und baut seinen Container neu, ohne die Umgebungsvariablen, die das Panel nicht mehr erlaubt.",
+      restartNormalHardenDesc: "Fährt den Server herunter und baut seinen Container neu, gehärtet.",
       restartPending: "Einstellungen wurden geändert. Sie gelten ab dem nächsten Neustart.",
       envOutdated:
         "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
       autopauseHardened:
         "Dieser Server startet nicht: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE aus seinen Umgebungsvariablen und starte ihn dann.",
+      autopauseHardenedRunning:
+        "Dieser Server läuft, startet aber erst wieder, wenn ENABLE_AUTOPAUSE entfernt ist: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE vor seinem nächsten Start aus seinen Umgebungsvariablen.",
+      hardeningPending:
+        "Der Container dieses Servers wurde gemacht, bevor die Server-Härtung für seinen Host eingeschaltet wurde, und läuft deshalb ohne sie. Ein Start oder Neustart aus dem Panel macht ihn neu, gehärtet; Dockers eigene Neustarts (nach einem Absturz oder Neustart des Rechners) starten ihn, wie er ist.",
       restartNow: "Jetzt neu starten",
       restartHard: "Hard Restart",
       restartHardDesc:

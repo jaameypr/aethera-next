@@ -79,10 +79,3 @@ export async function assertStartAllowed(serverId: string): Promise<void> {
   const server = await ServerModel.findById(serverId).lean<IServer>();
   if (server) await assertNoAutopauseWhenHardened(server);
 }
-
-/** For the server's page: whether its start is refused for autopause on its hardened host. */
-export async function autopauseRefusedById(serverId: string, host: string | null | undefined): Promise<boolean> {
-  if ((await hostHardens(host)) !== true) return false;
-  const server = await ServerModel.findById(serverId).lean<IServer>();
-  return !!server && serverEnablesAutopause(server);
-}

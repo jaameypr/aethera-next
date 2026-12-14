@@ -5,7 +5,8 @@ import { connectDB } from "@/lib/db/connection";
 import {
   assertNoAutopauseWhenHardened,
   assertStartAllowed,
-  autopauseRefusedById,
+  hostHardens,
+  serverEnablesAutopause,
 } from "@/lib/servers/hardening";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { BlueprintModel } from "@/lib/db/models/blueprint";
@@ -30,7 +31,7 @@ import {
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { assertServerEnv } from "@/lib/docker/reserved-env";
-import { containerHoldsDroppedEnv, keepIfCurrent } from "@/lib/docker/kept-container";
+import { containerHoldsDroppedEnv, containerLacksHardening, keepIfCurrent } from "@/lib/docker/kept-container";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
@@ -1201,6 +1202,8 @@ export async function recreateServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  // Refused before it is stopped: stopped for a start that is refused, it would stay down.
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   const existing = await ServerModel.findById(serverId).select("containerId").lean();
@@ -1657,6 +1660,12 @@ export interface ServerStatusInfo {
    * autopause on (ENABLE_AUTOPAUSE): it is not started until that key is removed.
    */
   autopauseRefused: boolean;
+  /**
+   * Its host hardens its servers' containers, and its container was made
+   * before (no hardened label): Docker's own restarts start it as it is, the
+   * panel's next start or restart makes it anew, hardened.
+   */
+  hardeningPending: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
   scheduledRestart?: RestartPlanInfo;
   /**
@@ -1690,12 +1699,10 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   await connectDB();
 
   const observed = await syncServerStatus(serverId);
-  const server = await ServerModel.findById(serverId)
-    .select(
-      "status containerId containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route",
-    )
-    .lean<IServer>();
+  // The whole record: whether its env turns autopause on is read from it too (one read).
+  const server = await ServerModel.findById(serverId).lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
+  const hardens = (await hostHardens(server.host)) === true;
 
   const startedAt =
     observed.kind === "present" && observed.running && observed.startedAt
@@ -1732,7 +1739,14 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
       observed.kind === "present" && !!server.containerId
         ? await containerHoldsDroppedEnv(server, server.containerId)
         : false,
-    autopauseRefused: await autopauseRefusedById(serverId, server.host),
+    // Its container lacks the hardened label while its host hardens: made
+    // before. Docker's own restarts (a crash, a reboot) start it as it is;
+    // the panel's next start or restart makes it anew, hardened.
+    hardeningPending:
+      hardens && observed.kind === "present" && !!server.containerId
+        ? await containerLacksHardening(server, server.containerId)
+        : false,
+    autopauseRefused: hardens && serverEnablesAutopause(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)

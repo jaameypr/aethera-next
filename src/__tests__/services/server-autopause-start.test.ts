@@ -61,6 +61,7 @@ const fakeDocker = {
   }),
   getImage: (_ref: string) => ({ inspect: async () => ({ Config: { Env: IMAGE_ENV } }) }),
   listContainers: async () => [],
+  ping: async () => "OK",
 };
 
 const mockStartContainer = vi.fn(async (_docker: unknown, id: string) => {
@@ -224,7 +225,7 @@ describe("a server with autopause, on the panel's machine while it hardens", () 
     containers.set("old-1", { running: true, labels: { "aethera.config": stampOf(server) }, env: ["ENABLE_AUTOPAUSE=on"] });
     const id = String(server._id);
 
-    for (const restart of [serverService.beginRestartServer, serverService.beginRecreateServer]) {
+    for (const restart of [serverService.beginRestartServer, serverService.beginRecreateServer, serverService.recreateServer]) {
       await expect(restart(id, ACTOR_ID)).rejects.toMatchObject({ statusCode: 409, code: "AUTOPAUSE_HARDENED" });
       expect((await stored(id)).status).toBe("running");
       expect(containers.get("old-1")?.running).toBe(true);
@@ -235,9 +236,33 @@ describe("a server with autopause, on the panel's machine while it hardens", () 
   it("is not started with the host's start of its servers either: it stays stopped, and its page says why", async () => {
     const server = await storedServer({ ENABLE_AUTOPAUSE: "yes" }, { startOnBoot: true });
     const id = String(server._id);
-    await expect(serverService.startServer(id, ACTOR_ID)).rejects.toMatchObject({ code: "AUTOPAUSE_HARDENED" });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // The machine has just booted: its servers set to start with it are started.
+      await (await import("@/lib/docker/boot-start")).startServersAfterHostBoot(0);
+      expect(warned.mock.calls.flat().join(" ")).toContain(AUTOPAUSE_HARDENED_TEXT);
+    } finally {
+      warned.mockRestore();
+    }
     expect(mockDeploy).not.toHaveBeenCalled();
+    expect((await stored(id)).status).toBe("stopped");
     expect((await serverService.getServerStatus(id)).autopauseRefused).toBe(true);
+  });
+
+  it("costs its page no second read of the server's record", async () => {
+    const server = await storedServer({ ENABLE_AUTOPAUSE: "yes" });
+    const id = String(server._id);
+    const reads = vi.spyOn(ServerModel, "findById");
+    try {
+      await serverService.getServerStatus(id);
+      const hardened = reads.mock.calls.length;
+      reads.mockClear();
+      delete process.env.AETHERA_SERVER_HARDENING;
+      await serverService.getServerStatus(id);
+      expect(hardened).toBe(reads.mock.calls.length);
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   it("is made hardened at the start after ENABLE_AUTOPAUSE was removed", async () => {
@@ -290,6 +315,40 @@ describe("a server on a node", () => {
     process.env.AETHERA_SERVER_HARDENING = "true";
     const server = await storedServer({ ENABLE_AUTOPAUSE: "1" }, { host: await node(hardens) });
     expect((await serverService.getServerStatus(String(server._id))).autopauseRefused).toBe(false);
+  });
+});
+
+describe("a container made before its host hardened, as the server's page sees it", () => {
+  /** A running server whose container was made with these labels. */
+  async function running(labels: Record<string, string>) {
+    const server = await storedServer({ MOTD: "Hi" }, { status: "running", containerId: "run-1", containerStatus: "running" });
+    containers.set("run-1", { running: true, labels: { "aethera.config": stampOf(server), ...labels } });
+    return String(server._id);
+  }
+
+  it("is pointed out while the host hardens and the container is not labeled hardened", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const id = await running({});
+    const status = await serverService.getServerStatus(id);
+    expect(status.status).toBe("running");
+    expect(status.hardeningPending).toBe(true);
+  });
+
+  it("is not pointed out when the container was made hardened", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const id = await running({ [HARDENED_LABEL]: "true" });
+    expect((await serverService.getServerStatus(id)).hardeningPending).toBe(false);
+  });
+
+  it("is not pointed out while the host does not harden", async () => {
+    const id = await running({});
+    expect((await serverService.getServerStatus(id)).hardeningPending).toBe(false);
+  });
+
+  it("is not pointed out for a server without a container", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const server = await storedServer({ MOTD: "Hi" });
+    expect((await serverService.getServerStatus(String(server._id))).hardeningPending).toBe(false);
   });
 });
 

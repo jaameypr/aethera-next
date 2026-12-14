@@ -110,6 +110,23 @@ describe("Admin → System", () => {
     expect(host.containers.list).toHaveBeenCalled();
   });
 
+  it.each([
+    ["true", true],
+    [undefined, false],
+  ])("says whether this machine hardens its servers' containers (AETHERA_SERVER_HARDENING=%s)", async (value, hardens) => {
+    const before = process.env.AETHERA_SERVER_HARDENING;
+    if (value === undefined) delete process.env.AETHERA_SERVER_HARDENING;
+    else process.env.AETHERA_SERVER_HARDENING = value;
+    try {
+      user.permissions = allow("admin.system");
+      const props = await dashboardProps();
+      expect(props.data).toMatchObject({ serverHardening: hardens });
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_SERVER_HARDENING;
+      else process.env.AETHERA_SERVER_HARDENING = before;
+    }
+  });
+
   it("shows the system and the routing card to an admin who has both", async () => {
     user.permissions = allow("admin.system", "nodes.manage");
 

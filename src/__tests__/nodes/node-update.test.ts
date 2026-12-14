@@ -98,6 +98,31 @@ describe("the panel serves a node's runner, as its record says", () => {
   });
 });
 
+describe("the node list and server hardening", () => {
+  it("gives each node what its runner said last of server hardening, null when it said nothing", async () => {
+    const hardens = await activeNode({ serverHardening: true });
+    const plain = await activeNode({ serverHardening: false });
+    const old = await activeNode();
+    const listed = new Map((await nodes.listNodes()).map((n) => [n.id, n]));
+    expect(listed.get(hardens)?.serverHardening).toBe(true);
+    expect(listed.get(plain)?.serverHardening).toBe(false);
+    expect(listed.get(old)?.serverHardening).toBeNull();
+  });
+
+  it("gives the panel's own machine its own setting", async () => {
+    const before = process.env.AETHERA_SERVER_HARDENING;
+    try {
+      process.env.AETHERA_SERVER_HARDENING = "true";
+      expect((await nodes.localHostRow()).serverHardening).toBe(true);
+      delete process.env.AETHERA_SERVER_HARDENING;
+      expect((await nodes.localHostRow()).serverHardening).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_SERVER_HARDENING;
+      else process.env.AETHERA_SERVER_HARDENING = before;
+    }
+  });
+});
+
 describe("updating a node's runner", () => {
   it("orders the panel's runner image, puts the update on record, and does not touch a server", async () => {
     const nodeId = await activeNode();
@@ -183,7 +208,12 @@ describe("updating a node's runner", () => {
 
   it("refuses a node that is away, revoked or unknown, and a panel without a pinned runner image", async () => {
     const away = await activeNode();
+    // Away for a while: touch() notes it seen in its record too, in the
+    // background. Wait for that note before taking it back, or it can land
+    // after and the node counts as seen.
+    await vi.waitFor(async () => expect((await NodeModel.findById(away).lean())?.lastSeenAt).toBeTruthy());
     presence.forget(away);
+    await NodeModel.updateOne({ _id: away }, { $set: { lastSeenAt: new Date(Date.now() - 10 * 60_000) } });
     await expect(updates.startRunnerUpdate(away, admin.toString())).rejects.toMatchObject({ code: "NODE_UNREACHABLE" });
     const revoked = await activeNode({ state: "revoked" });
     await expect(updates.startRunnerUpdate(revoked, admin.toString())).rejects.toMatchObject({ statusCode: 404 });

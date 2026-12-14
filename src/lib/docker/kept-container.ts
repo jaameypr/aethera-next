@@ -91,6 +91,20 @@ export async function containerHoldsDroppedEnv(server: IServer, containerId: str
 }
 
 /**
+ * Whether the server's container lacks the hardened label (HARDENED_LABEL):
+ * made before its host hardened, or by a host that did not. Docker's own
+ * restarts (after a crash, a reboot) start such a container as it is; the
+ * panel's next start or restart makes it anew (isCurrentContainer). False
+ * when it is gone or cannot be read. The caller knows whether the host hardens.
+ */
+export async function containerLacksHardening(server: IServer, containerId: string): Promise<boolean> {
+  const seen = await hostFor(server)
+    .containers.inspect(containerId)
+    .catch(() => null);
+  return !!seen && seen.labels[HARDENED_LABEL] !== "true";
+}
+
+/**
  * Whether the server's container is the one the panel would make now from
  * `server`: made from these settings (its stamp), hardened if its host hardens
  * now (AETHERA_SERVER_HARDENING: one made before it was turned on is made

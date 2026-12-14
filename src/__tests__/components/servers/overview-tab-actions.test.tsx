@@ -416,6 +416,48 @@ describe("a container made with env keys the panel no longer allows", () => {
   });
 });
 
+describe("a container made before its host hardened", () => {
+  const PENDING = /made before server hardening was turned on for its host/;
+
+  function renderPending(status: "running" | "stopped", more: Record<string, boolean> = {}) {
+    return render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status, hardeningPending: true, begin, refresh, ...more }}
+        canUseConsole
+      />,
+    );
+  }
+
+  it("is pointed out while it runs, with a restart that makes it anew, hardened", () => {
+    renderPending("running");
+    const notice = screen.getByText(PENDING);
+    expect(notice.closest("[role]")?.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toMatch(/a start or restart from the panel makes it anew, hardened/i);
+    expect(notice.textContent).toMatch(/Docker's own restarts/);
+    fireEvent.click(screen.getByRole("button", { name: "Restart now" }));
+    expect(within(dialog()).getByRole("button", { name: "Restart" }).textContent).toMatch(/builds its container anew/);
+  });
+
+  it("offers one restart, not two, when settings wait or env keys are outdated as well", () => {
+    renderPending("running", { restartPending: true, envOutdated: true });
+    expect(screen.getByText(PENDING)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Restart now" })).toHaveLength(1);
+  });
+
+  it("offers no restart that would be refused: autopause on a host that hardens", () => {
+    renderPending("running", { autopauseRefused: true });
+    expect(screen.getByText(PENDING)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+  });
+
+  it("is not mentioned otherwise", () => {
+    renderTab("running");
+    expect(screen.queryByText(PENDING)).toBeNull();
+  });
+});
+
 describe("a server with autopause on a host that hardens", () => {
   const REASON = /server hardening is on for its host, and the image's autopause \(ENABLE_AUTOPAUSE\) does not work with it/i;
   const FIX = /Remove ENABLE_AUTOPAUSE from its environment variables/;
@@ -438,6 +480,24 @@ describe("a server with autopause on a host that hardens", () => {
     renderTab("stopped");
     expect(screen.queryByText(REASON)).toBeNull();
   });
+
+  it.each(["running", "starting"] as const)(
+    "says of a server that is %s that it does not start again until the key is removed, not that it does not start",
+    (status) => {
+      render(
+        <OverviewTab
+          server={SERVER}
+          projectKey="proj"
+          live={{ status, autopauseRefused: true, begin, refresh }}
+          canUseConsole
+        />,
+      );
+      expect(screen.queryByText(/This server does not start/)).toBeNull();
+      const notice = screen.getByText(/does not start again until/);
+      expect(notice.textContent).toMatch(REASON);
+      expect(notice.textContent).toMatch(/remove ENABLE_AUTOPAUSE from its environment variables/i);
+    },
+  );
 
   it("has its refused start said in the user's words, not the panel's", async () => {
     answer = () =>

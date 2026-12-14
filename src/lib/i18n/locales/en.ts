@@ -105,6 +105,7 @@ export const en = {
       dockerDaemon: "Docker Daemon",
       activeStreams: "Active Streams",
       pendingOps: "pending",
+      serverHardening: "Server hardening on this machine",
       dockerStatus: "Docker Status",
       daemon: "Daemon",
       circuitBreaker: "Circuit Breaker",
@@ -360,6 +361,14 @@ export const en = {
       runnerVersion: "Runner {version}",
       key: "Key {fingerprint}",
       panelVersion: "Panel {version}",
+      hardening: {
+        on: "Hardened",
+        off: "Not hardened",
+        unknown: "Hardening unknown (runner needs an update)",
+        onTitle: "Its servers' containers are made with no-new-privileges and only the capabilities the image needs (AETHERA_SERVER_HARDENING).",
+        offTitle: "Its servers' containers are made as Docker does by default (AETHERA_SERVER_HARDENING off or unset).",
+        unknownTitle: "Its runner does not say whether it hardens its servers' containers: update it.",
+      },
       memory: "Memory",
       disk: "Disk",
       free: "{free} free of {total}",
@@ -1240,11 +1249,16 @@ export const en = {
         "Shuts the server down and starts it again with the changed settings.",
       restartNormalEnvDesc:
         "Shuts the server down and builds its container anew, without the environment variables the panel no longer allows.",
+      restartNormalHardenDesc: "Shuts the server down and builds its container anew, hardened.",
       restartPending: "Settings were changed. They apply with the next restart.",
       envOutdated:
         "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       autopauseHardened:
         "This server does not start: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables, then start it.",
+      autopauseHardenedRunning:
+        "This server runs, but it does not start again until ENABLE_AUTOPAUSE is removed: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables before its next start.",
+      hardeningPending:
+        "This server's container was made before server hardening was turned on for its host, so it runs without it. A start or restart from the panel makes it anew, hardened; Docker's own restarts (after a crash or a reboot) start it as it is.",
       restartNow: "Restart now",
       restartHard: "Hard restart",
       restartHardDesc:
