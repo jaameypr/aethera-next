@@ -622,11 +622,19 @@ export async function deleteServer(
   });
 
   // Its name stays the project's for the hold time: held before the record
-  // goes, so it is never free for another project in between.
-  if (server.route?.name) await holdRouteName(server.host, server.route.name, server.projectKey);
-  await ServerModel.findByIdAndDelete(serverId);
+  // goes, so it is never free for another project in between. Under the
+  // host's names lock, as a rename, and as the record has it now: a rename
+  // while the container was removed must not leave the new name unheld
+  // (#94 S-M1).
+  const gaveUp = await withServerNamesLock(server.host, async () => {
+    const last = await ServerModel.findById(serverId).select("host route").lean<Pick<IServer, "host" | "route">>();
+    const name = last?.route?.name ?? null;
+    if (name) await holdRouteName(last!.host, name, server.projectKey);
+    await ServerModel.findByIdAndDelete(serverId);
+    return name;
+  });
   // Its route goes from the host's router.
-  if (server.route?.name) await syncAfterChange(server.host);
+  if (gaveUp || server.route?.name) await syncAfterChange(server.host);
 
   // Release any blueprint that was linked to this server
   await BlueprintModel.updateOne(

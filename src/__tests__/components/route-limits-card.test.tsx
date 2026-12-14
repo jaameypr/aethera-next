@@ -98,3 +98,47 @@ describe("the routing limits card", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Enter whole numbers within the limits shown.");
   });
 });
+
+describe("the held names on the routing limits card (#94)", () => {
+  it("lists the names held now and releases one with its button", async () => {
+    let holds = [
+      { host: "local", hostName: null, name: "lobby", projectKey: "alpha", until: "2026-12-15T12:00:00.000Z" },
+      { host: "6b1f386bf9f500dd0b6c1bc2", hostName: "berlin", name: "arena", projectKey: null, until: "2026-12-16T12:00:00.000Z" },
+    ];
+    const calls: { url: string; method: string; body: unknown }[] = [];
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      calls.push({ url: String(url), method, body });
+      if (String(url).endsWith("/holds") && method === "DELETE") {
+        holds = holds.filter((h) => h.name !== (body as { name: string }).name);
+        return { ok: true, status: 200, json: async () => ({ released: true }) } as Response;
+      }
+      if (String(url).endsWith("/holds")) return { ok: true, status: 200, json: async () => ({ holds }) } as Response;
+      return { ok: true, status: 200, json: async () => ({ quota: 20, holdHours: 24, quotaMax: 1000, holdHoursMax: 720 }) } as Response;
+    }) as unknown as typeof fetch;
+
+    render(<AdminDashboardClient data={DATA} canMovePanel />);
+    const list = await screen.findByTestId("route-holds");
+    expect(list.textContent).toContain("lobby");
+    expect(list.textContent).toContain("This machine");
+    expect(list.textContent).toContain("alpha");
+    expect(list.textContent).toContain("berlin");
+    expect(list.textContent).toContain("A deleted project");
+
+    fireEvent.click(screen.getByRole("button", { name: "Release lobby" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
+    expect(calls.find((c) => c.method === "DELETE")).toMatchObject({ url: "/api/admin/routing/holds", body: { host: "local", name: "lobby" } });
+    await waitFor(() => expect(screen.getByTestId("route-holds").textContent).not.toContain("lobby"));
+    expect(screen.getByTestId("route-holds").textContent).toContain("arena");
+  });
+
+  it("says when no name is held", async () => {
+    globalThis.fetch = vi.fn(async (url: string) => {
+      if (String(url).endsWith("/holds")) return { ok: true, status: 200, json: async () => ({ holds: [] }) } as Response;
+      return { ok: true, status: 200, json: async () => ({ quota: 20, holdHours: 24, quotaMax: 1000, holdHoursMax: 720 }) } as Response;
+    }) as unknown as typeof fetch;
+    render(<AdminDashboardClient data={DATA} canMovePanel />);
+    expect((await screen.findByTestId("route-holds")).textContent).toContain("No names are held.");
+  });
+});

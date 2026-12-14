@@ -235,11 +235,19 @@ export async function deleteProject(
     );
   }
 
+  // The route names held for it stay held until their hold ends, for no
+  // project: its players may still type them, and a new project with the
+  // same key must not get them (#94 S-I2). Before the project goes, so a
+  // project of that key never finds them as its own.
+  await RouteHoldModel.updateMany({ projectKey: key }, { $set: { projectKey: deletedProjectHolder(project._id) } });
   await BackupModel.deleteMany({ serverId: { $in: [] } });
   await ProjectLogModel.deleteMany({ projectKey: key });
   await ProjectModel.deleteOne({ _id: project._id });
-  // The route names held for it are free: no project is left to hold them for.
-  await RouteHoldModel.deleteMany({ projectKey: key });
+}
+
+/** Who holds the route names of a deleted project: no project key can be this ("#" is no key's). */
+export function deletedProjectHolder(projectId: unknown): string {
+  return `#deleted:${String(projectId)}`;
 }
 
 // ---------------------------------------------------------------------------

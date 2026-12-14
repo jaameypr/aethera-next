@@ -142,7 +142,7 @@ export function ConnectionSection({
         body: JSON.stringify(body),
       });
       if (!res.ok) {
-        const failure = (await res.json().catch(() => ({}))) as { error?: string; code?: string; limit?: number; until?: string };
+        const failure = (await res.json().catch(() => ({}))) as { error?: string; code?: string; limit?: number; until?: string; rename?: boolean };
         throw new Error(routingCodeText(t, failure.code, failure) ?? failure.error ?? t("servers.settings.saveFailed"));
       }
       toast.success(t("servers.settings.routing.saved"));

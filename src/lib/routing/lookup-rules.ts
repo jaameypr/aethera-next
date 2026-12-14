@@ -52,21 +52,40 @@ function plain(name: string): string {
   return lower.endsWith(".") ? lower.slice(0, -1) : lower;
 }
 
-/** The host names the panel knows itself by: its machine's, its public address's and its internal address's. */
+function unique(names: (string | null | undefined)[]): string[] {
+  return [...new Set(names.filter((n): n is string => typeof n === "string" && n.trim() !== "").map(plain))].filter(Boolean);
+}
+
+/**
+ * The host names the panel knows itself by: its machine's, its public
+ * address's and its internal address's. Refused as they are, not the names
+ * under them: a public one may be the parent of the players' domain.
+ */
 export function panelOwnNames(): string[] {
-  const names = [
+  return unique([
     os.hostname(),
     hostOfUrl(process.env.APP_PUBLIC_URL),
     hostOfUrl(process.env.AETHERA_INTERNAL_URL) ?? "aethera-app",
-  ];
-  return [...new Set(names.filter((n): n is string => typeof n === "string" && n.trim() !== "").map(plain))];
+  ]);
+}
+
+/**
+ * The names only the panel's own network answers for, with every name under
+ * them: its Docker networks (AETHERA_NETWORK, comma-separated, by default
+ * aethera-net; Docker's DNS answers `<container>.<network>`) and its own
+ * names of one label (container names).
+ */
+export function panelInternalZones(): string[] {
+  const networks = (process.env.AETHERA_NETWORK?.trim() || "aethera-net").split(/[\s,]+/);
+  return unique([...networks, ...panelOwnNames().filter((name) => !name.includes("."))]);
 }
 
 /**
  * Why the panel must not look `name` up, or null for a name it may: an IP
  * literal of any form, a single label (a container's or a machine's name in
  * the panel's network), a name under a suffix only private networks answer
- * for, or a name of the panel itself or under one.
+ * for, one of the panel's own names, or a name under its network
+ * (panelInternalZones).
  */
 export function internalNameOf(name: unknown): InternalName | null {
   if (typeof name !== "string") return "invalid";
@@ -78,7 +97,8 @@ export function internalNameOf(name: unknown): InternalName | null {
   if (NUMERIC_LABEL.test(labels[labels.length - 1])) return "ip";
   if (INTERNAL_SUFFIXES.some((suffix) => text === suffix || text.endsWith(`.${suffix}`))) return "internal";
   if (labels.length < 2) return "single-label";
-  if (panelOwnNames().some((own) => text === own || text.endsWith(`.${own}`))) return "panel";
+  if (panelOwnNames().includes(text)) return "panel";
+  if (panelInternalZones().some((zone) => text === zone || text.endsWith(`.${zone}`))) return "panel";
   return null;
 }
 

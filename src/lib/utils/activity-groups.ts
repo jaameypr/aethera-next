@@ -62,6 +62,7 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "ROUTING_CHANGED",
       "ROUTER_RESTARTED",
       "ROUTE_LIMITS_CHANGED",
+      "ROUTE_HOLD_RELEASED",
       "PANEL_MOVE_PREPARED",
       "PANEL_MAINTENANCE_ENDED",
     ],

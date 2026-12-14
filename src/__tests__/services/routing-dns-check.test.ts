@@ -56,6 +56,23 @@ afterEach(() => {
 });
 
 describe("a name the panel does not look up", () => {
+  it("answers an address that resolves to a non-public address exactly as one that does not resolve (#94 S-I1)", async () => {
+    dns.answers["*.mc.example.com"] = { a: ["8.8.8.8"] };
+    dns.answers["db.example.com"] = { a: ["172.18.0.2"] };
+    dns.answers["v6.example.com"] = { aaaa: ["fd00::5"] };
+    dns.answers["mixed.example.com"] = { a: ["8.8.8.8", "10.0.0.7"] };
+    dns.answers["nothere.example.com"] = { code: "ENOTFOUND" };
+    const unknown = await checkDns("mc.example.com", "nothere.example.com");
+    expect(unknown).toMatchObject({ result: "failed", ips: ["8.8.8.8"] });
+    for (const address of ["db.example.com", "v6.example.com", "mixed.example.com"]) {
+      forgetDnsChecks();
+      const answer = await checkDns("mc.example.com", address);
+      // The same body, but for the random name it was asked under.
+      expect({ ...answer, name: "" }, address).toEqual({ ...unknown, name: "" });
+      expect(JSON.stringify(answer)).not.toMatch(/172\.18|fd00|10\.0\.0/);
+    }
+  });
+
   it("refuses an internal domain (400 DOMAIN_INTERNAL) before any lookup", async () => {
     for (const domain of ["db.localhost", "svc.cluster.local", "metadata.google.internal", "nas.lan", "router.home.arpa", "wiki.intranet", "mail.corp", "mongo", "127.0.0.1", "127.0.0.0x1", "[::1]"]) {
       const refused = await refusal(checkDns(domain, null));
@@ -130,7 +147,8 @@ describe("what the check shows", () => {
     dns.answers["*.mc.example.com"] = { a: ["8.8.8.8"] };
     dns.answers["inside.example.org"] = { a: ["10.0.0.7"] };
     const shown = await checkDns("mc.example.com", "inside.example.org");
-    expect(shown).toMatchObject({ result: "elsewhere", ips: ["8.8.8.8"] });
+    // As for a name that does not resolve (#94 S-I1).
+    expect(shown).toMatchObject({ result: "failed", ips: ["8.8.8.8"] });
     expect(JSON.stringify(shown)).not.toContain("10.0.0.7");
   });
 });

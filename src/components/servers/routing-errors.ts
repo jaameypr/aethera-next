@@ -16,10 +16,15 @@ const CODES = new Set([
   "HOST_UNREACHABLE",
 ]);
 
-/** What a refusal names besides its code: the quota (ROUTE_QUOTA), the end of a hold (ROUTE_NAME_HELD, ISO time). */
+/**
+ * What a refusal names besides its code: the quota (ROUTE_QUOTA; `rename`
+ * when a rename was refused, whose old name would be held too), the end of a
+ * hold (ROUTE_NAME_HELD, ISO time).
+ */
 export interface RoutingRefusalFacts {
   limit?: unknown;
   until?: unknown;
+  rename?: unknown;
 }
 
 /** A time as the user reads it, in their browser's time zone; the text as it came for one that is no time. */
@@ -49,5 +54,8 @@ export function routingCodeText(
   code: string | undefined,
   facts?: RoutingRefusalFacts | null,
 ): string | null {
-  return code && CODES.has(code) ? t(`servers.routing.errors.${code}`, routingRefusalParams(facts)) : null;
+  if (!code || !CODES.has(code)) return null;
+  // A rename at the quota: why a rename, which keeps the number of names in use, is refused.
+  const key = code === "ROUTE_QUOTA" && facts?.rename === true ? "ROUTE_QUOTA_RENAME" : code;
+  return t(`servers.routing.errors.${key}`, routingRefusalParams(facts));
 }

@@ -115,7 +115,9 @@ export async function checkDns(domain: string, expected: string | null): Promise
   let wanted = [expected.toLowerCase()];
   if (isIP(expected) === 0) {
     const host = await cachedLookup(`address:${expected.toLowerCase()}`, () => expected, resolver);
-    if (host.ips.length === 0) return { result: "failed", name, ips: [...ips] };
+    // A name that leads into a private network answers as one that does not
+    // resolve: the answer must not tell whether such a name exists (#94 S-I1).
+    if (host.ips.length === 0 || !host.ips.every(isPublicAddress)) return { result: "failed", name, ips: [...ips] };
     wanted = host.ips.map((ip) => ip.toLowerCase());
   }
   return { result: ips.some((ip) => wanted.includes(ip.toLowerCase())) ? "ok" : "elsewhere", name, ips: [...ips] };

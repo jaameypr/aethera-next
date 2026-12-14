@@ -266,9 +266,14 @@ describe("the quota of names per project and host", () => {
       statusCode: 409,
       code: "ROUTE_QUOTA",
       limit: 2,
+      held: 1,
+      rename: false,
     });
+    // A rename says why (#94 B-M1): its old name would be held too, and held names count.
     expect(await refusal(routing.setServerRouting(String(a._id), { mode: "routed", name: "gamma" }, actor))).toMatchObject({
       code: "ROUTE_QUOTA",
+      held: 1,
+      rename: true,
     });
     expect((await ServerModel.findById(a._id).lean())?.route?.name).toBe("hub");
     // Its own held name is no new name.
@@ -281,6 +286,38 @@ describe("the quota of names per project and host", () => {
     const a = await routed("proj", "a", "alpha");
     await routing.setServerRouting(String(a._id), { mode: "routed", name: "beta" }, actor);
     expect((await ServerModel.findById(a._id).lean())?.route?.name).toBe("beta");
+  });
+
+  it("does not let a rename go over the quota with a hold time of 0 while the old name is still held from before (#94 S-M2)", async () => {
+    await limits.setRouteLimits({ quota: 2 });
+    const a = await routed("proj", "a", "alpha");
+    // Away and back: alpha is held for the project (and in use again), beta is held.
+    await routing.setServerRouting(String(a._id), { mode: "routed", name: "beta" }, actor);
+    await routing.setServerRouting(String(a._id), { mode: "routed", name: "alpha" }, actor);
+    await limits.setRouteLimits({ holdHours: 0 });
+    // Renaming away from alpha frees nothing: its hold of before stays.
+    expect(await refusal(routing.setServerRouting(String(a._id), { mode: "routed", name: "gamma" }, actor))).toMatchObject({
+      code: "ROUTE_QUOTA",
+      limit: 2,
+    });
+    expect((await ServerModel.findById(a._id).lean())?.route?.name).toBe("alpha");
+    expect((await routing.projectRouteNames("local", "proj")).size).toBe(2);
+  });
+
+  it("lets a project at its quota always take back a name held for it: by a new server, a switch or a rename", async () => {
+    await limits.setRouteLimits({ quota: 2 });
+    const a = await routed("proj", "a", "alpha");
+    const b = await routed("proj", "b", "beta");
+    await routing.setServerRouting(String(b._id), { mode: "port", port: 25591 }, actor);
+    // alpha in use, beta held: at the quota.
+    expect(await refusal(routed("proj", "c", "gamma"))).toMatchObject({ code: "ROUTE_QUOTA" });
+    await routing.setServerRouting(String(b._id), { mode: "routed", name: "beta" }, actor);
+    await routing.setServerRouting(String(b._id), { mode: "port", port: 25591 }, actor);
+    expect((await routed("proj", "c", "beta")).route?.name).toBe("beta");
+    await serverService.deleteServer(String(a._id), actor);
+    const c = await ServerModel.findOne({ identifier: "c" });
+    await routing.setServerRouting(c!.id, { mode: "routed", name: "alpha" }, actor);
+    expect((await ServerModel.findById(c!.id).lean())?.route?.name).toBe("alpha");
   });
 
   it("leaves the names of a project already above the quota: they keep routing, and only a new name is refused", async () => {
@@ -406,20 +443,58 @@ describe("the hold of a name given up", () => {
     expect((await routed("alpha", "c", "lobby")).route?.name).toBe("lobby");
   });
 
-  it("goes with its project: a deleted project's holds are dropped, another's stay", async () => {
+  it("outlives its project: a deleted project's names stay held for no project until the hold ends, also against a new project of that key (#94 S-I2)", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-14T12:00:00Z"), toFake: ["Date"] });
     await ProjectModel.deleteMany({});
-    await ProjectModel.create({ name: "Alpha", key: "alpha", owner: actor, members: [] });
+    const alpha = await ProjectModel.create({ name: "Alpha", key: "alpha", owner: actor, members: [] });
     const a = await routed("alpha", "a", "lobby");
     const g = await routed("gamma", "g", "arena");
     await serverService.deleteServer(String(a._id), actor);
     await serverService.deleteServer(String(g._id), actor);
-    expect(await RouteHoldModel.countDocuments({})).toBe(2);
 
     await projectService.deleteProject("alpha", "Alpha");
 
-    expect(await RouteHoldModel.find({}).lean()).toEqual([expect.objectContaining({ projectKey: "gamma", name: "arena" })]);
+    expect(await RouteHoldModel.findOne({ name: "lobby" }).lean()).toMatchObject({
+      host: "local",
+      projectKey: `#deleted:${alpha._id}`,
+      until: new Date("2026-12-15T12:00:00Z"),
+    });
+    expect(await RouteHoldModel.findOne({ name: "arena" }).lean()).toMatchObject({ projectKey: "gamma" });
+    // Its players may still type it: no other project gets it…
+    expect(await refusal(routed("beta", "b", "lobby"))).toMatchObject({ statusCode: 409, code: "ROUTE_NAME_HELD" });
+    // …nor a new project that takes the free key.
+    await ProjectModel.create({ name: "Alpha again", key: "alpha", owner: actor, members: [] });
+    expect(await refusal(routed("alpha", "a2", "lobby"))).toMatchObject({ statusCode: 409, code: "ROUTE_NAME_HELD" });
+    expect(await routing.isRouteNameFree("local", "lobby", undefined, "alpha")).toBe(false);
+    // It counts against no project's quota.
+    await limits.setRouteLimits({ quota: 1 });
+    expect((await routed("alpha", "a3", "hub")).route?.name).toBe("hub");
+    // Once the hold ends, the name is free.
+    vi.setSystemTime(new Date("2026-12-15T12:00:01Z"));
+    await limits.setRouteLimits({ quota: 20 });
     expect((await routed("beta", "b", "lobby")).route?.name).toBe("lobby");
     await ProjectModel.deleteMany({});
+  });
+
+  it("holds the name the server has as its record goes, also one it was renamed to while its container was removed (#94 S-M1)", async () => {
+    const a = await seed("alpha", "a", { route: { name: "lobby" }, routeKey: "local:lobby", port: 25565, containerId: "c-alpha" });
+    const containers = local.host.containers as unknown as { remove: (...args: unknown[]) => Promise<unknown> };
+    const remove = containers.remove;
+    // A member renames the server while another one's delete removes its container.
+    containers.remove = async (...args: unknown[]) => {
+      await routing.setServerRouting(a.id, { mode: "routed", name: "hub" }, actor);
+      return remove.apply(containers, args);
+    };
+    try {
+      await serverService.deleteServer(a.id, actor);
+    } finally {
+      containers.remove = remove;
+    }
+    expect(await ServerModel.findById(a.id)).toBeNull();
+    for (const name of ["lobby", "hub"]) {
+      expect(await refusal(routed("beta", `x-${name}`, name)), name).toMatchObject({ code: "ROUTE_NAME_HELD" });
+      expect(await RouteHoldModel.findOne({ host: "local", name }).lean(), name).toMatchObject({ projectKey: "alpha" });
+    }
   });
 
   it("never takes over a hold another project has: a name given up twice is held for the first", async () => {

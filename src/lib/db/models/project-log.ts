@@ -48,6 +48,7 @@ export const PROJECT_LOG_ACTIONS = [
   "ROUTER_RESTARTED",
   /** An admin changed the route names per project and host, or the hold of a name given up (in the nodes log). */
   "ROUTE_LIMITS_CHANGED",
+  "ROUTE_HOLD_RELEASED",
   /** A server was switched to a name, renamed, or switched back to its own port (`change`, `from`, `to`). */
   "SERVER_ROUTING_CHANGED",
 ] as const;

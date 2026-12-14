@@ -227,9 +227,12 @@ export async function holdRouteName(host: string | null | undefined, name: strin
  * The names a project has on a host, as the quota counts them: its servers
  * reached by name there, its servers on their way there with a name (by their
  * mark), names its moves under way keep there (mayBringBack, and a move's
- * name on its target), and names held for it there.
+ * name on its target), and names held for it there (`held`, also in `names`).
  */
-export async function projectRouteNames(host: string | null | undefined, projectKey: string): Promise<Set<string>> {
+async function projectRouteUse(
+  host: string | null | undefined,
+  projectKey: string,
+): Promise<{ names: Set<string>; held: Set<string> }> {
   await connectDB();
   const key = hostKey(host);
   const [servers, moves, holds] = await Promise.all([
@@ -269,17 +272,25 @@ export async function projectRouteNames(host: string | null | undefined, project
     if (move.to === key && move.state === "moving" && move.route?.name) names.add(move.route.name);
     if (move.to === key && move.state === "reverting" && move.targetRoute?.name) names.add(move.targetRoute.name);
   }
-  for (const hold of holds) names.add(hold.name);
-  return names;
+  const held = new Set(holds.map((hold) => hold.name));
+  for (const name of held) names.add(name);
+  return { names, held };
+}
+
+/** The names a project has on a host, as the quota counts them (projectRouteUse). */
+export async function projectRouteNames(host: string | null | undefined, projectKey: string): Promise<Set<string>> {
+  return (await projectRouteUse(host, projectKey)).names;
 }
 
 /**
  * Refuses (409 ROUTE_QUOTA, with the limit) a new name of the project on the
- * host when it has as many as one project may (projectRouteNames). A name it
- * has there already is no new name. `freeing`: the name the change gives up;
- * with no hold kept (a hold time of 0), it no longer counts. Checked under
- * the host's server-names lock, as every change of its names, so two changes
- * at once cannot both take the last place.
+ * host when it has as many as one project may (projectRouteUse). A name it
+ * has there already, or one held for it, is no new name: a project may always
+ * take its own held names back. `freeing`: the name a rename gives up; with
+ * no hold kept (a hold time of 0) it no longer counts, unless a hold of
+ * before still holds it (#94 S-M2). Checked under the host's server-names
+ * lock, as every change of its names, so two changes at once cannot both
+ * take the last place.
  */
 export async function assertRouteQuota(
   host: string | null | undefined,
@@ -287,10 +298,14 @@ export async function assertRouteQuota(
   name: string,
   options: { freeing?: string | null } = {},
 ): Promise<void> {
-  const [{ quota, holdHours }, names] = await Promise.all([getRouteLimits(), projectRouteNames(host, projectKey)]);
+  const [{ quota, holdHours }, { names, held }] = await Promise.all([
+    getRouteLimits(),
+    projectRouteUse(host, projectKey),
+  ]);
   if (names.has(name)) return;
-  if (options.freeing && holdHours === 0) names.delete(options.freeing);
-  if (names.size >= quota) throw new RouteQuotaError(quota);
+  const freeing = options.freeing ?? null;
+  if (freeing && holdHours === 0 && !held.has(freeing)) names.delete(freeing);
+  if (names.size >= quota) throw new RouteQuotaError(quota, held.size, freeing !== null && holdHours > 0);
 }
 
 /** Refuses (409, ROUTES_FULL) one more routed server on a host that holds ROUTES_MAX (routesHeld). */

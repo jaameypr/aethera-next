@@ -63,10 +63,20 @@ export class RoutedServersError extends HttpError {
 
 /** 409 ROUTE_QUOTA: the project has as many route names on the host as one project may (`limit`). */
 export class RouteQuotaError extends HttpError {
-  constructor(public readonly limit: number) {
+  /**
+   * `held`: how many of the names counted are held for the project (given up
+   * lately). `rename`: refused for a rename, whose old name would be held too.
+   */
+  constructor(
+    public readonly limit: number,
+    public readonly held = 0,
+    public readonly rename = false,
+  ) {
     super(
       409,
-      `A project may have at most ${limit} names on this host, names it gave up and that are held for it included`,
+      rename
+        ? `A project may have at most ${limit} names on this host, names held for it included; a rename keeps the old name held for it, so it would have one more`
+        : `A project may have at most ${limit} names on this host, names it gave up and that are held for it included`,
       "ROUTE_QUOTA",
     );
     this.name = "RouteQuotaError";
@@ -226,7 +236,11 @@ export function errorResponse(error: unknown) {
     body.latest = error.latest;
   }
   if (error instanceof RoutedServersError) body.count = error.count;
-  if (error instanceof RouteQuotaError) body.limit = error.limit;
+  if (error instanceof RouteQuotaError) {
+    body.limit = error.limit;
+    body.held = error.held;
+    if (error.rename) body.rename = true;
+  }
   if (error instanceof RouteNameHeldError) body.until = error.until.toISOString();
   if (error instanceof EnvKeysError) body.keys = error.keys;
   if (error instanceof ImportLimitError) {

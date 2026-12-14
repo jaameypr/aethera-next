@@ -450,22 +450,27 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ENDS = new Set(["moved", "failed", "reverted"]);
 
 /**
- * Holds the names a move keeps for its server for its project (issue #94),
- * before it ends: its name on the source, its name on the target once it was
- * switched there (a move), or the name it had there (a going back). Written
- * while the move still keeps them (mayBringBack, its mark), so the one it
- * does not have any more is never free for another project in between. The
- * one it keeps is held for it too, which changes nothing until it gives that
- * one up.
+ * Holds the names a move's server gave up for its project (issue #94), as
+ * the move ends, its record already where it stays: its name on the source,
+ * its name on the target once its record was switched there (a move), or the
+ * name it had there (a going back). Written while the move still keeps them
+ * (mayBringBack, its mark), so none is free for another project in between.
+ * A name a server has there as it ends was not given up: the server's own
+ * (a move that failed or went back, #94 B-M3) or, after a hold that ended,
+ * another server's; it is not held.
  */
 async function holdMoveNames(move: IServerMove): Promise<void> {
   const names: [string, string][] = [];
   if (move.previousRoute?.name) names.push([move.from, move.previousRoute.name]);
-  if (move.state === "moving" && !PRE_SWITCH.includes(move.step) && move.route?.name) {
+  // A move that failed while switching never had its record there ("switching" ends a move only before the switch).
+  if (move.state === "moving" && !PRE_SWITCH.includes(move.step) && move.step !== "switching" && move.route?.name) {
     names.push([move.to, move.route.name]);
   }
   if (move.state === "reverting" && move.targetRoute?.name) names.push([move.to, move.targetRoute.name]);
-  for (const [host, name] of names) await holdRouteName(host, name, move.projectKey);
+  for (const [host, name] of names) {
+    if (await ServerModel.exists({ ...onHost(host), "route.name": name })) continue;
+    await holdRouteName(host, name, move.projectKey);
+  }
 }
 
 /** Writes to the move, as long as the driver it was read under still drives it. */
@@ -2059,8 +2064,6 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
     ?.catch(() => {});
 
   const id = taken._id.toString();
-  // A going back given up ends it, as moved or as reverted: the names it kept are held for its project.
-  if (taken.state === "reverting") await holdMoveNames(taken);
   const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
   /** Writes the move's end while this give-up holds it (another give-up that took it over ends it). */
   const endAs = async (set: Record<string, unknown>, unset?: Record<string, 1>) => {
@@ -2095,6 +2098,8 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
       set: there.set,
       unset: { ...there.unset, nodeReports: 1 },
     });
+    // Back on the target: the name it was to have on the source is held for its project.
+    await holdMoveNames(taken);
     await switchBackups(taken, "forward");
     // The move stands: why going back failed is no reason shown for it (the
     // audit keeps it). Ended before the routes are sent, which may be slow.
@@ -2103,6 +2108,8 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
   } else {
     // On its source again: it stays there; what the target has is left where it is.
     const aside = taken.asideOnTarget;
+    // The name it had on the target is held for its project.
+    await holdMoveNames(taken);
     await endAs({
       state: "reverted",
       step: "done",

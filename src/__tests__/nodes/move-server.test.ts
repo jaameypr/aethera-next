@@ -3046,6 +3046,83 @@ describe("a server reached by name", () => {
     expect(await ServerModel.findById(held.id).lean()).toMatchObject({ host: a.nodeId, routeKey: `${a.nodeId}:lobby` });
   }, 60_000);
 
+  it("that fails before its record was switched holds no name: the server kept its own, and never had the target's (#94 B-M3)", async () => {
+    const { RouteHoldModel } = await import("@/lib/db/models/route-hold");
+    // The server's mark goes while the target's copy is checked: the switch finds it gone.
+    const lose = { id: "" };
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", (host) => ({
+      ...host,
+      transfer: {
+        ...host.transfer,
+        listReceived: async (...args: unknown[]) => {
+          const got = await (host.transfer.listReceived as (...a: unknown[]) => Promise<unknown>)(...args);
+          if (lose.id) {
+            await ServerModel.updateOne({ _id: lose.id }, { $unset: { move: 1 } });
+            lose.id = "";
+          }
+          return got;
+        },
+      } as Host["transfer"],
+    }));
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby");
+    lose.id = id;
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect(await finished(id)).toMatchObject({ state: "failed", step: "switching" });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId, route: { name: "lobby" } });
+    expect(await RouteHoldModel.find({}).lean()).toEqual([]);
+    expect(await serverRouting.isRouteNameFree(b.nodeId, "lobby", undefined, "other")).toBe(true);
+  }, 60_000);
+
+  it("that goes back after its switch holds the target's name it had there, and not its own on the source (#94 B-M3)", async () => {
+    const { RouteHoldModel } = await import("@/lib/db/models/route-hold");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    b.comesUp = false;
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby", { running: true });
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("failed");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId, route: { name: "lobby" } });
+    expect(await RouteHoldModel.find({}).select("host name projectKey -_id").lean()).toEqual([
+      { host: b.nodeId, name: "lobby", projectKey: "proj" },
+    ]);
+  }, 60_000);
+
+  it("holds the name it had on the target for its project when an admin gives up a going back that is on the source (#94 B-M4)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id, server } = await serverByName(a, "lobby");
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    // Renamed on the target: "hub" is held by nothing but the going back.
+    await serverRouting.setServerRouting(id, { mode: "routed", name: "hub" }, OWNER);
+    // Its folder there lost the move's mark: going back stops at setting it aside.
+    await rm(path.join(serversDir(b), `proj-${server.identifier}`, MARKER));
+    await moves.revertMove(id, OWNER, { understood: true });
+    const stalled = await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && now.error ? now : null;
+    });
+    expect(stalled.step).toBe("revertSettingAside");
+
+    await moves.giveUpMove(id, await nodesAdmin());
+    expect((await moveOf(id))?.state).toBe("reverted");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId, route: { name: "lobby" } });
+    await expect(serverRouting.assertRouteNameFree(b.nodeId, "hub", undefined, "other")).rejects.toMatchObject({
+      statusCode: 409,
+      code: "ROUTE_NAME_HELD",
+    });
+    expect(await serverRouting.isRouteNameFree(b.nodeId, "hub", undefined, "proj")).toBe(true);
+  }, 60_000);
+
   it("refuses moving a server with PROXY set up to a node whose runner speaks protocol 2", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");

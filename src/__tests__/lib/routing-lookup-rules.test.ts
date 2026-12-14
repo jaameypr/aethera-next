@@ -110,17 +110,30 @@ describe("internalNameOf", () => {
     }
   });
 
-  it("refuses the panel's own host names: its machine's, its public and its internal address, and names under them", () => {
+  it("refuses the panel's own host names as they are: its machine's, its public and its internal address", () => {
     vi.spyOn(os, "hostname").mockReturnValue("panel-box.example.net");
     vi.stubEnv("APP_PUBLIC_URL", "https://Panel.Example.com:8443/");
     vi.stubEnv("AETHERA_INTERNAL_URL", "http://aethera-app.example.org:3000");
-    for (const name of ["panel-box.example.net", "x.panel-box.example.net", "panel.example.com", "aethera-check.panel.example.com", "aethera-app.example.org"]) {
+    for (const name of ["panel-box.example.net", "panel.example.com", "Panel.Example.com.", "aethera-app.example.org"]) {
       expect(rules.internalNameOf(name), name).toBe("panel");
     }
-    // Its parent and its neighbours are other names.
-    for (const name of ["example.com", "mc.example.com", "example.net"]) {
+    // A public name of the panel may be the parent of the players' domain: the names under it are others (#94 B-M2).
+    for (const name of ["mc.panel.example.com", "aethera-check-ab.mc.panel.example.com", "x.panel-box.example.net", "example.com", "mc.example.com", "example.net"]) {
       expect(rules.internalNameOf(name), name).toBeNull();
     }
+  });
+
+  it("refuses every name under the panel's Docker network and its container names (#94 S-I1)", () => {
+    vi.spyOn(os, "hostname").mockReturnValue("3f2a1b0c9d8e");
+    vi.stubEnv("AETHERA_INTERNAL_URL", "http://aethera-app:3000");
+    for (const name of ["aethera-mongo.aethera-net", "app.aethera-net", "aethera-app.aethera-net", "x.aethera-app", "x.3f2a1b0c9d8e"]) {
+      expect(rules.internalNameOf(name), name).toBe("panel");
+    }
+    // Another network name, comma-separated: each one and what is under it.
+    vi.stubEnv("AETHERA_NETWORK", "panel-net, extra-net");
+    for (const name of ["mongo.panel-net", "box.extra-net"]) expect(rules.internalNameOf(name), name).toBe("panel");
+    expect(rules.internalNameOf("mongo.aethera-net")).toBeNull();
+    expect(rules.internalNameOf("aethera-net.example.com")).toBeNull();
   });
 
   it("refuses what is no name", () => {

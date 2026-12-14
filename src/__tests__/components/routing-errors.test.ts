@@ -32,6 +32,19 @@ describe("routingCodeText", () => {
     expect(german).not.toBe(english);
   });
 
+  it("says why a rename at the quota is refused, and the way out: held names count, wait or ask an admin (#94 B-M1)", () => {
+    for (const translate of [de, en]) {
+      const rename = routingCodeText(translate, "ROUTE_QUOTA", { limit: 20, rename: true })!;
+      const other = routingCodeText(translate, "ROUTE_QUOTA", { limit: 20 })!;
+      expect(rename).not.toBe(other);
+      expect(rename).toContain("20");
+      expect(rename).toMatch(/[Aa]dmin/);
+      expect(other).toMatch(/[Aa]dmin/);
+    }
+    expect(routingCodeText(en, "ROUTE_QUOTA", { limit: 3, rename: true })).toContain("A rename keeps the old name held");
+    expect(routingCodeText(de, "ROUTE_QUOTA", { limit: 3, rename: true })).toContain("Nach dem Umbenennen bleibt der alte Name");
+  });
+
   it("names the quota and until when a name is held, in both languages (#94)", () => {
     for (const translate of [de, en]) {
       const quota = routingCodeText(translate, "ROUTE_QUOTA", { limit: 20 });
