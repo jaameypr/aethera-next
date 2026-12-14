@@ -1636,7 +1636,7 @@ export const de = {
       restoreNoRoom:
         "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup wiederherzustellen. Es wurde nichts wiederhergestellt. Mach etwas Platz frei und versuch es noch einmal.",
       restoreNoRoomCow:
-        "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup über die vorhandenen Dateien wiederherzustellen: Ihr Dateisystem (Copy-on-Write, etwa btrfs oder XFS) kann den Platz, den sie belegen, behalten, während sie überschrieben werden. Es wurde nichts wiederhergestellt. Lösch zuerst die Dateien, die das Backup ersetzt (bei einer Welt ihren Ordner), oder mach Platz frei, und versuch es noch einmal.",
+        "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup über die vorhandenen Dateien wiederherzustellen: Das Dateisystem (Copy-on-Write, etwa btrfs oder XFS) kann den Platz, den die Dateien belegen, behalten, während sie überschrieben werden. Es wurde nichts wiederhergestellt. Lösch zuerst die Dateien, die das Backup ersetzt (bei einer Welt ihren Ordner), oder mach Platz frei, und versuch es noch einmal.",
     },
     files: {
       loading: "Lade Dateien…",
