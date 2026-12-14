@@ -373,6 +373,7 @@ export const en = {
         notHttpsHint:
           "A runner talks to the panel over https only. Put the panel behind a Cloudflare tunnel (./cloudflared-setup.sh in the install directory) or a reverse proxy with a certificate, and set APP_PUBLIC_URL to that address.",
         noRunnerImageHint: "Nodes come with the release images of the panel. Update to a release to add nodes.",
+        noCloudnetRunner: "This panel build has no CloudNet runner. Release builds have one.",
       },
       dialog: {
         title: "Add node",
@@ -392,6 +393,17 @@ export const en = {
         waiting: "Waiting for the node to connect…",
         online: "Node {name} is online.",
         expired: "The command ran out before the node connected. Make a new one.",
+        roleQuestion: "What runs on this node?",
+        network: "Network",
+        newNetwork: "New network",
+        networkName: "Network name",
+        networkKey: "Network key",
+        networkKeyHint:
+          "Lower-case letters and digits, in groups joined by single dashes; 2 to 32 characters. It cannot be changed later.",
+        proxyPort: "Proxy port",
+        proxyPortHint: "The port players connect to: 25565, or another one from 1024 to 65535.",
+        cloudnetHint:
+          "Run this on a fresh Debian 12+ or Ubuntu 22.04+ machine without Docker. It asks you once to accept the Minecraft EULA.",
       },
       errors: {
         load: "Could not load the nodes",
@@ -400,6 +412,7 @@ export const en = {
         save: "Could not save the settings",
         update: "The update could not be started",
         remove: "Could not remove the node",
+        restart: "CloudNet could not be restarted",
       },
       runner: {
         available: "Update available",
@@ -449,6 +462,56 @@ export const en = {
         purgeHint: "Both ask before they remove anything. What the second deletes cannot be brought back.",
         noCommand:
           "The panel has no public https address, so no command can be shown here. On the node, run the install script with --uninstall.",
+        noCommandCloudnet:
+          "A CloudNet node is taken off its machine by hand for now: a command for it comes with a later release.",
+      },
+      role: {
+        label: "Role",
+        servers: "Servers",
+        cloudnet: "CloudNet",
+      },
+      cloudnet: {
+        version: "CloudNet {version}",
+        network: "Network {name}",
+        restart: "Restart CloudNet",
+        restartTitle: "Restart CloudNet on {name}?",
+        restartConfirm: "CloudNet stops all its services and starts again. Players on them are disconnected.",
+        restarting: "CloudNet on {name} restarts",
+        restartUnknown:
+          "It is not known whether CloudNet restarts: the node did not answer in time. Look at the node, or try again.",
+      },
+      ports: {
+        action: "Ports…",
+        title: "Open ports",
+        description: "The firewall of {name}: what is always open, and the ports opened from the panel.",
+        loading: "Loading the ports…",
+        add: "Open port",
+        close: "Close",
+        fixedSsh: "SSH, always open",
+        fixedProxy: "Proxy, always open",
+        fromPanel: "Opened from the panel",
+        none: "No port opened from the panel yet.",
+        port: "Port",
+        proto: "Protocol",
+        reserved: "This port is kept for SSH, CloudNet or WireGuard.",
+        range: "Use a port from 1024 to 65535.",
+        opened: "Port {port} opened",
+        closed: "Port {port} closed",
+        errors: {
+          load: "Could not load the ports",
+          change: "The port could not be changed",
+          unknown:
+            "It is not known whether the change was made: the node did not answer in time. The list shows what the node says now.",
+          RESERVED_PORT: "This port is kept for SSH, CloudNet or WireGuard.",
+          FIXED_PORT: "This port is always open on the node.",
+          NOT_OPENED: "This port was not opened from the panel.",
+          TOO_MANY_PORTS: "The node has as many open ports as it allows (64). Close one first.",
+          HELPER_UNREACHABLE: "The node's firewall helper did not answer.",
+          HOST_UNREACHABLE: "The node cannot be reached right now.",
+          WRONG_ROLE: "This is not a CloudNet node.",
+          OPEN_OUTSIDE_PANEL:
+            "This port is already open outside the panel: someone opened it in ufw by hand. The panel leaves it as it is; close it in ufw if you want to manage it here.",
+        },
       },
       cores: "CPU cores: {count}",
       serverCount: "Servers: {count}",

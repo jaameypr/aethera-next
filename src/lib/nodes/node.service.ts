@@ -473,6 +473,12 @@ export interface NodeRow {
   updatesItself: boolean;
   /** An update the panel ordered, until the runner is back with it, or that failed. */
   update: { state: "running" | "failed"; at: string; error: string | null } | null;
+  /** What the node is for; a node from before roles is a servers node. */
+  role: NodeRole;
+  /** A CloudNet node's network; null for a servers node (or a network that is gone). */
+  network: { id: string; name: string; key: string } | null;
+  /** The CloudNet version a CloudNet node's runner said; null until it said one. */
+  cloudnetVersion: string | null;
 }
 
 export async function listNodes(): Promise<NodeRow[]> {
@@ -483,6 +489,13 @@ export async function listNodes(): Promise<NodeRow[]> {
     NodeModel.find().sort({ state: 1, name: 1 }).lean<INode[]>(),
     serverCountsByHost(),
   ]);
+  const networkIds = [...new Set(docs.flatMap((n) => (n.network ? [n.network.toString()] : [])))];
+  const networks = new Map(
+    (networkIds.length ? await NetworkModel.find({ _id: { $in: networkIds } }).lean() : []).map((net) => [
+      net._id.toString(),
+      { id: net._id.toString(), name: net.name, key: net.key },
+    ]),
+  );
   const order: Record<NodeState, number> = { active: 0, pending: 1, revoked: 2, removed: 3 };
   return docs
     .map((n) => {
@@ -511,6 +524,9 @@ export async function listNodes(): Promise<NodeRow[]> {
         update: n.update
           ? { state: n.update.state, at: new Date(n.update.at).toISOString(), error: n.update.error ?? null }
           : null,
+        role: roleOf(n),
+        network: n.network ? (networks.get(n.network.toString()) ?? null) : null,
+        cloudnetVersion: n.cloudnetVersion ?? null,
       };
     })
     .filter((n) => n.state !== "removed")

@@ -367,3 +367,40 @@ describe("adding a CloudNet node", () => {
     expect(list.networks).toEqual([free]);
   });
 });
+
+describe("the node list's roles", () => {
+  it("says each node's role, a CloudNet node's network and CloudNet version, and a node from before roles is a servers node", async () => {
+    process.env.AETHERA_CLOUDNET_RUNNER = `1.4.0 ${"a".repeat(64)} ${"b".repeat(64)}`;
+    try {
+      // The tests before may have left a network keyed "main".
+      await mongoose.connection.collection("networks").deleteMany({});
+      const { POST, GET } = await import("@/app/api/nodes/route");
+      const headers = await headersFor(MANAGER);
+      const res = await POST(
+        req("/api/nodes", "POST", headers, { name: "lobby", role: "cloudnet", network: { name: "Main", key: "main" } }),
+        ctx(),
+      );
+      expect(res.status).toBe(201);
+      const added = await res.json();
+      await NodeModel.updateOne({ _id: added.nodeId }, { $set: { cloudnetVersion: "4.0.0-RC17" } });
+      await NodeModel.collection.insertOne({
+        name: "old",
+        state: "pending",
+        createdBy: new mongoose.Types.ObjectId(),
+        createdAt: new Date(),
+        allowedProjects: null,
+      });
+      const list = await (await GET(req("/api/nodes", "GET", headers), ctx())).json();
+      const byName = Object.fromEntries(list.nodes.map((n: { name: string }) => [n.name, n]));
+      expect(byName.lobby).toMatchObject({
+        role: "cloudnet",
+        network: { id: added.networkId, name: "Main", key: "main" },
+        cloudnetVersion: "4.0.0-RC17",
+      });
+      expect(byName.old).toMatchObject({ role: "servers", network: null, cloudnetVersion: null });
+    } finally {
+      delete process.env.AETHERA_CLOUDNET_RUNNER;
+      await mongoose.connection.collection("networks").deleteMany({});
+    }
+  });
+});
