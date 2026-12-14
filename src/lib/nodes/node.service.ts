@@ -19,6 +19,7 @@ import { HostError } from "@/host/errors";
 import { ProjectModel } from "@/lib/db/models/project";
 import { ServerModel } from "@/lib/db/models/server";
 import { BackupModel } from "@/lib/db/models/backup";
+import { RESTORE_COPY_SWEPT_MS, RestoreCopyModel, type IRestoreCopy } from "@/lib/db/models/restore-copy";
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement } from "@/host/protocol/messages";
@@ -271,14 +272,55 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
 // ---------------------------------------------------------------------------
 
 /** What is left on a node: its servers, and backups kept there. */
-export async function leftOnNode(nodeId: string): Promise<{ servers: number; backups: number }> {
+/** A copy a restore put on the node that the panel did not see removed (RestoreCopy). */
+export interface LeftRestoreCopy {
+  location: string;
+  size: number;
+  serverName: string | null;
+  createdAt: string;
+}
+
+export async function leftOnNode(
+  nodeId: string,
+): Promise<{ servers: number; backups: number; restoreCopies: LeftRestoreCopy[] }> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
   await connectDB();
-  const [servers, backups] = await Promise.all([
+  const [servers, backups, restoreCopies] = await Promise.all([
     ServerModel.countDocuments({ host: nodeId }),
     BackupModel.countDocuments({ $or: [{ host: nodeId }, { "copies.host": nodeId }] }),
+    restoreCopiesLeft(nodeId),
   ]);
-  return { servers, backups };
+  return { servers, backups, restoreCopies };
+}
+
+/**
+ * The restore copies that may still be on the node: what its runner has not
+ * removed by itself yet (it does after a day while it runs), and on a node
+ * that was revoked or removed, all it may have had when it stopped. Only
+ * listed: the panel removes none of them.
+ */
+async function restoreCopiesLeft(nodeId: string): Promise<LeftRestoreCopy[]> {
+  const node = await NodeModel.findById(nodeId).select("state revokedAt removedAt").lean<Pick<INode, "state" | "revokedAt" | "removedAt">>();
+  const gone = node?.state === "revoked" || node?.state === "removed";
+  const until = gone ? (node?.revokedAt ?? node?.removedAt ?? new Date()) : new Date();
+  const copies = await RestoreCopyModel.find({
+    host: nodeId,
+    createdAt: { $gt: new Date(until.getTime() - RESTORE_COPY_SWEPT_MS) },
+  })
+    .sort({ createdAt: 1 })
+    .lean<IRestoreCopy[]>();
+  const ids = copies.map((c) => c.serverId).filter((id): id is mongoose.Types.ObjectId => !!id);
+  const names = new Map(
+    (await ServerModel.find({ _id: { $in: ids } }).select("name").lean<{ _id: mongoose.Types.ObjectId; name: string }[]>()).map(
+      (s) => [s._id.toString(), s.name],
+    ),
+  );
+  return copies.map((c) => ({
+    location: c.location,
+    size: c.size,
+    serverName: c.serverId ? (names.get(c.serverId.toString()) ?? null) : null,
+    createdAt: c.createdAt.toISOString(),
+  }));
 }
 
 export interface NodeRemoval {

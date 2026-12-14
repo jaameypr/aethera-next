@@ -25,6 +25,7 @@ import { findPortUse } from "@/lib/services/port-check.service";
 import { logAction } from "@/lib/services/project.service";
 import {
   archiveReferenced,
+  assertGamePort,
   awaitsConfirmation,
   beginMove,
   confirmOne,
@@ -358,7 +359,12 @@ async function moveServerItem(
   // Its game port only when players reach it by one there.
   const ports = [name ? undefined : server.port, server.rconPort].filter((p): p is number => typeof p === "number");
   const use = await findPortUse({ ports, host: run.to, exceptServerId: server._id.toString() });
-  if (use) return outcome("skipped", "PORT_IN_USE", `Port ${use.port} is taken on the target`, { port: use.port });
+  if (use) {
+    return outcome("skipped", "PORT_IN_USE", `Port ${use.port} is taken on the target`, {
+      port: use.port,
+      ...(await portOffer(server, run.to, use.port)),
+    });
+  }
 
   let begun;
   try {
@@ -389,6 +395,99 @@ async function moveServerItem(
     ...outcome("failed", move?.errorCode ?? "MOVE_FAILED", move?.error ?? "The move failed", move?.errorParams ?? null),
     moveId: begun.move._id,
   };
+}
+
+/** How many ports above its own are tried for a free one to offer. */
+const FREE_PORT_TRIES = 40;
+
+/**
+ * For a server skipped as a port of it is taken on the target: whether
+ * another game port helps (it is its game port, and its RCON port is free
+ * there), and a free one to offer, the first above its own (asked as the
+ * page asks: the move checks it in full).
+ */
+async function portOffer(
+  server: IServer,
+  to: string,
+  taken: number,
+): Promise<{ kind: "game"; free?: number } | { kind: "rcon" }> {
+  if (taken !== server.port) return { kind: "rcon" };
+  const except = server._id.toString();
+  if (typeof server.rconPort === "number") {
+    const rcon = await findPortUse({ ports: [server.rconPort], host: to, exceptServerId: except, quick: true });
+    if (rcon) return { kind: "rcon" };
+  }
+  for (let port = server.port + 1, tried = 0; port <= 65535 && tried < FREE_PORT_TRIES; port++, tried++) {
+    if (port === server.rconPort) continue;
+    const use = await findPortUse({ ports: [port], host: to, exceptServerId: except, quick: true }).catch(() => ({}));
+    if (!use) return { kind: "game", free: port };
+  }
+  return { kind: "game" };
+}
+
+/**
+ * After the run ended: a server it skipped as its game port is taken on the
+ * target moves there with another one (#69), as part of the run (the one
+ * confirmation covers it). The move checks the port in full; what refuses it
+ * leaves the server skipped, with why.
+ */
+export async function moveSkippedWithPort(
+  from: unknown,
+  serverId: unknown,
+  port: unknown,
+  userId: string,
+): Promise<EmptyRunView> {
+  await connectDB();
+  const source = await knownHost(from, "The host");
+  if (typeof serverId !== "string" || !mongoose.isValidObjectId(serverId)) throw badRequest("serverId is required");
+  if (port === undefined) throw badRequest("port is required");
+  assertGamePort(port);
+  const run = await HostEmptyRunModel.findOne({ from: source }).sort({ createdAt: -1, _id: -1 });
+  if (!run || !(ENDED as readonly string[]).includes(run.state)) {
+    throw new HttpError(409, "Only a server of a run that has ended is moved with another port", "EMPTY_NOT_ENDED");
+  }
+  const index = run.items.findIndex(
+    (item) =>
+      item.kind === "server" &&
+      item.refId.toString() === serverId &&
+      item.state === "skipped" &&
+      item.reasonCode === "PORT_IN_USE" &&
+      item.reasonParams?.kind === "game",
+  );
+  if (index < 0) {
+    throw new HttpError(409, "The run skipped no server for its game port with this id", "EMPTY_NO_PORT_ITEM");
+  }
+  const at = `items.${index}`;
+  const refId = run.items[index].refId;
+  const write = (set: Record<string, unknown>, unset: Record<string, 1> = {}) =>
+    HostEmptyRunModel.updateOne(
+      { _id: run._id, [`${at}.refId`]: refId },
+      {
+        $set: Object.fromEntries(Object.entries(set).map(([k, v]) => [`${at}.${k}`, v])),
+        ...(Object.keys(unset).length
+          ? { $unset: Object.fromEntries(Object.keys(unset).map((k) => [`${at}.${k}`, 1])) }
+          : {}),
+      },
+    );
+  // The move's mark on the server is what lets only one of two that ask at
+  // once move it (MOVE_PENDING); a refusal leaves it skipped, as it was.
+  const begun = await beginMove(serverId, run.to, userId, { runId: run._id, port });
+  const moveId = begun.move._id;
+  // The item follows its move from here (itemStates); written once the move is.
+  await write({ state: "moving", moveId }, { reason: 1, reasonCode: 1, reasonParams: 1 });
+  void begun.done
+    .then(async () => {
+      const move = await ServerMoveModel.findById(moveId).lean<IServerMove>();
+      if (move?.state === "moved") return write({ state: "moved" });
+      return write({
+        state: "failed",
+        reason: move?.error ?? "The move failed",
+        reasonCode: move?.errorCode ?? "MOVE_FAILED",
+        ...(move?.errorParams ? { reasonParams: move.errorParams } : {}),
+      });
+    })
+    .catch((err) => console.error(`[empty] Run ${run._id}: the move with another port failed:`, err));
+  return (await emptyRunView(source))!;
 }
 
 /** A backup of a deleted server: copied, compared by checksum, its record switched. */
@@ -491,6 +590,10 @@ export async function confirmHostEmptying(from: unknown, userId: string): Promis
   const run = await HostEmptyRunModel.findOne({ from: source }).sort({ createdAt: -1, _id: -1 });
   if (!run || !(ENDED as readonly string[]).includes(run.state)) {
     throw new HttpError(409, "There is no ended run of this host to confirm", "EMPTY_NOT_ENDED");
+  }
+  // A server it skipped that moves now with another port: confirmed once it has ended.
+  if ((await itemStates(run)).includes("moving")) {
+    throw new HttpError(409, "A server of the run moves now; confirm once it has ended", "EMPTY_ITEM_MOVING");
   }
   const claimed = await HostEmptyRunModel.updateOne(
     { _id: run._id, state: run.state },
@@ -720,10 +823,17 @@ export async function emptyRunView(from: unknown): Promise<EmptyRunView | null> 
       confirmBlocked: item.confirmBlocked
         ? { code: item.confirmBlocked.code, detail: item.confirmBlocked.detail ?? null }
         : null,
+      canPickPort:
+        (ENDED as readonly string[]).includes(run.state) &&
+        item.kind === "server" &&
+        states[i] === "skipped" &&
+        item.reasonCode === "PORT_IN_USE" &&
+        item.reasonParams?.kind === "game",
     })),
     startedAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt?.toISOString() ?? null,
-    canConfirm: (ENDED as readonly string[]).includes(run.state) && lefts.some((l) => l !== null),
+    canConfirm:
+      (ENDED as readonly string[]).includes(run.state) && lefts.some((l) => l !== null) && !states.includes("moving"),
     canStop: run.state === "running",
   };
 }

@@ -83,6 +83,9 @@ const KNOWN_CODES = new Set([
   "ROUTING_OFF",
   "ROUTE_NAME_INVALID",
   "AUTOPAUSE_HARDENED",
+  "EMPTY_ITEM_MOVING",
+  "EMPTY_NO_PORT_ITEM",
+  "NO_TARGET_BACKUPS",
 ]);
 
 export interface ApiError {

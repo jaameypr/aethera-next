@@ -87,11 +87,13 @@ async function runPending(move: IServerMove): Promise<void> {
   // The ports of the host it left go once no container of it may run there (see finishReturn).
   await settleKeys(move.serverId, move._id, pending.has("removeTargetContainer") ? [move.to] : []);
 
+  // Only what was done goes: an admin may have stopped waiting for others meanwhile (giveUpWait).
+  const done = move.pending.filter((p) => !pending.has(p));
   await ServerMoveModel.updateOne(
     { _id: move._id },
     {
+      ...(done.length ? { $pull: { pending: { $in: done } } } : {}),
       $set: {
-        pending: [...pending],
         asideOnSource: aside,
         asideOnTarget,
         notRestarted,

@@ -19,6 +19,7 @@ import { hostRouting, playersDomainOf } from "@/lib/routing/routes-sync";
 import { serverAddress } from "@/lib/routing/address";
 import { routerIsDown } from "@/lib/services/server.service";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
+import { restoreLeftToNode } from "@/lib/services/server-restore";
 
 interface Props {
   params: Promise<{ key: string; id: string }>;
@@ -80,6 +81,9 @@ export default async function ServerDetailPage({ params }: Props) {
     { address: node?.address ?? null, playersDomain },
   );
 
+  // A restore the node may still run, which the panel lost sight of.
+  const restoreOnNode = await restoreLeftToNode(server);
+
   // Sanitized DTO — never serialize env or properties (may contain secrets).
   const plain = {
     _id: server._id.toString(),
@@ -111,6 +115,7 @@ export default async function ServerDetailPage({ params }: Props) {
     /** Its node's runner is one this panel does not serve: it must be updated (or the panel). */
     hostRunner: node?.runner ?? null,
     route,
+    restoreOnNode,
     routingHost: {
       id: hostId,
       name: node?.name ?? "",

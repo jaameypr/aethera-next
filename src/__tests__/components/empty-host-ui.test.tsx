@@ -70,6 +70,7 @@ function item(over: Partial<EmptyRunItemView> & Pick<EmptyRunItemView, "id" | "n
     reasonParams: null,
     left: null,
     confirmBlocked: null,
+    canPickPort: false,
     ...over,
   };
 }
@@ -455,5 +456,58 @@ describe("the run under a host's row", () => {
       ),
     ).toBeTruthy();
     expect(within(dialog).queryByText(/The copies the run left on berlin/)).toBeNull();
+  });
+});
+
+describe("a server the run skipped for its port (#69)", () => {
+  const skipped = (over: Partial<EmptyRunItemView> = {}) =>
+    item({
+      id: "s3",
+      name: "Lobby",
+      state: "skipped",
+      reason: "Port 25565 is taken on the target",
+      reasonCode: "PORT_IN_USE",
+      reasonParams: { port: 25565, kind: "game", free: 25566 },
+      canPickPort: true,
+      ...over,
+    });
+
+  it("offers a free port once the run ended, and moves it there with the port the admin gives", async () => {
+    let current = run({ state: "done", canStop: false, items: [skipped()] });
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({ status: 200, body: { run: current } });
+    routes[`POST /api/nodes/${BERLIN}/empty/port`] = () => {
+      current = run({ state: "done", canStop: false, items: [item({ id: "s3", name: "Lobby", state: "moving" })] });
+      return { status: 202, body: { run: current } };
+    };
+    render(<EmptyHostRun hostId={BERLIN} pollMs={20} />);
+    await waitFor(() =>
+      expect(screen.getByText("Port 25566 is free there: move it with that port, or give it another one.")).toBeTruthy(),
+    );
+    const input = screen.getByLabelText("Port for Lobby on the target") as HTMLInputElement;
+    expect(input.value).toBe("25566");
+    fireEvent.change(input, { target: { value: "25600" } });
+    fireEvent.click(screen.getByRole("button", { name: "Move with this port" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: `POST /api/nodes/${BERLIN}/empty/port`, body: { serverId: "s3", port: 25600 } }]),
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Move with this port" })).toBeNull());
+    expect(toast.success).toHaveBeenCalledWith("Lobby moves with port 25600");
+  });
+
+  it("offers nothing for a port it cannot pick for (its RCON port), or while the run goes on", async () => {
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({
+      status: 200,
+      body: {
+        run: run({
+          items: [
+            skipped({ canPickPort: false }),
+            skipped({ id: "s4", name: "Hub", reasonParams: { port: 25575, kind: "rcon" }, canPickPort: false }),
+          ],
+        }),
+      },
+    });
+    render(<EmptyHostRun hostId={BERLIN} pollMs={20} />);
+    await waitFor(() => expect(screen.getByText("Lobby")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Move with this port" })).toBeNull();
   });
 });

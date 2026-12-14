@@ -37,6 +37,7 @@ import { ServerMoveProvider } from "@/components/servers/move/server-move-contex
 import { MoveStatus } from "@/components/servers/move/move-status";
 import { MoveServerCard } from "@/components/servers/move/move-server-card";
 import { SettingsTab } from "@/components/servers/tabs/SettingsTab";
+import { RestoreOnNode } from "@/components/servers/restore-on-node";
 
 const GB = 2 ** 30;
 const BERLIN = "65f0000000000000000000a1";
@@ -77,6 +78,10 @@ function view(over: Partial<MoveView>): MoveView {
     canGiveUp: false,
     canMarkAgain: false,
     givenUp: null,
+    copy: null,
+    canGiveUpWait: false,
+    waitGivenUp: [],
+    targetBackups: null,
     runId: null,
     address: { before: null, after: null },
     target: { routing: "off", nameTaken: false },
@@ -1201,5 +1206,130 @@ describe("why a move stopped, and the ways out", () => {
     expect(screen.getByText(".aethera-left-m1")).toBeTruthy();
     expect(screen.getByText("survival-2026-12-01.tar.gz")).toBeTruthy();
     expect(screen.getByText("survival-2026-12-02.tar.gz")).toBeTruthy();
+  });
+});
+
+describe("the follow-ups of a move (#69)", () => {
+  it("says how much of its copy passed, in bytes, while it copies", async () => {
+    await showMove(
+      view({ state: "moving", step: "copying", copy: { bytes: 3 * GB, total: 12 * GB } }),
+      "Moving from This machine to berlin",
+    );
+    expect(screen.getByText("3 GB of 12 GB copied (25%)")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Copy progress" }).getAttribute("aria-valuenow")).toBe("25");
+  });
+
+  it("offers an admin to stop waiting for a cleanup, saying nothing is deleted, and lists what it left where", async () => {
+    let move = view({ state: "confirmed", step: "done", pending: ["removeCopies"], canGiveUpWait: true });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/give-up-wait"] = () => {
+      move = view({
+        state: "confirmed",
+        step: "done",
+        waitGivenUp: [
+          { cleanup: "removeCopies", host: ON_BERLIN, folder: null, archives: ["s1/backup-0.tar.gz"], at: "2026-12-06T11:00:00.000Z" },
+        ],
+      });
+      return { status: 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop waiting" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/What it would have set aside or removed there stays where it is/)).toBeTruthy();
+    expect(within(dialog).getByText(/Nothing is deleted\./)).toBeTruthy();
+    expect(posts()).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop waiting" }));
+
+    await waitFor(() => expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/give-up-wait", body: undefined }]));
+    await waitFor(() => expect(screen.getByText("An admin stopped waiting for a cleanup of this move.")).toBeTruthy());
+    expect(screen.getByText("Left on berlin until an admin removes it by hand:")).toBeTruthy();
+    expect(screen.getByText("s1/backup-0.tar.gz")).toBeTruthy();
+    expect(toast.success).toHaveBeenCalledWith("No longer waiting; what was left is listed");
+  });
+
+  it("does not offer to stop waiting to one who may not", async () => {
+    await showMove(
+      view({ state: "moved", step: "done", pending: ["removeCopies"], canGiveUpWait: false }),
+      "Cleanup waits for berlin to be reachable.",
+    );
+    expect(screen.queryByRole("button", { name: "Stop waiting" })).toBeNull();
+  });
+
+  it("lists the backups made on the target after going back, and moves them back or keeps them", async () => {
+    const backups = {
+      items: [{ id: "b1", name: "survival-2026-12-07.tar.gz", size: GB, createdAt: "2026-12-07T10:00:00.000Z" }],
+      moving: false,
+      canMoveBack: true,
+      canKeep: true,
+      failed: [],
+    };
+    let move = view({ state: "reverted", step: "done", targetBackups: backups });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/target-backups"] = (init) => {
+      const body = JSON.parse(String(init?.body)) as { action: string };
+      move = view({
+        state: "reverted",
+        step: "done",
+        targetBackups: body.action === "back" ? { ...backups, moving: true, canMoveBack: false, canKeep: false } : null,
+      });
+      return { status: body.action === "back" ? 202 : 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() =>
+      expect(
+        screen.getByText("Backups were made on berlin while the server was there. They stay there unless you move them back."),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByText("survival-2026-12-07.tar.gz")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Move back to This machine" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/target-backups", body: { action: "back" } }]),
+    );
+    await waitFor(() => expect(screen.getByText("Moving the backups made on berlin back to This machine…")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Keep on berlin" })).toBeNull();
+  });
+
+  it("keeps the backups made on the target where they are when asked to", async () => {
+    let move = view({
+      state: "reverted",
+      step: "done",
+      targetBackups: {
+        items: [{ id: "b1", name: "survival-2026-12-07.tar.gz", size: null, createdAt: "2026-12-07T10:00:00.000Z" }],
+        moving: false,
+        canMoveBack: false,
+        canKeep: true,
+        failed: [{ name: "survival-2026-12-06.tar.gz", error: "The copy of the backup survival-2026-12-06.tar.gz on the source is not the same as the target's" }],
+      },
+    });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/target-backups"] = () => {
+      move = view({ state: "reverted", step: "done" });
+      return { status: 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Keep on berlin" })).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Move back to This machine" })).toBeNull();
+    expect(screen.getByText("Some backups could not be moved back, or their old copy stayed on the target:")).toBeTruthy();
+    expect(screen.getByText("survival-2026-12-06.tar.gz")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep on berlin" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/target-backups", body: { action: "keep" } }]),
+    );
+    expect(toast.success).toHaveBeenCalledWith("The backups stay on berlin");
+  });
+
+  it("says a restore its node may still run, with the last progress the panel saw of it", () => {
+    render(
+      <RestoreOnNode
+        node="berlin"
+        restore={{ since: "2026-12-06T10:00:00.000Z", percent: 63, message: "Extracting world", at: "2026-12-06T10:05:00.000Z" }}
+      />,
+    );
+    expect(screen.getByText(/A backup is being restored into this server on berlin/)).toBeTruthy();
+    expect(screen.getByText(/Last seen: 63% Extracting world/)).toBeTruthy();
+    cleanup();
+    render(<RestoreOnNode node="berlin" restore={{ since: "2026-12-06T10:00:00.000Z", percent: null, message: null, at: null }} />);
+    expect(screen.getByText("The panel saw no progress of it. It shows none until the restore has ended.")).toBeTruthy();
   });
 });

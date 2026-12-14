@@ -3,6 +3,7 @@ import "server-only";
 import { HostError } from "@/host/errors";
 import { connectDB } from "@/lib/db/connection";
 import { BackupModel } from "@/lib/db/models/backup";
+import { RESTORE_COPY_SWEPT_MS, RestoreCopyModel } from "@/lib/db/models/restore-copy";
 import { NodeModel } from "@/lib/db/models/node";
 import { ServerModel } from "@/lib/db/models/server";
 import { hostFor, LOCAL_HOST_ID } from "@/lib/hosts";
@@ -66,6 +67,10 @@ export function settleBackupsOf(nodeId: string): Promise<boolean> {
 
 async function settle(nodeId: string): Promise<boolean> {
   await connectDB();
+  // Restore copies its runner has removed by now (it does after a day): no longer listed.
+  await RestoreCopyModel.deleteMany({ host: nodeId, createdAt: { $lt: new Date(Date.now() - RESTORE_COPY_SWEPT_MS) } }).catch(
+    (err) => console.warn(`[backup-settle] Could not forget the old restore copies of node ${nodeId}:`, err),
+  );
   const servers = await ServerModel.find({ host: nodeId }).select("_id restoringSince").lean();
   const serverIds = servers.map((s) => s._id);
   const claimed = servers.filter((s) => s.restoringSince && !drivenHere(String(s._id)));

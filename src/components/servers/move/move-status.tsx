@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  DatabaseBackup,
   FolderInput,
   Loader2,
   RotateCcw,
@@ -33,7 +34,7 @@ import { cn } from "@/lib/utils";
 import { backupCount, hostName, LOCAL_HOST, readError, reasonText, toastError, type Reason } from "./move-text";
 import { useServerMove } from "./server-move-context";
 
-type Action = "confirm" | "revert" | "giveUp" | "markAgain";
+type Action = "confirm" | "revert" | "giveUp" | "markAgain" | "giveUpWait" | "backupsBack" | "backupsKeep";
 
 /** Where each action is sent, and what is said when it fails. */
 const ACTIONS: Record<Action, { path: string; failed: string }> = {
@@ -41,7 +42,18 @@ const ACTIONS: Record<Action, { path: string; failed: string }> = {
   revert: { path: "revert", failed: "servers.move.revertFailed" },
   giveUp: { path: "give-up", failed: "servers.move.giveUpFailed" },
   markAgain: { path: "mark-again", failed: "servers.move.markAgainFailed" },
+  giveUpWait: { path: "give-up-wait", failed: "servers.move.giveUpWaitFailed" },
+  backupsBack: { path: "target-backups", failed: "servers.move.targetBackupsFailedToast" },
+  backupsKeep: { path: "target-backups", failed: "servers.move.targetBackupsFailedToast" },
 };
+
+/** What each action sends, when it sends more than nothing. */
+function bodyOf(action: Action, backPort: number | null): string | undefined {
+  if (action === "revert") return JSON.stringify({ understood: true, ...(backPort !== null ? { port: backPort } : {}) });
+  if (action === "backupsBack") return JSON.stringify({ action: "back" });
+  if (action === "backupsKeep") return JSON.stringify({ action: "keep" });
+  return undefined;
+}
 
 /** Cleanups (see MOVE_CLEANUPS) owed to the host the server came from; the others are owed to the target. */
 const ON_SOURCE = new Set(["restartOnSource", "setAside", "restoreAsideOnSource"]);
@@ -93,14 +105,11 @@ export function MoveStatus() {
     const { path, failed } = ACTIONS[action];
     setBusy(action);
     try {
+      const body = bodyOf(action, backPort !== null ? backPortNumber : null);
       const res = await fetch(
         `/api/servers/${ctx.serverId}/move/${path}`,
-        action === "revert"
-          ? {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ understood: true, ...(backPort !== null ? { port: backPortNumber } : {}) }),
-            }
+        body !== undefined
+          ? { method: "POST", headers: { "Content-Type": "application/json" }, body }
           : { method: "POST" },
       );
       if (!res.ok) {
@@ -126,9 +135,15 @@ export function MoveStatus() {
             ? t("servers.move.revertStarted", { host: from })
             : action === "markAgain"
               ? t("servers.move.markedAgainToast", { host: to })
-              : answer?.move?.givingUp
-                ? t("servers.move.givingUpToast")
-                : t("servers.move.givenUpToast"),
+              : action === "giveUpWait"
+                ? t("servers.move.waitGivenUpToast")
+                : action === "backupsBack"
+                  ? t("servers.move.targetBackupsBackToast", { host: from })
+                  : action === "backupsKeep"
+                    ? t("servers.move.targetBackupsKeptToast", { host: to })
+                    : answer?.move?.givingUp
+                      ? t("servers.move.givingUpToast")
+                      : t("servers.move.givenUpToast"),
       );
       close();
       ctx.refreshPage();
@@ -162,17 +177,62 @@ export function MoveStatus() {
           {t("servers.move.pending", { host })}
         </li>
       ))}
+      {move.canGiveUpWait && (
+        <li>
+          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setOpen("giveUpWait")}>
+            <Ban className="mr-1 h-4 w-4" />
+            {t("servers.move.giveUpWait")}
+          </Button>
+        </li>
+      )}
     </ul>
   );
+  const giveUpWaitDialog = (
+    <Dialog open={open === "giveUpWait"} onOpenChange={(next) => !next && close()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("servers.move.giveUpWaitTitle")}</DialogTitle>
+          <DialogDescription>{t("servers.move.giveUpWaitDesc", { hosts: waitsFor.join(", ") })}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={close} disabled={busy !== null}>
+            {t("servers.move.cancel")}
+          </Button>
+          <Button variant="destructive" onClick={() => void act("giveUpWait")} disabled={busy !== null}>
+            {busy === "giveUpWait" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Ban className="mr-1 h-4 w-4" />}
+            {t("servers.move.giveUpWait")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+  // What a cleanup that was given up left, and the backups made on the target after going back.
+  const after = (
+    <>
+      {move.waitGivenUp.length > 0 && <WaitGivenUp entries={move.waitGivenUp} />}
+      {move.targetBackups && (
+        <TargetBackups
+          backups={move.targetBackups}
+          from={from}
+          to={to}
+          busy={busy}
+          onAction={(action) => void act(action)}
+        />
+      )}
+    </>
+  );
 
-  // Confirmed: nothing more to do here, unless a cleanup still waits, or the
-  // confirmation was given up and left something for an admin to remove.
+  // Confirmed: nothing more to do here, unless a cleanup still waits, the
+  // confirmation or a cleanup was given up and left something for an admin to
+  // remove, or backups made on the target wait for a decision.
   if (move.state === "confirmed") {
-    if (!pending && !move.givenUp) return null;
+    if (!pending && !move.givenUp && !move.waitGivenUp.length && !move.targetBackups) return null;
     return (
       <div data-testid="move-status" className="mb-4 space-y-2">
         {move.givenUp && <GivenUp givenUp={move.givenUp} />}
         {pending && <div className="rounded-lg border border-border p-3">{pending}</div>}
+        {after}
+        {giveUpWaitDialog}
       </div>
     );
   }
@@ -208,6 +268,7 @@ export function MoveStatus() {
           {move.state !== "confirming" && (
             <p className="text-muted-foreground">{t(`servers.move.steps.${move.step}`)}</p>
           )}
+          {move.copy && <CopyProgress copy={move.copy} />}
           {move.step === "queued" && (
             <p className="text-xs text-muted-foreground">{t("servers.move.queuedHint")}</p>
           )}
@@ -277,6 +338,9 @@ export function MoveStatus() {
           {pending}
         </Banner>
       )}
+
+      {(move.waitGivenUp.length > 0 || move.targetBackups) && <div className="mt-2 space-y-2">{after}</div>}
+      {giveUpWaitDialog}
 
       <Dialog open={open === "confirm"} onOpenChange={(next) => !next && close()}>
         <DialogContent>
@@ -459,6 +523,131 @@ function GivenUp({ givenUp }: { givenUp: NonNullable<MoveView["givenUp"]> }) {
             ))}
           </ul>
         </>
+      )}
+    </Banner>
+  );
+}
+
+/** How much of the move's copy (its folder's files, then its backups) passed so far. */
+function CopyProgress({ copy }: { copy: NonNullable<MoveView["copy"]> }) {
+  const { t } = useLocale();
+  const percent = copy.total > 0 ? Math.min(100, Math.floor((copy.bytes / copy.total) * 100)) : 0;
+  return (
+    <div className="space-y-1" data-testid="move-copy">
+      <div
+        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        aria-label={t("servers.move.copyProgressLabel")}
+      >
+        <div className="h-full bg-info transition-[width]" style={{ width: `${percent}%` }} />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t("servers.move.copyProgress", {
+          done: formatBytes(copy.bytes, 1),
+          total: formatBytes(copy.total, 1),
+          percent,
+        })}
+      </p>
+    </div>
+  );
+}
+
+/** What cleanups an admin stopped waiting for left where: removed by hand, if at all. */
+function WaitGivenUp({ entries }: { entries: MoveView["waitGivenUp"] }) {
+  const { t } = useLocale();
+  return (
+    <Banner tone="warning" icon={<TriangleAlert className="h-4 w-4" aria-hidden />}>
+      <p className="font-medium text-foreground">{t("servers.move.waitGivenUpTitle")}</p>
+      {entries.map((entry, i) => (
+        <div key={`${entry.cleanup}-${i}`} className="space-y-1">
+          <p className="text-foreground/90">
+            {entry.folder != null || entry.archives.length > 0
+              ? t("servers.move.waitGivenUpLeft", { host: hostName(entry.host, t) })
+              : t("servers.move.waitGivenUpNothing", { host: hostName(entry.host, t) })}
+          </p>
+          <ul className="space-y-1 text-xs">
+            {entry.folder != null && (
+              <li className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-muted-foreground">{t("servers.move.givenUpFolder")}</span>
+                <code className="break-all font-mono text-foreground">{entry.folder}</code>
+              </li>
+            )}
+            {entry.archives.map((name) => (
+              <li key={name} className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-muted-foreground">{t("servers.move.givenUpArchive")}</span>
+                <code className="break-all font-mono text-foreground">{name}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </Banner>
+  );
+}
+
+/** Backups made on the target while the server was there, after it went back: move them back, or keep them. */
+function TargetBackups({
+  backups,
+  from,
+  to,
+  busy,
+  onAction,
+}: {
+  backups: NonNullable<MoveView["targetBackups"]>;
+  from: string;
+  to: string;
+  busy: Action | null;
+  onAction: (action: "backupsBack" | "backupsKeep") => void;
+}) {
+  const { t } = useLocale();
+  return (
+    <Banner tone="info" icon={<DatabaseBackup className="h-4 w-4" aria-hidden />} live={backups.moving}>
+      <p className="font-medium text-foreground">
+        {backups.moving ? t("servers.move.targetBackupsMoving", { from: to, to: from }) : t("servers.move.targetBackupsTitle", { host: to })}
+      </p>
+      {backups.items.length > 0 && (
+        <ul className="space-y-1 text-xs" data-testid="move-target-backups">
+          {backups.items.map((b) => (
+            <li key={b.id} className="flex flex-wrap items-baseline gap-x-1.5">
+              <code className="break-all font-mono text-foreground">{b.name}</code>
+              <span className="text-muted-foreground">
+                {b.size != null ? formatBytes(b.size, 1) : t("servers.move.sizeUnknown")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {backups.failed.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-foreground/90">{t("servers.move.targetBackupsFailed")}</p>
+          <ul className="space-y-1 text-xs">
+            {backups.failed.map((f) => (
+              <li key={f.name} className="break-words">
+                <code className="font-mono text-foreground">{f.name}</code>
+                <span className="text-muted-foreground"> — {f.error}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {(backups.canMoveBack || backups.canKeep) && (
+        <div className="flex flex-wrap gap-2">
+          {backups.canMoveBack && (
+            <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => onAction("backupsBack")}>
+              {busy === "backupsBack" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Undo2 className="mr-1 h-4 w-4" />}
+              {t("servers.move.targetBackupsBack", { host: from })}
+            </Button>
+          )}
+          {backups.canKeep && (
+            <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => onAction("backupsKeep")}>
+              {busy === "backupsKeep" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Check className="mr-1 h-4 w-4" />}
+              {t("servers.move.targetBackupsKeep", { host: to })}
+            </Button>
+          )}
+        </div>
       )}
     </Banner>
   );

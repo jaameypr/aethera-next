@@ -48,6 +48,10 @@ declare global {
         slots: Promise<unknown>;
         /** The moves an admin gives up in this process (giveUpMove), by the give-up's driver token. */
         givingUp?: Map<string, string>;
+        /** Bytes of a move's copy that passed through this process so far (its folder's files, then its backups). */
+        copied?: Map<string, number>;
+        /** Moves whose backups made on the target go back to the source in this process now (moveTargetBackups). */
+        movingBack?: Set<string>;
       }
     | undefined;
 }
@@ -72,6 +76,16 @@ export function givingUp(): Map<string, string> {
   return (moves().givingUp ??= new Map());
 }
 
+/** Bytes of each move's copy that passed through this process so far (stepCopy, stepBackups). */
+export function copiedBytes(): Map<string, number> {
+  return (moves().copied ??= new Map());
+}
+
+/** The moves whose backups made on the target this process copies back to the source now. */
+export function movingBack(): Set<string> {
+  return (moves().movingBack ??= new Set());
+}
+
 /** For tests: until the move this process drives now has stopped (at once if none). */
 export function movesDriven(moveId: string): Promise<void> {
   return moves().driving.get(moveId) ?? Promise.resolve();
@@ -83,6 +97,8 @@ export function forgetMoveDriver(): void {
   s.driver = randomUUID();
   s.driving.clear();
   s.givingUp?.clear();
+  s.copied?.clear();
+  s.movingBack?.clear();
 }
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

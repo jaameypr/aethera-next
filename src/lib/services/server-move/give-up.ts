@@ -3,16 +3,17 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
+import { ServerMoveModel, type IServerMove, type MoveCleanup } from "@/lib/db/models/server-move";
+import { logAction } from "@/lib/services/project.service";
 import { HttpError } from "@/lib/api/errors";
 import { settleKeys } from "@/lib/services/port-reservations";
 import { checkPermission } from "@/lib/services/permission-check";
 import type { MoveView } from "@/lib/moves/types";
 import { givingUp, moves, moveTiming, sleep } from "./state";
 import { messageOf, NO_REASON } from "./failures";
-import { hostOf, reachable, targetFolder, serverToHost, syncLater, switchBackups } from "./hosts";
+import { archiveReferenced, hostName, hostOf, reachable, targetFolder, serverToHost, syncLater, switchBackups } from "./hosts";
 import { againOnTarget, portsAfter, syncHosts } from "./routing";
-import { holdMoveNames, clearMark, audit, latestMove, leftOn, markedOn } from "./record";
+import { holdMoveNames, clearMark, audit, latestMove, leftOn, markedOn, waitGivable } from "./record";
 import { leftArchives, leftOnTarget } from "./cleanup";
 import { viewOf } from "./view";
 
@@ -211,4 +212,83 @@ async function endGivenUp(moveId: IServerMove["_id"], token: string, userId: str
   syncLater(taken.to);
   // Ended as it was before going back, or back on the source: only the latter changed its address.
   await audit(taken, "givenUp", userId, taken.error, backOnSource ? "back" : undefined);
+}
+
+// ---------------------------------------------------------------------------
+// Giving up a wait for a host
+// ---------------------------------------------------------------------------
+
+/** What a cleanup would have done, left on its host: a folder there, or archives. */
+async function leftBy(
+  move: IServerMove,
+  cleanup: MoveCleanup,
+): Promise<{ host: string; folder: string | null; archives: string[] }> {
+  const id = move._id.toString();
+  switch (cleanup) {
+    case "discardStaging":
+      // What the target received for the move, in the move's own folder there.
+      return { host: move.to, folder: `.aethera-move-${id}`, archives: [] };
+    case "setAsideOnTarget":
+      return { host: move.to, folder: targetFolder(move), archives: [] };
+    case "setAside":
+      return { host: move.from, folder: move.sourceFolder ?? targetFolder(move), archives: [] };
+    default: {
+      // The copies of its backups on the target that no record refers to.
+      const archives: string[] = [];
+      for (const backup of move.backups) {
+        if (!backup.copied && !backup.sha256) continue;
+        if (await archiveReferenced(backup.toHost, backup.toPath)) continue;
+        archives.push(backup.toPath);
+      }
+      return { host: move.to, folder: null, archives };
+    }
+  }
+}
+
+/**
+ * An admin's way out (nodes.manage) for a cleanup that waits for a host
+ * that cannot be reached (#69): the cleanups that may be given up
+ * (waitGivable) are no longer owed, and what each would have done is left
+ * where it is and listed on the move for an admin to look at there. Nothing
+ * is removed. A going back whose target folder could not be set aside has
+ * nothing of the move's aside anywhere then: it ends as confirmed.
+ */
+export async function giveUpWait(serverId: string, userId: string): Promise<MoveView> {
+  await connectDB();
+  if (!(await checkPermission(userId, "nodes.manage"))) throw new HttpError(403, "Forbidden");
+  const move = await latestMove(serverId);
+  const given = move ? waitGivable(move) : [];
+  if (!move || !given.length) {
+    throw new HttpError(409, "No cleanup of the move waits for a host that cannot be reached", NOTHING_TO_GIVE_UP);
+  }
+  const at = new Date();
+  const entries = [];
+  for (const cleanup of given) entries.push({ cleanup, ...(await leftBy(move, cleanup)), at, by: userId });
+  const rest = move.pending.filter((p) => !given.includes(p));
+  // Nothing of the move set aside anywhere, and nothing left to wait for: no confirmation is owed.
+  const over = move.state === "reverted" && !move.asideOnTarget && given.includes("setAsideOnTarget") && !rest.length;
+  // Only what this answer saw: a cleanup done meanwhile (its host came back) is not listed as left.
+  const written = await ServerMoveModel.updateOne(
+    { _id: move._id, state: move.state, pending: { $all: given } },
+    {
+      $pull: { pending: { $in: given } },
+      $push: { waitGivenUp: { $each: entries } },
+      ...(over ? { $set: { state: "confirmed", step: "done", confirmedBy: userId, confirmedAt: at } } : {}),
+    },
+  );
+  if (written.modifiedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+  console.warn(`[move] ${move._id}: ${userId} gave up waiting for ${given.join(", ")}; what they would have done is left`);
+  for (const entry of entries) {
+    await logAction(move.projectKey, "SERVER_MOVE_WAIT_GIVEN_UP", userId, {
+      serverId: move.serverId.toString(),
+      name: move.serverName,
+      moveId: move._id.toString(),
+      cleanup: entry.cleanup,
+      host: await hostName(entry.host),
+      hostId: entry.host,
+      ...(entry.folder ? { folder: entry.folder } : {}),
+      archives: entry.archives,
+    }).catch((err) => console.error("[move] Could not write the audit log:", err));
+  }
+  return (await viewOf(move._id, userId))!;
 }

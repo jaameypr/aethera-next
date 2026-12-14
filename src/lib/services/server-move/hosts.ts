@@ -58,7 +58,7 @@ export async function archiveReferenced(hostId: string, recordPath: string): Pro
 }
 
 /** The update that puts a record (server or backup) on a host. */
-function toHost(id: string, more: { set?: Record<string, unknown>; unset?: Record<string, 1> } = {}) {
+export function toHost(id: string, more: { set?: Record<string, unknown>; unset?: Record<string, 1> } = {}) {
   const set = { ...(id === LOCAL_HOST_ID ? {} : { host: id }), ...more.set };
   const unset = { ...(id === LOCAL_HOST_ID ? { host: 1 as const } : {}), ...more.unset };
   return {

@@ -147,7 +147,7 @@ async function restoreClaimed(
     const host = hostFor(server);
     if (needsCopy(source, server)) {
       // The copy checks the bytes as they pass.
-      const copy = await copyForRestore(source, server.host, undefined, sha256);
+      const copy = await copyForRestore(source, server.host, undefined, sha256, serverId);
       try {
         sent = true;
         await host.backups.restore(serverRef(server), copy.location, components);

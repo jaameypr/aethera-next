@@ -207,6 +207,19 @@ export interface IServerMove extends Document {
   waitingFor?: string;
   /** What a confirmation that was given up left on a host, for an admin to remove by hand. */
   givenUp?: { host: string; folder: string | null; archives: string[] };
+  /** Cleanups an admin stopped waiting for (giveUpWait), and what each left on its host. */
+  waitGivenUp?: {
+    cleanup: MoveCleanup;
+    host: string;
+    folder: string | null;
+    archives: string[];
+    at: Date;
+    by: mongoose.Types.ObjectId;
+  }[];
+  /** After going back: the backups made on the target meanwhile stay there, as the user decided. */
+  targetBackupsKept?: boolean;
+  /** Backups made on the target that moving them back could not move, and why. */
+  targetBackupsFailed?: { backupId: mongoose.Types.ObjectId; name: string; error: string }[];
   givenUpBy?: mongoose.Types.ObjectId;
   /** The last lines of a start that failed on the target. */
   logLines?: string[];
@@ -296,6 +309,36 @@ const ServerMoveSchema = new Schema<IServerMove>(
       default: undefined,
     },
     givenUpBy: { type: Schema.Types.ObjectId },
+    waitGivenUp: {
+      type: [
+        new Schema(
+          {
+            cleanup: { type: String, enum: MOVE_CLEANUPS, required: true },
+            host: { type: String, required: true },
+            folder: { type: String, default: null },
+            archives: { type: [String], default: [] },
+            at: { type: Date, required: true },
+            by: { type: Schema.Types.ObjectId, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+    targetBackupsKept: { type: Boolean },
+    targetBackupsFailed: {
+      type: [
+        new Schema(
+          {
+            backupId: { type: Schema.Types.ObjectId, required: true },
+            name: { type: String, required: true },
+            error: { type: String, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
     logLines: { type: [String], default: undefined },
     confirmedBy: { type: Schema.Types.ObjectId },
     confirmedAt: { type: Date },

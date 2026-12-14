@@ -118,6 +118,51 @@ export async function releaseRestore(serverId: string): Promise<void> {
   await ServerModel.updateOne({ _id: serverId }, { $unset: { restoringSince: 1 } });
 }
 
+/** A restore into a server on a node that the panel does not follow now (restoreLeftToNode). */
+export interface RestoreLeftToNode {
+  /** When the restore took the server. */
+  since: string;
+  /** The last progress the panel saw of it, if its job said any (0 to 100). */
+  percent: number | null;
+  /** What its job said then, as the node said it. */
+  message: string | null;
+  /** When the panel saw that progress. */
+  at: string | null;
+}
+
+/**
+ * A restore into a server on a node that the panel stopped following (the
+ * node was away, or the panel restarted during it; #69): it may go on there,
+ * and the server stays held back until the node says it has ended. The panel
+ * cannot follow its progress again until the runner can send it again (a
+ * protocol change): what it says is the last it saw. Null for any other server.
+ */
+export async function restoreLeftToNode(
+  server: Pick<IServer, "_id" | "host" | "restoringSince">,
+): Promise<RestoreLeftToNode | null> {
+  if (!server.restoringSince || !server.host || server.host === LOCAL_HOST_ID) return null;
+  const id = String(server._id);
+  if (drivenHere(id)) return null;
+  await connectDB();
+  const { AsyncJobModel } = await import("@/lib/db/models/async-job");
+  // The restore's own job: the latest into this server since it took it.
+  const job = await AsyncJobModel.findOne({
+    type: "backup:restore",
+    "payload.server.id": id,
+    createdAt: { $gte: new Date(server.restoringSince.getTime() - 60_000) },
+  })
+    .sort({ createdAt: -1, _id: -1 })
+    .select("progress message updatedAt")
+    .lean<{ progress?: number; message?: string; updatedAt?: Date }>();
+  const percent = typeof job?.progress === "number" && job.progress > 0 ? job.progress : null;
+  return {
+    since: server.restoringSince.toISOString(),
+    percent,
+    message: percent !== null && job?.message ? job.message : null,
+    at: percent !== null && job?.updatedAt ? job.updatedAt.toISOString() : null,
+  };
+}
+
 /**
  * Gives back a claim left to a node, once its node says no restore into the
  * server runs there: only that claim (taken at `since`), and only while no

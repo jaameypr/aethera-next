@@ -12,7 +12,7 @@ import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
 import { syncServerStatus } from "@/lib/docker/status-sync";
 import { archiveToCopy, passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
-import { moveTiming, HOLDS_SLOT, moves, sleep } from "./state";
+import { copiedBytes, moveTiming, HOLDS_SLOT, moves, sleep } from "./state";
 import {
   MoveError,
   moveFailure,
@@ -238,12 +238,20 @@ export async function stepList(move: IServerMove): Promise<void> {
 
 // --- 4, 5: copy and compare ------------------------------------------------
 
+/** Counts what of a move's copy passes, from `start` bytes on, for its page (MoveView.copy). */
+function counting(move: IServerMove, start: number): (bytes: number) => void {
+  const id = move._id.toString();
+  const copied = copiedBytes();
+  copied.set(id, start);
+  return (bytes) => copied.set(id, (copied.get(id) ?? start) + bytes);
+}
+
 export async function stepCopy(move: IServerMove): Promise<void> {
   const listing = move.listing!;
   const sent = await hostOf(move.from).transfer.sendServer(refOf(move), PANEL_WORK);
   // Read as it passes: what the target will say it got is not taken on its
   // word alone, and what the source sends must be what it listed.
-  const passing = passFolder(sent.stream);
+  const passing = passFolder(sent.stream, counting(move, 0));
   try {
     await hostOf(move.to).transfer.receiveServer(move._id.toString(), passing.stream, {
       expect: { entries: listing.files + listing.folders + listing.links, bytes: listing.bytes },
@@ -337,7 +345,9 @@ export async function stepBackups(move: IServerMove): Promise<void> {
     await save(move, { [`backups.${i}.size`]: sum.size, [`backups.${i}.sha256`]: sum.sha256 });
     const opened = await source.backups.open(from, PANEL_WORK);
     // Hashed as it passes: the target's checksum alone is not taken on its word.
-    const passing = passArchive(opened.stream);
+    // Those before it are copied (one after another, in order).
+    const before = move.backups.slice(0, i).reduce((all, b) => all + (b.size ?? 0), 0);
+    const passing = passArchive(opened.stream, counting(move, (move.listing?.bytes ?? 0) + before));
     try {
       await target.backups.receive(to, passing.stream, { size: opened.size, by: PANEL_WORK });
     } catch (err) {
