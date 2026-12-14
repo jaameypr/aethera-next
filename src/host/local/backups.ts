@@ -18,7 +18,7 @@ import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import { claimRoomFor, claimsFolder, type RoomClaim } from "./room-claims";
 import { nodeStreamToWeb } from "./files";
 import { assertUploadOwner, sweepOld, tooLarge } from "./staging";
-import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
+import { ANALYSE_MAX_NAMES, downloadStep, uploadMaxBytes } from "../limits";
 import { HostError } from "../errors";
 import {
   assertPlainName,
@@ -29,14 +29,6 @@ import {
   RESTORE_COPY_FOLDER,
 } from "../paths";
 import type { BackupComponent, BackupContents, HostBackups, ImportedArchive, ServerRef } from "../types";
-
-/**
- * What a download that said no size promises on the disk at a time, as it
- * arrives: a sixteenth of what an upload may hold, at most 256 MiB.
- */
-export function downloadClaimStep(): number {
-  return Math.max(1, Math.min(256 * 1024 * 1024, Math.ceil(uploadMaxBytes() / 16)));
-}
 
 export { entryName } from "./backup-archives";
 
@@ -342,7 +334,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       // among what its user has promised, as their uploads' rests (refused
       // past what one upload may hold). One that said no size promises a
       // step at a time as it arrives, up to `size`.
-      const step = downloadClaimStep();
+      const step = downloadStep();
       let claimed = grows ? Math.min(size, step) : size;
       let claim: RoomClaim;
       try {

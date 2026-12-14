@@ -656,6 +656,87 @@ describe("a download that says no size", () => {
   });
 });
 
+describe("a download that says no size, while it arrives", () => {
+  /** A download of no said size that brings `first`, then waits until let go, then brings `rest`. */
+  function arriving(first: Uint8Array, rest: Uint8Array[] = []) {
+    let goOn!: () => void;
+    const held = new Promise<void>((resolve) => (goOn = resolve));
+    let sent = false;
+    let next = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(first);
+          return;
+        }
+        await held;
+        if (next < rest.length) controller.enqueue(rest[next++]);
+        else controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    paperview.downloadFromPaperview.mockResolvedValueOnce({ body, filename: "shared.tar.gz" });
+    return { goOn, cancelled: () => cancelled };
+  }
+
+  it("takes the user's room a step at a time: another import of theirs is let in meanwhile", async () => {
+    const archive = await tarGz();
+    // Uploads of at most 16 MiB: a step is 1 MiB. Room for 20 MiB.
+    await limitIs(20 * M);
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(16 * M);
+    try {
+      const source = arriving(archive.subarray(0, 10), [archive.subarray(10)]);
+      const started = post(ALICE, { url: "http://pv/shares/abc" });
+      try {
+        // A step, not all it may bring (16 MiB).
+        await vi.waitFor(async () => expect((await usage(ALICE)).inProgress).toBe(M));
+        const another = await piece(ALICE, id(1), 0, 10 * M, bytes(1));
+        expect(another.status).toBe(200);
+        expect((await usage(ALICE)).inProgress).toBe(11 * M);
+      } finally {
+        source.goOn();
+      }
+      const answer = await started;
+      expect(answer.status).toBe(202);
+      expect((await jobEnded((await answer.json()).jobId)).status).toBe("done");
+    } finally {
+      delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+    }
+  });
+
+  it("takes more of the user's room as it brings more, and is stopped cleanly where there is none", async () => {
+    // Room for 3 MiB, steps of 1 MiB; it brings 5 and a byte.
+    await limitIs(3 * M);
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(16 * M);
+    try {
+      const source = arriving(bytes(M + 1), [bytes(M), bytes(M), bytes(M), bytes(M)]);
+      const started = post(ALICE, { url: "http://pv/shares/abc" });
+      try {
+        // A MiB and a byte arrived, past its first step: that and a step taken.
+        await vi.waitFor(async () => expect((await usage(ALICE)).inProgress).toBe(2 * M + 1));
+      } finally {
+        // Let go even when the test fails: a download held forever holds the tests after it.
+        source.goOn();
+      }
+
+      const answer = await started;
+      expect(answer.status).toBe(413);
+      expect(await answer.json()).toMatchObject({ code: "IMPORT_LIMIT", limit: 3 * M, used: 0 });
+      expect(source.cancelled()).toBe(true);
+      expect(await filesIn(importDir)).toEqual([]);
+      expect(await filesIn(path.join(root, "run", ".room-claims"))).toEqual([]);
+      await vi.waitFor(() => expect(imports.openImports()).toBe(0));
+      expect((await usage(ALICE)).inProgress).toBe(0);
+    } finally {
+      delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+    }
+  });
+});
+
 describe("the import limit setting", () => {
   it("is a whole number of bytes from 0, kept for all users", async () => {
     for (const wrong of [-1, 1.5, "100", null, Number.MAX_SAFE_INTEGER + 2, Number.NaN]) {

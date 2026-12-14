@@ -58,6 +58,15 @@ export function uploadMaxBytes(): number {
 }
 
 /**
+ * What a download that said no size takes at a time as it arrives, of the
+ * disk (its claim) and of its user's import limit: a sixteenth of what an
+ * upload may hold, at most 256 MiB.
+ */
+export function downloadStep(): number {
+  return Math.max(1, Math.min(256 * 1024 * 1024, Math.ceil(uploadMaxBytes() / 16)));
+}
+
+/**
  * Room that must stay free on a disk besides what is written to it, so the
  * disk the games write to is not filled up: 256 MiB, and 5 % of a large size.
  */
