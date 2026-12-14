@@ -7,6 +7,7 @@ import {
   PROXY_PORT_DEFAULT,
   WIREGUARD_PORT,
 } from "@/host/protocol/cloudnet";
+import { isVersion } from "@/host/protocol/messages";
 
 /**
  * What the panel needs before it can add a node: an https address runners
@@ -66,8 +67,6 @@ export interface CloudnetRunnerPin {
   sha256: { amd64: string; arm64: string };
 }
 
-const RUNNER_VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
-const RUNNER_VERSION_MAX = 64;
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 
 /** The pinned CloudNet runner; null when the value is missing or anything but the exact form. */
@@ -77,7 +76,8 @@ export function cloudnetRunner(): CloudnetRunnerPin | null {
   const parts = raw.trim().split(" ");
   if (parts.length !== 3) return null;
   const [version, amd64, arm64] = parts;
-  if (version.length > RUNNER_VERSION_MAX || !RUNNER_VERSION.test(version)) return null;
+  // A version as the runner reports its own (messages.ts), which the install script takes.
+  if (!isVersion(version)) return null;
   if (!SHA256_HEX.test(amd64) || !SHA256_HEX.test(arm64)) return null;
   return { version, sha256: { amd64, arm64 } };
 }

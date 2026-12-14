@@ -32,7 +32,11 @@ let signAccessToken: typeof import("@/lib/auth/jwt").signAccessToken;
 let createUser: typeof import("@/lib/services/user.service").createUser;
 
 const IMAGE = `ghcr.io/jaameypr/aethera-runner:1.2.3@sha256:${"a".repeat(64)}`;
-const env = { APP_PUBLIC_URL: process.env.APP_PUBLIC_URL, AETHERA_RUNNER_IMAGE: process.env.AETHERA_RUNNER_IMAGE };
+const env = {
+  APP_PUBLIC_URL: process.env.APP_PUBLIC_URL,
+  AETHERA_RUNNER_IMAGE: process.env.AETHERA_RUNNER_IMAGE,
+  AETHERA_CLOUDNET_RUNNER: process.env.AETHERA_CLOUDNET_RUNNER,
+};
 
 beforeAll(async () => {
   await mongoose.disconnect();
@@ -66,6 +70,7 @@ beforeEach(async () => {
   await InstallTokenModel.deleteMany({});
   process.env.APP_PUBLIC_URL = "https://panel.example.com";
   process.env.AETHERA_RUNNER_IMAGE = IMAGE;
+  delete process.env.AETHERA_CLOUDNET_RUNNER;
 });
 
 let n = 0;
@@ -198,6 +203,17 @@ describe("the install script", () => {
     expect(script).toContain("PANEL_URL='https://panel.example.com'");
     expect(script).toContain(`RUNNER_IMAGE='${IMAGE}'`);
     expect(script).not.toMatch(/JWT_SECRET|MONGO|PRIVATE KEY/);
+  });
+
+  it("installs a CloudNet node with the build's pinned CloudNet runner, from its release; without one, none", async () => {
+    const { GET } = await import("@/app/api/nodes/install.sh/route");
+    expect(await (await GET()).text()).toContain("\nCN_RUNNER_VERSION=''\n");
+    process.env.AETHERA_CLOUDNET_RUNNER = `1.4.0 ${"a".repeat(64)} ${"b".repeat(64)}`;
+    const script = await (await GET()).text();
+    expect(script).toContain("\nCN_RUNNER_VERSION='1.4.0'\n");
+    expect(script).toContain(`\nCN_RUNNER_SHA256_AMD64='${"a".repeat(64)}'\n`);
+    expect(script).toContain(`\nCN_RUNNER_SHA256_ARM64='${"b".repeat(64)}'\n`);
+    expect(script).toContain("\nCN_RUNNER_BASE='https://github.com/jaameypr/aethera-next/releases/download/v1.4.0'\n");
   });
 
   it("is not served while nodes cannot be added", async () => {

@@ -331,6 +331,9 @@ describe("the CloudNet runner a panel installs", () => {
     ["two words", `1.4.0 ${SHA_A}`],
     ["four words", `1.4.0 ${SHA_A} ${SHA_B} ${SHA_A}`],
     ["a version that is not one", `v1.4 ${SHA_A} ${SHA_B}`],
+    // As the runner reports its own version, which the install script takes: no longer.
+    ["a version with a part of six digits", `123456.0.0 ${SHA_A} ${SHA_B}`],
+    ["a version with a suffix of 41 characters", `1.4.0-${"a".repeat(41)} ${SHA_A} ${SHA_B}`],
     ["two spaces between", `1.4.0  ${SHA_A} ${SHA_B}`],
   ])("is null when it is %s", (_what, value) => {
     if (value === undefined) delete process.env.AETHERA_CLOUDNET_RUNNER;
