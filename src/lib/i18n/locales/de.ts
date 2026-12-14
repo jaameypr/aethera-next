@@ -331,6 +331,7 @@ export const de = {
         thisMachine: "Diese Maschine",
         deletedProject: "Ein gelöschtes Projekt",
         release: "Freigeben",
+        releaseName: "{name} freigeben",
         released: "{name} freigegeben",
         releaseFailed: "Der Name konnte nicht freigegeben werden.",
       },
@@ -1030,6 +1031,10 @@ export const de = {
           "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Namen, die es kürzlich freigegeben hat, bleiben ihm reserviert und zählen mit: Nimm einen davon zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
         ROUTE_QUOTA_RENAME:
           "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Nimm einen seiner reservierten Namen zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
+        ROUTE_QUOTA_NONE_HELD:
+          "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Bitte einen Admin, die Grenze zu erhöhen. Oder gib einen seiner Namen frei (stelle einen Server auf einen eigenen Port um oder lösche ihn): Er zählt, bis seine Reservierung endet, die ein Admin auch früher aufheben kann.",
+        ROUTE_QUOTA_RENAME_NONE_HELD:
+          "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Bitte einen Admin, die Grenze zu erhöhen. Oder gib einen anderen seiner Namen frei (stelle einen Server auf einen eigenen Port um oder lösche ihn): Er zählt, bis seine Reservierung endet, die ein Admin auch früher aufheben kann.",
         ROUTE_NAME_HELD: "Ein anderes Projekt hat diesen Namen kürzlich freigegeben. Er bleibt bis {until} für das andere Projekt reserviert.",
         ROUTE_CONTAINER_NAME: "Der Projektschlüssel und der Bezeichner dieses Servers sind zu lang, um über einen Namen erreicht zu werden.",
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",

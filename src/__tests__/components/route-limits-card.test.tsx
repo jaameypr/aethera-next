@@ -5,10 +5,11 @@ import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 
 // Admin → System: the card of the routing limits per project (issue #94), for admin.system.
 
+const lang = vi.hoisted(() => ({ locale: "en" as "en" | "de" }));
 vi.mock("@/context/locale-context", async () => {
   const i18n = await vi.importActual<typeof import("@/lib/i18n/index")>("@/lib/i18n/index");
-  const t = i18n.buildT(i18n.getTranslations("en"));
-  return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
+  const ts = { en: i18n.buildT(i18n.getTranslations("en")), de: i18n.buildT(i18n.getTranslations("de")) };
+  return { useLocale: () => ({ locale: lang.locale, t: ts[lang.locale], setLocale: vi.fn(), isPending: false }) };
 });
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
 vi.mock("@/components/admin/SystemMetricsCharts", () => ({ default: () => <div data-testid="system-charts" /> }));
@@ -25,6 +26,7 @@ const DATA = {
 
 afterEach(() => {
   cleanup();
+  lang.locale = "en";
 });
 
 /** The panel's answers: the limits, and what a save answers. */
@@ -131,6 +133,21 @@ describe("the held names on the routing limits card (#94)", () => {
     expect(calls.find((c) => c.method === "DELETE")).toMatchObject({ url: "/api/admin/routing/holds", body: { host: "local", name: "lobby" } });
     await waitFor(() => expect(screen.getByTestId("route-holds").textContent).not.toContain("lobby"));
     expect(screen.getByTestId("route-holds").textContent).toContain("arena");
+  });
+
+  it("names each release button for its name the way the language puts it", async () => {
+    globalThis.fetch = vi.fn(async (url: string) => {
+      if (String(url).endsWith("/holds")) {
+        const holds = [{ host: "local", hostName: null, name: "lobby", projectKey: "alpha", until: "2026-12-15T12:00:00.000Z" }];
+        return { ok: true, status: 200, json: async () => ({ holds }) } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ quota: 20, holdHours: 24, quotaMax: 1000, holdHoursMax: 720 }) } as Response;
+    }) as unknown as typeof fetch;
+    lang.locale = "de";
+    render(<AdminDashboardClient data={DATA} canMovePanel />);
+    await screen.findByTestId("route-holds");
+    expect(screen.getByRole("button", { name: "lobby freigeben" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Freigeben lobby" })).toBeNull();
   });
 
   it("says when no name is held", async () => {

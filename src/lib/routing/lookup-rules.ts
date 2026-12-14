@@ -69,15 +69,18 @@ export function panelOwnNames(): string[] {
   ]);
 }
 
+/** The network the shipped compose files put the panel in. */
+const PANEL_NETWORK = "aethera-net";
+
 /**
  * The names only the panel's own network answers for, with every name under
- * them: its Docker networks (AETHERA_NETWORK, comma-separated, by default
- * aethera-net; Docker's DNS answers `<container>.<network>`) and its own
- * names of one label (container names).
+ * them: its Docker networks (aethera-net always, and those AETHERA_NETWORK
+ * adds, comma-separated; Docker's DNS answers `<container>.<network>`) and
+ * its own names of one label (container names).
  */
 export function panelInternalZones(): string[] {
-  const networks = (process.env.AETHERA_NETWORK?.trim() || "aethera-net").split(/[\s,]+/);
-  return unique([...networks, ...panelOwnNames().filter((name) => !name.includes("."))]);
+  const more = (process.env.AETHERA_NETWORK ?? "").split(/[\s,]+/);
+  return unique([PANEL_NETWORK, ...more, ...panelOwnNames().filter((name) => !name.includes("."))]);
 }
 
 /**

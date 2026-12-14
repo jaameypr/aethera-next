@@ -46,6 +46,33 @@ describe("routingCodeText", () => {
     expect(routingCodeText(de, "ROUTE_QUOTA", { limit: 3, rename: true })).toContain("Nach dem Umbenennen bleibt der alte Name");
   });
 
+  it("offers no way out through held names when the project holds none (#116)", () => {
+    for (const rename of [false, true]) {
+      const en0 = routingCodeText(en, "ROUTE_QUOTA", { limit: 20, held: 0, rename })!;
+      const de0 = routingCodeText(de, "ROUTE_QUOTA", { limit: 20, held: 0, rename })!;
+      for (const text of [en0, de0]) {
+        expect(text).toContain("20");
+        expect(text).toMatch(/[Aa]dmin/);
+      }
+      // None of the ways out through a held name: there is none to take back, wait for or release.
+      expect(en0).not.toMatch(/take (one of them|back)|wait until a hold ends|release one/i);
+      expect(de0).not.toMatch(/Nimm .* zurück|warte, bis eine Reservierung endet|eine freizugeben/);
+      // What is left: free a name, or have the limit raised.
+      expect(en0).toMatch(/raise the limit/);
+      expect(de0).toMatch(/Grenze zu erhöhen/);
+      expect(de0).not.toMatch(/\b(Sie|Ihr|Ihnen)\b/);
+    }
+    // A rename still says why it is refused.
+    expect(routingCodeText(en, "ROUTE_QUOTA", { limit: 3, held: 0, rename: true })).toContain("A rename keeps the old name held");
+  });
+
+  it("keeps the ways out through held names when the project holds some, or when that is not known", () => {
+    for (const held of [2, undefined]) {
+      expect(routingCodeText(en, "ROUTE_QUOTA", { limit: 20, held })).toMatch(/take one of them back/);
+      expect(routingCodeText(en, "ROUTE_QUOTA", { limit: 20, held, rename: true })).toMatch(/Take back one of its held names/);
+    }
+  });
+
   it("names the quota and until when a name is held, in both languages (#94)", () => {
     for (const translate of [de, en]) {
       const quota = routingCodeText(translate, "ROUTE_QUOTA", { limit: 20 });
