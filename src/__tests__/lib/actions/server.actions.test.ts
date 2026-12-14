@@ -203,6 +203,7 @@ describe("initializeBlueprintAction", () => {
       },
     });
 
+    if (!("serverId" in result)) throw new Error(`Refused: ${result.refusal}`);
     expect(result.serverId).toBeDefined();
 
     const updated = await BlueprintModel.findById(bp._id);

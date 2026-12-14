@@ -11,6 +11,7 @@ import { getServerT } from "@/lib/i18n/server";
 import { PageHeader } from "@/components/layout/page-header";
 import { listNodes, localHostRow } from "@/lib/nodes/node.service";
 import { getMaintenanceNotice } from "@/lib/services/maintenance";
+import { serverHardening } from "@/host/rules/hardening";
 
 export default async function AdminDashboardPage() {
   const session = await requireSession();
@@ -28,13 +29,23 @@ export default async function AdminDashboardPage() {
   const canSystem =
     hasPermission(user.permissions, rolePermissions, "admin.system") ||
     hasPermission(user.permissions, rolePermissions, "admin.users");
+  // The routing card of this machine is on this page too: nodes.manage opens it for that card alone.
+  const canManageNodes = hasPermission(user.permissions, rolePermissions, "nodes.manage");
 
-  if (!canSystem) redirect("/unauthorized");
+  if (!canSystem && !canManageNodes) redirect("/unauthorized");
+
+  if (!canSystem) {
+    // Nothing of the system is read for them, so nothing of it reaches their browser.
+    return (
+      <div className="space-y-8">
+        <PageHeader title={t("admin.title")} />
+        <AdminDashboardClient data={null} canViewSystem={false} canManageNodes />
+      </div>
+    );
+  }
 
   // Moving the panel is for system admins only (the page and its routes need it too).
   const canMovePanel = hasPermission(user.permissions, rolePermissions, "admin.system");
-
-  const canManageNodes = hasPermission(user.permissions, rolePermissions, "nodes.manage");
 
   // Gather system data server-side
   let dockerHealth = null;
@@ -59,6 +70,8 @@ export default async function AdminDashboardPage() {
         (c) => c.state === "running",
       ).length,
     },
+    // This machine's own setting; each node's is on Admin → Nodes.
+    serverHardening: serverHardening(),
   };
 
   // What each host has: shown once there are nodes besides this machine.
@@ -104,6 +117,7 @@ export default async function AdminDashboardPage() {
       <PageHeader title={t("admin.title")} description={t("admin.subtitle")} />
       <AdminDashboardClient
         data={systemData}
+        canViewSystem
         hosts={hosts}
         canMovePanel={canMovePanel}
         canManageNodes={canManageNodes}

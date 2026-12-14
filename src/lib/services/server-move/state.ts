@@ -1,0 +1,75 @@
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import type { MoveCleanup, MoveStep } from "@/lib/db/models/server-move";
+
+/**
+ * Timing and state of this process: how long a move waits for what, which
+ * steps count as what, and which moves this process drives (see
+ * server-move.service for the whole of a move).
+ */
+
+export const moveTiming = {
+  /** How long a server may take to report running on the target. */
+  startTimeoutMs: Number(process.env.AETHERA_MOVE_START_TIMEOUT_MS) || 10 * 60_000,
+  startPollMs: 2_000,
+  /** How often what waits for a host is tried again while one is away. */
+  retryMs: 60_000,
+  /** How often a move that waits for its turn looks again. */
+  queuePollMs: 1_000,
+  /** How long a move waits for changes to the server's files that began before its mark. */
+  writesWaitMs: 10 * 60_000,
+};
+
+export const ACTIVE = ["moving", "reverting", "confirming"] as const;
+
+/** Before the switch: a failure leaves the server where it was. */
+export const PRE_SWITCH: readonly MoveStep[] = ["queued", "marked", "stopping", "listing", "copying", "verifying", "backups"];
+
+/** Steps in which a move holds a slot on its nodes (MOVES_PER_NODE). */
+export const HOLDS_SLOT: readonly MoveStep[] = ["marked", "stopping", "listing", "copying", "verifying", "backups"];
+
+/** Cleanups that keep the server marked: it must not be started meanwhile. */
+export const HOLDS_MARK: readonly MoveCleanup[] = ["restartOnSource", "removeTargetContainer", "restoreAsideOnSource"];
+
+declare global {
+  var aetheraMoves:
+    | {
+        driver: string;
+        driving: Map<string, Promise<void>>;
+        watching: boolean;
+        timer: ReturnType<typeof setTimeout> | null;
+        settling: Promise<boolean> | null;
+        /** The pass asked for while one runs: it starts once that one has ended. */
+        settleNext?: Promise<boolean> | null;
+        /** Who takes a slot next is decided one move at a time. */
+        slots: Promise<unknown>;
+      }
+    | undefined;
+}
+
+export function moves() {
+  return (globalThis.aetheraMoves ??= {
+    driver: randomUUID(),
+    driving: new Map(),
+    watching: false,
+    timer: null,
+    settling: null,
+    settleNext: null,
+    slots: Promise.resolve(),
+  });
+}
+
+/** For tests: until the move this process drives now has stopped (at once if none). */
+export function movesDriven(moveId: string): Promise<void> {
+  return moves().driving.get(moveId) ?? Promise.resolve();
+}
+
+/** For tests: as after a restart of the panel, the moves this process drove are another's. */
+export function forgetMoveDriver(): void {
+  const s = moves();
+  s.driver = randomUUID();
+  s.driving.clear();
+}
+
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

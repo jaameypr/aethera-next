@@ -302,13 +302,16 @@ describe("hard restart of a server that tracks the latest version", () => {
 describe("auto-update — backup failure", () => {
   it("sets error, leaves version unchanged, and never deploys when backup fails", async () => {
     const { BackupModel } = await import("@/lib/db/models/backup");
+    const { logAction } = await import("@/lib/services/project.service");
+    vi.mocked(logAction).mockClear();
     const s = await makeLatestServer({ resolvedMinecraftVersion: "1.21.3" });
 
     mockCreateBackup.mockImplementation(async (serverId: string) => {
       const b = await BackupModel.create({
         serverId, name: "pre-update", filename: "f.tar.gz", path: "/p/f.tar.gz",
         size: 0, components: ["world"], status: "failed", strategy: "sync",
-        errorMessage: "disk full", createdBy: ACTOR,
+        // As a node's runner may say it: with the path of the host, and at length.
+        errorMessage: `disk full: ENOSPC, write '/srv/aethera/backups/f.tar.gz' ${"x".repeat(500)}`, createdBy: ACTOR,
       });
       return b.toObject();
     });
@@ -321,6 +324,19 @@ describe("auto-update — backup failure", () => {
     expect(after!.containerStatus).toBe("pre-update backup failed");
     expect(after!.resolvedMinecraftVersion).toBe("1.21.3");
     expect(mockDeploy).not.toHaveBeenCalled();
+    // Logged once, here, with why the backup failed.
+    const failed = vi.mocked(logAction).mock.calls.filter((call) => call[1] === "BACKUP_FAILED");
+    expect(failed).toEqual([
+      [
+        expect.any(String),
+        "BACKUP_FAILED",
+        ACTOR,
+        expect.objectContaining({
+          reason: "pre-update backup failed",
+          error: `disk full: ENOSPC, write '<path>' ${"x".repeat(500)}`.slice(0, 400),
+        }),
+      ],
+    ]);
   });
 });
 

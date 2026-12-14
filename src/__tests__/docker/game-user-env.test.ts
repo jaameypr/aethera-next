@@ -8,6 +8,7 @@ vi.mock("@/lib/docker/orchestrator", () => ({
 import { deployConfigFromDoc, serverEnvFromDoc } from "@/lib/docker/helpers";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
 import { toContainerSpec } from "@/host/container-spec";
+import { droppedEnvKeys } from "@/lib/docker/reserved-env";
 
 // itzg's start (/image/scripts/start) runs as root and then drops to UID:GID.
 // With UID=0 or GID=0 it stays root, with SKIP_SUDO=true it never drops, and
@@ -124,6 +125,25 @@ describe("a key of a server's env that runs code as root before the game starts"
     const now = deployConfigFromDoc(server({ env: env({ MOTD: "Hello", LD_PRELOAD: "/data/x.so" }) }), "/data/run/proj-mc");
     expect(now.labels?.[CONFIG_LABEL]).not.toBe(before);
     expect(now.labels?.[CONFIG_LABEL]).toBe("83177c483ccc1ec2");
+  });
+});
+
+describe("the keys of a stored env that a container no longer gets", () => {
+  it("are the reserved keys and the names that are not plain, from an object or a Map", () => {
+    const stored = { MOTD: "Hi", LD_PRELOAD: "/data/x.so", "PATH=/data:": "/usr/bin", GID: "0", ld_preload: "x" };
+    expect(droppedEnvKeys(stored)).toEqual(["LD_PRELOAD", "PATH=/data:", "GID"]);
+    expect(droppedEnvKeys(new Map(Object.entries(stored)))).toEqual(["LD_PRELOAD", "PATH=/data:", "GID"]);
+  });
+
+  it("leave out the game's user as the panel sets it: the container gets that all the same", () => {
+    expect(droppedEnvKeys({ ...GAME_USER, MOTD: "Hi" })).toEqual([]);
+    expect(droppedEnvKeys({ UID: "1000", SKIP_SUDO: "true" })).toEqual(["SKIP_SUDO"]);
+  });
+
+  it("are none for an env that is not there", () => {
+    expect(droppedEnvKeys(undefined)).toEqual([]);
+    expect(droppedEnvKeys(null)).toEqual([]);
+    expect(droppedEnvKeys({})).toEqual([]);
   });
 });
 

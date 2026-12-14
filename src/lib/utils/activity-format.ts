@@ -54,6 +54,10 @@ export function formatActivityLabel(
     network: String(details.networkName ?? ""),
     port: String(details.port ?? ""),
     proto: String(details.proto ?? ""),
+    quota: String(details.quota ?? ""),
+    hours: String(details.holdHours ?? ""),
+    // A route name (ROUTE_HOLD_RELEASED).
+    name: String(details.name ?? ""),
   };
   // A move that failed, went back to the state before it, or was given up says so.
   let key =

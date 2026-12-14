@@ -14,6 +14,7 @@ import { nodeViews } from "@/lib/nodes/node.service";
 import { resolveProjectRole } from "@/lib/services/project-access";
 import { ServerMoveProvider } from "@/components/servers/move/server-move-context";
 import { ServerAddress } from "@/components/servers/server-address";
+import { ServerStatusProvider } from "@/lib/hooks/use-server-status";
 import { hostRouting, playersDomainOf } from "@/lib/routing/routes-sync";
 import { serverAddress } from "@/lib/routing/address";
 import { routerIsDown } from "@/lib/services/server.service";
@@ -119,50 +120,63 @@ export default async function ServerDetailPage({ params }: Props) {
     },
   };
 
+  const notReachable = !!route && plain.status === "running" && routerIsDown(hostId);
+
   return (
-    <div className="space-y-6">
-      {/* Names this server in the top-bar breadcrumb. */}
-      <CrumbLabel segment={plain._id} label={plain.name} />
+    // One status poll for the page: the address badge and the tabs read the same one.
+    <ServerStatusProvider
+      serverId={plain._id}
+      initial={{
+        status: plain.status,
+        containerStatus: plain.containerStatus,
+        hostReachable: plain.hostReachable,
+        ...(notReachable ? { reachable: false as const } : {}),
+      }}
+    >
+      <div className="space-y-6">
+        {/* Names this server in the top-bar breadcrumb. */}
+        <CrumbLabel segment={plain._id} label={plain.name} />
 
-      <PageHeader
-        title={plain.name}
-        description={
-          <span className="flex flex-wrap items-center gap-2">
-            <Badge variant="secondary" className="font-medium">
-              {plain.runtime}
-            </Badge>
-            {plain.version && (
+        <PageHeader
+          title={plain.name}
+          description={
+            <span className="flex flex-wrap items-center gap-2">
               <Badge variant="secondary" className="font-medium">
-                {plain.version}
+                {plain.runtime}
               </Badge>
-            )}
-            {node && (
-              <Badge variant="outline" className="gap-1 font-medium">
-                <ServerCog className="h-3 w-3" aria-hidden />
-                {node.name}
-              </Badge>
-            )}
-            <ServerAddress
-              serverId={plain._id}
-              address={address ?? (route ? route.name : `${node?.address ?? ""}:${plain.port}`)}
-              routed={!!route}
-              hostName={node?.name ?? ""}
-              notReachable={!!route && plain.status === "running" && routerIsDown(hostId)}
-            />
-            <span className="font-mono text-xs">{plain.identifier}</span>
-          </span>
-        }
-      />
-
-      <ServerMoveProvider serverId={plain._id}>
-        <ServerDetailTabs
-          server={plain}
-          projectKey={key}
-          isOwner={isOwner}
-          userPermissions={userPermissions}
-          canMove={canMove}
+              {plain.version && (
+                <Badge variant="secondary" className="font-medium">
+                  {plain.version}
+                </Badge>
+              )}
+              {node && (
+                <Badge variant="outline" className="gap-1 font-medium">
+                  <ServerCog className="h-3 w-3" aria-hidden />
+                  {node.name}
+                </Badge>
+              )}
+              <ServerAddress
+                serverId={plain._id}
+                address={address ?? (route ? route.name : `${node?.address ?? ""}:${plain.port}`)}
+                routed={!!route}
+                hostName={node?.name ?? ""}
+                notReachable={notReachable}
+              />
+              <span className="font-mono text-xs">{plain.identifier}</span>
+            </span>
+          }
         />
-      </ServerMoveProvider>
-    </div>
+
+        <ServerMoveProvider serverId={plain._id}>
+          <ServerDetailTabs
+            server={plain}
+            projectKey={key}
+            isOwner={isOwner}
+            userPermissions={userPermissions}
+            canMove={canMove}
+          />
+        </ServerMoveProvider>
+      </div>
+    </ServerStatusProvider>
   );
 }

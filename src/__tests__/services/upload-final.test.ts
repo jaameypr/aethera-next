@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { HostError } from "@/host/errors";
 import { RUNNER_TRANSFERS_MAX, RunnerTransfers } from "@/host/runner/transfer";
-import { HttpError } from "@/lib/api/errors";
+import { HttpError, publicError } from "@/lib/api/errors";
 import { OrderError, sendOrder } from "@/lib/nodes/outbox";
 import { runningBackupJobs } from "@/lib/nodes/remote-host";
 import * as transfer from "@/lib/nodes/transfer";
@@ -81,6 +81,13 @@ describe("whether a failed hand-over is final", () => {
     expect(err).toMatchObject({ code: "REFUSED" });
     expect(transfer.isNoRoom(err)).toBe(true);
     expect(isFinal(err)).toBe(false);
+  });
+
+  it("names a node with no free transfer slot for the page that says it in the user's language", () => {
+    const err = noRoom();
+
+    expect(err).toMatchObject({ code: "REFUSED", reason: "NODE_BUSY" });
+    expect(publicError(err)).toEqual({ text: "The node has too many transfers at once; try again shortly", code: "NODE_BUSY" });
   });
 
   it.each<[string, () => unknown]>([

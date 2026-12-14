@@ -72,6 +72,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NODE_PORT_OPENED: { Icon: DoorOpen, className: "text-warning" },
   NODE_PORT_CLOSED: { Icon: DoorClosed, className: "text-muted-foreground" },
   CLOUDNET_RESTARTED: { Icon: RotateCw, className: "text-warning" },
+  ROUTE_LIMITS_CHANGED: { Icon: Network, className: "text-warning" },
+  ROUTE_HOLD_RELEASED: { Icon: Network, className: "text-warning" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };

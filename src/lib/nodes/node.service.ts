@@ -39,6 +39,7 @@ import { supportOf, type RunnerSupport } from "./runner-support";
 import { APP_VERSION } from "@/lib/version";
 import { getSystemSettings } from "@/lib/db/models/system-settings";
 import { ROUTING_PROTOCOL } from "@/host/protocol/messages";
+import { serverHardening } from "@/host/rules/hardening";
 import { protocolOf, routingOf } from "@/lib/routing/routes-sync";
 import { setPlayersDomain } from "@/lib/routing/routing.service";
 
@@ -497,6 +498,8 @@ export interface NodeRow {
   network: { id: string; name: string; key: string } | null;
   /** The CloudNet version a CloudNet node's runner said; null until it said one. */
   cloudnetVersion: string | null;
+  /** Whether it hardens its servers' containers, as its runner said last; null when it did not say (too old). */
+  serverHardening: boolean | null;
 }
 
 export async function listNodes(): Promise<NodeRow[]> {
@@ -545,6 +548,7 @@ export async function listNodes(): Promise<NodeRow[]> {
         role: roleOf(n),
         network: n.network ? (networks.get(n.network.toString()) ?? null) : null,
         cloudnetVersion: n.cloudnetVersion ?? null,
+        serverHardening: typeof n.serverHardening === "boolean" ? n.serverHardening : null,
       };
     })
     .filter((n) => n.state !== "removed")
@@ -558,6 +562,8 @@ export async function localHostRow(): Promise<{
   version: string;
   capacity: NodeCapacity | null;
   serverCount: number;
+  /** Whether this machine hardens its servers' containers (the panel's own AETHERA_SERVER_HARDENING). */
+  serverHardening: boolean;
 }> {
   const [capacity, counts] = await Promise.all([
     getLocalHost()
@@ -565,7 +571,14 @@ export async function localHostRow(): Promise<{
       .catch(() => null),
     serverCountsByHost(),
   ]);
-  return { id: LOCAL_HOST_ID, online: true, version: APP_VERSION, capacity, serverCount: counts[LOCAL_HOST_ID] ?? 0 };
+  return {
+    id: LOCAL_HOST_ID,
+    online: true,
+    version: APP_VERSION,
+    capacity,
+    serverCount: counts[LOCAL_HOST_ID] ?? 0,
+    serverHardening: serverHardening(),
+  };
 }
 
 /** The state of one node, for the dialog that waits for it to come online. */

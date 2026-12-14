@@ -35,10 +35,12 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { HardeningBadge } from "./hardening-badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useLocale } from "@/context/locale-context";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
+import type { FirewallState } from "@/host/types";
 import { HostFigures } from "@/components/hosts/host-figures";
 import { NodeSettingsDialog, type ProjectOption } from "./node-settings-dialog";
 import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
@@ -48,6 +50,7 @@ import { NodePortsDialog } from "./node-ports-dialog";
 import { CloudnetResidue } from "./cloudnet-residue";
 import { RouterState } from "./router-state";
 import { useRouterView } from "./use-router-view";
+import { FirewallLine } from "./firewall-state";
 import {
   canUpdateFromHere,
   RunnerBadge,
@@ -71,6 +74,8 @@ export interface LocalHostView {
   version: string;
   capacity: NodeCapacityView | null;
   serverCount?: number;
+  /** Whether this machine hardens its servers' containers. */
+  serverHardening?: boolean;
 }
 
 export interface NodeView {
@@ -103,6 +108,8 @@ export interface NodeView {
   network?: { id: string; name: string; key: string } | null;
   /** The CloudNet version a CloudNet node's runner said. */
   cloudnetVersion?: string | null;
+  /** Whether it hardens its servers' containers, as its runner said last; null: its runner did not say. */
+  serverHardening?: boolean | null;
 }
 
 /** Whether a node runs CloudNet (no servers of the panel, no router, no runner image). */
@@ -117,6 +124,16 @@ function NodeRouter({ node }: { node: NodeView }) {
   const { view } = useRouterView<RouterViewData>(node.playersDomain ? `/api/nodes/${node.id}/router` : null, node.online);
   if (!view || !node.playersDomain) return null;
   return <RouterState hostId={node.id} hostName={node.name} view={view} />;
+}
+
+/** The node's firewall as its sync applied it last; nothing while the node cannot say (a runner before protocol 4). */
+function NodeFirewall({ node }: { node: NodeView }) {
+  const { view } = useRouterView<{ state: FirewallState | null }>(
+    node.state === "active" ? `/api/nodes/${node.id}/firewall` : null,
+    node.online,
+  );
+  if (!view?.state) return null;
+  return <FirewallLine state={view.state} />;
 }
 
 export type SetupView = { ready: true } | { ready: false; reason: "missing" | "not-https" | "no-runner-image" };
@@ -796,6 +813,7 @@ export function NodesPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-medium">{t("admin.nodes.localName")}</p>
                 <StatusBadge variant="running">{t("admin.nodes.online")}</StatusBadge>
+                {local.serverHardening !== undefined && <HardeningBadge hardens={local.serverHardening} />}
                 <span className="text-xs text-muted-foreground">{t("admin.nodes.localHint")}</span>
               </div>
               <p className="text-sm text-muted-foreground">{t("admin.nodes.panelVersion", { version: local.version })}</p>
@@ -856,6 +874,7 @@ export function NodesPanel({
                   </StatusBadge>
                   {stateBadge(node, t)}
                   <RunnerBadge node={node} t={t} />
+                  {node.state === "active" && <HardeningBadge hardens={node.serverHardening} />}
                   {node.hostname && <span className="font-mono text-xs text-muted-foreground">{node.hostname}</span>}
                 </div>
                 {node.runnerVersion && (
@@ -887,6 +906,7 @@ export function NodesPanel({
                   </p>
                 )}
                 {node.state === "active" && !isCloudnet(node) && <NodeRouter node={node} />}
+                {node.state === "active" && !isCloudnet(node) && <NodeFirewall node={node} />}
                 {node.state !== "pending" && !isCloudnet(node) && (
                   <HostFigures capacity={node.capacity} serverCount={node.serverCount} className="mt-1" />
                 )}

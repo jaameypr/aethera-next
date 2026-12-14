@@ -10,6 +10,7 @@ import {
   TOTAL_HASH_HEADER,
 } from "../protocol/messages";
 import { PieceReader } from "../protocol/pieces";
+import { sizeText } from "../rules/sizes";
 import { PanelClient, PanelError } from "./client";
 
 /**
@@ -191,7 +192,8 @@ export class RunnerTransfers {
             const piece = await this.tried(() => this.fetchPiece(id, index, signal), signal);
             total += piece.bytes.byteLength;
             if (total > maxBytes) {
-              throw new HostError("TOO_LARGE", `The panel sends more than ${maxBytes} bytes, which is more than may be taken`);
+              // An upload's hand-over to this node ends here: its refusal names the limit as a size.
+              throw new HostError("TOO_LARGE", `The panel sends more than ${sizeText(maxBytes)}, which is more than may be taken`);
             }
             if (size !== undefined && total > size) throw new Error("The panel sends more than the order said");
             if (!piece.last && piece.bytes.byteLength === 0) throw new Error("The panel sent an empty piece that is not the last");

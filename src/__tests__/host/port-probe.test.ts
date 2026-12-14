@@ -531,3 +531,109 @@ describe("the container this program runs in", () => {
     expect(await probe.image(docker as never)).toBe(IMAGE);
   });
 });
+
+describe("probes a check left behind (the program stopped in the middle of one)", () => {
+  /** A Docker that lists `listed` (as its API names them) and removes them on request. */
+  function leftovers(listed: { Id: string; Names: string[]; Labels: Record<string, string> }[]) {
+    const removed: string[] = [];
+    const docker = {
+      listContainers: vi.fn(async () => listed),
+      getContainer: vi.fn((id: string) => ({
+        remove: vi.fn(async () => {
+          if (id === "gone") throw dockerError("No such container: gone", 404);
+          removed.push(id);
+        }),
+      })),
+      createContainer: vi.fn(),
+    };
+    return { docker, removed };
+  }
+
+  const probeLeft = (id: string, name = `aethera-port-probe-25565-${id}`) => ({
+    Id: id,
+    Names: [`/${name}`],
+    Labels: { "aethera.port-probe": "25565" },
+  });
+
+  it("are removed: each container with the probe's label and name, and nothing else", async () => {
+    const { removeLeftoverProbes } = await import("@/host/local/port-probe");
+    const { docker, removed } = leftovers([
+      probeLeft("p1"),
+      probeLeft("p2"),
+      // Named like one, but without the label: not the panel's to remove.
+      { Id: "lookalike", Names: ["/aethera-port-probe-1-x"], Labels: {} },
+      // The label, but another name.
+      { Id: "server", Names: ["/aethera-mc-proj-survival"], Labels: { "aethera.port-probe": "1" } },
+    ]);
+
+    expect(await removeLeftoverProbes(docker as never)).toBe(2);
+    expect(removed).toEqual(["p1", "p2"]);
+    // Docker was asked for the probes by their label.
+    expect(docker.listContainers).toHaveBeenCalledWith({ all: true, filters: { label: ["aethera.port-probe"] } });
+  });
+
+  it("are counted only when removed: one Docker removed meanwhile is no failure", async () => {
+    const { removeLeftoverProbes } = await import("@/host/local/port-probe");
+    const { docker, removed } = leftovers([probeLeft("gone"), probeLeft("p1")]);
+
+    expect(await removeLeftoverProbes(docker as never)).toBe(1);
+    expect(removed).toEqual(["p1"]);
+  });
+
+  it("are left alone while a check of this process uses one", async () => {
+    const { removeLeftoverProbes } = await import("@/host/local/port-probe");
+    // A check whose container is being made right now.
+    const making = deferred<{ start: () => Promise<void>; wait: () => Promise<unknown>; remove: () => Promise<void> }>();
+    const fake = fakeDocker();
+    fake.docker.createContainer.mockImplementation(async (config: CreatedConfig) => {
+      fake.created.push(config);
+      return making.promise as never;
+    });
+    const checking = publishProbe(fake.docker as never, 25565, { image: IMAGE });
+    await vi.waitFor(() => expect(fake.created).toHaveLength(1));
+    const name = fake.created[0].name;
+
+    const { docker, removed } = leftovers([probeLeft("mine", name), probeLeft("p1")]);
+    expect(await removeLeftoverProbes(docker as never)).toBe(1);
+    expect(removed).toEqual(["p1"]);
+
+    making.resolve(fake.probe as never);
+    expect(await checking).toEqual({ status: "free" });
+    // Its check is over: now it would be one left behind.
+    const after = leftovers([probeLeft("mine", name)]);
+    expect(await removeLeftoverProbes(after.docker as never)).toBe(1);
+  });
+
+  it("are removed by the host with the name its probes have", async () => {
+    const fake = fakeDocker();
+    const { docker, removed } = leftovers([
+      probeLeft("p1", "nodes-test-probe-25565-a"),
+      probeLeft("p2", "aethera-port-probe-25565-b"),
+    ]);
+    const host = createLocalHost({
+      docker: { getDockerClient: vi.fn(async () => ({ ...fake.docker, ...docker })) as never, getOrchestrator: vi.fn() as never },
+      storage: {} as never,
+      portProbe: { image: async () => IMAGE, namePrefix: "nodes-test-probe-" },
+    });
+
+    expect(await host.ports.removeLeftovers()).toBe(1);
+    expect(removed).toEqual(["p1"]);
+  });
+
+  it("are looked for when a runner starts; a Docker that fails is said, and the runner goes on", async () => {
+    const { removeLeftoverProbes } = await import("@/host/runner/sweep");
+    const lines: string[] = [];
+
+    await removeLeftoverProbes({ removeLeftovers: async () => 2 }, (line) => lines.push(line));
+    await removeLeftoverProbes({ removeLeftovers: async () => 0 }, (line) => lines.push(line));
+    await removeLeftoverProbes(
+      { removeLeftovers: async () => Promise.reject(new Error("connect ENOENT /var/run/docker.sock")) },
+      (line) => lines.push(line),
+    );
+
+    expect(lines).toEqual([
+      "[aethera] Removed 2 port probe(s) left by a check that did not end.",
+      "[aethera] Removing left-over port probes failed: connect ENOENT /var/run/docker.sock",
+    ]);
+  });
+});

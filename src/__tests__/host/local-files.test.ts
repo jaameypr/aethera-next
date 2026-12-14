@@ -508,6 +508,66 @@ describe("an add-on of a server", () => {
     expect(await s.exists("mods/.hidden.jar")).toBe(false);
   });
 
+  /** A stream of `parts`, one after the other as they are pulled; then `end` (close, or fail with it). */
+  function streamOf(parts: Uint8Array[], end?: Error) {
+    const pulled = { count: 0, cancelled: false };
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const part = parts[pulled.count++];
+          if (part) controller.enqueue(part);
+          else if (end) controller.error(end);
+          else controller.close();
+        },
+        cancel() {
+          pulled.cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return { stream, pulled };
+  }
+
+  it("is put in place from a stream, a piece at a time, as from bytes", async () => {
+    const s = await seed({ "mods/a.jar": "a" });
+    const parts = [Buffer.from("one-"), Buffer.from("two-"), Buffer.from("three")];
+    const { stream, pulled } = streamOf(parts);
+
+    const uploaded = await host.addons.uploadStream(s.server, "mods", "b.jar", stream);
+
+    expect(uploaded).toMatchObject({ name: "b", filename: "b.jar", size: 13, enabled: true });
+    expect(await s.content("mods/b.jar")).toBe("one-two-three");
+    expect(pulled.count).toBe(4);
+    // Nothing is left beside it.
+    expect((await readdir(path.join(s.dir, "mods"))).sort()).toEqual(["a.jar", "b.jar"]);
+  });
+
+  it("from a stream that fails leaves the add-on before as it was, and nothing beside it", async () => {
+    const s = await seed({ "mods/a.jar": "the one before" });
+    const { stream } = streamOf([Buffer.from("half")], new Error("The staged file cannot be read"));
+
+    await expect(host.addons.uploadStream(s.server, "mods", "a.jar", stream)).rejects.toThrow(
+      "The staged file cannot be read",
+    );
+
+    expect(await s.content("mods/a.jar")).toBe("the one before");
+    expect(await readdir(path.join(s.dir, "mods"))).toEqual(["a.jar"]);
+  });
+
+  it.each(["../server.properties", ".hidden.jar", ".disabled"])(
+    "from a stream cannot be named as %j, and the stream is let go of unread",
+    async (name) => {
+      const s = await seed({ "mods/a.jar": "a", "server.properties": "motd=Hi" });
+      const { stream, pulled } = streamOf([Buffer.from("x")]);
+
+      expect(await codeOf(host.addons.uploadStream(s.server, "mods", name, stream))).toBe("INVALID_NAME");
+
+      expect(pulled.count).toBe(0);
+      expect(pulled.cancelled).toBe(true);
+      expect(await s.content("server.properties")).toBe("motd=Hi");
+    },
+  );
+
   it("is of one of the three kinds", async () => {
     const s = await seed({ "config/a.toml": "a = 1" });
 
@@ -757,6 +817,13 @@ describe("a link in a server's folder", () => {
     await expect(
       host.addons.upload(s.server, "mods", "link.jar", new Uint8Array([1, 2, 3])),
     ).rejects.toThrow(NOT_PLAIN);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.close();
+      },
+    });
+    await expect(host.addons.uploadStream(s.server, "mods", "link.jar", stream)).rejects.toThrow(NOT_PLAIN);
     await host.addons.remove(s.server, "mods", "link.jar");
 
     await untouched(outside);

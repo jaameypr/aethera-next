@@ -78,6 +78,17 @@ export async function startLocalRouting(): Promise<void> {
   await builtLocalHost().routing.start();
 }
 
+/**
+ * Removes the port probes a check left on the panel's own machine when the
+ * panel stopped in the middle of one (see the host's port-probe), and says
+ * how many. Nothing when the machine takes no servers (localHostOff()): its
+ * runner does it there.
+ */
+export async function removeLeftoverProbes(): Promise<number> {
+  if (localHostOff()) return 0;
+  return builtLocalHost().ports.removeLeftovers();
+}
+
 const remoteHosts = new Map<string, Host>();
 
 /**

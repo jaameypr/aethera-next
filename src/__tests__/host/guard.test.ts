@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { guardHost } from "@/host/guard";
+import { ADDON_MAX_BYTES } from "@/host/limits";
 import { isContainerNotFound } from "@/host/errors";
 import type { Host } from "@/host/types";
 
@@ -22,6 +23,7 @@ function fakeHost(): Host {
     containers: {
       deploy: vi.fn(async () => ({ containerId: CONTAINER, status: "running" })),
       inspect: vi.fn(async () => (labels ? { state: null, labels } : null)),
+      givenEnv: vi.fn(async () => (labels ? ["EULA=TRUE"] : null)),
       start: fn(),
       stop: fn(),
       remove: fn(),
@@ -49,7 +51,7 @@ function fakeHost(): Host {
       downloadZip: fn(),
     },
     textFiles: { read: fn(), write: fn(), create: fn(), find: fn() },
-    addons: { list: vi.fn(async () => []), upload: fn(), remove: fn(), setEnabled: fn() },
+    addons: { list: vi.fn(async () => []), upload: fn(), uploadStream: fn(), remove: fn(), setEnabled: fn() },
     backups: {
       create: fn(),
       restore: fn(),
@@ -60,9 +62,9 @@ function fakeHost(): Host {
       open: fn(),
       receive: fn(),
       importArchive: fn(),
-      stageChunk: fn(),
-      stagedUpload: fn(),
       stageStream: fn(),
+      stagedDownloads: vi.fn(async () => []),
+      removeStaged: fn(),
       sweepStaged: vi.fn(async () => 0),
       runJob: fn(),
     },
@@ -161,6 +163,15 @@ describe("a guarded host's containers", () => {
   it("answers an inspect of another container as if there were none", async () => {
     labels = { maintainer: "someone" };
     expect(await guardHost(inner).containers.inspect(CONTAINER)).toBeNull();
+  });
+
+  it("gives the env of a server's container only: another's is as if there were none", async () => {
+    expect(await guardHost(inner).containers.givenEnv(CONTAINER)).toEqual(["EULA=TRUE"]);
+    labels = { maintainer: "someone" };
+    vi.mocked(inner.containers.givenEnv).mockClear();
+    expect(await guardHost(inner).containers.givenEnv(CONTAINER)).toBeNull();
+    expect(inner.containers.givenEnv).not.toHaveBeenCalled();
+    await expect(guardHost(inner).containers.givenEnv("../etc")).rejects.toMatchObject(refused);
   });
 
   it.each(["../etc", "abc", "g".repeat(64), "a".repeat(65), "", 42])(
@@ -312,19 +323,8 @@ describe("a guarded host's backups", () => {
     expect(inner.backups.importArchive).toHaveBeenCalledWith(staged, "x.tar.gz");
   });
 
-  it("refuses an upload id in capitals", async () => {
+  it("refuses a job it cannot read", async () => {
     const host = guardHost(inner);
-    await expect(
-      host.backups.stageChunk("CCCCCCCC-0000-0000-0000-000000000001", 0, new Uint8Array(1), "u1"),
-    ).rejects.toMatchObject(refused);
-    await expect(host.backups.stagedUpload("CCCCCCCC-0000-0000-0000-000000000001", "u1")).rejects.toMatchObject(refused);
-  });
-
-  it("refuses a piece larger than a piece may be, and a job it cannot read", async () => {
-    const host = guardHost(inner);
-    await expect(
-      host.backups.stageChunk("cccccccc-0000-0000-0000-000000000001", 0, new Uint8Array(9 * 1024 * 1024), "u1"),
-    ).rejects.toMatchObject({ code: "TOO_LARGE" });
     await expect(host.backups.runJob({ type: "backup:erase" } as never)).rejects.toMatchObject(refused);
     await expect(
       host.backups.runJob({ type: "backup:create", server: SERVER, filename: "../x", components: ["world"] }),
@@ -417,6 +417,86 @@ describe("what was left open (A15)", () => {
     expect(inner.backups.runJob).not.toHaveBeenCalled();
   });
 
+  it("lets go of a download it refuses, unread", async () => {
+    const good = { owner: "65f00000000000000000a0a0", id: "0f8fad5b-d9cb-469f-a165-70867728950e", size: 1 };
+    for (const by of [
+      null,
+      { ...good, owner: "../x" },
+      { ...good, id: "../../x" },
+      { ...good, size: -1 },
+      { ...good, size: 1.5 },
+    ]) {
+      let cancelled = false;
+      let pulled = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled++;
+          controller.enqueue(new Uint8Array(1));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      await expect(guardHost(inner).backups.stageStream(stream, by as never), JSON.stringify(by)).rejects.toMatchObject({
+        code: "REFUSED",
+      });
+      expect(cancelled, JSON.stringify(by)).toBe(true);
+      expect(pulled).toBeLessThanOrEqual(1);
+    }
+    expect(inner.backups.stageStream).not.toHaveBeenCalled();
+  });
+
+  it("lets go of an add-on stream it refuses, unread, and stops one past the most an add-on may hold", async () => {
+    const refused: Array<[unknown, unknown, unknown]> = [
+      [{ ...SERVER, identifier: "../x" }, "mods", "a.jar"],
+      [SERVER, "config", "a.jar"],
+      [SERVER, "mods", "../a.jar"],
+      [SERVER, "mods", ".hidden.jar"],
+    ];
+    for (const [ref, kind, filename] of refused) {
+      let cancelled = false;
+      let pulled = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled++;
+          controller.enqueue(new Uint8Array(1));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const what = JSON.stringify([ref, kind, filename]);
+      await expect(guardHost(inner).addons.uploadStream(ref as never, kind as never, filename as never, stream), what).rejects.toMatchObject({
+        code: expect.stringMatching(/^(REFUSED|INVALID_NAME|INVALID_SERVER_REF)$/),
+      });
+      expect(cancelled, what).toBe(true);
+      expect(pulled, what).toBeLessThanOrEqual(1);
+    }
+    expect(inner.addons.uploadStream).not.toHaveBeenCalled();
+
+    // Counted as it arrives: one byte past the most an add-on may hold fails it.
+    let read = 0;
+    inner.addons.uploadStream = vi.fn(async (_ref, _kind, _name, stream: ReadableStream<Uint8Array>) => {
+      const reader = stream.getReader();
+      for (let next = await reader.read(); !next.done; next = await reader.read()) read += next.value.byteLength;
+      return { name: "a", filename: "a.jar", size: read, modifiedAt: 0, enabled: true };
+    });
+    const MiB = 1024 * 1024;
+    let sent = 0;
+    const big = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent > ADDON_MAX_BYTES) return controller.close();
+        const part = new Uint8Array(sent + 8 * MiB > ADDON_MAX_BYTES ? ADDON_MAX_BYTES + 1 - sent : 8 * MiB);
+        sent += part.byteLength;
+        controller.enqueue(part);
+      },
+    });
+    await expect(guardHost(inner).addons.uploadStream(SERVER, "mods", "a.jar", big)).rejects.toMatchObject({
+      code: "TOO_LARGE",
+    });
+    expect(read).toBeLessThanOrEqual(ADDON_MAX_BYTES);
+  });
+
   it("stops a streamed upload at the most an upload may hold, counted as it arrives", async () => {
     const previous = process.env.AETHERA_MAX_UPLOAD_BYTES;
     process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
@@ -435,12 +515,18 @@ describe("what was left open (A15)", () => {
       });
     inner.files.uploadStream = vi.fn(async (_ref, _path, stream) => void (await drain(stream)));
     inner.backups.stageStream = vi.fn(async (stream) => ({ staged: `imports/x-${await drain(stream)}` }));
+    const by = { owner: "65f00000000000000000a0a0", id: "0f8fad5b-d9cb-469f-a165-70867728950e", size: 0 };
     try {
       const host = guardHost(inner);
-      await expect(host.files.uploadStream(SERVER, "a.jar", pieces(6, 6))).rejects.toMatchObject({ code: "TOO_LARGE" });
-      await expect(host.backups.stageStream(pieces(4, 4, 4))).rejects.toMatchObject({ code: "TOO_LARGE" });
+      // The limit goes with the refusal, for a page that says it in its user's language.
+      await expect(host.files.uploadStream(SERVER, "a.jar", pieces(6, 6))).rejects.toMatchObject({
+        code: "TOO_LARGE",
+        message: "An upload holds at most 10 bytes",
+        limit: 10,
+      });
+      await expect(host.backups.stageStream(pieces(4, 4, 4), by)).rejects.toMatchObject({ code: "TOO_LARGE" });
       await host.files.uploadStream(SERVER, "a.jar", pieces(5, 5));
-      expect(await host.backups.stageStream(pieces(10))).toEqual({ staged: "imports/x-10" });
+      expect(await host.backups.stageStream(pieces(10), by)).toEqual({ staged: "imports/x-10" });
     } finally {
       if (previous === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
       else process.env.AETHERA_MAX_UPLOAD_BYTES = previous;

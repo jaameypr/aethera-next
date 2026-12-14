@@ -1,5 +1,6 @@
 import { isHostError } from "@/host/errors";
 import { withoutHostPaths } from "@/host/paths";
+import { formatBytes } from "@/lib/formatters";
 
 export class HttpError extends Error {
   public code?: string;
@@ -60,6 +61,80 @@ export class RoutedServersError extends HttpError {
   }
 }
 
+/** 409 ROUTE_QUOTA: the project has as many route names on the host as one project may (`limit`). */
+export class RouteQuotaError extends HttpError {
+  /**
+   * `held`: how many of the names counted are held for the project (given up
+   * lately). `rename`: refused for a rename, whose old name would be held too.
+   */
+  constructor(
+    public readonly limit: number,
+    public readonly held = 0,
+    public readonly rename = false,
+  ) {
+    super(
+      409,
+      rename
+        ? `A project may have at most ${limit} names on this host, names held for it included; a rename keeps the old name held for it, so it would have one more`
+        : `A project may have at most ${limit} names on this host, names it gave up and that are held for it included`,
+      "ROUTE_QUOTA",
+    );
+    this.name = "RouteQuotaError";
+  }
+}
+
+/** 409 ROUTE_NAME_HELD: another project gave the name up on this host, and it is held for that one `until`. */
+export class RouteNameHeldError extends HttpError {
+  constructor(public readonly until: Date) {
+    super(
+      409,
+      `Another project gave this name up on this host; it is held for that project until ${until.toISOString()}`,
+      "ROUTE_NAME_HELD",
+    );
+    this.name = "RouteNameHeldError";
+  }
+}
+
+/**
+ * A server's env refused (400 ENV_KEY_INVALID or ENV_KEY_RESERVED, see
+ * reserved-env): the keys it refused, for the page to name them in the
+ * user's language.
+ */
+export class EnvKeysError extends HttpError {
+  constructor(
+    message: string,
+    code: string,
+    public readonly keys: string[],
+    /** 400 for a key the panel refuses; 409 for one its host's settings refuse (AUTOPAUSE_HARDENED). */
+    status = 400,
+  ) {
+    super(status, message, code);
+    this.name = "EnvKeysError";
+  }
+}
+
+/**
+ * 413 IMPORT_LIMIT: a backup import would take its user past the most a user
+ * may import (`limit`), with `used` taken already by imports and uploads in
+ * progress. A limit of 0: imports are switched off.
+ */
+export class ImportLimitError extends HttpError {
+  constructor(
+    public readonly limit: number,
+    public readonly used: number,
+  ) {
+    super(
+      413,
+      limit === 0
+        ? "Backup imports are switched off"
+        : `This import would take you past your import limit of ${formatBytes(limit)} (${formatBytes(used)} taken): ` +
+            "delete imported backups you no longer need, or ask an admin for a higher limit",
+      "IMPORT_LIMIT",
+    );
+    this.name = "ImportLimitError";
+  }
+}
+
 /** How the panel says that a node's runner is too old to route by name, wherever it says it. */
 export const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 
@@ -91,11 +166,16 @@ const CONFLICT_CODES = new Set<string>([
   "REST_AUTH_FAILED",
 ]);
 
-/** What a client is told about an error: a status, a text, and maybe a code. */
+/**
+ * What a client is told about an error: a status, a text, and maybe a code
+ * and the limit it names in bytes, for a page that says it in its user's
+ * language.
+ */
 interface PublicError {
   status: number;
   text: string;
   code?: string;
+  limit?: number;
 }
 
 /**
@@ -122,7 +202,10 @@ function classify(error: unknown): PublicError {
             : CONFLICT_CODES.has(error.code)
               ? 409
               : 400;
-    return { status, text: withoutHostPaths(error.message), code: error.code };
+    // A refusal named more closely than by its code (NO_DISK_ROOM for a REFUSED) is told by that name.
+    const told: PublicError = { status, text: withoutHostPaths(error.message), code: error.reason ?? error.code };
+    if (error.limit !== undefined) told.limit = error.limit;
+    return told;
   }
   if (error instanceof Error && error.name === "SyntaxError") {
     return { status: 400, text: "The request body is not valid JSON" };
@@ -136,7 +219,11 @@ function classify(error: unknown): PublicError {
   }
   if (isPanelMessage(error)) {
     console.error("Unhandled error:", error);
-    return { status: 400, text: withoutHostPaths(error.message) };
+    // What it is, where it says so in a code (NotAPlainFileError: NOT_A_PLAIN_FILE).
+    const reason = (error as Error & { reason?: unknown }).reason;
+    const told: PublicError = { status: 400, text: withoutHostPaths(error.message) };
+    if (typeof reason === "string" && REASON.test(reason)) told.code = reason;
+    return told;
   }
   console.error("Unhandled error:", error);
   return { status: 500, text: INTERNAL_ERROR_TEXT, code: INTERNAL_ERROR };
@@ -153,17 +240,42 @@ export function publicErrorMessage(error: unknown, fallback?: string): string {
   return classify(error).text;
 }
 
+/**
+ * What a job may say of the error it failed with, by the same rule as
+ * errorResponse: its text, and the code and limit a page says it by in its
+ * user's language.
+ */
+export function publicError(error: unknown): { text: string; code?: string; limit?: number } {
+  const { text, code, limit } = classify(error);
+  return { text, ...(code ? { code } : {}), ...(limit !== undefined ? { limit } : {}) };
+}
+
 export function errorResponse(error: unknown) {
-  const { status, text, code } = classify(error);
+  const { status, text, code, limit } = classify(error);
   const body: Record<string, unknown> = { error: text };
   if (code) body.code = code;
+  if (limit !== undefined) body.limit = limit;
   if (error instanceof VersionUpdateAvailableError) {
     body.current = error.current;
     body.latest = error.latest;
   }
   if (error instanceof RoutedServersError) body.count = error.count;
+  if (error instanceof RouteQuotaError) {
+    body.limit = error.limit;
+    body.held = error.held;
+    if (error.rename) body.rename = true;
+  }
+  if (error instanceof RouteNameHeldError) body.until = error.until.toISOString();
+  if (error instanceof EnvKeysError) body.keys = error.keys;
+  if (error instanceof ImportLimitError) {
+    body.limit = error.limit;
+    body.used = error.used;
+  }
   return Response.json(body, { status });
 }
+
+/** A reason a panel's message names itself by: capitals and underscores, as the panel's codes. */
+const REASON = /^[A-Z][A-Z_]{0,39}$/;
 
 /** Errors the panel or the host throw with a text meant for the user. */
 const PANEL_ERROR_NAMES = new Set(["Error", "NotAPlainFileError"]);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { sendInPieces, UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
+import { sendInPieces, uploadChunked, UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 const MiB = 1024 * 1024;
 
@@ -142,6 +142,21 @@ describe("sendInPieces", () => {
     expect(sent).toHaveLength(10);
   });
 
+  it("gives up with the status of the last answer, so a proxy's 502 is said in the page's words", async () => {
+    fallback = { status: 502 };
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toMatchObject({ kind: "gaveUp", status: 502 });
+    expect(uploadErrorText(err, (key) => `T:${key}`, "fb")).toBe("T:uploads.proxyBadGateway");
+  });
+
+  it("gives up without a status when the last try got no answer", async () => {
+    script = [...Array(9).fill({ status: 504 }), "network"];
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toMatchObject({ kind: "gaveUp" });
+    expect(err.status).toBeUndefined();
+    expect(sent).toHaveLength(10);
+  });
+
   it("stops at once when cancelled during a wait", async () => {
     vi.useFakeTimers();
     const ctrl = new AbortController();
@@ -194,6 +209,28 @@ describe("sendInPieces", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("says the limit the panel names with a refusal, and only a whole number of bytes", async () => {
+    const limit = 20 * 1024 * MiB;
+    script = [{ status: 413, body: { error: "A file may be at most 20 GiB", code: "TOO_LARGE", limit } }];
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toMatchObject({ kind: "refused", status: 413, code: "TOO_LARGE", limit, fromPanel: true });
+
+    for (const odd of ["20", -1, 1.5, Number.MAX_SAFE_INTEGER + 2, null]) {
+      script = [{ status: 413, body: { error: "Too large", code: "TOO_LARGE", limit: odd } }];
+      const refused = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+      expect(refused.limit).toBeUndefined();
+    }
+  });
+
+  it("tells a refusal that is not the panel's (a proxy's error page) apart", async () => {
+    script = [{ status: 413, body: "<html><body>413 Request Entity Too Large</body></html>" }];
+    const err = await sendInPieces(file(10), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toBeInstanceOf(UploadError);
+    expect(err).toMatchObject({ kind: "refused", status: 413, message: "Upload refused (413)", fromPanel: false });
+    expect(err.code).toBeUndefined();
+    expect(sent).toHaveLength(1);
+  });
+
   it("stops when cancelled and sends nothing more", async () => {
     const ctrl = new AbortController();
     script = [{ status: 200 }];
@@ -221,6 +258,54 @@ describe("sendInPieces", () => {
   it("sends an empty file as one empty piece", async () => {
     await sendInPieces(file(0), target, { waitMs: () => 0 });
     expect(sent.map((s) => [s.offset, s.length])).toEqual([[0, 0]]);
+  });
+});
+
+describe("uploadChunked", () => {
+  let requests: Array<{ url: string; method: string; headers: Record<string, string> }>;
+  let finishStatus: number;
+
+  beforeEach(() => {
+    requests = [];
+    finishStatus = 202;
+    vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        requests.push({ url, method: init.method ?? "GET", headers: (init.headers ?? {}) as Record<string, string> });
+        return new Response(JSON.stringify({ jobId: "j" }), { status: url === "/finish" ? finishStatus : 204 });
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const named = (bytes: number) => new File([new Uint8Array(bytes)], "b.tar.gz");
+
+  it("lets go of what the panel staged when a piece is refused", async () => {
+    script = [{ status: 413, body: { error: "x", code: "IMPORT_LIMIT" } }];
+
+    await expect(uploadChunked(named(10), "/up", "/finish", {}, () => {}, { cancelUrl: "/up" })).rejects.toMatchObject({
+      code: "IMPORT_LIMIT",
+    });
+
+    expect(requests).toEqual([{ url: "/up", method: "DELETE", headers: { "X-Upload-Id": sent[0].headers["X-Upload-Id"] } }]);
+  });
+
+  it("lets go of it when the finish is refused, and not when it is taken", async () => {
+    finishStatus = 400;
+    await uploadChunked(named(10), "/up", "/finish", {}, () => {}, { cancelUrl: "/up" });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(["POST /finish", "DELETE /up"]);
+
+    requests = [];
+    finishStatus = 202;
+    await uploadChunked(named(10), "/up", "/finish", {}, () => {}, { cancelUrl: "/up" });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(["POST /finish"]);
+  });
+
+  it("sends no cancel without a place for it", async () => {
+    script = [{ status: 413, body: { error: "x" } }];
+    await expect(uploadChunked(named(10), "/up", "/finish", {}, () => {})).rejects.toBeInstanceOf(UploadError);
+    expect(requests).toEqual([]);
   });
 });
 

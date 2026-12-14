@@ -32,8 +32,12 @@ interface FakeContainer {
   exitCode?: number;
   /** The settings fingerprint the container was created with */
   config?: string;
+  /** The env it was given beyond its image's own ("NAME=value") */
+  env?: string[];
 }
 const containers = new Map<string, FakeContainer>();
+/** What the image itself sets: a container has it whatever it was given. */
+const IMAGE_ENV = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "UID=1000", "GID=1000", "TYPE=VANILLA"];
 const mockRemove = vi.fn();
 
 function notFound(): Error {
@@ -53,7 +57,11 @@ const fakeDocker = {
           Status: c.running ? "running" : "exited",
           StartedAt: new Date(Date.now() - 5_000).toISOString(),
         },
-        Config: { Labels: c.config ? { "aethera.config": c.config } : {} },
+        Image: "sha256:image",
+        Config: {
+          Labels: c.config ? { "aethera.config": c.config } : {},
+          Env: [...IMAGE_ENV, ...(c.env ?? [])],
+        },
       };
     },
     stop: async () => {
@@ -66,6 +74,7 @@ const fakeDocker = {
       if (!containers.delete(id)) throw notFound();
     },
   }),
+  getImage: (_id: string) => ({ inspect: async () => ({ Config: { Env: IMAGE_ENV } }) }),
   listContainers: async () => [],
 };
 
@@ -213,6 +222,7 @@ beforeEach(async () => {
   mockStartContainer.mockClear();
   mockStopContainer.mockClear();
   mockRemove.mockClear();
+  (await import("@/lib/docker/kept-container")).forgetGivenEnv();
   mockApplyProperties.mockClear();
 });
 
@@ -443,6 +453,22 @@ describe("stopping a server", () => {
     expect(updated!.containerId).toBe("container-123");
   });
 
+  it("does not keep a container on a soft stop that was made from settings changed since", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    settings = "settings-v2"; // e.g. more memory, saved while it ran
+
+    await serverService.softStopServer(serverId, ACTOR_ID);
+
+    // A node's runner would start it as it is when the node boots.
+    expect(mockRemove).toHaveBeenCalledWith("container-123");
+    expect(containers.has("container-123")).toBe(false);
+    const updated = await serverService.getServer(serverId);
+    expect(updated!.status).toBe("stopped");
+    expect(updated!.containerId).toBeFalsy();
+  });
+
   it("takes a start that is still in progress down again", async () => {
     const server = await createTestServer();
     const serverId = String(server._id);
@@ -657,6 +683,28 @@ describe("restarting a server", () => {
     // The backup needs the server down. The container is kept for the next start.
     expect(mockStartContainer).not.toHaveBeenCalled();
     expect((await serverService.getServer(serverId))!.containerId).toBe("container-123");
+    await BackupModel.deleteMany({});
+  });
+
+  it("does not keep a container that holds a dropped env key when a backup ends the restart", async () => {
+    const { BackupModel } = await import("@/lib/db/models/backup");
+    const serverId = await running();
+    containers.get("container-123")!.env = ["LD_PRELOAD=/data/x.so"];
+    mockStopContainer.mockImplementationOnce(async (_docker: unknown, id: string) => {
+      containers.get(id)!.running = false;
+      await BackupModel.create({
+        serverId, name: "nightly", filename: "f.tar.gz", path: "/p/f.tar.gz",
+        size: 0, components: ["world"], status: "pending", strategy: "sync",
+        createdBy: ACTOR_ID,
+      });
+    });
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "stopped");
+
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect(containers.has("container-123")).toBe(false);
+    expect((await serverService.getServer(serverId))!.containerId).toBeFalsy();
     await BackupModel.deleteMany({});
   });
 });
@@ -952,6 +1000,506 @@ describe("settings changed while the server is running", () => {
 
     await expect(update(serverId, { memory: 8192 })).rejects.toThrow("RAM exceeds blueprint limit");
     expect(await restartPending(serverId)).toBe(false);
+  });
+});
+
+// The panel drops env keys that run code as root before the game starts
+// (reserved-env), and names that are not plain. A container made before keeps
+// them for as long as it lives: Docker's own restarts of it, a node's start
+// after its boot and the image's healthcheck run with them. The panel's next
+// start makes it anew: its stamp was taken over an env that held them. Until
+// then the server's page says so.
+describe("a container that holds env keys the panel now drops", () => {
+  const envOutdated = async (serverId: string) => (await serverService.getServerStatus(serverId)).envOutdated;
+
+  /**
+   * A running server whose container was given `env` beyond its image's own,
+   * as one made before the panel refused such keys was. The record is set to
+   * `fields`: it may say anything by now (the env saved again, without them).
+   */
+  async function runningWith(env: string[], fields: Record<string, unknown> = {}) {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    containers.get("container-123")!.env = env;
+    if (Object.keys(fields).length > 0) await ServerModel.updateOne({ _id: serverId }, { $set: fields });
+    mockDeploy.mockClear();
+    mockStartContainer.mockClear();
+    mockRemove.mockClear();
+    return serverId;
+  }
+
+  /** Whether any container on the host still holds `entry`. */
+  const anyHolds = (entry: string) => [...containers.values()].some((c) => c.env?.includes(entry));
+
+  it.each(["LD_PRELOAD=/data/x.so", "BASH_ENV=/data/x.sh", "PATH=/data:/usr/bin", "UID=0"])(
+    "is reported while it runs with %s, though the record no longer holds it",
+    async (entry) => {
+      const serverId = await runningWith(["EULA=TRUE", entry], { env: { MOTD: "Hi" } });
+
+      expect(await envOutdated(serverId)).toBe(true);
+    },
+  );
+
+  it("is not reported for what the image or the panel sets, though the record still holds a dropped key", async () => {
+    // The image's own PATH and UID, the panel's own UID and SKIP_SUDO, a key
+    // in lower case (no loader reads it), and other settings waiting.
+    const serverId = await runningWith(["EULA=TRUE", "UID=1000", "SKIP_SUDO=false", "ld_preload=x"], {
+      env: { LD_PRELOAD: "/data/x.so" },
+    });
+    settings = "settings-v2";
+
+    expect(await envOutdated(serverId)).toBe(false);
+  });
+
+  it("is made anew by a normal restart, even when made from the settings as they are", async () => {
+    const serverId = await runningWith(["LD_PRELOAD=/data/x.so"]);
+
+    await serverService.beginRestartServer(serverId, ACTOR_ID);
+    await waitForStatus(serverId, "running");
+
+    // Not started again as it was: removed, and a new one made.
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect(mockRemove).toHaveBeenCalledWith("container-123");
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    expect(anyHolds("LD_PRELOAD=/data/x.so")).toBe(false);
+    expect(await envOutdated(serverId)).toBe(false);
+  });
+
+  it("does not survive a soft stop: a node's runner would start it as it is when the node boots", async () => {
+    const serverId = await runningWith(["LD_PRELOAD=/data/x.so"]);
+
+    await serverService.softStopServer(serverId, ACTOR_ID);
+
+    expect(mockRemove).toHaveBeenCalledWith("container-123");
+    expect(anyHolds("LD_PRELOAD=/data/x.so")).toBe(false);
+    const stopped = await serverService.getServer(serverId);
+    expect(stopped!.status).toBe("stopped");
+    expect(stopped!.containerId).toBeFalsy();
+    expect(await envOutdated(serverId)).toBe(false);
+
+    // The next start makes it anew.
+    await serverService.startServer(serverId, ACTOR_ID);
+    expect(mockStartContainer).not.toHaveBeenCalled();
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not reported when the host cannot tell, as a runner from before the order cannot", async () => {
+    const serverId = await runningWith(["LD_PRELOAD=/data/x.so"]);
+    const hosts = await import("@/lib/hosts");
+    const asked = vi
+      .spyOn(hosts.getLocalHost().containers, "givenEnv")
+      .mockRejectedValue(Object.assign(new Error("This runner does not take the order"), { code: "UNKNOWN_ORDER" }));
+    try {
+      expect(await envOutdated(serverId)).toBe(false);
+      // Not asked again at every look.
+      expect(await envOutdated(serverId)).toBe(false);
+      expect(asked).toHaveBeenCalledTimes(1);
+    } finally {
+      asked.mockRestore();
+    }
+  });
+
+  it("leaves no value of a container's env in the panel's memory, only what the notice needs", async () => {
+    const serverId = await runningWith(["EULA=TRUE", "CF_API_KEY=cf-key-only-in-the-container", "LD_PRELOAD=/data/x.so"]);
+
+    expect(await envOutdated(serverId)).toBe(true);
+
+    // Anything the panel keeps across requests (on globalThis), searched whole.
+    const holds = (value: unknown, text: string, seen: Set<unknown>): boolean => {
+      if (typeof value === "string") return value.includes(text);
+      if (!value || typeof value !== "object" || seen.has(value)) return false;
+      seen.add(value);
+      const parts = value instanceof Map ? [...value].flat() : value instanceof Set ? [...value] : Object.values(value);
+      return parts.some((part) => holds(part, text, seen));
+    };
+    const kept = (text: string) =>
+      Object.getOwnPropertyNames(globalThis)
+        .filter((name) => /aethera/i.test(name))
+        .some((name) => holds((globalThis as Record<string, unknown>)[name], text, new Set()));
+    expect(kept("cf-key-only-in-the-container")).toBe(false);
+    expect(kept("/data/x.so")).toBe(false);
+    // Asked again, it is still known.
+    expect(await envOutdated(serverId)).toBe(true);
+  });
+
+  it("remembers at most 1000 containers, those it could not read too", async () => {
+    const server = await createTestServer();
+    const hosts = await import("@/lib/hosts");
+    const { containerHoldsDroppedEnv } = await import("@/lib/docker/kept-container");
+    const asked = vi
+      .spyOn(hosts.getLocalHost().containers, "givenEnv")
+      .mockRejectedValue(Object.assign(new Error("This runner does not take the order"), { code: "UNKNOWN_ORDER" }));
+    try {
+      for (let i = 0; i < 1100; i++) {
+        expect(await containerHoldsDroppedEnv(server, `container-unread-${i}`)).toBe(false);
+      }
+      expect(asked).toHaveBeenCalledTimes(1100);
+      expect(globalThis.aetheraGivenEnv!.size).toBeLessThanOrEqual(1000);
+    } finally {
+      asked.mockRestore();
+    }
+  });
+
+  it("is not reported for a server without a container", async () => {
+    const server = await createTestServer();
+    const serverId = String(server._id);
+    await ServerModel.updateOne({ _id: serverId }, { $set: { env: { LD_PRELOAD: "/data/x.so" } } });
+
+    expect(await envOutdated(serverId)).toBe(false);
+  });
+});
+
+describe("the containers stopped servers kept from before", () => {
+  it("are removed unless the panel would make them so now, when a node's runner connects", async () => {
+    const { removeOutdatedKeptContainers } = await import("@/lib/docker/kept-container");
+    const { LOCAL_HOST_ID } = await import("@/lib/hosts");
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) {
+      const server = await createTestServer({ name: `Kept ${n}`, identifier: `kept-${n}`, port: 25600 + n });
+      const serverId = String(server._id);
+      await serverService.startServer(serverId, ACTOR_ID);
+      ids.push(serverId);
+    }
+    const containerOf = async (serverId: string) => (await serverService.getServer(serverId))!.containerId;
+    const [current, holdsKey, madeBefore] = await Promise.all(ids.map(containerOf));
+    // Stopped and kept as a panel did before it checked them: one holds a
+    // key it now drops, one was made from other settings.
+    for (const serverId of ids) {
+      await ServerModel.updateOne({ _id: serverId }, { $set: { status: "stopped", containerStatus: "exited" } });
+    }
+    for (const id of [current, holdsKey, madeBefore]) containers.get(id!)!.running = false;
+    containers.get(holdsKey!)!.env = ["LD_PRELOAD=/data/x.so"];
+    containers.get(madeBefore!)!.config = "settings-v0";
+
+    await removeOutdatedKeptContainers(LOCAL_HOST_ID);
+
+    expect(containers.has(current!)).toBe(true);
+    expect(await containerOf(ids[0])).toBe(current);
+    expect(containers.has(holdsKey!)).toBe(false);
+    expect(containers.has(madeBefore!)).toBe(false);
+    expect(await containerOf(ids[1])).toBeFalsy();
+    expect(await containerOf(ids[2])).toBeFalsy();
+    for (const serverId of ids) expect((await serverService.getServer(serverId))!.status).toBe("stopped");
+  });
+});
+
+// The pass runs when a node's runner connects. A user's start, or the node's
+// own start after its boot, may work on the same server meanwhile: a held
+// lifecycle op is a count, not a lock. Each interleaving is made by holding
+// one call to Docker until the test lets it go.
+describe("the pass over the kept containers, while a server is started", () => {
+  type Container = ReturnType<typeof fakeDocker.getContainer>;
+  let kept: typeof import("@/lib/docker/kept-container");
+  let localHost: string;
+  const undo: (() => void)[] = [];
+
+  beforeEach(async () => {
+    kept = await import("@/lib/docker/kept-container");
+    localHost = (await import("@/lib/hosts")).LOCAL_HOST_ID;
+    // The stamp follows the record it is taken from (here: its memory), so a
+    // record read at another moment can judge the same container otherwise.
+    const helpers = await import("@/lib/docker/helpers");
+    const stamp = vi.mocked(helpers.deployConfigFromDoc);
+    const before = stamp.getMockImplementation()!;
+    stamp.mockImplementation((server, dataDir) => ({
+      ...before(server, dataDir),
+      labels: { "aethera.config": `memory-${server.memory}` },
+    }));
+    undo.push(() => stamp.mockImplementation(before));
+  });
+
+  afterEach(() => {
+    while (undo.length) undo.pop()!();
+  });
+
+  /** Docker's containers as `change` makes them, for the rest of the test. */
+  function wrapContainers(change: (id: string, container: Container) => Partial<Container>): void {
+    const original = fakeDocker.getContainer;
+    const spy = vi.spyOn(fakeDocker, "getContainer").mockImplementation((id: string) => {
+      const container = original(id);
+      return { ...container, ...change(id, container) };
+    });
+    undo.push(() => spy.mockRestore());
+  }
+
+  /**
+   * Holds the next call `what` to Docker (of any container) until `release`,
+   * which lets it go on, or fail with `failWith`. `reached` says which
+   * container it was for, once it is held.
+   */
+  function holdNext(what: "inspect" | "stop" | "remove"): {
+    reached: Promise<string>;
+    release: (failWith?: Error) => void;
+  } {
+    let release!: (failWith?: Error) => void;
+    const released = new Promise<Error | undefined>((resolve) => (release = resolve));
+    let reach!: (id: string) => void;
+    const reached = new Promise<string>((resolve) => (reach = resolve));
+    let armed = true;
+    wrapContainers((id, container) => ({
+      [what]: async () => {
+        if (armed) {
+          armed = false;
+          reach(id);
+          const failure = await released;
+          if (failure) throw failure;
+        }
+        return container[what]();
+      },
+    }));
+    return { reached, release };
+  }
+
+  /** A server stopped with its container kept, made from 2048 MB. */
+  async function keptServer(n: number): Promise<{ serverId: string; containerId: string }> {
+    const server = await createTestServer({ name: `Kept ${n}`, identifier: `kept-${n}`, port: 25600 + n });
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    const containerId = (await serverService.getServer(serverId))!.containerId!;
+    await ServerModel.updateOne({ _id: serverId }, { $set: { status: "stopped", containerStatus: "exited" } });
+    Object.assign(containers.get(containerId)!, { running: false, config: "memory-2048" });
+    return { serverId, containerId };
+  }
+
+  const setMemory = (serverId: string, memory: number) =>
+    ServerModel.updateOne({ _id: serverId }, { $set: { memory } });
+
+  it("leaves a server alone that its user started while the pass was busy with another", async () => {
+    // Both changed while stopped: neither container is what the panel would make now.
+    const servers = [await keptServer(1), await keptServer(2)];
+    for (const { serverId } of servers) await setMemory(serverId, 4096);
+    const first = holdNext("inspect");
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    const held = await first.reached;
+    // The other one is changed back and started: its container is current
+    // again, and the start runs it.
+    const other = servers.find((s) => s.containerId !== held)!;
+    await setMemory(other.serverId, 2048);
+    await serverService.startServer(other.serverId, ACTOR_ID);
+    expect(containers.get(other.containerId)?.running).toBe(true);
+    first.release();
+    await passing;
+
+    // The pass judged it by the record it read before its loop: it took the
+    // game down under its players.
+    expect(mockRemove).not.toHaveBeenCalledWith(other.containerId);
+    expect(containers.get(other.containerId)?.running).toBe(true);
+    const started = await serverService.getServer(other.serverId);
+    expect(started!.status).toBe("running");
+    expect(started!.containerId).toBe(other.containerId);
+  });
+
+  it("judges each server by its record as it is when the pass gets to it", async () => {
+    const servers = [await keptServer(1), await keptServer(2)];
+    for (const { serverId } of servers) await setMemory(serverId, 4096);
+    const first = holdNext("inspect");
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    const held = await first.reached;
+    const other = servers.find((s) => s.containerId !== held)!;
+    await setMemory(other.serverId, 2048);
+    first.release();
+    await passing;
+
+    // Changed back: current, kept for a quick start.
+    expect(containers.has(other.containerId)).toBe(true);
+    expect((await serverService.getServer(other.serverId))!.containerId).toBe(other.containerId);
+    // Still changed: removed.
+    expect(containers.has(held)).toBe(false);
+  });
+
+  it("leaves the container to a start that claimed the server while the pass judged it", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    // The pass's look at the container, after it read the record.
+    const look = holdNext("inspect");
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    expect(await look.reached).toBe(containerId);
+    // Changed back and started: the start reuses the container, current by
+    // its record. The pass judged it by the record it read before.
+    await setMemory(serverId, 2048);
+    await serverService.startServer(serverId, ACTOR_ID);
+    look.release();
+    await passing;
+
+    expect(mockRemove).not.toHaveBeenCalled();
+    const started = await serverService.getServer(serverId);
+    expect(started!.status).toBe("running");
+    expect(started!.containerId).toBe(containerId);
+    expect(containers.get(containerId)?.running).toBe(true);
+  });
+
+  it("refuses a start while the pass removes the server's container, and starts it anew after", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    // The removal's own stop, which would let a running server save first.
+    const removal = holdNext("stop");
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    expect(await removal.reached).toBe(containerId);
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow(
+      "Server cannot be started from state: stopping",
+    );
+    removal.release();
+    await passing;
+
+    const after = await serverService.getServer(serverId);
+    expect(after!.status).toBe("stopped");
+    expect(after!.containerId).toBeFalsy();
+    expect(containers.has(containerId)).toBe(false);
+    await serverService.startServer(serverId, ACTOR_ID);
+    const started = await serverService.getServer(serverId);
+    expect(started!.status).toBe("running");
+    expect(started!.containerId).not.toBe(containerId);
+    expect(containers.get(started!.containerId!)?.running).toBe(true);
+  });
+
+  it("leaves the container where the next pass finds it when the panel ends during its removal", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    // The removal itself: a stop that fails before it does not keep it from going on.
+    const removal = holdNext("remove");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    undo.push(() => warn.mockRestore());
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    await removal.reached;
+    // What the database holds if the panel's process ends here (an update
+    // of the panel, an out-of-memory kill): the record still points at the container.
+    const left = await ServerModel.findById(serverId).lean();
+    expect(left!.status).toBe("stopping");
+    expect(left!.containerId).toBe(containerId);
+    removal.release(new Error("the panel ended"));
+    await passing;
+    // The next process finds the record as it was left, and the container.
+    await ServerModel.replaceOne({ _id: serverId }, left!);
+    expect(containers.has(containerId)).toBe(true);
+
+    // The node's runner connects to it: the node is compared, then the pass.
+    const { syncHostServerStatuses } = await import("@/lib/docker/status-sync");
+    await syncHostServerStatuses(localHost);
+    expect((await serverService.getServer(serverId))!.containerId).toBe(containerId);
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    expect(containers.has(containerId)).toBe(false);
+    const after = await serverService.getServer(serverId);
+    expect(after!.status).toBe("stopped");
+    expect(after!.containerId).toBeFalsy();
+  });
+
+  it("keeps the node's boot start off a server while the pass removes its container", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await ServerModel.updateOne({ _id: serverId }, { $set: { startOnBoot: true } });
+    await setMemory(serverId, 4096);
+    mockDeploy.mockClear();
+    const removal = holdNext("stop");
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    undo.push(() => info.mockRestore());
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    await removal.reached;
+    // The runner's report of the node's boot, which starts the servers still stopped.
+    const { startServersAfterNodeBoot } = await import("@/lib/docker/boot-start");
+    await startServersAfterNodeBoot(localHost);
+    // A new container would take the old one's name, removing it by force
+    // while it is stopped and saves.
+    expect(mockDeploy).not.toHaveBeenCalled();
+    removal.release();
+    await passing;
+
+    expect(containers.has(containerId)).toBe(false);
+    expect((await serverService.getServer(serverId))!.status).toBe("stopped");
+  });
+
+  it("leaves a container running that the node started after its boot, while the record still said stopped", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
+    // The runner's boot start, a moment before the pass.
+    containers.get(containerId)!.running = true;
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(containers.get(containerId)?.running).toBe(true);
+    // Left to the sync, which stores it running, and to the notice.
+    const { syncServerStatus } = await import("@/lib/docker/status-sync");
+    await syncServerStatus(serverId);
+    expect((await serverService.getServer(serverId))!.status).toBe("running");
+    expect((await serverService.getServerStatus(serverId)).envOutdated).toBe(true);
+  });
+
+  it("leaves it running also when the node starts it just after the pass first looked", async () => {
+    const { containerId } = await keptServer(1);
+    containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
+    let looked = false;
+    wrapContainers((id, container) => ({
+      inspect: async () => {
+        const seen = await container.inspect();
+        if (!looked && id === containerId) {
+          looked = true;
+          containers.get(id)!.running = true;
+        }
+        return seen;
+      },
+    }));
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    expect(looked).toBe(true);
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(containers.get(containerId)?.running).toBe(true);
+  });
+
+  it("leaves it running also when the node starts it right after the pass took the server", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
+    // The runner's boot start, right after the pass's first write.
+    const write = ServerModel.updateOne.bind(ServerModel);
+    let taken = false;
+    const spy = vi.spyOn(ServerModel, "updateOne").mockImplementation(((
+      ...args: Parameters<typeof ServerModel.updateOne>
+    ) =>
+      write(...args).then((result) => {
+        if (!taken) {
+          taken = true;
+          containers.get(containerId)!.running = true;
+        }
+        return result;
+      })) as never);
+    undo.push(() => spy.mockRestore());
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    expect(taken).toBe(true);
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(containers.get(containerId)?.running).toBe(true);
+    // As it was: the sync stores it running.
+    const record = await serverService.getServer(serverId);
+    expect(record!.status).toBe("stopped");
+    expect(record!.containerId).toBe(containerId);
+  });
+
+  it("gives the container back to the record when it cannot be removed, so the next pass tries again", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    wrapContainers(() => ({
+      remove: async () => {
+        throw new Error("docker did not answer");
+      },
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    undo.push(() => warn.mockRestore());
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    const after = await serverService.getServer(serverId);
+    expect(after!.status).toBe("stopped");
+    expect(after!.containerId).toBe(containerId);
+    expect(after!.containerStatus).toBe("exited");
+    expect(containers.has(containerId)).toBe(true);
   });
 });
 

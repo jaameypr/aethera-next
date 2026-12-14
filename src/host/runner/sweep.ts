@@ -1,4 +1,23 @@
 import type { Host } from "../types";
+import type { LocalPorts } from "../local/ports";
+
+/**
+ * Removes the port probes a check left on the node when the runner stopped
+ * in the middle of it (see removeLeftoverProbes): once, at the runner's
+ * start. A failure is said in the log; the runner goes on.
+ */
+export function removeLeftoverProbes(
+  ports: Pick<LocalPorts, "removeLeftovers">,
+  log: (message: string) => void = (message) => console.warn(message),
+): Promise<void> {
+  return ports.removeLeftovers().then(
+    (removed) => {
+      if (removed > 0) log(`[aethera] Removed ${removed} port probe(s) left by a check that did not end.`);
+    },
+    (err: unknown) =>
+      log(`[aethera] Removing left-over port probes failed: ${err instanceof Error ? err.message : String(err)}`),
+  );
+}
 
 /** How old a copy left by a restore that did not end may get on a node. */
 export const RESTORE_COPY_MAX_AGE_MS = 24 * 60 * 60_000;
