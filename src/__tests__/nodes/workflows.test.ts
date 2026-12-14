@@ -266,3 +266,115 @@ describe("a release", () => {
     }
   });
 });
+
+// A release publishes the CloudNet runner of its version: built as in a pull
+// request, on a machine of each architecture; a manifest of both SHA-256s,
+// signed with the release key (the secret RUNNER_RELEASE_KEY, in one step
+// only) and checked at once against the key the panel embeds; and the panel
+// image pinned to that version and those hashes.
+describe("a release of the CloudNet runner", () => {
+  const release = read(".github/workflows/release.yml");
+  const all = jobs(release);
+  const build = all["cloudnet-runner"] ?? "";
+  const signJob = all["cloudnet-sign"] ?? "";
+  const ciBuild = jobs(read(".github/workflows/ci.yml"))["cloudnet-runner"] ?? "";
+
+  it("builds it in a job of its own, on the machines of the pull requests' build, with the tag's version", () => {
+    expect(build).not.toBe("");
+    const legs = (text: string) => [...text.matchAll(/- arch: (\S+)\n\s+machine: (\S+)\n/g)].map((m) => [m[1], m[2]]);
+    expect(legs(build)).toEqual(legs(ciBuild));
+    expect(build).toContain("runs-on: ${{ matrix.machine }}\n");
+    const ordered = steps(build);
+    expect(ordered[0]).toMatch(/uses: actions\/checkout@[0-9a-f]{40} /);
+    expect(ordered[1]).toMatch(CHECK_TAG_STEP);
+    const bundle = ordered.findIndex((s) => /^ +run: npm run build:cloudnet-runner -- --out dist\/cloudnet --version "\$\{GITHUB_REF_NAME#v\}"$/m.test(s));
+    const sea = ordered.findIndex((s) => s.includes('docker run --rm -v "$PWD:/w" -w /w "$NODE_IMAGE" node --build-sea dist/cloudnet/sea-config.json'));
+    const smoke = ordered.findIndex((s) => s.includes("aethera-runner run 2>&1"));
+    const upload = ordered.findIndex((s) => /uses: actions\/upload-artifact@[0-9a-f]{40} /.test(s));
+    expect(bundle).toBeGreaterThan(1);
+    expect(sea).toBeGreaterThan(bundle);
+    expect(smoke).toBeGreaterThan(sea);
+    expect(upload).toBeGreaterThan(smoke);
+    // The release's runner reports the tag's version.
+    expect(ordered[smoke]).toContain('docker run --rm -e "V=${GITHUB_REF_NAME#v}" -v "$PWD/dist/cloudnet:/x:ro" "$img" sh -ec');
+    expect(ordered[smoke]).toContain('/x/aethera-runner version | grep -q "\\"version\\":\\"$V\\""');
+    expect(ordered[smoke]).toMatch(/for img in debian:12@sha256:[0-9a-f]{64} ubuntu:22\.04@sha256:[0-9a-f]{64}; do/);
+    expect(ordered[upload]).toContain("name: aethera-runner-cloudnet-linux-${{ matrix.arch }}\n");
+    expect(ordered[upload]).toMatch(/path: dist\/cloudnet\/aethera-runner$/m);
+  });
+
+  it("signs a manifest of both executables, once they are built, and checks the signature with the panel's key at once", () => {
+    expect(signJob).toMatch(/(^|\n) {4}needs: \[?cloudnet-runner\]?\n/);
+    expect(signJob).toContain("runs-on: ubuntu-latest\n");
+    // Blank lines between steps make empty pieces: the order is of the steps.
+    const ordered = steps(signJob).filter((s) => s.trim() !== "");
+    expect(ordered[0]).toMatch(/uses: actions\/checkout@[0-9a-f]{40} /);
+    expect(ordered[1]).toMatch(CHECK_TAG_STEP);
+    for (const arch of ["amd64", "arm64"]) {
+      expect(ordered.some((s) => /uses: actions\/download-artifact@[0-9a-f]{40} /.test(s) && s.includes(`name: aethera-runner-cloudnet-linux-${arch}\n`))).toBe(true);
+    }
+    const manifest = ordered.findIndex((s) => s.includes("sha256sum") && s.includes("aethera-runner-cloudnet 1"));
+    const signing = ordered.findIndex((s) => s.includes("openssl pkeyutl -sign"));
+    const check = ordered.findIndex((s) => s.includes("openssl pkeyutl -verify"));
+    expect(manifest).toBeGreaterThan(1);
+    expect(signing).toBeGreaterThan(manifest);
+    expect(check).toBeGreaterThan(signing);
+    // The key comes from the secret, never empty, and through no file.
+    const signLines = ordered[signing].split("\n").map((l) => l.trim());
+    const empty = signLines.indexOf('test -n "$RUNNER_RELEASE_KEY" || exit 1');
+    const signLine = signLines.indexOf(
+      `openssl pkeyutl -sign -inkey <(printf '%s' "$RUNNER_RELEASE_KEY") -rawin -in dist/release/aethera-runner-cloudnet.manifest -out dist/release/aethera-runner-cloudnet.manifest.sig`,
+    );
+    expect(empty).toBeGreaterThanOrEqual(0);
+    expect(signLine).toBeGreaterThan(empty);
+    expect(ordered[signing]).toContain("shell: bash\n");
+    // The check reads the key out of release.ts, which the panel embeds.
+    expect(ordered[check]).toMatch(/node -e '.*src\/host\/protocol\/release\.ts.*' > release\.pub\.pem/);
+    expect(ordered[check]).toContain(
+      "openssl pkeyutl -verify -pubin -inkey release.pub.pem -rawin -in dist/release/aethera-runner-cloudnet.manifest -sigfile dist/release/aethera-runner-cloudnet.manifest.sig",
+    );
+    // What the panel image is pinned to: "<version> <sha256 amd64> <sha256 arm64>".
+    expect(signJob).toMatch(/\n {4}outputs:\n {6}pin: \$\{\{ steps\.manifest\.outputs\.pin \}\}\n/);
+    expect(ordered[manifest]).toContain("id: manifest\n");
+    expect(ordered[manifest]).toContain('echo "pin=$version $amd64 $arm64" >> "$GITHUB_OUTPUT"');
+  });
+
+  it("hands the release key to the signing step alone", () => {
+    const uses = release.split("\n").filter((line) => line.includes("RUNNER_RELEASE_KEY"));
+    expect(uses.filter((line) => line.includes("secrets."))).toEqual(["          RUNNER_RELEASE_KEY: ${{ secrets.RUNNER_RELEASE_KEY }}"]);
+    const holders = steps(release).filter((s) => s.includes("secrets.RUNNER_RELEASE_KEY"));
+    expect(holders.length).toBe(1);
+    expect(holders[0]).toContain("openssl pkeyutl -sign");
+    expect(signJob).not.toMatch(/\n {4}permissions:\n(?: {6}.*\n)*? {6}\w+: write\n/);
+  });
+
+  it("publishes the panel only after the signature, with the image pinned to that runner, and both executables, the manifest and its signature as assets", () => {
+    const job = all.release ?? "";
+    expect(job).toMatch(/(^|\n) {4}needs: \[cloudnet-sign\]\n/);
+    const ordered = steps(job);
+    const panel = ordered.find((s) => isPanelBuild(s) && s.includes("push: true"));
+    expect(panel).toContain("AETHERA_CLOUDNET_RUNNER=${{ needs.cloudnet-sign.outputs.pin }}");
+    const download = ordered.findIndex((s) => /uses: actions\/download-artifact@[0-9a-f]{40} /.test(s));
+    const publish = ordered.findIndex((s) => s.includes("uses: softprops/action-gh-release@"));
+    expect(download).toBeGreaterThan(1);
+    expect(publish).toBeGreaterThan(download);
+    // A release that misses one of them is not published at all.
+    expect(ordered[publish]).toContain("fail_on_unmatched_files: true\n");
+    const files = ordered[publish].split("\n").map((l) => l.trim());
+    for (const asset of [
+      "dist/release/aethera-runner-cloudnet-linux-amd64",
+      "dist/release/aethera-runner-cloudnet-linux-arm64",
+      "dist/release/aethera-runner-cloudnet.manifest",
+      "dist/release/aethera-runner-cloudnet.manifest.sig",
+    ]) {
+      expect(files, asset).toContain(asset);
+    }
+  });
+
+  it("pins the panel image: it takes the pin as a build argument and keeps it in its environment", () => {
+    const dockerfile = read("Dockerfile");
+    const final = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
+    expect(final).toMatch(/\nARG AETHERA_CLOUDNET_RUNNER=\n/);
+    expect(final).toMatch(/\nENV AETHERA_CLOUDNET_RUNNER=\$\{AETHERA_CLOUDNET_RUNNER\}\n/);
+  });
+});
