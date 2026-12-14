@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import { RESTORE_NO_ROOM_COW_TEXT, RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
-import { refreshOutcome } from "@/lib/auth/token-refresh-loop";
+import { renewalFor } from "@/lib/auth/session-renewal";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
 import { BACKUP_NOT_COMPLETED } from "@/lib/utils/backup-status";
 
@@ -73,19 +73,42 @@ async function isPanelError(res: Response): Promise<boolean> {
 }
 
 /**
+ * `work`'s answer, or undefined as soon as `signal` aborts. `work` is not cut
+ * off: it goes on, and its answer is not waited for.
+ */
+function unlessAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const onAbort = () => resolve(undefined);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(undefined);
+      },
+    );
+  });
+}
+
+/**
  * Whether a refusal that would end a following is the panel's verdict, and
  * not one of something on the way (a proxy) or of a session about to be
  * renewed. A 401 is, once the panel refuses to renew the session too
- * (refreshOutcome "rejected"): asked once, without the following's signal,
- * as a renewal cut off may cost the session. A 404 is when its body is the
- * panel's JSON error. Any other refusal is.
+ * (refreshOutcome "rejected"): the renewal the page's fetch wrapper asked for
+ * this 401, or else one asked now, shared with any on its way. It is never
+ * cut off, as a renewal cut off may cost the session, but an abort of
+ * `signal` does not wait for it. A 403 or 404 is when its body is the
+ * panel's JSON error: a proxy's page (a firewall's 403) is not. Any other
+ * refusal is.
  */
-async function panelEnded(res: Response): Promise<boolean> {
-  if (res.status === 401) {
-    const renewed = await fetch("/api/auth/refresh", { method: "POST" }).catch(() => null);
-    return renewed !== null && refreshOutcome(renewed.status) === "rejected";
-  }
-  if (res.status === 404) return isPanelError(res);
+async function panelEnded(res: Response, signal?: AbortSignal): Promise<boolean> {
+  if (res.status === 401) return (await unlessAborted(renewalFor(res), signal)) === "rejected";
+  if (res.status === 403 || res.status === 404) return isPanelError(res);
   return true;
 }
 
@@ -135,7 +158,7 @@ export interface FollowRetry {
  * An abort of `signal` ends the following with an AbortError. An ask that
  * gets no answer, one that is waited out (a 5xx), or a refusal that is not
  * the panel's verdict (panelEnded: a 401 while the session may be renewed, a
- * proxy's 404) fails; without `retry`, more than jobPolling.failuresAllowed
+ * proxy's 403 or 404) fails; without `retry`, more than jobPolling.failuresAllowed
  * failed asks in a row end it. Any other refusal (401, 403, 404) ends it at
  * once. It ends with a FollowError.
  */
@@ -151,7 +174,7 @@ export async function followJob(
     const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { signal }).catch(() => null);
     if (signal?.aborted) throw abortError();
     if (res && !res.ok && !waitedOut(res.status)) {
-      const ended = await panelEnded(res);
+      const ended = await panelEnded(res, signal);
       if (signal?.aborted) throw abortError();
       if (ended) throw new FollowError(ENDS_AT_ONCE.get(res.status) ?? "lost", res.status);
     }

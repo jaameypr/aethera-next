@@ -14,20 +14,31 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.
 vi.mock("sonner", () => ({ toast }));
 
 import { FollowError, followEndTexts, followInToast, followJob, jobPolling } from "@/components/backups/follow-job";
+import { noteRenewalFor } from "@/lib/auth/session-renewal";
+import type { RefreshOutcome } from "@/lib/auth/token-refresh-loop";
 
 const everyMs = jobPolling.everyMs;
 let asked = 0;
-/** How the panel answers a renewal of the session: refused (401) unless a test says otherwise. */
-let renewal: number | "none" = 401;
+/**
+ * How the panel answers a renewal of the session: refused (401) unless a
+ * test says otherwise; "held" waits until the test lets it go (letRenewalGo)
+ * with the status it gives.
+ */
+let renewal: number | "none" | "held" = 401;
 /** The renewals asked for, with what they were asked with. */
 let renewals: (RequestInit | undefined)[] = [];
+let letRenewalGo: (status: number) => void = () => {};
+
+/** A 401 the page's fetch wrapper asked a renewal for, with what it said, before it handed the 401 back. */
+type Noted = { noted: RefreshOutcome };
 
 /**
  * The panel answers each ask for a job with the next of `answers` (the last
  * one again): a status with the panel's JSON error, none for "none", a
- * proxy's page for "proxy404", or the job.
+ * proxy's page for "proxy403" and "proxy404", a 401 the wrapper renewed for
+ * (Noted), or the job.
  */
-function answering(...answers: Array<number | "none" | "proxy404" | Record<string, unknown>>) {
+function answering(...answers: Array<number | "none" | "proxy403" | "proxy404" | Noted | Record<string, unknown>>) {
   asked = 0;
   renewals = [];
   vi.stubGlobal(
@@ -36,17 +47,25 @@ function answering(...answers: Array<number | "none" | "proxy404" | Record<strin
       if (url === "/api/auth/refresh") {
         renewals.push(init);
         if (renewal === "none") throw new TypeError("Failed to fetch");
-        return Response.json({ error: "Invalid refresh token" }, { status: renewal });
+        const status =
+          renewal === "held" ? await new Promise<number>((resolve) => (letRenewalGo = resolve)) : renewal;
+        return Response.json({ error: "Invalid refresh token" }, { status });
       }
       const answer = answers[Math.min(asked++, answers.length - 1)];
       if (answer === "none") throw new TypeError("Failed to fetch");
-      if (answer === "proxy404") {
-        return new Response("<html><body><h1>404 Not Found</h1>nginx</body></html>", {
-          status: 404,
+      if (answer === "proxy403" || answer === "proxy404") {
+        const status = answer === "proxy403" ? 403 : 404;
+        return new Response(`<html><body><h1>${status}</h1>Blocked by the firewall</body></html>`, {
+          status,
           headers: { "content-type": "text/html" },
         });
       }
       if (typeof answer === "number") return Response.json({ error: "No" }, { status: answer });
+      if ("noted" in answer) {
+        const res = Response.json({ error: "Unauthorized" }, { status: 401 });
+        noteRenewalFor(res, answer.noted as RefreshOutcome);
+        return res;
+      }
       return Response.json(answer);
     }),
   );
@@ -123,6 +142,61 @@ describe("following a job", () => {
     await followJob("j1", undefined, stop.signal);
 
     expect(renewals[0]?.signal).toBeUndefined();
+  });
+
+  it("ends at once when stopped while the renewal is on its way, and lets the renewal go on", async () => {
+    renewal = "held";
+    answering(401);
+    const stop = new AbortController();
+
+    const following = followJob("j1", undefined, stop.signal).catch((e) => e);
+    await vi.waitFor(() => expect(renewals).toHaveLength(1));
+    stop.abort();
+
+    const err = await following;
+    expect(err).toMatchObject({ name: "AbortError" });
+    // The renewal has not answered yet; it was not cut off.
+    expect(renewals[0]?.signal).toBeUndefined();
+    letRenewalGo(200);
+    // Its answer is had before the next test asks for one.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("asks no second renewal for a 401 the page's fetch wrapper asked one for already", async () => {
+    // It got no verdict: waited out.
+    answering({ noted: "unavailable" }, { status: "done" });
+    expect(await followJob("j1")).toMatchObject({ status: "done" });
+    expect(renewals).toHaveLength(0);
+
+    // It was refused: signed out.
+    answering({ noted: "rejected" });
+    expect(await followJob("j1").catch((e) => e)).toMatchObject({ reason: "signedOut", status: 401 });
+    expect(renewals).toHaveLength(0);
+  });
+
+  it("shares a renewal on its way among the followings that ask for one", async () => {
+    renewal = "held";
+    answering(401);
+
+    const both = [followJob("j1").catch((e) => e), followJob("j2").catch((e) => e)];
+    await vi.waitFor(() => expect(asked).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    letRenewalGo(401);
+
+    for (const err of await Promise.all(both)) expect(err).toMatchObject({ reason: "signedOut" });
+    expect(renewals).toHaveLength(1);
+  });
+
+  it("waits out a 403 that is a proxy's page, and does not say the job may not be seen", async () => {
+    answering("proxy403", { status: "done", progress: 100 });
+
+    expect(await followJob("j1")).toMatchObject({ status: "done" });
+    expect(asked).toBe(2);
+
+    answering("proxy403");
+    const err = await followJob("j1").catch((e) => e);
+    expect(err).toMatchObject({ reason: "lost", status: 403 });
+    expect(asked).toBe(jobPolling.failuresAllowed + 1);
   });
 
   it("waits out a 404 that is a proxy's page, not the panel's error", async () => {
