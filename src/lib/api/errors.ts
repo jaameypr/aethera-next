@@ -66,11 +66,14 @@ export class RouteQuotaError extends HttpError {
   /**
    * `held`: how many of the names counted are held for the project (given up
    * lately). `rename`: refused for a rename, whose old name would be held too.
+   * `holds`: whether a name given up is held at all (a hold time above 0);
+   * with none, giving one up frees its place at once.
    */
   constructor(
     public readonly limit: number,
     public readonly held = 0,
     public readonly rename = false,
+    public readonly holds = true,
   ) {
     super(
       409,
@@ -241,6 +244,7 @@ export function errorResponse(error: unknown) {
   if (error instanceof RouteQuotaError) {
     body.limit = error.limit;
     body.held = error.held;
+    body.holds = error.holds;
     if (error.rename) body.rename = true;
   }
   if (error instanceof RouteNameHeldError) body.until = error.until.toISOString();

@@ -268,6 +268,7 @@ describe("the quota of names per project and host", () => {
       limit: 2,
       held: 1,
       rename: false,
+      holds: true,
     });
     // A rename says why (#94 B-M1): its old name would be held too, and held names count.
     expect(await refusal(routing.setServerRouting(String(a._id), { mode: "routed", name: "gamma" }, actor))).toMatchObject({
@@ -299,9 +300,26 @@ describe("the quota of names per project and host", () => {
     expect(await refusal(routing.setServerRouting(String(a._id), { mode: "routed", name: "gamma" }, actor))).toMatchObject({
       code: "ROUTE_QUOTA",
       limit: 2,
+      holds: false,
     });
     expect((await ServerModel.findById(a._id).lean())?.route?.name).toBe("alpha");
     expect((await routing.projectRouteNames("local", "proj")).size).toBe(2);
+  });
+
+  // With a hold time of 0 a name given up is not held: its place is free at once (#116 review round 2, M2).
+  it("says, at the quota with a hold time of 0, that no name is held, and a name given up frees its place at once", async () => {
+    await limits.setRouteLimits({ quota: 1, holdHours: 0 });
+    const a = await routed("proj", "a", "alpha");
+    const plain = await seed("proj", "plain");
+    expect(await refusal(routing.setServerRouting(plain.id, { mode: "routed", name: "beta" }, actor))).toMatchObject({
+      code: "ROUTE_QUOTA",
+      limit: 1,
+      held: 0,
+      holds: false,
+    });
+    await routing.setServerRouting(String(a._id), { mode: "port", port: 25592 }, actor);
+    await routing.setServerRouting(plain.id, { mode: "routed", name: "beta" }, actor);
+    expect((await ServerModel.findById(plain.id).lean())?.route?.name).toBe("beta");
   });
 
   it("lets a project at its quota always take back a name held for it: by a new server, a switch or a rename", async () => {

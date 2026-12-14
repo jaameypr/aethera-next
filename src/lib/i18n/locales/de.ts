@@ -1033,6 +1033,8 @@ export const de = {
           "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Nimm einen seiner reservierten Namen zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
         ROUTE_QUOTA_NONE_HELD:
           "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Bitte einen Admin, die Grenze zu erhöhen oder, sobald das Projekt einen Namen aufgegeben hat, dessen Reservierung aufzuheben: Ein aufgegebener Name bleibt für das Projekt reserviert und zählt mit, bis seine Reservierung endet.",
+        ROUTE_QUOTA_NO_HOLDS:
+          "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Bitte einen Admin, die Grenze zu erhöhen, oder gib einen seiner Namen auf (stelle einen Server auf einen eigenen Port um oder lösche ihn): Sein Platz ist sofort frei.",
         ROUTE_QUOTA_RENAME_NONE_HELD:
           "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Bitte einen Admin, die Grenze zu erhöhen oder, sobald das Projekt einen anderen Namen aufgegeben hat, dessen Reservierung aufzuheben: Ein aufgegebener Name bleibt für das Projekt reserviert und zählt mit, bis seine Reservierung endet.",
         ROUTE_NAME_HELD: "Ein anderes Projekt hat diesen Namen kürzlich freigegeben. Er bleibt bis {until} für das andere Projekt reserviert.",

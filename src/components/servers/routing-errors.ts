@@ -20,14 +20,15 @@ const CODES = new Set([
 /**
  * What a refusal names besides its code: the quota (ROUTE_QUOTA; `rename`
  * when a rename was refused, whose old name would be held too; `held`, how
- * many of the project's names are held for it), the end of a hold
- * (ROUTE_NAME_HELD, ISO time).
+ * many of the project's names are held for it; `holds`, false when a name
+ * given up is not held at all), the end of a hold (ROUTE_NAME_HELD, ISO time).
  */
 export interface RoutingRefusalFacts {
   limit?: unknown;
   until?: unknown;
   rename?: unknown;
   held?: unknown;
+  holds?: unknown;
 }
 
 /** A time as the user reads it, in their browser's time zone; the text as it came for one that is no time. */
@@ -62,6 +63,9 @@ export function routingCodeText(
   // A rename at the quota: why a rename, which keeps the number of names in use, is refused.
   let key = code === "ROUTE_QUOTA" && facts?.rename === true ? "ROUTE_QUOTA_RENAME" : code;
   // With no name held for the project, no way out goes through one: a text without them.
-  if (code === "ROUTE_QUOTA" && facts?.held === 0) key = `${key}_NONE_HELD`;
+  // With a hold time of 0 a name given up is not held either: its place is free at once.
+  if (code === "ROUTE_QUOTA" && facts?.held === 0) {
+    key = key === "ROUTE_QUOTA" && facts.holds === false ? "ROUTE_QUOTA_NO_HOLDS" : `${key}_NONE_HELD`;
+  }
   return t(`servers.routing.errors.${key}`, routingRefusalParams(facts));
 }
