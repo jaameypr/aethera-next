@@ -1,0 +1,133 @@
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import { connectDB } from "@/lib/db/connection";
+import { ServerModel, type IServer } from "@/lib/db/models/server";
+import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
+import { HttpError } from "@/lib/api/errors";
+import { onHost } from "@/lib/hosts";
+import { settleKeys } from "@/lib/services/port-reservations";
+import { checkPermission } from "@/lib/services/permission-check";
+import type { MoveView } from "@/lib/moves/types";
+import { moves } from "./state";
+import { messageOf, NO_REASON } from "./failures";
+import { hostOf, reachable, targetFolder, serverToHost, syncLater, switchBackups } from "./hosts";
+import { againOnTarget, syncHosts } from "./routing";
+import { holdMoveNames, clearMark, audit, latestMove, leftOn } from "./record";
+import { leftArchives } from "./cleanup";
+import { viewOf } from "./view";
+
+/** Giving up a confirmation or a going back that keeps failing. */
+
+export const NOTHING_TO_GIVE_UP = "NOTHING_TO_GIVE_UP";
+
+/**
+ * The driver of a move an admin gives up (giveUpMove): it is never taken over
+ * (settleMoves), so nothing drives it on between the give-up's decision and
+ * the move's end. One cut by a panel restart stays as it stood, and is given
+ * up again.
+ */
+const GIVING_UP = "given-up-";
+
+export function beingGivenUp(move: Pick<IServerMove, "driver">): boolean {
+  return !!move.driver?.startsWith(GIVING_UP);
+}
+
+/**
+ * An admin's way out (nodes.manage) for a confirmation or a going back that
+ * keeps failing: the move stops being tried, and stops counting as under
+ * way. A confirmation ends as confirmed with what is left listed for the
+ * admin to remove by hand; a going back ends where it stood: before the
+ * switch back the server stays on the target (as moved), after it on the
+ * source (as reverted). Nothing is removed.
+ */
+export async function giveUpMove(serverId: string, userId: string): Promise<MoveView> {
+  await connectDB();
+  if (!(await checkPermission(userId, "nodes.manage"))) throw new HttpError(403, "Forbidden");
+  const move = await latestMove(serverId);
+  if (!move || (move.state !== "reverting" && move.state !== "confirming") || !move.error) {
+    throw new HttpError(409, "There is no confirmation or going back that keeps failing", NOTHING_TO_GIVE_UP);
+  }
+  // Taken from whoever drives it: a loop that wakes up meanwhile writes nothing
+  // (save), and the settling never takes it over (GIVING_UP).
+  const token = `${GIVING_UP}${randomUUID()}`;
+  const taken = await ServerMoveModel.findOneAndUpdate(
+    { _id: move._id, state: move.state, step: move.step, error: { $exists: true } },
+    { $set: { driver: token } },
+    { new: true },
+  );
+  if (!taken) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+  // A try this process runs meanwhile (the settling's) ends first: what it did
+  // on a host is undone below, not after; it writes nothing to the move (save).
+  await moves()
+    .driving.get(taken._id.toString())
+    ?.catch(() => {});
+
+  const id = taken._id.toString();
+  const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
+  /** Writes the move's end while this give-up holds it (another give-up that took it over ends it). */
+  const endAs = async (set: Record<string, unknown>, unset?: Record<string, 1>) => {
+    await settleKeys(taken.serverId, taken._id);
+    const ended = await ServerMoveModel.updateOne(
+      { _id: taken._id, driver: token },
+      { $set: { ...end, ...set }, ...(unset ? { $unset: unset } : {}) },
+    );
+    if (ended.matchedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+  };
+  let backOnTarget = false;
+  let backOnSource = false;
+  if (taken.state === "confirming") {
+    const hostId = leftOn(taken);
+    let folder: string | null = `.aethera-left-${id}`;
+    if (reachable(hostId)) {
+      const size = await hostOf(hostId).transfer.asideSize(id).catch(() => undefined);
+      if (size === null) folder = null;
+    }
+    const archives = (await leftArchives(taken, hostId)).map((a) => a.path);
+    await endAs({ state: "confirmed", step: "done", givenUp: { host: hostId, folder, archives } }, NO_REASON);
+  } else if (["revertStopping", "revertSwitching", "revertRestoring"].includes(taken.step)) {
+    // Not back on the source yet: it stays on the target, as after the move.
+    if (taken.step === "revertRestoring" && taken.sourceFolder && reachable(taken.from)) {
+      await hostOf(taken.from)
+        .transfer.setAside(id, taken.sourceFolder)
+        .catch((err) => console.warn(`[move] ${id}: the source's folder could not be set aside again:`, messageOf(err)));
+    }
+    // With what it had there when going back began (the target kept its name).
+    const current = await ServerModel.findById(taken.serverId).select("route").lean<IServer>();
+    const there = againOnTarget(taken, current);
+    await serverToHost({ _id: taken.serverId, "move.id": taken._id, ...onHost(taken.from) }, taken.to, taken, {
+      set: there.set,
+      unset: { ...there.unset, nodeReports: 1 },
+    });
+    // Back on the target: the name it was to have on the source is held for its project.
+    await holdMoveNames(taken);
+    await switchBackups(taken, "forward");
+    // The move stands: why going back failed is no reason shown for it (the
+    // audit keeps it). Ended before the routes are sent, which may be slow.
+    await endAs({ state: "moved", step: "done" }, NO_REASON);
+    backOnTarget = true;
+  } else {
+    // On its source again: it stays there; what the target has is left where it is.
+    const aside = taken.asideOnTarget;
+    // The name it had on the target is held for its project.
+    await holdMoveNames(taken);
+    await endAs({
+      state: "reverted",
+      step: "done",
+      asideOnTarget: true,
+      error: "An admin gave the move up before going back ended",
+      errorCode: "MOVE_GIVEN_UP",
+      errorParams: null,
+      ...(aside ? {} : { givenUp: { host: taken.to, folder: targetFolder(taken), archives: [] } }),
+    });
+    backOnSource = true;
+  }
+  await clearMark(taken);
+  // After the end: a failure is logged, and the minute's rebuild of the routes sends them again.
+  if (backOnTarget) await syncHosts(taken);
+  syncLater(taken.from);
+  syncLater(taken.to);
+  // Ended as it was before going back, or back on the source: only the latter changed its address.
+  await audit(taken, "givenUp", userId, taken.error, backOnSource ? "back" : undefined);
+  return (await viewOf(taken._id, userId))!;
+}
