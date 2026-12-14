@@ -91,6 +91,8 @@ export async function main(args: string[]): Promise<number> {
     if (allowedImages.length) console.log(`[aethera] Images allowed besides itzg/minecraft-server: ${allowedImages.join(", ")}`);
     const state = await loadState(stateDir());
     const local = createLocalHost(defaultLocalHostDeps, { hostId: state?.nodeId ?? "runner" });
+    // The firewall's list stops following Docker, and its timers end, with the runner.
+    stop.signal.addEventListener("abort", () => local.firewall.stop(), { once: true });
     const host = guardHost(local, { allowedImages });
     keepBackupFolderClean(host, { signal: stop.signal });
     const docker = updateDocker();
