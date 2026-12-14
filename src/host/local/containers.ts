@@ -20,7 +20,7 @@ import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
 import { HostError, isContainerNotFound } from "../errors";
 import { ROUTE_PROXY_LABEL } from "../rules/routing";
-import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL } from "../rules/hardening";
+import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL, PIDS_LIMIT_ENV } from "../rules/hardening";
 import { ROUTING_OFF_TEXT, type LocalRouting } from "../routing";
 import { turnProxyOff } from "../routing/proxy-setup";
 import { assertServerRef } from "../paths";
@@ -131,10 +131,17 @@ export function containerConfig(
  * container's, so an image could otherwise pass one made without hardening as
  * hardened, and the panel would keep it as it is. Whoever reads the label
  * (a kept container, the server page's notice) reads what the container is.
+ * `dockerLimitsPids` is asked only for a container that carries the label.
  */
-function labelsAsMade(labels: Record<string, string> | undefined, hostConfig: unknown): Record<string, string> {
+async function labelsAsMade(
+  labels: Record<string, string> | undefined,
+  hostConfig: unknown,
+  dockerLimitsPids: () => Promise<boolean>,
+): Promise<Record<string, string>> {
   const seen = { ...(labels ?? {}) };
-  if (HARDENED_LABEL in seen && !showsHardening(hostConfig as Record<string, unknown> | undefined)) delete seen[HARDENED_LABEL];
+  if (HARDENED_LABEL in seen && !showsHardening(hostConfig as Record<string, unknown> | undefined, await dockerLimitsPids())) {
+    delete seen[HARDENED_LABEL];
+  }
   return seen;
 }
 
@@ -219,6 +226,36 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
   const docker = () => deps.docker.getDockerClient();
   const orchestrator = () => deps.docker.getOrchestrator();
 
+  // Whether this host's Docker can limit a container's processes (its info's
+  // PidsLimit). One without the pids controller (an old kernel, some LXC
+  // guests, rootless Docker on cgroup v1) drops a hardened container's limit
+  // when it makes it. Asked once; an ask that fails is asked again next time
+  // and counts as able meanwhile, the stricter reading (showsHardening).
+  let limitsPids: Promise<boolean> | null = null;
+  function dockerLimitsPids(): Promise<boolean> {
+    limitsPids ??= (async () => {
+      const info = (await (await docker()).info()) as { PidsLimit?: unknown } | null;
+      return info?.PidsLimit !== false;
+    })().catch(() => {
+      limitsPids = null;
+      return true;
+    });
+    return limitsPids;
+  }
+
+  /**
+   * Docker warns "PIDs limit discarded" when it makes a container on such a
+   * host, but its client drops a create's warnings: said here instead, for
+   * each hardened container made there.
+   */
+  async function sayPidsDiscarded(server: { projectKey: string; identifier: string }): Promise<void> {
+    if (await dockerLimitsPids()) return;
+    console.warn(
+      `[aethera] Docker on this host cannot limit a container's processes (no pids controller): it discarded the limit ` +
+        `(${PIDS_LIMIT_ENV}) of the hardened container of server ${server.projectKey}/${server.identifier} ("PIDs limit discarded").`,
+    );
+  }
+
   /** The routes follow the containers; the action itself has succeeded, so a failure here is logged. */
   async function refreshRoutes(): Promise<void> {
     if (!routing) return;
@@ -288,12 +325,14 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
           (network) =>
             deployConfig(containerConfig(server, spec, serverDir, { hardened, network })),
         );
+        if (hardened) await sayPidsDiscarded(server);
         await refreshRoutes();
         return result;
       }
 
       if (spec.proxyOff) await turnProxyOff(serverDir, spec.proxyOff);
       const result = await deployConfig(containerConfig(server, spec, serverDir, { hardened }));
+      if (hardened) await sayPidsDiscarded(server);
       await refreshRoutes();
       return result;
     },
@@ -319,7 +358,7 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
               startedAt: state.StartedAt,
             }
           : null,
-        labels: labelsAsMade(data.Config?.Labels, data.HostConfig),
+        labels: await labelsAsMade(data.Config?.Labels, data.HostConfig, dockerLimitsPids),
       };
     },
 

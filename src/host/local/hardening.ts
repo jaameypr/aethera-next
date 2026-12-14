@@ -60,8 +60,16 @@ const capability = (name: string) => name.trim().toUpperCase().replace(/^CAP_/, 
  * privileged. Only then may the hardened label say so: Docker merges an
  * image's labels into its container's, so an image can carry that label too,
  * and a container hardened before it had a pids limit carries it without one.
+ *
+ * `dockerLimitsPids`: whether the host's Docker can limit a container's
+ * processes (its info's PidsLimit). One without the pids controller drops
+ * the limit when it makes the container ("PIDs limit discarded"): there a
+ * container has every setting it can have without one.
  */
-export function showsHardening(seen: HostSettingsSeen | Record<string, unknown> | null | undefined): boolean {
+export function showsHardening(
+  seen: HostSettingsSeen | Record<string, unknown> | null | undefined,
+  dockerLimitsPids: boolean,
+): boolean {
   if (!seen) return false;
   const host = seen as HostSettingsSeen;
   if (host.Privileged === true) return false;
@@ -72,6 +80,7 @@ export function showsHardening(seen: HostSettingsSeen | Record<string, unknown> 
   if (!(host.CapAdd ?? []).map(capability).every((cap) => allowed.has(cap))) return false;
   const noNewPrivileges = (host.SecurityOpt ?? []).some((option) => /^no-new-privileges(?:[:=]true)?$/i.test(option.trim()));
   if (security.noNewPrivileges && !noNewPrivileges) return false;
+  if (!dockerLimitsPids) return true;
   // hardenedPids always gives one: a container without any was not made by it.
   return typeof host.PidsLimit === "number" && host.PidsLimit > 0;
 }
