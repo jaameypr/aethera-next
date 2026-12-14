@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readFile } from "node:fs/promises";
+import { lstat, mkdir, open, type FileHandle } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import path from "node:path";
 import { HostError } from "../errors";
 import { isServerContainer } from "../guard";
@@ -49,6 +50,8 @@ export const ROUTES_FILE_MAX_BYTES = NO_ROUTES.length + ROUTES_MAX * LONGEST_ROU
 /** What the router (user 65532) needs to read routes/routes.json, whatever the umask. */
 const FOLDER_MODE = 0o755;
 const FILE_MODE = 0o644;
+/** Group and others: never may they write in the router's folders. */
+const OTHERS_WRITE = 0o022;
 
 const PROXY_KINDS = new Set(["paper", "fabric", "neoforge"]);
 const DEFAULT_SERVER_PORT = 25565;
@@ -198,21 +201,21 @@ export async function hasRoutesFile(dataDir: string): Promise<boolean> {
 }
 
 /**
- * Gives the router's folder or file the mode the router needs, on a handle
- * opened without following a link (and without waiting on a pipe); true when
- * it had another. A mode the umask cut, or one an earlier write left, would
- * keep the router from its file, and the only sign would be a router that
- * keeps restarting. Windows has no such modes.
+ * A folder or file opened as it is: without following a link and without
+ * waiting on a pipe (Windows has no such entries to fear), and checked on the
+ * handle to be a plain one of its kind. REFUSED for anything else, such as a
+ * link put there since it was looked at.
  */
-async function keepMode(target: string, mode: number, kind: "folder" | "file"): Promise<boolean> {
-  if (process.platform === "win32") return false;
+export async function openPlain(target: string, kind: "folder" | "file"): Promise<{ handle: FileHandle; info: Stats }> {
   const notPlain = () => new HostError("REFUSED", `${target} is not a plain ${kind}`);
-  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (kind === "folder" ? constants.O_DIRECTORY : 0);
-  let handle;
+  const flags =
+    process.platform === "win32"
+      ? constants.O_RDONLY
+      : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (kind === "folder" ? constants.O_DIRECTORY : 0);
+  let handle: FileHandle;
   try {
     handle = await open(target, flags);
   } catch (err) {
-    // A link (or a non-folder) put there since it was looked at.
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ELOOP" || code === "ENOTDIR") throw notPlain();
     throw err;
@@ -220,8 +223,91 @@ async function keepMode(target: string, mode: number, kind: "folder" | "file"): 
   try {
     const info = await handle.stat();
     if (kind === "folder" ? !info.isDirectory() : !info.isFile()) throw notPlain();
-    if ((info.mode & 0o7777) === mode) return false;
-    await handle.chmod(mode);
+    return { handle, info };
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+}
+
+/**
+ * A file's bytes from its handle (openPlain), when there are at most `max`;
+ * null when there are more. Never more than `max` and a piece is held.
+ */
+export async function readUpTo(handle: FileHandle, max: number): Promise<Buffer | null> {
+  const pieces: Buffer[] = [];
+  let length = 0;
+  for (;;) {
+    const piece = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await handle.read(piece, 0, piece.length, length);
+    if (bytesRead === 0) return Buffer.concat(pieces, length);
+    length += bytesRead;
+    if (length > max) return null;
+    pieces.push(piece.subarray(0, bytesRead));
+  }
+}
+
+/** The host process's own user and group: the owner the router's folders and file must have. */
+function ownUser(): { uid: number; gid: number } {
+  return { uid: process.getuid!(), gid: process.getgid!() };
+}
+
+/**
+ * Gives a folder of the router's the host's own user as owner and the mode
+ * `want` makes of its own, on a handle (openPlain); true when it had another.
+ * A mode the umask cut, or one an earlier write left, would keep the router
+ * from its file, and the only sign would be a router that keeps restarting;
+ * a folder another user owns (an earlier run as another user, a copy from
+ * another machine) would let that user put any route in. Windows has neither.
+ */
+async function keepFolder(target: string, want: (mode: number) => number): Promise<boolean> {
+  if (process.platform === "win32") return false;
+  const { handle, info } = await openPlain(target, "folder");
+  try {
+    let changed = false;
+    const own = ownUser();
+    if (info.uid !== own.uid) {
+      try {
+        await handle.chown(own.uid, own.gid);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EPERM") {
+          throw new HostError("REFUSED", `${target} belongs to another user (uid ${info.uid})`);
+        }
+        throw err;
+      }
+      changed = true;
+    }
+    // A chown may clear set-id bits: the mode as it is now.
+    const now = (changed ? (await handle.stat()).mode : info.mode) & 0o7777;
+    const mode = want(now);
+    if (now !== mode) {
+      await handle.chmod(mode);
+      changed = true;
+    }
+    return changed;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * The routes file there, when it may stay as it is: a plain file of the host's
+ * own user with no other name (a hard link), of at most ROUTES_FILE_MAX_BYTES,
+ * holding `text`; read on one handle that follows no link and waits on no
+ * pipe, and its mode set to 0644 on that same handle. Null when it is to be
+ * written anew (the new file replaces the name, never the old file's data or
+ * mode); else whether its mode changed.
+ */
+async function keepFile(target: string, text: string): Promise<boolean | null> {
+  const { handle, info } = await openPlain(target, "file");
+  try {
+    if (info.size > ROUTES_FILE_MAX_BYTES) return null;
+    const posix = process.platform !== "win32";
+    if (posix && (info.uid !== ownUser().uid || info.nlink !== 1)) return null;
+    const bytes = await readUpTo(handle, ROUTES_FILE_MAX_BYTES);
+    if (bytes === null || !bytes.equals(Buffer.from(text, "utf-8"))) return null;
+    if (!posix || (info.mode & 0o7777) === FILE_MODE) return false;
+    await handle.chmod(FILE_MODE);
     return true;
   } finally {
     await handle.close();
@@ -231,8 +317,10 @@ async function keepMode(target: string, mode: number, kind: "folder" | "file"): 
 /**
  * Writes the file where the router reads it. Never through a link: each part
  * of the path is looked at first, and only a plain folder or file, or nothing,
- * is accepted. The folder is 0755 and the file 0644, whatever the umask. True
- * when the router must read the file again: its bytes or a mode changed.
+ * is accepted; then each is opened without following a link. The folders are
+ * the host user's own and nobody else may write in them; routes/ is 0755 and
+ * the file 0644, whatever the umask. True when the router must read the file
+ * again: its bytes, owner or a mode changed.
  */
 export async function writeRoutesFile(dataDir: string, text: string): Promise<boolean> {
   const root = routerDir(dataDir);
@@ -244,12 +332,14 @@ export async function writeRoutesFile(dataDir: string, text: string): Promise<bo
   }
   const kind = await entryKind(file);
   if (kind !== "missing" && kind !== "file") throw new HostError("REFUSED", `${file} is not a plain file`);
-  // The folder first: a file written in it is then one the router can reach.
+  // The folders first: a file written in them is then one the router can reach, and only this host could have put there.
   await mkdir(folder, { recursive: true, mode: FOLDER_MODE });
-  const folderChanged = await keepMode(folder, FOLDER_MODE, "folder");
+  // .aethera-router keeps its mode but for others' write; the router does not read it.
+  await keepFolder(root, (mode) => mode & ~OTHERS_WRITE);
+  const folderChanged = await keepFolder(folder, () => FOLDER_MODE);
   if (kind === "file") {
-    const before = await readFile(file, "utf-8");
-    if (before === text) return (await keepMode(file, FILE_MODE, "file")) || folderChanged;
+    const kept = await keepFile(file, text);
+    if (kept !== null) return kept || folderChanged;
   }
   await writeWhole(folder, "routes.json", text, { dir: FOLDER_MODE, file: FILE_MODE });
   return true;

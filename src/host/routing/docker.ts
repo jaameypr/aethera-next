@@ -12,6 +12,8 @@ export interface RoutedContainer {
   labels: Record<string, string>;
   env: string[];
   networks: Record<string, { ip: string }>;
+  /** Its binds as made (HostConfig.Binds): which folder of the host it reads. */
+  binds: string[];
 }
 
 export interface RoutingNetwork {
@@ -32,14 +34,21 @@ export interface RoutingDocker {
     ipRange?: string;
   }): Promise<void>;
   removeNetwork(name: string): Promise<void>;
+  /** `container`: a name or an id; the router is put on a network by the id it was checked under. */
   connect(network: string, container: string, o?: { ip?: string; gwPriority?: number }): Promise<void>;
   disconnect(network: string, container: string): Promise<void>;
   /** Names, running or not (docker ps -a --filter network=). */
   containersOn(network: string): Promise<string[]>;
-  createContainer(name: string, body: Record<string, unknown>): Promise<void>;
-  start(name: string): Promise<void>;
-  remove(name: string): Promise<void>;
-  kill(name: string, signal: "HUP"): Promise<void>;
+  /** Returns the new container's id. */
+  createContainer(name: string, body: Record<string, unknown>): Promise<string>;
+  /**
+   * `ref`: a name or an id. The router is started, removed and signalled by
+   * the id it was checked (or made) under, so a container put under its name
+   * in the meantime is never the one acted on.
+   */
+  start(ref: string): Promise<void>;
+  remove(ref: string): Promise<void>;
+  kill(ref: string, signal: "HUP"): Promise<void>;
   hasImage(image: string): Promise<boolean>;
   pull(image: string): Promise<void>;
   version(): Promise<string>;
@@ -99,6 +108,7 @@ export function createRoutingDocker(client: DockerClient): RoutingDocker {
           labels: (info.Config?.Labels ?? {}) as Record<string, string>,
           env: (info.Config?.Env ?? []) as string[],
           networks,
+          binds: ((info.HostConfig?.Binds ?? []) as unknown[]).map(String),
         };
       } catch (err) {
         if (notFound(err)) return null;
@@ -157,20 +167,21 @@ export function createRoutingDocker(client: DockerClient): RoutingDocker {
       return all.map((one: { Names?: string[] }) => String(one.Names?.[0] ?? "").replace(/^\//, "")).filter(Boolean);
     },
     async createContainer(name, body) {
-      await client.createContainer({ ...body, name });
+      const made = await client.createContainer({ ...body, name });
+      return String(made.id);
     },
-    async start(name) {
-      await client.getContainer(name).start();
+    async start(ref) {
+      await client.getContainer(ref).start();
     },
-    async remove(name) {
+    async remove(ref) {
       try {
-        await client.getContainer(name).remove({ force: true });
+        await client.getContainer(ref).remove({ force: true });
       } catch (err) {
         if (!notFound(err)) throw err;
       }
     },
-    async kill(name, signal) {
-      await client.getContainer(name).kill({ signal });
+    async kill(ref, signal) {
+      await client.getContainer(ref).kill({ signal });
     },
     async hasImage(image) {
       try {

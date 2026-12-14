@@ -1,11 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createLocalRouting, type LocalRouting } from "@/host/routing";
 import { defaultLocalHostDeps } from "@/host/local/deps";
 import type { RoutingWish } from "@/host/types";
 import { FakeRoutingDocker } from "./fixtures/fake-routing-docker";
+
+// Something else put in place after the look: lstat answers for the key as for the plain file its value names.
+const lookAlike = vi.hoisted(() => new Map<string, string>());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const lstat = (async (target: string, ...rest: unknown[]) =>
+    lookAlike.has(String(target))
+      ? real.lstat(lookAlike.get(String(target))!)
+      : (real.lstat as (...a: unknown[]) => unknown)(target, ...rest)) as typeof real.lstat;
+  return { ...real, lstat, default: { ...real, lstat } };
+});
 
 // The local host's routing: the router, the project networks, the routes file
 // and the kept wish, under one routing lock per process.
@@ -70,7 +83,7 @@ class StrictDocker extends FakeRoutingDocker {
   }
   override async connect(network: string, container: string, o?: { ip?: string }) {
     await this.tick();
-    const c = this.containers.get(container);
+    const c = this.find(container);
     if (!this.networks.has(network)) throw new Error(`network ${network} not found`);
     if (!c) throw new Error(`No such container: ${container}`);
     if (network in c.networks) throw new Error(`endpoint with name ${container} already exists in network ${network}`);
@@ -78,8 +91,7 @@ class StrictDocker extends FakeRoutingDocker {
   }
   override async createContainer(name: string, body: Record<string, unknown>) {
     await this.tick();
-    if (this.containers.has(name)) throw new Error(`Conflict. The container name "/${name}" is already in use`);
-    await super.createContainer(name, body);
+    return super.createContainer(name, body);
   }
   override async start(name: string) {
     await this.tick();
@@ -418,6 +430,7 @@ describe("local routing", () => {
   });
 
   it("replaces a router another enrolment of this machine left with this host's, which reads the file at its start (#92)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const docker = new FakeRoutingDocker();
     projectNetwork(docker, "p1", 0);
     serverOn(docker, "p1", "alpha", 0);
@@ -439,7 +452,36 @@ describe("local routing", () => {
       "createContainer aethera-router",
       "start aethera-router",
     ]);
+    // Said once, with both hosts (#92 review).
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/"65f0000000000000000000a1".*"host-1"/);
+    warn.mockRestore();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reads the kept wish on a handle that waits on no pipe: one put at wish.json after the look is no wish (#92 review)",
+    async () => {
+      const docker = new FakeRoutingDocker();
+      await mkdir(routerFolder(), { recursive: true });
+      execFileSync("mkfifo", [wishFile()]);
+      const plain = path.join(dir, "plain.json");
+      await writeFile(plain, "{}");
+      lookAlike.set(wishFile(), plain);
+      try {
+        const outcome = await Promise.race([
+          routingOn(docker).start().then(() => "started"),
+          sleep(2000).then(() => "hung"),
+        ]);
+        // A reader that waits on the pipe (the read before) is let go, so the test ends either way.
+        const writer = await open(wishFile(), constants.O_WRONLY | constants.O_NONBLOCK).catch(() => null);
+        await writer?.close();
+        expect(outcome).toBe("started");
+        expect(docker.calls).toEqual([]);
+      } finally {
+        lookAlike.clear();
+      }
+    },
+  );
 
   it("rewrites a routes.json that does not parse", async () => {
     const docker = new FakeRoutingDocker();

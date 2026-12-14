@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, rm, mkdir, writeFile, readFile, symlink, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmod, chown, link, mkdtemp, open, rm, mkdir, writeFile, readFile, symlink, stat } from "node:fs/promises";
 import { FakeRoutingDocker } from "./fixtures/fake-routing-docker";
 import {
   buildRoutes,
@@ -16,10 +18,16 @@ import type { RouteReason } from "@/host/types";
 // A link put in place after the host looked: lstat answers for these paths as
 // if it had looked before the swap (what it sees is the link's target).
 const swapped = vi.hoisted(() => new Set<string>());
+// Something else put in place after the look: lstat answers for the key as for the plain file its value names.
+const lookAlike = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const lstat = (async (target: string, ...rest: unknown[]) =>
-    swapped.has(String(target)) ? real.stat(target) : (real.lstat as (...a: unknown[]) => unknown)(target, ...rest)) as typeof real.lstat;
+    lookAlike.has(String(target))
+      ? real.lstat(lookAlike.get(String(target))!)
+      : swapped.has(String(target))
+        ? real.stat(target)
+        : (real.lstat as (...a: unknown[]) => unknown)(target, ...rest)) as typeof real.lstat;
   return { ...real, lstat, default: { ...real, lstat } };
 });
 
@@ -367,5 +375,89 @@ describe("routes file: writing", () => {
         await rm(outside, { recursive: true, force: true });
       }
     });
+  });
+
+  // What already stands in the router's folder is opened once, without following
+  // a link or waiting on a pipe, read up to the largest file this host writes,
+  // and kept only when it is the host's own file of one name (#92 review).
+  describe.skipIf(process.platform === "win32")("what stands there already (#92 review)", () => {
+    const mode = async (p: string) => (await stat(p)).mode & 0o7777;
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    it("reads routes.json on a handle that waits on no pipe: one put there after the look is refused at once", async () => {
+      await mkdir(path.dirname(target()), { recursive: true });
+      execFileSync("mkfifo", [target()]);
+      const plain = path.join(dir, "plain");
+      await writeFile(plain, "x");
+      lookAlike.set(target(), plain);
+      try {
+        const outcome = await Promise.race([
+          writeRoutesFile(dir, "one\n").then(
+            () => "written",
+            (err: Error) => err.message,
+          ),
+          sleep(2000).then(() => "hung"),
+        ]);
+        // A reader that waits on the pipe (the read before) is let go, so the test ends either way.
+        const writer = await open(target(), constants.O_WRONLY | constants.O_NONBLOCK).catch(() => null);
+        await writer?.close();
+        expect(outcome).toMatch(/is not a plain file/);
+      } finally {
+        lookAlike.clear();
+      }
+    });
+
+    it("writes a routes.json larger than any this host writes anew, without reading it", async () => {
+      await mkdir(path.dirname(target()), { recursive: true });
+      const big = await open(target(), "w");
+      await big.truncate(3 * 1024 ** 3); // sparse: no disk is used
+      await big.close();
+      expect(await writeRoutesFile(dir, "one\n")).toBe(true);
+      expect(await readFile(target(), "utf-8")).toBe("one\n");
+    });
+
+    it("writes a routes.json with a second name (a hard link) anew: the other file keeps its mode and bytes", async () => {
+      const outside = await mkdtemp(path.join(os.tmpdir(), "routes-outside-"));
+      try {
+        const other = path.join(outside, "other.json");
+        await writeFile(other, "one\n");
+        await chmod(other, 0o600);
+        await mkdir(path.dirname(target()), { recursive: true });
+        await link(other, target());
+        expect(await writeRoutesFile(dir, "one\n")).toBe(true);
+        expect(await mode(other)).toBe(0o600);
+        expect(await readFile(other, "utf-8")).toBe("one\n");
+        expect((await stat(target())).nlink).toBe(1);
+        expect(await mode(target())).toBe(0o644);
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    });
+
+    it("lets nobody but the host write in .aethera-router, and leaves it its mode otherwise", async () => {
+      await mkdir(routerDir(dir), { recursive: true });
+      await chmod(routerDir(dir), 0o777);
+      await writeRoutesFile(dir, "one\n");
+      expect(await mode(routerDir(dir))).toBe(0o755);
+      await chmod(routerDir(dir), 0o700);
+      await writeRoutesFile(dir, "two\n");
+      expect(await mode(routerDir(dir))).toBe(0o700);
+    });
+
+    it.skipIf(process.getuid?.() !== 0)(
+      "makes .aethera-router and routes/ another user owns the host's own, and writes a routes.json another user owns anew",
+      async () => {
+        await mkdir(path.dirname(target()), { recursive: true });
+        await writeFile(target(), "one\n");
+        await chmod(target(), 0o644);
+        for (const p of [routerDir(dir), path.dirname(target()), target()]) await chown(p, 1000, 1000);
+        // The same bytes: the router still reads it again, now the host's own file.
+        expect(await writeRoutesFile(dir, "one\n")).toBe(true);
+        for (const p of [routerDir(dir), path.dirname(target()), target()]) expect((await stat(p)).uid).toBe(0);
+        expect(await mode(path.dirname(target()))).toBe(0o755);
+        expect(await mode(target())).toBe(0o644);
+        expect(await writeRoutesFile(dir, "one\n")).toBe(false);
+      },
+    );
   });
 });

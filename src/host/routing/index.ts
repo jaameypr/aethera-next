@@ -1,10 +1,11 @@
-import { lstat, readFile, rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import path from "node:path";
 import { HostError, isHostError } from "../errors";
 import { isServerContainer } from "../guard";
 import type { LocalHostDeps } from "../local/deps";
 import { writeWhole } from "../local/write-whole";
 import { assertServerRef } from "../paths";
+import { ORDER_MAX_CHARS } from "../protocol/messages";
 import { ROUTE_PROXY_LABEL, ROUTER_NAME, ROUTER_NET, parseRoutingSubnet, type RoutingRange } from "../rules/routing";
 import type { HostRouting, ProxyKind, RoutingState, RoutingWish, ServerRef } from "../types";
 import { createRoutingDocker, type RoutingDocker } from "./docker";
@@ -28,7 +29,16 @@ import {
   type RouterRun,
   type RouterSetup,
 } from "./router";
-import { buildRoutes, checkRoutesFile, hasRoutesFile, NO_ROUTES, routerDir, writeRoutesFile } from "./routes-file";
+import {
+  buildRoutes,
+  checkRoutesFile,
+  hasRoutesFile,
+  NO_ROUTES,
+  openPlain,
+  readUpTo,
+  routerDir,
+  writeRoutesFile,
+} from "./routes-file";
 
 /**
  * Hostname routing on the machine this program runs on: the router, the
@@ -68,6 +78,8 @@ export const ROUTING_OFF_TEXT = "Routing is off on this host";
 export const NAME_TWICE_TEXT = "A route name twice";
 
 const WISH_FILE = "wish.json";
+/** An order is base64 of its JSON: no wish one carries is larger, nor one of the panel's own machine. */
+const WISH_FILE_MAX_BYTES = ORDER_MAX_CHARS;
 const REFRESH_GAP_MS = 1000;
 const PROXY_KINDS: readonly string[] = ["paper", "fabric", "neoforge"];
 const UNSAFE = "routing writes nothing through it and starts no router";
@@ -183,7 +195,16 @@ async function readKeptWish(dataDir: string): Promise<RoutingWish | null> {
   const file = path.join(root, WISH_FILE);
   if ((await kindOf(root)) !== "folder" || (await kindOf(file)) !== "file") return null;
   try {
-    const wish: unknown = JSON.parse(await readFile(file, "utf-8"));
+    // On a handle that follows no link and waits on no pipe (one put there since the look), and no more than a wish can be.
+    const { handle } = await openPlain(file, "file");
+    let bytes: Buffer | null;
+    try {
+      bytes = await readUpTo(handle, WISH_FILE_MAX_BYTES);
+    } finally {
+      await handle.close();
+    }
+    if (bytes === null) return null;
+    const wish: unknown = JSON.parse(bytes.toString("utf-8"));
     return isWish(wish) ? wish : null;
   } catch {
     return null;
@@ -248,7 +269,7 @@ export function createLocalRouting(
   /** Router, networks and routes/ gone; the kept wish stays. */
   async function turnOff(docker: RoutingDocker, dataDir: string, problem: string | null): Promise<RoutingState> {
     const memory = memoryOf(dataDir);
-    await removeRouter(docker);
+    await removeRouter(docker, { dataDir, hostId: options.hostId });
     await cleanUpProjectNetworks(docker);
     const own = (await docker.listNetworks()).find((network) => network.name === ROUTER_NET);
     if (own?.labels["aethera.type"] === "router-net") await docker.removeNetwork(ROUTER_NET);
@@ -300,11 +321,9 @@ export function createLocalRouting(
     const run = await ensureRouter(docker, setup);
     memory.waitingPort = run.router === "waiting-port";
     for (const network of await projectNetworks(docker)) {
-      await attachRouter(docker, options.hostId, network.name, network.router);
+      await attachRouter(docker, setup, network.name, network.router);
     }
-    if (memory.unread && before?.running && (await docker.inspectContainer(ROUTER_NAME))?.id === before.id) {
-      await reloadRouter(docker, options.hostId);
-    }
+    if (memory.unread && before?.running) await reloadRouter(docker, setup, before.id);
     memory.unread = false;
     await cleanUpProjectNetworks(docker);
     return stateOf(memory, run, await countNetworks(docker));
@@ -447,7 +466,7 @@ export function createLocalRouting(
         const range = routingRange();
         const docker = await routingDocker();
         const network = await ensureProjectNetwork(docker, server.projectKey, range);
-        await attachRouter(docker, options.hostId, network.name, network.router);
+        await attachRouter(docker, { dataDir: deps.storage.getDataDir(), hostId: options.hostId }, network.name, network.router);
         const serverDir = deps.storage.getServerDataPath(server.projectKey, server.identifier);
         if (setup.proxyOff) await turnProxyOff(serverDir, setup.proxyOff);
         if (setup.proxy !== "none") await writeProxySetup(serverDir, setup.proxy, network.router);

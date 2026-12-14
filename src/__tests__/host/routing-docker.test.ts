@@ -37,6 +37,7 @@ describe("the routing's Docker adapter", () => {
       State: { Running: true, Status: "running", StartedAt: "2026-12-10T10:00:00.5Z" },
       Config: { Image: "itzg/minecraft-server:java21", Labels: { "aethera.type": "minecraft" }, Env: ["SERVER_PORT=25570"] },
       NetworkSettings: { Networks: { "aethera-route-p1": { IPAddress: "10.213.0.130" }, odd: {} } },
+      HostConfig: { Binds: ["/srv/aethera/.aethera-router/routes:/routes:ro"] },
     }));
     const client = { getContainer: vi.fn(() => ({ inspect })) } as unknown as DockerClient;
     const docker = createRoutingDocker(client);
@@ -50,15 +51,31 @@ describe("the routing's Docker adapter", () => {
       labels: { "aethera.type": "minecraft" },
       env: ["SERVER_PORT=25570"],
       networks: { "aethera-route-p1": { ip: "10.213.0.130" }, odd: { ip: "" } },
+      binds: ["/srv/aethera/.aethera-router/routes:/routes:ro"],
     });
 
     inspect.mockResolvedValueOnce({ Id: "x", Name: "/x", State: { Running: false, Status: "created", StartedAt: "0001-01-01T00:00:00Z" } } as never);
-    expect(await docker.inspectContainer("x")).toMatchObject({ running: false, status: "created", startedAt: null, labels: {}, env: [], networks: {} });
+    expect(await docker.inspectContainer("x")).toMatchObject({ running: false, status: "created", startedAt: null, labels: {}, env: [], networks: {}, binds: [] });
 
     inspect.mockRejectedValueOnce(notFound());
     expect(await docker.inspectContainer("gone")).toBeNull();
     inspect.mockRejectedValueOnce(new Error("daemon away"));
     await expect(docker.inspectContainer("x")).rejects.toThrow("daemon away");
+  });
+
+  it("gives the id of a container it makes, and starts, removes and signals the one it is given by id (#92 review)", async () => {
+    const created = vi.fn(async () => ({ id: "f00d" }));
+    const one = { start: vi.fn(async () => {}), remove: vi.fn(async () => {}), kill: vi.fn(async () => {}) };
+    const getContainer = vi.fn(() => one);
+    const docker = createRoutingDocker({ createContainer: created, getContainer } as unknown as DockerClient);
+    expect(await docker.createContainer("aethera-router", { Image: "i" })).toBe("f00d");
+    expect(created).toHaveBeenCalledWith({ Image: "i", name: "aethera-router" });
+    await docker.start("f00d");
+    await docker.remove("f00d");
+    await docker.kill("f00d", "HUP");
+    expect(getContainer.mock.calls).toEqual([["f00d"], ["f00d"], ["f00d"]]);
+    expect(one.kill).toHaveBeenCalledWith({ signal: "HUP" });
+    expect(one.remove).toHaveBeenCalledWith({ force: true });
   });
 
   it("lists networks with their labels and IPv4 and IPv6 subnets", async () => {
