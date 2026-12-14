@@ -242,7 +242,8 @@ describe("PROXY setup files a tenant made large or broken", () => {
       for (const step of [() => writeProxySetup(server, "paper", ROUTER), () => turnProxyOff(server, "paper")]) {
         const { tiny, small, big } = await growth("paper", step, make);
         // Net of the file's reading and writing (`tiny`), the same at every size.
-        expect((big - tiny) / Math.max(small - tiny, Number.EPSILON)).toBeLessThan(LINEAR);
+        // A floor of 1 ms: below it the small run is all noise, not a size to grow from.
+        expect((big - tiny) / Math.max(small - tiny, 1)).toBeLessThan(LINEAR);
       }
     },
   );
