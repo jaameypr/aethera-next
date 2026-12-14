@@ -220,7 +220,12 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       expect(calls).toContain("ip -6 route show default\n");
       expect(calls).toContain("ip -o link show\n");
     }
-    // Without ip6tables, iptables' chain alone is looked at.
+    // Without ip6tables, iptables' chain alone is looked at. On a machine
+    // of its own, whose ufw is not on yet: ufw's package brings ip6tables,
+    // and with ufw on, the sync, which cannot tell without it whether its
+    // block is live there, refuses (firewall-sync.test.ts).
+    rmSync(path.join(fw.dir, "ufw-stub"), { recursive: true, force: true });
+    ready();
     const { status, calls } = run(["--firewall"], { ...node(), STUB_DOCKER_USER: "-N DOCKER-USER" }, { without: ["ip6tables"] });
     expect(status).toBe(0);
     expect(calls).toContain("iptables -S DOCKER-USER\n");

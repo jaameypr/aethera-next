@@ -268,8 +268,10 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
               "fi",
             ]
           : []),
-        // A live load (--noflush alone) keeps its text in <name>.live, and fails with STUB_<tool>_LIVE_EXIT.
+        // A live load (--noflush alone) keeps its text in <name>.live, and fails with STUB_<tool>_LIVE_EXIT;
+        // with STUB_KILL_SYNC the sync is killed as it starts, before the load commits.
         'if [ "$*" = --noflush ]; then',
+        '  if [ -n "${STUB_KILL_SYNC:-}" ]; then kill -9 "$PPID"; exit 1; fi',
         '  cat > "$STUB_DIR/$(basename "$0").live"',
         `  e=\${STUB_${name.replace("-restore", "")}_LIVE_EXIT:-0}`,
         '  if [ "$e" != 0 ]; then echo "$(basename "$0"): line 3 failed" >&2; fi',
@@ -291,6 +293,9 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
       stub(name, [
         't=$(basename "$0"); s="$STUB_DIR/$t"',
         'echo "$t $*" >> "$STUB_DIR/iptables.log"',
+        // STUB_PROBE_FAIL ("<tool> <args>") fails with STUB_PROBE_EXIT; STUB_PROBE_SLOW never ends in time.
+        'if [ "$t $*" = "${STUB_PROBE_FAIL:-}" ]; then echo "$t: Resource temporarily unavailable" >&2; exit "${STUB_PROBE_EXIT:-4}"; fi',
+        'if [ "$t $*" = "${STUB_PROBE_SLOW:-}" ]; then exec sleep 10; fi',
         'none() { echo "$t: No chain/target/match by that name." >&2; exit 1; }',
         'case "$*" in',
         '  "-S aethera-forward") [ -f "$s.chain" ] || none; echo "-N aethera-forward" ;;',
@@ -926,11 +931,76 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(stubFile("ufw.log")).toBe("status\n");
     expect(stubFile("ip6tables-restore.live")).toBe(live(BLOCK6));
 
-    // Nothing changed: nothing is loaded, and ufw is not reloaded.
+    // Nothing changed: loaded live all the same, and ufw is not reloaded.
     forget();
     expect(sync().code).toBe(0);
     expect(stubFile("ufw.log")).toBe("status\n");
+    expect(stubFile("restore.log")).toBe(
+      "iptables-restore --test --noflush\nip6tables-restore --test --noflush\niptables-restore --noflush\nip6tables-restore --noflush\n",
+    );
+    expect(stubFile("ip6tables-restore.live")).toBe(live(BLOCK6));
+  });
+
+  it("loads live at every apply where the block is live, also where no file changed: after a sync killed between the files and the load, the running chains follow the files again", () => {
+    expect(sync().code).toBe(0);
+    writePorts(OTHER);
+    forget();
+
+    // Killed as it loads: the files hold the new list, the running chains the old one.
+    expect(sync([], { STUB_KILL_SYNC: "1" }).code).toBeNull();
+    expect(rules()).toContain("--ctorigdstport 8080 ");
+    expect(stubFile("iptables-restore.live")).toBe("");
+    expect(status()).toMatchObject({ ports: GOOD_PORTS });
+
+    // The next apply, no file changed: both load live, no reload.
+    forget();
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+    const files = [rules(), rules6()];
+    expect(stubFile("ufw.log")).toBe("status\n");
+    expect(stubFile("restore.log")).toBe(
+      "iptables-restore --test --noflush\nip6tables-restore --test --noflush\niptables-restore --noflush\nip6tables-restore --noflush\n",
+    );
+    expect(stubFile("iptables-restore.live")).toBe(files[0].slice(SAMPLE.length));
+    expect(stubFile("ip6tables-restore.live")).toBe(live(files[1].slice(SAMPLE6.length)));
+    expect(status()).toMatchObject({ on: true, ports: [{ port: 8080, proto: "tcp" }], error: null });
+  });
+
+  /** A list change that a probe of the running tables keeps from going in: nothing changes, and ufw is not reloaded. */
+  const refusedByProbe = (env: Record<string, string>, why: string, spoil = () => {}) => {
+    writePorts(GOOD);
+    expect(sync().code).toBe(0);
+    const applied = status();
+    writePorts(OTHER);
+    forget();
+    spoil();
+
+    const refused = sync([], env);
+
+    const reason = `Cannot tell whether Aethera's block is live: ${why}. Nothing was changed.`;
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain(reason);
+    expect([rules(), rules6()]).toEqual([SAMPLE + BLOCK, SAMPLE6 + BLOCK6]);
+    expect(stubFile("ufw.log")).not.toContain("reload");
     expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
+    expect(status()).toMatchObject({ ports: GOOD_PORTS, appliedAt: applied.appliedAt });
+    expect(status().error).toContain(reason);
+  };
+
+  it.each(["iptables -S aethera-forward", "ip6tables -S ufw6-after-input", "ip6tables -S aethera-input6", "ip6tables -C ufw6-after-input -j aethera-input6"])(
+    "refuses, changing nothing and never reloading ufw, where %s fails otherwise than with no such chain or rule",
+    (probe) => {
+      refusedByProbe({ STUB_PROBE_FAIL: probe, STUB_PROBE_EXIT: "4" }, `${probe} failed (${probe.split(" ")[0]}: Resource temporarily unavailable)`);
+    },
+  );
+
+  it("refuses the same where a probe does not end in time, or ip6tables is missing", () => {
+    writeFileSync(script, readFileSync(script, "utf-8").replace("COMMAND_SECONDS = 120\n", "COMMAND_SECONDS = 1\n"));
+    refusedByProbe({ STUB_PROBE_SLOW: "ip6tables -C ufw6-after-input -j aethera-input6" }, "ip6tables -C ufw6-after-input -j aethera-input6 failed (ip6tables did not finish in 1 s)");
+
+    // No ip6tables where the kernel has IPv6; none in the machine's sbin either.
+    refusedByProbe({ PATH: `${bin}:/usr/bin:/bin` }, "ip6tables -S ufw6-after-input failed (ip6tables: No such file or directory)", () =>
+      rmSync(path.join(bin, "ip6tables")),
+    );
   });
 
   it("reloads ufw only where a file changed and the block is not live; where ufw runs without IPv6, loads iptables' block alone", () => {

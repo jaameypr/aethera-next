@@ -35,8 +35,10 @@ export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 # A list change never reloads ufw: a reload stops ufw (its policies ACCEPT,
 # its chains gone) and starts it again (its policies last), so INPUT lets
 # everything in while it runs. Where the block is in the running tables, a
-# live load refills Aethera's chains alone, in one commit. ufw reloads only
-# where a file changed and the block is not live yet, as on the first apply.
+# live load refills Aethera's chains alone, in one commit, at every apply.
+# ufw reloads only where a file changed and the block is not live yet, as on
+# the first apply. Where ip(6)tables cannot tell whether it is live, the sync
+# refuses and changes nothing.
 #
 #   firewall-sync --data <dir>                              apply the list
 #   firewall-sync --data <dir> --remove [--reason <text>]   take the block out
@@ -592,14 +594,17 @@ def put_block(ports, input6):
     """Puts the block for the list in ufw's after-files, each its own (the
     IPv6 one lets input6 in through INPUT too), and into the running tables
     of an active ufw. Whether ufw is active. Every check comes before the
-    first change, and where no file changes, nothing does.
+    first change, whether the block is live too (a probe that cannot tell
+    refuses).
 
-    It never reloads ufw for a list that changed while the block is live: a
-    reload stops ufw first (its policies ACCEPT, its chains gone) and starts
-    it again (its policies last), so INPUT lets everything in while it runs.
-    A live load refills Aethera's chains alone instead (load_live). ufw
-    reloads only where the block is not live yet: on the first apply, or
-    over a block of a release before aethera-input6."""
+    It never reloads ufw while the block is live: a reload stops ufw first
+    (its policies ACCEPT, its chains gone) and starts it again (its policies
+    last), so INPUT lets everything in while it runs. A live load refills
+    Aethera's chains alone instead (load_live), at every apply, also where
+    no file changed: after a sync killed between the files and the load, or
+    two failures in a row, the running chains follow the files again. ufw
+    reloads only where a file changed and the block is not live yet: on the
+    first apply, or over a block of a release before aethera-input6."""
     blocks = {AFTER_FILES[0]: render_block(ports), AFTER_FILES[1]: render_block(ports, input6)}
     changes = []
     olds = {}
@@ -623,24 +628,41 @@ def put_block(ports, input6):
     for command, block in tests:
         test_block(command, block)
     active = ufw_active()
-    # The files say what ufw loaded, or what the last live load did.
-    if not changes:
-        return active
-    write_new(changes)
+    loads = []
+    live = False
+    if active:
+        loads = [("iptables-restore", blocks[AFTER_FILES[0]], block_of(olds[AFTER_FILES[0]]))]
+        if AFTER_FILES[1] in olds and ipv6_loaded():
+            loads.append(("ip6tables-restore", blocks[AFTER_FILES[1]], block_of(olds[AFTER_FILES[1]])))
+        live = block_live(len(loads) > 1)
+    if changes:
+        write_new(changes)
     if not active:
         return False
-    loads = [("iptables-restore", blocks[AFTER_FILES[0]], block_of(olds[AFTER_FILES[0]]))]
-    if AFTER_FILES[1] in olds and ipv6_loaded():
-        loads.append(("ip6tables-restore", blocks[AFTER_FILES[1]], block_of(olds[AFTER_FILES[1]])))
-    if block_live(len(loads) > 1):
+    if live:
         load_live(changes, loads)
-    else:
+    elif changes:
         reload_with(changes)
+    # Not live, and no file changed: no reload, which would let everything
+    # in while it runs. ufw loads the files when it starts next.
     return True
 
 
+def probe(command):
+    """Whether ip(6)tables finds what command asks for: exit code 0 yes, 1 no
+    (no such chain, no such rule). Any other answer (a timeout, a missing
+    program, another error) cannot tell: a refusal, before any change, never
+    taken for no, which would reload ufw and let everything in meanwhile."""
+    code, out, err = run(command)
+    if code in (0, 1):
+        return code == 0
+    raise Refused(
+        "Cannot tell whether Aethera's block is live: " + " ".join(command) + " failed (" + said(code, out, err) + "). Nothing was changed."
+    )
+
+
 def chain_there(tool, chain):
-    return run([tool, "-S", chain])[0] == 0
+    return probe([tool, "-S", chain])
 
 
 def ipv6_loaded():
@@ -659,7 +681,7 @@ def block_live(v6):
     return not v6 or (
         chain_there("ip6tables", "aethera-forward")
         and chain_there("ip6tables", INPUT6_CHAIN)
-        and run(["ip6tables", "-C", INPUT6, "-j", INPUT6_CHAIN])[0] == 0
+        and probe(["ip6tables", "-C", INPUT6, "-j", INPUT6_CHAIN])
     )
 
 
