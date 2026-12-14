@@ -248,6 +248,8 @@ describe("uploadToServer", () => {
         calls.push({ url, init });
         if (String(url).endsWith("/finish")) return Response.json({ jobId: "j1" }, { status: 202 });
         if (String(url).startsWith("/api/jobs/")) return Response.json({ error: "No" }, { status });
+        // The panel refuses to renew the session as well.
+        if (url === "/api/auth/refresh") return Response.json({ error: "Invalid refresh token" }, { status: 401 });
         return new Response(null, { status: 204 });
       }));
 

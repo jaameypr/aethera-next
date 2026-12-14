@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { RESTORE_NO_ROOM_COW_TEXT, RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
+import { refreshOutcome } from "@/lib/auth/token-refresh-loop";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
 import { BACKUP_NOT_COMPLETED } from "@/lib/utils/backup-status";
 
@@ -64,6 +65,30 @@ function waitedOut(status: number): boolean {
   return status >= 500 || status === 408 || status === 429;
 }
 
+/** Whether an answer's body is the panel's own error: JSON with a text. A proxy's page is not. */
+async function isPanelError(res: Response): Promise<boolean> {
+  if (!(res.headers.get("content-type") ?? "").includes("application/json")) return false;
+  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  return typeof body?.error === "string";
+}
+
+/**
+ * Whether a refusal that would end a following is the panel's verdict, and
+ * not one of something on the way (a proxy) or of a session about to be
+ * renewed. A 401 is, once the panel refuses to renew the session too
+ * (refreshOutcome "rejected"): asked once, without the following's signal,
+ * as a renewal cut off may cost the session. A 404 is when its body is the
+ * panel's JSON error. Any other refusal is.
+ */
+async function panelEnded(res: Response): Promise<boolean> {
+  if (res.status === 401) {
+    const renewed = await fetch("/api/auth/refresh", { method: "POST" }).catch(() => null);
+    return renewed !== null && refreshOutcome(renewed.status) === "rejected";
+  }
+  if (res.status === 404) return isPanelError(res);
+  return true;
+}
+
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
 /** What each end of a following says, in the language of `t`. */
@@ -108,9 +133,11 @@ export interface FollowRetry {
 /**
  * Asks the job until it has ended; `onUpdate` hears every state. Resolves with its last one.
  * An abort of `signal` ends the following with an AbortError. An ask that
- * gets no answer, or one that is waited out (a 5xx), fails; without `retry`,
- * more than jobPolling.failuresAllowed failed asks in a row end it. Any other
- * refusal (401, 403, 404) ends it at once. It ends with a FollowError.
+ * gets no answer, one that is waited out (a 5xx), or a refusal that is not
+ * the panel's verdict (panelEnded: a 401 while the session may be renewed, a
+ * proxy's 404) fails; without `retry`, more than jobPolling.failuresAllowed
+ * failed asks in a row end it. Any other refusal (401, 403, 404) ends it at
+ * once. It ends with a FollowError.
  */
 export async function followJob(
   jobId: string,
@@ -123,7 +150,11 @@ export async function followJob(
     await sleep(retry && failures > 0 ? retry.waitMs(failures - 1) : jobPolling.everyMs, signal);
     const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { signal }).catch(() => null);
     if (signal?.aborted) throw abortError();
-    if (res && !res.ok && !waitedOut(res.status)) throw new FollowError(ENDS_AT_ONCE.get(res.status) ?? "lost", res.status);
+    if (res && !res.ok && !waitedOut(res.status)) {
+      const ended = await panelEnded(res);
+      if (signal?.aborted) throw abortError();
+      if (ended) throw new FollowError(ENDS_AT_ONCE.get(res.status) ?? "lost", res.status);
+    }
     if (!res || !res.ok) {
       failures++;
       if (retry ? failures >= retry.giveUpAfter : failures > jobPolling.failuresAllowed) {
