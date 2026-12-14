@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Admin → Users and Admin → Roles. The admin area lets in any of admin.users,
-// admin.roles, admin.system, admin.mail and nodes.manage; each of these pages
-// lists what only its own permission may see, as its API does.
+// admin.roles, admin.system and nodes.manage; each of these pages lists what
+// only its own permission may see, as its API does.
 
 const granted = vi.hoisted(() => ({ names: new Set<string>() }));
 const asked = vi.hoisted(() => [] as string[]);

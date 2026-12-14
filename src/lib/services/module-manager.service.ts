@@ -110,7 +110,8 @@ export async function getInstalledModule(
 
 /**
  * Return sidebar items from all running modules.
- * Used by the layout to build dynamic navigation.
+ * Used by the layout to build dynamic navigation. `exposure` says whether the
+ * module has a UI of its own to open (public), as /api/modules/<id>/launch asks.
  */
 export async function getModuleSidebarItems(): Promise<
   Array<{
@@ -119,6 +120,7 @@ export async function getModuleSidebarItems(): Promise<
     icon: string;
     description?: string;
     type: "docker" | "code";
+    exposure: "public" | "internal" | "none";
   }>
 > {
   await connectDB();
@@ -133,6 +135,7 @@ export async function getModuleSidebarItems(): Promise<
       icon: item.icon,
       description: item.description,
       type: mod.type,
+      exposure: mod.exposure ?? "none",
     })),
   );
 }

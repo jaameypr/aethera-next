@@ -50,6 +50,24 @@ export interface ModuleSidebarItem {
   icon: string;
   description?: string;
   type: "docker" | "code";
+  /** Whether it has a UI of its own to open: only a public one has. */
+  exposure: "public" | "internal" | "none";
+}
+
+/**
+ * Where a module's link goes: its own UI (/api/modules/<id>/launch, which
+ * opens only a public one), else its entry on Admin → Modules for whoever may
+ * open that, else nowhere: no link. No page answers at /modules/<id>.
+ */
+export function moduleLink(
+  item: ModuleSidebarItem,
+  admin: AdminAccess,
+): { href: string; external: boolean } | null {
+  if (item.type === "docker" && item.exposure === "public") {
+    return { href: `/api/modules/${item.moduleId}/launch`, external: true };
+  }
+  if (admin.modules) return { href: `/admin/modules/${item.moduleId}`, external: false };
+  return null;
 }
 
 interface AppShellProps {
@@ -169,6 +187,16 @@ function Shell({
     [projects],
   );
 
+  // Only the modules with somewhere to go: a link must not end on a 404 or /unauthorized.
+  const moduleLinks = useMemo(
+    () =>
+      moduleItems.flatMap((m) => {
+        const link = moduleLink(m, admin);
+        return link ? [{ ...m, ...link }] : [];
+      }),
+    [moduleItems, admin],
+  );
+
   // Exactly one item is active: the most specific link matching the path.
   // (A project page highlights that project, not "Projects" as well.)
   const activeHref = useMemo(() => {
@@ -204,19 +232,16 @@ function Shell({
         href: p.href,
         icon: FolderKanban,
       })),
-      ...moduleItems.map((m) => ({
+      ...moduleLinks.map((m) => ({
         id: `module-${m.moduleId}`,
         label: m.label,
         group: t("nav.modulesSection"),
-        href:
-          m.type === "docker"
-            ? `/api/modules/${m.moduleId}/launch`
-            : `/modules/${m.moduleId}`,
+        href: m.href,
         icon: Puzzle,
-        external: m.type === "docker",
+        external: m.external,
       })),
     ],
-    [navGroups, projectLinks, moduleItems, t],
+    [navGroups, projectLinks, moduleLinks, t],
   );
 
   return (
@@ -302,19 +327,15 @@ function Shell({
               </NavSection>
             ))}
 
-            {moduleItems.length > 0 && (
+            {moduleLinks.length > 0 && (
               <NavSection title={t("nav.modulesSection")} collapsed={collapsed}>
-                {moduleItems.map((item) => (
+                {moduleLinks.map((item) => (
                   <NavLink
                     key={item.moduleId}
-                    href={
-                      item.type === "docker"
-                        ? `/api/modules/${item.moduleId}/launch`
-                        : `/modules/${item.moduleId}`
-                    }
+                    href={item.href}
                     label={item.label}
                     icon={Puzzle}
-                    external={item.type === "docker"}
+                    external={item.external}
                     hint={item.description}
                     active={false}
                     collapsed={collapsed}
