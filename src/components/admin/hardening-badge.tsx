@@ -7,10 +7,18 @@ import { useLocale } from "@/context/locale-context";
 /**
  * Whether a host makes its servers' containers hardened
  * (AETHERA_SERVER_HARDENING): the panel's machine by its own setting, a node
- * by what its runner said last. Null: its runner did not say (one from before
- * it could), so it needs an update.
+ * by what its runner said last. Null: its runner did not say. That it needs
+ * an update is said only when its runner's version says so
+ * (`runnerNeedsUpdate`); a runner that can say it may just not have answered
+ * yet (a new node, or one the panel has not heard since it started).
  */
-export function HardeningBadge({ hardens }: { hardens: boolean | null | undefined }) {
+export function HardeningBadge({
+  hardens,
+  runnerNeedsUpdate = false,
+}: {
+  hardens: boolean | null | undefined;
+  runnerNeedsUpdate?: boolean;
+}) {
   const { t } = useLocale();
   if (hardens === true) {
     return (
@@ -33,10 +41,10 @@ export function HardeningBadge({ hardens }: { hardens: boolean | null | undefine
     );
   }
   return (
-    <span title={t("admin.nodes.hardening.unknownTitle")}>
+    <span title={t(runnerNeedsUpdate ? "admin.nodes.hardening.unknownTitle" : "admin.nodes.hardening.notYetTitle")}>
       <StatusBadge variant="default" hideDot>
         <ShieldQuestionMark className="h-3 w-3" aria-hidden />
-        {t("admin.nodes.hardening.unknown")}
+        {t(runnerNeedsUpdate ? "admin.nodes.hardening.unknown" : "admin.nodes.hardening.notYet")}
       </StatusBadge>
     </span>
   );

@@ -399,6 +399,8 @@ export const de = {
         onTitle: "Die Container seiner Server bekommen no-new-privileges und nur die Capabilities, die das Image braucht (AETHERA_SERVER_HARDENING).",
         offTitle: "Die Container seiner Server werden gemacht, wie Docker es standardmäßig tut (AETHERA_SERVER_HARDENING aus oder nicht gesetzt).",
         unknownTitle: "Sein Runner sagt nicht, ob er die Container seiner Server härtet: Aktualisiere ihn.",
+        notYet: "Härtung noch nicht bekannt",
+        notYetTitle: "Sein Runner hat noch nicht gesagt, ob er die Container seiner Server härtet. Er sagt es, sobald er dem Panel antwortet.",
       },
       memory: "Arbeitsspeicher",
       disk: "Speicher",

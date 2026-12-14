@@ -396,6 +396,8 @@ export const en = {
         onTitle: "Its servers' containers are made with no-new-privileges and only the capabilities the image needs (AETHERA_SERVER_HARDENING).",
         offTitle: "Its servers' containers are made as Docker does by default (AETHERA_SERVER_HARDENING off or unset).",
         unknownTitle: "Its runner does not say whether it hardens its servers' containers: update it.",
+        notYet: "Hardening not known yet",
+        notYetTitle: "Its runner has not said yet whether it hardens its servers' containers. It says so once it answers the panel.",
       },
       memory: "Memory",
       disk: "Disk",
