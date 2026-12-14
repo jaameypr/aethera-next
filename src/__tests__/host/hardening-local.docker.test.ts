@@ -264,9 +264,11 @@ describe.skipIf(!ENABLED)("server hardening on the panel's machine, with the rea
     expect(started).toMatch(/Enabling Chunky/);
     expect(await pingMinecraft(25583)).toContain("1.21.4");
     expect((await readdir(path.join(folder("paper"), "plugins"))).some((f) => /chunky.*\.jar/i.test(f))).toBe(true);
-    expect(await readdir(path.join(folder("paper"), "world"))).toContain("level.dat");
     await servers.stopServer(id, OWNER);
     expect((await record(id)).status).toBe("stopped");
+    // The world it made, saved by the stop.
+    expect(await readdir(path.join(folder("paper"), "world"))).toContain("level.dat");
+    expect((await readdir(path.join(folder("paper"), "world", "region"))).some((f) => f.endsWith(".mca"))).toBe(true);
     await servers.deleteServer(id, OWNER);
   }, 30 * 60_000);
 });

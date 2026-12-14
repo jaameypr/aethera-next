@@ -289,10 +289,12 @@ describe.skipIf(!ENABLED)("server hardening on a node, with the real Minecraft i
     expect(started).toMatch(/Enabling Chunky/);
     expect(pingMinecraft(25572)).toContain("1.21.4");
     expect(inNode1("ls /home/.aethera/run/proj-paper/plugins")).toMatch(/Chunky.*\.jar/i);
-    expect(inNode1("ls /home/.aethera/run/proj-paper/world")).toContain("level.dat");
     await servers.stopServer(id, OWNER);
     expect((await record(id)).status).toBe("stopped");
     expect(inNode1(`docker ps -aq --filter name=aethera-mc-proj-paper`)).toBe("");
+    // The world it made, saved by the stop.
+    expect(inNode1("ls /home/.aethera/run/proj-paper/world")).toContain("level.dat");
+    expect(inNode1("ls /home/.aethera/run/proj-paper/world/region")).toMatch(/\.mca/);
     await servers.deleteServer(id, OWNER);
   }, 30 * 60_000);
 
