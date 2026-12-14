@@ -141,12 +141,21 @@ describe("the CloudNet runner", () => {
   it("runs it on Debian 12 and Ubuntu 22.04: it names its role, and refuses to run unenrolled", () => {
     const smoke = at(/aethera-runner run 2>&1/);
     expect(smoke).toBeGreaterThan(at(/--build-sea/));
-    expect(ordered[smoke]).toMatch(/for img in debian:12 ubuntu:22\.04; do/);
+    expect(ordered[smoke]).toMatch(/for img in debian:12@sha256:[0-9a-f]{64} ubuntu:22\.04@sha256:[0-9a-f]{64}; do/);
     expect(ordered[smoke]).toContain(
-      `docker run --rm -v "$PWD/dist/cloudnet:/x" "$img" sh -ec 'apt-get update -qq && apt-get install -y -qq libatomic1 >/dev/null; ` +
+      `docker run --rm -v "$PWD/dist/cloudnet:/x:ro" "$img" sh -ec 'apt-get update -qq && apt-get install -y -qq libatomic1 >/dev/null; ` +
         `/x/aethera-runner version | grep -q "\\"role\\":\\"cloudnet\\""; if out=$(/x/aethera-runner run 2>&1); then exit 1; fi; ` +
         `echo "$out" | grep -q "not enrolled"'`,
     );
+  });
+
+  it("runs it in images pinned by digest, and lets no container write the executable it then keeps", () => {
+    for (const image of job.match(/\b(debian|ubuntu):[\w.]+(@sha256:[0-9a-f]{64})?/g) ?? []) {
+      expect(image, image).toMatch(/@sha256:[0-9a-f]{64}$/);
+    }
+    // Every mount of dist/cloudnet but the build's own is read-only.
+    const mounts = job.match(/-v "\$PWD[^"]*:[^"]*"/g) ?? [];
+    expect(mounts).toEqual(['-v "$PWD:/w"', '-v "$PWD/dist/cloudnet:/x:ro"']);
   });
 
   it("keeps the executable of each architecture as an artifact", () => {

@@ -155,9 +155,11 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w "$NODE_IMAGE" node --build-sea dist/cloudnet/sea-config.json
 
       - name: It runs on Debian 12 and Ubuntu 22.04, names its role, and refuses to run unenrolled
+        # The images by digest (the index, for amd64 and arm64), and the executable read-only: what is
+        # uploaded next is what was built.
         run: |
-          for img in debian:12 ubuntu:22.04; do
-            docker run --rm -v "$PWD/dist/cloudnet:/x" "$img" sh -ec 'apt-get update -qq && apt-get install -y -qq libatomic1 >/dev/null; /x/aethera-runner version | grep -q "\"role\":\"cloudnet\""; if out=$(/x/aethera-runner run 2>&1); then exit 1; fi; echo "$out" | grep -q "not enrolled"'
+          for img in debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75 ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb; do
+            docker run --rm -v "$PWD/dist/cloudnet:/x:ro" "$img" sh -ec 'apt-get update -qq && apt-get install -y -qq libatomic1 >/dev/null; /x/aethera-runner version | grep -q "\"role\":\"cloudnet\""; if out=$(/x/aethera-runner run 2>&1); then exit 1; fi; echo "$out" | grep -q "not enrolled"'
           done
 
       - name: Keep the executable
