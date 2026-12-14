@@ -67,8 +67,8 @@ function rule(s: PortSpec): string {
  * Whose the rules for `s` are in ufw's rule files `texts`. A rule counts
  * when `ufw allow <port>/<proto>` would meet it: that protocol and port
  * alone, from and to anywhere, inbound on any interface, whatever its
- * action (ufw updates a rule's action in place) or comment (`ufw delete
- * allow` ignores it). It is the panel's when it is a plain allow with the
+ * action or comment (`ufw allow` updates both in place, and `ufw delete
+ * allow` ignores the comment). It is the panel's when it is a plain allow with the
  * helper's comment; any other is another's. Rules for ranges, both
  * protocols, a source, an interface or an app are other rules to ufw, which
  * neither command touches.

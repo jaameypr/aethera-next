@@ -156,8 +156,10 @@ export class PortBook {
     if (problem) throw new HostError(problem, problemMessage(problem, spec));
     if (alreadyOpen(spec, c, this.list)) return portList(c, this.opened);
 
-    // ufw matches a rule without its comment: `ufw allow` would skip the
-    // owner's, and `ufw delete` (a close, or the undo below) would remove it.
+    // ufw matches a rule without its comment: `ufw allow ... comment` would
+    // take the owner's over ("Rule updated": our comment, and an allow where
+    // a deny or limit was), and `ufw delete` (a close, or the undo below)
+    // would remove it (ufw 0.36.1 and 0.36.2, PR A's fix wave).
     const found = await sys.existingRule(spec);
     if (found === "other") {
       throw new HostError(
