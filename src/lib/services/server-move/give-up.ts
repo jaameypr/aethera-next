@@ -5,7 +5,6 @@ import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
 import { HttpError } from "@/lib/api/errors";
-import { onHost } from "@/lib/hosts";
 import { settleKeys } from "@/lib/services/port-reservations";
 import { checkPermission } from "@/lib/services/permission-check";
 import type { MoveView } from "@/lib/moves/types";
@@ -13,7 +12,7 @@ import { moves } from "./state";
 import { messageOf, NO_REASON } from "./failures";
 import { hostOf, reachable, targetFolder, serverToHost, syncLater, switchBackups } from "./hosts";
 import { againOnTarget, syncHosts } from "./routing";
-import { holdMoveNames, clearMark, audit, latestMove, leftOn } from "./record";
+import { holdMoveNames, clearMark, audit, latestMove, leftOn, markedOn } from "./record";
 import { leftArchives } from "./cleanup";
 import { viewOf } from "./view";
 
@@ -95,7 +94,7 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
     // With what it had there when going back began (the target kept its name).
     const current = await ServerModel.findById(taken.serverId).select("route").lean<IServer>();
     const there = againOnTarget(taken, current);
-    await serverToHost({ _id: taken.serverId, "move.id": taken._id, ...onHost(taken.from) }, taken.to, taken, {
+    await serverToHost(markedOn(taken, taken.from), taken.to, taken, {
       set: there.set,
       unset: { ...there.unset, nodeReports: 1 },
     });

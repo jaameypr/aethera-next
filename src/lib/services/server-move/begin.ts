@@ -6,10 +6,10 @@ import { BackupModel } from "@/lib/db/models/backup";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
 import { HttpError, badRequest, notFound, routingNeedsUpdate } from "@/lib/api/errors";
-import { LOCAL_HOST_ID, onHost } from "@/lib/hosts";
+import { LOCAL_HOST_ID } from "@/lib/hosts";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { assertPortsFree } from "@/lib/services/port-check.service";
-import { isPortKeyTaken, keyedAs, markKeys, portTakenRefusal } from "@/lib/services/port-reservations";
+import { isPortKeyTaken, markKeys, portTakenRefusal } from "@/lib/services/port-reservations";
 import { assertMoveNamesFree, withServerNamesLock } from "@/lib/services/server-folders.service";
 import { assertProjectAdmin } from "@/lib/services/project-access";
 import type { MoveView } from "@/lib/moves/types";
@@ -19,7 +19,7 @@ import { moves } from "./state";
 import { MOVE_PENDING, MOVE_SAME_HOST } from "./failures";
 import { reachable, hostIdOf, normaliseHost, syncLater } from "./hosts";
 import { parseMoveRoute, assertGamePort, planMove } from "./routing";
-import { openMoveOf } from "./record";
+import { openMoveOf, markableAsRead } from "./record";
 import { drive } from "./drive";
 import { viewOf } from "./view";
 
@@ -133,16 +133,8 @@ export async function beginMove(
     let marked;
     try {
       marked = await ServerModel.updateOne(
-        {
-          _id: server._id,
-          move: null,
-          restoringSince: null,
-          // Switched, renamed or given other ports meanwhile: the checks were for what it had.
-          ...keyedAs(server),
-          ...(routed ? { "route.name": routed } : { route: null }),
-          status: { $in: ["running", "stopped", "error"] },
-          ...onHost(from),
-        },
+        // Switched, renamed or given other ports meanwhile: the checks were for what it had.
+        markableAsRead(server, from),
         {
           $set: { move: mark },
           // Its ports on the target are reserved with the mark: another

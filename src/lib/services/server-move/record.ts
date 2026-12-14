@@ -1,10 +1,10 @@
 import "server-only";
 
 import mongoose from "mongoose";
-import { ServerModel } from "@/lib/db/models/server";
+import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
 import { onHost } from "@/lib/hosts";
-import { unmark } from "@/lib/services/port-reservations";
+import { keyedAs, unmark } from "@/lib/services/port-reservations";
 import { resolveProjectRole } from "@/lib/services/project-access";
 import { checkPermission } from "@/lib/services/permission-check";
 import { logAction } from "@/lib/services/project.service";
@@ -135,4 +135,34 @@ export function leftOn(move: Pick<IServerMove, "asideOnTarget" | "from" | "to">)
 
 export function waitsForMark(move: Pick<IServerMove, "state" | "step" | "errorCode">): boolean {
   return move.state === "reverting" && move.step === "revertSettingAside" && move.errorCode === MOVE_MARK_MISSING;
+}
+
+/**
+ * The filter a move's mark is written under (beginMove, revertMove): the
+ * server as it was read for the move's checks. Not marked nor being restored,
+ * in a state a move may stop it from, on `host`, and with what its checks
+ * were for: the keys of its ports and folder (keyedAs) and its route, by its
+ * name or none. A server switched, renamed or given other ports since it was
+ * read is not marked.
+ */
+export function markableAsRead(server: IServer, host: string): Record<string, unknown> {
+  const routed = server.route?.name;
+  return {
+    _id: server._id,
+    move: null,
+    restoringSince: null,
+    ...keyedAs(server),
+    ...(routed ? { "route.name": routed } : { route: null }),
+    status: { $in: ["running", "stopped", "error"] },
+    ...onHost(host),
+  };
+}
+
+/**
+ * The server's record on `host` while it carries the move's mark: the filter
+ * each switch of the record between the hosts is written under (stepSwitch,
+ * finishReturn, revertStep, giveUpMove).
+ */
+export function markedOn(move: Pick<IServerMove, "_id" | "serverId">, host: string): Record<string, unknown> {
+  return { _id: move.serverId, "move.id": move._id, ...onHost(host) };
 }

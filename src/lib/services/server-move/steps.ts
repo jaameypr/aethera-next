@@ -6,7 +6,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { MOVES_PER_NODE, ServerMoveModel, type IMoveBackup, type IServerMove } from "@/lib/db/models/server-move";
 import { HttpError } from "@/lib/api/errors";
 import type { FolderListing, Host, TransferFor } from "@/host/types";
-import { getLocalHost, LOCAL_HOST_ID, onHost, placeLocation, recordPath } from "@/lib/hosts";
+import { getLocalHost, LOCAL_HOST_ID, placeLocation, recordPath } from "@/lib/hosts";
 import { settleKeys } from "@/lib/services/port-reservations";
 import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
@@ -25,7 +25,7 @@ import {
 } from "./failures";
 import { hostOf, reachable, hostIdOf, assertReachable, serverToHost, refOf, syncLater, switchBackups } from "./hosts";
 import { onTarget, syncHosts } from "./routing";
-import { save, clearMark, audit } from "./record";
+import { save, clearMark, audit, markedOn } from "./record";
 import { switched } from "./drive";
 import { scheduleSettle } from "./settle";
 
@@ -370,7 +370,7 @@ export async function stepSwitch(move: IServerMove): Promise<void> {
     // The one write everything else follows: from here on the server is on
     // the target, with its route there (or a port of its own there).
     const there = onTarget(move, server);
-    await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.from) }, move.to, move, {
+    await serverToHost(markedOn(move, move.from), move.to, move, {
       set: there.set,
       unset: { ...there.unset, nodeReports: 1 },
     });

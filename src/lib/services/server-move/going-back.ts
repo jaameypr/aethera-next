@@ -7,9 +7,8 @@ import { ServerMoveModel, type IServerMove, type MoveCleanup } from "@/lib/db/mo
 import { HttpError, badRequest, notFound, routingNeedsUpdate } from "@/lib/api/errors";
 import { isHostError } from "@/host/errors";
 import { saysMarkLost } from "@/host/rules/move-mark";
-import { onHost } from "@/lib/hosts";
 import { assertPortsFree } from "@/lib/services/port-check.service";
-import { isPortKeyTaken, keyedAs, markKeys, portTakenRefusal, settleKeys } from "@/lib/services/port-reservations";
+import { isPortKeyTaken, markKeys, portTakenRefusal, settleKeys } from "@/lib/services/port-reservations";
 import { assertMoveNamesFree, withServerNamesLock } from "@/lib/services/server-folders.service";
 import { checkPermission } from "@/lib/services/permission-check";
 import { logAction } from "@/lib/services/project.service";
@@ -45,7 +44,7 @@ import {
   switchBackups,
 } from "./hosts";
 import { onSource, syncHosts } from "./routing";
-import { save, clearMark, audit, mayDecide, latestMove, waitsForMark } from "./record";
+import { save, clearMark, audit, mayDecide, latestMove, waitsForMark, markableAsRead, markedOn } from "./record";
 import { drive } from "./drive";
 import {
   removeCopies,
@@ -97,7 +96,7 @@ export async function finishReturn(move: IServerMove): Promise<void> {
   // archive. The source kept its name for it meanwhile (server-routing).
   const current = await ServerModel.findById(move.serverId).select("route proxySetUp").lean<IServer>();
   const back = onSource(move, current);
-  await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.to) }, move.from, move, {
+  await serverToHost(markedOn(move, move.to), move.from, move, {
     set: { status: "stopped", ...back.set },
     unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1, ...back.unset },
   });
@@ -248,16 +247,8 @@ export async function revertMove(serverId: string, userId: string, body: unknown
     let marked;
     try {
       marked = await ServerModel.updateOne(
-        {
-          _id: move.serverId,
-          move: null,
-          restoringSince: null,
-          // Switched, renamed or given other ports meanwhile: the claim kept what it had.
-          ...keyedAs(server),
-          ...(now ? { "route.name": now } : { route: null }),
-          status: { $in: ["running", "stopped", "error"] },
-          ...onHost(move.to),
-        },
+        // Switched, renamed or given other ports meanwhile: the claim kept what it had.
+        markableAsRead(server, move.to),
         // Its ports on the source again, reserved with the mark.
         { $set: { move: mark }, $addToSet: { portKeys: { $each: markKeys(server, mark) } } },
       );
@@ -297,7 +288,7 @@ export async function revertStep(move: IServerMove): Promise<void> {
       // What the move says it had on the source; the target's route stays there.
       const current = await ServerModel.findById(move.serverId).select("route proxySetUp").lean<IServer>();
       const back = onSource(move, current);
-      await serverToHost({ _id: move.serverId, "move.id": move._id, ...onHost(move.to) }, move.from, move, {
+      await serverToHost(markedOn(move, move.to), move.from, move, {
         set: back.set,
         unset: { ...back.unset, nodeReports: 1 },
       });
