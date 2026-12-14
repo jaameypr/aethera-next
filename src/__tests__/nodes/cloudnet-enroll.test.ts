@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
@@ -105,6 +105,17 @@ async function status(p: Promise<unknown>): Promise<{ status: number; message: s
   return { status: 0, message: "" };
 }
 
+/** The code of a refusal, which the "Add node" dialog says in the user's language. */
+async function refusal(p: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof HttpError) return err.code;
+    throw err;
+  }
+  return undefined;
+}
+
 const cloudnet = (network: { id: string } | { name: string; key: string }) => ({ role: "cloudnet" as const, network });
 
 describe("adding a CloudNet node", () => {
@@ -137,13 +148,46 @@ describe("adding a CloudNet node", () => {
     const first = await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
     const refused = await status(nodes.addNode("lobby-2", admin, cloudnet({ id: first.networkId! })));
     expect(refused).toEqual({ status: 409, message: "This network has a node; more come with clusters" });
+    expect(await refusal(nodes.addNode("lobby-2", admin, cloudnet({ id: first.networkId! })))).toBe("NETWORK_HAS_NODE");
     expect(await NodeModel.countDocuments()).toBe(1);
+  });
+
+  it("takes away the network it made when the node cannot be made (B-M-1)", async () => {
+    // A second add of the same name, at the same time: the name's index refuses this one.
+    const race = Object.assign(new Error("E11000 duplicate key error"), { code: 11000, keyPattern: { name: 1 } });
+    const create = vi.spyOn(NodeModel, "create").mockRejectedValueOnce(race);
+    try {
+      expect(await refusal(nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" })))).toBe(
+        "NODE_BEING_ADDED",
+      );
+    } finally {
+      create.mockRestore();
+    }
+    expect(await NetworkModel.countDocuments()).toBe(0);
+    expect(await NodeModel.countDocuments()).toBe(0);
+    // The key is free again.
+    const added = await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    expect(added.networkId).toBeTruthy();
+
+    // A network it did not make stays.
+    const { createNetwork } = await import("@/lib/networks/network.service");
+    const spare = await createNetwork("Spare", "spare", admin);
+    const failing = vi.spyOn(NodeModel, "create").mockRejectedValueOnce(new Error("The database went away"));
+    try {
+      await expect(nodes.addNode("lobby-2", admin, cloudnet({ id: spare.id }))).rejects.toThrow("The database went away");
+    } finally {
+      failing.mockRestore();
+    }
+    expect(await NetworkModel.exists({ _id: spare.id })).toBeTruthy();
   });
 
   it("refuses a network it does not know, and a key that is taken, and leaves no node", async () => {
     expect((await status(nodes.addNode("lobby-1", admin, cloudnet({ id: new mongoose.Types.ObjectId().toString() })))).status).toBe(404);
     await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
     expect((await status(nodes.addNode("lobby-2", admin, cloudnet({ name: "Other", key: "main" })))).status).toBe(409);
+    expect(await refusal(nodes.addNode("lobby-2", admin, cloudnet({ name: "Other", key: "main" })))).toBe(
+      "NETWORK_KEY_TAKEN",
+    );
     expect(await NodeModel.countDocuments()).toBe(1);
   });
 
@@ -161,12 +205,19 @@ describe("adding a CloudNet node", () => {
       status: 409,
       message: "A node of this name waits for its install as a cloudnet node: remove it first",
     });
+    expect(await refusal(nodes.addNode("lobby-1", admin))).toBe("WAITING_OTHER_ROLE");
+    expect(await refusal(nodes.addNode("berlin", admin, cloudnet({ name: "Main", key: "main" })))).toBe(
+      "WAITING_OTHER_ROLE",
+    );
   });
 
   it("refuses to move a waiting CloudNet node to another network", async () => {
     await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
     const refused = await status(nodes.addNode("lobby-1", admin, cloudnet({ name: "Other", key: "other" })));
     expect(refused.status).toBe(409);
+    expect(await refusal(nodes.addNode("lobby-1", admin, cloudnet({ name: "Other", key: "other" })))).toBe(
+      "WAITING_OTHER_NETWORK",
+    );
     expect(await NetworkModel.countDocuments()).toBe(1);
   });
 

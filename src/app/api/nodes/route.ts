@@ -9,18 +9,24 @@ import {
   nodeSetup,
   updateCommand,
 } from "@/lib/nodes/setup";
-import { listFreeNetworks } from "@/lib/networks/network.service";
+import { listFreeNetworks, listWaitingNetworks } from "@/lib/networks/network.service";
 import { PROXY_PORT_DEFAULT } from "@/host/protocol/cloudnet";
 
 export const dynamic = "force-dynamic";
 
 /**
  * GET /api/nodes — the panel's own machine, the nodes, whether nodes can be
- * added (servers nodes, and CloudNet nodes), and the networks a new CloudNet
- * node may join.
+ * added (servers nodes, and CloudNet nodes), the networks a new CloudNet
+ * node may join, and those CloudNet nodes wait in for their install (by
+ * node name: one added again keeps its network).
  */
 export const GET = withPermission("nodes.manage", async () => {
-  const [local, nodes, networks] = await Promise.all([localHostRow(), listNodes(), listFreeNetworks()]);
+  const [local, nodes, networks, waitingNetworks] = await Promise.all([
+    localHostRow(),
+    listNodes(),
+    listFreeNetworks(),
+    listWaitingNetworks(),
+  ]);
   const setup = nodeSetup();
   const cloudnet = cloudnetSetup();
   return Response.json({
@@ -29,6 +35,7 @@ export const GET = withPermission("nodes.manage", async () => {
     setup: setup.ready ? { ready: true } : { ready: false, reason: setup.reason },
     cloudnetSetup: cloudnet.ready ? { ready: true } : { ready: false, reason: cloudnet.reason },
     networks,
+    waitingNetworks,
     updateCommand: updateCommand(),
   });
 });

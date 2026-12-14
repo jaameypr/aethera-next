@@ -396,7 +396,10 @@ export const de = {
         copied: "Kopiert",
         waiting: "Warte, bis sich der Node verbindet…",
         online: "Node {name} ist online.",
-        expired: "Der Befehl ist abgelaufen, bevor sich der Node verbunden hat. Erstelle einen neuen.",
+        expired:
+          "Der Befehl ist abgelaufen, bevor sich der Node verbunden hat. Schließ das hier, öffne „Node hinzufügen“ noch einmal mit demselben Namen, dann bekommst du einen neuen Befehl dafür.",
+        waitingNetwork:
+          "{name} wartet in diesem Netzwerk auf seine Installation. Du bekommst einen neuen Befehl dafür; sein Netzwerk bleibt.",
         roleQuestion: "Was läuft auf diesem Node?",
         network: "Netzwerk",
         newNetwork: "Neues Netzwerk",
@@ -408,6 +411,16 @@ export const de = {
         proxyPortHint: "Der Port, mit dem sich Spieler verbinden: 25565 oder ein anderer von 1024 bis 65535.",
         cloudnetHint:
           "Führe das auf einer frischen Maschine mit Debian 12+ oder Ubuntu 22.04+ ohne Docker aus. Es fragt dich einmal, ob du die Minecraft-EULA akzeptierst.",
+        errors: {
+          NODE_ENROLLED: "Ein Node mit diesem Namen ist schon verbunden. Wähl einen anderen Namen.",
+          NODE_BEING_ADDED: "Ein Node mit diesem Namen wird gerade hinzugefügt. Warte kurz und versuch es dann noch einmal.",
+          NETWORK_HAS_NODE: "Dieses Netzwerk hat schon einen Node. Wähl ein anderes Netzwerk oder erstelle ein neues.",
+          NETWORK_KEY_TAKEN: "Ein Netzwerk mit diesem Schlüssel gibt es schon. Wähl einen anderen Schlüssel.",
+          WAITING_OTHER_NETWORK:
+            "Ein Node mit diesem Namen wartet in einem anderen Netzwerk auf seine Installation. Um ihn zu verschieben, entferne ihn zuerst in der Liste und füge ihn dann neu hinzu.",
+          WAITING_OTHER_ROLE:
+            "Ein Node mit diesem Namen wartet mit der anderen Rolle auf seine Installation. Um seine Rolle zu ändern, entferne ihn zuerst in der Liste und füge ihn dann neu hinzu.",
+        },
       },
       errors: {
         load: "Nodes konnten nicht geladen werden",
@@ -467,7 +480,18 @@ export const de = {
         noCommand:
           "Das Panel hat keine öffentliche https-Adresse, daher kann hier kein Befehl angezeigt werden. Führe auf dem Node das Installationsskript mit --uninstall aus.",
         noCommandCloudnet:
-          "Einen CloudNet-Node nimmst du vorerst von Hand von seiner Maschine: Ein Befehl dafür kommt mit einem späteren Release.",
+          "Einen CloudNet-Node nimmst du vorerst von Hand von seiner Maschine: Ein Befehl dafür kommt mit einem späteren Release. Bis dahin läuft CloudNet dort weiter, und die Ports, die du über das Panel geöffnet hast, bleiben in seiner Firewall (ufw) offen.",
+      },
+      residue: {
+        text: "CloudNet läuft auf der Maschine weiter, und die Ports, die du über das Panel geöffnet hast, bleiben in ihrer Firewall offen. Danach kann das Panel sie nicht mehr schließen: Das kannst nur noch du, auf der Maschine (ufw).",
+        offline: "Der Node ist offline, daher können seine Ports gerade nicht gelesen werden.",
+        loading: "Die Ports des Nodes werden gelesen…",
+        none: "Über das Panel ist kein Port geöffnet.",
+        opened: "Über das Panel geöffnet: {ports}",
+        closeFirst: "Zuerst schließen",
+        closed: "Die über das Panel geöffneten Ports sind geschlossen.",
+        closeFailed: "Port {port} wurde nicht geschlossen: {reason}",
+        loadFailed: "Die Ports des Nodes konnten nicht gelesen werden.",
       },
       role: {
         label: "Rolle",
@@ -515,7 +539,9 @@ export const de = {
           WRONG_ROLE: "Das ist kein CloudNet-Node.",
           OPEN_OUTSIDE_PANEL:
             "Dieser Port ist schon außerhalb des Panels offen: Jemand hat ihn von Hand in ufw geöffnet. Das Panel lässt ihn, wie er ist; schließ ihn in ufw, wenn du ihn hier verwalten willst.",
+          BUSY: "Portänderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
         },
+        retry: "Noch einmal versuchen",
       },
       cores: "CPU-Kerne: {count}",
       serverCount: "Server: {count}",

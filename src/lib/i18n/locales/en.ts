@@ -392,7 +392,9 @@ export const en = {
         copied: "Copied",
         waiting: "Waiting for the node to connect…",
         online: "Node {name} is online.",
-        expired: "The command ran out before the node connected. Make a new one.",
+        expired:
+          "The command ran out before the node connected. Close this, open “Add node” again with the same name, and you get a new command for it.",
+        waitingNetwork: "{name} waits for its install in this network. You get a new command for it; its network stays.",
         roleQuestion: "What runs on this node?",
         network: "Network",
         newNetwork: "New network",
@@ -404,6 +406,16 @@ export const en = {
         proxyPortHint: "The port players connect to: 25565, or another one from 1024 to 65535.",
         cloudnetHint:
           "Run this on a fresh Debian 12+ or Ubuntu 22.04+ machine without Docker. It asks you once to accept the Minecraft EULA.",
+        errors: {
+          NODE_ENROLLED: "A node of this name is enrolled already. Pick another name.",
+          NODE_BEING_ADDED: "A node of this name is being added right now. Wait a moment, then try again.",
+          NETWORK_HAS_NODE: "This network has a node already. Pick another network, or make a new one.",
+          NETWORK_KEY_TAKEN: "A network with this key exists. Pick another key.",
+          WAITING_OTHER_NETWORK:
+            "A node of this name waits for its install in another network. To move it, remove it in the list first, then add it again.",
+          WAITING_OTHER_ROLE:
+            "A node of this name waits for its install with the other role. To change its role, remove it in the list first, then add it again.",
+        },
       },
       errors: {
         load: "Could not load the nodes",
@@ -463,7 +475,18 @@ export const en = {
         noCommand:
           "The panel has no public https address, so no command can be shown here. On the node, run the install script with --uninstall.",
         noCommandCloudnet:
-          "A CloudNet node is taken off its machine by hand for now: a command for it comes with a later release.",
+          "A CloudNet node is taken off its machine by hand for now: a command for it comes with a later release. Until then, CloudNet keeps running there, and the ports opened from the panel stay open in its firewall (ufw).",
+      },
+      residue: {
+        text: "CloudNet keeps running on the machine, and the ports opened from the panel stay open in its firewall. After this, the panel cannot close them any more: only you can, on the machine (ufw).",
+        offline: "The node is offline, so its ports cannot be read now.",
+        loading: "Reading the node's ports…",
+        none: "No port is open from the panel.",
+        opened: "Opened from the panel: {ports}",
+        closeFirst: "Close them first",
+        closed: "The ports opened from the panel are closed.",
+        closeFailed: "Port {port} was not closed: {reason}",
+        loadFailed: "The node's ports could not be read.",
       },
       role: {
         label: "Role",
@@ -511,7 +534,9 @@ export const en = {
           WRONG_ROLE: "This is not a CloudNet node.",
           OPEN_OUTSIDE_PANEL:
             "This port is already open outside the panel: someone opened it in ufw by hand. The panel leaves it as it is; close it in ufw if you want to manage it here.",
+          BUSY: "Port changes for this node are still under way. Try again in a moment.",
         },
+        retry: "Try again",
       },
       cores: "CPU cores: {count}",
       serverCount: "Servers: {count}",

@@ -12,7 +12,7 @@ import {
 import { NodeModel } from "@/lib/db/models/node";
 import { ProjectLogModel } from "@/lib/db/models/project-log";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
-import { badRequest, conflict } from "@/lib/api/errors";
+import { badRequest, HttpError } from "@/lib/api/errors";
 
 export { NETWORK_KEY };
 
@@ -57,7 +57,7 @@ export async function createNetwork(name: string, key: string, ownerId: string):
   try {
     made = await NetworkModel.create({ name: kept, key, owner: ownerId });
   } catch (err) {
-    if ((err as { code?: number }).code === 11000) throw conflict("A network with this key exists");
+    if ((err as { code?: number }).code === 11000) throw new HttpError(409, "A network with this key exists", "NETWORK_KEY_TAKEN");
     throw err;
   }
   const row = { id: made._id.toString(), name: made.name, key: made.key };
@@ -75,6 +75,33 @@ async function takenNetworks(): Promise<mongoose.Types.ObjectId[]> {
   return NodeModel.distinct("network", {
     state: { $in: ["pending", "active"] },
     network: { $type: "objectId" },
+  });
+}
+
+/** A network a CloudNet node waits in for its install, with the node's name. */
+export interface WaitingNetworkRow extends NetworkRow {
+  nodeName: string;
+}
+
+/**
+ * The networks of the CloudNet nodes that wait for their install, by node
+ * name: the "Add node" dialog keeps such a node in its network when it is
+ * added again (a new command for it).
+ */
+export async function listWaitingNetworks(): Promise<WaitingNetworkRow[]> {
+  await connectDB();
+  const waiting = await NodeModel.find({ state: "pending", role: "cloudnet", network: { $type: "objectId" } })
+    .select("name network")
+    .sort({ name: 1 })
+    .lean<{ name: string; network: mongoose.Types.ObjectId }[]>();
+  if (!waiting.length) return [];
+  const docs = await NetworkModel.find({ _id: { $in: waiting.map((n) => n.network) } })
+    .select("name key")
+    .lean<{ _id: mongoose.Types.ObjectId; name: string; key: string }[]>();
+  const byId = new Map(docs.map((n) => [n._id.toString(), n]));
+  return waiting.flatMap((node) => {
+    const net = byId.get(node.network.toString());
+    return net ? [{ id: net._id.toString(), name: net.name, key: net.key, nodeName: node.name }] : [];
   });
 }
 

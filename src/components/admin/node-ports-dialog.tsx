@@ -37,6 +37,7 @@ const ERROR_CODES = new Set([
   "HOST_UNREACHABLE",
   "WRONG_ROLE",
   "OPEN_OUTSIDE_PANEL",
+  "BUSY",
 ]);
 
 /** Why a port is refused before it is sent, or null. */
@@ -56,7 +57,7 @@ interface Failure {
 }
 
 /** The text for a failed answer: its code's own, else the panel's text, else `fallback`. */
-function failureText(body: Failure, t: TFunction, fallback: string): string {
+export function portFailureText(body: Failure, t: TFunction, fallback: string): string {
   if (body.outcome === "unknown") return t("admin.nodes.ports.errors.unknown");
   if (body.code && ERROR_CODES.has(body.code)) return t(`admin.nodes.ports.errors.${body.code}`);
   return body.error || fallback;
@@ -84,23 +85,30 @@ export function NodePortsDialog({
   const [busy, setBusy] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!node) return;
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/nodes/${node.id}/ports`);
-      const body = (await res.json().catch(() => ({}))) as PortListView & Failure;
-      if (!res.ok) {
-        setError(failureText(body, t, t("admin.nodes.ports.errors.load")));
-        return;
+  /**
+   * Reads the list. After a change (`keepError`), a failure leaves the
+   * change's message as it is: that one says what may have happened.
+   */
+  const load = useCallback(
+    async (keepError = false) => {
+      if (!node) return;
+      setLoading(true);
+      try {
+        const res = await fetch(`/api/nodes/${node.id}/ports`);
+        const body = (await res.json().catch(() => ({}))) as PortListView & Failure;
+        if (!res.ok) {
+          if (!keepError) setError(portFailureText(body, t, t("admin.nodes.ports.errors.load")));
+          return;
+        }
+        setList(body);
+      } catch {
+        if (!keepError) setError(t("admin.nodes.ports.errors.load"));
+      } finally {
+        setLoading(false);
       }
-      setList(body);
-    } catch {
-      setError(t("admin.nodes.ports.errors.load"));
-    } finally {
-      setLoading(false);
-    }
-  }, [node, t]);
+    },
+    [node, t],
+  );
 
   useEffect(() => {
     if (!node) {
@@ -129,10 +137,10 @@ export function NodePortsDialog({
       });
       const body = (await res.json().catch(() => ({}))) as PortListView & Failure;
       if (!res.ok) {
-        setError(failureText(body, t, t("admin.nodes.ports.errors.change")));
+        setError(portFailureText(body, t, t("admin.nodes.ports.errors.change")));
         // What the node says now: the answer's, or asked again.
         if (body.outcome === "unknown" && body.ports) setList(body.ports);
-        else void load();
+        else void load(true);
         return;
       }
       setList(body);
@@ -145,7 +153,7 @@ export function NodePortsDialog({
       }
     } catch {
       setError(t("admin.nodes.ports.errors.change"));
-      void load();
+      void load(true);
     } finally {
       setBusy(null);
     }
@@ -258,7 +266,22 @@ export function NodePortsDialog({
         {error && (
           <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-sm text-destructive">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <span className="flex-1">{error}</span>
+            {!list && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                onClick={() => {
+                  setError(null);
+                  void load();
+                }}
+              >
+                {loading && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+                {t("admin.nodes.ports.retry")}
+              </Button>
+            )}
           </div>
         )}
 

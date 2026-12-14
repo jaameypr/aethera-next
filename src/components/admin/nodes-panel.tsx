@@ -45,6 +45,7 @@ import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
 import { EmptyHostRun } from "./empty-host-run";
 import { NodeRemoveDialog } from "./node-remove-dialog";
 import { NodePortsDialog } from "./node-ports-dialog";
+import { CloudnetResidue } from "./cloudnet-residue";
 import { RouterState } from "./router-state";
 import { useRouterView } from "./use-router-view";
 import {
@@ -130,6 +131,26 @@ export interface NetworkOption {
   key: string;
 }
 
+/** The network a CloudNet node waits in for its install, with the node's name. */
+export interface WaitingNetwork extends NetworkOption {
+  nodeName: string;
+}
+
+/** Why the panel refused to add a node, said in the user's language when it names a code. */
+const ADD_REFUSALS = new Set([
+  "NODE_ENROLLED",
+  "NODE_BEING_ADDED",
+  "NETWORK_HAS_NODE",
+  "NETWORK_KEY_TAKEN",
+  "WAITING_OTHER_NETWORK",
+  "WAITING_OTHER_ROLE",
+]);
+
+function addError(body: { error?: string; code?: string }, t: TFunction): string {
+  if (body.code && ADD_REFUSALS.has(body.code)) return t(`admin.nodes.dialog.errors.${body.code}`);
+  return body.error ?? t("admin.nodes.errors.add");
+}
+
 /** Same rule as the panel's: lower-case letters and digits in groups joined by single dashes; 2–32. */
 const NETWORK_KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** The ports the panel does not give a CloudNet proxy: CloudNet's own and WireGuard's (and all below 1024). */
@@ -186,6 +207,7 @@ function AddNodeDialog({
   setup,
   cloudnetSetup,
   networks,
+  waitingNetworks,
 }: {
   open: boolean;
   onClose: (changed: boolean) => void;
@@ -193,6 +215,8 @@ function AddNodeDialog({
   setup: SetupView;
   cloudnetSetup: CloudnetSetupView;
   networks: NetworkOption[];
+  /** A CloudNet node added again by its name keeps the network it waits in. */
+  waitingNetworks: WaitingNetwork[];
 }) {
   const { t, locale } = useLocale();
   const startRole = setup.ready || !cloudnetSetup.ready ? "servers" : "cloudnet";
@@ -249,9 +273,12 @@ function AddNodeDialog({
     };
   }, [added, status, pollMs]);
 
-  const cloudnet = role === "cloudnet";
-  const networkValid =
-    networkMode === "existing"
+  // A CloudNet node that waits for its install, added again: a new command, in its network.
+  const waiting = waitingNetworks.find((w) => w.nodeName === name) ?? null;
+  const cloudnet = role === "cloudnet" || waiting !== null;
+  const networkValid = waiting
+    ? true
+    : networkMode === "existing"
       ? networks.some((n) => n.id === networkId)
       : networkName.trim().length >= 1 &&
         networkName.trim().length <= 40 &&
@@ -268,8 +295,11 @@ function AddNodeDialog({
       ? {
           name,
           role: "cloudnet",
-          network:
-            networkMode === "existing" ? { id: networkId } : { name: networkName.trim(), key: networkKey },
+          network: waiting
+            ? { id: waiting.id }
+            : networkMode === "existing"
+              ? { id: networkId }
+              : { name: networkName.trim(), key: networkKey },
           proxyPort: Number(proxyPort.trim()),
         }
       : { name };
@@ -279,9 +309,9 @@ function AddNodeDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const body = (await res.json().catch(() => ({}))) as Partial<Added> & { error?: string };
+      const body = (await res.json().catch(() => ({}))) as Partial<Added> & { error?: string; code?: string };
       if (!res.ok) {
-        setError(body.error ?? t("admin.nodes.errors.add"));
+        setError(addError(body, t));
         return;
       }
       setAdded(body as Added);
@@ -336,7 +366,8 @@ function AddNodeDialog({
               <legend className="mb-2 text-sm font-medium leading-none">{t("admin.nodes.dialog.roleQuestion")}</legend>
               <div className="grid grid-cols-2 gap-1 rounded-lg border border-input bg-control p-1">
                 {(["servers", "cloudnet"] as const).map((r) => {
-                  const ready = r === "cloudnet" ? cloudnetSetup.ready : setup.ready;
+                  // A waiting CloudNet node is added again as one.
+                  const ready = r === "cloudnet" ? cloudnetSetup.ready : setup.ready && !waiting;
                   return (
                     <label
                       key={r}
@@ -344,7 +375,7 @@ function AddNodeDialog({
                         "cursor-pointer rounded-md px-3 py-1.5 text-center text-sm font-medium transition-colors",
                         "has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ring/25",
                         !ready && "cursor-not-allowed opacity-50",
-                        role === r
+                        (cloudnet ? "cloudnet" : "servers") === r
                           ? "bg-secondary text-foreground shadow-z1"
                           : "text-muted-foreground hover:text-foreground",
                       )}
@@ -353,7 +384,7 @@ function AddNodeDialog({
                         type="radio"
                         name="node-role"
                         className="sr-only"
-                        checked={role === r}
+                        checked={(cloudnet ? "cloudnet" : "servers") === r}
                         disabled={!ready}
                         onChange={() => setRole(r)}
                       />
@@ -370,7 +401,24 @@ function AddNodeDialog({
               <>
                 <fieldset className="space-y-2">
                   <legend className="mb-2 text-sm font-medium leading-none">{t("admin.nodes.dialog.network")}</legend>
-                  {networks.length > 0 && (
+                  {waiting && (
+                    <>
+                      <select
+                        aria-label={t("admin.nodes.dialog.network")}
+                        value={waiting.id}
+                        disabled
+                        className="h-10 rounded-md border border-input bg-card px-3 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <option value={waiting.id}>
+                          {waiting.name} ({waiting.key})
+                        </option>
+                      </select>
+                      <p className="text-xs text-muted-foreground">
+                        {t("admin.nodes.dialog.waitingNetwork", { name: waiting.nodeName })}
+                      </p>
+                    </>
+                  )}
+                  {!waiting && networks.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="flex items-center gap-2 text-sm">
                         <input
@@ -404,7 +452,7 @@ function AddNodeDialog({
                       </label>
                     </div>
                   )}
-                  {networkMode === "new" && (
+                  {!waiting && networkMode === "new" && (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <div className="space-y-1.5">
                         <Label htmlFor="node-network-name">{t("admin.nodes.dialog.networkName")}</Label>
@@ -529,6 +577,7 @@ export function NodesPanel({
   setup,
   cloudnetSetup = NO_CLOUDNET,
   initialNetworks = [],
+  initialWaitingNetworks = [],
   projects = [],
   pollMs = 2_000,
   updateCommand: initialUpdateCommand = null,
@@ -540,6 +589,8 @@ export function NodesPanel({
   cloudnetSetup?: CloudnetSetupView;
   /** The networks a new CloudNet node may join. */
   initialNetworks?: NetworkOption[];
+  /** The networks CloudNet nodes wait in for their install, by node name. */
+  initialWaitingNetworks?: WaitingNetwork[];
   /** The projects a node can be limited to. */
   projects?: ProjectOption[];
   /** How often the add dialog asks whether the node came online. */
@@ -558,6 +609,7 @@ export function NodesPanel({
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [removing, setRemoving] = useState<NodeView | null>(null);
   const [networks, setNetworks] = useState(initialNetworks);
+  const [waitingNetworks, setWaitingNetworks] = useState(initialWaitingNetworks);
   const [portsOf, setPortsOf] = useState<NodeView | null>(null);
   const [restarting, setRestarting] = useState<NodeView | null>(null);
   const [restartBusy, setRestartBusy] = useState(false);
@@ -584,11 +636,13 @@ export function NodesPanel({
           nodes: NodeView[];
           updateCommand?: string | null;
           networks?: NetworkOption[];
+          waitingNetworks?: WaitingNetwork[];
         };
         if (!mounted.current) return;
         setLocal(body.local);
         setNodes(body.nodes);
         if (body.networks) setNetworks(body.networks);
+        if (body.waitingNetworks) setWaitingNetworks(body.waitingNetworks);
         if (body.updateCommand !== undefined) setUpdateCommand(body.updateCommand);
       } catch {
         if (!quiet) toast.error(t("admin.nodes.errors.load"));
@@ -980,6 +1034,7 @@ export function NodesPanel({
         setup={setup}
         cloudnetSetup={cloudnetSetup}
         networks={networks}
+        waitingNetworks={waitingNetworks}
         onClose={(changed) => {
           setAdding(false);
           if (changed) void load(true);
@@ -1005,7 +1060,11 @@ export function NodesPanel({
               {t("admin.nodes.revokeServers", { count: String(revoking?.serverCount ?? 0) })}
             </p>
           )}
-          <p className="text-sm text-muted-foreground">{t("admin.nodes.revokeMoves")}</p>
+          {revoking && isCloudnet(revoking) ? (
+            <CloudnetResidue node={revoking} />
+          ) : (
+            <p className="text-sm text-muted-foreground">{t("admin.nodes.revokeMoves")}</p>
+          )}
           {armed && (
             <div className="flex animate-shake items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-sm text-destructive">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

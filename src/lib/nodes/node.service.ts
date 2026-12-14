@@ -77,33 +77,47 @@ export function isNodeName(name: unknown): name is string {
 
 export { roleFilter, roleOf };
 
-const NETWORK_HAS_NODE = "This network has a node; more come with clusters";
+/**
+ * Why a node cannot be added, as a code the "Add node" dialog says in the
+ * user's language (the English text is for the API).
+ */
+const ADD_REFUSED = {
+  NODE_ENROLLED: "A node of this name is enrolled already",
+  NODE_BEING_ADDED: "A node of this name is being added already",
+  NETWORK_HAS_NODE: "This network has a node; more come with clusters",
+  WAITING_OTHER_NETWORK: "A node of this name waits for its install in another network: remove it first",
+} as const;
 
-/** The id of the network a CloudNet node goes into: one the panel has, checked free, or made now. */
+function addRefused(code: keyof typeof ADD_REFUSED): HttpError {
+  return new HttpError(409, ADD_REFUSED[code], code);
+}
+
+/**
+ * The network a CloudNet node goes into: one the panel has, checked free,
+ * or made now (`made`: then a failed add takes it away again).
+ */
 async function networkFor(
   network: CloudnetKind["network"],
   actorId: string,
   waiting: { _id: mongoose.Types.ObjectId; network?: mongoose.Types.ObjectId } | null,
-): Promise<mongoose.Types.ObjectId> {
+): Promise<{ id: mongoose.Types.ObjectId; made: boolean }> {
   if ("id" in network) {
     if (!mongoose.Types.ObjectId.isValid(network.id)) throw badRequest("Not a network");
     const found = await NetworkModel.findById(network.id).select("_id").lean();
     if (!found) throw notFound("Network not found");
-    if (waiting && waiting.network?.toString() !== found._id.toString()) {
-      throw conflict("A node of this name waits for its install in another network: remove it first");
-    }
+    if (waiting && waiting.network?.toString() !== found._id.toString()) throw addRefused("WAITING_OTHER_NETWORK");
     const other = await NodeModel.exists({
       network: found._id,
       state: { $in: ["pending", "active"] },
       ...(waiting ? { _id: { $ne: waiting._id } } : {}),
     });
-    if (other) throw conflict(NETWORK_HAS_NODE);
-    return found._id;
+    if (other) throw addRefused("NETWORK_HAS_NODE");
+    return { id: found._id, made: false };
   }
   // A new network: a waiting node is in one already.
-  if (waiting) throw conflict("A node of this name waits for its install in another network: remove it first");
+  if (waiting) throw addRefused("WAITING_OTHER_NETWORK");
   const made = await createNetwork(network.name, network.key, actorId);
-  return new mongoose.Types.ObjectId(made.id);
+  return { id: new mongoose.Types.ObjectId(made.id), made: true };
 }
 
 /** Checks what a CloudNet node is added as, before anything is made. */
@@ -150,19 +164,30 @@ export async function addNode(
   await getPanelIdentity();
 
   let node = await NodeModel.findOne({ name, state: { $in: ["pending", "active"] } });
-  if (node?.state === "active") throw conflict("A node of this name is enrolled already");
+  if (node?.state === "active") throw addRefused("NODE_ENROLLED");
   if (node && roleOf(node) !== role) {
-    throw conflict(`A node of this name waits for its install as a ${roleOf(node)} node: remove it first`);
+    throw new HttpError(
+      409,
+      `A node of this name waits for its install as a ${roleOf(node)} node: remove it first`,
+      "WAITING_OTHER_ROLE",
+    );
   }
-  const network = kind ? await networkFor(kind.network, actorId, node) : null;
+  const chosen = kind ? await networkFor(kind.network, actorId, node) : null;
+  const network = chosen?.id ?? null;
   if (!node) {
     try {
       node = await NodeModel.create({ name, createdBy: actorId, ...(network ? { role, network } : {}) });
     } catch (err) {
+      // A network made for this node goes again with it (its NETWORK_CREATED entry stays: the log is only added to).
+      if (chosen?.made) {
+        await NetworkModel.deleteOne({ _id: chosen.id }).catch((cleanup: unknown) =>
+          console.warn(`[nodes] The network made for node ${name} could not be taken away again:`, cleanup),
+        );
+      }
       if ((err as { code?: number }).code === 11000) {
         const index = (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {};
-        if ("network" in index) throw conflict(NETWORK_HAS_NODE);
-        throw conflict("A node of this name is being added already");
+        if ("network" in index) throw addRefused("NETWORK_HAS_NODE");
+        throw addRefused("NODE_BEING_ADDED");
       }
       throw err;
     }

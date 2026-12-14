@@ -159,4 +159,54 @@ describe("the ports dialog", () => {
     await waitFor(() => expect(asked).toBe(2));
     await waitFor(() => expect(screen.getByText("No port opened from the panel yet.")).toBeTruthy());
   });
+
+  it("keeps saying the outcome is not known when the node cannot be asked again either (B-M-3)", async () => {
+    let asked = 0;
+    routes[`DELETE ${URL_PORTS}`] = () => ({
+      status: 502,
+      body: { error: "x", code: "HELPER_UNREACHABLE", outcome: "unknown", ports: null },
+    });
+    routes[`GET ${URL_PORTS}`] = () => {
+      asked++;
+      return asked === 1
+        ? { status: 200, body: { opened: [{ port: 25570, proto: "udp" }], fixed: FIXED } }
+        : { status: 503, body: { error: "The node cannot be reached", code: "HOST_UNREACHABLE" } };
+    };
+    render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close 25570/udp" }));
+    await waitFor(() => expect(asked).toBe(2));
+    await waitFor(() => expect(screen.getByText(/It is not known whether the change was made/)).toBeTruthy());
+    expect(screen.queryByText("The node cannot be reached right now.")).toBeNull();
+  });
+
+  it("offers to try again when the list could not be read", async () => {
+    let asked = 0;
+    routes[`GET ${URL_PORTS}`] = () => {
+      asked++;
+      return asked === 1
+        ? { status: 503, body: { error: "The node cannot be reached", code: "HOST_UNREACHABLE" } }
+        : { status: 200, body: { opened: [{ port: 25570, proto: "udp" }], fixed: FIXED } };
+    };
+    render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByText("The node cannot be reached right now.")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByText("25570/udp")).toBeTruthy());
+    expect(asked).toBe(2);
+    expect(screen.queryByText("The node cannot be reached right now.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("says when port changes for the node are still under way (S-M3)", async () => {
+    routes[`POST ${URL_PORTS}`] = () => ({
+      status: 409,
+      body: { error: "Port changes for this node are still under way", code: "BUSY" },
+    });
+    render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    await screen.findByRole("list");
+    fireEvent.change(screen.getByLabelText("Port"), { target: { value: "25580" } });
+    fireEvent.click(screen.getByRole("button", { name: /Open port/ }));
+    await waitFor(() =>
+      expect(screen.getByText("Port changes for this node are still under way. Try again in a moment.")).toBeTruthy(),
+    );
+  });
 });

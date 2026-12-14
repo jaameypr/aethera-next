@@ -365,6 +365,16 @@ describe("adding a CloudNet node", () => {
     const list = await (await GET(req("/api/nodes", "GET", headers), ctx())).json();
     expect(list.cloudnetSetup).toEqual({ ready: true });
     expect(list.networks).toEqual([free]);
+    // The network the waiting node holds, by its name: added again, it keeps it.
+    const main = await mongoose.connection.collection("networks").findOne({ key: "main" });
+    expect(list.waitingNetworks).toEqual([{ id: main!._id.toString(), name: "Main", key: "main", nodeName: "lobby-1" }]);
+    // Added again by its name and that network: a new command for the same node.
+    const again = await POST(req("/api/nodes", "POST", headers, body({ network: { id: main!._id.toString() } })), ctx());
+    expect(again.status).toBe(201);
+    expect(await NodeModel.countDocuments({ name: "lobby-1" })).toBe(1);
+    // An enrolled node waits no more.
+    await NodeModel.updateOne({ name: "lobby-1" }, { $set: { state: "active" } });
+    expect((await (await GET(req("/api/nodes", "GET", headers), ctx())).json()).waitingNetworks).toEqual([]);
   });
 });
 
