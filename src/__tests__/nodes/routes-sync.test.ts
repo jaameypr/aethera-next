@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { fakeHost } from "./harness/fake-host";
+import { guardHost } from "@/host/guard";
 
 // The routes of each host (hostname routing): the wish per host, what is sent
 // and when, and the rebuild when a node connects. Each host is a fake host.
@@ -132,6 +133,31 @@ describe("the wish of a host", () => {
     expect(wish.routes.map((r) => r.name)).toEqual(["alpha", "bravo"]);
     expect(wish.routes[0].server).toMatchObject({ projectKey: "proj", identifier: "alpha" });
     expect((await sync.wishFor(b)).routes.map((r) => r.name)).toEqual(["delta"]);
+  });
+
+  it("leaves out a server the router cannot reach by its container's name, says so, and the rest passes the runner's guard (#92)", async () => {
+    const a = await makeNode({ playersDomain: "node1.mc.test" });
+    await makeServer(a, "alpha", "alpha");
+    // Made through the API before the check, or by hand: a project key of 70 characters, a capital, a container name over 63.
+    const long = await makeServer(a, "bravo", "bravo");
+    await ServerModel.updateOne({ _id: long._id }, { $set: { projectKey: "k".repeat(70) } });
+    const capital = await makeServer(a, "charlie", "charlie");
+    await ServerModel.collection.updateOne({ _id: capital._id }, { $set: { projectKey: "Proj" } });
+    const tooLong = await makeServer(a, "delta", "delta");
+    await ServerModel.updateOne({ _id: tooLong._id }, { $set: { projectKey: "k".repeat(40), identifier: "i".repeat(20) } });
+    await makeServer(a, "echo", "echo");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const wish = await sync.wishFor(a);
+    expect(wish.routes.map((r) => r.name)).toEqual(["alpha", "echo"]);
+    for (const left of [long, capital, tooLong]) {
+      expect(errors.mock.calls.some((call) => String(call[0]).includes(left._id.toString()))).toBe(true);
+    }
+
+    // The whole wish goes through the guard of a node's runner: no route of the host is held back.
+    const inner = fakeHost("guarded");
+    await guardHost(inner.host).routing.apply(wish);
+    expect(inner.routing.applied).toEqual([wish]);
   });
 
   it("is the off-wish for a host without a domain, and takes the panel's domain for the local host", async () => {

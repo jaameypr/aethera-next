@@ -1,11 +1,13 @@
-import { lstat, readFile, rm } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { HostError, isHostError } from "../errors";
 import { isServerContainer } from "../guard";
 import type { LocalHostDeps } from "../local/deps";
+import { removeInside } from "../local/contained-file";
 import { writeWhole } from "../local/write-whole";
 import { assertServerRef } from "../paths";
-import { ROUTE_PROXY_LABEL, ROUTER_NAME, ROUTER_NET, parseRoutingSubnet, type RoutingRange } from "../rules/routing";
+import { ORDER_MAX_CHARS } from "../protocol/messages";
+import { ROUTE_PROXY_LABEL, ROUTER_NAME, ROUTER_NET, ROUTES_MAX, parseRoutingSubnet, type RoutingRange } from "../rules/routing";
 import type { HostRouting, ProxyKind, RoutingState, RoutingWish, ServerRef } from "../types";
 import { createRoutingDocker, type RoutingDocker } from "./docker";
 import {
@@ -28,7 +30,17 @@ import {
   type RouterRun,
   type RouterSetup,
 } from "./router";
-import { buildRoutes, checkRoutesFile, hasRoutesFile, NO_ROUTES, routerDir, writeRoutesFile } from "./routes-file";
+import {
+  buildRoutes,
+  checkRoutesFile,
+  hasRoutesFile,
+  keepRouterFolder,
+  NO_ROUTES,
+  openPlain,
+  readUpTo,
+  routerDir,
+  writeRoutesFile,
+} from "./routes-file";
 
 /**
  * Hostname routing on the machine this program runs on: the router, the
@@ -36,8 +48,14 @@ import { buildRoutes, checkRoutesFile, hasRoutesFile, NO_ROUTES, routerDir, writ
  * routing goes on after a reboot without the panel.
  */
 export interface LocalRouting extends HostRouting {
-  /** Loads the kept wish; with a domain, makes the router if it is missing (never recreates it) and refreshes the file. Then follows Docker's events. */
+  /**
+   * Loads the kept wish; with a domain, follows Docker's events, makes the
+   * router if it is missing (never recreates it) and refreshes the file. A
+   * host without a domain opens no event stream: apply opens one when a
+   * domain is set, and closes it when the domain goes.
+   */
   start(): Promise<void>;
+  /** Stops following Docker's events in this process. */
   stop(): void;
   /** The domain of the kept wish. */
   domain(): Promise<string | null>;
@@ -58,8 +76,12 @@ export interface LocalRouting extends HostRouting {
 }
 
 export const ROUTING_OFF_TEXT = "Routing is off on this host";
+/** The guard's word for it too: a node's runner refuses such a wish before it comes here. */
+export const NAME_TWICE_TEXT = "A route name twice";
 
 const WISH_FILE = "wish.json";
+/** An order is base64 of its JSON: no wish one carries is larger, nor one of the panel's own machine. */
+const WISH_FILE_MAX_BYTES = ORDER_MAX_CHARS;
 const REFRESH_GAP_MS = 1000;
 const PROXY_KINDS: readonly string[] = ["paper", "fabric", "neoforge"];
 const UNSAFE = "routing writes nothing through it and starts no router";
@@ -75,17 +97,34 @@ interface Memory {
   detail: string | null;
   /** The router's last start failed because 25565 is taken. */
   waitingPort: boolean;
+  /**
+   * A running router may not have read the routes file as it is: after a
+   * write until the router was told (a failure in between leaves it owed),
+   * and at the start of a process, which cannot know what the one before it
+   * got done.
+   */
+  unread: boolean;
+}
+
+/** Docker's events, followed once per process while routing has a domain. */
+interface Following {
+  stop: () => void;
+  /** The one refresh to come; at most one a second. */
+  timer: ReturnType<typeof setTimeout> | null;
+  lastRefresh: number;
 }
 
 /**
- * One routing lock per process, and one memory per data folder. Next.js can
- * bundle the host code into several server chunks, each building a host of
- * its own: on globalThis they still share both, so no two of them write the
- * file or make a network at the same time, and none follows an older wish.
+ * One routing lock per process, one memory per data folder, and one stream
+ * of Docker's events. Next.js can bundle the host code into several server
+ * chunks, each building a host of its own: on globalThis they still share
+ * them, so no two of them write the file or make a network at the same time,
+ * none follows an older wish, and no event is followed twice.
  */
 const shared = globalThis as typeof globalThis & {
   __aetheraRoutingLock?: Promise<void>;
   __aetheraRoutingMemory?: Map<string, Memory>;
+  __aetheraRoutingEvents?: Following | null;
 };
 
 function locked<T>(work: () => Promise<T>): Promise<T> {
@@ -101,7 +140,7 @@ function memoryOf(dataDir: string): Memory {
   const memories = (shared.__aetheraRoutingMemory ??= new Map());
   let memory = memories.get(dataDir);
   if (!memory) {
-    memory = { loaded: false, wish: null, routes: [], detail: null, waitingPort: false };
+    memory = { loaded: false, wish: null, routes: [], detail: null, waitingPort: false, unread: true };
     memories.set(dataDir, memory);
   }
   return memory;
@@ -152,14 +191,29 @@ function isWish(value: unknown): value is RoutingWish {
   });
 }
 
-/** The kept wish on disk; null when there is none, it does not parse, or it is not a plain file in a plain folder. */
+/**
+ * The kept wish on disk; null when there is none, it does not parse, it is not
+ * a plain file in a plain folder, it is not the host user's own file of one
+ * name (as the routes file), or it holds more routes than a wish can.
+ */
 async function readKeptWish(dataDir: string): Promise<RoutingWish | null> {
   const root = routerDir(dataDir);
   const file = path.join(root, WISH_FILE);
   if ((await kindOf(root)) !== "folder" || (await kindOf(file)) !== "file") return null;
   try {
-    const wish: unknown = JSON.parse(await readFile(file, "utf-8"));
-    return isWish(wish) ? wish : null;
+    // On a handle that follows no link and waits on no pipe (one put there since the look), and no more than a wish can be.
+    const { handle, info } = await openPlain(file, "file");
+    let bytes: Buffer | null;
+    try {
+      // Another user's file, or one with another name too (a hard link), is not what this host kept.
+      if (process.platform !== "win32" && (info.uid !== process.getuid!() || info.nlink !== 1)) return null;
+      bytes = await readUpTo(handle, WISH_FILE_MAX_BYTES);
+    } finally {
+      await handle.close();
+    }
+    if (bytes === null) return null;
+    const wish: unknown = JSON.parse(bytes.toString("utf-8"));
+    return isWish(wish) && wish.routes.length <= ROUTES_MAX ? wish : null;
   } catch {
     return null;
   }
@@ -189,6 +243,15 @@ function offState(memory: Memory, networks: number): RoutingState {
   return { router: "off", current: true, startedAt: null, detail: memory.detail, routes: [], networks };
 }
 
+/** Refuses (REFUSED) a wish that names a route twice: the later one would take the earlier one's hostname. */
+function assertNamesOnce(wish: RoutingWish): void {
+  const names = new Set<string>();
+  for (const route of wish.routes) {
+    if (names.has(route.name)) throw new HostError("REFUSED", NAME_TWICE_TEXT);
+    names.add(route.name);
+  }
+}
+
 export function createLocalRouting(
   deps: LocalHostDeps,
   options: { hostId: string; docker?: RoutingDocker },
@@ -214,11 +277,15 @@ export function createLocalRouting(
   /** Router, networks and routes/ gone; the kept wish stays. */
   async function turnOff(docker: RoutingDocker, dataDir: string, problem: string | null): Promise<RoutingState> {
     const memory = memoryOf(dataDir);
-    await removeRouter(docker);
+    await removeRouter(docker, { dataDir, hostId: options.hostId });
     await cleanUpProjectNetworks(docker);
     const own = (await docker.listNetworks()).find((network) => network.name === ROUTER_NET);
     if (own?.labels["aethera.type"] === "router-net") await docker.removeNetwork(ROUTER_NET);
-    if (problem === null) await rm(path.join(routerDir(dataDir), "routes"), { recursive: true, force: true });
+    if (problem === null) {
+      // The folder the host's own first; then routes/ goes through handles, and nothing behind a link inside it.
+      await keepRouterFolder(dataDir);
+      await removeInside(routerDir(dataDir), ["routes"]);
+    }
     memory.routes = [];
     memory.detail = problem;
     memory.waitingPort = false;
@@ -258,14 +325,18 @@ export function createLocalRouting(
       }
       if (failed === null) memory.routes = routes;
     }
+    if (changed) memory.unread = true;
     memory.detail = failed;
 
-    // A router that starts now reads the file then; one that ran before is told to read it again.
-    const ranBefore = (await docker.inspectContainer(ROUTER_NAME))?.running === true;
+    // A router that starts now (made, replaced or started) reads the file then; the one that ran before is told to read it again.
+    const before = await docker.inspectContainer(ROUTER_NAME);
     const run = await ensureRouter(docker, setup);
     memory.waitingPort = run.router === "waiting-port";
-    for (const network of await projectNetworks(docker)) await attachRouter(docker, network.name, network.router);
-    if (changed && ranBefore) await reloadRouter(docker);
+    for (const network of await projectNetworks(docker)) {
+      await attachRouter(docker, setup, network.name, network.router);
+    }
+    if (memory.unread && before?.running) await reloadRouter(docker, setup, before.id);
+    memory.unread = false;
     await cleanUpProjectNetworks(docker);
     return stateOf(memory, run, await countNetworks(docker));
   }
@@ -281,26 +352,51 @@ export function createLocalRouting(
     });
   }
 
-  let unsubscribe: (() => void) | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastRefresh = 0;
-
-  /** A server's container came or went: one refresh, at most once a second. */
-  function onEvent(e: { labels: Record<string, string> }): void {
-    if (e.labels["aethera.type"] !== "minecraft" || timer) return;
-    timer = setTimeout(
+  /** One refresh soon, at most once a second. */
+  function refreshSoon(following: Following): void {
+    if (following.timer) return;
+    following.timer = setTimeout(
       () => {
-        timer = null;
-        lastRefresh = Date.now();
-        refresh().catch((err) => console.error("[routing] Refresh after a container event failed:", err));
+        following.timer = null;
+        following.lastRefresh = Date.now();
+        refresh().catch((err) => console.error("[routing] Refresh after Docker's events failed:", err));
       },
-      Math.max(0, lastRefresh + REFRESH_GAP_MS - Date.now()),
+      Math.max(0, following.lastRefresh + REFRESH_GAP_MS - Date.now()),
     );
+  }
+
+  /**
+   * Follows Docker's events, unless this process does already: a server's
+   * container that came or went, and each time the stream is open (the first
+   * time, and again after a Docker restart, as what came meanwhile gave no
+   * event), bring one refresh.
+   */
+  function listen(docker: RoutingDocker): void {
+    if (shared.__aetheraRoutingEvents) return;
+    const following: Following = { stop: () => {}, timer: null, lastRefresh: 0 };
+    shared.__aetheraRoutingEvents = following;
+    following.stop = docker.events(
+      (e) => {
+        if (e.labels["aethera.type"] === "minecraft") refreshSoon(following);
+      },
+      () => refreshSoon(following),
+    );
+  }
+
+  function unlisten(): void {
+    const following = shared.__aetheraRoutingEvents;
+    if (!following) return;
+    shared.__aetheraRoutingEvents = null;
+    following.stop();
+    if (following.timer) clearTimeout(following.timer);
+    following.timer = null;
   }
 
   return {
     apply(wish) {
       return locked(async () => {
+        // A name twice: refused before Docker is asked.
+        assertNamesOnce(wish);
         const dataDir = deps.storage.getDataDir();
         const docker = await routingDocker();
         // Refused before anything changes: the kept wish stays the one before.
@@ -311,11 +407,16 @@ export function createLocalRouting(
         }
         const problem = await folderProblem(dataDir);
         if (problem === null) {
+          // .aethera-router the host's own before anything is written in it.
+          await keepRouterFolder(dataDir);
           await writeWhole(routerDir(dataDir), WISH_FILE, JSON.stringify(wish), { dir: 0o755, file: 0o600 });
         }
         const memory = memoryOf(dataDir);
         memory.wish = wish;
         memory.loaded = true;
+        // Docker's events while there is a domain, and only then.
+        if (wish.domain !== null) listen(docker);
+        else unlisten();
         return follow(docker, dataDir, wish, problem);
       });
     },
@@ -345,14 +446,16 @@ export function createLocalRouting(
         const networks = await projectNetworks(docker);
         const run = await recreateRouter(docker, setup, networks);
         memory.waitingPort = run.router === "waiting-port";
+        // The new router reads the file when it starts.
+        memory.unread = false;
         return stateOf(memory, run, networks.length);
       });
     },
 
     async start() {
       try {
-        const docker = await routingDocker();
-        unsubscribe ??= docker.events(onEvent);
+        // A host without a domain asks nothing of Docker here, and follows no events.
+        if ((await keptWish(deps.storage.getDataDir()))?.domain) listen(await routingDocker());
         await refresh();
       } catch (err) {
         // The panel applies its wish when it reaches this host and says what failed then.
@@ -361,10 +464,7 @@ export function createLocalRouting(
     },
 
     stop() {
-      unsubscribe?.();
-      unsubscribe = null;
-      if (timer) clearTimeout(timer);
-      timer = null;
+      unlisten();
     },
 
     async domain() {
@@ -380,7 +480,7 @@ export function createLocalRouting(
         const range = routingRange();
         const docker = await routingDocker();
         const network = await ensureProjectNetwork(docker, server.projectKey, range);
-        await attachRouter(docker, network.name, network.router);
+        await attachRouter(docker, { dataDir: deps.storage.getDataDir(), hostId: options.hostId }, network.name, network.router);
         const serverDir = deps.storage.getServerDataPath(server.projectKey, server.identifier);
         if (setup.proxyOff) await turnProxyOff(serverDir, setup.proxyOff);
         if (setup.proxy !== "none") await writeProxySetup(serverDir, setup.proxy, network.router);

@@ -18,6 +18,7 @@ import {
 } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
 import type { ContainerSpec, Host, RoutingState, RoutingWish, ServerRef } from "@/host/types";
+import { ROUTER_IMAGE } from "@/host/routing/router";
 
 // Hostname routing on a node, for real (#78): the stand-in VM
 // nodes-test-node1 with the runner built from this checkout, installed with
@@ -276,9 +277,13 @@ describe.skipIf(!ENABLED)("hostname routing on node1: two projects' servers thro
       { name: "alpha", server: alpha },
       { name: "bravo", server: bravo },
     ];
-    // The router first (node1 pulls it from Docker Hub), with no server yet.
+    // The router first, with no server yet. Its image is not on node1 (an earlier run's is
+    // removed): node1 pulls it from Docker Hub, through the orchestrator's pull as every image (#92).
+    exec(NODE1.name, "docker images -q itzg/mc-router | sort -u | xargs -r docker rmi -f >/dev/null 2>&1; true");
+    expect(inNode1("docker images -q itzg/mc-router")).toBe("");
     const empty = await apply();
     expect(empty).toMatchObject({ router: "running", current: true, networks: 0 });
+    expect(router().Config.Image).toBe(ROUTER_IMAGE);
     expect(empty.routes).toEqual([
       { name: "alpha", live: false, reason: "no-container" },
       { name: "bravo", live: false, reason: "no-container" },

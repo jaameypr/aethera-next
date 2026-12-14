@@ -1,4 +1,5 @@
-import { mkdir, open, rename } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -22,10 +23,21 @@ export async function syncFolder(dir: string): Promise<void> {
   }
 }
 
+/** A file that is not there yet (O_EXCL: never one that stands there, a link included), and no link followed. */
+const NEW_FILE =
+  process.platform === "win32" ? "wx" : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+
 /**
  * A file of a folder, written whole or not at all and on disk before it
  * replaces the file before it: after a power loss the file holds one or the
  * other, never a name without its data. Private by default (0700 / 0600).
+ * The file has exactly its mode, whatever the umask; a folder made here gets
+ * what the umask leaves of its mode.
+ *
+ * The temporary file is always a new one this call made: whatever stands at
+ * its name (one a failed write left, a link, a hard link, a pipe) is removed,
+ * never opened, so no other file's bytes or mode are ever touched; one put
+ * there again in between makes the write fail. It is removed on any failure.
  */
 export async function writeWhole(
   dir: string,
@@ -35,14 +47,27 @@ export async function writeWhole(
 ): Promise<void> {
   await mkdir(dir, { recursive: true, mode: modes.dir ?? 0o700 });
   const tmp = path.join(dir, `${name}.${process.pid}.tmp`);
-  const file = await open(tmp, "w", modes.file ?? 0o600);
+  const mode = modes.file ?? 0o600;
+  // unlink takes away the entry itself, never what a link points to.
+  await unlink(tmp).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "ENOENT") throw err;
+  });
+  const file = await open(tmp, NEW_FILE, mode);
   try {
-    await file.writeFile(text);
-    await file.sync();
-  } finally {
-    await file.close();
+    try {
+      // open's mode is cut by the umask: set on the handle, before the rename.
+      await file.chmod(mode);
+      await file.writeFile(text);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await replace(tmp, path.join(dir, name));
+  } catch (err) {
+    // No half-written file stays behind, where a reader of the folder (the router) would see it.
+    await unlink(tmp).catch(() => {});
+    throw err;
   }
-  await replace(tmp, path.join(dir, name));
   await syncFolder(dir);
 }
 
