@@ -172,14 +172,50 @@ describe("PROXY setup files a tenant made large or broken", () => {
     expect(await read(kind)).toContain(ROUTER);
   });
 
-  it.each([8_000, CAP])("looks through %i blank lines of a NeoForge file in well under a second", async (lines) => {
-    const blank = "\n".repeat(lines);
-    await seed("neoforge", blank);
-    const started = performance.now();
-    await turnProxyOff(server, "neoforge");
-    // Line by line it takes a few ms; the old regex took over 500 ms at the cap.
-    expect(performance.now() - started).toBeLessThan(300);
-    expect(await read("neoforge")).toBe(blank);
+  const SCALE = 16;
+  const ROUNDS = 7;
+  /**
+   * The most a step may grow from a sixteenth of the cap to the cap: 2.5 times
+   * what linear work gives. Measured on one machine, the edits as they are grew
+   * 15 to 21 times (without the file's reading and writing), yaml's check of
+   * each key against every earlier one 78 to 82 times; the NeoForge file's look
+   * 1.3 times line by line, its old regex 88 times.
+   */
+  const LINEAR = 2.5 * SCALE;
+
+  /**
+   * How long `step` takes on files made at the cap, at a sixteenth of it, and
+   * at 1/256 of it (`tiny`: little more than opening, reading and writing a
+   * file). Each is the best of a few runs, taken in turns in the same run, so
+   * that a loaded machine slows them alike: their ratios hold where the time
+   * itself does not. Each run writes its file first, outside the time taken.
+   */
+  async function growth(
+    kind: ProxyKind,
+    step: () => Promise<unknown>,
+    make: (bytes: number) => string,
+  ): Promise<{ tiny: number; small: number; big: number }> {
+    const texts = { tiny: make(CAP / (SCALE * SCALE)), small: make(CAP / SCALE), big: make(CAP) };
+    const best = { tiny: Infinity, small: Infinity, big: Infinity };
+    for (let round = 0; round < ROUNDS; round++) {
+      for (const size of ["tiny", "small", "big"] as const) {
+        await seed(kind, texts[size]);
+        const started = performance.now();
+        await step();
+        best[size] = Math.min(best[size], performance.now() - started);
+      }
+    }
+    return best;
+  }
+
+  it("looks through a NeoForge file of blank lines in time that grows linearly with its size", { timeout: 60_000 }, async () => {
+    const blank = (bytes: number) => "\n".repeat(bytes);
+    const { small, big } = await growth("neoforge", () => turnProxyOff(server, "neoforge"), blank);
+    // Line by line its time is mostly the file's reading and writing, at both
+    // sizes, so the plain ratio is taken (net of that, it is noise). The old
+    // regex, whose \s* ran across lines, took over 500 ms at the cap.
+    expect(big / small).toBeLessThan(LINEAR);
+    expect(await read("neoforge")).toBe(blank(CAP));
   });
 
   /** A file of head, then as many items as fit, then tail: at most `cap` bytes (ASCII). */
@@ -194,19 +230,22 @@ describe("PROXY setup files a tenant made large or broken", () => {
   }
 
   it.each([
-    ["proxies: {k0, k1, …}", upTo(CAP, "proxies: {", (i) => `k${i}, `, "x}\n")],
-    ["k0:\\nk1:\\n…", upTo(CAP, "", (i) => `k${i}:\n`, "")],
-    ["{a, a, a, …}", upTo(CAP, "{", () => "a, ", "a}\n")],
-  ])("edits a hostile paper-global.yml of short keys right at the cap (%s) well under 0.3 s", async (_shape, text) => {
-    expect(Buffer.byteLength(text)).toBeGreaterThan(CAP - 16);
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(CAP);
-    for (const step of [() => writeProxySetup(server, "paper", ROUTER), () => turnProxyOff(server, "paper")]) {
-      await seed("paper", text);
-      const started = performance.now();
-      await step();
-      expect(performance.now() - started).toBeLessThan(300);
-    }
-  });
+    ["proxies: {k0, k1, …}", (cap: number) => upTo(cap, "proxies: {", (i) => `k${i}, `, "x}\n")],
+    ["k0:\\nk1:\\n…", (cap: number) => upTo(cap, "", (i) => `k${i}:\n`, "")],
+    ["{a, a, a, …}", (cap: number) => upTo(cap, "{", () => "a, ", "a}\n")],
+  ])(
+    "edits a hostile paper-global.yml of short keys right at the cap (%s) in time that grows linearly with its size",
+    { timeout: 60_000 },
+    async (_shape, make) => {
+      expect(Buffer.byteLength(make(CAP))).toBeGreaterThan(CAP - 16);
+      expect(Buffer.byteLength(make(CAP))).toBeLessThanOrEqual(CAP);
+      for (const step of [() => writeProxySetup(server, "paper", ROUTER), () => turnProxyOff(server, "paper")]) {
+        const { tiny, small, big } = await growth("paper", step, make);
+        // Net of the file's reading and writing (`tiny`), the same at every size.
+        expect((big - tiny) / Math.max(small - tiny, Number.EPSILON)).toBeLessThan(LINEAR);
+      }
+    },
+  );
 
   it.each([
     ["4096 [", "[".repeat(4096)],
