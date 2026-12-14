@@ -213,17 +213,28 @@ describe("router container", () => {
     const docker = new FakeRoutingDocker();
     docker.images.add(ROUTER_IMAGE);
     const env = ["ROUTES_CONFIG=/routes/routes.json"];
+    const intruder = () => {
+      docker.containers.delete("aethera-router");
+      docker.addContainer({ name: "aethera-router", id: "id-intruder", labels: {}, running: false, status: "exited", env });
+    };
     /** Right after the next look at the name, another container takes it. */
     const swapAfterLook = () => {
       docker.afterInspect = () => {
         docker.afterInspect = null;
-        docker.containers.delete("aethera-router");
-        docker.addContainer({ name: "aethera-router", id: "id-intruder", labels: {}, running: true, env });
+        intruder();
+      };
+    };
+    /** Right after the router is made, another container takes its name (#92 round 2). */
+    const swapAfterMake = () => {
+      docker.afterCreate = () => {
+        docker.afterCreate = null;
+        intruder();
       };
     };
     const intruderUntouched = () => {
-      expect(docker.containers.get("aethera-router")).toMatchObject({ id: "id-intruder", running: true, networks: {} });
-      expect(docker.calls.filter((c) => / aethera-router( HUP)?$/.test(c) && !c.startsWith("createContainer"))).toEqual([]);
+      expect(docker.containers.get("aethera-router")).toMatchObject({ id: "id-intruder", running: false, networks: {} });
+      // Nothing reached it: no start, remove, HUP or network.
+      expect(docker.acted.filter((a) => a.endsWith(" id-intruder"))).toEqual([]);
     };
     const leftBehind = { "aethera.type": "router", "aethera.host": "old-host" };
 
@@ -254,9 +265,30 @@ describe("router container", () => {
     swapAfterLook();
     await expect(attachRouter(docker, setup, "aethera-route-b", "10.213.1.2")).rejects.toThrow("No such container");
     intruderUntouched();
+
+    // A start of this host's stopped router (#92 round 2).
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: false, status: "exited", env, image: ROUTER_IMAGE });
+    swapAfterLook();
+    await expect(ensureRouter(docker, setup)).rejects.toThrow("No such container");
+    intruderUntouched();
+
+    // The router just made is started, and put on networks, by the id its make gave (#92 round 2).
+    docker.containers.delete("aethera-router");
+    swapAfterMake();
+    await expect(ensureRouter(docker, setup)).rejects.toThrow("No such container");
+    intruderUntouched();
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env, image: ROUTER_IMAGE });
+    swapAfterMake();
+    await expect(recreateRouter(docker, setup, [{ name: "aethera-route-a", router: "10.213.0.2" }])).rejects.toThrow("No such container");
+    intruderUntouched();
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env, image: ROUTER_IMAGE });
+    swapAfterMake();
+    await expect(recreateRouter(docker, setup, [])).rejects.toThrow("No such container");
+    intruderUntouched();
   });
 
   it("removes a router another enrolment left when routing is turned off, and replaces it on a restart (#92)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const docker = new FakeRoutingDocker();
     docker.images.add(ROUTER_IMAGE);
     const leftBehind = { "aethera.type": "router", "aethera.host": "old-host" };

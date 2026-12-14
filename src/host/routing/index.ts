@@ -1,12 +1,13 @@
-import { lstat, rm } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { HostError, isHostError } from "../errors";
 import { isServerContainer } from "../guard";
 import type { LocalHostDeps } from "../local/deps";
+import { removeInside } from "../local/contained-file";
 import { writeWhole } from "../local/write-whole";
 import { assertServerRef } from "../paths";
 import { ORDER_MAX_CHARS } from "../protocol/messages";
-import { ROUTE_PROXY_LABEL, ROUTER_NAME, ROUTER_NET, parseRoutingSubnet, type RoutingRange } from "../rules/routing";
+import { ROUTE_PROXY_LABEL, ROUTER_NAME, ROUTER_NET, ROUTES_MAX, parseRoutingSubnet, type RoutingRange } from "../rules/routing";
 import type { HostRouting, ProxyKind, RoutingState, RoutingWish, ServerRef } from "../types";
 import { createRoutingDocker, type RoutingDocker } from "./docker";
 import {
@@ -33,6 +34,7 @@ import {
   buildRoutes,
   checkRoutesFile,
   hasRoutesFile,
+  keepRouterFolder,
   NO_ROUTES,
   openPlain,
   readUpTo,
@@ -189,23 +191,29 @@ function isWish(value: unknown): value is RoutingWish {
   });
 }
 
-/** The kept wish on disk; null when there is none, it does not parse, or it is not a plain file in a plain folder. */
+/**
+ * The kept wish on disk; null when there is none, it does not parse, it is not
+ * a plain file in a plain folder, it is not the host user's own file of one
+ * name (as the routes file), or it holds more routes than a wish can.
+ */
 async function readKeptWish(dataDir: string): Promise<RoutingWish | null> {
   const root = routerDir(dataDir);
   const file = path.join(root, WISH_FILE);
   if ((await kindOf(root)) !== "folder" || (await kindOf(file)) !== "file") return null;
   try {
     // On a handle that follows no link and waits on no pipe (one put there since the look), and no more than a wish can be.
-    const { handle } = await openPlain(file, "file");
+    const { handle, info } = await openPlain(file, "file");
     let bytes: Buffer | null;
     try {
+      // Another user's file, or one with another name too (a hard link), is not what this host kept.
+      if (process.platform !== "win32" && (info.uid !== process.getuid!() || info.nlink !== 1)) return null;
       bytes = await readUpTo(handle, WISH_FILE_MAX_BYTES);
     } finally {
       await handle.close();
     }
     if (bytes === null) return null;
     const wish: unknown = JSON.parse(bytes.toString("utf-8"));
-    return isWish(wish) ? wish : null;
+    return isWish(wish) && wish.routes.length <= ROUTES_MAX ? wish : null;
   } catch {
     return null;
   }
@@ -273,7 +281,11 @@ export function createLocalRouting(
     await cleanUpProjectNetworks(docker);
     const own = (await docker.listNetworks()).find((network) => network.name === ROUTER_NET);
     if (own?.labels["aethera.type"] === "router-net") await docker.removeNetwork(ROUTER_NET);
-    if (problem === null) await rm(path.join(routerDir(dataDir), "routes"), { recursive: true, force: true });
+    if (problem === null) {
+      // The folder the host's own first; then routes/ goes through handles, and nothing behind a link inside it.
+      await keepRouterFolder(dataDir);
+      await removeInside(routerDir(dataDir), ["routes"]);
+    }
     memory.routes = [];
     memory.detail = problem;
     memory.waitingPort = false;
@@ -395,6 +407,8 @@ export function createLocalRouting(
         }
         const problem = await folderProblem(dataDir);
         if (problem === null) {
+          // .aethera-router the host's own before anything is written in it.
+          await keepRouterFolder(dataDir);
           await writeWhole(routerDir(dataDir), WISH_FILE, JSON.stringify(wish), { dir: 0o755, file: 0o600 });
         }
         const memory = memoryOf(dataDir);

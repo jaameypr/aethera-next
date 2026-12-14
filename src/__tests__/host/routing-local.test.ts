@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { constants } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, chown, link, lstat, mkdir, mkdtemp, open, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createLocalRouting, type LocalRouting } from "@/host/routing";
 import { defaultLocalHostDeps } from "@/host/local/deps";
 import type { RoutingWish } from "@/host/types";
@@ -18,6 +18,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       ? real.lstat(lookAlike.get(String(target))!)
       : (real.lstat as (...a: unknown[]) => unknown)(target, ...rest)) as typeof real.lstat;
   return { ...real, lstat, default: { ...real, lstat } };
+});
+
+// Each removal through the host's handle-based removeInside, as it was asked for.
+const removed = vi.hoisted(() => [] as unknown[][]);
+vi.mock("@/host/local/contained-file", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/host/local/contained-file")>();
+  const removeInside: typeof real.removeInside = async (...args) => {
+    removed.push(args);
+    return real.removeInside(...args);
+  };
+  return { ...real, removeInside };
 });
 
 // The local host's routing: the router, the project networks, the routes file
@@ -193,6 +204,101 @@ describe("local routing", () => {
     expect(JSON.parse(await readFile(wishFile(), "utf-8"))).toEqual({ domain: null, routes: [] });
     expect(await routing.domain()).toBeNull();
     expect((await routing.status()).router).toBe("off");
+  });
+
+  it("removes routes/ through handles when routing is turned off: nothing behind a link in it goes (#92 round 2)", async () => {
+    const docker = new FakeRoutingDocker();
+    projectNetwork(docker, "p1", 0);
+    serverOn(docker, "p1", "alpha", 0);
+    const routing = routingOn(docker);
+    await routing.apply(wish(["alpha", "p1", "alpha"]));
+    const outside = await mkdtemp(path.join(os.tmpdir(), "routing-outside-"));
+    try {
+      await mkdir(path.join(outside, "inner"));
+      await writeFile(path.join(outside, "inner", "keep.txt"), "keep");
+      await symlink(outside, path.join(routerFolder(), "routes", "link"), "junction");
+      removed.length = 0;
+      await routing.apply({ domain: null, routes: [] });
+      expect(await exists(path.join(routerFolder(), "routes"))).toBe(false);
+      expect(await readFile(path.join(outside, "inner", "keep.txt"), "utf-8")).toBe("keep");
+      // Through removeInside, whose every step goes through an open folder: no name on the way can be swapped for a link.
+      expect(removed.map(([root, segments]) => [path.resolve(String(root)), segments])).toEqual([[path.resolve(routerFolder()), ["routes"]]]);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("takes no kept wish of more routes than a wish can hold (#92 round 2)", async () => {
+    const docker = new FakeRoutingDocker();
+    await mkdir(routerFolder(), { recursive: true });
+    const many = Array.from({ length: 1001 }, (_, i) => ["r" + i, "p1", "alpha"] as [string, string, string]);
+    await writeFile(wishFile(), JSON.stringify(wish(...many)), { mode: 0o600 });
+    const routing = routingOn(docker);
+    expect(await routing.domain()).toBeNull();
+    await routing.start();
+    expect(docker.calls).toEqual([]);
+    // One of ROUTES_MAX is still a wish.
+    reboot();
+    await writeFile(wishFile(), JSON.stringify(wish(...many.slice(0, 1000))), { mode: 0o600 });
+    expect(await routingOn(docker).domain()).toBe(DOMAIN);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "takes no kept wish with a second name (a hard link): another user could rewrite it (#92 round 2)",
+    async () => {
+      const docker = new FakeRoutingDocker();
+      projectNetwork(docker, "p1", 0);
+      serverOn(docker, "p1", "alpha", 0);
+      await routingOn(docker).apply(wish(["alpha", "p1", "alpha"]));
+      const outside = await mkdtemp(path.join(os.tmpdir(), "routing-outside-"));
+      try {
+        await link(wishFile(), path.join(outside, "wish.json"));
+        reboot();
+        expect(await routingOn(docker).domain()).toBeNull();
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
+  describe.skipIf(process.platform === "win32" || process.getuid?.() !== 0)("as root, with another user's files (#92 round 2)", () => {
+    it("takes no kept wish another user owns", async () => {
+      const docker = new FakeRoutingDocker();
+      projectNetwork(docker, "p1", 0);
+      serverOn(docker, "p1", "alpha", 0);
+      await routingOn(docker).apply(wish(["alpha", "p1", "alpha"]));
+      await chown(wishFile(), 1000, 1000);
+      reboot();
+      expect(await routingOn(docker).domain()).toBeNull();
+    });
+
+    it("makes .aethera-router the host's own before the wish is written in it, even when the apply fails after", async () => {
+      const docker = new FakeRoutingDocker();
+      docker.listNetworks = async () => {
+        throw new Error("daemon away");
+      };
+      await mkdir(routerFolder(), { recursive: true });
+      await chown(routerFolder(), 1000, 1000);
+      await chmod(routerFolder(), 0o777);
+      await expect(routingOn(docker).apply(wish(["alpha", "p1", "alpha"]))).rejects.toThrow("daemon away");
+      // The wish was written (and kept), into a folder only the host could write in by then.
+      expect(JSON.parse(await readFile(wishFile(), "utf-8"))).toEqual(wish(["alpha", "p1", "alpha"]));
+      const folder = await stat(routerFolder());
+      expect(folder.uid).toBe(0);
+      expect(folder.mode & 0o777).toBe(0o755);
+    });
+
+    it("makes .aethera-router the host's own before routes/ is removed at a start with routing off", async () => {
+      const docker = new FakeRoutingDocker();
+      const routing = routingOn(docker);
+      await routing.apply({ domain: null, routes: [] });
+      await mkdir(path.join(routerFolder(), "routes"), { recursive: true });
+      await chown(routerFolder(), 1000, 1000);
+      reboot();
+      await routingOn(docker).start();
+      expect((await stat(routerFolder())).uid).toBe(0);
+      expect(await exists(path.join(routerFolder(), "routes"))).toBe(false);
+    });
   });
 
   it("recreates the router only on restartRouter, back on its networks at .2", async () => {

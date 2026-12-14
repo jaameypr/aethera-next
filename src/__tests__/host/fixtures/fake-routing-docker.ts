@@ -47,6 +47,10 @@ export class FakeRoutingDocker implements RoutingDocker {
 
   /** Called after each inspect, before the caller acts: a test swaps a container under the name here. */
   afterInspect: ((name: string) => void) | null = null;
+  /** Called right after a container is made, before the caller starts or connects it. */
+  afterCreate: ((name: string) => void) | null = null;
+  /** Each start, remove, kill and connect with the id of the container it reached. */
+  acted: string[] = [];
 
   async inspectContainer(name: string) {
     const c = this.containers.get(name) ?? null;
@@ -78,6 +82,7 @@ export class FakeRoutingDocker implements RoutingDocker {
     this.calls.push(`connect ${network} ${this.named(container)}`);
     const c = this.find(container);
     if (!c) throw new Error(`No such container: ${container}`);
+    this.acted.push(`connect ${c.id}`);
     c.networks[network] = { ip: o?.ip ?? "10.0.0.9" };
   }
   async disconnect(network: string, container: string) {
@@ -103,23 +108,30 @@ export class FakeRoutingDocker implements RoutingDocker {
       env: (body.Env ?? []) as string[],
       binds: ((body.HostConfig as { Binds?: string[] } | undefined)?.Binds ?? []).map(String),
     });
+    this.afterCreate?.(name);
     return made.id;
   }
   async start(ref: string) {
     this.calls.push(`start ${this.named(ref)}`);
     const c = this.find(ref);
     if (!c) throw new Error(`No such container: ${ref}`);
+    this.acted.push(`start ${c.id}`);
     Object.assign(c, { running: true, status: "running", startedAt: new Date().toISOString() });
   }
   async remove(ref: string) {
     this.calls.push(`remove ${this.named(ref)}`);
     const c = this.find(ref);
     // As the adapter: one that is not there is no error.
-    if (c) this.containers.delete(c.name);
+    if (c) {
+      this.acted.push(`remove ${c.id}`);
+      this.containers.delete(c.name);
+    }
   }
   async kill(ref: string, signal: "HUP") {
     this.calls.push(`kill ${this.named(ref)} ${signal}`);
-    if (!this.find(ref)) throw new Error(`No such container: ${ref}`);
+    const c = this.find(ref);
+    if (!c) throw new Error(`No such container: ${ref}`);
+    this.acted.push(`kill ${c.id}`);
   }
   async hasImage(image: string) {
     return this.images.has(image);

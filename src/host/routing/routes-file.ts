@@ -291,6 +291,19 @@ async function keepFolder(target: string, want: (mode: number) => number): Promi
 }
 
 /**
+ * .aethera-router as the host's own, nobody else writing in it (its other
+ * mode bits stay: the router does not read it), on a handle (keepFolder):
+ * before anything is written in it or removed from it, so no other user can
+ * swap what is in it meanwhile. Nothing to do while it is not there (this host
+ * makes it); anything but a plain folder is refused.
+ */
+export async function keepRouterFolder(dataDir: string): Promise<boolean> {
+  const root = routerDir(dataDir);
+  if ((await entryKind(root)) === "missing") return false;
+  return keepFolder(root, (mode) => mode & ~OTHERS_WRITE);
+}
+
+/**
  * The routes file there, when it may stay as it is: a plain file of the host's
  * own user with no other name (a hard link), of at most ROUTES_FILE_MAX_BYTES,
  * holding `text`; read on one handle that follows no link and waits on no
@@ -334,8 +347,7 @@ export async function writeRoutesFile(dataDir: string, text: string): Promise<bo
   if (kind !== "missing" && kind !== "file") throw new HostError("REFUSED", `${file} is not a plain file`);
   // The folders first: a file written in them is then one the router can reach, and only this host could have put there.
   await mkdir(folder, { recursive: true, mode: FOLDER_MODE });
-  // .aethera-router keeps its mode but for others' write; the router does not read it.
-  await keepFolder(root, (mode) => mode & ~OTHERS_WRITE);
+  await keepRouterFolder(dataDir);
   const folderChanged = await keepFolder(folder, () => FOLDER_MODE);
   if (kind === "file") {
     const kept = await keepFile(file, text);
