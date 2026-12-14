@@ -3,7 +3,7 @@ import "server-only";
 import { ServerModel } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove, type MoveCleanup } from "@/lib/db/models/server-move";
 import { settleKeys } from "@/lib/services/port-reservations";
-import { ACTIVE, PRE_SWITCH, HOLDS_MARK, moves } from "./state";
+import { ACTIVE, PRE_SWITCH, HOLDS_MARK, copiedBytes, moves } from "./state";
 import { Abandoned, moveFailure, failureOf, unreachable, messageOf, failureFields } from "./failures";
 import { hostOf, reachable, hostIdOf, hostRevoked, syncLater } from "./hosts";
 import { save, clearMark, audit } from "./record";
@@ -72,7 +72,10 @@ export function drive(moveId: string): Promise<void> {
       }
     }
   })().finally(() => {
-    if (s.driving.get(moveId) === work) s.driving.delete(moveId);
+    if (s.driving.get(moveId) !== work) return;
+    s.driving.delete(moveId);
+    // Its copy's count is the page's only while it is driven here.
+    copiedBytes().delete(moveId);
   });
   s.driving.set(moveId, work);
   return work;

@@ -7,7 +7,7 @@ import { keepTargetBackups, moveTargetBackups } from "@/lib/services/server-move
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/servers/<id>/move/target-backups — `{ action: "back" | "keep" }`,
+ * POST /api/servers/<id>/move/target-backups â€” `{ action: "back" | "keep" }`,
  * after a move went back: the backups made on its target while the server was
  * there are moved back to the source (in the background; 202), or kept where
  * they are. Who may: as for a confirmation.

@@ -4430,7 +4430,7 @@ describe("the follow-ups of a move (#69)", () => {
       reasonParams: { port: blocked.server.port, kind: "game", free: blocked.server.port + 1 },
       canPickPort: true,
     });
-    // Its RCON port is not a game port; one taken on the target is refused, and it stays skipped.
+    // A port taken on the target too is refused by the move, and it stays skipped.
     b.fake.listen(blocked.server.port + 7);
     await expect(empty.moveSkippedWithPort(a.nodeId, blocked.id, blocked.server.port + 7, OWNER)).rejects.toMatchObject({
       code: "PORT_IN_USE",

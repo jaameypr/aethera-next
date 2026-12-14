@@ -34,10 +34,12 @@ const PANEL_WORK: TransferFor = { panelWork: true };
 async function deciding(serverId: string, userId: string): Promise<IServerMove> {
   await connectDB();
   const move = await latestMove(serverId);
-  if (!move || !wentBack(move) || move.targetBackupsKept) {
+  if (!move) throw new HttpError(409, "No backups made on the target wait for a decision", NO_TARGET_BACKUPS);
+  // Who may not decide hears no more of the move than that.
+  if (!(await mayDecide(move, userId))) throw new HttpError(403, "Forbidden");
+  if (!wentBack(move) || move.targetBackupsKept) {
     throw new HttpError(409, "No backups made on the target wait for a decision", NO_TARGET_BACKUPS);
   }
-  if (!(await mayDecide(move, userId))) throw new HttpError(403, "Forbidden");
   if (movingBack().has(move._id.toString())) {
     throw new HttpError(409, "The backups are being moved back now", NO_TARGET_BACKUPS);
   }
@@ -48,6 +50,10 @@ async function deciding(serverId: string, userId: string): Promise<IServerMove> 
 export async function keepTargetBackups(serverId: string, userId: string): Promise<MoveView> {
   const move = await deciding(serverId, userId);
   const items = await madeOnTarget(move);
+  // Also what moving them back could not move: kept, it is said no more.
+  if (!items.length && !move.targetBackupsFailed?.length) {
+    throw new HttpError(409, "No backups made on the target wait for a decision", NO_TARGET_BACKUPS);
+  }
   await ServerMoveModel.updateOne({ _id: move._id }, { $set: { targetBackupsKept: true }, $unset: { targetBackupsFailed: 1 } });
   await logAction(move.projectKey, "SERVER_MOVE_BACKUPS_KEPT", userId, {
     serverId: move.serverId.toString(),
@@ -67,7 +73,7 @@ export async function keepTargetBackups(serverId: string, userId: string): Promi
 export async function moveTargetBackups(serverId: string, userId: string): Promise<MoveView> {
   const move = await deciding(serverId, userId);
   if (!reachable(move.from) || !reachable(move.to)) {
-    throw new HttpError(409, "The source or the target cannot be reached right now; try again later", NO_TARGET_BACKUPS);
+    throw new HttpError(503, "Both hosts must be reachable to move the backups back", "HOST_UNREACHABLE");
   }
   const server = await ServerModel.findById(move.serverId).select("restoringSince").lean<{ restoringSince?: Date }>();
   if (server?.restoringSince) {

@@ -37,7 +37,6 @@ import { ServerMoveProvider } from "@/components/servers/move/server-move-contex
 import { MoveStatus } from "@/components/servers/move/move-status";
 import { MoveServerCard } from "@/components/servers/move/move-server-card";
 import { SettingsTab } from "@/components/servers/tabs/SettingsTab";
-import { RestoreOnNode } from "@/components/servers/restore-on-node";
 
 const GB = 2 ** 30;
 const BERLIN = "65f0000000000000000000a1";
@@ -1319,7 +1318,8 @@ describe("the follow-ups of a move (#69)", () => {
     expect(toast.success).toHaveBeenCalledWith("The backups stay on berlin");
   });
 
-  it("says a restore its node may still run, with the last progress the panel saw of it", () => {
+  it("says a restore its node may still run, with the last progress the panel saw of it", async () => {
+    const { RestoreOnNode } = await import("@/components/servers/restore-on-node");
     render(
       <RestoreOnNode
         node="berlin"

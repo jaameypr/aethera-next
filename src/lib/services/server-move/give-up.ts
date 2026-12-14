@@ -250,8 +250,7 @@ async function leftBy(
  * that cannot be reached (#69): the cleanups that may be given up
  * (waitGivable) are no longer owed, and what each would have done is left
  * where it is and listed on the move for an admin to look at there. Nothing
- * is removed. A going back whose target folder could not be set aside has
- * nothing of the move's aside anywhere then: it ends as confirmed.
+ * is removed, and the move's state stays as it is.
  */
 export async function giveUpWait(serverId: string, userId: string): Promise<MoveView> {
   await connectDB();
@@ -264,17 +263,12 @@ export async function giveUpWait(serverId: string, userId: string): Promise<Move
   const at = new Date();
   const entries = [];
   for (const cleanup of given) entries.push({ cleanup, ...(await leftBy(move, cleanup)), at, by: userId });
-  const rest = move.pending.filter((p) => !given.includes(p));
-  // Nothing of the move set aside anywhere, and nothing left to wait for: no confirmation is owed.
-  const over = move.state === "reverted" && !move.asideOnTarget && given.includes("setAsideOnTarget") && !rest.length;
-  // Only what this answer saw: a cleanup done meanwhile (its host came back) is not listed as left.
+  // Only what this answer saw: a cleanup done meanwhile (its host came back) is
+  // not listed as left. The move's state stays: a confirmation still owed
+  // removes what it would have (the copies of its backups), never what is listed.
   const written = await ServerMoveModel.updateOne(
     { _id: move._id, state: move.state, pending: { $all: given } },
-    {
-      $pull: { pending: { $in: given } },
-      $push: { waitGivenUp: { $each: entries } },
-      ...(over ? { $set: { state: "confirmed", step: "done", confirmedBy: userId, confirmedAt: at } } : {}),
-    },
+    { $pull: { pending: { $in: given } }, $push: { waitGivenUp: { $each: entries } } },
   );
   if (written.modifiedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
   console.warn(`[move] ${move._id}: ${userId} gave up waiting for ${given.join(", ")}; what they would have done is left`);

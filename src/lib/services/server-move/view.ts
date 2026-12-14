@@ -151,7 +151,9 @@ export async function targetBackupsOf(move: IServerMove, may: boolean): Promise<
   if (!wentBack(move) || move.targetBackupsKept) return null;
   const moving = movingBack().has(move._id.toString());
   const items = await madeOnTarget(move);
-  if (!items.length && !moving) return null;
+  const failed = (move.targetBackupsFailed ?? []).map((f) => ({ name: f.name, error: f.error }));
+  // What could not be moved, or whose old copy stayed on the target, stays said until the user saw it.
+  if (!items.length && !moving && !failed.length) return null;
   return {
     items: items.map((b) => ({
       id: b._id.toString(),
@@ -161,8 +163,8 @@ export async function targetBackupsOf(move: IServerMove, may: boolean): Promise<
     })),
     moving,
     canMoveBack: may && !moving && items.length > 0 && reachable(move.from) && reachable(move.to),
-    canKeep: may && !moving && items.length > 0,
-    failed: (move.targetBackupsFailed ?? []).map((f) => ({ name: f.name, error: f.error })),
+    canKeep: may && !moving && (items.length > 0 || failed.length > 0),
+    failed,
   };
 }
 
