@@ -11,13 +11,15 @@ const CODES = new Set([
   "ROUTE_CONTAINER_NAME",
   "SERVER_RUNNING",
   "SERVER_MOVING",
+  "SERVER_CHANGED",
   "HOST_UNREACHABLE",
 ]);
 
 /**
  * The user's words for an error code of the routing pages, or null for a code
  * with none (the page then shows the server's text). One place for the
- * Connection section, both wizards, the add-ons tab and the router buttons.
+ * Connection section, the settings, both wizards, the add-ons tab and the
+ * router buttons.
  */
 export function routingCodeText(t: TFunction, code: string | undefined): string | null {
   return code && CODES.has(code) ? t(`servers.routing.errors.${code}`) : null;

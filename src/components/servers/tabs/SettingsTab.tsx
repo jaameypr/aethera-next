@@ -40,6 +40,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { MoveServerCard } from "@/components/servers/move/move-server-card";
+import { routingCodeText } from "@/components/servers/routing-errors";
 import { ConnectionSection, liveRoute, type ConnectionHost } from "@/components/servers/tabs/connection-section";
 
 const MOD_LOADERS = [
@@ -161,8 +162,8 @@ export function SettingsTab({
         }),
       });
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error ?? t("servers.settings.saveFailed"));
+        const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+        throw new Error(routingCodeText(t, body.code) ?? body.error ?? t("servers.settings.saveFailed"));
       }
       const { restartPending } = (await res.json().catch(() => ({}))) as {
         restartPending?: boolean;

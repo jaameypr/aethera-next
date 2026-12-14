@@ -20,7 +20,7 @@ import {
   type UpdateDocker,
 } from "./self-update";
 import { loadKey, loadState, stateDir } from "./state";
-import { keepBackupFolderClean } from "./sweep";
+import { keepBackupFolderClean, removeLeftoverProbes } from "./sweep";
 import { RUNNER_VERSION } from "./version";
 
 /**
@@ -95,6 +95,7 @@ export async function main(args: string[]): Promise<number> {
     const local = createLocalHost(defaultLocalHostDeps, { hostId: state?.nodeId ?? "runner" });
     const host = guardHost(local, { allowedImages });
     keepBackupFolderClean(host, { signal: stop.signal });
+    void removeLeftoverProbes(local.ports);
     const docker = updateDocker();
     const updater = new RunnerUpdater({ docker, stateDir: stateDir(), log: (line) => console.log(`[aethera] ${line}`) });
     await runRunner({

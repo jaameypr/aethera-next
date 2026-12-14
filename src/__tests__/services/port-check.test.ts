@@ -100,8 +100,8 @@ describe("a port another server has", () => {
   ])("is in use, %s, whether that server runs or not", async (_how, settings, port) => {
     await seedServer({ ...settings, status: "stopped" });
 
-    expect(await svc.findPortUse({ ports: [port] })).toEqual({ port, by: "server" });
-    expect(await svc.findPortUse({ ports: [24000, port] })).toEqual({ port, by: "server" });
+    expect(await svc.findPortUse({ ports: [port] })).toEqual({ port, protocol: "tcp", by: "server" });
+    expect(await svc.findPortUse({ ports: [24000, port] })).toEqual({ port, protocol: "tcp", by: "server" });
     // The database answered: the host is not asked.
     expect(asked).toEqual([]);
   });
@@ -111,8 +111,8 @@ describe("a port another server has", () => {
     await seedServer({ port: 25566, host: "local" });
 
     for (const host of [undefined, null, "local"]) {
-      expect(await svc.findPortUse({ ports: [25565], host })).toEqual({ port: 25565, by: "server" });
-      expect(await svc.findPortUse({ ports: [25566], host })).toEqual({ port: 25566, by: "server" });
+      expect(await svc.findPortUse({ ports: [25565], host })).toEqual({ port: 25565, protocol: "tcp", by: "server" });
+      expect(await svc.findPortUse({ ports: [25566], host })).toEqual({ port: 25566, protocol: "tcp", by: "server" });
     }
   });
 
@@ -124,6 +124,7 @@ describe("a port another server has", () => {
     expect(await svc.findPortUse({ ports: [25566], host: "node-7" })).toBeNull();
     expect(await svc.findPortUse({ ports: [25565], host: "node-7" })).toEqual({
       port: 25565,
+      protocol: "tcp",
       by: "server",
     });
   });
@@ -142,13 +143,13 @@ describe("a port the host has something on", () => {
     hostAnswer = (port) =>
       port === 25570 ? { status: "taken", by: "container", container: "someone-elses" } : { status: "free" };
 
-    expect(await svc.findPortUse({ ports: [25565, 25570] })).toEqual({ port: 25570, by: "container" });
+    expect(await svc.findPortUse({ ports: [25565, 25570] })).toEqual({ port: 25570, protocol: "tcp", by: "container" });
   });
 
   it("is in use when something listens on it", async () => {
     hostAnswer = () => ({ status: "taken", by: "listener" });
 
-    expect(await svc.findPortUse({ ports: [25565] })).toEqual({ port: 25565, by: "listener" });
+    expect(await svc.findPortUse({ ports: [25565] })).toEqual({ port: 25565, protocol: "tcp", by: "listener" });
   });
 
   it("is asked of the server's host, leaving out the server's own container", async () => {
@@ -207,8 +208,8 @@ describe("a server reached by name", () => {
     await seedServer({ port: 25565, rconPort: 25575, route: { name: "alpha" }, routeKey: "local:alpha" });
 
     expect(await svc.findPortUse({ ports: [25565] })).toBeNull();
-    expect(await svc.findPortUse({ ports: [25575] })).toEqual({ port: 25575, by: "server" });
-    expect(await svc.findPortUse({ ports: [25565, 25575] })).toEqual({ port: 25575, by: "server" });
+    expect(await svc.findPortUse({ ports: [25575] })).toEqual({ port: 25575, protocol: "tcp", by: "server" });
+    expect(await svc.findPortUse({ ports: [25565, 25575] })).toEqual({ port: 25575, protocol: "tcp", by: "server" });
   });
 
   it("does not hold the game port it gets on a move to the host", async () => {
@@ -223,7 +224,7 @@ describe("a server reached by name", () => {
 
     expect(await svc.findPortUse({ ports: [25570], host: "node-2" })).toBeNull();
     expect(await svc.findPortUse({ ports: [25565], host: "node-2" })).toBeNull();
-    expect(await svc.findPortUse({ ports: [25581], host: "node-2" })).toEqual({ port: 25581, by: "server" });
+    expect(await svc.findPortUse({ ports: [25581], host: "node-2" })).toEqual({ port: 25581, protocol: "tcp", by: "server" });
   });
 });
 
@@ -231,8 +232,8 @@ describe("port 25565 on a host that routes by name", () => {
   it("belongs to the router, and says so", async () => {
     domains.local = "mc.example.com";
 
-    expect(await svc.findPortUse({ ports: [25565] })).toEqual({ port: 25565, by: "router" });
-    expect(await svc.findPortUse({ ports: [25570, 25565] })).toEqual({ port: 25565, by: "router" });
+    expect(await svc.findPortUse({ ports: [25565] })).toEqual({ port: 25565, protocol: "tcp", by: "router" });
+    expect(await svc.findPortUse({ ports: [25570, 25565] })).toEqual({ port: 25565, protocol: "tcp", by: "router" });
     expect(await svc.findPortUse({ ports: [25570] })).toBeNull();
     const refusal = await svc.assertPortsFree({ ports: [25565] }).catch((e) => e);
     expect(refusal).toMatchObject({ statusCode: 409, code: "PORT_IN_USE" });
@@ -242,7 +243,7 @@ describe("port 25565 on a host that routes by name", () => {
 
   it("is a node's own when the node has the domain", async () => {
     domains["node-9"] = "n9.example.com";
-    expect(await svc.findPortUse({ ports: [25565], host: "node-9" })).toEqual({ port: 25565, by: "router" });
+    expect(await svc.findPortUse({ ports: [25565], host: "node-9" })).toEqual({ port: 25565, protocol: "tcp", by: "router" });
     expect(await svc.findPortUse({ ports: [25565] })).toBeNull();
   });
 });

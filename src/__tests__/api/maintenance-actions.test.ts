@@ -15,6 +15,7 @@ const trap = () => ({});
 for (const mod of [
   "@/lib/services/user.service",
   "@/lib/services/role.service",
+  "@/lib/services/backup-imports.service",
   "@/lib/services/module-manager.service",
   "@/lib/services/module-registry.service",
   "@/lib/services/project.service",
@@ -47,6 +48,7 @@ const MUTATING: Record<string, string[]> = {
     "enableUserAction",
     "disableUserAction",
     "resetUserPasswordAction",
+    "setImportLimitAction",
     "createRoleAction",
     "updateRoleAction",
     "deleteRoleAction",

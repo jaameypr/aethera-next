@@ -31,12 +31,14 @@ export async function getUserById(id: string): Promise<PublicUser | null> {
 
 export async function getByUsernameOrEmail(
   identifier: string,
-): Promise<IUser | null> {
+): Promise<PublicUser | null> {
   await connectDB();
   const lower = identifier.toLowerCase();
   return UserModel.findOne({
     $or: [{ username: lower }, { email: lower }],
-  }).lean<IUser>();
+  })
+    .select(NO_HASH)
+    .lean<PublicUser>();
 }
 
 export async function createUser(data: {

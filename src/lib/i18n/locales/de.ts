@@ -185,6 +185,19 @@ export const de = {
       usernamePlaceholder: "benutzername",
       emailPlaceholder: "benutzer@example.com",
       searchPlaceholder: "Benutzer suchen…",
+      imports: {
+        title: "Backup-Importe",
+        off: "Backup-Importe sind ausgeschaltet: Bei einem Limit von 0 kann niemand importieren.",
+        limitText:
+          "Jeder Benutzer darf insgesamt Backups bis zu {limit} importieren. Laufende Uploads und Downloads zählen mit.",
+        label: "Limit pro Benutzer (GiB)",
+        save: "Speichern",
+        hint: "0 schaltet Importe aus. Ein niedrigeres Limit lehnt neue Importe von Benutzern darüber ab; laufende Importe gehen weiter.",
+        saved: "Import-Limit gespeichert",
+        saveFailed: "Das Import-Limit konnte nicht gespeichert werden",
+        total: "Importe: {used} von {limit}",
+        inProgress: "{size} laufend",
+      },
     },
     roles: {
       title: "Rollen",
@@ -976,6 +989,7 @@ export const de = {
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
         ROUTING_NEEDS_UPDATE: "Routing braucht einen neueren Runner auf diesem Host. Aktualisiere zuerst den Runner.",
         SERVER_MOVING: "Der Server wird gerade umgezogen. Versuche es noch einmal, wenn der Umzug fertig ist.",
+        SERVER_CHANGED: "Der Server wurde inzwischen geändert. Lade die Seite neu und versuche es noch einmal.",
         HOST_UNREACHABLE: "Dieser Host ist gerade nicht erreichbar.",
       },
     },    page: {
@@ -1410,6 +1424,7 @@ export const de = {
       cpuCoresMax: "Max: {max} vCPU (Blueprint-Limit)",
       portTaken: "Dieser Port ist bereits belegt. Wähle einen anderen Port.",
       portTakenShort: "Port bereits belegt",
+      portTakenWhich: "Port {port} ist auf diesem Host bereits belegt",
     },
     configuration: {
       cardTitle: "server.properties",
@@ -1774,6 +1789,7 @@ export const de = {
       versionPlaceholder: "latest",
       portTaken: "Dieser Port ist bereits belegt. Wähle einen anderen Port.",
       portTakenShort: "Port ist bereits belegt",
+      portTakenWhich: "Port {port} ist auf diesem Host bereits belegt",
       motdPlaceholder: "A Aethera Server",
       whitelistLabel: "Whitelist aktivieren",
       seedLabel: "Seed",
@@ -2002,6 +2018,11 @@ export const de = {
       unsupportedFile: "Nur .tar.gz und .zip Dateien werden unterstützt",
       urlRequired: "Bitte eine URL eingeben",
       fileRequired: "Bitte eine Datei auswählen",
+      usage: "Deine Importe: {used} von {limit}",
+      importsOff: "Backup-Importe sind ausgeschaltet.",
+      limitReached:
+        "Dieser Import würde dein Import-Limit überschreiten ({used} von {limit} belegt). Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
+      fileTooLarge: "Diese Datei ist größer als das, was von deinem Import-Limit übrig ist ({size}).",
     },
     restore: {
       title: "Backup wiederherstellen",
@@ -2299,5 +2320,7 @@ export const de = {
     proxyBadGateway: "Das Panel ist nicht erreichbar (502). Versuche es später erneut.",
     proxyUnavailable: "Das Panel ist gerade nicht verfügbar (503). Versuche es später erneut.",
     proxyTimeout: "Das Panel hat nicht rechtzeitig geantwortet (504). Versuche es später erneut.",
+    importLimit:
+      "Dieser Import würde dein Import-Limit überschreiten. Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
   },
 } satisfies TranslationDict;

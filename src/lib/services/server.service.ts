@@ -59,8 +59,16 @@ import { prepareRoute } from "@/lib/routing/proxy";
 import { hostRouting, lastRoutingState } from "@/lib/routing/routes-sync";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
-import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-check.service";
-import { PORT_IN_USE_STATUS, saysPortInUse } from "@/host/rules/ports";
+import { assertPortsFree, findPortUse, isPortNumber, PORT_IN_USE, type PortUse } from "@/lib/services/port-check.service";
+import {
+  hostIdOf,
+  isPortKeyTaken,
+  keyedAs,
+  keysOn,
+  portTakenRefusal,
+  serverChanged,
+} from "@/lib/services/port-reservations";
+import { portKey, PORT_IN_USE_STATUS, publishedPorts, saysPortInUse } from "@/host/rules/ports";
 import {
   assertServerNamesFree,
   assertStillOn,
@@ -307,9 +315,17 @@ export async function createServer(
   }
   const named = data;
 
+  // Every port its container will publish (none of a game port when it is
+  // reached by name), each a number the database can keep.
+  if (!isPortNumber(named.port) || (named.rconPort != null && !isPortNumber(named.rconPort))) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  const published = publishedPorts({ port: named.port, rconPort: named.rconPort, routed: !!routeName });
+
   // The check of the ports and the names, the record and the folder as one
   // step among the creates on this host: two creates whose ports or names
-  // meet cannot both pass.
+  // meet cannot both pass. Another panel process does not share this lock:
+  // the record's port keys are refused by the database there.
   const server = await withServerNamesLock(host, async () => {
     // No other server of the host may have the ports, and the host itself must
     // have nothing on them. The same port on another host is fine.
@@ -318,10 +334,7 @@ export async function createServer(
       await assertRouteNameFree(host, routeName);
       await assertRouteRoom(host);
     }
-    await assertPortsFree({
-      ports: [...(routeName ? [] : [named.port]), ...(named.rconPort != null ? [named.rconPort] : [])],
-      host,
-    });
+    await assertPortsFree({ ports: published, host });
     await assertServerNamesFree({ projectKey, identifier: named.identifier, host });
 
     let created;
@@ -331,6 +344,8 @@ export async function createServer(
         projectKey,
         // The database refuses a second server with this folder on the host.
         folderKey: folderKeyOf({ projectKey, identifier: named.identifier, host }),
+        // ... and a second server with one of these ports on the host.
+        portKeys: keysOn(host, published),
         ...(routeName ? { route: { name: routeName }, routeKey: routeKeyOf(host, routeName) } : {}),
         // The wizard's values go into server.properties at the first start,
         // also over a file that a restore puts there before it.
@@ -344,6 +359,9 @@ export async function createServer(
       if (routeName && (err as { code?: number }).code === 11000 && /routeKey/.test(String((err as Error).message))) {
         throw new HttpError(409, "Another server of this host has that name", "ROUTE_NAME_TAKEN");
       }
+      // Another server of the host has one of the ports, given to it where
+      // the check above could not see it (another panel process).
+      if (isPortKeyTaken(err)) throw portTakenRefusal(err, published);
       // Another server of the host has the folder, created where the check
       // above could not see it.
       if (isFolderKeyTaken(err)) {
@@ -534,11 +552,31 @@ export async function updateServer(
     );
   }
 
-  // A port the server is to get must be free on its host. The ports it has
-  // already are its own, also when they only change places.
-  const newPorts = [patch.port, patch.rconPort].filter(
-    (port): port is number => port != null && port !== server.port && port !== server.rconPort,
-  );
+  // A port the server is to publish must be free on its host. The ports it
+  // publishes already are its own, also when they only change places; the
+  // game port of a server reached by name is published by none.
+  const touchesPorts = patch.port !== undefined || patch.rconPort !== undefined;
+  if (patch.port !== undefined && !isPortNumber(patch.port)) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  if (patch.rconPort != null && !isPortNumber(patch.rconPort)) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  const routed = !!server.route?.name;
+  const before = publishedPorts({ port: server.port, rconPort: server.rconPort, routed });
+  const after = publishedPorts({
+    port: patch.port ?? server.port,
+    rconPort: patch.rconPort !== undefined ? patch.rconPort : server.rconPort,
+    routed,
+  });
+  const hostId = hostIdOf(server.host);
+  const had = new Set(before.map((port) => portKey(hostId, port)));
+  const newPorts = after.filter((port) => !had.has(portKey(hostId, port)));
+  // The record's reservations, changed in the same write as its ports, and
+  // only on the record as it was read: a change of its ports, its route or
+  // its host meanwhile is refused rather than given the wrong keys.
+  const reserve = touchesPorts ? { portKeys: keysOn(server.host, after) } : {};
+  const asRead = touchesPorts ? { ...keyedAs(server), move: null } : {};
 
   // A container runs with the configuration it was created from, whatever is
   // stored afterwards. A change to it is counted, so that a running server
@@ -552,17 +590,35 @@ export async function updateServer(
       !isDeepStrictEqual(stored[field], value),
   );
 
-  const write = (guard: Record<string, unknown> = {}) =>
-    ServerModel.findOneAndUpdate(
-      { _id: serverId, ...guard },
-      { $set: patch, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
-      { returnDocument: "after" },
-    ).lean<IServer>();
+  const write = async (guard: Record<string, unknown> = {}) => {
+    try {
+      return await ServerModel.findOneAndUpdate(
+        { _id: serverId, ...asRead, ...guard },
+        { $set: { ...patch, ...reserve }, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
+        { returnDocument: "after" },
+      ).lean<IServer>();
+    } catch (err) {
+      // Another server holds one of the ports: given to it where the check
+      // could not see it (another panel process).
+      if (isPortKeyTaken(err)) throw portTakenRefusal(err, newPorts);
+      throw err;
+    }
+  };
+
+  /** Why a write found no record as it was read: gone, moving, or changed meanwhile. */
+  const notWritten = async (): Promise<never> => {
+    const now = await ServerModel.findById(serverId).select("host move").lean<IServer>();
+    if (!now) throw new Error("Server not found");
+    if (now.move || hostIdOf(now.host) !== hostId) throw new HttpError(409, SERVER_MOVING_MESSAGE, SERVER_MOVING);
+    throw serverChanged();
+  };
 
   // A new port: its check and the write as one step among the creates and
   // changes on this host (the lock of createServer), so two that ask for the
   // same port cannot both pass. Checked and written for the host the server
   // is on under that lock: one a move took elsewhere meanwhile is refused.
+  // Another panel process does not share the lock: the port keys written
+  // with the port are refused by the database there.
   const updated =
     newPorts.length > 0
       ? await withServerNamesLock(server.host, async () => {
@@ -576,12 +632,10 @@ export async function updateServer(
             exceptServerId: serverId,
             ignoreContainerId: server.containerId ?? undefined,
           });
-          const done = await write({ move: null, ...onHost(server.host) });
-          if (!done) throw new HttpError(409, SERVER_MOVING_MESSAGE, SERVER_MOVING);
-          return done;
+          return (await write({ move: null, ...onHost(server.host) })) ?? (await notWritten());
         })
       : await write();
-  if (!updated) throw new Error("Server not found");
+  if (!updated) return touchesPorts ? notWritten() : Promise.reject(new Error("Server not found"));
 
   return updated;
 }
@@ -1741,6 +1795,34 @@ export async function sendConsoleCommand(
  */
 export async function isPortAvailable(port: number, host?: string): Promise<boolean> {
   return (await findPortUse({ ports: [port], quick: true, host })) === null;
+}
+
+/** What a new server's ports are decided by, as the create page has them. */
+export interface NewServerPorts {
+  port: number;
+  rconPort?: number | null;
+  /** Reached by name: no game port of its own. */
+  routed?: boolean;
+}
+
+/**
+ * The first port a new server with these settings would publish that is in
+ * use on the host, or null: every port its container would publish
+ * (publishedPorts, as the deploy publishes them), checked as isPortAvailable
+ * checks one. Says which port and its protocol, never whose it is.
+ */
+export async function publishedPortInUse(
+  settings: NewServerPorts,
+  host?: string,
+): Promise<Pick<PortUse, "port" | "protocol"> | null> {
+  const routed = settings.routed === true;
+  const port = routed ? ROUTER_PORT : settings.port;
+  if (!isPortNumber(port) || (settings.rconPort != null && !isPortNumber(settings.rconPort))) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  const ports = publishedPorts({ port, rconPort: settings.rconPort, routed });
+  const use = await findPortUse({ ports, quick: true, host });
+  return use ? { port: use.port, protocol: use.protocol } : null;
 }
 
 export async function getRamRemaining(): Promise<{

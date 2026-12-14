@@ -1,6 +1,7 @@
 import { HostError, TooManyUploadsError, UploadOffsetError } from "@/host/errors";
 import { PIECE_MAX_BYTES } from "@/host/guard";
 import { sizeText } from "@/host/rules/sizes";
+import { uploadMaxBytes } from "@/host/limits";
 import { badRequest, errorResponse } from "@/lib/api/errors";
 
 /**
@@ -59,6 +60,21 @@ export function pieceOffset(req: Request): number {
   const offset = raw !== null && /^\d{1,16}$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isSafeInteger(offset)) throw badRequest("Valid X-Upload-Offset header required");
   return offset;
+}
+
+/**
+ * The X-Upload-Size header: the whole upload's size, as the browser declares
+ * it, from 0 to what an upload may hold. It is not trusted: the staging
+ * refuses a piece that would take the upload past it.
+ */
+export function declaredSize(req: Request): number {
+  const raw = req.headers.get("x-upload-size");
+  const size = raw !== null && /^\d{1,16}$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(size)) throw badRequest("Valid X-Upload-Size header required");
+  const max = uploadMaxBytes();
+  // The limit goes with the refusal, for a page that says it in its user's language.
+  if (size > max) throw new HostError("TOO_LARGE", `A file may be at most ${sizeText(max)}`, { limit: max });
+  return size;
 }
 
 /**
