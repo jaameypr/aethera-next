@@ -19,7 +19,7 @@ vi.mock("@/host/local", () => ({
   }),
 }));
 vi.mock("@/host/guard", () => ({ guardHost: (local: unknown) => local }));
-vi.mock("@/host/runner/sweep", () => ({ keepBackupFolderClean: vi.fn() }));
+vi.mock("@/host/runner/sweep", () => ({ keepBackupFolderClean: vi.fn(), removeLeftoverProbes: vi.fn(async () => {}) }));
 vi.mock("@/host/runner/runner", () => ({
   runRunner: vi.fn(async (options: { signal: AbortSignal }) => {
     fake.runnerSignal = options.signal;
