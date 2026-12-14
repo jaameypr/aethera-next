@@ -31,6 +31,20 @@ describe("the reserved ports", () => {
   });
 });
 
+describe("CloudNet's own ports", () => {
+  const OTHER = { ...CONFIG, nodePort: 1411, restPort: 2813, wireguardPort: 51821 };
+
+  it("are reserved at 1410, 2812 and 51820 whatever the config names, and at the config's ports too", () => {
+    expect([...reservedPorts(OTHER)].sort((a, b) => a - b)).toEqual([1410, 1411, 2222, 2812, 2813, 51820, 51821]);
+  });
+
+  it.each(PROTOS)("are never opened over %s, under a config that names others", (proto) => {
+    for (const port of [1410, 2812, 51820, 1411, 2813, 51821]) {
+      expect(openProblem(spec(port, proto), OTHER, []), `${port}/${proto}`).toBe("RESERVED_PORT");
+    }
+  });
+});
+
 describe("opening a port", () => {
   it.each(PROTOS)("refuses a port below 1024 or a reserved one over %s", (proto) => {
     for (const port of [1, 22, 80, 443, 1023, 2222, 1410, 2812, 51820]) {

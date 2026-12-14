@@ -1,4 +1,12 @@
-import { OPEN_PORTS_MAX, PORT_MIN, type PortList, type PortSpec } from "../protocol/cloudnet";
+import {
+  CLOUDNET_NODE_PORT,
+  CLOUDNET_REST_PORT,
+  OPEN_PORTS_MAX,
+  PORT_MIN,
+  WIREGUARD_PORT,
+  type PortList,
+  type PortSpec,
+} from "../protocol/cloudnet";
 import type { CloudnetConfig } from "./config";
 
 /**
@@ -17,9 +25,24 @@ import type { CloudnetConfig } from "./config";
  * hand, is closed from the panel.
  */
 
-/** SSH's ports, CloudNet's node and REST ports and WireGuard's: never opened, on either protocol. */
+/**
+ * SSH's ports, CloudNet's node and REST ports and WireGuard's: never opened,
+ * on either protocol. CloudNet's own are reserved at their usual numbers
+ * (1410, 2812, 51820) whatever the config says, and at the config's too:
+ * CloudNet's listeners come from its unit and its REST module's config,
+ * not from cloudnet.json, so a config that names others never makes them
+ * openable.
+ */
 export function reservedPorts(c: CloudnetConfig): Set<number> {
-  return new Set([...c.sshPorts, c.nodePort, c.restPort, c.wireguardPort]);
+  return new Set([
+    ...c.sshPorts,
+    CLOUDNET_NODE_PORT,
+    CLOUDNET_REST_PORT,
+    WIREGUARD_PORT,
+    c.nodePort,
+    c.restPort,
+    c.wireguardPort,
+  ]);
 }
 
 function same(a: PortSpec, b: PortSpec): boolean {

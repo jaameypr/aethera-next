@@ -247,6 +247,20 @@ describe("the helper", () => {
     expect(calls).toEqual([]);
   });
 
+  it("refuses CloudNet's own ports even when its config names others", async () => {
+    const config = { ...CONFIG, nodePort: 1411, restPort: 2813, wireguardPort: 51821 };
+    const { system, calls } = recordingSystem();
+    for (const [port, proto] of [
+      [1410, "tcp"],
+      [2812, "tcp"],
+      [51820, "udp"],
+    ] as const) {
+      const { answer } = await ask(JSON.stringify({ verb: "openPort", port, proto }) + "\n", { system, config });
+      expect(answer, `${port}/${proto}`).toMatchObject({ ok: false, code: "RESERVED_PORT" });
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("refuses to close the proxy's port or SSH's, on either protocol", async () => {
     const { system, calls } = recordingSystem();
     for (const line of [
