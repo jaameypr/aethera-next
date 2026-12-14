@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import net from "node:net";
 import { createClient, imageExists } from "@pruefertit/docker-orchestrator";
 import { createLocalHost } from "@/host/local";
-import { createOwnImageProbe, publishProbe } from "@/host/local/port-probe";
+import { createOwnImageProbe, PROBE_LABEL, publishProbe } from "@/host/local/port-probe";
 
 // The port check against a real Docker. Not part of the normal run: it
 // starts containers. Run it with
@@ -173,5 +173,36 @@ describe.skipIf(!ENABLED)("the port check against a real Docker", () => {
 
     expect(answers).toEqual([{ status: "free" }, { status: "free" }]);
     expect(await namesStartingWith(PROBE_PREFIX)).toEqual([]);
+  }, 60_000);
+
+  it("removes the probes a check left when its program stopped in the middle, and nothing else", async () => {
+    const port = await freePort();
+    // What a program that stopped between the create and the remove leaves:
+    // a probe that was made and never started, and one that runs.
+    const left = async (name: string, labels: Record<string, string>, started: boolean) => {
+      const container = await docker.createContainer({
+        name,
+        Image: IMAGE,
+        Labels: labels,
+        Entrypoint: ["node", "-e", "setTimeout(() => {}, 120000)"],
+        Cmd: [],
+      });
+      made.push(container.id);
+      if (started) await container.start();
+      return container.id;
+    };
+    await left(`${PROBE_PREFIX}${port}-made`, { [PROBE_LABEL]: String(port) }, false);
+    await left(`${PROBE_PREFIX}${port}-running`, { [PROBE_LABEL]: String(port) }, true);
+    // Not a probe: the label without the probe's name, the name without the label.
+    const other = await left(`nodes-test-other-${port}`, { [PROBE_LABEL]: String(port) }, false);
+    const lookalike = await left(`${PROBE_PREFIX}${port}-lookalike`, {}, false);
+
+    expect(await host.ports.removeLeftovers()).toBe(2);
+
+    expect((await namesStartingWith(PROBE_PREFIX)).sort()).toEqual([`${PROBE_PREFIX}${port}-lookalike`]);
+    expect(await namesStartingWith(`nodes-test-other-${port}`)).toEqual([`nodes-test-other-${port}`]);
+    for (const id of [other, lookalike]) await docker.getContainer(id).remove({ force: true });
+    // A check after it works as before.
+    expect(await host.ports.check(port)).toEqual({ status: "free" });
   }, 60_000);
 });

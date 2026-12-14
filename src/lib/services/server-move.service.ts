@@ -36,6 +36,14 @@ import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { syncAutonomy } from "@/lib/nodes/alone";
 import { assertPortsFree } from "@/lib/services/port-check.service";
 import {
+  isPortKeyTaken,
+  keyedAs,
+  markKeys,
+  portTakenRefusal,
+  settleKeys,
+  unmark,
+} from "@/lib/services/port-reservations";
+import {
   assertMoveNamesFree,
   folderKeyOf,
   isFolderKeyTaken,
@@ -139,6 +147,8 @@ declare global {
         watching: boolean;
         timer: ReturnType<typeof setTimeout> | null;
         settling: Promise<boolean> | null;
+        /** The pass asked for while one runs: it starts once that one has ended. */
+        settleNext?: Promise<boolean> | null;
         /** Who takes a slot next is decided one move at a time. */
         slots: Promise<unknown>;
       }
@@ -152,6 +162,7 @@ function moves() {
     watching: false,
     timer: null,
     settling: null,
+    settleNext: null,
     slots: Promise.resolve(),
   });
 }
@@ -485,8 +496,13 @@ async function save(move: IServerMove, set: Record<string, unknown>, extra: Reco
   if (result.matchedCount === 0) throw new Abandoned();
 }
 
+/**
+ * The server's mark goes, and with it, in the same write, the ports it held
+ * on the host it is not on (see port-reservations: its keys only grow while
+ * it is marked).
+ */
 async function clearMark(move: IServerMove): Promise<void> {
-  await ServerModel.updateOne({ _id: move.serverId, "move.id": move._id }, { $unset: { move: 1 } });
+  await unmark(move.serverId, move._id);
 }
 
 /**
@@ -711,28 +727,38 @@ export async function beginMove(
       driver: moves().driver,
       warnSeconds,
     });
-    const marked = await ServerModel.updateOne(
-      {
-        _id: server._id,
-        move: null,
-        restoringSince: null,
-        // Switched or renamed meanwhile: the checks were for what it had.
-        ...(routed ? { "route.name": routed } : { route: null }),
-        status: { $in: ["running", "stopped", "error"] },
-        ...onHost(from),
-      },
-      {
-        $set: {
-          move: {
-            id: created._id,
-            to: target,
-            since: new Date(),
-            ...(plan.port !== undefined ? { port: plan.port } : {}),
-            ...(plan.route ? { routeName: plan.route.name } : {}),
-          },
+    const mark = {
+      id: created._id,
+      to: target,
+      since: new Date(),
+      ...(plan.port !== undefined ? { port: plan.port } : {}),
+      ...(plan.route ? { routeName: plan.route.name } : {}),
+    };
+    let marked;
+    try {
+      marked = await ServerModel.updateOne(
+        {
+          _id: server._id,
+          move: null,
+          restoringSince: null,
+          // Switched, renamed or given other ports meanwhile: the checks were for what it had.
+          ...keyedAs(server),
+          ...(routed ? { "route.name": routed } : { route: null }),
+          status: { $in: ["running", "stopped", "error"] },
+          ...onHost(from),
         },
-      },
-    );
+        {
+          $set: { move: mark },
+          // Its ports on the target are reserved with the mark: another
+          // panel process that gave one to another server meanwhile has it.
+          $addToSet: { portKeys: { $each: markKeys(server, mark) } },
+        },
+      );
+    } catch (err) {
+      await ServerMoveModel.deleteOne({ _id: created._id });
+      if (isPortKeyTaken(err)) throw portTakenRefusal(err);
+      throw err;
+    }
     if (marked.modifiedCount === 0) {
       await ServerMoveModel.deleteOne({ _id: created._id });
       throw new HttpError(
@@ -839,7 +865,11 @@ export function driveMove(moveId: string): Promise<void> {
 function drive(moveId: string): Promise<void> {
   const s = moves();
   const running = s.driving.get(moveId);
-  if (running) return running;
+  // Asked for while a drive runs (a confirmation, a going back): one more
+  // pass once it has stopped. The running one may be past its last look at
+  // the move (ending it, it reads it no more) and would leave what was asked
+  // for the minute's settling.
+  if (running) return running.then(() => drive(moveId));
   // Who drives: a process that took the move over (a restart) has another id.
   const me = s.driver;
   const work = (async () => {
@@ -1432,6 +1462,9 @@ async function stepSetAside(move: IServerMove): Promise<void> {
       console.warn(`[move] ${move._id}: the source's folder could not be set aside yet:`, messageOf(err));
     }
   }
+  // Where it stays is decided: the ports it held on the source are free
+  // before the move reads as ended (see port-reservations).
+  await settleKeys(move.serverId, move._id);
   const archives = move.backups.filter((b) => b.copied).reduce((sum, b) => sum + (b.size ?? 0), 0);
   await save(move, {
     state: "moved",
@@ -1557,6 +1590,7 @@ async function failBeforeSwitch(move: IServerMove, err: unknown): Promise<void> 
       error += ` (it could not be started again: ${restarted.error})`;
     }
   }
+  await settleKeys(move.serverId, move._id);
   await save(
     move,
     { state: "failed", ...failureFields(failure), error, notRestarted, pending: [...pending], finishedAt: new Date() },
@@ -1689,6 +1723,7 @@ async function finishReturn(move: IServerMove): Promise<void> {
     pending.add("restoreAsideOnSource");
   }
 
+  await settleKeys(move.serverId, move._id);
   await save(move, {
     state: "failed",
     error,
@@ -1793,27 +1828,35 @@ export async function revertMove(serverId: string, userId: string, body: unknown
       },
     );
     if (claimed.modifiedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", MOVE_PENDING);
-    const marked = await ServerModel.updateOne(
-      {
-        _id: move.serverId,
-        move: null,
-        restoringSince: null,
-        // Switched or renamed meanwhile: the claim kept what it had.
-        ...(now ? { "route.name": now } : { route: null }),
-        status: { $in: ["running", "stopped", "error"] },
-        ...onHost(move.to),
-      },
-      {
-        $set: {
-          move: { id: move._id, to: move.from, since: new Date(), ...(name ? { routeName: name } : { port: back }) },
-        },
-      },
-    );
-    if (marked.modifiedCount === 0) {
-      await ServerMoveModel.updateOne(
+    const mark = { id: move._id, to: move.from, since: new Date(), ...(name ? { routeName: name } : { port: back }) };
+    const unclaim = () =>
+      ServerMoveModel.updateOne(
         { _id: move._id, state: "reverting", step: "revertStopping" },
         { $set: { state: "moved", step: "done" }, $unset: { revertedBy: 1, targetRoute: 1, targetPort: 1 } },
       );
+    let marked;
+    try {
+      marked = await ServerModel.updateOne(
+        {
+          _id: move.serverId,
+          move: null,
+          restoringSince: null,
+          // Switched, renamed or given other ports meanwhile: the claim kept what it had.
+          ...keyedAs(server),
+          ...(now ? { "route.name": now } : { route: null }),
+          status: { $in: ["running", "stopped", "error"] },
+          ...onHost(move.to),
+        },
+        // Its ports on the source again, reserved with the mark.
+        { $set: { move: mark }, $addToSet: { portKeys: { $each: markKeys(server, mark) } } },
+      );
+    } catch (err) {
+      await unclaim();
+      if (isPortKeyTaken(err)) throw portTakenRefusal(err);
+      throw err;
+    }
+    if (marked.modifiedCount === 0) {
+      await unclaim();
       throw new HttpError(
         409,
         "The server cannot go back right now: it is starting, stopping or being restored, or how players reach it changed",
@@ -1883,6 +1926,7 @@ async function revertStep(move: IServerMove): Promise<void> {
           error = `Back on the source, but it could not be started there: ${messageOf(err)}`;
         }
       }
+      await settleKeys(move.serverId, move._id);
       await save(
         move,
         {
@@ -2067,6 +2111,7 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
   const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
   /** Writes the move's end while this give-up holds it (another give-up that took it over ends it). */
   const endAs = async (set: Record<string, unknown>, unset?: Record<string, 1>) => {
+    await settleKeys(taken.serverId, taken._id);
     const ended = await ServerMoveModel.updateOne(
       { _id: taken._id, driver: token },
       { $set: { ...end, ...set }, ...(unset ? { $unset: unset } : {}) },
@@ -2269,7 +2314,18 @@ async function runPending(move: IServerMove): Promise<void> {
  */
 export function settleMoves(): Promise<boolean> {
   const s = moves();
-  s.settling ??= settleAll().finally(() => {
+  // Asked for while a pass runs (a node that connected, the timer): one more
+  // pass once it has ended, shared by all who asked meanwhile. The running one
+  // may have passed what was asked for already (a host it found away), and
+  // would leave it to the next round of the timer.
+  if (s.settling) {
+    const next = () => {
+      s.settleNext = null;
+      return settleMoves();
+    };
+    return (s.settleNext ??= s.settling.then(next, next));
+  }
+  s.settling = settleAll().finally(() => {
     s.settling = null;
   });
   return s.settling;
@@ -2335,7 +2391,7 @@ async function settleAll(): Promise<boolean> {
     const move = await ServerMoveModel.findById(server.move!.id).select("state pending").lean<IServerMove>();
     const over = !move || !(ACTIVE as readonly string[]).includes(move.state);
     if (over && !HOLDS_MARK.some((p) => move?.pending.includes(p))) {
-      await ServerModel.updateOne({ _id: server._id, "move.id": server.move!.id }, { $unset: { move: 1 } });
+      await unmark(server._id, server.move!.id);
     }
   }
 

@@ -13,6 +13,7 @@ const CODES = new Set([
   "ROUTE_CONTAINER_NAME",
   "SERVER_RUNNING",
   "SERVER_MOVING",
+  "SERVER_CHANGED",
   "HOST_UNREACHABLE",
 ]);
 
@@ -46,7 +47,8 @@ export function routingRefusalParams(facts: RoutingRefusalFacts | null | undefin
 /**
  * The user's words for an error code of the routing pages, or null for a code
  * with none (the page then shows the server's text). One place for the
- * Connection section, both wizards, the add-ons tab and the router buttons.
+ * Connection section, the settings, both wizards, the add-ons tab and the
+ * router buttons.
  * `facts`: what the refusal sent along (its limit, until when a name is held).
  */
 export function routingCodeText(
