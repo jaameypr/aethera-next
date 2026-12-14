@@ -4,7 +4,7 @@ import { listProjects } from "@/lib/services/project.service";
 import { listServers } from "@/lib/services/server.service";
 import { listAllRoles } from "@/lib/services/role.service";
 import { checkPermission } from "@/lib/services/permission-check";
-import { adminAccess, hasPermission } from "@/lib/permissions";
+import { hasPermission } from "@/lib/permissions";
 import type { PermissionEntry } from "@/lib/api/types";
 import { Card } from "@/components/ui/card";
 import { FolderKanban, Server, Users } from "lucide-react";
@@ -26,14 +26,15 @@ export default async function DashboardPage() {
     listAllRoles(),
   ]);
 
-  // Mirror the admin layout: resolve the viewer's effective permissions so the
-  // update banner only renders for whoever the admin area lets in (adminAccess)
-  // and only offers the update action to those who hold `system.update`.
+  // Resolve the viewer's effective permissions: the update banner renders only
+  // for admin.system, which the version status it reads asks for
+  // (/api/admin/version-status), and offers the update action only to those
+  // who hold `system.update`.
   const rolePermissions: PermissionEntry[] = allRoles
     .filter((r) => (user?.roles ?? []).includes(r.name))
     .flatMap((r) => r.permissions);
   const userPermissions: PermissionEntry[] = user?.permissions ?? [];
-  const isAdmin = adminAccess(userPermissions, rolePermissions).area;
+  const isAdmin = hasPermission(userPermissions, rolePermissions, "admin.system");
   const canUpdate = hasPermission(
     userPermissions,
     rolePermissions,
