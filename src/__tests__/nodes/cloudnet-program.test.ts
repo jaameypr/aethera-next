@@ -308,20 +308,29 @@ describe("a CloudNet runner through the real gateway", () => {
     expect(restSeen).toEqual(["POST /api/v3/auth", "GET /api/v3/node"]);
   });
 
-  it("opens a port through the root helper, answers the list, and audits it", async () => {
+  it("opens a port through the root helper, answers the list, and audits it asked for, then done", async () => {
     const nodeId = await enrolled();
     start();
     await online(nodeId);
     const list = await cloudnet.openNodePort(nodeId, { port: 25570, proto: "tcp" }, admin);
     expect(list).toEqual({ opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED });
     expect(helperAsked).toEqual([{ verb: "openPort", port: 25570, proto: "tcp" }]);
-    const logged = await ProjectLogModel.find({ projectKey: "_nodes", action: "NODE_PORT_OPENED" }).lean();
-    expect(logged.map((l) => l.details)).toEqual([{ nodeId, nodeName: "lobby", port: 25570, proto: "tcp" }]);
-    // A port the runner keeps for SSH is refused there, and not audited.
+    const port = { nodeId, nodeName: "lobby", port: 25570, proto: "tcp" };
+    const logged = await ProjectLogModel.find({ projectKey: "_nodes", action: "NODE_PORT_OPENED" }).sort({ _id: 1 }).lean();
+    expect(logged.map((l) => l.details)).toEqual([
+      { ...port, result: "requested" },
+      { ...port, request: logged[0]._id.toString() },
+    ]);
+    // A port the runner keeps for SSH is refused there, before the helper is asked: logged as refused.
     expect(await failure(cloudnet.closeNodePort(nodeId, { port: 25565, proto: "tcp" }, admin))).toMatchObject({
       code: "FIXED_PORT",
     });
-    expect(await ProjectLogModel.countDocuments({ action: "NODE_PORT_CLOSED" })).toBe(0);
+    expect(helperAsked).toHaveLength(1);
+    const closed = await ProjectLogModel.find({ action: "NODE_PORT_CLOSED" }).sort({ _id: 1 }).lean();
+    expect(closed.map((l) => (l.details as { result?: string; error?: string }))).toMatchObject([
+      { port: 25565, proto: "tcp", result: "requested" },
+      { port: 25565, proto: "tcp", result: "refused", error: "FIXED_PORT" },
+    ]);
   });
 
   it("is never given a servers order: the panel refuses it before the outbox", async () => {
