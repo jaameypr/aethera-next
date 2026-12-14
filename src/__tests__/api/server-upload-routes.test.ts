@@ -791,6 +791,22 @@ describe("a server upload in pieces", () => {
     expect((await piece(BOB, serverA, id, 0, randomBytes(4), 10)).status).toBe(200);
   });
 
+  it("remembers a user's cancels whatever another user cancels: theirs make only their own forgotten", async () => {
+    const alices = randomUUID();
+    expect((await cancel(ALICE, serverA, alices)).status).toBe(404);
+
+    // Bob cancels more than one user's cancels are remembered (64).
+    const bobs = Array.from({ length: 100 }, () => randomUUID());
+    for (const id of bobs) expect((await cancel(BOB, serverA, id)).status).toBe(404);
+
+    // Alice's is still remembered.
+    expect((await piece(ALICE, serverA, alices, 0, randomBytes(4), 10)).status).toBe(410);
+    expect(await stagedOf(ALICE, alices)).toEqual([]);
+    // Bob's newest are; his oldest are forgotten.
+    expect((await piece(BOB, serverA, bobs[bobs.length - 1], 0, randomBytes(4), 10)).status).toBe(410);
+    expect((await piece(BOB, serverA, bobs[0], 0, randomBytes(4), 10)).status).toBe(200);
+  });
+
   it("refuses a piece without a valid offset, size, purpose or id (400), and one larger than an upload may be (413)", async () => {
     const id = randomUUID();
     const bytes = randomBytes(4);

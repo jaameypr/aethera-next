@@ -176,7 +176,7 @@ const shared = globalThis as typeof globalThis & {
   __aetheraUploadTurns?: Map<string, Promise<void>>;
   __aetheraAddonGates?: Map<string, Gate>;
   __aetheraWorldGate?: Gate;
-  __aetheraCancelledUploads?: Map<string, number>;
+  __aetheraCancelledUploadsByOwner?: Map<string, Map<string, number>>;
 };
 /** The hand-overs running now, by "<owner>:<uploadId>". */
 const handOvers = (shared.__aetheraUploadHandOvers ??= new Map());
@@ -185,8 +185,11 @@ const turns = (shared.__aetheraUploadTurns ??= new Map());
 const addonGates = (shared.__aetheraAddonGates ??= new Map());
 /** The world conversions running now, and those waiting for their turn. */
 const worldGate = (shared.__aetheraWorldGate ??= { running: 0, waiting: [] });
-/** Uploads cancelled lately, by "<owner>:<uploadId>": until when a piece of each is refused. Oldest first. */
-const cancelled = (shared.__aetheraCancelledUploads ??= new Map());
+/**
+ * Uploads cancelled lately, by owner, then by upload id: until when a piece
+ * of each is refused. Oldest first. Only owners with one.
+ */
+const cancelled = (shared.__aetheraCancelledUploadsByOwner ??= new Map());
 
 /**
  * How long a piece of a cancelled upload is refused: one that was on its way
@@ -194,27 +197,63 @@ const cancelled = (shared.__aetheraCancelledUploads ??= new Map());
  * the id of an upload again.
  */
 const CANCELLED_FOR_MS = UPLOAD_IDLE_MS;
-/** The most cancels remembered at once: the oldest is forgotten first. */
+/**
+ * The most cancels of one user remembered at once: their oldest is forgotten
+ * first. A user's cancels make only their own forgotten.
+ */
+const CANCELLED_PER_USER = 64;
+/**
+ * The most cancels remembered at once, of all users: past it, the oldest of
+ * the user with the most is forgotten first.
+ */
 const CANCELLED_MAX = 10_000;
 const CANCELLED_TEXT = "This upload was cancelled";
 const CANCELLED_CODE = "UPLOAD_CANCELLED";
 
-/** From now on, and for CANCELLED_FOR_MS, a piece of the upload `key` is refused. */
-function rememberCancel(key: string): void {
-  const now = Date.now();
-  for (const [other, until] of cancelled) {
-    if (until > now && cancelled.size < CANCELLED_MAX) break;
-    cancelled.delete(other);
+/** Forgets the cancels of `owner` that have ended: the oldest come first. */
+function forgetEnded(owner: string, now: number): void {
+  const theirs = cancelled.get(owner);
+  if (!theirs) return;
+  for (const [uploadId, until] of theirs) {
+    if (until > now) break;
+    theirs.delete(uploadId);
   }
-  cancelled.delete(key);
-  cancelled.set(key, now + CANCELLED_FOR_MS);
+  if (theirs.size === 0) cancelled.delete(owner);
 }
 
-function wasCancelled(key: string): boolean {
-  const until = cancelled.get(key);
+function cancelsRemembered(): number {
+  let count = 0;
+  for (const theirs of cancelled.values()) count += theirs.size;
+  return count;
+}
+
+/** From now on, and for CANCELLED_FOR_MS, a first piece of the user's upload is refused. */
+function rememberCancel(owner: string, uploadId: string): void {
+  const now = Date.now();
+  forgetEnded(owner, now);
+  const theirs = cancelled.get(owner) ?? new Map<string, number>();
+  cancelled.set(owner, theirs);
+  theirs.delete(uploadId);
+  while (theirs.size >= CANCELLED_PER_USER) theirs.delete(theirs.keys().next().value!);
+  if (cancelsRemembered() >= CANCELLED_MAX) {
+    for (const other of [...cancelled.keys()]) forgetEnded(other, now);
+    cancelled.set(owner, theirs);
+    while (cancelsRemembered() >= CANCELLED_MAX) {
+      let most: [string, Map<string, number>] = [owner, theirs];
+      for (const other of cancelled) if (other[1].size > most[1].size) most = other;
+      const [whose, ids] = most;
+      ids.delete(ids.keys().next().value!);
+      if (ids.size === 0 && whose !== owner) cancelled.delete(whose);
+    }
+  }
+  theirs.set(uploadId, now + CANCELLED_FOR_MS);
+}
+
+function wasCancelled(owner: string, uploadId: string): boolean {
+  const until = cancelled.get(owner)?.get(uploadId);
   if (until === undefined) return false;
   if (until > Date.now()) return true;
-  cancelled.delete(key);
+  forgetEnded(owner, Date.now());
   return false;
 }
 
@@ -428,7 +467,7 @@ export async function acceptPiece(
     if (handOvers.has(key)) throw beingFinished();
     // A first piece that was on its way when the upload was cancelled starts
     // nothing again. A later one finds no upload: the staging refuses it.
-    if (offset === 0 && wasCancelled(key)) throw new HttpError(410, CANCELLED_TEXT, CANCELLED_CODE);
+    if (offset === 0 && wasCancelled(userId, uploadId)) throw new HttpError(410, CANCELLED_TEXT, CANCELLED_CODE);
     // The staging refuses a piece whose target, purpose or size differ from the first piece's.
     return panelStore().pieceUploads.append(
       userId,
@@ -463,7 +502,7 @@ export async function cancelUpload(serverId: string, userId: string, uploadId: s
     const upload = await store.get(userId, uploadId);
     // The user's upload for another server is left as it is.
     if (upload && !isFor(upload, serverId)) throw notFound(NO_SUCH_UPLOAD);
-    rememberCancel(key);
+    rememberCancel(userId, uploadId);
     // What the user has under this id without a record that can be read is
     // theirs alone: it goes, and the answer is the same as for nothing.
     await store.remove(userId, uploadId);
