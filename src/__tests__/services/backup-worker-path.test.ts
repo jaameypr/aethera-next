@@ -353,6 +353,25 @@ describe("a backup created through the worker", () => {
     }
   });
 
+  it("is logged without the paths of the host its failure names", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+    const { getLocalHost } = await import("@/lib/hosts");
+    // As a host may fail (a node's runner, the panel's own code): with the path it failed on.
+    const runJob = vi
+      .spyOn(getLocalHost().backups, "runJob")
+      .mockRejectedValueOnce(new Error("ENOSPC: no space left on device, write '/srv/aethera/backups/proj/x.tar.gz'"));
+    try {
+      const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+      expect((await jobEnded(started.jobId!)).status).toBe("error");
+      await notified();
+
+      const [[, , , entry]] = logged("BACKUP_FAILED") as [[string, string, string, { error: string }]];
+      expect(entry.error).toBe("ENOSPC: no space left on device, write '<path>'");
+    } finally {
+      runJob.mockRestore();
+    }
+  });
+
   it("that failed before an update is left to the update to log, once", async () => {
     const server = await seedServer({ "world/level.dat": "level" });
     process.env.AETHERA_WORKER_SCRIPT = path.join(root, "no-such-worker.js");
