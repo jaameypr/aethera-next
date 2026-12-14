@@ -14,7 +14,7 @@ import {
   type RestCall,
 } from "@/host/protocol/cloudnet";
 import { orderTimeoutMs, type OrderType } from "@/host/protocol/messages";
-import { badRequest, HttpError, notFound } from "@/lib/api/errors";
+import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
@@ -34,11 +34,18 @@ import { isPanelReservedPort } from "./setup";
  * only while it is online. The panel refuses the ports it reserves itself
  * before it asks; the node refuses the rest (its SSH ports, the proxy's).
  *
- * Opening and closing a port, and restarting CloudNet, are audited once they
- * are done. One the node refused is not. One whose outcome is not known (the
- * helper or the node did not answer in time, or failed half way) is audited
- * as such, before the panel asks the node again for its ports: the log never
- * misses a port that may be open.
+ * Opening and closing a port, and restarting CloudNet, leave two entries in
+ * the audit log, which is only added to: one that it was asked for, written
+ * before the order is given (if that write fails, nothing is sent), and one
+ * with its outcome: done, refused before the node acted, or unknown (the
+ * helper or the node did not answer in time, or failed half way; the panel
+ * then asks the node again for its ports). Should the panel stop while the
+ * order is out, or the second write fail, the first entry stays and says
+ * that the change may have been made.
+ *
+ * The orders to a node's helper wait in a line of their own, one at a time
+ * and at most HELPER_LINE_MAX long; one whose request was given up before
+ * its turn is dropped without being sent or logged.
  */
 
 const NOT_A_CLOUDNET_NODE = "This is not a CloudNet node";
@@ -110,12 +117,14 @@ export class OutcomeUnknown extends HttpError {
   }
 }
 
+/** Adds an entry to the nodes' audit log; its id. */
 async function audit(
   action: ProjectLogAction,
   actor: mongoose.Types.ObjectId | string,
   details: Record<string, unknown>,
-): Promise<void> {
-  await ProjectLogModel.create({ projectKey: NODES_LOG_KEY, action, actor, details });
+): Promise<string> {
+  const entry = await ProjectLogModel.create({ projectKey: NODES_LOG_KEY, action, actor, details });
+  return entry._id.toString();
 }
 
 /** The active CloudNet node of `nodeId`: 404 for one that is not there or not active, 409 for a servers node. */
@@ -160,8 +169,17 @@ async function order<T>(node: CloudnetNode, type: OrderType, args: unknown): Pro
   }
 }
 
+/** How many orders to a node's helper may be in line at once, the one carried out included. */
+export const HELPER_LINE_MAX = 4;
+
+/** A node's line: the end of its last order, and how many are in it. */
+interface HelperLine {
+  tail: Promise<void>;
+  size: number;
+}
+
 declare global {
-  var aetheraCloudnetHelperLocks: Map<string, Promise<unknown>> | undefined;
+  var aetheraCloudnetHelperLines: Map<string, HelperLine> | undefined;
 }
 
 /**
@@ -169,15 +187,37 @@ declare global {
  * one at a time per node: the next is given only once the last has its
  * answer, so each is carried out within its own wait (orderTimeoutMs covers
  * the runner's budget for one helper call, not for a queue of them).
+ *
+ * The line holds at most HELPER_LINE_MAX: one more is refused (409 BUSY)
+ * and nothing is sent. An order whose request was given up (`signal`, the
+ * client went away) before its turn is dropped: not sent, not logged.
  */
-function oneAtATime<T>(nodeId: string, work: () => Promise<T>): Promise<T> {
-  const locks = (globalThis.aetheraCloudnetHelperLocks ??= new Map());
-  const before = locks.get(nodeId) ?? Promise.resolve();
-  const run = before.then(work, work);
-  const tail = run.catch(() => {});
-  locks.set(nodeId, tail);
-  void tail.then(() => {
-    if (locks.get(nodeId) === tail) locks.delete(nodeId);
+function oneAtATime<T>(nodeId: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const lines = (globalThis.aetheraCloudnetHelperLines ??= new Map());
+  let line = lines.get(nodeId);
+  if (!line) {
+    line = { tail: Promise.resolve(), size: 0 };
+    lines.set(nodeId, line);
+  }
+  if (line.size >= HELPER_LINE_MAX) {
+    return Promise.reject(new HttpError(409, "Port changes for this node are still under way", "BUSY"));
+  }
+  const mine = line;
+  mine.size += 1;
+  const turn = (): Promise<T> => {
+    if (signal?.aborted) {
+      return Promise.reject(new HttpError(409, "The request was given up before its turn", "ABORTED"));
+    }
+    return work();
+  };
+  const run = mine.tail.then(turn, turn);
+  mine.tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  void mine.tail.then(() => {
+    mine.size -= 1;
+    if (mine.size === 0 && lines.get(nodeId) === mine) lines.delete(nodeId);
   });
   return run;
 }
@@ -234,9 +274,14 @@ export async function cloudnetHostMetrics(nodeId: string): Promise<HostMetrics> 
 // ---------------------------------------------------------------------------
 
 /**
- * Gives an order that changes the node and audits it: once it is done, or,
- * when its outcome is not known, as such before `afterUnknown` runs (a
- * refusal before the node acted is not audited).
+ * Gives an order that changes the node, with its two audit entries: that it
+ * was asked for, before the order is given (if that write fails, nothing is
+ * sent), and its outcome once it is known: done, refused before the node
+ * acted (`result: "refused"`), or unknown (`result: "unknown"`, then
+ * `unknown` runs). The outcome names the first entry (`request`). Should
+ * its write fail, the first entry stays, and the caller still gets what the
+ * node said. What the caller is told of an error is what a client may see
+ * (publicErrorMessage): no text of the database, no path of the host.
  */
 async function audited<T>(
   node: CloudnetNode,
@@ -247,23 +292,41 @@ async function audited<T>(
   details: Record<string, unknown>,
   unknown: (code: string, reason: string) => Promise<never>,
 ): Promise<T> {
+  const request = await audit(action, actorId, { ...details, result: "requested" });
+  const outcome = async (more: Record<string, unknown>): Promise<void> => {
+    try {
+      await audit(action, actorId, { ...details, ...more, request });
+    } catch (err) {
+      // The entry that it was asked for stays: the change may have been made.
+      console.error(`[cloudnet] The outcome of ${type} on node ${node.name} was not written to the log:`, err);
+    }
+  };
   let answer: T;
   try {
     answer = (await sendOrder(node.id, type, args as Record<string, unknown>, orderTimeoutMs(type, args))) as T;
   } catch (err) {
     const code = err instanceof OrderError ? err.code : "FAILED";
-    if (err instanceof OrderError && REFUSED_BEFORE_ACTING.has(code)) throw fromOrder(node, err);
-    await audit(action, actorId, { ...details, result: "unknown", error: code });
-    return unknown(code, fromOrder(node, err).message);
+    if (err instanceof OrderError && REFUSED_BEFORE_ACTING.has(code)) {
+      await outcome({ result: "refused", error: code });
+      throw fromOrder(node, err);
+    }
+    await outcome({ result: "unknown", error: code });
+    return unknown(code, publicErrorMessage(fromOrder(node, err)));
   }
-  await audit(action, actorId, details);
+  await outcome({});
   return answer;
 }
 
-/** Restarts CloudNet on the node (its helper does; the restart is not waited for). Audited once the node took it. */
-export async function restartCloudnet(nodeId: string, actorId: string): Promise<{ state: "restarting" }> {
+/** Restarts CloudNet on the node (its helper does; the restart is not waited for). Audited when asked for and once the node took it. */
+export async function restartCloudnet(
+  nodeId: string,
+  actorId: string,
+  signal?: AbortSignal,
+): Promise<{ state: "restarting" }> {
   const node = await reachableNode(nodeId);
-  return oneAtATime(node.id, () =>
+  return oneAtATime(
+    node.id,
+    () =>
     audited<{ state: "restarting" }>(
       node,
       "cloudnet.restart",
@@ -275,13 +338,14 @@ export async function restartCloudnet(nodeId: string, actorId: string): Promise<
         throw new OutcomeUnknown(`It is not known whether CloudNet restarts on node ${node.name}: ${reason}`, code);
       },
     ),
+    signal,
   );
 }
 
 /** The ports open on the node: those the panel opened, and those that stay open. */
-export async function listNodePorts(nodeId: string): Promise<PortList> {
+export async function listNodePorts(nodeId: string, signal?: AbortSignal): Promise<PortList> {
   const node = await reachableNode(nodeId);
-  return oneAtATime(node.id, () => order<PortList>(node, "cloudnet.ports", {}));
+  return oneAtATime(node.id, () => order<PortList>(node, "cloudnet.ports", {}), signal);
 }
 
 async function changePort(
@@ -289,34 +353,50 @@ async function changePort(
   value: unknown,
   actorId: string,
   how: { type: "cloudnet.openPort" | "cloudnet.closePort"; action: ProjectLogAction; verb: "opened" | "closed" },
+  signal?: AbortSignal,
 ): Promise<PortList> {
   const spec = portSpec(value);
   const node = await reachableNode(nodeId);
   const details = { nodeId: node.id, nodeName: node.name, port: spec.port, proto: spec.proto };
-  return oneAtATime(node.id, () =>
-    audited<PortList>(node, how.type, spec, actorId, how.action, details, async (code, reason) => {
-      // The port may be open (or closed) now: it is in the log, and the node is asked again.
-      const now = await order<PortList>(node, "cloudnet.ports", {}).catch(() => null);
-      throw new OutcomeUnknown(
-        `It is not known whether port ${spec.port}/${spec.proto} was ${how.verb} on node ${node.name}: ${reason}`,
-        code,
-        now,
-      );
-    }),
+  return oneAtATime(
+    node.id,
+    () =>
+      audited<PortList>(node, how.type, spec, actorId, how.action, details, async (code, reason) => {
+        // The port may be open (or closed) now: it is in the log, and the node is asked again.
+        const now = await order<PortList>(node, "cloudnet.ports", {}).catch(() => null);
+        throw new OutcomeUnknown(
+          `It is not known whether port ${spec.port}/${spec.proto} was ${how.verb} on node ${node.name}: ${reason}`,
+          code,
+          now,
+        );
+      }),
+    signal,
   );
 }
 
-/** Opens a port on the node's firewall. Audited once it is open; a refusal is not audited. */
-export function openNodePort(nodeId: string, spec: unknown, actorId: string): Promise<PortList> {
-  return changePort(nodeId, spec, actorId, { type: "cloudnet.openPort", action: "NODE_PORT_OPENED", verb: "opened" });
+/** Opens a port on the node's firewall. Audited when asked for and with its outcome. */
+export function openNodePort(nodeId: string, spec: unknown, actorId: string, signal?: AbortSignal): Promise<PortList> {
+  return changePort(
+    nodeId,
+    spec,
+    actorId,
+    { type: "cloudnet.openPort", action: "NODE_PORT_OPENED", verb: "opened" },
+    signal,
+  );
 }
 
-/** Closes a port the panel opened on the node. Audited once it is closed; a refusal is not audited. */
-export function closeNodePort(nodeId: string, spec: unknown, actorId: string): Promise<PortList> {
-  return changePort(nodeId, spec, actorId, { type: "cloudnet.closePort", action: "NODE_PORT_CLOSED", verb: "closed" });
+/** Closes a port the panel opened on the node. Audited when asked for and with its outcome. */
+export function closeNodePort(nodeId: string, spec: unknown, actorId: string, signal?: AbortSignal): Promise<PortList> {
+  return changePort(
+    nodeId,
+    spec,
+    actorId,
+    { type: "cloudnet.closePort", action: "NODE_PORT_CLOSED", verb: "closed" },
+    signal,
+  );
 }
 
-/** For tests: forgets the order of the helper's orders. */
+/** For tests: forgets the lines of the helper's orders. */
 export function forgetHelperLocks(): void {
-  globalThis.aetheraCloudnetHelperLocks?.clear();
+  globalThis.aetheraCloudnetHelperLines?.clear();
 }

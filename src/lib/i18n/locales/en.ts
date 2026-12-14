@@ -2137,6 +2137,12 @@ export const en = {
         "{actor} tried to close port {port}/{proto} on node {node}: outcome unknown, the node did not say whether it was closed",
       CLOUDNET_RESTARTED_UNKNOWN:
         "{actor} tried to restart CloudNet on node {node}: outcome unknown, the node did not say whether it restarts",
+      NODE_PORT_OPENED_REQUESTED: "{actor} asked node {node} to open port {port}/{proto}",
+      NODE_PORT_CLOSED_REQUESTED: "{actor} asked node {node} to close port {port}/{proto}",
+      CLOUDNET_RESTARTED_REQUESTED: "{actor} asked node {node} to restart CloudNet",
+      NODE_PORT_OPENED_REFUSED: "{actor} could not open port {port}/{proto} on node {node}: refused, nothing was changed",
+      NODE_PORT_CLOSED_REFUSED: "{actor} could not close port {port}/{proto} on node {node}: refused, nothing was changed",
+      CLOUDNET_RESTARTED_REFUSED: "{actor} could not restart CloudNet on node {node}: refused, nothing was changed",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "size not known",

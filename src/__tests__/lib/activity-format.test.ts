@@ -227,4 +227,25 @@ describe("formatActivityLabel for a CloudNet change whose outcome is not known",
       formatActivityLabel(tde, "CLOUDNET_RESTARTED", "alice", { nodeName: "lobby", result: "unknown", error: "TIMEOUT" }),
     ).toBe("alice wollte CloudNet auf dem Node lobby neu starten: Ergebnis unbekannt, der Node hat nicht gesagt, ob es neu startet");
   });
+
+  it("tells the request from its outcome: asked for, done, refused (S-M1)", () => {
+    const asked = { ...port, result: "requested" };
+    delete (asked as Record<string, unknown>).error;
+    const refused = { ...port, result: "refused", error: "FIXED_PORT", request: "65f0000000000000000000b2" };
+    const done = { nodeId: "n1", nodeName: "lobby", port: 25570, proto: "udp", request: "65f0000000000000000000b2" };
+    expect(formatActivityLabel(t, "NODE_PORT_OPENED", "alice", asked)).toBe("alice asked node lobby to open port 25570/udp");
+    expect(formatActivityLabel(t, "NODE_PORT_OPENED", "alice", done)).toBe("alice opened port 25570/udp on node lobby");
+    expect(formatActivityLabel(t, "NODE_PORT_CLOSED", "alice", refused)).toBe(
+      "alice could not close port 25570/udp on node lobby: refused, nothing was changed",
+    );
+    expect(formatActivityLabel(t, "CLOUDNET_RESTARTED", "alice", { nodeName: "lobby", result: "requested" })).toBe(
+      "alice asked node lobby to restart CloudNet",
+    );
+    expect(formatActivityLabel(tde, "NODE_PORT_OPENED", "alice", asked)).toBe(
+      "alice hat den Node lobby gebeten, den Port 25570/udp zu öffnen",
+    );
+    expect(formatActivityLabel(tde, "CLOUDNET_RESTARTED", "alice", { nodeName: "lobby", result: "refused" })).toBe(
+      "alice konnte CloudNet auf dem Node lobby nicht neu starten: abgelehnt, nichts wurde geändert",
+    );
+  });
 });

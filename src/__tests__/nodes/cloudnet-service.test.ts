@@ -11,8 +11,8 @@ import type { PortList } from "@/host/protocol/cloudnet";
 // The panel's side of a CloudNet node: its ports, CloudNet's restart, and
 // the REST relay. Only for an active, online CloudNet node; the panel
 // refuses its own reserved ports before it asks; every port opened or
-// closed, and every restart, is in the audit log, also when its outcome is
-// not known (S-M3), and a refusal is not.
+// closed, and every restart, is in the audit log twice: asked for, before
+// the order is given, and with its outcome (done, refused, or not known).
 
 const sent = vi.hoisted(() => ({ fn: null as null | ((nodeId: string, type: string, args: unknown, timeoutMs?: number) => Promise<unknown>) }));
 const online = vi.hoisted(() => ({ value: true }));
@@ -109,7 +109,23 @@ async function legacyNode(name = "old") {
   return insertedId.toString();
 }
 
-const audits = () => ProjectLogModel.find({ projectKey: "_nodes" }).lean();
+const audits = () => ProjectLogModel.find({ projectKey: "_nodes" }).sort({ _id: 1 }).lean();
+/** The audit entries as [action, details], the outcome's link to its request left out. */
+const trail = async () =>
+  (await audits()).map((a) => {
+    const { request, ...details } = a.details as Record<string, unknown>;
+    return [a.action, details, request === undefined ? null : "request"];
+  });
+/** The entries of one change: asked for, then its outcome, which names the first. */
+async function expectTrail(action: string, details: Record<string, unknown>, outcome: Record<string, unknown>) {
+  const logged = await audits();
+  expect(logged.map((a) => [a.action, a.details])).toEqual([
+    [action, { ...details, result: "requested" }],
+    [action, { ...details, ...outcome, request: logged[0]._id.toString() }],
+  ]);
+}
+const LINE_MAX = 4;
+const lineSize = (id: string) => globalThis.aetheraCloudnetHelperLines?.get(id)?.size ?? 0;
 const types = () => vi.mocked(outbox.sendOrder).mock.calls.map((c) => c[1]);
 
 async function caught(p: Promise<unknown>): Promise<Record<string, unknown>> {
@@ -148,20 +164,21 @@ function req(path: string, method: string, headers: Record<string, string>, body
 const ctx = (params: Record<string, string>) => ({ params: Promise.resolve(params) }) as never;
 
 describe("opening and closing a port", () => {
-  it("opens it, answers the node's list, and audits it once with the node and the port", async () => {
+  it("opens it, answers the node's list, and audits it asked for, then done, with the node and the port", async () => {
     const id = await cloudnetNode();
-    sent.fn = async () => LIST;
+    let loggedWhenSent = -1;
+    sent.fn = async () => {
+      loggedWhenSent = (await audits()).length;
+      return LIST;
+    };
     expect(await service.openNodePort(id, { port: 25570, proto: "tcp" }, admin)).toEqual(LIST);
     expect(vi.mocked(outbox.sendOrder).mock.calls).toEqual([
       [id, "cloudnet.openPort", { port: 25570, proto: "tcp" }, orderTimeoutMs("cloudnet.openPort", {})],
     ]);
-    const logged = await audits();
-    expect(logged).toHaveLength(1);
-    expect(logged[0]).toMatchObject({
-      action: "NODE_PORT_OPENED",
-      details: { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp" },
-    });
-    expect(String(logged[0].actor)).toBe(admin);
+    // The request is in the log before the order is given.
+    expect(loggedWhenSent).toBe(1);
+    await expectTrail("NODE_PORT_OPENED", { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp" }, {});
+    expect((await audits()).map((a) => String(a.actor))).toEqual([admin, admin]);
   });
 
   it("closes it and audits that", async () => {
@@ -169,9 +186,64 @@ describe("opening and closing a port", () => {
     sent.fn = async () => ({ ...LIST, opened: [] });
     expect((await service.closeNodePort(id, { port: 25570, proto: "tcp" }, admin)).opened).toEqual([]);
     expect(types()).toEqual(["cloudnet.closePort"]);
-    expect((await audits()).map((a) => [a.action, a.details])).toEqual([
-      ["NODE_PORT_CLOSED", { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp" }],
+    await expectTrail("NODE_PORT_CLOSED", { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp" }, {});
+  });
+
+  it("keeps the request in the log when the outcome cannot be written, and still answers (S-M1)", async () => {
+    const id = await cloudnetNode();
+    sent.fn = async () => LIST;
+    const create = ProjectLogModel.create.bind(ProjectLogModel);
+    let writes = 0;
+    const spy = vi.spyOn(ProjectLogModel, "create").mockImplementation((async (doc: unknown) => {
+      if (++writes === 2) throw new Error("The database went away");
+      return create(doc as never);
+    }) as never);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await service.openNodePort(id, { port: 25570, proto: "tcp" }, admin)).toEqual(LIST);
+      expect(writes).toBe(2);
+    } finally {
+      spy.mockRestore();
+      quiet.mockRestore();
+    }
+    expect(await trail()).toEqual([
+      ["NODE_PORT_OPENED", { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp", result: "requested" }, null],
     ]);
+  });
+
+  it("keeps the request when the outcome of an unknown change cannot be written, and still says it is unknown", async () => {
+    const id = await cloudnetNode();
+    sent.fn = async (_node, type) => {
+      if (type === "cloudnet.ports") return LIST;
+      throw new OrderError("It did not answer", "TIMEOUT");
+    };
+    const create = ProjectLogModel.create.bind(ProjectLogModel);
+    let writes = 0;
+    const spy = vi.spyOn(ProjectLogModel, "create").mockImplementation((async (doc: unknown) => {
+      if (++writes === 2) throw new Error("The database went away");
+      return create(doc as never);
+    }) as never);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await caught(service.restartCloudnet(id, admin))).toMatchObject({ name: "OutcomeUnknown", code: "TIMEOUT" });
+    } finally {
+      spy.mockRestore();
+      quiet.mockRestore();
+    }
+    expect(await trail()).toEqual([["CLOUDNET_RESTARTED", { nodeId: id, nodeName: "lobby", result: "requested" }, null]]);
+  });
+
+  it("sends nothing when the request cannot be written to the log", async () => {
+    const id = await cloudnetNode();
+    sent.fn = async () => LIST;
+    const spy = vi.spyOn(ProjectLogModel, "create").mockRejectedValue(new Error("The database went away"));
+    try {
+      await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin));
+      await caught(service.restartCloudnet(id, admin));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(outbox.sendOrder).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -208,7 +280,7 @@ describe("opening and closing a port", () => {
     ["TOO_MANY_PORTS", "cloudnet.openPort"],
     ["NOT_OPENED", "cloudnet.closePort"],
     ["REFUSED", "cloudnet.openPort"],
-  ])("does not audit the node's refusal %s, and passes it on", async (code, type) => {
+  ])("audits the node's refusal %s as refused, and passes it on", async (code, type) => {
     const id = await cloudnetNode();
     sent.fn = async () => {
       throw new OrderError("The node refused", code, `Refused: ${code}`);
@@ -220,18 +292,26 @@ describe("opening and closing a port", () => {
       message: `Refused: ${code}`,
     });
     expect(types()).toEqual([type]);
-    expect(await audits()).toEqual([]);
+    await expectTrail(
+      type === "cloudnet.openPort" ? "NODE_PORT_OPENED" : "NODE_PORT_CLOSED",
+      { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp" },
+      { result: "refused", error: code },
+    );
   });
 
   it.each(["WRONG_ROLE", "BUSY", "NOT_ACTIVE", "UNKNOWN_ORDER"])(
-    "does not audit an order the panel or the runner refused before it was carried out (%s)",
+    "audits an order the panel or the runner refused before it was carried out (%s) as refused",
     async (code) => {
       const id = await cloudnetNode();
       sent.fn = async () => {
         throw new OrderError("refused", code);
       };
       await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin));
-      expect(await audits()).toEqual([]);
+      await expectTrail(
+        "NODE_PORT_OPENED",
+        { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp" },
+        { result: "refused", error: code },
+      );
       expect(types()).toEqual(["cloudnet.openPort"]);
     },
   );
@@ -260,10 +340,50 @@ describe("a port change whose outcome is not known (S-M3)", () => {
     expect(err).toMatchObject({ name: "OutcomeUnknown", statusCode: 502, code, ports: LIST });
     expect(String(err.message)).toMatch(/^It is not known whether port 25570\/tcp was (opened|closed) on node lobby: /);
     expect(types()).toEqual([type, "cloudnet.ports"]);
-    expect(loggedWhenAsked).toBe(1);
-    expect((await audits()).map((a) => [a.action, a.details])).toEqual([
-      [action, { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp", result: "unknown", error: code }],
-    ]);
+    expect(loggedWhenAsked).toBe(2);
+    await expectTrail(
+      action,
+      { nodeId: id, nodeName: "lobby", port: 25570, proto: "tcp" },
+      { result: "unknown", error: code },
+    );
+  });
+
+  it("tells the client no text of the database, and no path of the host (S-M2)", async () => {
+    const id = await cloudnetNode();
+    const mongo = Object.assign(new Error("E11000 duplicate key error collection: aethera.nodes index: name_1"), {
+      name: "MongoServerError",
+      code: 11000,
+    });
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      sent.fn = async (_node, type) => {
+        if (type === "cloudnet.ports") return LIST;
+        throw mongo;
+      };
+      const raw = await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin));
+      expect(raw).toMatchObject({ name: "OutcomeUnknown", code: "FAILED" });
+      expect(String(raw.message)).toMatch(/: Internal error$/);
+      expect(String(raw.message)).not.toContain("E11000");
+      const restart = await caught(service.restartCloudnet(id, admin));
+      expect(String(restart.message)).toMatch(/: Internal error$/);
+
+      sent.fn = async (_node, type) => {
+        if (type === "cloudnet.ports") return LIST;
+        throw new OrderError("failed", "HOST_MESSAGE", "ufw failed: /usr/sbin/ufw: cannot read /etc/ufw/user.rules");
+      };
+      const { POST } = await import("@/app/api/nodes/[id]/ports/route");
+      const res = await POST(
+        req(`/api/nodes/${id}/ports`, "POST", await headersFor(MANAGER), { port: 25570, proto: "tcp" }),
+        ctx({ id }),
+      );
+      expect(res.status).toBe(502);
+      const body = await res.json();
+      expect(body).toMatchObject({ code: "HOST_MESSAGE", outcome: "unknown", ports: LIST });
+      expect(body.error).toContain("Node lobby: ufw failed:");
+      expect(body.error).not.toMatch(/\/usr\/sbin|\/etc\/ufw/);
+    } finally {
+      quiet.mockRestore();
+    }
   });
 
   it("is audited even when the node cannot be asked again; the list is then unknown too", async () => {
@@ -273,7 +393,7 @@ describe("a port change whose outcome is not known (S-M3)", () => {
     };
     const err = await caught(service.openNodePort(id, { port: 25570, proto: "udp" }, admin));
     expect(err).toMatchObject({ name: "OutcomeUnknown", ports: null });
-    expect(await audits()).toHaveLength(1);
+    expect((await audits()).map((a) => (a.details as { result?: string }).result)).toEqual(["requested", "unknown"]);
   });
 
   it("answers the route with the outcome and the list it read again, so the page shows the truth", async () => {
@@ -291,7 +411,7 @@ describe("a port change whose outcome is not known (S-M3)", () => {
     expect(await res.json()).toMatchObject({ code: "HELPER_UNREACHABLE", outcome: "unknown", ports: LIST });
   });
 
-  it("names a port the owner opened outside the panel, and audits nothing: the node left it alone", async () => {
+  it("names a port the owner opened outside the panel, and audits it as refused: the node left it alone", async () => {
     const id = await cloudnetNode();
     const words =
       "25570/tcp is already open outside the panel: ufw has a rule for it that the panel did not add, so the panel neither opens nor closes it";
@@ -309,7 +429,12 @@ describe("a port change whose outcome is not known (S-M3)", () => {
       ctx({ id }),
     );
     expect([res.status, (await res.json()).code]).toEqual([409, "OPEN_OUTSIDE_PANEL"]);
-    expect(await audits()).toEqual([]);
+    expect((await audits()).map((a) => (a.details as { result?: string }).result)).toEqual([
+      "requested",
+      "refused",
+      "requested",
+      "refused",
+    ]);
     // Another refusal of the node keeps its own code.
     sent.fn = async () => {
       throw new OrderError("refused", "REFUSED", "Not a request the helper takes");
@@ -328,12 +453,10 @@ describe("restarting CloudNet", () => {
     expect(vi.mocked(outbox.sendOrder).mock.calls).toEqual([
       [id, "cloudnet.restart", {}, orderTimeoutMs("cloudnet.restart", {})],
     ]);
-    expect((await audits()).map((a) => [a.action, a.details])).toEqual([
-      ["CLOUDNET_RESTARTED", { nodeId: id, nodeName: "lobby" }],
-    ]);
+    await expectTrail("CLOUDNET_RESTARTED", { nodeId: id, nodeName: "lobby" }, {});
   });
 
-  it("audits a restart whose outcome is not known, and not one the node refused", async () => {
+  it("audits a restart whose outcome is not known, and one the node refused, each with its outcome", async () => {
     const id = await cloudnetNode();
     sent.fn = async () => {
       throw new OrderError("It did not answer", "HELPER_UNREACHABLE");
@@ -343,8 +466,11 @@ describe("restarting CloudNet", () => {
       throw new OrderError("refused", "REFUSED");
     };
     expect(await caught(service.restartCloudnet(id, admin))).toMatchObject({ code: "REFUSED" });
-    expect((await audits()).map((a) => a.details)).toEqual([
-      { nodeId: id, nodeName: "lobby", result: "unknown", error: "HELPER_UNREACHABLE" },
+    expect(await trail()).toEqual([
+      ["CLOUDNET_RESTARTED", { nodeId: id, nodeName: "lobby", result: "requested" }, null],
+      ["CLOUDNET_RESTARTED", { nodeId: id, nodeName: "lobby", result: "unknown", error: "HELPER_UNREACHABLE" }, "request"],
+      ["CLOUDNET_RESTARTED", { nodeId: id, nodeName: "lobby", result: "requested" }, null],
+      ["CLOUDNET_RESTARTED", { nodeId: id, nodeName: "lobby", result: "refused", error: "REFUSED" }, "request"],
     ]);
   });
 });
@@ -377,6 +503,75 @@ describe("the orders to the node's helper", () => {
     }
     expect(await Promise.all([first, second, third])).toEqual([LIST, LIST, LIST]);
     expect(types().sort()).toEqual(["cloudnet.openPort", "cloudnet.openPort", "cloudnet.ports"]);
+  });
+
+  it(`hold at most ${LINE_MAX} per node, the one carried out included; one more is refused with BUSY and sends nothing (S-M3)`, async () => {
+    const id = await cloudnetNode();
+    const answers: ((list: PortList) => void)[] = [];
+    sent.fn = () => new Promise<PortList>((resolve) => answers.push(resolve as (list: PortList) => void));
+    const inLine = Array.from({ length: LINE_MAX }, () => service.listNodePorts(id));
+    await vi.waitFor(() => expect(lineSize(id)).toBe(LINE_MAX), { timeout: 10_000 });
+    expect(await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin))).toMatchObject({
+      statusCode: 409,
+      code: "BUSY",
+      message: "Port changes for this node are still under way",
+    });
+    const { POST } = await import("@/app/api/nodes/[id]/ports/route");
+    const res = await POST(
+      req(`/api/nodes/${id}/ports`, "POST", await headersFor(MANAGER), { port: 25570, proto: "tcp" }),
+      ctx({ id }),
+    );
+    expect([res.status, (await res.json()).code]).toEqual([409, "BUSY"]);
+    expect(types()).toEqual(["cloudnet.ports"]);
+    expect(await audits()).toEqual([]);
+    // The line moves on, and takes new orders once it has room.
+    for (let n = 1; n <= LINE_MAX; n++) {
+      await vi.waitFor(() => expect(answers).toHaveLength(n), { timeout: 10_000 });
+      answers[n - 1](LIST);
+    }
+    expect(await Promise.all(inLine)).toEqual(Array(LINE_MAX).fill(LIST));
+    await vi.waitFor(() => expect(lineSize(id)).toBe(0));
+    sent.fn = async () => LIST;
+    expect(await service.openNodePort(id, { port: 25570, proto: "tcp" }, admin)).toEqual(LIST);
+  });
+
+  it("drop an order whose request was given up before its turn: not sent, not logged (S-M3)", async () => {
+    const id = await cloudnetNode();
+    let answer: (list: PortList) => void = () => {};
+    sent.fn = () => new Promise<PortList>((resolve) => (answer = resolve as (list: PortList) => void));
+    const first = service.listNodePorts(id);
+    await vi.waitFor(() => expect(types()).toHaveLength(1), { timeout: 10_000 });
+    const gone = new AbortController();
+    const second = service.openNodePort(id, { port: 25570, proto: "tcp" }, admin, gone.signal);
+    // Through the route too: the request's own signal is passed on.
+    const viaRoute = new AbortController();
+    const { POST } = await import("@/app/api/nodes/[id]/ports/route");
+    const routed = POST(
+      new NextRequest(`http://localhost:3000/api/nodes/${id}/ports`, {
+        method: "POST",
+        headers: await headersFor(MANAGER),
+        body: JSON.stringify({ port: 25571, proto: "tcp" }),
+        signal: viaRoute.signal,
+      }),
+      ctx({ id }),
+    );
+    await vi.waitFor(() => expect(lineSize(id)).toBe(3), { timeout: 10_000 });
+    gone.abort();
+    viaRoute.abort();
+    answer(LIST);
+    expect(await first).toEqual(LIST);
+    expect(await caught(second)).toMatchObject({ code: "ABORTED" });
+    expect((await (await routed).json()).code).toBe("ABORTED");
+    expect(types()).toEqual(["cloudnet.ports"]);
+    expect(await audits()).toEqual([]);
+    // One given up while it is carried out is not dropped: the order is out.
+    const late = new AbortController();
+    sent.fn = async () => {
+      late.abort();
+      return LIST;
+    };
+    expect(await service.openNodePort(id, { port: 25570, proto: "tcp" }, admin, late.signal)).toEqual(LIST);
+    expect(await audits()).toHaveLength(2);
   });
 
   it("go on after one that failed", async () => {
@@ -535,7 +730,7 @@ describe("the routes", () => {
     const restarted = await restart.POST(req(`/api/nodes/${id}/cloudnet/restart`, "POST", headers), ctx({ id }));
     expect([restarted.status, await restarted.json()]).toEqual([200, { state: "restarting" }]);
     expect((await audits()).map((a) => a.action).sort()).toEqual(
-      ["CLOUDNET_RESTARTED", "NODE_PORT_CLOSED", "NODE_PORT_OPENED"].sort(),
+      ["CLOUDNET_RESTARTED", "NODE_PORT_CLOSED", "NODE_PORT_OPENED"].flatMap((a) => [a, a]).sort(),
     );
   });
 

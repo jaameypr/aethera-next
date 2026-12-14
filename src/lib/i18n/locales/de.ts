@@ -2148,6 +2148,14 @@ export const de = {
         "{actor} wollte den Port {port}/{proto} auf dem Node {node} schließen: Ergebnis unbekannt, der Node hat nicht gesagt, ob er geschlossen wurde",
       CLOUDNET_RESTARTED_UNKNOWN:
         "{actor} wollte CloudNet auf dem Node {node} neu starten: Ergebnis unbekannt, der Node hat nicht gesagt, ob es neu startet",
+      NODE_PORT_OPENED_REQUESTED: "{actor} hat den Node {node} gebeten, den Port {port}/{proto} zu öffnen",
+      NODE_PORT_CLOSED_REQUESTED: "{actor} hat den Node {node} gebeten, den Port {port}/{proto} zu schließen",
+      CLOUDNET_RESTARTED_REQUESTED: "{actor} hat den Node {node} gebeten, CloudNet neu zu starten",
+      NODE_PORT_OPENED_REFUSED:
+        "{actor} konnte den Port {port}/{proto} auf dem Node {node} nicht öffnen: abgelehnt, nichts wurde geändert",
+      NODE_PORT_CLOSED_REFUSED:
+        "{actor} konnte den Port {port}/{proto} auf dem Node {node} nicht schließen: abgelehnt, nichts wurde geändert",
+      CLOUDNET_RESTARTED_REFUSED: "{actor} konnte CloudNet auf dem Node {node} nicht neu starten: abgelehnt, nichts wurde geändert",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
