@@ -11,6 +11,14 @@ const MOVE_RESULTS: Record<string, string> = {
   givenUp: "SERVER_MOVED_GIVEN_UP",
 };
 
+/**
+ * A CloudNet node's changes, each logged twice: `result: "requested"` before
+ * the order is given, then the outcome: done (no result), "refused" before
+ * the node acted, or "unknown" when the node did not say whether it was done.
+ */
+const CLOUDNET_CHANGES = new Set(["NODE_PORT_OPENED", "NODE_PORT_CLOSED", "CLOUDNET_RESTARTED"]);
+const CHANGE_RESULTS: Record<string, string> = { requested: "REQUESTED", refused: "REFUSED", unknown: "UNKNOWN" };
+
 /** A host as logged: a node's name, or "local" for the panel's own machine. */
 function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
@@ -42,6 +50,10 @@ export function formatActivityLabel(
     moved: String(details.moved ?? 0),
     failed: String(details.failed ?? 0),
     skipped: String(details.skipped ?? 0),
+    // A CloudNet network, and a port on a CloudNet node.
+    network: String(details.networkName ?? ""),
+    port: String(details.port ?? ""),
+    proto: String(details.proto ?? ""),
     quota: String(details.quota ?? ""),
     hours: String(details.holdHours ?? ""),
     // A route name (ROUTE_HOLD_RELEASED).
@@ -59,6 +71,10 @@ export function formatActivityLabel(
     if (!vars.from) vars.from = "?";
   }
   if (action === "ROUTER_RESTARTED" && details.result === "failed") key = "ROUTER_RESTARTED_FAILED";
+  // A port change or a CloudNet restart asked for, refused, or whose outcome the node did not say.
+  if (CLOUDNET_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CHANGE_RESULTS, details.result)) {
+    key = `${action}_${CHANGE_RESULTS[details.result]}`;
+  }
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";

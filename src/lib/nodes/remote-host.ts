@@ -82,6 +82,17 @@ const HOST_CODES = new Set<HostErrorCode>([
   "CONTAINER_NOT_FOUND",
   "TOO_LARGE",
   "REFUSED",
+  // The CloudNet codes: an order of the other role, and what a CloudNet node refuses.
+  "WRONG_ROLE",
+  "PATH_REFUSED",
+  "RESERVED_PORT",
+  "FIXED_PORT",
+  "NOT_OPENED",
+  "TOO_MANY_PORTS",
+  "OPEN_OUTSIDE_PANEL",
+  "HELPER_UNREACHABLE",
+  "CLOUDNET_UNREACHABLE",
+  "REST_AUTH_FAILED",
 ]);
 
 /**

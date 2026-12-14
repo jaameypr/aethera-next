@@ -151,6 +151,22 @@ export const INTERNAL_ERROR = "INTERNAL_ERROR";
 export const INTERNAL_ERROR_TEXT = "Internal error";
 
 /**
+ * The host's refusals that are about the state of the node, not the request
+ * (409): an order of the other role, and the CloudNet node's own refusals.
+ * PATH_REFUSED and RESERVED_PORT are about the request (400).
+ */
+const CONFLICT_CODES = new Set<string>([
+  "WRONG_ROLE",
+  "FIXED_PORT",
+  "NOT_OPENED",
+  "TOO_MANY_PORTS",
+  "OPEN_OUTSIDE_PANEL",
+  "HELPER_UNREACHABLE",
+  "CLOUDNET_UNREACHABLE",
+  "REST_AUTH_FAILED",
+]);
+
+/**
  * What a client is told about an error: a status, a text, and maybe a code
  * and the limit it names in bytes, for a page that says it in its user's
  * language.
@@ -183,7 +199,9 @@ function classify(error: unknown): PublicError {
           ? 413
           : error.code === "NOT_FOUND" || error.code === "CONTAINER_NOT_FOUND"
             ? 404
-            : 400;
+            : CONFLICT_CODES.has(error.code)
+              ? 409
+              : 400;
     // A refusal named more closely than by its code (NO_DISK_ROOM for a REFUSED) is told by that name.
     const told: PublicError = { status, text: withoutHostPaths(error.message), code: error.reason ?? error.code };
     if (error.limit !== undefined) told.limit = error.limit;

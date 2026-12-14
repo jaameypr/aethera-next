@@ -161,6 +161,20 @@ describe("the node page's view of a node's firewall", () => {
     expect(askedNode).not.toHaveBeenCalled();
   });
 
+  it("answers null for a CloudNet node, whose firewall is its install's, and sends no order", async () => {
+    const asked = vi.spyOn(nodeHost.firewall, "status");
+    // The role is set when a node is made and never changed: put it on the stored record as one would be.
+    await NodeModel.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(nodeId) },
+      { $set: { role: "cloudnet", network: new mongoose.Types.ObjectId() } },
+    );
+    expect(await firewallView(nodeId)).toEqual({ state: null });
+    const res = await getFirewall(nodeId, MANAGE);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ state: null });
+    expect(asked).not.toHaveBeenCalled();
+  });
+
   it("answers 404 for a node that does not exist, as /router does: revoked and removed ones too", async () => {
     const asked = vi.spyOn(nodeHost.firewall, "status");
     await expect(firewallView(new mongoose.Types.ObjectId().toString())).rejects.toMatchObject({ statusCode: 404 });

@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
+import { CloudnetResidue } from "./cloudnet-residue";
 
 interface Left {
   servers: number;
@@ -35,7 +36,7 @@ export function NodeRemoveDialog({
   node,
   onClose,
 }: {
-  node: { id: string; name: string } | null;
+  node: { id: string; name: string; role?: "servers" | "cloudnet"; state?: string; online?: boolean } | null;
   onClose: (changed: boolean) => void;
 }) {
   const { t } = useLocale();
@@ -104,7 +105,11 @@ export function NodeRemoveDialog({
                 <p className="text-xs text-muted-foreground">{t("admin.nodes.removal.purgeHint")}</p>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">{t("admin.nodes.removal.noCommand")}</p>
+              <p className="text-sm text-muted-foreground">
+                {node?.role === "cloudnet"
+                  ? t("admin.nodes.removal.noCommandCloudnet")
+                  : t("admin.nodes.removal.noCommand")}
+              </p>
             )}
             <DialogFooter>
               <Button onClick={close}>{t("admin.nodes.close")}</Button>
@@ -123,6 +128,7 @@ export function NodeRemoveDialog({
               </p>
             )}
             {failed && <p className="text-sm text-destructive">{t("admin.nodes.errors.load")}</p>}
+            {node?.role === "cloudnet" && <CloudnetResidue node={node} />}
             {holds && (
               <div className="space-y-3 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
                 <p className="flex items-start gap-2 text-foreground">
