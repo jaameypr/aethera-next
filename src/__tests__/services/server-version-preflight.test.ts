@@ -310,7 +310,8 @@ describe("auto-update — backup failure", () => {
       const b = await BackupModel.create({
         serverId, name: "pre-update", filename: "f.tar.gz", path: "/p/f.tar.gz",
         size: 0, components: ["world"], status: "failed", strategy: "sync",
-        errorMessage: "disk full", createdBy: ACTOR,
+        // As a node's runner may say it: with the path of the host, and at length.
+        errorMessage: `disk full: ENOSPC, write '/srv/aethera/backups/f.tar.gz' ${"x".repeat(500)}`, createdBy: ACTOR,
       });
       return b.toObject();
     });
@@ -330,7 +331,10 @@ describe("auto-update — backup failure", () => {
         expect.any(String),
         "BACKUP_FAILED",
         ACTOR,
-        expect.objectContaining({ reason: "pre-update backup failed", error: "disk full" }),
+        expect.objectContaining({
+          reason: "pre-update backup failed",
+          error: `disk full: ENOSPC, write '<path>' ${"x".repeat(500)}`.slice(0, 400),
+        }),
       ],
     ]);
   });

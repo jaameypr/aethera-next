@@ -35,6 +35,7 @@ import type { ServerType, PackSource } from "@/lib/config/server-types";
 import type { IPackReference } from "@/lib/db/models/server";
 
 import { HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
+import { failureForLog } from "@/lib/utils/failure-text";
 import {
   getLatestRelease,
   versionTracksLatest,
@@ -1246,7 +1247,7 @@ async function _executeVersionUpdateAndStart(
         serverId,
         backupId: backup._id.toString(),
         reason: "pre-update backup failed",
-        ...(failed?.errorMessage ? { error: failed.errorMessage } : {}),
+        ...(failed?.errorMessage ? { error: failureForLog(failed.errorMessage) } : {}),
       });
       return;
     }

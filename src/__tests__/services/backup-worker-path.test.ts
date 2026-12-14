@@ -334,6 +334,25 @@ describe("a backup created through the worker", () => {
     }
   });
 
+  it("is logged with no more of why it failed than the log keeps", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+    // A worker that fails at once, with a long tale.
+    const worker = path.join(root, "long-failure-worker.js");
+    const tale = `The disk gave up: ${"x".repeat(1000)}`;
+    await writeFile(worker, `process.stdout.write(JSON.stringify({ t: "error", message: ${JSON.stringify(tale)} }) + "\\n");\n`);
+    process.env.AETHERA_WORKER_SCRIPT = worker;
+    try {
+      const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+      expect((await jobEnded(started.jobId!)).status).toBe("error");
+      await notified();
+
+      const [[, , , logged1]] = logged("BACKUP_FAILED") as [[string, string, string, { error: string }]];
+      expect(logged1.error).toBe(tale.slice(0, 400));
+    } finally {
+      process.env.AETHERA_WORKER_SCRIPT = SCRIPT;
+    }
+  });
+
   it("that failed before an update is left to the update to log, once", async () => {
     const server = await seedServer({ "world/level.dat": "level" });
     process.env.AETHERA_WORKER_SCRIPT = path.join(root, "no-such-worker.js");

@@ -21,6 +21,7 @@ import { HostError } from "@/host/errors";
 import { assertArchiveUnchanged, checksumOf, copyForRestore } from "@/lib/services/backup-copy";
 import { isSha256Hex } from "@/lib/utils/backup-checksum";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
+import { failureForLog } from "@/lib/utils/failure-text";
 import {
   assertContainerStopped,
   leaveRestoreToNode,
@@ -411,7 +412,8 @@ async function logJobFailed(jobId: string, type: AsyncJobType, failure: string):
       serverId,
       components: meta.components,
       ...(typeof meta.reason === "string" ? { reason: meta.reason } : {}),
-      error: failure,
+      // Every member of the project reads the log: no host paths in it.
+      error: failureForLog(failure),
     });
   } catch (err) {
     console.warn(`[backup-runner] Could not log job ${jobId} in the project's activity:`, messageOf(err));
