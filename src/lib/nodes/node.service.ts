@@ -409,7 +409,9 @@ export async function removeNode(
   options: { leaveData: boolean },
 ): Promise<NodeRemoval> {
   const left = await leftOnNode(nodeId);
-  const node = await NodeModel.findById(nodeId).select("name state").lean<Pick<INode, "name" | "state">>();
+  const node = await NodeModel.findById(nodeId)
+    .select("name state role")
+    .lean<Pick<INode, "name" | "state" | "role">>();
   if (!node || node.state === "removed") throw notFound("Node not found");
   if ((left.servers > 0 || left.backups > 0) && !options.leaveData) {
     throw new HttpError(
@@ -432,7 +434,8 @@ export async function removeNode(
     backups: left.backups,
   });
   const url = panelUrl();
-  const command = (flags: string) => (url.ok ? scriptCommand(url.url, flags) : null);
+  // The servers install's --uninstall is not for a CloudNet node (its own comes with #65).
+  const command = (flags: string) => (url.ok && roleOf(node) === "servers" ? scriptCommand(url.url, flags) : null);
   return { ...left, uninstall: command("--uninstall"), purge: command("--uninstall --purge") };
 }
 
@@ -540,11 +543,18 @@ export async function nodeState(nodeId: string): Promise<{ state: NodeState; onl
   return { state: n.state, online: n.state === "active" && isOnline(nodeId, n.lastSeenAt) };
 }
 
-/** The active nodes the panel hears from now. */
+/** The active servers nodes the panel hears from now (servers work goes to these). */
 export async function listNodeIdsOnline(): Promise<string[]> {
   await connectDB();
-  const nodes = await NodeModel.find({ state: "active" }).select("_id").lean();
+  const nodes = await NodeModel.find({ state: "active", ...roleFilter("servers") }).select("_id").lean();
   return nodes.map((n) => n._id.toString()).filter((id) => isOnline(id));
+}
+
+/** Whether a node is a CloudNet node (an id the panel does not know is not). */
+export async function isCloudnetNode(nodeId: string): Promise<boolean> {
+  if (!mongoose.Types.ObjectId.isValid(nodeId)) return false;
+  await connectDB();
+  return !!(await NodeModel.exists({ _id: nodeId, role: "cloudnet" }));
 }
 
 // ---------------------------------------------------------------------------
@@ -576,13 +586,15 @@ export interface HostChoice {
   routing: "on" | "off" | "needs-update";
 }
 
-/** The panel's own machine and every active node open to the project. */
+/** The panel's own machine and every active servers node open to the project. */
 export async function hostsOpenTo(projectKey: string): Promise<HostChoice[]> {
   await connectDB();
   const local = await getLocalHost()
     .system.capacity()
     .catch(() => null);
-  const docs = await NodeModel.find({ state: "active" }).sort({ name: 1 }).lean<INode[]>();
+  const docs = await NodeModel.find({ state: "active", ...roleFilter("servers") })
+    .sort({ name: 1 })
+    .lean<INode[]>();
   const localDomain = localHostOff() ? null : (await getSystemSettings()).playersDomain;
   return [
     // Not when a runner on this machine is its host (see localHostOff).
@@ -623,9 +635,9 @@ export const LOCAL_HOST_OFF = "LOCAL_HOST_OFF";
 
 /**
  * The host a new server of the project goes to: the local one (no value),
- * or an active node open to the project. Refused for a node that is not
- * one (400), not open to the project (403), or not there now (503: the new
- * server's folder is made on it).
+ * or an active servers node open to the project. Refused for a node that is
+ * not one, or a CloudNet node (400), not open to the project (403), or not
+ * there now (503: the new server's folder is made on it).
  */
 export async function placementFor(
   projectKey: string,
@@ -640,7 +652,9 @@ export async function placementFor(
   }
   if (typeof host !== "string" || !/^[a-f0-9]{24}$/.test(host)) throw badRequest("Not a host");
   await connectDB();
-  const node = await NodeModel.findOne({ _id: host, state: "active" }).select("allowedProjects").lean<INode>();
+  const node = await NodeModel.findOne({ _id: host, state: "active", ...roleFilter("servers") })
+    .select("allowedProjects")
+    .lean<INode>();
   if (!node) throw badRequest("No such node");
   if (!isOpenTo(node, projectKey)) {
     throw new HttpError(403, "This node is not open to the project", NODE_NOT_OPEN);
@@ -667,8 +681,9 @@ export function isPlayersAddress(value: string): boolean {
  * Sets what players connect to (`address`, "" to clear it), which
  * projects may place servers on the node (`allowedProjects`, null for all)
  * and the domain of its players' hostnames (`playersDomain`, "" to clear it).
- * Only for an active or pending node; a project must exist. With
- * `playersDomain`, says how many servers got a new address by it.
+ * Only for an active or pending servers node (a CloudNet node has none of
+ * these: 409); a project must exist. With `playersDomain`, says how many
+ * servers got a new address by it.
  */
 export async function updateNode(
   nodeId: string,
@@ -676,6 +691,9 @@ export async function updateNode(
   actorId: string,
 ): Promise<{ changedAddresses?: number }> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
+  await connectDB();
+  // Before anything is checked or saved: the players' domain is saved first, below.
+  if (await isCloudnetNode(nodeId)) throw new HttpError(409, "Not for a CloudNet node", "WRONG_ROLE");
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw badRequest("Not a change");
   const p = patch as Record<string, unknown>;
   for (const key of Object.keys(p)) {

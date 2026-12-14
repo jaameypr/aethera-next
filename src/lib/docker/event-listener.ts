@@ -490,7 +490,8 @@ export async function listenToNodes(): Promise<void> {
     void compareNode(nodeId).catch((err) => console.warn(`[event-listener] Comparing node ${nodeId} failed:`, err)),
   );
   const { onNodeConnected } = await import("@/lib/nodes/presence");
-  onNodeConnected((nodeId) => compareNode(nodeId));
+  // Servers nodes only: a CloudNet node has no containers to compare.
+  onNodeConnected((nodeId) => compareNode(nodeId), { roles: ["servers"] });
   // What a node's backup jobs left open while it was away (backup-settle).
   const { watchNodeBackups } = await import("@/lib/services/backup-settle");
   watchNodeBackups();
