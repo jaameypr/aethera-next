@@ -1454,6 +1454,35 @@ describe("the pass over the kept containers, while a server is started", () => {
     expect((await serverService.getServerStatus(serverId)).envOutdated).toBe(true);
   });
 
+  it("says the server is online when the pass stores it running, as its start event would have", async () => {
+    const { sendServerEventToDiscordModule } = await import("@/lib/services/discord-module.service");
+    const { serverId, containerId } = await keptServer(1);
+    containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
+    // The runner's boot start, a moment before the pass.
+    containers.get(containerId)!.running = true;
+    vi.mocked(sendServerEventToDiscordModule).mockClear();
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    expect((await serverService.getServer(serverId))!.status).toBe("running");
+    expect(sendServerEventToDiscordModule).toHaveBeenCalledWith(
+      serverId,
+      "SERVER_STARTED",
+      "Kept 1",
+      "Server is now online.",
+    );
+  });
+
+  it("says nothing when the pass finds the server stopped, as it was", async () => {
+    const { sendServerEventToDiscordModule } = await import("@/lib/services/discord-module.service");
+    await keptServer(1);
+    vi.mocked(sendServerEventToDiscordModule).mockClear();
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    expect(sendServerEventToDiscordModule).not.toHaveBeenCalled();
+  });
+
   it("leaves it running also when the node starts it just after the pass first looked", async () => {
     const { serverId, containerId } = await keptServer(1);
     containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];

@@ -9,6 +9,7 @@ import { droppedEnvKeys } from "@/lib/docker/reserved-env";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { fingerprintDataDir, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
 import { hostHardens } from "@/lib/servers/hardening";
+import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { HARDENED_LABEL } from "@/host/rules/hardening";
 
 /**
@@ -191,11 +192,18 @@ export async function removeOutdatedKeptContainers(hostId: string): Promise<void
       release();
     }
     // Its start event came while the pass held the server, and was let go:
-    // stored now, as that event would have (#121).
+    // stored now, and said, as that event would have (#121).
     if (startedMeanwhile) {
-      await syncServerStatus(serverId).catch((err) =>
-        console.warn(`[kept-container] Could not sync server ${serverId}:`, err),
-      );
+      try {
+        await syncServerStatus(serverId);
+        const now = await ServerModel.findById(_id).select("status name").lean<Pick<IServer, "status" | "name">>();
+        if (now?.status === "running") {
+          // Never rejects: the Discord module being away does not hold the pass.
+          void sendServerEventToDiscordModule(serverId, "SERVER_STARTED", now.name, "Server is now online.");
+        }
+      } catch (err) {
+        console.warn(`[kept-container] Could not sync server ${serverId}:`, err);
+      }
     }
   }
 }
