@@ -874,7 +874,7 @@ export function NodesPanel({
                   </StatusBadge>
                   {stateBadge(node, t)}
                   <RunnerBadge node={node} t={t} />
-                  {node.state === "active" && <HardeningBadge hardens={node.serverHardening} />}
+                  {node.state === "active" && !isCloudnet(node) && <HardeningBadge hardens={node.serverHardening} />}
                   {node.hostname && <span className="font-mono text-xs text-muted-foreground">{node.hostname}</span>}
                 </div>
                 {node.runnerVersion && (

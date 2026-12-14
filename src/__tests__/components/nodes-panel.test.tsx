@@ -480,6 +480,9 @@ describe("a CloudNet node in the list", () => {
     expect(within(cn).queryByRole("button", { name: /^Update/ })).toBeNull();
     expect(within(cn).queryByRole("button", { name: /Settings/ })).toBeNull();
     expect(within(cn).queryByRole("button", { name: /Empty/ })).toBeNull();
+    // No hardening badge and no firewall line: both are about a servers node's containers and sync.
+    expect(within(cn).queryByText(/harden/i)).toBeNull();
+    expect(calls).not.toContain(`GET /api/nodes/${CN_NODE.id}/firewall`);
     // Revoke and remove stay.
     expect(within(cn).getByRole("button", { name: "Revoke lobby" })).toBeTruthy();
     expect(within(cn).getByRole("button", { name: "Remove lobby" })).toBeTruthy();

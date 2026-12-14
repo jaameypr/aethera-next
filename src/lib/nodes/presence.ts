@@ -190,11 +190,12 @@ export async function askHardening(nodeId: string): Promise<void> {
   );
 }
 
-async function ask(nodeId: string): Promise<void> {
+async function ask(nodeId: string, role: NodeRole): Promise<void> {
   const [version, capacity, hardening] = await Promise.allSettled([
     sendOrder(nodeId, "node.version", {}),
     sendOrder(nodeId, "node.capacity", {}),
-    sendOrder(nodeId, "node.hardening", {}),
+    // A servers order: a CloudNet runner makes no servers' containers and refuses it (WRONG_ROLE).
+    role === "servers" ? sendOrder(nodeId, "node.hardening", {}) : Promise.resolve(null),
   ]);
   const set: Record<string, unknown> = {};
   const $unset: Record<string, 1> = {};
@@ -260,7 +261,7 @@ export function connected(nodeId: string, role: NodeRole = "servers"): void {
   watch();
   if (s.pollers.has(nodeId)) return;
   const run = () =>
-    void ask(nodeId).catch((err) => console.warn("[nodes] Could not ask a node for its capacity:", err));
+    void ask(nodeId, role).catch((err) => console.warn("[nodes] Could not ask a node for its capacity:", err));
   const timer = setInterval(() => {
     if (!isConnected(nodeId)) {
       wentOffline(nodeId);
