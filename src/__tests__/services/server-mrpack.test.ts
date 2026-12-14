@@ -181,6 +181,10 @@ describe("the modpack file of a new server", () => {
     expect(await ServerModel.countDocuments({ _id: server._id })).toBe(1);
     expect(await exists(path.join(dir, "pack.mrpack"))).toBe(false);
     expect(await exists(waiting)).toBe(false);
+    // It is given back: no server is being made with it, and a discard finds it gone, not in use.
+    const packs = await import("@/lib/services/pack-uploads.service");
+    expect(packs.takenPacks()).toBe(0);
+    await expect(packs.discardKeptPack(ACTOR, UPLOAD_ID)).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it("is not let go of for a new upload of its user while the server is made with it, nor discarded", async () => {

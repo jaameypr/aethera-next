@@ -712,6 +712,15 @@ describe("the worker restoring a backup", () => {
       expect(claims[n].bytes).toBeLessThan(claims[n - 1].bytes);
       expect(claims[n].inodes ?? 0).toBeLessThanOrEqual(claims[n - 1].inodes ?? 0);
     }
+    // Only what is still to be written: what is left before a file, never
+    // between two (a shrink that came before its file's bytes were counted).
+    const left = [4, 3, 2, 1].map((n) => n * MiB);
+    let from = 0;
+    for (const claim of claims) {
+      const at = left.indexOf(claim.bytes, from);
+      expect(at, JSON.stringify(claims.map((c) => c.bytes / MiB))).toBeGreaterThanOrEqual(0);
+      from = at + 1;
+    }
     expect(await readdir(path.join(dataDir, ".room-claims"))).toEqual([]);
   });
 

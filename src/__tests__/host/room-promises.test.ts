@@ -19,6 +19,22 @@ import {
 import { claimedIn, claimRoomFor, clockTicks, clockTicksOf, PROCESS_STARTED_AT, roomClaims } from "@/host/local/room-claims";
 import { openRests } from "@/host/local/upload-rests";
 
+/** A rename held until let go: the next one, once `gate` is set. `held` hears that it waits. */
+const renames = vi.hoisted(() => ({ gate: null as Promise<void> | null, held: null as (() => void) | null }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const rename: typeof real.rename = async (from, to) => {
+    const gate = renames.gate;
+    if (gate) {
+      renames.gate = null;
+      renames.held?.();
+      await gate;
+    }
+    return real.rename(from, to);
+  };
+  return { ...real, rename, default: { ...real, rename } };
+});
+
 // What is promised on a disk and not written yet, as every check of room
 // reads it: the rests of uploads in pieces from their records, and the
 // claims of restores, conversions and downloads. Read from files, the same in
@@ -265,6 +281,43 @@ describe("the claims of restores, conversions and downloads", () => {
       await claim.resize(50);
       expect(await readdir(dir)).toEqual([]);
     } finally {
+      counted();
+    }
+  });
+
+  it("taken back while they are written again, are gone once the write is done, and are not written after", async () => {
+    const counted = claimRoom(roomClaims(() => dir));
+    const freeBytes = async () => receiveMargin(1000) + 1000;
+    /** Holds the next rename of a claim; says when it waits, and lets it go. */
+    const holdRename = () => {
+      let goOn!: () => void;
+      renames.gate = new Promise<void>((resolve) => (goOn = resolve));
+      const waits = new Promise<void>((resolve) => (renames.held = resolve));
+      return { waits, goOn: () => goOn() };
+    };
+    try {
+      for (const [to, refused] of [
+        [100, false],
+        // A growth that is refused puts nothing back once taken back.
+        [5000, true],
+      ] as const) {
+        const claim = await claimRoomFor({ claims: dir, dir, bytes: 500, what: "for the test", freeBytes });
+        const rename = holdRename();
+        const resizing = claim.resize(to);
+        await rename.waits;
+        const taking = claim();
+        rename.goOn();
+
+        if (refused) await expect(resizing).rejects.toMatchObject({ reason: "NO_DISK_ROOM" });
+        else await resizing;
+        await taking;
+        expect(await readdir(dir), String(to)).toEqual([]);
+        await claim.resize(50);
+        await claim.resize(5000);
+        expect(await readdir(dir), String(to)).toEqual([]);
+      }
+    } finally {
+      renames.gate = null;
       counted();
     }
   });
