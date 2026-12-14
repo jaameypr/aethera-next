@@ -66,6 +66,7 @@ export interface MoveView {
    * HOST_UNREACHABLE, TARGET_REVOKED, NOT_THE_MOVES_FOLDER, MOVE_MARK_MISSING
    * {host} (going back: the folder on that host lost the move's mark; see
    * canMarkAgain), MOVE_GIVEN_UP, REVERT_NOT_STARTED, MOVE_HOST_ERROR (a host's own words in `error`),
+   * PORT_IN_USE (the server's port on the target was reserved by another server before the switch),
    * MOVE_FAILED (anything else, `error` says what).
    */
   errorCode: string | null;

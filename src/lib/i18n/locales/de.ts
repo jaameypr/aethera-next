@@ -1211,6 +1211,7 @@ export const de = {
         MOVE_GIVEN_UP: "Ein Admin hat den Umzug aufgegeben.",
         REVERT_NOT_STARTED: "Der Server ist wieder auf dem Host, von dem er kam, ließ sich dort aber nicht starten.",
         MOVE_HOST_ERROR: "Ein Host hat einen Fehler gemeldet.",
+        PORT_IN_USE: "Der Port des Servers auf dem Ziel wurde inzwischen von einem anderen Server belegt.",
         MOVE_FAILED: "Der Umzug ist fehlgeschlagen.",
       },
       errors: {

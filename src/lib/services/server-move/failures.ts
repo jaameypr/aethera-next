@@ -63,6 +63,7 @@ const MOVE_CODES = new Set([
   "MOVE_GIVEN_UP",
   "REVERT_NOT_STARTED",
   "MOVE_HOST_ERROR",
+  "PORT_IN_USE",
   MOVE_FAILED,
 ]);
 

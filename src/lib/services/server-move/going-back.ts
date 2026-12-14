@@ -43,7 +43,7 @@ import {
   syncLater,
   switchBackups,
 } from "./hosts";
-import { onSource, syncHosts } from "./routing";
+import { onSource, portsAfter, syncHosts } from "./routing";
 import { save, clearMark, audit, mayDecide, latestMove, waitsForMark, markableAsRead, markedOn } from "./record";
 import { drive } from "./drive";
 import {
@@ -92,14 +92,21 @@ export async function finishReturn(move: IServerMove): Promise<void> {
     }
   }
 
-  // The record back: the server, with its route or port there, then each
-  // archive. The source kept its name for it meanwhile (server-routing).
-  const current = await ServerModel.findById(move.serverId).select("route proxySetUp").lean<IServer>();
+  // The record back: the server, with its route or port there and the ports
+  // it publishes there reserved, then each archive. The source kept its name
+  // for it meanwhile (server-routing).
+  const current = await ServerModel.findById(move.serverId).select("route proxySetUp port rconPort").lean<IServer>();
   const back = onSource(move, current);
-  await serverToHost(markedOn(move, move.to), move.from, move, {
-    set: { status: "stopped", ...back.set },
-    unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1, ...back.unset },
-  });
+  await serverToHost(
+    markedOn(move, move.to),
+    move.from,
+    move,
+    {
+      set: { status: "stopped", ...back.set },
+      unset: { containerId: 1, containerStatus: 1, crash: 1, nodeReports: 1, ...back.unset },
+    },
+    { list: portsAfter(current, back), taken: "without" },
+  );
   await switchBackups(move, "back");
   await syncHosts(move);
 
@@ -150,7 +157,8 @@ export async function finishReturn(move: IServerMove): Promise<void> {
     pending.add("restoreAsideOnSource");
   }
 
-  await settleKeys(move.serverId, move._id);
+  // A container of it the target may still run keeps its ports there until it is removed (the mark stays meanwhile).
+  await settleKeys(move.serverId, move._id, pending.has("removeTargetContainer") ? [move.to] : []);
   await save(move, {
     state: "failed",
     error,
@@ -286,12 +294,15 @@ export async function revertStep(move: IServerMove): Promise<void> {
     }
     case "revertSwitching": {
       // What the move says it had on the source; the target's route stays there.
-      const current = await ServerModel.findById(move.serverId).select("route proxySetUp").lean<IServer>();
+      const current = await ServerModel.findById(move.serverId).select("route proxySetUp port rconPort").lean<IServer>();
       const back = onSource(move, current);
-      await serverToHost(markedOn(move, move.to), move.from, move, {
-        set: back.set,
-        unset: { ...back.unset, nodeReports: 1 },
-      });
+      await serverToHost(
+        markedOn(move, move.to),
+        move.from,
+        move,
+        { set: back.set, unset: { ...back.unset, nodeReports: 1 } },
+        { list: portsAfter(current, back), taken: "without" },
+      );
       await switchBackups(move, "back");
       await syncHosts(move);
       await save(move, { step: "revertRestoring" });

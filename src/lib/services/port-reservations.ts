@@ -30,7 +30,11 @@ import { portKey, publishedPorts, type PublishedPort } from "@/host/rules/ports"
  *     source after the switch finds its ports there still its own. Once
  *     where it stays is decided, right before the move writes its end, the
  *     keys on the other host go (settleKeys), and with the mark again
- *     (unmark).
+ *     (unmark). Each write that switches the record between the hosts also
+ *     adds the keys of where it goes (the move's serverToHost): a move whose
+ *     end could not be written, and that switches after all (a target
+ *     revoked meanwhile sends it back to its source), has its ports there
+ *     again in that same write.
  *
  * Every write that works its keys out from what it read pins what it read
  * (keyedAs), so a change made meanwhile is not overwritten with keys that do
@@ -150,6 +154,8 @@ interface Retries {
   timer: ReturnType<typeof setTimeout> | null;
   /** The run of assignPortKeys under way: one at a time. */
   assigning: Promise<AssignedKeys> | null;
+  /** What assignPortKeys said already: each run while the index is missing finds it again. */
+  said?: Set<string>;
 }
 
 // On globalThis: Next.js may load this module more than once in one process.
@@ -158,7 +164,20 @@ const retries: Retries = ((globalThis as { __aetheraPortRetries?: Retries }).__a
   indexBuilt: false,
   timer: null,
   assigning: null,
+  said: new Set(),
 });
+
+/** How many different warnings of the keys a process keeps in mind; past that, each is said again. */
+const SAID_MAX = 1000;
+
+/** Says a warning of the keys once per process (assignPortKeys runs again every portRetry.ms while the index is missing). */
+function warnOnce(line: string): void {
+  const said = (retries.said ??= new Set());
+  if (said.has(line)) return;
+  if (said.size >= SAID_MAX) said.clear();
+  said.add(line);
+  console.warn(line);
+}
 
 const retrySeconds = () => Math.max(1, Math.round(portRetry.ms / 1000));
 
@@ -219,17 +238,17 @@ export async function rekeyServer(serverId: string | mongoose.Types.ObjectId): P
 
 /**
  * The update stage that keeps of a server's keys those on the host it is on
- * (its host, or the local one for none). It only takes keys away, so another
- * server's key never refuses it.
+ * (its host, or the local one for none), and those on the hosts in `keep`.
+ * It only takes keys away, so another server's key never refuses it.
  */
-function keysWhereItIs(): Record<string, unknown> {
+function keysWhereItIs(keep: readonly string[] = []): Record<string, unknown> {
   const hostNow = { $cond: [{ $in: [{ $ifNull: ["$host", ""] }, ["", LOCAL_HOST_ID]] }, LOCAL_HOST_ID, "$host"] };
   return {
     $set: {
       portKeys: {
         $filter: {
           input: { $ifNull: ["$portKeys", []] },
-          cond: { $eq: [{ $arrayElemAt: [{ $split: ["$$this", ":"] }, 0] }, hostNow] },
+          cond: { $in: [{ $arrayElemAt: [{ $split: ["$$this", ":"] }, 0] }, [hostNow, ...keep]] },
         },
       },
     },
@@ -241,17 +260,21 @@ function keysWhereItIs(): Record<string, unknown> {
  * where it stays is decided: called by the move right before it writes its
  * end (moved, failed, reverted, given up), while the mark is still on. So a
  * move never reads as ended while its server still holds the port of the
- * host it left. Every switch of the record is behind it: a move resumed after
- * a restart goes on from its last step, never to the other host again. A
- * failure is logged; the mark's end (unmark) does the same again.
+ * host it left. A switch of the record after it (an end whose write failed,
+ * and a move that went on to the other host all the same) adds the keys of
+ * where it goes in its own write (see above). `keep`: hosts whose keys stay
+ * all the same, until the mark goes: one where a container of the server may
+ * still publish them (its removal is owed). A failure is logged; the mark's
+ * end (unmark) does the same again.
  */
 export async function settleKeys(
   serverId: string | mongoose.Types.ObjectId,
   moveId: string | mongoose.Types.ObjectId,
+  keep: readonly string[] = [],
 ): Promise<void> {
   try {
     await connectDB();
-    await ServerModel.updateOne({ _id: serverId, "move.id": moveId }, [keysWhereItIs()], { updatePipeline: true });
+    await ServerModel.updateOne({ _id: serverId, "move.id": moveId }, [keysWhereItIs(keep)], { updatePipeline: true });
   } catch (err) {
     console.error(`[ports] The ports server ${String(serverId)} left could not be given free yet:`, err);
   }
@@ -398,7 +421,7 @@ async function assignNow(): Promise<AssignedKeys> {
   for (const [key, list] of wanting) {
     if (list.length < 2 || holder.has(key)) continue;
     shared.push(key);
-    console.warn(
+    warnOnce(
       `[ports] ${key} is published by more than one server: ${list.map((s) => String(s._id)).join(", ")}. ` +
         "None of them reserves it until only one is left; nothing was changed.",
     );
@@ -410,7 +433,7 @@ async function assignNow(): Promise<AssignedKeys> {
     const wanted = wantedOf(server);
     const another = wanted.filter((key) => holder.has(key) && holder.get(key) !== server);
     if (another.length > 0) {
-      console.warn(
+      warnOnce(
         `[ports] Server ${String(server._id)} does not reserve ${another.join(", ")}: another server has it. Nothing else was changed.`,
       );
     }
@@ -422,14 +445,16 @@ async function assignNow(): Promise<AssignedKeys> {
 
   // First every key that goes, so none is in the way of the index or of one
   // that is added. Pinned to the record as read: one changed meanwhile keeps
-  // the keys of that change.
+  // the keys of that change. A server that moves gives up only a key another
+  // server holds (it keeps what it has, wantedOf): two marks that hold one
+  // key would keep the index from being built until one of the moves ended.
   for (const server of servers) {
     const keys = want.get(String(server._id))!;
     const gone = (server.portKeys ?? []).filter((key) => !keys.includes(key));
     if (gone.length === 0) continue;
     try {
       await ServerModel.updateOne(
-        { _id: server._id, move: null, ...keyedAs(server) },
+        { _id: server._id, ...(server.move ? { "move.id": server.move.id } : { move: null }), ...keyedAs(server) },
         { $pull: { portKeys: { $in: gone } } },
       );
     } catch (err) {

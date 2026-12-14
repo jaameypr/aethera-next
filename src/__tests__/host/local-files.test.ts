@@ -311,14 +311,16 @@ describe("a file that is saved", () => {
 
   it("is replaced in one step: the old file is never cut short", async () => {
     const s = await seed({ "server.properties": "motd=Before" });
-    const before = await lstat(path.join(s.dir, "server.properties"));
+    // As exact numbers: on Windows a file's id is 64 bits, more than a number
+    // holds; two files whose ids differ only in the low bits read as one then.
+    const before = await lstat(path.join(s.dir, "server.properties"), { bigint: true });
 
     await host.files.write(s.server, "server.properties", "motd=After");
 
-    const after = await lstat(path.join(s.dir, "server.properties"));
+    const after = await lstat(path.join(s.dir, "server.properties"), { bigint: true });
     expect(await readFile(path.join(s.dir, "server.properties"), "utf-8")).toBe("motd=After");
     // A new file took the name; the old one was not written into.
-    expect(after.ino === before.ino && after.ino !== 0).toBe(false);
+    expect(after.ino === before.ino && after.ino !== BigInt(0)).toBe(false);
     expect(await readdir(s.dir)).toEqual(["server.properties"]);
   });
 

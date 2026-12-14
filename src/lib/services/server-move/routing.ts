@@ -6,6 +6,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import type { IServerMove } from "@/lib/db/models/server-move";
 import { HttpError, badRequest, notFound } from "@/lib/api/errors";
 import { ROUTER_PORT } from "@/host/rules/routing";
+import { publishedPorts, type PublishedPort } from "@/host/rules/ports";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
 import { placementFor } from "@/lib/nodes/node.service";
 import { assertProjectAdmin } from "@/lib/services/project-access";
@@ -30,9 +31,26 @@ import { hostIdOf, normaliseHost } from "./hosts";
  */
 
 /** A change to a server's record beside its host and folder key (serverToHost). */
-interface RecordChange {
+export interface RecordChange {
   set: Record<string, unknown>;
   unset: Record<string, 1>;
+}
+
+/**
+ * The ports the server publishes once `change` (onTarget, onSource,
+ * againOnTarget) is written to its record as `current` has it: its game port
+ * there unless it is reached by name there, and its RCON port. What the switch
+ * reserves where it goes (serverToHost).
+ */
+export function portsAfter(
+  current: Pick<IServer, "port" | "rconPort" | "route"> | null,
+  change: RecordChange,
+): PublishedPort[] {
+  const port = typeof change.set.port === "number" ? change.set.port : current?.port;
+  if (typeof port !== "number") return [];
+  const named = change.set["route.name"] ?? (change.set.route as { name?: unknown } | undefined)?.name;
+  const routed = "route" in change.unset ? false : typeof named === "string" || !!current?.route?.name;
+  return publishedPorts({ port, rconPort: current?.rconPort, routed });
 }
 
 /**

@@ -12,6 +12,8 @@ import { isOnline } from "@/lib/nodes/presence";
 import { isRemovedNode } from "@/lib/nodes/node.service";
 import { syncAutonomy } from "@/lib/nodes/alone";
 import { folderKeyOf, isFolderKeyTaken } from "@/lib/services/server-folders.service";
+import { isPortKeyTaken, keysOn, portTakenRefusal } from "@/lib/services/port-reservations";
+import type { PublishedPort } from "@/host/rules/ports";
 
 /** The hosts a move runs on, and the records (the server's, its backups') put on one of them. */
 
@@ -71,20 +73,60 @@ function toHost(id: string, more: { set?: Record<string, unknown>; unset?: Recor
  * shared the name before keys existed), the record goes there without one
  * rather than not at all: a move, or going back, never fails on it, and the
  * panel's start lists such pairs.
+ *
+ * In the same write the record reserves `ports` there (see
+ * port-reservations): while it is marked it holds them already, unless the
+ * keys were settled for an end whose write then failed. One another server
+ * reserves meanwhile refuses the switch (409 PORT_IN_USE through the move's
+ * failure) when `ports.taken` is "refuse": the move's own switch to the
+ * target, which then fails before it. A switch back to a host the server was
+ * on ("without") goes all the same, without that key, and says so: it must
+ * not be stuck where it cannot stay.
  */
 export async function serverToHost(
   filter: Record<string, unknown>,
   id: string,
   move: Pick<IServerMove, "projectKey" | "identifier">,
   more: { set?: Record<string, unknown>; unset?: Record<string, 1> } = {},
+  ports: { list: readonly PublishedPort[]; taken: "refuse" | "without" } = { list: [], taken: "refuse" },
 ) {
-  const folderKey = folderKeyOf({ projectKey: move.projectKey, identifier: move.identifier, host: id });
-  try {
-    return await ServerModel.updateOne(filter, toHost(id, { ...more, set: { ...more.set, folderKey } }));
-  } catch (err) {
-    if (!isFolderKeyTaken(err)) throw err;
-    console.warn(`[move] The folder key ${folderKey} is another server's: the server is put there without one`);
-    return ServerModel.updateOne(filter, toHost(id, { ...more, unset: { ...more.unset, folderKey: 1 } }));
+  let folderKey: string | undefined = folderKeyOf({ projectKey: move.projectKey, identifier: move.identifier, host: id });
+  let keys = keysOn(id, ports.list);
+  for (;;) {
+    const update = toHost(
+      id,
+      folderKey
+        ? { ...more, set: { ...more.set, folderKey } }
+        : { ...more, unset: { ...more.unset, folderKey: 1 } },
+    );
+    try {
+      return await ServerModel.updateOne(filter, {
+        ...update,
+        ...(keys.length ? { $addToSet: { portKeys: { $each: keys } } } : {}),
+      });
+    } catch (err) {
+      if (folderKey && isFolderKeyTaken(err)) {
+        console.warn(`[move] The folder key ${folderKey} is another server's: the server is put there without one`);
+        folderKey = undefined;
+        continue;
+      }
+      if (keys.length && isPortKeyTaken(err) && ports.taken === "without") {
+        const others = await ServerModel.find({ _id: { $ne: filter._id as string }, portKeys: { $in: keys } })
+          .select("portKeys")
+          .lean<{ portKeys?: string[] }[]>();
+        const held = new Set(others.flatMap((other) => other.portKeys ?? []));
+        const free = keys.filter((key) => !held.has(key));
+        console.warn(
+          `[move] A port of server ${String(filter._id)} on ${id} is another server's now ` +
+            `(${keys.filter((key) => held.has(key)).join(", ") || keys.join(", ")}): it is put back there without reserving it`,
+        );
+        // Taken and given free again meanwhile: none, rather than trying for ever.
+        keys = free.length < keys.length ? free : [];
+        continue;
+      }
+      if (isPortKeyTaken(err)) throw portTakenRefusal(err, ports.list);
+      throw err;
+    }
   }
 }
 

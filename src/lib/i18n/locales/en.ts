@@ -1203,6 +1203,7 @@ export const en = {
         MOVE_GIVEN_UP: "An admin gave the move up.",
         REVERT_NOT_STARTED: "The server is back on the host it came from, but could not be started there.",
         MOVE_HOST_ERROR: "A host reported an error.",
+        PORT_IN_USE: "The server's port on the target was taken by another server meanwhile.",
         MOVE_FAILED: "The move failed.",
       },
       errors: {

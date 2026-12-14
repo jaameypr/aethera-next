@@ -11,7 +11,7 @@ import type { MoveView } from "@/lib/moves/types";
 import { moves } from "./state";
 import { messageOf, NO_REASON } from "./failures";
 import { hostOf, reachable, targetFolder, serverToHost, syncLater, switchBackups } from "./hosts";
-import { againOnTarget, syncHosts } from "./routing";
+import { againOnTarget, portsAfter, syncHosts } from "./routing";
 import { holdMoveNames, clearMark, audit, latestMove, leftOn, markedOn } from "./record";
 import { leftArchives } from "./cleanup";
 import { viewOf } from "./view";
@@ -92,12 +92,15 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
         .catch((err) => console.warn(`[move] ${id}: the source's folder could not be set aside again:`, messageOf(err)));
     }
     // With what it had there when going back began (the target kept its name).
-    const current = await ServerModel.findById(taken.serverId).select("route").lean<IServer>();
+    const current = await ServerModel.findById(taken.serverId).select("route port rconPort").lean<IServer>();
     const there = againOnTarget(taken, current);
-    await serverToHost(markedOn(taken, taken.from), taken.to, taken, {
-      set: there.set,
-      unset: { ...there.unset, nodeReports: 1 },
-    });
+    await serverToHost(
+      markedOn(taken, taken.from),
+      taken.to,
+      taken,
+      { set: there.set, unset: { ...there.unset, nodeReports: 1 } },
+      { list: portsAfter(current, there), taken: "without" },
+    );
     // Back on the target: the name it was to have on the source is held for its project.
     await holdMoveNames(taken);
     await switchBackups(taken, "forward");

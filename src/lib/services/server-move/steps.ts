@@ -24,7 +24,7 @@ import {
   MOVE_VERIFY_FAILED,
 } from "./failures";
 import { hostOf, reachable, hostIdOf, assertReachable, serverToHost, refOf, syncLater, switchBackups } from "./hosts";
-import { onTarget, syncHosts } from "./routing";
+import { onTarget, portsAfter, syncHosts } from "./routing";
 import { save, clearMark, audit, markedOn } from "./record";
 import { switched } from "./drive";
 import { scheduleSettle } from "./settle";
@@ -362,18 +362,24 @@ export async function stepBackups(move: IServerMove): Promise<void> {
 // --- 7: switch ---------------------------------------------------------------
 
 export async function stepSwitch(move: IServerMove): Promise<void> {
-  const server = await ServerModel.findById(move.serverId).select("host move route").lean<IServer>();
+  const server = await ServerModel.findById(move.serverId).select("host move route port rconPort").lean<IServer>();
   if (!server?.move || !server.move.id.equals(move._id)) {
     throw moveFailure("The server is no longer marked for this move", "MOVE_MARK_LOST");
   }
   if (hostIdOf(server) === move.from) {
     // The one write everything else follows: from here on the server is on
-    // the target, with its route there (or a port of its own there).
+    // the target, with its route there (or a port of its own there), and the
+    // ports it publishes there reserved (held with the mark already, unless
+    // they were given free for an end that was not written: one another
+    // server took meanwhile fails the move here, before the switch).
     const there = onTarget(move, server);
-    await serverToHost(markedOn(move, move.from), move.to, move, {
-      set: there.set,
-      unset: { ...there.unset, nodeReports: 1 },
-    });
+    await serverToHost(
+      markedOn(move, move.from),
+      move.to,
+      move,
+      { set: there.set, unset: { ...there.unset, nodeReports: 1 } },
+      { list: portsAfter(server, there), taken: "refuse" },
+    );
     if (!(await switched(move))) throw moveFailure("The server's record could not be switched", "MOVE_SWITCH_FAILED");
   }
   await switchBackups(move, "forward");

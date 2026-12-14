@@ -199,6 +199,19 @@ describe("the ports a server reserves", () => {
     expect((await reservations()).portKeysOf({ port: 25570, host: "node-1", route: null })).toEqual(["node-1:25570/tcp"]);
   });
 
+  it("are over TCP only: the host's check asks only TCP, and a port over UDP needs it asked too", async () => {
+    // The host's check (findPortUse) asks a runner about TCP ports alone: the
+    // runner's protocol has no field for UDP. Once a server publishes a port
+    // over UDP (a query port, an exception), that check must learn UDP
+    // first; until then this fails.
+    const { publishedPorts } = await import("@/host/rules/ports");
+    for (const routed of [false, true]) {
+      for (const rconPort of [undefined, null, 25575]) {
+        expect(publishedPorts({ port: 25565, rconPort, routed }).every((p) => p.protocol === "tcp")).toBe(true);
+      }
+    }
+  });
+
   it("are never the router's port for a server reached by name: only its other ports", async () => {
     expect((await reservations()).portKeysOf({ port: 25565, route: { name: "lobby" } })).toEqual([]);
     expect((await reservations()).portKeysOf({ port: 25565, rconPort: 25575, route: { name: "lobby" } })).toEqual([
@@ -518,6 +531,88 @@ describe("the unique index of the keys", () => {
     held.release();
     await expect(a).rejects.toMatchObject(inUse);
     expect(await ServerModel.countDocuments({ port: 25700 })).toBe(1);
+  });
+
+  it("is missing, and this process's lock still keeps two creates of one port apart: the second is refused", async () => {
+    // Written while the index was missing (a build that failed): nothing in
+    // the database refuses a key held twice now.
+    await ServerModel.collection.dropIndex("portKeys_1");
+    expect(await hasPortIndex()).toBe(false);
+    const first = holdFirstHostCheck();
+    const a = create({ identifier: "first", port: 25700 });
+    await first.waiting();
+
+    // The second waits for the lock of the host, and checks once the first has written.
+    const b = create({ identifier: "second", port: 25700 });
+    first.release();
+
+    const [made, refused] = await Promise.allSettled([a, b]);
+    expect(made.status).toBe("fulfilled");
+    expect(refused).toMatchObject({
+      status: "rejected",
+      reason: { ...inUse, message: "Port 25700 is already used by another server" },
+    });
+    expect(await ServerModel.countDocuments({ port: 25700 })).toBe(1);
+    expect(await hasPortIndex()).toBe(false);
+  });
+
+  it("is built while two servers that both move hold one key: the one that does not keep it gives it up", async () => {
+    // Two marks at once, written while the index was missing: both hold node-2:25600.
+    await ServerModel.collection.dropIndex("portKeys_1");
+    const moveOne = new mongoose.Types.ObjectId();
+    const moveTwo = new mongoose.Types.ObjectId();
+    const one = await stored({
+      port: 25600,
+      host: "node-1",
+      portKeys: ["node-1:25600/tcp", "node-2:25600/tcp"],
+      move: { id: moveOne, to: "node-2", since: new Date() },
+    });
+    const two = await stored({
+      port: 25600,
+      host: "node-3",
+      portKeys: ["node-3:25600/tcp", "node-2:25600/tcp"],
+      move: { id: moveTwo, to: "node-2", since: new Date() },
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await (await reservations()).assignPortKeys();
+
+    expect(result.indexed).toBe(true);
+    expect(await hasPortIndex()).toBe(true);
+    // One of them keeps it; each keeps the port of the host it is on, and its mark.
+    const kept = [...(await keysOf(one)), ...(await keysOf(two))].filter((key) => key === "node-2:25600/tcp");
+    expect(kept).toEqual(["node-2:25600/tcp"]);
+    expect(await keysOf(one)).toContain("node-1:25600/tcp");
+    expect(await keysOf(two)).toContain("node-3:25600/tcp");
+    expect((await ServerModel.findById(one).lean())?.move?.id.toString()).toBe(moveOne.toString());
+    expect((await ServerModel.findById(two).lean())?.move?.id.toString()).toBe(moveTwo.toString());
+  });
+
+  it("says once per process which ports two servers share, however often it is tried again", async () => {
+    await ServerModel.collection.dropIndex("portKeys_1");
+    // Two servers that share a port from before keys, and one that does not reserve another's.
+    await stored({ port: 25600 });
+    await stored({ port: 25600 });
+    await stored({ port: 25610, portKeys: ["local:25610/tcp"] });
+    await stored({ port: 25610 });
+    const loaded = await reservations();
+    loaded.portRetry.ms = 20;
+    // The index cannot be built for a while: each try runs the whole assignment again.
+    let builds = 0;
+    const real = ServerModel.collection.createIndex.bind(ServerModel.collection);
+    vi.spyOn(ServerModel.collection, "createIndex").mockImplementation(((...args: Parameters<typeof real>) =>
+      ++builds <= 3 ? Promise.reject(new Error("not now")) : real(...args)) as never);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await loaded.assignPortKeys();
+    await until(hasPortIndex);
+
+    expect(builds).toBe(4);
+    const said = warn.mock.calls.map((call) => String(call[0]));
+    expect(said.filter((line) => /local:25600\/tcp is published by more than one server/.test(line))).toHaveLength(1);
+    expect(said.filter((line) => /does not reserve local:25610\/tcp/.test(line))).toHaveLength(1);
   });
 
   it("is tried again until it holds when it cannot be built, said as an error each time", async () => {
