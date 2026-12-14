@@ -4,10 +4,14 @@ export async function register() {
     // Server hardening as this panel applies it to the servers' containers of
     // its own machine: in effect, and the value it was read from.
     try {
-      const { HARDENING_ENV, hardeningStartLog } = await import("@/host/rules/hardening");
+      const { HARDENING_ENV, hardeningStartLog, PIDS_LIMIT_ENV, pidsLimitStartWarning } = await import(
+        "@/host/rules/hardening"
+      );
       const hardening = hardeningStartLog(process.env[HARDENING_ENV]);
       console.log(`[aethera] ${hardening.line}`);
       if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
+      const pids = pidsLimitStartWarning(process.env[PIDS_LIMIT_ENV]);
+      if (pids) console.warn(`[aethera] ${pids}`);
     } catch (error) {
       console.error("[instrumentation] server hardening log failed:", error);
     }

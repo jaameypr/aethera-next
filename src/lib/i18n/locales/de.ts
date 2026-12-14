@@ -331,6 +331,7 @@ export const de = {
         thisMachine: "Diese Maschine",
         deletedProject: "Ein gelöschtes Projekt",
         release: "Freigeben",
+        releaseName: "{name} freigeben",
         released: "{name} freigegeben",
         releaseFailed: "Der Name konnte nicht freigegeben werden.",
       },
@@ -405,6 +406,8 @@ export const de = {
         onTitle: "Die Container seiner Server bekommen no-new-privileges und nur die Capabilities, die das Image braucht (AETHERA_SERVER_HARDENING).",
         offTitle: "Die Container seiner Server werden gemacht, wie Docker es standardmäßig tut (AETHERA_SERVER_HARDENING aus oder nicht gesetzt).",
         unknownTitle: "Sein Runner sagt nicht, ob er die Container seiner Server härtet: Aktualisiere ihn.",
+        notYet: "Härtung noch nicht bekannt",
+        notYetTitle: "Sein Runner hat noch nicht gesagt, ob er die Container seiner Server härtet. Er sagt es, sobald er dem Panel antwortet.",
       },
       memory: "Arbeitsspeicher",
       disk: "Speicher",
@@ -1123,6 +1126,12 @@ export const de = {
           "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Namen, die es kürzlich freigegeben hat, bleiben ihm reserviert und zählen mit: Nimm einen davon zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
         ROUTE_QUOTA_RENAME:
           "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Nimm einen seiner reservierten Namen zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
+        ROUTE_QUOTA_NONE_HELD:
+          "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Bitte einen Admin, die Grenze zu erhöhen oder, sobald das Projekt einen Namen aufgegeben hat, dessen Reservierung aufzuheben: Ein aufgegebener Name bleibt für das Projekt reserviert und zählt mit, bis seine Reservierung endet.",
+        ROUTE_QUOTA_NO_HOLDS:
+          "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Bitte einen Admin, die Grenze zu erhöhen, oder gib einen seiner Namen auf (stelle einen Server auf einen eigenen Port um oder lösche ihn): Sein Platz ist sofort frei.",
+        ROUTE_QUOTA_RENAME_NONE_HELD:
+          "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Bitte einen Admin, die Grenze zu erhöhen oder, sobald das Projekt einen anderen Namen aufgegeben hat, dessen Reservierung aufzuheben: Ein aufgegebener Name bleibt für das Projekt reserviert und zählt mit, bis seine Reservierung endet.",
         ROUTE_NAME_HELD: "Ein anderes Projekt hat diesen Namen kürzlich freigegeben. Er bleibt bis {until} für das andere Projekt reserviert.",
         ROUTE_CONTAINER_NAME: "Der Projektschlüssel und der Bezeichner dieses Servers sind zu lang, um über einen Namen erreicht zu werden.",
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
@@ -1424,6 +1433,7 @@ export const de = {
       fieldImage: "Image",
       alreadyRunning: "Server läuft bereits",
       mustBeRunning: "Server muss laufen",
+      autopauseHeldBack: "Entferne zuerst ENABLE_AUTOPAUSE: Auf seinem Host ist die Server-Härtung an.",
       streaming: "Streaming…",
       reconnecting: "Verbindung wird wiederhergestellt…",
       ramUsed: "{mb} MB verwendet",

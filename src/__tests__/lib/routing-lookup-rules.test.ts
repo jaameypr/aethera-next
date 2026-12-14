@@ -129,11 +129,20 @@ describe("internalNameOf", () => {
     for (const name of ["aethera-mongo.aethera-net", "app.aethera-net", "aethera-app.aethera-net", "x.aethera-app", "x.3f2a1b0c9d8e"]) {
       expect(rules.internalNameOf(name), name).toBe("panel");
     }
-    // Another network name, comma-separated: each one and what is under it.
+    // More network names, comma-separated: each one and what is under it, and
+    // aethera-net all the same, which the shipped compose files create (#116).
     vi.stubEnv("AETHERA_NETWORK", "panel-net, extra-net");
-    for (const name of ["mongo.panel-net", "box.extra-net"]) expect(rules.internalNameOf(name), name).toBe("panel");
-    expect(rules.internalNameOf("mongo.aethera-net")).toBeNull();
+    for (const name of ["mongo.panel-net", "box.extra-net", "mongo.aethera-net"]) {
+      expect(rules.internalNameOf(name), name).toBe("panel");
+    }
     expect(rules.internalNameOf("aethera-net.example.com")).toBeNull();
+  });
+
+  it.each(["", " ", ",", "aethera-net", "other-net"])("counts aethera-net among the panel's networks with AETHERA_NETWORK=%j (#116)", (value) => {
+    vi.stubEnv("AETHERA_NETWORK", value);
+    expect(rules.panelInternalZones()).toContain("aethera-net");
+    expect(rules.panelInternalZones()).not.toContain("");
+    expect(rules.internalNameOf("aethera-mongo.aethera-net")).toBe("panel");
   });
 
   it("refuses what is no name", () => {

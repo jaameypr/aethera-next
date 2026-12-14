@@ -46,6 +46,7 @@ export interface StatusSnapshot {
   envOutdated?: boolean;
   /** Its host hardens and its env turns the image's autopause on: it does not start until that key is removed. */
   autopauseRefused?: boolean;
+  /** Its host hardens and its running container was made before: the panel's next start or restart makes it anew, hardened. */
   hardeningPending?: boolean;
   /** A restart that is planned for later. */
   scheduledRestart?: {

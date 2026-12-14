@@ -31,7 +31,7 @@ import {
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { assertServerEnv } from "@/lib/docker/reserved-env";
-import { containerHoldsDroppedEnv, containerLacksHardening, keepIfCurrent } from "@/lib/docker/kept-container";
+import { containerHoldsDroppedEnv, keepIfCurrent } from "@/lib/docker/kept-container";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
@@ -95,6 +95,7 @@ import {
   syncAfterChange,
 } from "@/lib/routing/server-routing.service";
 import { ROUTER_PORT } from "@/host/rules/routing";
+import { HARDENED_LABEL } from "@/host/rules/hardening";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -1680,9 +1681,10 @@ export interface ServerStatusInfo {
    */
   autopauseRefused: boolean;
   /**
-   * Its host hardens its servers' containers, and its container was made
+   * Its host hardens its servers' containers, and its container runs, made
    * before (no hardened label): Docker's own restarts start it as it is, the
-   * panel's next start or restart makes it anew, hardened.
+   * panel's next start or restart makes it anew, hardened. False for a
+   * stopped server: its next start makes its kept container anew anyway.
    */
   hardeningPending: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
@@ -1760,11 +1762,15 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
         : false,
     // Its container lacks the hardened label while its host hardens: made
     // before. Docker's own restarts (a crash, a reboot) start it as it is;
-    // the panel's next start or restart makes it anew, hardened.
+    // the panel's next start or restart makes it anew, hardened. Told from
+    // the look the sync took (no second inspect), and only while it runs: a
+    // stopped server's kept container is made anew by the panel's next start.
     hardeningPending:
-      hardens && observed.kind === "present" && !!server.containerId
-        ? await containerLacksHardening(server, server.containerId)
-        : false,
+      hardens &&
+      observed.kind === "present" &&
+      observed.running &&
+      !!server.containerId &&
+      observed.labels[HARDENED_LABEL] !== "true",
     autopauseRefused: hardens && serverEnablesAutopause(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),

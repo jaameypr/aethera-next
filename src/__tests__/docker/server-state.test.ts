@@ -12,10 +12,11 @@ const running: ContainerObservation = {
   exitCode: 0,
   oomKilled: false,
   state: "running",
+  labels: {},
 };
 
 function exited(exitCode: number, oomKilled = false): ContainerObservation {
-  return { kind: "present", running: false, exitCode, oomKilled, state: "exited" };
+  return { kind: "present", running: false, exitCode, oomKilled, state: "exited", labels: {} };
 }
 
 function server(status: ServerStatus, opts: { container?: boolean; active?: boolean } = {}) {
