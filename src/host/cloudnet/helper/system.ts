@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
+import { lstat } from "node:fs/promises";
 import type { PortSpec } from "../../protocol/cloudnet";
+import { readSmall } from "../config";
 
 /**
  * What the root helper does to the machine: the only module of the CloudNet
@@ -8,12 +10,21 @@ import type { PortSpec } from "../../protocol/cloudnet";
  * or udp, checked here once more. No shell, a plain environment, and a
  * timeout. What the program prints is captured, never passed on: the
  * helper's stdout is the runner's socket, which gets its one answer line
- * only.
+ * only. It reads ufw's own rule files, to see whose a rule is.
  */
+
+/**
+ * Whose the rules are that `ufw allow <port>/<proto>` would meet: none,
+ * only the panel's (ours, by their comment), or another's (an owner's rule
+ * by hand, or one ours does not look like).
+ */
+export type RuleOwner = "none" | "panel" | "other";
 
 export interface HelperSystem {
   ufwAllow(s: PortSpec): Promise<void>;
   ufwDelete(s: PortSpec): Promise<void>;
+  /** Whose the rules for `s` are, read from ufw's rule files (before an open). */
+  existingRule(s: PortSpec): Promise<RuleOwner>;
   restartCloudnet(): Promise<void>;
 }
 
@@ -21,6 +32,19 @@ export const UFW = "/usr/sbin/ufw";
 export const SYSTEMCTL = "/usr/bin/systemctl";
 /** Marks the rules the helper adds (`ufw status` shows it). */
 const RULE_COMMENT = "aethera-port";
+/**
+ * ufw's lists of the rules it was told, IPv4 and IPv6: the tuples `ufw
+ * allow` and `ufw delete` compare a rule with. Read, not `ufw status`: they
+ * list the rules whether ufw is active or not (status lists none when it
+ * is inactive), in a fixed form with the comment hex-encoded (no quoting,
+ * no columns, no locale), and need no program run.
+ */
+export const UFW_RULE_FILES = ["/etc/ufw/user.rules", "/etc/ufw/user6.rules"];
+/** Thousands of rules are a few hundred KiB. */
+const RULE_FILE_MAX_BYTES = 1024 * 1024;
+/** `### tuple ### <action> <proto> <dport> <dst> <sport> <src> <direction>[ comment=<hex>]`: a rule without an app. */
+const TUPLE = /^### tuple ### (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+)(?: comment=([0-9a-f]*))?$/;
+const ANYWHERE = new Set(["0.0.0.0/0", "::/0"]);
 /** The most one run of ufw or systemctl takes before it is killed. */
 export const PROGRAM_TIMEOUT_MS = 30_000;
 const ENV: Record<string, string> = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" };
@@ -37,6 +61,35 @@ function rule(s: PortSpec): string {
   }
   if (proto !== "tcp" && proto !== "udp") throw new Error("Not tcp or udp");
   return `${port}/${proto}`;
+}
+
+/**
+ * Whose the rules for `s` are in ufw's rule files `texts`. A rule counts
+ * when `ufw allow <port>/<proto>` would meet it: that protocol and port
+ * alone, from and to anywhere, inbound on any interface, whatever its
+ * action (ufw updates a rule's action in place) or comment (`ufw delete
+ * allow` ignores it). It is the panel's when it is a plain allow with the
+ * helper's comment; any other is another's. Rules for ranges, both
+ * protocols, a source, an interface or an app are other rules to ufw, which
+ * neither command touches.
+ */
+export function ruleOwner(s: PortSpec, texts: readonly string[]): RuleOwner {
+  const [port, proto] = rule(s).split("/");
+  const ours = Buffer.from(RULE_COMMENT).toString("hex");
+  let owner: RuleOwner = "none";
+  for (const text of texts) {
+    for (const line of text.split("\n")) {
+      const m = TUPLE.exec(line.trimEnd());
+      if (!m) continue;
+      const [, action, p, dport, dst, sport, src, direction, comment] = m;
+      if (action.startsWith("route:")) continue;
+      if (p !== proto || dport !== port || sport !== "any" || direction !== "in") continue;
+      if (!ANYWHERE.has(dst) || !ANYWHERE.has(src)) continue;
+      if (action !== "allow" || comment !== ours) return "other";
+      owner = "panel";
+    }
+  }
+  return owner;
 }
 
 /** The last words a program printed, on one line. */
@@ -78,7 +131,28 @@ function run(file: string, args: string[]): Promise<void> {
   });
 }
 
-export function realSystem(): HelperSystem {
+/** The text of each of `files` that is there. */
+async function readRuleFiles(files: readonly string[]): Promise<string[]> {
+  const texts: string[] = [];
+  for (const file of files) {
+    try {
+      await lstat(file);
+    } catch (err) {
+      // IPv6 off, or ufw not installed: no rules there (and `ufw allow` will say so).
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new Error(`ufw's rules cannot be read (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+    }
+    try {
+      texts.push((await readSmall(file, RULE_FILE_MAX_BYTES)).text);
+    } catch (err) {
+      throw new Error(`ufw's rules cannot be read: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return texts;
+}
+
+/** The machine as the helper changes it; `ruleFiles` for tests only. */
+export function realSystem(o: { ruleFiles?: readonly string[] } = {}): HelperSystem {
   return {
     async ufwAllow(s) {
       await run(UFW, ["allow", rule(s), "comment", RULE_COMMENT]);
@@ -86,6 +160,9 @@ export function realSystem(): HelperSystem {
     async ufwDelete(s) {
       // Deletes the rule for v4 and v6, with or without its comment (spike S7).
       await run(UFW, ["delete", "allow", rule(s)]);
+    },
+    async existingRule(s) {
+      return ruleOwner(s, await readRuleFiles(o.ruleFiles ?? UFW_RULE_FILES));
     },
     async restartCloudnet() {
       // Not waited for: CloudNet takes seconds to come up, the runner is told it restarts.

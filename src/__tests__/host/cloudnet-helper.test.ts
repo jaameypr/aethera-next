@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import type { PortSpec } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
-import type { HelperSystem } from "@/host/cloudnet/helper/system";
+import type { HelperSystem, RuleOwner } from "@/host/cloudnet/helper/system";
 
 // The root helper of a CloudNet node: the one piece that runs as root. It
 // reads one request line from the runner over a socket, checks the port
@@ -31,7 +31,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { parseHelperRequest, parseHelperAnswer, HELPER_LINE_MAX, HELPER_RUNTIME_MAX_MS } = await import("@/host/cloudnet/helper/request");
 const { PortBook, HELPER_STATE_DIR, PORTS_FILE, LOCK_SUFFIX, BOOK_LOCK_WAIT_MS } = await import("@/host/cloudnet/helper/ports");
-const { realSystem, PROGRAM_TIMEOUT_MS } = await import("@/host/cloudnet/helper/system");
+const { realSystem, ruleOwner, PROGRAM_TIMEOUT_MS, UFW_RULE_FILES } = await import("@/host/cloudnet/helper/system");
 const { runHelper, HELPER_READ_TIMEOUT_MS } = await import("@/host/cloudnet/helper/main");
 const { peerProblem, peerUid } = await import("@/host/cloudnet/helper/peer");
 const { askHelper, HELPER_SOCKET } = await import("@/host/cloudnet/helper-client");
@@ -64,9 +64,11 @@ afterEach(async () => {
 });
 
 /** A HelperSystem that notes every call, and fails the ones named. */
-function recordingSystem(fails: { allow?: boolean; delete?: boolean; restart?: boolean } = {}) {
+function recordingSystem(fails: { allow?: boolean; delete?: boolean; restart?: boolean } = {}, rule: RuleOwner = "none") {
   const calls: string[] = [];
   const system = {
+    // Read from ufw's files: not a change, so not among the calls.
+    existingRule: vi.fn(async (): Promise<RuleOwner> => rule),
     ufwAllow: vi.fn(async (s: PortSpec) => {
       calls.push(`allow ${s.port}/${s.proto}`);
       if (fails.allow) throw new Error("ERROR: Could not load logging rules");
@@ -393,6 +395,7 @@ describe("the helper", () => {
         seen = await bookText();
       },
       ufwDelete: async () => {},
+      existingRule: async () => "none" as const,
       restartCloudnet: async () => {},
     };
     await ask('{"verb":"openPort","port":25570,"proto":"tcp"}\n', { system: system as never });
@@ -473,6 +476,7 @@ describe("the helper", () => {
       ufwDelete: async () => {
         calls.push("delete");
       },
+      existingRule: async () => "none" as const,
       restartCloudnet: async () => {},
     };
     const logs: string[] = [];
@@ -487,6 +491,57 @@ describe("the helper", () => {
   it("keeps its book in root's folder for it", () => {
     expect(HELPER_STATE_DIR).toBe("/var/lib/aethera/cloudnet-helper");
     expect(PORTS_FILE).toBe("ports.json");
+  });
+});
+
+describe("a rule an owner set in ufw by hand", () => {
+  const OWNERS_25570 = '{"verb":"openPort","port":25570,"proto":"tcp"}\n';
+
+  it("keeps the panel from opening that port: REFUSED, nothing booked, no ufw run", async () => {
+    const { system, calls } = recordingSystem({}, "other");
+    const { answer } = await ask(OWNERS_25570, { system });
+    expect(answer).toMatchObject({ ok: false, code: "REFUSED", message: expect.stringMatching(/already open outside the panel/) });
+    expect(system.existingRule).toHaveBeenCalledWith({ port: 25570, proto: "tcp" });
+    expect(calls).toEqual([]);
+    expect(await bookText()).toBeNull();
+    // So the panel can never close it either.
+    const closing = await ask('{"verb":"closePort","port":25570,"proto":"tcp"}\n', { system });
+    expect(closing.answer).toMatchObject({ ok: false, code: "NOT_OPENED" });
+    expect(calls).toEqual([]);
+  });
+
+  it("is never deleted by the undo of an open that failed: the open is refused before ufw runs", async () => {
+    const { system, calls } = recordingSystem({ allow: true }, "other");
+    expect((await ask(OWNERS_25570, { system })).answer).toMatchObject({ ok: false, code: "REFUSED" });
+    expect(calls).toEqual([]);
+  });
+
+  it("takes the panel's own rule, there already, into the book without running ufw; it closes as any other", async () => {
+    const { system, calls } = recordingSystem({}, "panel");
+    const { answer } = await ask(OWNERS_25570, { system });
+    expect(answer).toEqual({ ok: true, ports: { opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED } });
+    expect(calls).toEqual([]);
+    expect(JSON.parse((await bookText())!)).toEqual({ opened: [{ port: 25570, proto: "tcp" }] });
+    await ask('{"verb":"closePort","port":25570,"proto":"tcp"}\n', { system });
+    expect(calls).toEqual(["delete 25570/tcp"]);
+  });
+
+  it("is asked about only for a port that would open: not for a reserved one, one booked already, or the proxy's", async () => {
+    await ask(OWNERS_25570);
+    const { system } = recordingSystem();
+    for (const line of [OWNERS_25570, '{"verb":"openPort","port":25565,"proto":"tcp"}\n', '{"verb":"openPort","port":2222,"proto":"tcp"}\n']) {
+      await ask(line, { system });
+    }
+    expect(system.existingRule).not.toHaveBeenCalled();
+  });
+
+  it("refuses the open when ufw's rules cannot be read, and runs nothing", async () => {
+    const { system, calls } = recordingSystem();
+    system.existingRule.mockRejectedValueOnce(new Error("ufw's rules cannot be read (EACCES)"));
+    const { answer } = await ask(OWNERS_25570, { system });
+    expect(answer).toMatchObject({ ok: false, code: "HOST_MESSAGE", message: expect.stringMatching(/EACCES/) });
+    expect(calls).toEqual([]);
+    expect(await bookText()).toBeNull();
   });
 });
 
@@ -586,6 +641,7 @@ describe("the helper's port book, when helpers overlap", () => {
         calls.push(`delete ${s.port}/${s.proto}`);
         rules.delete(`${s.port}/${s.proto}`);
       },
+      existingRule: async (s: PortSpec): Promise<RuleOwner> => (rules.has(`${s.port}/${s.proto}`) ? "panel" : "none"),
       restartCloudnet: async () => {},
     };
     return { system, rules, calls };
@@ -724,6 +780,53 @@ describe("the helper's system calls", () => {
       expect(options.timeout).toBe(30_000);
       expect(options.env).toEqual({ PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" });
     }
+  });
+
+  it("read whose a rule is from ufw's own rule files, IPv4 and IPv6", () => {
+    expect(UFW_RULE_FILES).toEqual(["/etc/ufw/user.rules", "/etc/ufw/user6.rules"]);
+    const ours = (port: string, proto: string, any: string) =>
+      `### tuple ### allow ${proto} ${port} ${any} any ${any} in comment=${Buffer.from("aethera-port").toString("hex")}`;
+    const v4 = (line: string) => `${line}\n-A ufw-user-input -p tcp --dport 1 -j ACCEPT\n`;
+    const spec = { port: 25570, proto: "tcp" } as const;
+    // Rules ufw keeps apart from `allow 25570/tcp`: neither command touches them.
+    const apart = [
+      "### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in",
+      "### tuple ### allow udp 25570 0.0.0.0/0 any 0.0.0.0/0 in",
+      "### tuple ### allow tcp 25571 0.0.0.0/0 any 0.0.0.0/0 in",
+      "### tuple ### allow any 25570 0.0.0.0/0 any 0.0.0.0/0 in",
+      "### tuple ### allow tcp 25560:25580 0.0.0.0/0 any 0.0.0.0/0 in",
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 10.0.0.1 in",
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in_eth0",
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 Minecraft - in",
+      "### tuple ### route:allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in",
+    ];
+    expect(ruleOwner(spec, [apart.join("\n")])).toBe("none");
+    expect(ruleOwner(spec, [])).toBe("none");
+    expect(ruleOwner(spec, [v4(ours("25570", "tcp", "0.0.0.0/0")), ours("25570", "tcp", "::/0")])).toBe("panel");
+    expect(ruleOwner(spec, [v4(ours("25570", "tcp", "0.0.0.0/0"))])).toBe("panel");
+    // Another's: no comment, another comment, another action, a log, or one of two protocols' rules.
+    for (const line of [
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in",
+      `### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in comment=${Buffer.from("the owner").toString("hex")}`,
+      ours("25570", "tcp", "0.0.0.0/0").replace("allow", "deny"),
+      ours("25570", "tcp", "0.0.0.0/0").replace("allow", "limit"),
+      ours("25570", "tcp", "0.0.0.0/0").replace("allow", "allow_log"),
+    ]) {
+      expect(ruleOwner(spec, [line]), line).toBe("other");
+    }
+    expect(ruleOwner(spec, [ours("25570", "tcp", "0.0.0.0/0"), "### tuple ### allow tcp 25570 ::/0 any ::/0 in"])).toBe("other");
+    expect(() => ruleOwner({ port: "25570" as never, proto: "tcp" }, [])).toThrow();
+  });
+
+  it("read ufw's rule files as they are, skip one that is not there, and fail on one they cannot read", async () => {
+    const v4 = path.join(dir, "user.rules");
+    const v6 = path.join(dir, "user6.rules");
+    await writeFile(v4, "*filter\n### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in\nCOMMIT\n");
+    expect(await realSystem({ ruleFiles: [v4, v6] }).existingRule({ port: 25570, proto: "tcp" })).toBe("other");
+    expect(await realSystem({ ruleFiles: [v4, v6] }).existingRule({ port: 25571, proto: "tcp" })).toBe("none");
+    await mkdir(v6);
+    await expect(realSystem({ ruleFiles: [v4, v6] }).existingRule({ port: 25571, proto: "tcp" })).rejects.toThrow(/ufw's rules cannot be read/);
+    expect(exec.calls).toEqual([]);
   });
 
   it("refuse a port or protocol that is not one, before anything runs", async () => {

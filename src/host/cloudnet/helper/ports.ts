@@ -24,8 +24,11 @@ import type { HelperSystem } from "./system";
  * only once ufw took it away: a port that is open is always one the panel
  * can close.
  *
- *   open   save the book with the port, run `ufw allow`; if ufw fails, run
- *          `ufw delete` and drop the port from the book only if that worked
+ *   open   refuse when ufw has a rule for the port that is not the panel's
+ *          (an owner's, by hand: closing ours would delete it); save the
+ *          book with the port; run `ufw allow` unless the panel's rule is
+ *          there already; if ufw fails, run `ufw delete` and drop the port
+ *          from the book only if that worked
  *   close  run `ufw delete`, then save the book without the port
  *
  * A change happens under the book's lock (change()), from loading to the
@@ -153,11 +156,23 @@ export class PortBook {
     if (problem) throw new HostError(problem, problemMessage(problem, spec));
     if (alreadyOpen(spec, c, this.list)) return portList(c, this.opened);
 
+    // ufw matches a rule without its comment: `ufw allow` would skip the
+    // owner's, and `ufw delete` (a close, or the undo below) would remove it.
+    const found = await sys.existingRule(spec);
+    if (found === "other") {
+      throw new HostError(
+        "REFUSED",
+        `${name(spec)} is already open outside the panel: ufw has a rule for it that the panel did not add, so the panel neither opens nor closes it`,
+      );
+    }
     // In the book first: if the helper stops half-way, the port is one the panel can close.
     await this.save((opened) => [...without(opened, spec), spec]);
+    // The panel's rule, there already (a book that had lost it): kept, and in the book again.
+    if (found === "panel") return portList(c, this.opened);
     try {
       await sys.ufwAllow(spec);
     } catch (err) {
+      // The pre-check found no rule: the one to take away can only be ours.
       try {
         await sys.ufwDelete(spec);
       } catch (undo) {
