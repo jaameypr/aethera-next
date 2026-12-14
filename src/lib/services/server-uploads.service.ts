@@ -211,16 +211,26 @@ async function takeGate(gate: Gate, atOnce: number, onWait: () => Promise<void>)
   return release;
 }
 
-/** Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons are put in place on the server (see takeGate). */
-export async function takeAddonGate(serverId: string, onWait: () => Promise<void>): Promise<() => void> {
-  let gate = addonGates.get(serverId);
-  if (!gate) addonGates.set(serverId, (gate = { running: 0, waiting: [] }));
+/**
+ * The gate an add-on of `server` waits at: on this machine the server's own
+ * (the add-on goes to the disk as a stream); on a node the node's, whose
+ * runner still collects an add-on whole before it writes it: one add-on at
+ * a time in a runner's memory, as before add-ons of servers went at once.
+ */
+export function addonGateKey(server: { _id: unknown; host?: string | null }): string {
+  return isLocalHost(server) ? `server:${String(server._id)}` : `node:${server.host}`;
+}
+
+/** Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons go through the gate `key` (addonGateKey; see takeGate). */
+export async function takeAddonGate(key: string, onWait: () => Promise<void>): Promise<() => void> {
+  let gate = addonGates.get(key);
+  if (!gate) addonGates.set(key, (gate = { running: 0, waiting: [] }));
   const release = await takeGate(gate, ADDON_HANDOVERS_AT_ONCE, onWait);
   return () => {
     release();
-    // A server's gate is kept only while it holds or queues one.
-    if (gate.running === 0 && gate.waiting.length === 0 && addonGates.get(serverId) === gate) {
-      addonGates.delete(serverId);
+    // A gate is kept only while it holds or queues one.
+    if (gate.running === 0 && gate.waiting.length === 0 && addonGates.get(key) === gate) {
+      addonGates.delete(key);
     }
   };
 }
@@ -624,8 +634,9 @@ function checkAddonServer(server: IServer, kind: AddonKind): void {
 /**
  * Puts an add-on in place: the server must be stopped (a refusal no finish
  * mends) and not moving (one that may pass). The file, at most ADDON_MAX_BYTES
- * (checked before it is read), goes to the host as a stream: never held whole.
- * One add-on of a server at a time; another server's goes at once.
+ * (checked before it is read), goes to the host as a stream: never held whole
+ * by the panel. One add-on of a server at a time, and of a node's servers one
+ * at a time (addonGateKey); another server's of this machine goes at once.
  */
 async function handOverAddon(
   run: HandOverRun,
@@ -636,8 +647,8 @@ async function handOverAddon(
   checkAddonServer(server, target.kind);
   if (run.size > ADDON_MAX_BYTES) throw new UploadRefused(addonTooLarge().message, TOO_LARGE_CODE);
 
-  // One add-on of the server at a time; the job waits for its turn.
-  const release = await takeAddonGate(run.serverId, async () => {
+  // One add-on of the server at a time (of the node, on a node); the job waits for its turn.
+  const release = await takeAddonGate(addonGateKey(server), async () => {
     await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: WAITING_FOR_ADDON }).catch(() => {});
   });
   try {

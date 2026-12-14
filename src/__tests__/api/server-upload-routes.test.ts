@@ -41,10 +41,14 @@ const preload = (file: string) => `--require ${JSON.stringify(file)}`;
 
 // The panel's store as it is, unless a test makes its next use fail.
 let storeFails = false;
+/** A node whose servers this machine's host stands in for (see hostFor below). */
+const NODE = "0123456789abcdef01234567";
 vi.mock("@/lib/hosts", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/hosts")>();
   return {
     ...real,
+    hostFor: (record: { host?: string | null } | null | undefined) =>
+      record?.host === NODE ? real.getLocalHost() : real.hostFor(record),
     panelStore: () => {
       if (storeFails) {
         storeFails = false;
@@ -1051,6 +1055,34 @@ describe("mods, plugins and datapacks in pieces", () => {
     expect(bytes).not.toHaveBeenCalled();
     expect(sha(await readFile(path.join(folderA, "mods", "one.jar")))).toBe(sha(dataA));
     expect(sha(await readFile(path.join(folderB, "mods", "two.jar")))).toBe(sha(dataB));
+  });
+
+  it("puts the add-ons of a node's servers in place one at a time: its runner holds each whole", async () => {
+    await loader("fabric");
+    await ServerModel.updateOne({ _id: serverB }, { $set: { modLoader: "fabric" } });
+    await ServerModel.updateMany({ _id: { $in: [serverA, serverB] } }, { $set: { host: NODE } });
+    try {
+      const one = await staged1();
+      const two = randomUUID();
+      expect((await piece(ALICE, serverB, two, 0, randomBytes(10), 10, asMod)).status).toBe(200);
+      const hold = await holdAddonCall();
+
+      const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
+      await hold.reached;
+      const second = await startFinish(ALICE, serverB, two, { filename: "two.jar" });
+      // Another server, on the same node: it waits all the same.
+      await vi.waitFor(async () => expect((await jobOf(ALICE, second)).message).toBe("Waiting for another add-on to be put in place"));
+      expect(hold.spy).toHaveBeenCalledTimes(1);
+
+      hold.release();
+      expect(await ended(ALICE, first)).toMatchObject({ status: "done" });
+      expect(await ended(ALICE, second)).toMatchObject({ status: "done" });
+      expect(hold.spy).toHaveBeenCalledTimes(2);
+    } finally {
+      await ServerModel.updateMany({ _id: { $in: [serverA, serverB] } }, { $unset: { host: 1 } });
+    }
+    expect(uploads.addonGateKey({ _id: serverA, host: NODE })).toBe(uploads.addonGateKey({ _id: serverB, host: NODE }));
+    expect(uploads.addonGateKey({ _id: serverA })).not.toBe(uploads.addonGateKey({ _id: serverB }));
   });
 
   it("puts one add-on of a server in place at a time: the second host call starts after the first ended", async () => {
