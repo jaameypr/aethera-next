@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ROUTER_IMAGE,
   assertDockerForRouting,
@@ -16,7 +16,13 @@ import {
 import { FakeRoutingDocker } from "./fixtures/fake-routing-docker";
 
 const setup: RouterSetup = { dataDir: "/srv/aethera", hostId: "host-1", image: ROUTER_IMAGE };
-const ours = { "aethera.type": "router" };
+const ours = { "aethera.type": "router", "aethera.host": "host-1" };
+/** The bind of this host's router: its data folder's routes. */
+const binds = ["/srv/aethera/.aethera-router/routes:/routes:ro"];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("router container", () => {
   it("creates the router with exactly this body", async () => {
@@ -25,7 +31,7 @@ describe("router container", () => {
     const create = docker.createContainer.bind(docker);
     docker.createContainer = async (name, b) => {
       body = b;
-      await create(name, b);
+      return create(name, b);
     };
     const run = await ensureRouter(docker, setup);
     const hash = createHash("sha256")
@@ -78,7 +84,7 @@ describe("router container", () => {
     expect((await ensureRouter(docker, setup)).router).toBe("name-taken");
     expect((await recreateRouter(docker, setup, [])).router).toBe("name-taken");
     expect((await readRouter(docker, setup)).router).toBe("name-taken");
-    await removeRouter(docker);
+    await removeRouter(docker, setup);
     expect(docker.containers.has("aethera-router")).toBe(true);
     expect(docker.calls.filter((c) => /^(remove|start|createContainer)/.test(c))).toHaveLength(0);
   });
@@ -98,7 +104,7 @@ describe("router container", () => {
 
   it("says restarting with its last log lines", async () => {
     const docker = new FakeRoutingDocker();
-    docker.addContainer({ name: "aethera-router", labels: ours, running: true, status: "restarting", image: ROUTER_IMAGE });
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, status: "restarting", image: ROUTER_IMAGE });
     docker.logs = async () => Array.from({ length: 30 }, (_, i) => `${i}`.padEnd(300, "x")) as never[];
     const run = await readRouter(docker, setup);
     expect(run.router).toBe("restarting");
@@ -110,25 +116,214 @@ describe("router container", () => {
 
   it("hands out its log lines with control and format characters made visible, as for a node", async () => {
     const docker = new FakeRoutingDocker();
-    docker.addContainer({ name: "aethera-router", labels: ours, running: true, status: "restarting", image: ROUTER_IMAGE });
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, status: "restarting", image: ROUTER_IMAGE });
     docker.logs = async () => ["\u001b[31mred\u001b[0m\tserver=evil\u202egnp.\r", "plain ✓"] as never[];
     expect((await readRouter(docker, setup)).detail).toBe("?[31mred?[0m server=evil?gnp. \nplain ✓");
   });
 
   it("sends HUP only to our running router that has ROUTES_CONFIG", async () => {
     const docker = new FakeRoutingDocker();
-    expect(await reloadRouter(docker)).toBe(false);
+    expect(await reloadRouter(docker, setup)).toBe(false);
     const env = ["ROUTES_CONFIG=/routes/routes.json"];
-    docker.addContainer({ name: "aethera-router", labels: ours, running: false, env });
-    expect(await reloadRouter(docker)).toBe(false);
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: false, env });
+    expect(await reloadRouter(docker, setup)).toBe(false);
     docker.addContainer({ name: "aethera-router", labels: {}, running: true, env });
-    expect(await reloadRouter(docker)).toBe(false);
-    docker.addContainer({ name: "aethera-router", labels: ours, running: true, env: [] });
-    expect(await reloadRouter(docker)).toBe(false);
+    expect(await reloadRouter(docker, setup)).toBe(false);
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env: [] });
+    expect(await reloadRouter(docker, setup)).toBe(false);
     expect(docker.calls.filter((c) => c.startsWith("kill"))).toHaveLength(0);
-    docker.addContainer({ name: "aethera-router", labels: ours, running: true, env });
-    expect(await reloadRouter(docker)).toBe(true);
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env });
+    expect(await reloadRouter(docker, setup)).toBe(true);
     expect(docker.calls).toContain("kill aethera-router HUP");
+  });
+
+  it("takes over on purpose a router that another enrolment of this machine left: replaced at the next ensure, never reloaded or put on a network before (#92)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const docker = new FakeRoutingDocker();
+    docker.images.add(ROUTER_IMAGE);
+    const env = ["ROUTES_CONFIG=/routes/routes.json"];
+    // What an earlier enrolment of this machine made: Aethera's label, another host's id, and the binds of its own data folder.
+    const leftBehind = { "aethera.type": "router", "aethera.host": "65f0000000000000000000a1" };
+    docker.addContainer({
+      name: "aethera-router",
+      labels: leftBehind,
+      running: true,
+      env,
+      image: ROUTER_IMAGE,
+      networks: { "aethera-router-net": { ip: "172.30.0.2" }, "aethera-route-a": { ip: "10.213.0.2" } },
+    });
+    const orphan = docker.containers.get("aethera-router")!;
+
+    // Read: Aethera's router, not this host's settings (an update is ready); nothing is changed.
+    expect(await readRouter(docker, setup)).toMatchObject({ router: "running", current: false });
+    // Never told to read this host's file, nor put on this host's networks.
+    expect(await reloadRouter(docker, setup)).toBe(false);
+    await attachRouter(docker, setup, "aethera-route-b", "10.213.1.2");
+    expect(docker.calls).toEqual([]);
+
+    // The next ensure replaces it with this host's own: its labels, its data folder's routes.
+    expect(warn).not.toHaveBeenCalled();
+    const run = await ensureRouter(docker, setup);
+    expect(run).toMatchObject({ router: "running", current: true });
+    expect(docker.calls.filter((c) => /^(remove|createContainer|start) /.test(c))).toEqual([
+      "remove aethera-router",
+      "createContainer aethera-router",
+      "start aethera-router",
+    ]);
+    // Said once, with both host ids (#92 review): an admin sees why the router started anew.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('"65f0000000000000000000a1"');
+    expect(warn.mock.calls[0][0]).toContain('"host-1"');
+    const now = docker.containers.get("aethera-router")!;
+    expect(now).not.toBe(orphan);
+    expect(now.labels).toMatchObject({ "aethera.type": "router", "aethera.host": "host-1" });
+    // Then it is this host's: kept as it is, reloaded, put on networks.
+    docker.calls.length = 0;
+    await ensureRouter(docker, setup);
+    expect(docker.calls.filter((c) => /^(remove|createContainer)/.test(c))).toEqual([]);
+    docker.containers.get("aethera-router")!.env = env;
+    expect(await reloadRouter(docker, setup)).toBe(true);
+    await attachRouter(docker, setup, "aethera-route-b", "10.213.1.2");
+    expect(docker.calls).toContain("connect aethera-route-b aethera-router");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes over a router of this host's id that reads another data folder: never reloaded or put on a network, replaced at the next ensure, and said so (#92 review)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const docker = new FakeRoutingDocker();
+    docker.images.add(ROUTER_IMAGE);
+    const env = ["ROUTES_CONFIG=/routes/routes.json"];
+    // Made while AETHERA_DATA_DIR was another folder: it reads routes nobody keeps now.
+    const old = ["/old/data/.aethera-router/routes:/routes:ro"];
+    docker.addContainer({ name: "aethera-router", labels: ours, binds: old, running: true, env, image: ROUTER_IMAGE });
+    expect(await reloadRouter(docker, setup)).toBe(false);
+    await attachRouter(docker, setup, "aethera-route-b", "10.213.1.2");
+    expect(docker.calls).toEqual([]);
+
+    expect((await ensureRouter(docker, setup)).router).toBe("running");
+    expect(docker.calls.filter((c) => /^(remove|createContainer) /.test(c))).toEqual(["remove aethera-router", "createContainer aethera-router"]);
+    expect(docker.containers.get("aethera-router")!.binds).toEqual(binds);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain("/old/data/.aethera-router/routes");
+    expect(warn.mock.calls[0][0]).toContain("/srv/aethera/.aethera-router/routes");
+  });
+
+  it("acts on the router it checked, by its id: a container put under its name in the meantime is never removed, signalled or put on a network (#92 review)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const docker = new FakeRoutingDocker();
+    docker.images.add(ROUTER_IMAGE);
+    const env = ["ROUTES_CONFIG=/routes/routes.json"];
+    const intruder = () => {
+      docker.containers.delete("aethera-router");
+      docker.addContainer({ name: "aethera-router", id: "id-intruder", labels: {}, running: false, status: "exited", env });
+    };
+    /** Right after the next look at the name, another container takes it. */
+    const swapAfterLook = () => {
+      docker.afterInspect = () => {
+        docker.afterInspect = null;
+        intruder();
+      };
+    };
+    /** Right after the router is made, another container takes its name (#92 round 2). */
+    const swapAfterMake = () => {
+      docker.afterCreate = () => {
+        docker.afterCreate = null;
+        intruder();
+      };
+    };
+    const intruderUntouched = () => {
+      expect(docker.containers.get("aethera-router")).toMatchObject({ id: "id-intruder", running: false, networks: {} });
+      // Nothing reached it: no start, remove, HUP or network.
+      expect(docker.acted.filter((a) => a.endsWith(" id-intruder"))).toEqual([]);
+    };
+    const leftBehind = { "aethera.type": "router", "aethera.host": "old-host" };
+
+    // Another host's router replaced: the make fails on the taken name, the intruder stays.
+    docker.addContainer({ name: "aethera-router", labels: leftBehind, running: true, env, image: ROUTER_IMAGE });
+    swapAfterLook();
+    await expect(ensureRouter(docker, setup)).rejects.toThrow("Conflict");
+    intruderUntouched();
+
+    // A restart of this host's.
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env, image: ROUTER_IMAGE });
+    swapAfterLook();
+    await expect(recreateRouter(docker, setup, [{ name: "aethera-route-a", router: "10.213.0.2" }])).rejects.toThrow("Conflict");
+    intruderUntouched();
+
+    // Routing off.
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env, image: ROUTER_IMAGE });
+    swapAfterLook();
+    await removeRouter(docker, setup);
+    intruderUntouched();
+
+    // A reload, and a project network.
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env, image: ROUTER_IMAGE });
+    swapAfterLook();
+    await expect(reloadRouter(docker, setup)).rejects.toThrow("No such container");
+    intruderUntouched();
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env, image: ROUTER_IMAGE });
+    swapAfterLook();
+    await expect(attachRouter(docker, setup, "aethera-route-b", "10.213.1.2")).rejects.toThrow("No such container");
+    intruderUntouched();
+
+    // A start of this host's stopped router (#92 round 2).
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: false, status: "exited", env, image: ROUTER_IMAGE });
+    swapAfterLook();
+    await expect(ensureRouter(docker, setup)).rejects.toThrow("No such container");
+    intruderUntouched();
+
+    // The router just made is started, and put on networks, by the id its make gave (#92 round 2).
+    docker.containers.delete("aethera-router");
+    swapAfterMake();
+    await expect(ensureRouter(docker, setup)).rejects.toThrow("No such container");
+    intruderUntouched();
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env, image: ROUTER_IMAGE });
+    swapAfterMake();
+    await expect(recreateRouter(docker, setup, [{ name: "aethera-route-a", router: "10.213.0.2" }])).rejects.toThrow("No such container");
+    intruderUntouched();
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, env, image: ROUTER_IMAGE });
+    swapAfterMake();
+    await expect(recreateRouter(docker, setup, [])).rejects.toThrow("No such container");
+    intruderUntouched();
+  });
+
+  it("removes a router another enrolment left when routing is turned off, and replaces it on a restart (#92)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const docker = new FakeRoutingDocker();
+    docker.images.add(ROUTER_IMAGE);
+    const leftBehind = { "aethera.type": "router", "aethera.host": "old-host" };
+    docker.addContainer({ name: "aethera-router", labels: leftBehind, running: true, image: ROUTER_IMAGE });
+    await removeRouter(docker, setup);
+    expect(docker.containers.has("aethera-router")).toBe(false);
+
+    docker.addContainer({ name: "aethera-router", labels: leftBehind, running: true, image: ROUTER_IMAGE });
+    expect((await recreateRouter(docker, setup, [])).router).toBe("running");
+    expect(docker.containers.get("aethera-router")!.labels["aethera.host"]).toBe("host-1");
+  });
+
+  it("leaves the router that is there as it was when the image of this host's cannot be pulled (#92)", async () => {
+    const docker = new FakeRoutingDocker();
+    docker.pull = async () => {
+      throw new Error("pull access denied");
+    };
+    const leftBehind = { "aethera.type": "router", "aethera.host": "old-host" };
+    docker.addContainer({ name: "aethera-router", labels: leftBehind, running: true, image: "itzg/mc-router:older" });
+    await expect(ensureRouter(docker, setup)).rejects.toThrow("pull access denied");
+    await expect(recreateRouter(docker, setup, [])).rejects.toThrow("pull access denied");
+    expect(docker.containers.get("aethera-router")).toMatchObject({ running: true, labels: leftBehind });
+    // This host's own on a restart, the same.
+    docker.addContainer({ name: "aethera-router", labels: ours, binds, running: true, image: "itzg/mc-router:older" });
+    await expect(recreateRouter(docker, setup, [])).rejects.toThrow("pull access denied");
+    expect(docker.containers.get("aethera-router")).toMatchObject({ running: true, image: "itzg/mc-router:older" });
+    expect(docker.calls.filter((c) => /^(remove|createContainer) /.test(c))).toEqual([]);
+  });
+
+  it("takes over on purpose the router network another enrolment left: it holds no setting of a host's own (#92)", async () => {
+    const docker = new FakeRoutingDocker();
+    docker.images.add(ROUTER_IMAGE);
+    docker.addNetwork({ name: "aethera-router-net", labels: { "aethera.type": "router-net" }, subnets: ["172.30.0.0/16"] });
+    expect((await ensureRouter(docker, setup)).router).toBe("running");
+    expect(docker.calls.filter((c) => c.includes("Network"))).toEqual([]);
   });
 
   it("recreates on restart and puts it back on each project network at .2", async () => {
@@ -142,9 +337,9 @@ describe("router container", () => {
     expect(docker.calls.indexOf("remove aethera-router")).toBeLessThan(docker.calls.indexOf("createContainer aethera-router"));
     expect(docker.containers.get("aethera-router")!.networks["aethera-route-a"]).toEqual({ ip: "10.213.0.2" });
     docker.calls.length = 0;
-    await attachRouter(docker, "aethera-route-a", "10.213.0.2");
+    await attachRouter(docker, setup, "aethera-route-a", "10.213.0.2");
     expect(docker.calls).toHaveLength(0);
-    await attachRouter(docker, "aethera-route-b", "10.213.1.2");
+    await attachRouter(docker, setup, "aethera-route-b", "10.213.1.2");
     expect(docker.calls).toEqual(["connect aethera-route-b aethera-router"]);
   });
 

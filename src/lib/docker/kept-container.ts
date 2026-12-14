@@ -8,6 +8,8 @@ import { holdLifecycleOp, isLifecycleOpActive, STOP_TIMEOUT_SECONDS } from "@/li
 import { droppedEnvKeys } from "@/lib/docker/reserved-env";
 import { isContainerNotFound } from "@/lib/docker/status-sync";
 import { fingerprintDataDir, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
+import { hostHardens } from "@/lib/servers/hardening";
+import { HARDENED_LABEL } from "@/host/rules/hardening";
 
 /**
  * Whether a server's container is the one the panel would make now, and what
@@ -93,13 +95,30 @@ export async function containerHoldsDroppedEnv(server: IServer, containerId: str
 }
 
 /**
+ * Whether the server's container lacks the hardened label (HARDENED_LABEL):
+ * made before its host hardened, or by a host that did not. Docker's own
+ * restarts (after a crash, a reboot) start such a container as it is; the
+ * panel's next start or restart makes it anew (isCurrentContainer). False
+ * when it is gone or cannot be read. The caller knows whether the host hardens.
+ */
+export async function containerLacksHardening(server: IServer, containerId: string): Promise<boolean> {
+  const seen = await hostFor(server)
+    .containers.inspect(containerId)
+    .catch(() => null);
+  return !!seen && seen.labels[HARDENED_LABEL] !== "true";
+}
+
+/**
  * Whether the server's container is the one the panel would make now from
- * `server`: made from these settings (its stamp), and holding no env key the
- * panel now drops. Null when it is gone.
+ * `server`: made from these settings (its stamp), hardened if its host hardens
+ * now (AETHERA_SERVER_HARDENING: one made before it was turned on is made
+ * anew, not started as it is), and holding no env key the panel now drops.
+ * Null when it is gone.
  */
 export async function isCurrentContainer(server: IServer, containerId: string): Promise<boolean | null> {
   const seen = await hostFor(server).containers.inspect(containerId);
   if (!seen) return null;
+  if (seen.labels[HARDENED_LABEL] !== "true" && (await hostHardens(server.host)) === true) return false;
 
   let wanted: string | undefined;
   try {

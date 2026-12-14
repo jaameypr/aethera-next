@@ -34,6 +34,7 @@ import {
   parseTextFileRead,
   parseTextFileWrite,
   parseUptime,
+  parseHardening,
 } from "./results";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 
@@ -186,6 +187,12 @@ export const ORDER_TYPES = [
   "node.uptime",
   /** The list the runner acts on alone: servers that start with the host, the crash rule. */
   "node.autonomy",
+  /**
+   * Whether the runner makes its servers' containers hardened
+   * (AETHERA_SERVER_HARDENING of its own environment): `{ on }`. A runner from
+   * before it answers UNKNOWN_ORDER: the panel then does not know.
+   */
+  "node.hardening",
   "containers.deploy",
   "containers.inspect",
   /**
@@ -799,6 +806,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "node.capacity": parseCapacity,
   "node.uptime": parseUptime,
   "node.autonomy": nothing,
+  "node.hardening": parseHardening,
   "containers.deploy": parseDeployed,
   "containers.inspect": parseInspection,
   "containers.givenEnv": parseGivenEnv,

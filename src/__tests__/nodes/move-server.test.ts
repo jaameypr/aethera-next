@@ -3182,6 +3182,27 @@ describe("a server reached by name", () => {
     expect(await ServerModel.findById(routed.id).lean()).toMatchObject({ host: a.nodeId, routeKey: `${a.nodeId}:lobby` });
   }, 60_000);
 
+  it("refuses moving a server with ENABLE_AUTOPAUSE to a node that hardens its servers' containers", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a);
+    await ServerModel.updateOne({ _id: id }, { $set: { env: { ENABLE_AUTOPAUSE: "TRUE" } } });
+    // What node-b's runner said when it connected, then: it hardens.
+    await until(async () => typeof (await NodeModel.findById(b.nodeId).lean())?.serverHardening === "boolean");
+    await NodeModel.updateOne({ _id: b.nodeId }, { $set: { serverHardening: true } });
+
+    await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "AUTOPAUSE_HARDENED",
+    });
+    expect(await moveOf(id)).toBeNull();
+
+    // Without the key it moves.
+    await ServerModel.updateOne({ _id: id }, { $set: { env: {} } });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+  }, 60_000);
+
   /** `count` servers of `projectKey` reached by name on the host. */
   async function namesOf(r: Running, projectKey: string, count: number) {
     await ServerModel.insertMany(

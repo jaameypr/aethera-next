@@ -546,6 +546,12 @@ export async function eventsHandled(): Promise<void> {
 export async function compareNode(nodeId: string): Promise<void> {
   const { forgetAutonomy, syncAutonomy } = await import("@/lib/nodes/alone");
   await syncHostServerStatuses(nodeId);
+  // Whether it hardens now (its runner may have been changed while away):
+  // a kept container made without hardening is not current on a node that does.
+  const { askHardening } = await import("@/lib/nodes/presence");
+  await askHardening(nodeId).catch((err) =>
+    console.warn(`[event-listener] Asking node ${nodeId} whether it hardens failed:`, err),
+  );
   // What its stopped servers kept that its next boot must not start as it is.
   await removeOutdatedKeptContainers(nodeId).catch((err) =>
     console.warn(`[event-listener] Checking the kept containers of node ${nodeId} failed:`, err),

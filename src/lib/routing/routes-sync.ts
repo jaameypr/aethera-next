@@ -9,6 +9,7 @@ import type { RoutingState, RoutingWish } from "@/host/types";
 import { hostFor, localHostOff, LOCAL_HOST_ID, onHost, serverRef } from "@/lib/hosts";
 import { isOnline } from "@/lib/nodes/presence";
 import { runnerFactsOf } from "@/lib/nodes/runner-support";
+import { isRoutableContainer } from "./routable";
 
 /**
  * The routes of each host (hostname routing): what the panel wishes of a
@@ -93,7 +94,10 @@ export async function speaksRouting(hostId: string): Promise<boolean> {
  * server on it, by name. A name two servers of the host claim is wished for
  * neither (and logged): the order of the records never decides who has a
  * hostname. The name checks (server-routing isRouteNameFree) see the same
- * servers, so the panel makes no such pair itself.
+ * servers, so the panel makes no such pair itself. A server the router cannot
+ * reach by its container's name (isRoutableContainer) is left out (and
+ * logged): one such route would make a node's guard refuse the whole wish,
+ * and no route of the host would change.
  */
 export async function wishFor(hostId: string): Promise<RoutingWish> {
   const domain = await playersDomainOf(hostId);
@@ -109,8 +113,15 @@ export async function wishFor(hostId: string): Promise<RoutingWish> {
       console.error(`[routing] ${count} servers of host ${hostId} claim the name "${name}": it is routed to none of them`);
     }
   }
+  const routable = (server: (typeof servers)[number]) => {
+    if (isRoutableContainer(server)) return true;
+    console.error(
+      `[routing] Server ${server._id} of host ${hostId} cannot be reached by name (its project key and identifier are too long, or hold more than a-z, 0-9 and -): it is left out of the routes`,
+    );
+    return false;
+  };
   const routes = servers
-    .filter((server) => claims.get(server.route!.name) === 1)
+    .filter((server) => claims.get(server.route!.name) === 1 && routable(server))
     .map((server) => ({ name: server.route!.name, server: serverRef(server) }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return { domain, routes };
