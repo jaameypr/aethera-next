@@ -149,10 +149,16 @@ describe("a modpack file that is still arriving", () => {
 
     expect(await codeOf(stage(id, 2, new Uint8Array([9]), bob, 3))).toBe("NOT_FOUND");
     expect(await store.packs.stagedIndex(id, bob)).toBeNull();
+    expect(await store.packs.kept(alice)).toEqual([]);
     await store.packs.keep(id, alice);
     expect(await store.packs.open(id, bob)).toBeNull();
     expect(await store.packs.open(id, alice)).not.toBeNull();
+    // Kept, it is counted as the user's, and only theirs.
+    expect(await store.packs.kept(alice)).toEqual([id]);
+    expect(await store.packs.kept(bob)).toEqual([]);
+    await expect(store.packs.kept("../x")).rejects.toMatchObject({ code: "INVALID_NAME" });
     await store.packs.remove(id, alice);
+    expect(await store.packs.kept(alice)).toEqual([]);
     await store.packUploads.remove(alice, id);
   });
 

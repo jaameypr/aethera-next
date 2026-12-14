@@ -60,6 +60,15 @@ export function refusal(status: number, body: { error?: unknown; code?: unknown;
   });
 }
 
+/**
+ * The refusal of a finish uploadChunked was answered with, from its status
+ * and the text of its body: said by uploadErrorText as a piece's refusal is
+ * (UPLOADS_OPEN in the user's language).
+ */
+export function finishRefusal(status: number, body: string): UploadError {
+  return refusal(status, parseBody(body));
+}
+
 export interface UploadTarget {
   url: string;
   method: "PUT" | "POST";
@@ -234,7 +243,9 @@ const CODE_TEXTS: ReadonlyMap<string, string> = new Map([
   ["WORLD_UNKNOWN", "uploads.worldUnknown"],
   ["ROOM_UNKNOWN", "uploads.roomUnknown"],
   ["NO_DISK_ROOM", "uploads.noDiskRoom"],
+  ["UPLOADS_PROMISED", "uploads.promised"],
   ["ZIP_ENTRIES", "uploads.zipEntries"],
+  ["ZIP_NAMES", "uploads.zipNames"],
   ["ZIP_UNREADABLE", "uploads.zipUnreadable"],
   ["ZIP_SIZE_MISMATCH", "uploads.zipSizeMismatch"],
   ["SERVER_NOT_FOUND", "uploads.serverNotFound"],

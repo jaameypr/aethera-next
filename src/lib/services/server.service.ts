@@ -41,6 +41,7 @@ import type { ServerType, PackSource } from "@/lib/config/server-types";
 import type { IPackReference } from "@/lib/db/models/server";
 
 import { HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
+import { failureForLog } from "@/lib/utils/failure-text";
 import {
   getLatestRelease,
   versionTracksLatest,
@@ -1270,10 +1271,14 @@ async function _executeVersionUpdateAndStart(
 
     if (final.status !== "completed") {
       await fail("pre-update backup failed");
+      // Why it failed, as the backup's record says: the backup runner leaves
+      // the log of a failed pre-update backup to this one.
+      const failed = await BackupModel.findById(backup._id).select("errorMessage").lean();
       await logAction(claimed.projectKey, "BACKUP_FAILED", actorId, {
         serverId,
         backupId: backup._id.toString(),
         reason: "pre-update backup failed",
+        ...(failed?.errorMessage ? { error: failureForLog(failed.errorMessage) } : {}),
       });
       return;
     }

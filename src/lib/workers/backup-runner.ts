@@ -21,6 +21,7 @@ import { HostError } from "@/host/errors";
 import { assertArchiveUnchanged, checksumOf, copyForRestore } from "@/lib/services/backup-copy";
 import { isSha256Hex } from "@/lib/utils/backup-checksum";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
+import { failureForLog } from "@/lib/utils/failure-text";
 import {
   assertContainerStopped,
   leaveRestoreToNode,
@@ -240,6 +241,7 @@ async function runJobOnce(
     await recordFailure(jobId, type, failure).catch((e) =>
       console.warn(`[backup-runner] Could not record the failure of job ${jobId}:`, e),
     );
+    await logJobFailed(jobId, type, failure);
   }
 
   if (type === "backup:create") {
@@ -387,6 +389,39 @@ async function logJobDone(jobId: string, type: AsyncJobType, meta: Record<string
     console.warn(`[backup-runner] Could not log job ${jobId} in the project's activity:`, messageOf(err));
   }
 }
+
+/**
+ * A backup the worker failed to make goes into the log of its server's
+ * project as failed, with why, as one that was made goes in as created: who,
+ * which server, which backup and what of it. One made before an update is
+ * logged as failed by the update, which stops for it (server.service), with
+ * the same why: not twice. A log that cannot be written changes nothing of
+ * the job.
+ */
+async function logJobFailed(jobId: string, type: AsyncJobType, failure: string): Promise<void> {
+  if (type !== "backup:create") return;
+  try {
+    const job = await AsyncJobModel.findById(jobId).select("payload").lean();
+    const meta = (job?.payload ?? {}) as Record<string, unknown>;
+    if (meta.reason === PRE_UPDATE) return;
+    const serverId = String(meta.serverId);
+    const server = await ServerModel.findById(serverId).select("projectKey").lean();
+    if (!server) return;
+    await logAction(server.projectKey, "BACKUP_FAILED", String(meta.actorId), {
+      backupId: meta.backupId,
+      serverId,
+      components: meta.components,
+      ...(typeof meta.reason === "string" ? { reason: meta.reason } : {}),
+      // Every member of the project reads the log: no host paths in it.
+      error: failureForLog(failure),
+    });
+  } catch (err) {
+    console.warn(`[backup-runner] Could not log job ${jobId} in the project's activity:`, messageOf(err));
+  }
+}
+
+/** The reason of a backup made before an update (server.service). */
+const PRE_UPDATE = "pre-update";
 
 function sizeOf(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;

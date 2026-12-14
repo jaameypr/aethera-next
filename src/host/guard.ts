@@ -159,18 +159,22 @@ function serverWithId(ref: unknown): ServerRef {
 
 /**
  * The stream, passed on until it has brought more than an upload may hold
- * (AETHERA_MAX_UPLOAD_BYTES); then it fails with TOO_LARGE.
+ * (AETHERA_MAX_UPLOAD_BYTES, or `max`); then it fails with TOO_LARGE, and
+ * `tooLarge` says why.
  */
-function capped(stream: unknown): ReadableStream<Uint8Array> {
+function capped(
+  stream: unknown,
+  max = uploadMaxBytes(),
+  tooLarge = () => new HostError("TOO_LARGE", `An upload holds at most ${sizeText(max)}`, { limit: max }),
+): ReadableStream<Uint8Array> {
   if (!(stream instanceof ReadableStream)) refuse("Not a stream");
-  const max = uploadMaxBytes();
   let seen = 0;
   return (stream as ReadableStream<Uint8Array>).pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         seen += chunk.byteLength;
         if (seen > max) {
-          controller.error(new HostError("TOO_LARGE", `An upload holds at most ${sizeText(max)}`, { limit: max }));
+          controller.error(tooLarge());
           return;
         }
         controller.enqueue(chunk);
@@ -704,6 +708,21 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
           addonFilename(filename),
           data(bytes, ADDON_MAX_BYTES, "An add-on"),
         ),
+      uploadStream: async (ref, kind, filename, stream) => {
+        if (!(stream instanceof ReadableStream)) refuse("Not a stream");
+        // An add-on that is refused is let go of unread; a hidden name is not
+        // one an add-on arrives under (checkAddonUpload).
+        let checked: [ServerRef, AddonKind, string];
+        try {
+          checked = [server(ref), addonKind(kind), addonFilename(filename)];
+          if (checked[2].startsWith(".")) refuse(NOT_AN_ADDON_NAME, "ADDON_NAME");
+        } catch (err) {
+          await stream.cancel().catch(() => {});
+          throw err;
+        }
+        const tooLarge = () => new HostError("TOO_LARGE", `An add-on is larger than ${ADDON_MAX_BYTES} bytes`);
+        return host.addons.uploadStream(...checked, capped(stream, ADDON_MAX_BYTES, tooLarge));
+      },
       remove: async (ref, kind, filename) =>
         host.addons.remove(server(ref), addonKind(kind), addonFilename(filename)),
       setEnabled: async (ref, kind, filename, enabled) => {
@@ -749,11 +768,19 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         return host.backups.importArchive(staged, filename);
       },
       stageStream: async (stream, by) => {
-        const b = plainObject(by, "The download");
-        if (typeof b.owner !== "string" || !OWNER.test(b.owner)) refuse("Not a user a download can belong to");
-        if (typeof b.id !== "string" || !DOWNLOAD_ID.test(b.id)) refuse("Not a download id");
-        const size = whole(b.size, 0, Number.MAX_SAFE_INTEGER, "A size");
-        return host.backups.stageStream(capped(stream), { owner: b.owner, id: b.id, size });
+        if (!(stream instanceof ReadableStream)) refuse("Not a stream");
+        // A download that is refused is let go of unread.
+        let download: { owner: string; id: string; size: number };
+        try {
+          const b = plainObject(by, "The download");
+          if (typeof b.owner !== "string" || !OWNER.test(b.owner)) refuse("Not a user a download can belong to");
+          if (typeof b.id !== "string" || !DOWNLOAD_ID.test(b.id)) refuse("Not a download id");
+          download = { owner: b.owner, id: b.id, size: whole(b.size, 0, Number.MAX_SAFE_INTEGER, "A size") };
+        } catch (err) {
+          await stream.cancel().catch(() => {});
+          throw err;
+        }
+        return host.backups.stageStream(capped(stream), download);
       },
       stagedDownloads: async (owner) => {
         if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not a user a download can belong to");

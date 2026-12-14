@@ -1,22 +1,29 @@
 import path from "node:path";
-import { lstat, mkdir, stat } from "node:fs/promises";
+import { lstat, mkdir, stat, statfs } from "node:fs/promises";
 import {
   assertComponents,
   convertWorldZip,
   importStagedArchive,
   packArchive,
+  restoreGrowth,
   unpackArchive,
   WORLD_ZIP_UNREADABLE,
   ZipRefused,
   type ArchiveProgress,
+  type RestoreGrowth,
 } from "../local/backup-archives";
-import { assertRoomFor } from "../local/disk-room";
-import { isHostError, JobInputError } from "../errors";
+import { claimRoom, NO_DISK_ROOM, promisedOn } from "../local/disk-room";
+import { claimRoomFor, claimsFolder, watchClaims } from "../local/room-claims";
+import { uploadRests } from "../local/upload-rests";
+import { HostError, isHostError, JobInputError } from "../errors";
+import { receiveMargin } from "../limits";
+import { RESTORE_NO_ROOM_TEXT } from "../rules/restore-room";
 import {
   assertServerRef,
   isInsideDir,
   isPlainName,
   isRestoreCopyLocation,
+  PACK_UPLOAD_FOLDER,
   PIECE_UPLOAD_FILE,
   PIECE_UPLOAD_FOLDER,
   resolveInside,
@@ -76,6 +83,14 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *                                        the same, for a refusal of the
  *                                        host's that another run may mend (no
  *                                        room on the disk): `code` names it
+ *
+ * A restore reads its archive once before it unpacks anything, for what the
+ * archive adds to the server's disk (restoreGrowth: bytes and inodes), and is
+ * refused with RESTORE_NO_ROOM_TEXT (NO_DISK_ROOM) when that and the margin a
+ * disk keeps do not fit into what is free there, less what is promised on it:
+ * the rests of the panel's uploads in pieces (their records) and the claims
+ * of other restores, conversions and downloads (room-claims). What it adds is
+ * claimed on the disk while it unpacks; a world conversion claims its copy.
  *
  * A create's result says the SHA-256 of the archive as it was written
  * (`sha256`), which the panel keeps with the backup. A world:convert's says
@@ -206,17 +221,103 @@ async function runRestore(dirs: Dirs, job: Extract<BackupJob, { type: "backup:re
   const into = serverFolder(dirs.data, job.server, folder);
   const archive = resolveInside(dirs.backup, job.location, "Backup is outside the backup directory");
 
-  setProgress(5, "Extracting backup…");
-  const progress = counting(200, (count) =>
-    setProgress(Math.min(85, 5 + Math.floor(count / 50)), `Extracting… (${count} files)`),
-  );
-  await unpackArchive(archive, into, job.components, {
-    ...progress,
-    onPhase: (phase) => {
-      if (phase === "ownership") setProgress(92, "Fixing file ownership…");
-    },
-  });
+  // Nothing is unpacked that the disk has not room for: the archive itself
+  // is read for what it adds, never what anyone said of it. What it adds is
+  // promised on the disk until it is unpacked.
+  setProgress(3, "Checking the free space…");
+  const takeBack = await claimRoomForRestore(dirs, archive, into, job.components);
+  try {
+    setProgress(5, "Extracting backup…");
+    const progress = counting(200, (count) =>
+      setProgress(Math.min(85, 5 + Math.floor(count / 50)), `Extracting… (${count} files)`),
+    );
+    await unpackArchive(archive, into, job.components, {
+      ...progress,
+      onPhase: (phase) => {
+        if (phase === "ownership") setProgress(92, "Fixing file ownership…");
+      },
+    });
+  } finally {
+    await takeBack();
+  }
   return { type: "backup:restore" as const };
+}
+
+const MIB = 1024 * 1024;
+
+/**
+ * Copy-on-write file systems, by the type statfs says: what a file takes
+ * there may stay taken when it is written over (a reflinked copy,
+ * compression). btrfs, XFS, ZFS and bcachefs. Not overlayfs (a container's
+ * own folders): a server's files there are of its upper layer, written over
+ * as on the disk below; one of an image's layer would be copied up whole,
+ * which is not counted.
+ */
+const COPY_ON_WRITE = new Set([0x9123683e, 0x58465342, 0x2fc12fc1, 0xca451a4e]);
+
+/** Inodes left free besides what a restore makes: 1024, and 5 % of a large number. */
+const inodeMargin = (inodes: number) => Math.max(1024, Math.ceil(inodes * 0.05));
+
+const noRoom = () => new HostError("REFUSED", RESTORE_NO_ROOM_TEXT, { reason: NO_DISK_ROOM });
+
+/**
+ * Refuses a restore of `archive` into `into` when what it adds to the disk
+ * (restoreGrowth: bytes, and inodes for its files and folders) and the margin
+ * a disk keeps do not fit into what is free there, less what uploads, other
+ * restores and downloads promised on that disk. The archive is read only as
+ * far as it fits. Then promises what it adds on the disk (a claim) and checks
+ * again with every promise made meanwhile: says the call that takes the
+ * promise back. How much the disk holds is not told to whoever asked: the
+ * numbers go to the log.
+ */
+async function claimRoomForRestore(
+  dirs: Dirs,
+  archive: string,
+  into: string,
+  components: Extract<BackupJob, { type: "backup:restore" }>["components"],
+): Promise<() => Promise<void>> {
+  // The server's folder, or the data directory it goes into while it is not there.
+  const on = (await isThere(into, "folder")) ? into : dirs.data;
+  const fs = await statfs(on);
+  const free = Number(fs.bavail) * Number(fs.bsize);
+  const promised = await promisedOn(on);
+  // A file system that does not count inodes (files 0) has no end of them.
+  const inodesFree = Number(fs.files) > 0 ? Number(fs.ffree) : Infinity;
+  const disk = { block: Number(fs.bsize), gross: COPY_ON_WRITE.has(Number(fs.type)) };
+  let seen: RestoreGrowth = { bytes: 0, inodes: 0 };
+  const growth = await restoreGrowth(
+    archive,
+    into,
+    components,
+    disk,
+    (sofar) => {
+      seen = sofar;
+      return (
+        sofar.bytes + receiveMargin(sofar.bytes) <= free - promised && sofar.inodes + inodeMargin(sofar.inodes) <= inodesFree
+      );
+    },
+    () => {
+      const inodes = Number.isFinite(inodesFree) ? `${inodesFree} inodes free` : "inodes not counted";
+      console.warn(
+        `[disk] ${RESTORE_NO_ROOM_TEXT}: more than ${Math.floor((seen.bytes + receiveMargin(seen.bytes)) / MIB)} MiB needed ` +
+          `and ${seen.inodes + inodeMargin(seen.inodes)} inodes (with room to spare), ${Math.floor(free / MIB)} MiB ` +
+          `free (${Math.ceil(promised / MIB)} MiB of it promised), ${inodes}`,
+      );
+      return noRoom();
+    },
+    { onBytes: sawBytes },
+  );
+  try {
+    return await claimRoomFor({
+      claims: claimsFolder(dirs.data),
+      dir: on,
+      bytes: growth.bytes,
+      what: "on the server's disk to restore this backup",
+    });
+  } catch (err) {
+    if (isHostError(err) && err.reason === NO_DISK_ROOM) throw noRoom();
+    throw err;
+  }
 }
 
 async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:import" }>) {
@@ -318,12 +419,18 @@ async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "worl
     },
   };
   let unpacked: number;
+  // Room for the world itself, on the disk of the restore copies: promised
+  // there while the copy is written (less what of it is).
+  let takeBack = async () => {};
   try {
-    // Room for the world itself, on the disk of the restore copies.
-    const room = (bytes: number) => assertRoomFor(restores, bytes, FOR_A_WORLD);
+    const room = async (bytes: number) => {
+      takeBack = await claimRoomFor({ claims: claimsFolder(dirs.data), dir: restores, bytes, what: FOR_A_WORLD, file: into });
+    };
     ({ unpacked } = await convertWorldZip(staged, into, progress, room));
   } catch (err) {
     throw conversionFailure(err);
+  } finally {
+    await takeBack();
   }
 
   return {
@@ -332,6 +439,19 @@ async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "worl
     size: (await stat(into)).size,
     unpacked,
   };
+}
+
+/**
+ * Counts, in every check of room this worker makes, what the panel's uploads
+ * in pieces still have to bring (their records, in the data and backup
+ * directories) and what is claimed on the host's disks (room-claims): the
+ * same promises the panel's checks count.
+ */
+function watchPromises(dirs: Dirs): void {
+  claimRoom(uploadRests(() => path.join(dirs.data, PIECE_UPLOAD_FOLDER)));
+  claimRoom(uploadRests(() => path.join(dirs.backup, IMPORT_FOLDER)));
+  claimRoom(uploadRests(() => path.join(dirs.data, PACK_UPLOAD_FOLDER)));
+  watchClaims(claimsFolder(dirs.data));
 }
 
 /** Runs the job `input` describes and says what came of it. */
@@ -348,6 +468,7 @@ export async function run(input: string): Promise<BackupJobResult> {
   if (!job || typeof job !== "object") throw new Error("No job given");
   assertDirs(parsed.dirs);
   const dirs = { data: path.resolve(parsed.dirs.data), backup: path.resolve(parsed.dirs.backup) };
+  watchPromises(dirs);
 
   if (job.type === "world:convert") return runWorldConvert(dirs, job);
   if (job.type === "backup:import") return runImport(dirs, job);

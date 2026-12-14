@@ -9,8 +9,10 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import archiver from "archiver";
+import yauzl from "yauzl";
 import {
   ZIP_MAX_ENTRIES,
+  ZIP_NAMES_MAX_BYTES,
   convertWorldZip,
   convertZipToTarGz,
   entryName,
@@ -225,6 +227,47 @@ describe("limits on converting a zip", () => {
     await expect(convertZipToTarGz(zip, out)).rejects.toThrow();
     expect(await exists(out)).toBe(false);
   });
+});
+
+describe("a world zip", () => {
+  it("is opened once, and its directory read once, for all its checks and its conversion", async () => {
+    const level = randomBytes(100);
+    const region = randomBytes(50_000);
+    const zip = await writeZip((a) => {
+      a.append(Buffer.from("readme"), { name: "other/readme.txt" });
+      a.append(level, { name: "My World/level.dat" });
+      a.append(region, { name: "My World/region/r.0.0.mca" });
+      a.append(Buffer.from("mac"), { name: "__MACOSX/My World/._level.dat" });
+    });
+    const opens = vi.spyOn(yauzl, "open");
+    const reads = vi.spyOn(yauzl.ZipFile.prototype, "readEntry");
+    const out = path.join(root, "once.tar.gz");
+    const rooms: number[] = [];
+
+    const world = await convertWorldZip(zip, out, undefined, async (bytes) => void rooms.push(bytes));
+
+    expect(world).toEqual({ names: ["world/level.dat", "world/region/r.0.0.mca"], unpacked: 50_100 });
+    expect(await namesIn(out)).toEqual(["world/level.dat", "world/region/r.0.0.mca"]);
+    expect(rooms).toHaveLength(1);
+    expect(opens).toHaveBeenCalledTimes(1);
+    // One read of each of the 4 entries of the directory, and the one that finds its end.
+    expect(reads).toHaveBeenCalledTimes(5);
+    opens.mockRestore();
+    reads.mockRestore();
+  });
+
+  it("is refused when the names of its entries take more than they may in all, before anything is written", async () => {
+    const long = "n".repeat(60_000);
+    const count = Math.ceil(ZIP_NAMES_MAX_BYTES / 60_000) + 1;
+    const zip = await writeZip((a) => {
+      a.append(Buffer.from("level"), { name: "world/level.dat" });
+      for (let i = 0; i < count; i++) a.append(Buffer.alloc(0), { name: `other/${i}${long}`, store: true });
+    });
+    const out = path.join(root, "names.tar.gz");
+
+    await expect(convertWorldZip(zip, out)).rejects.toMatchObject({ code: "ZIP_NAMES" });
+    expect(await exists(out)).toBe(false);
+  }, 60_000);
 });
 
 describe("a zip whose entries share their bytes", () => {

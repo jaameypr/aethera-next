@@ -634,6 +634,28 @@ describe("a download the disk has not room for", () => {
   });
 });
 
+describe("a download that says no size", () => {
+  it("asks the disk for all the room it may fill, and is refused before a byte of it is stored", async () => {
+    await limitIs(Number.MAX_SAFE_INTEGER);
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(2 ** 52);
+    try {
+      // It brings 10 bytes, but nothing said so: it may bring 4 PiB.
+      const source = download([bytes(10)]);
+
+      const answer = await post(ALICE, { url: "http://pv/shares/abc" });
+
+      expect(answer.status).toBeGreaterThanOrEqual(400);
+      expect(await answer.json()).toMatchObject({ code: "NO_DISK_ROOM", error: expect.stringMatching(/^Not enough free space/) });
+      expect(source.cancelled()).toBe(true);
+      expect(await filesIn(importDir)).toEqual([]);
+      await vi.waitFor(() => expect(imports.openImports()).toBe(0));
+      expect((await usage(ALICE)).inProgress).toBe(0);
+    } finally {
+      delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+    }
+  });
+});
+
 describe("the import limit setting", () => {
   it("is a whole number of bytes from 0, kept for all users", async () => {
     for (const wrong of [-1, 1.5, "100", null, Number.MAX_SAFE_INTEGER + 2, Number.NaN]) {

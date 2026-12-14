@@ -489,10 +489,12 @@ export async function importFromUrl(owner: string, url: unknown): Promise<{ jobI
 
     const held = heldTo(source.body, download.bytes, tooMuch);
     const backups = getLocalHost().backups;
+    // The disk is asked for what the download took: the size it said, or
+    // the room it may fill when it said none. It cannot bring more.
     const { staged } = await backups.stageStream(held.stream, {
       owner,
       id: download.id,
-      size: source.size ?? 0,
+      size: download.bytes,
     });
     // From here on it takes what it brought.
     download.bytes = held.arrived();
