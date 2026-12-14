@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, unlink } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 
 /**
  * An exclusive lock for the root helper's port book: a file made with
@@ -100,12 +100,22 @@ export async function takeLock(file: string, o: LockOptions): Promise<() => Prom
     await handle.close();
     return async () => {
       // Only its own: a holder that ran too long may have lost it to another.
+      // Compared by a handle's stat, as it was taken: a path's stat has no
+      // device on Windows (dev 0), so its lock would never be let go there.
+      let held;
       try {
-        const info = await lstat(file);
-        if (info.ino === mine.ino && info.dev === mine.dev) await unlink(file);
+        held = await open(file, constants.O_RDONLY | NO_FOLLOW);
       } catch {
-        // gone already
+        return; // gone already
       }
+      let same = false;
+      try {
+        const info = await held.stat();
+        same = info.ino === mine.ino && info.dev === mine.dev;
+      } finally {
+        await held.close();
+      }
+      if (same) await unlink(file).catch(() => {});
     };
   }
 }
