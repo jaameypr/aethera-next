@@ -22,6 +22,12 @@ import {
  * what it began). So the connection is kept until the helper closes it, at
  * most HELPER_RUNTIME_MAX_MS (systemd ends the helper by then), and
  * `closed` says when: the runner sends no other request before.
+ *
+ * `closed` is the connection's end, not the helper's: a helper that has
+ * answered still runs until it exits, and systemd counts it until it has
+ * reaped it. So the socket lets two helpers run at once (MaxConnections=2),
+ * or the next request, sent the moment an answer came, would be dropped;
+ * the port book's lock (helper/lock.ts) keeps the two apart.
  */
 
 export const HELPER_SOCKET = "/run/aethera-cloudnet-helper.sock";

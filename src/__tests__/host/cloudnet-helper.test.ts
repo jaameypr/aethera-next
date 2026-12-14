@@ -4,7 +4,7 @@ import path from "node:path";
 import net from "node:net";
 import { PassThrough } from "node:stream";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import type { PortSpec } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
 import type { HelperSystem, RuleOwner } from "@/host/cloudnet/helper/system";
@@ -33,6 +33,7 @@ const { parseHelperRequest, parseHelperAnswer, HELPER_LINE_MAX, HELPER_RUNTIME_M
 const { PortBook, HELPER_STATE_DIR, PORTS_FILE, LOCK_SUFFIX, BOOK_LOCK_WAIT_MS } = await import("@/host/cloudnet/helper/ports");
 const { realSystem, ruleOwner, PROGRAM_TIMEOUT_MS, UFW_RULE_FILES } = await import("@/host/cloudnet/helper/system");
 const { runHelper, HELPER_READ_TIMEOUT_MS } = await import("@/host/cloudnet/helper/main");
+const { takeLock } = await import("@/host/cloudnet/helper/lock");
 const { peerProblem, peerUid } = await import("@/host/cloudnet/helper/peer");
 const { askHelper, HELPER_SOCKET } = await import("@/host/cloudnet/helper-client");
 
@@ -725,6 +726,37 @@ describe("the helper's port book, when helpers overlap", () => {
     await utimes(lockFile(), old, old);
     expect((await ask('{"verb":"openPort","port":25571,"proto":"tcp"}\n', { lockWaitMs: 300 })).answer).toMatchObject({ ok: true });
     expect(await booked()).toEqual(["25570/tcp", "25571/tcp"]);
+    await expect(stat(lockFile())).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("lets exactly one of two helpers take over a stale lock both found: the other waits, and the winner's lock stays whole", async () => {
+    // The socket lets two helpers run at once (MaxConnections=2): the lock alone keeps them apart.
+    await mkdir(path.dirname(bookFile), { recursive: true });
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(lockFile(), `${gone}\n`, { mode: 0o600 });
+    // Both judge the lock stale; the first takes it over and holds it; only then does the second go on.
+    let secondJudged!: () => void;
+    const bothJudged = new Promise<void>((resolve) => (secondJudged = resolve));
+    let firstTook!: () => void;
+    const firstHolds = new Promise<void>((resolve) => (firstTook = resolve));
+    const o = { waitMs: 300, staleMs: HELPER_RUNTIME_MAX_MS, pollMs: 20 };
+    const first = takeLock(lockFile(), { ...o, beforeTakeover: () => bothJudged });
+    const second = takeLock(lockFile(), {
+      ...o,
+      beforeTakeover: async () => {
+        secondJudged();
+        await firstHolds;
+      },
+    });
+    const release = await first;
+    const held = await stat(lockFile());
+    firstTook();
+    await expect(second).rejects.toThrow(/try again in a minute/);
+    // The first's lock, the same file, with its pid; nothing left beside it.
+    expect((await stat(lockFile())).ino).toBe(held.ino);
+    expect(await readFile(lockFile(), "utf-8")).toBe(`${process.pid}\n`);
+    expect((await readdir(path.dirname(bookFile))).filter((name) => name.includes(LOCK_SUFFIX))).toEqual([path.basename(lockFile())]);
+    await release();
     await expect(stat(lockFile())).rejects.toMatchObject({ code: "ENOENT" });
   });
 
