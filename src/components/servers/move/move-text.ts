@@ -26,7 +26,7 @@ export function moveBlocksNew(move: MoveView | null): boolean {
 }
 
 /** The codes whose words cannot say what happened: the panel's English comes along as details. */
-const WITH_DETAIL = new Set(["MOVE_FAILED", "MOVE_HOST_ERROR"]);
+const WITH_DETAIL = new Set(["MOVE_FAILED", "MOVE_HOST_ERROR", "GIVE_UP_FAILED"]);
 
 /** Why a move failed, or an item of a run was skipped, in the user's words. */
 export interface Reason {

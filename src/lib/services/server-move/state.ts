@@ -46,8 +46,8 @@ declare global {
         settleNext?: Promise<boolean> | null;
         /** Who takes a slot next is decided one move at a time. */
         slots: Promise<unknown>;
-        /** The moves an admin gave up that wait for the try this process runs to end (giveUpMove). */
-        givingUp?: Set<string>;
+        /** The moves an admin gives up in this process (giveUpMove), by the give-up's driver token. */
+        givingUp?: Map<string, string>;
       }
     | undefined;
 }
@@ -64,9 +64,12 @@ export function moves(): NonNullable<typeof globalThis.aetheraMoves> {
   });
 }
 
-/** The moves this process ends as given up once the try it runs has ended (giveUpMove). */
-export function givingUp(): Set<string> {
-  return (moves().givingUp ??= new Set());
+/**
+ * The moves this process gives up now (giveUpMove), from before the give-up
+ * takes the move until it has ended it: each with its give-up's driver token.
+ */
+export function givingUp(): Map<string, string> {
+  return (moves().givingUp ??= new Map());
 }
 
 /** For tests: until the move this process drives now has stopped (at once if none). */

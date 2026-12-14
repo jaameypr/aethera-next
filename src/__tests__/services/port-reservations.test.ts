@@ -589,6 +589,33 @@ describe("the unique index of the keys", () => {
     expect((await ServerModel.findById(two).lean())?.move?.id.toString()).toBe(moveTwo.toString());
   });
 
+  it("leaves a key two moving servers hold with the one on that host now, read first or not", async () => {
+    // `one` was switched to node-2 (its container may run there); `two` only marked it, and is read last.
+    await ServerModel.collection.dropIndex("portKeys_1");
+    const moveOne = new mongoose.Types.ObjectId();
+    const moveTwo = new mongoose.Types.ObjectId();
+    const one = await stored({
+      port: 25600,
+      host: "node-2",
+      portKeys: ["node-1:25600/tcp", "node-2:25600/tcp"],
+      move: { id: moveOne, to: "node-2", since: new Date() },
+    });
+    const two = await stored({
+      port: 25600,
+      host: "node-3",
+      portKeys: ["node-3:25600/tcp", "node-2:25600/tcp"],
+      move: { id: moveTwo, to: "node-2", since: new Date() },
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect((await (await reservations()).assignPortKeys()).indexed).toBe(true);
+
+    expect(await keysOf(one)).toContain("node-2:25600/tcp");
+    expect(await keysOf(two)).not.toContain("node-2:25600/tcp");
+    expect(await keysOf(two)).toContain("node-3:25600/tcp");
+  });
+
   it("says once per process which ports two servers share, however often it is tried again", async () => {
     await ServerModel.collection.dropIndex("portKeys_1");
     // Two servers that share a port from before keys, and one that does not reserve another's.

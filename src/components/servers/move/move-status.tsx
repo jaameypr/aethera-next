@@ -243,14 +243,7 @@ export function MoveStatus() {
         <Banner tone="destructive" icon={<TriangleAlert className="h-4 w-4" aria-hidden />} alert>
           <p className="font-medium text-destructive">{title("failedTitle")}</p>
           <ReasonLines reason={reason} />
-          {move.notRestarted && (
-            <p className="text-foreground/90">
-              {t(
-                move.notRestartedCode === "ROUTER_PORT" ? "servers.move.notRestartedRouterPort" : "servers.move.notRestarted",
-                { host: from },
-              )}
-            </p>
-          )}
+          <NotRestarted move={move} host={from} />
           {move.logLines.length > 0 && (
             <details className="group">
               <summary className="cursor-pointer select-none text-xs font-medium text-foreground/80 hover:text-foreground">
@@ -279,6 +272,7 @@ export function MoveStatus() {
         <Banner tone="info" icon={<RotateCcw className="h-4 w-4" aria-hidden />}>
           <p className="font-medium text-foreground">{t("servers.move.revertedTitle", { host: from })}</p>
           <ReasonLines reason={reason} />
+          {move.notRestartedCode === "PORT_TAKEN" && <NotRestarted move={move} host={from} />}
           <Left move={move} leftHost={leftHost} busy={busy} onAction={setOpen} />
           {pending}
         </Banner>
@@ -409,6 +403,19 @@ export function MoveStatus() {
       </Dialog>
     </div>
   );
+}
+
+/** Not started again on the source, and why where the page has words of its own. */
+function NotRestarted({ move, host }: { move: MoveView; host: string }) {
+  const { t } = useLocale();
+  if (!move.notRestarted) return null;
+  const key =
+    move.notRestartedCode === "ROUTER_PORT"
+      ? "servers.move.notRestartedRouterPort"
+      : move.notRestartedCode === "PORT_TAKEN"
+        ? "servers.move.notRestartedPortTaken"
+        : "servers.move.notRestarted";
+  return <p className="text-foreground/90">{t(key, { host })}</p>;
 }
 
 /** Why the move failed or is stuck, and the panel's own words where the reason cannot say more. */

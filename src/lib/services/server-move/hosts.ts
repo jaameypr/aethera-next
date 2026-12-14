@@ -89,9 +89,10 @@ export async function serverToHost(
   move: Pick<IServerMove, "projectKey" | "identifier">,
   more: { set?: Record<string, unknown>; unset?: Record<string, 1> } = {},
   ports: { list: readonly PublishedPort[]; taken: "refuse" | "without" } = { list: [], taken: "refuse" },
-) {
+): Promise<{ matchedCount: number; leftOut: string[] }> {
   let folderKey: string | undefined = folderKeyOf({ projectKey: move.projectKey, identifier: move.identifier, host: id });
-  let keys = keysOn(id, ports.list);
+  const asked = keysOn(id, ports.list);
+  let keys = asked;
   for (;;) {
     const update = toHost(
       id,
@@ -100,10 +101,12 @@ export async function serverToHost(
         : { ...more, unset: { ...more.unset, folderKey: 1 } },
     );
     try {
-      return await ServerModel.updateOne(filter, {
+      const written = await ServerModel.updateOne(filter, {
         ...update,
         ...(keys.length ? { $addToSet: { portKeys: { $each: keys } } } : {}),
       });
+      // The keys it went there without: a port of it is another server's there (its start must not take it).
+      return { matchedCount: written.matchedCount, leftOut: asked.filter((key) => !keys.includes(key)) };
     } catch (err) {
       if (folderKey && isFolderKeyTaken(err)) {
         console.warn(`[move] The folder key ${folderKey} is another server's: the server is put there without one`);

@@ -1141,6 +1141,8 @@ export const de = {
       notRestarted: "Der Server ließ sich auf {host} nicht wieder starten.",
       notRestartedRouterPort:
         "Der Server wurde auf {host} nicht wieder gestartet: Port 25565 gehört dort jetzt dem Router, der Server über ihren Namen erreichbar macht. Gib dem Server einen anderen Port oder stell ihn auf einen Namen um und starte ihn dann.",
+      notRestartedPortTaken:
+        "Der Server wurde auf {host} nicht gestartet: Ein anderer Server hat dort inzwischen einen seiner Ports reserviert. Gib dem Server in seinen Einstellungen einen anderen Port und starte ihn dann.",
       leftAfterFailure:
         "Der Server ist wieder auf {from}. Sein Ordner auf {to} wurde beiseitegelegt; er kann neuere Daten enthalten als die Kopie auf {from}.",
       logLines: "Letzte Logzeilen ({count})",
@@ -1219,6 +1221,7 @@ export const de = {
         TARGET_REVOKED: "Der Ziel-Node wurde gesperrt, deshalb ist der Server auf den Host zurückgegangen, von dem er kam.",
         NOT_THE_MOVES_FOLDER: "Ein Host hat abgelehnt: Der Ordner dort gehört nicht zu diesem Umzug.",
         MOVE_GIVEN_UP: "Ein Admin hat den Umzug aufgegeben.",
+        GIVE_UP_FAILED: "Das Aufgeben des Umzugs ist fehlgeschlagen. Versuch es noch einmal oder sieh dir die Details an.",
         REVERT_NOT_STARTED: "Der Server ist wieder auf dem Host, von dem er kam, ließ sich dort aber nicht starten.",
         MOVE_HOST_ERROR: "Ein Host hat einen Fehler gemeldet.",
         PORT_IN_USE: "Der Port des Servers auf dem Ziel wurde inzwischen von einem anderen Server belegt.",
@@ -1311,6 +1314,8 @@ export const de = {
         "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
       autopauseHardened:
         "Dieser Server startet nicht: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE aus seinen Umgebungsvariablen und starte ihn dann.",
+      proxyKindUnknown:
+        "Dieser Server startet nicht: Das Panel kann nicht erkennen, welche Software er nutzt, und in seinem Ordner kann noch mehr als ein PROXY-Schalter früherer Loader an sein. Stell in seinen Einstellungen den Typ des Servers (oder den Loader seines Packs) ein und starte ihn dann.",
       autopauseHardenedRunning:
         "Dieser Server läuft, startet aber erst wieder, wenn ENABLE_AUTOPAUSE entfernt ist: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE vor seinem nächsten Start aus seinen Umgebungsvariablen.",
       hardeningPending:
@@ -1424,6 +1429,8 @@ export const de = {
         portOn: "Port {port} auf {host}",
         renamed: "Spieler, die {old} gespeichert haben, müssen ab jetzt {address} nutzen.",
         addressesReal: "Die echten Adressen der Spieler kommen beim Server an.",
+        modListHint:
+          "Für Fabric und NeoForge fügt das Panel die Mod, die die Adressen der Spieler vom Router übernimmt, selbst hinzu. Trag sie nicht in eine Datei ein, die du dem Image mit @ gibst (MODRINTH_PROJECTS=@…): Das Panel liest diese Datei nicht, und die Mod würde doppelt installiert.",
         addressesRouter: "Der Server sieht für jeden Spieler die Adresse des Routers: Bans nach IP wirken nicht.",
         whyLoader: "{type} kann die Adressen nicht vom Router übernehmen.",
         whyVersion: "Diese Version kann die Adressen nicht vom Router übernehmen.",

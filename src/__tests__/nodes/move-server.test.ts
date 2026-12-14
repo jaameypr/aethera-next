@@ -1104,6 +1104,7 @@ describe("after a move", () => {
     a.fake.listen(server.port);
     await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({ code: "PORT_IN_USE" });
     await expect(moves.revertMove(id, OWNER, { understood: true, port: 70000 })).rejects.toMatchObject({ statusCode: 400 });
+    await NodeModel.updateOne({ _id: a.nodeId }, { $set: { address: "203.0.113.5" } });
 
     await moves.revertMove(id, OWNER, { understood: true, port: 27989 });
     expect((await finished(id)).state).toBe("reverted");
@@ -1111,6 +1112,28 @@ describe("after a move", () => {
     expect(back).toMatchObject({ host: a.nodeId, port: 27989, status: "running" });
     expect(a.fake.containers.get(back.containerId!)?.ports).toContain(27989);
     expect(back.portKeys).toEqual([`${a.nodeId}:27989/tcp`]);
+    // What players type after it is the new port, in the audit log as on the source.
+    const logged = await until(
+      async () =>
+        (await ProjectLogModel.findOne({ action: "SERVER_MOVED", "details.serverId": id, "details.result": "reverted" }).lean())
+          ?.details,
+    );
+    expect(logged).toMatchObject({ addressAfter: "203.0.113.5:27989" });
+  }, 60_000);
+
+  it("does not go back onto its own RCON port (#93)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await ServerModel.updateOne({ _id: id }, { $set: { rconPort: server.port + 5000 } });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+
+    await expect(
+      moves.revertMove(id, OWNER, { understood: true, port: server.port + 5000 }),
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/RCON port/) });
+    expect((await moveOf(id))?.state).toBe("moved");
+    expect((await ServerModel.findById(id).lean())?.move).toBeFalsy();
   }, 60_000);
 
   it("takes no port of its own for going back by name", async () => {
@@ -1477,6 +1500,54 @@ describe("the ports of a server while it moves", () => {
       await held.release(id);
     }
     await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
+  }, 60_000);
+
+  it("of the source that another server reserved meanwhile: it goes back without them and is not started on them (#114 1a, M4)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    const key = `${a.nodeId}:${server.port}/tcp`;
+    let other = "";
+    // The end's write fails once; meanwhile the target is revoked and another
+    // server reserves the port the move gave free on the source.
+    const real = ServerMoveModel.updateOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let thrown = false;
+    const spy = vi.spyOn(ServerMoveModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const set = (args[1] as { $set?: { state?: string } } | undefined)?.$set;
+      if (!thrown && set?.state === "moved") {
+        thrown = true;
+        return nodes
+          .revokeNode(b.nodeId, OWNER)
+          .then(() => serverOn(a))
+          .then(async (made) => {
+            other = made.id;
+            await ServerModel.updateOne({ _id: made.id }, { $set: { port: server.port, portKeys: [key] } });
+          })
+          .then(() => Promise.reject(new Error("connection reset by the database")));
+      }
+      return real(...args);
+    }) as never);
+    try {
+      await moves.requestMove(id, b.nodeId, OWNER);
+      expect(await finished(id)).toMatchObject({
+        state: "failed",
+        errorCode: "TARGET_REVOKED",
+        notRestarted: true,
+        notRestartedCode: "PORT_TAKEN",
+        portsLeftOut: [key],
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back.host).toBe(a.nodeId);
+    expect(back.portKeys ?? []).not.toContain(key);
+    expect((await ServerModel.findById(other).lean())?.portKeys).toEqual([key]);
+    // Not started on a port that is another's: it stays stopped, its folder back in place.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await ServerModel.findById(id).lean())?.status).toBe("stopped");
+    expect([...a.fake.containers.values()].some((c) => c.running && c.ports.includes(server.port))).toBe(false);
   }, 60_000);
 
   it("on the target are reserved in the write that switches it there, also when they were given free before (#114 1b)", async () => {
@@ -2711,6 +2782,28 @@ describe("a going back whose folder on the target lost the move's mark", () => {
     expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
     await expect(moves.markMoveAgain(id, admin)).rejects.toMatchObject({ statusCode: 409, code: "NOTHING_TO_MARK" });
   }, 60_000);
+
+  it("is not marked again while an admin gives it up (M5)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await rm(path.join(serversDir(b), `proj-${server.identifier}`, MARKER));
+    await moves.revertMove(id, OWNER, { understood: true });
+    const stalled = await until(async () => {
+      const now = await moveOf(id);
+      return now?.errorCode === "MOVE_MARK_MISSING" ? now : null;
+    });
+    await moves.movesDriven(stalled._id.toString());
+    // Taken by a give-up (as giveUpMove takes it) that has not ended it yet.
+    await ServerMoveModel.updateOne({ _id: stalled._id }, { $set: { driver: "given-up-test" } });
+    const admin = await nodesAdmin();
+
+    expect(await moves.moveView(id, admin)).toMatchObject({ canMarkAgain: false });
+    await expect(moves.markMoveAgain(id, admin)).rejects.toMatchObject({ statusCode: 409, code: "NOTHING_TO_MARK" });
+    expect((await moveOf(id))?.driver).toBe("given-up-test");
+  }, 60_000);
 });
 
 describe("a confirmed move", () => {
@@ -3430,6 +3523,85 @@ describe("a server reached by name", () => {
     await endedOnTarget(given);
     // The source's folder is set aside, not left in place for no server.
     expect(await exists(path.join(serversDir(a), `proj-${server.identifier}`))).toBe(false);
+  }, 60_000);
+
+  /** A going back stuck as in stuckGoingBack, whose settling's next try puts the source's folder back slowly (at `gate`). */
+  async function tryRunning() {
+    let slow: ReturnType<typeof gate> | null = null;
+    const given = await stuckGoingBack((host) => ({
+      ...host,
+      transfer: {
+        ...host.transfer,
+        restoreAside: async (...args: Parameters<Host["transfer"]["restoreAside"]>) => {
+          await slow?.pass();
+          return host.transfer.restoreAside(...args);
+        },
+      },
+    }));
+    const at = (slow = gate());
+    given.restore.state.failing = false;
+    await at.reached;
+    return { given, at };
+  }
+
+  it("is taken by one give-up only when two are asked at once: the second waits on the first (M5)", async () => {
+    const { given, at } = await tryRunning();
+    const { id } = given;
+    const admin = await nodesAdmin();
+    const take = ServerMoveModel.findOneAndUpdate.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let takes = 0;
+    const spy = vi.spyOn(ServerMoveModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
+      const driver = (args[1] as { $set?: { driver?: unknown } } | undefined)?.$set?.driver;
+      if (typeof driver === "string" && driver.startsWith("given-up-")) takes++;
+      return take(...args);
+    }) as never);
+    try {
+      const [first, second] = await Promise.all([moves.giveUpMove(id, admin), moves.giveUpMove(id, admin)]);
+      expect(first).toMatchObject({ state: "reverting", givingUp: true, canGiveUp: false });
+      expect(second).toMatchObject({ state: "reverting", givingUp: true, canGiveUp: false });
+      expect(takes).toBe(1);
+    } finally {
+      spy.mockRestore();
+      at.open();
+    }
+    await until(async () => (await moveOf(id))?.state === "moved");
+    await moves.movesDriven(given.moveId);
+    await endedOnTarget(given);
+  }, 60_000);
+
+  it("says on the move when the give-up fails after its answer, and offers it again (M5)", async () => {
+    const { given, at } = await tryRunning();
+    const { id } = given;
+    const admin = await nodesAdmin();
+    const find = ServerMoveModel.findOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let failed = false;
+    const spy = vi.spyOn(ServerMoveModel, "findOne").mockImplementation(((...args: unknown[]) => {
+      const driver = (args[0] as { driver?: unknown } | undefined)?.driver;
+      if (!failed && typeof driver === "string" && driver.startsWith("given-up-")) {
+        failed = true;
+        return Promise.reject(new Error("connection reset by the database"));
+      }
+      return find(...args);
+    }) as never);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await moves.giveUpMove(id, admin)).toMatchObject({ givingUp: true });
+    } finally {
+      at.open();
+    }
+    const view = await until(async () => {
+      const now = await moves.moveView(id, admin);
+      return now?.errorCode === "GIVE_UP_FAILED" && !now.givingUp ? now : null;
+    });
+    spy.mockRestore();
+    expect(failed).toBe(true);
+    expect(view).toMatchObject({ state: "reverting", canGiveUp: true });
+    expect(view.error).toMatch(/connection reset by the database/);
+    // Given up again, it ends.
+    await moves.giveUpMove(id, admin);
+    await until(async () => (await moveOf(id))?.state === "moved");
+    await moves.movesDriven(given.moveId);
+    await endedOnTarget(given);
   }, 60_000);
 
   it("decides on what the try it waited for left: a folder that try set aside on the target is left there, no hint of one gone (#93)", async () => {

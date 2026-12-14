@@ -61,6 +61,7 @@ const MOVE_CODES = new Set([
   "TARGET_REVOKED",
   "NOT_THE_MOVES_FOLDER",
   "MOVE_GIVEN_UP",
+  "GIVE_UP_FAILED",
   "REVERT_NOT_STARTED",
   "MOVE_HOST_ERROR",
   "PORT_IN_USE",
@@ -107,6 +108,8 @@ export const MOVE_PENDING = "MOVE_PENDING";
 
 /** Not started again on the source: its own port 25565 is the router's there now (restartOnSource). */
 export const ROUTER_PORT_TAKEN = "ROUTER_PORT";
+/** Not started again on the source: it went back there without a port another server reserved meanwhile. */
+export const PORT_TAKEN = "PORT_TAKEN";
 
 export const MOVE_SAME_HOST = "MOVE_SAME_HOST";
 

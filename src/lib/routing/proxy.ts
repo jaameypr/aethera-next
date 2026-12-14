@@ -5,6 +5,8 @@ import semver from "semver";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer, type IServerRoute, type ProxyKind } from "@/lib/db/models/server";
 import { resolveEffectiveVersion } from "@/lib/services/minecraft-version.service";
+import { HttpError } from "@/lib/api/errors";
+import { PROXY_KIND_UNKNOWN, PROXY_KIND_UNKNOWN_TEXT } from "@/host/rules/routing";
 import { isAtLeast } from "@/lib/utils/semver";
 
 /**
@@ -176,14 +178,22 @@ const PROJECT_PREFIX = /^(?:datapack|fabric|forge|neoforge|paper):/i;
 /**
  * The projects of MODRINTH_PROJECTS (comma or line separated) but the PROXY
  * mod, by its id or slug, also behind a loader or datapack prefix
- * (`fabric:proxy-protocol-support`): the image would install it twice.
+ * (`fabric:proxy-protocol-support`) and with the image's optional marker
+ * (`proxy-protocol-support?`, `mfONdVnp?:beta`): the image would install it
+ * twice. A listing file (`@/path`) is not read here: the PROXY mod must not
+ * be listed in one (the server's Connection settings say so).
  */
 function withoutMod(projects: string | undefined, mod: { id: string; slug: string }): string[] {
   return (projects ?? "")
     .split(/[,\n]/)
     .map((entry) => entry.trim())
     .filter((entry) => {
-      const project = entry.replace(PROJECT_PREFIX, "").split(":")[0].trim().toLowerCase();
+      const project = entry
+        .replace(PROJECT_PREFIX, "")
+        .split(":")[0]
+        .trim()
+        .replace(/\?$/, "")
+        .toLowerCase();
       return entry !== "" && project !== mod.id.toLowerCase() && project !== mod.slug;
     });
 }
@@ -200,16 +210,59 @@ function kindNowOf(server: Pick<IServer, "route">): ProxyKind | undefined {
 }
 
 /**
+ * The PROXY kind each software reads, by the file or mod its switch is in:
+ * Paper's config is read by Paper and its forks (Purpur), the Fabric mod by
+ * Fabric and Quilt (which loads Fabric's mods), NeoForge's by NeoForge.
+ * Null: it reads none of them (Vanilla, Spigot, Forge).
+ */
+const KIND_READ: Record<string, ProxyKind | null> = {
+  paper: "paper",
+  purpur: "paper",
+  fabric: "fabric",
+  quilt: "fabric",
+  neoforge: "neoforge",
+  vanilla: null,
+  spigot: null,
+  forge: null,
+};
+
+/**
+ * The PROXY kind the server's software reads (a pack's by its loader): the
+ * switch a forged PROXY header would pass. Null when it reads none;
+ * undefined when its software cannot be told (a pack whose loader is not known).
+ */
+export function proxyKindRead(server: IServer): ProxyKind | null | undefined {
+  const loader = loaderOf(server);
+  return Object.hasOwn(KIND_READ, loader) ? KIND_READ[loader] : undefined;
+}
+
+/** The kinds that may be on in the server's folder but are not the one its next deploy sets up. */
+function kindsOwed(server: IServer): ProxyKind[] {
+  const kindNow = kindNowOf(server);
+  return proxyKindsOn(server).filter((kind) => kind !== kindNow);
+}
+
+/**
  * The kind the server's next deploy turns off (its `proxyOff`; one a deploy):
- * of those that may be on but are not the one it sets up, its own loader's
- * first, as that is the switch the game reads, which a forged PROXY header
- * would pass. The others follow with later deploys.
+ * of those that may be on but are not the one it sets up, the one its
+ * software reads first, as that is the switch a forged PROXY header would
+ * pass. The others follow with later deploys.
  */
 export function proxyOffOf(server: IServer): ProxyKind | undefined {
-  const kindNow = kindNowOf(server);
-  const off = proxyKindsOn(server).filter((kind) => kind !== kindNow);
-  const own = loaderOf(server);
-  return off.find((kind) => kind === own) ?? off[0];
+  const off = kindsOwed(server);
+  const read = proxyKindRead(server);
+  return (read ? off.find((kind) => kind === read) : undefined) ?? off[0];
+}
+
+/**
+ * Refuses a deploy (409 PROXY_KIND_UNKNOWN) while several kinds are owed and
+ * the kind the server's software reads cannot be told: whichever went first,
+ * the one it reads might stay on for the whole run.
+ */
+export function assertProxyKindKnown(server: IServer): void {
+  if (kindsOwed(server).length > 1 && proxyKindRead(server) === undefined) {
+    throw new HttpError(409, PROXY_KIND_UNKNOWN_TEXT, PROXY_KIND_UNKNOWN);
+  }
 }
 
 /**

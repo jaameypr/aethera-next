@@ -57,7 +57,7 @@ import {
 } from "@/host/rules/images";
 import { assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
-import { prepareRoute, proxyKindsAfterDeploy } from "@/lib/routing/proxy";
+import { assertProxyKindKnown, prepareRoute, proxyKindsAfterDeploy } from "@/lib/routing/proxy";
 import { hostRouting, lastRoutingState } from "@/lib/routing/routes-sync";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
@@ -847,6 +847,8 @@ async function claimStop(
 async function deployContainer(server: IServer) {
   // Whatever way the start came: autopause and hardening are never made together (lib/servers/hardening).
   await assertNoAutopauseWhenHardened(server);
+  // Nor a start that cannot tell which PROXY switch, of several on, the game reads (#93).
+  assertProxyKindKnown(server);
   // The host names the container and mounts the server's folder itself.
   const spec = toContainerSpec(deployConfigFromDoc(server, fingerprintDataDir(server)));
 

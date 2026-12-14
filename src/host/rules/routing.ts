@@ -18,6 +18,10 @@ export const DOMAIN_MAX = 189;
 export const ROUTER_PORT = 25565;
 export const ROUTER_NAME = "aethera-router";
 export const ROUTER_NET = "aethera-router-net";
+/** The panel refuses a start whose software it cannot tell while several PROXY kinds may still be on (#93). */
+export const PROXY_KIND_UNKNOWN = "PROXY_KIND_UNKNOWN";
+export const PROXY_KIND_UNKNOWN_TEXT =
+  "The panel cannot tell which PROXY switch this server's software reads, and several may still be on in its folder";
 /** On a server's container: the proxy kind the host reads for the proxy-protocol flag. */
 export const ROUTE_PROXY_LABEL = "aethera.route.proxy";
 export const ROUTING_SUBNET_DEFAULT = "10.213.0.0/16";

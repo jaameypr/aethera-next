@@ -875,6 +875,42 @@ describe("why a move stopped, and the ways out", () => {
     expect(screen.queryByText("The server could not be started again on This machine.")).toBeNull();
   });
 
+  it("says to give the server another port when it went back without one another server reserved (M4)", async () => {
+    await showMove(
+      view({
+        state: "failed",
+        step: "returning",
+        errorCode: "TARGET_REVOKED",
+        notRestarted: true,
+        notRestartedCode: "PORT_TAKEN",
+      }),
+      "The target node was revoked, so the server went back to the host it came from.",
+    );
+    const text =
+      "The server was not started on This machine: another server reserved one of its ports there meanwhile. Give the server another port in its settings, then start it.";
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByText("The server could not be started again on This machine.")).toBeNull();
+  });
+
+  it("says it after a going back too, which was not started for a port another server reserved (M4)", async () => {
+    await showMove(
+      view({
+        state: "reverted",
+        step: "done",
+        errorCode: "REVERT_NOT_STARTED",
+        error: "Back on the source, but not started there: a port of it is another server's there now",
+        notRestarted: true,
+        notRestartedCode: "PORT_TAKEN",
+      }),
+      "The server is back on the host it came from, but could not be started there.",
+    );
+    expect(
+      screen.getByText(
+        "The server was not started on This machine: another server reserved one of its ports there meanwhile. Give the server another port in its settings, then start it.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("after a failure past the placement, offers to delete the target's newer data, saying so", async () => {
     let move = view({
       state: "failed",

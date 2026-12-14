@@ -17,7 +17,8 @@ import type { MoveView } from "@/lib/moves/types";
 import { speaksRouting } from "@/lib/routing/routes-sync";
 import { proxyKindsOn } from "@/lib/routing/proxy";
 import { assertHostRoutes, assertRouteQuota, assertRouteRoom } from "@/lib/routing/server-routing.service";
-import { HOLDS_MARK, moves } from "./state";
+import { HOLDS_MARK, givingUp, moves } from "./state";
+import { beingGivenUp } from "./give-up";
 import {
   Abandoned,
   moveFailure,
@@ -30,6 +31,7 @@ import {
   failureFields,
   NO_REASON,
   MOVE_MARK_MISSING,
+  PORT_TAKEN,
 } from "./failures";
 import {
   hostOf,
@@ -98,7 +100,7 @@ export async function finishReturn(move: IServerMove): Promise<void> {
   // for it meanwhile (server-routing).
   const current = await ServerModel.findById(move.serverId).select("route proxySetUp proxyStillOn port rconPort").lean<IServer>();
   const back = onSource(move, current);
-  await serverToHost(
+  const switched = await serverToHost(
     markedOn(move, move.to),
     move.from,
     move,
@@ -108,6 +110,11 @@ export async function finishReturn(move: IServerMove): Promise<void> {
     },
     { list: portsAfter(current, back), taken: "without" },
   );
+  // Without a port another server reserved there meanwhile: never started on it (restartOnSource).
+  if (switched.leftOut.length) {
+    await save(move, { portsLeftOut: switched.leftOut });
+    move.portsLeftOut = switched.leftOut;
+  }
   await switchBackups(move, "back");
   await syncHosts(move);
 
@@ -217,6 +224,8 @@ export async function revertMove(serverId: string, userId: string, body: unknown
   const name = move.previousRoute?.name;
   if (!name && move.previousPort === undefined && server.route) throw routedServerMove();
   if (name && asked !== undefined) throw badRequest("A server that goes back by name gets no port of its own");
+  // As for a move (planMove): one port is never published twice.
+  if (asked !== undefined && asked === server.rconPort) throw badRequest("The game port cannot be the server's RCON port");
   const back = name ? undefined : (asked ?? move.previousPort ?? server.port);
   // A PROXY switch set on the target, or still on in the source's folder (which
   // a deploy on the target did not touch), is turned off by its first deploy on the source.
@@ -312,7 +321,7 @@ export async function revertStep(move: IServerMove): Promise<void> {
       // What the move says it had on the source; the target's route stays there.
       const current = await ServerModel.findById(move.serverId).select("route proxySetUp proxyStillOn port rconPort").lean<IServer>();
       const back = onSource(move, current);
-      await serverToHost(
+      const switched = await serverToHost(
         markedOn(move, move.to),
         move.from,
         move,
@@ -321,7 +330,8 @@ export async function revertStep(move: IServerMove): Promise<void> {
       );
       await switchBackups(move, "back");
       await syncHosts(move);
-      await save(move, { step: "revertRestoring" });
+      // Without a port another server reserved there meanwhile: not started on it (revertStarting).
+      await save(move, { step: "revertRestoring", ...(switched.leftOut.length ? { portsLeftOut: switched.leftOut } : {}) });
       return;
     }
     case "revertRestoring":
@@ -347,7 +357,10 @@ export async function revertStep(move: IServerMove): Promise<void> {
     }
     case "revertStarting": {
       let error: string | undefined;
-      if (move.ranAtRevert) {
+      const portTaken = !!move.ranAtRevert && !!move.portsLeftOut?.length;
+      if (portTaken) {
+        error = `Back on the source, but not started there: a port of it is another server's there now (${move.portsLeftOut!.join(", ")})`;
+      } else if (move.ranAtRevert) {
         try {
           await startForMove(move.serverId.toString(), id, actor);
         } catch (err) {
@@ -363,6 +376,7 @@ export async function revertStep(move: IServerMove): Promise<void> {
           step: "done",
           finishedAt: new Date(),
           ...(error ? { error, errorCode: "REVERT_NOT_STARTED", errorParams: null } : {}),
+          ...(portTaken ? { notRestarted: true, notRestartedCode: PORT_TAKEN } : {}),
         },
         error ? {} : { $unset: { error: 1, errorCode: 1, errorParams: 1 } },
       );
@@ -395,11 +409,21 @@ export async function markMoveAgain(serverId: string, userId: string): Promise<M
   if (!move || !waitsForMark(move)) {
     throw new HttpError(409, "There is no going back that waits for the folder's mark", NOTHING_TO_MARK);
   }
+  // An admin gives it up: going on would undo that (and the give-up would end it nonetheless).
+  if (beingGivenUp(move) || givingUp().has(move._id.toString())) {
+    throw new HttpError(409, "The move is being given up", NOTHING_TO_MARK);
+  }
   assertReachable(move.to);
   // Driven on by this process: a loop of another that wakes up meanwhile writes nothing (save).
   const driver = moves().driver;
   const taken = await ServerMoveModel.findOneAndUpdate(
-    { _id: move._id, state: "reverting", step: "revertSettingAside", errorCode: MOVE_MARK_MISSING },
+    {
+      _id: move._id,
+      state: "reverting",
+      step: "revertSettingAside",
+      errorCode: MOVE_MARK_MISSING,
+      driver: { $not: /^given-up-/ },
+    },
     { $set: { driver } },
     { returnDocument: "after" },
   );

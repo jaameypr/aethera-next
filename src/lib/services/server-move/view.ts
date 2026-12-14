@@ -99,7 +99,9 @@ export async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: s
     // Given up already: it ends once the try that runs now has ended.
     givingUp: givingUpNow,
     canGiveUp: stuck && !givingUpNow && (await checkPermission(userId, "nodes.manage")),
-    canMarkAgain: waitsForMark(move) && to.online && (await checkPermission(userId, "nodes.manage")),
+    canMarkAgain:
+      waitsForMark(move) && !givingUpNow && !move.driver?.startsWith("given-up-") && to.online &&
+      (await checkPermission(userId, "nodes.manage")),
     givenUp: move.givenUp
       ? { host: await hostView(move.givenUp.host), folder: move.givenUp.folder ?? null, archives: move.givenUp.archives }
       : null,

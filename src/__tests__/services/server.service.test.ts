@@ -1779,6 +1779,68 @@ describe("starting a server reached by name", () => {
     expect(clean.proxyStillOn).toBeUndefined();
   });
 
+  it("turns off first the kind a Paper fork reads, Paper's, after a loader change whose deploy failed (#93)", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    await serverService.stopServer(serverId, ACTOR_ID);
+    await toFabric(serverId);
+    const hosts = await import("@/lib/hosts");
+    vi.mocked(hosts.getLocalHost().containers.deploy).mockImplementationOnce(async (_ref, spec) => {
+      specs.push(spec as Spec);
+      throw new Error("the project's network could not be made");
+    });
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow("network could not be made");
+    expect((await ServerModel.findById(serverId).lean())?.proxyStillOn).toEqual(["paper"]);
+
+    // Purpur on a port of its own: it reads Paper's config, whose switch a forged header would pass.
+    await ServerModel.updateOne(
+      { _id: serverId },
+      { $set: { serverType: "purpur", port: 25571 }, $unset: { route: 1, routeKey: 1 }, $inc: { configRevision: 1 } },
+    );
+    specs.length = 0;
+    await serverService.startServer(serverId, ACTOR_ID);
+    expect(specs).toHaveLength(1);
+    expect(specs[0].proxyOff).toBe("paper");
+    expect((await ServerModel.findById(serverId).lean())?.proxyStillOn).toEqual(["fabric"]);
+  });
+
+  it("turns off first the kind Quilt reads, Fabric's, and refuses a start whose software it cannot tell while several are owed (#93)", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    await serverService.stopServer(serverId, ACTOR_ID);
+    // Paper's switch and Fabric's may both be on; it runs on a port of its own now.
+    await ServerModel.updateOne(
+      { _id: serverId },
+      {
+        $set: { serverType: "quilt", port: 25572, proxySetUp: "paper", proxyStillOn: ["fabric"] },
+        $unset: { route: 1, routeKey: 1 },
+        $inc: { configRevision: 1 },
+      },
+    );
+    specs.length = 0;
+    await serverService.startServer(serverId, ACTOR_ID);
+    expect(specs[0].proxyOff).toBe("fabric");
+    await serverService.stopServer(serverId, ACTOR_ID);
+
+    // A pack whose loader the panel does not know, with two kinds owed: not started.
+    await ServerModel.updateOne(
+      { _id: serverId },
+      {
+        $set: { serverType: "modrinth", resolvedLoader: "something-else", proxySetUp: "paper", proxyStillOn: ["fabric"] },
+        $inc: { configRevision: 1 },
+      },
+    );
+    specs.length = 0;
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PROXY_KIND_UNKNOWN",
+    });
+    expect(specs).toHaveLength(0);
+    const kept = (await ServerModel.findById(serverId).lean())!;
+    expect(kept.proxySetUp).toBe("paper");
+    expect(kept.proxyStillOn).toEqual(["fabric"]);
+  });
+
   it("turns off a kind still owed before it starts a kept container: it deploys anew (#93)", async () => {
     const serverId = await routedPaper();
     await serverService.startServer(serverId, ACTOR_ID);

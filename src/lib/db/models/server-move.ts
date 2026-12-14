@@ -201,6 +201,8 @@ export interface IServerMove extends Document {
    * ROUTER_PORT (its own port 25565 is the source's router's now).
    */
   notRestartedCode?: string;
+  /** The port keys it went back to the source without: another server reserved them there meanwhile. */
+  portsLeftOut?: string[];
   /** Past the switch, the move waits for this host (its id) to be reachable again. */
   waitingFor?: string;
   /** What a confirmation that was given up left on a host, for an admin to remove by hand. */
@@ -284,6 +286,7 @@ const ServerMoveSchema = new Schema<IServerMove>(
     errorParams: { type: Schema.Types.Mixed },
     notRestarted: { type: Boolean },
     notRestartedCode: { type: String },
+    portsLeftOut: { type: [String], default: undefined },
     waitingFor: { type: String },
     givenUp: {
       type: new Schema(

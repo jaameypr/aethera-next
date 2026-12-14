@@ -280,7 +280,9 @@ export async function addressChange(move: IServerMove, went: "there" | "back"): 
     : move.targetPort !== undefined
       ? { port: move.targetPort }
       : after;
-  const [was, will] = await Promise.all([addressOn(move.to, onTarget), addressOn(move.from, before)]);
+  // Back on another port of its own there, when its own was taken (revertMove).
+  const back: Reach = !move.previousRoute && move.backPort !== undefined ? { port: move.backPort } : before;
+  const [was, will] = await Promise.all([addressOn(move.to, onTarget), addressOn(move.from, back)]);
   return { before: was, after: will };
 }
 

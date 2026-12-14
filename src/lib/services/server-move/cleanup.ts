@@ -9,7 +9,7 @@ import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { syncServerStatus } from "@/lib/docker/status-sync";
 import { ROUTER_PORT } from "@/host/rules/routing";
 import { playersDomainOf } from "@/lib/routing/routes-sync";
-import { MoveError, moveFailure, unreachable, notThere, messageOf, ROUTER_PORT_TAKEN } from "./failures";
+import { MoveError, moveFailure, unreachable, notThere, messageOf, PORT_TAKEN, ROUTER_PORT_TAKEN } from "./failures";
 import { hostOf, reachable, targetFolder, archiveReferenced } from "./hosts";
 
 /** What a move leaves on its hosts: put back, set aside or removed, as far as it is the move's own. */
@@ -85,12 +85,13 @@ async function routerHasItsPort(move: IServerMove): Promise<boolean> {
  * What the server does there is looked at first: one that still runs (a
  * restart came during the chat warning) is left running, and a stop that a
  * restart cut is finished before the start. One whose port the source's
- * router has now is not started (ROUTER_PORT): its folder is put back, and the
- * user gives it another port or a name.
+ * router has now is not started (ROUTER_PORT), nor one that went back there
+ * without a port another server reserved meanwhile (PORT_TAKEN): its folder is
+ * put back, and the user gives it another port or a name.
  */
 export async function restartOnSource(
   move: IServerMove,
-): Promise<{ owed: boolean; error?: string; code?: typeof ROUTER_PORT_TAKEN }> {
+): Promise<{ owed: boolean; error?: string; code?: typeof ROUTER_PORT_TAKEN | typeof PORT_TAKEN }> {
   if (!reachable(move.from)) return { owed: true };
   const serverId = move.serverId.toString();
   const id = move._id.toString();
@@ -106,6 +107,13 @@ export async function restartOnSource(
     }
     if (await routerHasItsPort(move)) {
       return { owed: false, error: `port ${ROUTER_PORT} is the router's there now`, code: ROUTER_PORT_TAKEN };
+    }
+    if (move.portsLeftOut?.length) {
+      return {
+        owed: false,
+        error: `a port of it is another server's there now (${move.portsLeftOut.join(", ")})`,
+        code: PORT_TAKEN,
+      };
     }
     await startForMove(serverId, id, actor);
     return { owed: false };

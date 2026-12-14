@@ -1133,6 +1133,8 @@ export const en = {
       notRestarted: "The server could not be started again on {host}.",
       notRestartedRouterPort:
         "The server was not started again on {host}: port 25565 is its router's there now, which reaches servers by name. Give the server another port, or switch it to a name, then start it.",
+      notRestartedPortTaken:
+        "The server was not started on {host}: another server reserved one of its ports there meanwhile. Give the server another port in its settings, then start it.",
       leftAfterFailure:
         "The server is back on {from}. Its folder on {to} was set aside; it may hold newer data than the copy on {from}.",
       logLines: "Last log lines ({count})",
@@ -1210,6 +1212,7 @@ export const en = {
         TARGET_REVOKED: "The target node was revoked, so the server went back to the host it came from.",
         NOT_THE_MOVES_FOLDER: "A host refused: the folder there is not this move's.",
         MOVE_GIVEN_UP: "An admin gave the move up.",
+        GIVE_UP_FAILED: "Giving the move up failed. Try again, or look at the details.",
         REVERT_NOT_STARTED: "The server is back on the host it came from, but could not be started there.",
         MOVE_HOST_ERROR: "A host reported an error.",
         PORT_IN_USE: "The server's port on the target was taken by another server meanwhile.",
@@ -1302,6 +1305,8 @@ export const en = {
         "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       autopauseHardened:
         "This server does not start: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables, then start it.",
+      proxyKindUnknown:
+        "This server does not start: the panel cannot tell which software it runs, and its folder may still have more than one PROXY switch on from earlier loaders. Set the server's type (or its pack's loader) in its settings, then start it.",
       autopauseHardenedRunning:
         "This server runs, but it does not start again until ENABLE_AUTOPAUSE is removed: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables before its next start.",
       hardeningPending:
@@ -1414,6 +1419,8 @@ export const en = {
         portOn: "port {port} on {host}",
         renamed: "Players who saved {old} must use {address} from now on.",
         addressesReal: "Players' real addresses reach the server.",
+        modListHint:
+          "For Fabric and NeoForge the panel adds the mod that takes players' addresses from the router itself. Do not list it in a file you give the image with @ (MODRINTH_PROJECTS=@…): the panel does not read that file, and the mod would be installed twice.",
         addressesRouter: "The server sees the router's address for every player: IP bans do not work.",
         whyLoader: "{type} cannot take the addresses from the router.",
         whyVersion: "This version cannot take the addresses from the router.",

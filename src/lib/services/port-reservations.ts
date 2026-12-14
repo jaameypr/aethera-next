@@ -408,13 +408,18 @@ async function assignNow(): Promise<AssignedKeys> {
   const wantedOf = (server: Stored) =>
     server.move ? [...new Set([...(server.portKeys ?? []), ...portKeysOf(server)])] : portKeysOf(server);
 
-  // Which servers want a key, and which holds it now (of two, one that moves).
+  // Which servers want a key, and which holds it now: of two, one that moves,
+  // and of two that move the one on the key's host now (placed there, its
+  // container may run on it), whatever order they were read in.
+  const rank = (server: Stored, key: string) =>
+    !server.move ? 0 : key.startsWith(`${hostIdOf(server.host)}:`) ? 2 : 1;
   const wanting = new Map<string, Stored[]>();
   const holder = new Map<string, Stored>();
   for (const server of servers) {
     for (const key of wantedOf(server)) wanting.set(key, [...(wanting.get(key) ?? []), server]);
     for (const key of server.portKeys ?? []) {
-      if (!holder.get(key)?.move || server.move) holder.set(key, server);
+      const now = holder.get(key);
+      if (!now || rank(server, key) >= rank(now, key)) holder.set(key, server);
     }
   }
   const shared: string[] = [];

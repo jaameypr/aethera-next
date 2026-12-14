@@ -270,9 +270,13 @@ describe("routingEnv", () => {
       "paper:proxy-protocol-support",
       "lithium",
       "fabric:sodium:1.0",
+      // The image's optional marker, on the slug and on the id.
+      "fabric:proxy-protocol-support?",
+      "mfONdVnp?:beta",
+      "sodium?",
     ].join(",");
     const env = proxy.routingEnv(fabric, { MODRINTH_PROJECTS: users });
-    expect(env.MODRINTH_PROJECTS.split(",")).toEqual(["lithium", "fabric:sodium:1.0", `${FABRIC_MOD}:pvePrqOz`]);
+    expect(env.MODRINTH_PROJECTS.split(",")).toEqual(["lithium", "fabric:sodium:1.0", "sodium?", `${FABRIC_MOD}:pvePrqOz`]);
 
     const neoforge = server({
       serverType: "neoforge",
