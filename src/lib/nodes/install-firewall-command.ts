@@ -103,6 +103,9 @@ status() {
     say "Aethera's firewall is half switched off: not every step of turning it off went through. Run $TURN_OFF."
   shown=0
   "$LIB_DIR/firewall-sync" --data "$(value data_dir state)" --show || shown=$?
+  # is-active prints inactive, and fails, for a timer that does not run.
+  timer=$(systemctl is-active aethera-firewall-status.timer 2>/dev/null) || true
+  say "The node page learns every 2 minutes whether it is on: aethera-firewall-status.timer is \${timer:-unknown}."
   if systemctl is-active --quiet aethera-firewall-rollback.timer; then
     say "Waiting for your confirmation: sudo aethera-firewall confirm, from a new SSH session."
     # From when --firewall turned it on, which is just after it armed the
@@ -298,6 +301,21 @@ put_ipv6() {
     }' "$UFW_DEFAULTS" > "$UFW_DEFAULTS.new" && chmod 0644 "$UFW_DEFAULTS.new" && mv -f "$UFW_DEFAULTS.new" "$UFW_DEFAULTS"
 }
 
+# Of ip6tables-save's filter table on stdin: every chain and rule but ufw's
+# and Aethera's, without the built-in chains' policies, for
+# ip6tables-restore -n. ufw's own for loopback, which it puts in INPUT and
+# OUTPUT when IPV6 is not yes, among ufw's.
+ip6_others() {
+  awk '
+    /^#/ { next }
+    /^:(INPUT|FORWARD|OUTPUT) / { next }
+    $0 == "-A INPUT -i lo -j ACCEPT" || $0 == "-A OUTPUT -o lo -j ACCEPT" { next }
+    /^:(ufw6?-|aethera-)/ { next }
+    /^-A (ufw6?-|aethera-)/ { next }
+    / -[jg] (ufw6?-|aethera-)/ { next }
+    { print }'
+}
+
 # ufw's rules and settings as they were before --firewall: the SSH rules it
 # added go (only while they still have its comment: an owner's rule for the
 # same port stays), and its IPV6 line and incoming policy come back.
@@ -332,7 +350,8 @@ off() {
   root off
   lock
   if [ ! -f "$FW_STATE_DIR/state" ] && [ ! -f "$UNIT_DIR/aethera-firewall.path" ] && [ ! -f "$UNIT_DIR/aethera-firewall.service" ] &&
-    [ ! -f "$UNIT_DIR/aethera-firewall-early.service" ] && [ ! -f "$UNIT_DIR/aethera-firewall-pending.service" ]; then
+    [ ! -f "$UNIT_DIR/aethera-firewall-early.service" ] && [ ! -f "$UNIT_DIR/aethera-firewall-pending.service" ] &&
+    [ ! -f "$UNIT_DIR/aethera-firewall-status.service" ] && [ ! -f "$UNIT_DIR/aethera-firewall-status.timer" ]; then
     say "Aethera's firewall is not on here."
     return 0
   fi
@@ -359,6 +378,11 @@ off() {
 
   systemctl stop aethera-firewall-rollback.timer >/dev/null 2>&1 || true
   systemctl disable --now aethera-firewall.path >/dev/null 2>&1 || true
+  # The status's timer early too: a run of it after --remove would say on
+  # while ufw still has the block's chain loaded.
+  systemctl disable --now aethera-firewall-status.timer >/dev/null 2>&1 || true
+  systemctl stop aethera-firewall-status.service >/dev/null 2>&1 || true
+  systemctl disable aethera-firewall-status.service >/dev/null 2>&1 || true
   # A sync that runs could put the block back after --remove: systemd ends it
   # with SIGTERM before the stop returns, and its lock and its writes (a temp
   # file, then a rename) keep the files whole.
@@ -368,8 +392,11 @@ off() {
   # Not --now: off may run in it, at boot.
   systemctl disable aethera-firewall-pending.service >/dev/null 2>&1 || true
   rm -f "$UNIT_DIR/aethera-firewall.path" "$UNIT_DIR/aethera-firewall.service" "$UNIT_DIR/aethera-firewall-early.service" \\
-    "$UNIT_DIR/aethera-firewall-pending.service" || failed=1
+    "$UNIT_DIR/aethera-firewall-pending.service" "$UNIT_DIR/aethera-firewall-status.service" "$UNIT_DIR/aethera-firewall-status.timer" || failed=1
   systemctl daemon-reload || failed=1
+  # A unit whose last run failed stays listed, without its file, until this.
+  systemctl reset-failed aethera-firewall.path aethera-firewall.service aethera-firewall-early.service \\
+    aethera-firewall-status.service aethera-firewall-status.timer >/dev/null 2>&1 || true
 
   # The block out of ufw's after-files; the rollback says why in the status.
   if [ -n "$data" ]; then
@@ -386,8 +413,22 @@ off() {
     # shuts nothing; after a disable that failed, ufw may be on still, and
     # they stay.
     if [ "$active" = yes ]; then
+      # ufw with IPV6 other than yes empties ip6tables' filter table as it
+      # starts: Docker's IPv6 chains and rules with it, which were there
+      # before --firewall set IPV6 (at boot Docker starts after ufw). Taken
+      # now, and loaded again once ufw has emptied the table.
+      others6=
+      if [ -n "$ipv6" ] && command -v ip6tables-save >/dev/null 2>&1; then
+        others6=$(ip6tables-save -t filter 2>/dev/null | ip6_others) || others6=
+      fi
       ufw_as_before
-      ufw reload >/dev/null || failed=1
+      if ufw reload >/dev/null; then
+        if [ -n "$others6" ] && ! ip6tables -S 2>/dev/null | grep -q '^-N '; then
+          printf '%s\\n' "$others6" | ip6tables-restore -n || failed=1
+        fi
+      else
+        failed=1
+      fi
     elif ufw --force disable >/dev/null; then
       disabled=1
       ufw_as_before

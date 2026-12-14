@@ -110,6 +110,10 @@ firewall_check_machine() {
   # An owner's deny or reject for an SSH port, for everyone, would shut SSH
   # out once ufw is on; an allow or a limit is fine.
   if command -v ufw >/dev/null 2>&1; then
+    # Whether ufw is on decides what off puts back: ufw status fails, for
+    # one, while ufw's defaults say IPV6=yes and it still runs without IPv6.
+    fw_said=$(LC_ALL=C LANGUAGE=C ufw status 2>&1) ||
+      fail "ufw status fails ($(printf '%s' "$fw_said" | head -n 1)), so --firewall cannot tell whether ufw is on: run ufw reload, then run --firewall again."
     fw_owners=$(LC_ALL=C LANGUAGE=C ufw show added 2>/dev/null) || fw_owners=
     for fw_port in $SSH_PORTS; do
       fw_rule=$(printf '%s\\n' "$fw_owners" | grep -E "^ufw (deny|reject)( in)?( log| log-all)? ($fw_port|$fw_port/tcp)( |\\$)" | head -n 1)
@@ -125,6 +129,20 @@ firewall_check_machine() {
         fw_rule=$(fw_owner_rule "$fw_port" "$fw_owners")
         [ -z "$fw_rule" ] ||
           fail "ufw's IPV6 is off, so your SSH rule covers IPv4 only: $fw_rule. Set IPV6=yes in $UFW_DEFAULTS, run ufw reload, add your SSH rule again, then run --firewall again."
+      done
+    else
+      # ufw prints a rule once whether it keeps it for IPv4, IPv6 or both: an
+      # owner's rule that is why no aethera-ssh rule is added must let SSH in
+      # over IPv4 (user.rules) and, where the kernel has IPv6, over IPv6
+      # (user6.rules), or SSH over the other one would be shut.
+      for fw_port in $SSH_PORTS; do
+        fw_rule=$(fw_owner_rule "$fw_port" "$fw_owners")
+        [ -n "$fw_rule" ] || continue
+        fw_tuple_covers user.rules "$fw_port" ||
+          fail "ufw keeps your SSH rule for IPv6 only: $fw_rule. Add one that lets SSH in over IPv4 too, then run --firewall again."
+        if [ -d "$KERNEL_IPV6" ] && ! fw_tuple_covers user6.rules "$fw_port"; then
+          fail "ufw keeps your SSH rule for IPv4 only: $fw_rule. Add one that lets SSH in over IPv6 too (with IPV6=yes, adding your rule again adds its IPv6 twin, unless it names IPv4 sources), then run --firewall again."
+        fi
       done
     fi
   fi
@@ -366,6 +384,27 @@ fw_owner_rule() {
   done
 }
 
+# Whether ufw's rule file $1 in $UFW_DIR (user.rules for IPv4, user6.rules
+# for IPv6) keeps an allow or a limit that lets SSH's port $2 in over TCP:
+# a "### tuple ### <action> <proto> <ports> ... <direction>" line, ufw's own
+# note of each rule, its direction in (on any interface), its protocol tcp
+# or any. An app's tuple has its ports as well, and two fields more.
+fw_tuple_covers() {
+  [ -f "$UFW_DIR/$1" ] || return 1
+  awk -v port="$2" "$FW_COVERS"'
+    $1 == "###" && $2 == "tuple" && $3 == "###" {
+      n = NF
+      if ($n ~ /^comment=/) n--
+      if (n != 10 && n != 12) next
+      action = $4
+      sub(/_log(-all)?$/, "", action)
+      if (action != "allow" && action != "limit") next
+      if ($n != "in" && $n !~ /^in_/) next
+      if (covers($6, $5)) { found = 1; exit }
+    }
+    END { exit !found }' "$UFW_DIR/$1"
+}
+
 # Whether ufw reads IPV6=yes, both where ufw-init sources its defaults and
 # ufw.conf (yes or YES) and where ufw's frontend, which adds the rules, parses
 # them (the last ipv6 key's value up to another =, lowercased, without quotes).
@@ -423,8 +462,31 @@ fw_write_state() {
     "ssh_rules_added=$fw_added" "enabled_at=$fw_enabled_at" | fw_put "$FW_STATE_DIR/state" 0600
 }
 
-# Turns off what firewall_on did so far, then fails with $1.
+# Takes the firewall's lock, which aethera-firewall's confirm and off take
+# too, on fd 9: from its first state write to its end, --firewall runs whole,
+# and an earlier run's rollback that fires meanwhile waits for it, then finds
+# this run's pending and turns it off whole.
+fw_lock() {
+  while :; do
+    { command exec 9>>"$FW_STATE_DIR/lock"; } 2>/dev/null && flock 9 || return 1
+    # An off that held it takes the folder away at its end: the lock counts
+    # only on the file that is there now.
+    [ "$FW_STATE_DIR/lock" -ef /proc/self/fd/9 ] && return 0
+    exec 9>&-
+    mkdir -p "$FW_STATE_DIR" && chmod 0700 "$FW_STATE_DIR" || return 1
+  done
+}
+
+# Lets go of the lock (for all that inherited fd 9 too); nothing without it.
+fw_unlock() {
+  flock -u 9 2>/dev/null || true
+  exec 9>&-
+}
+
+# Turns off what firewall_on did so far, then fails with $1. Lets go of the
+# lock first: off takes it.
 firewall_undo() {
+  fw_unlock
   "$SBIN_DIR/aethera-firewall" off || true
   fail "$1"
 }
@@ -433,6 +495,7 @@ firewall_undo() {
 # ever turn off what the state notes, so it goes again, and the next
 # --firewall takes a new snapshot. An earlier --firewall's command keeps it.
 firewall_unnote() {
+  fw_unlock
   [ -f "$SBIN_DIR/aethera-firewall" ] || rm -rf "$FW_STATE_DIR"
   fail "$1"
 }
@@ -528,6 +591,7 @@ firewall_on() {
   # The machine's firewall as it was before the first --firewall, which off
   # puts back. Another --firewall keeps it.
   mkdir -p "$FW_STATE_DIR" && chmod 0700 "$FW_STATE_DIR" || firewall_unnote "$fw_failed"
+  fw_lock || firewall_unnote "$fw_failed"
   if [ ! -f "$FW_STATE_DIR/before" ]; then
     fw_active=no
     if fw_ufw_active; then fw_active=yes; fi
@@ -618,14 +682,48 @@ ExecStart=$SBIN_DIR/aethera-firewall off --rollback --restarted
 [Install]
 WantedBy=multi-user.target
 AETHERA_FIREWALL_UNIT
+  # Whether the firewall is on, for the node page: a manual ufw disable or a
+  # jump that went missing changes no list, so nothing applies again. Once
+  # at boot, after the list is applied, and every 2 minutes; a run that is
+  # missed is not made up for.
+  fw_put "$UNIT_DIR/aethera-firewall-status.service" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
+[Unit]
+Description=Aethera firewall: tell the node page whether it is on
+After=ufw.service docker.service aethera-firewall.service
+
+[Service]
+Type=oneshot
+ExecStart=$LIB_DIR/firewall-sync --data $DATA_DIR --recheck
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_FIREWALL_UNIT
+  fw_put "$UNIT_DIR/aethera-firewall-status.timer" 0644 <<AETHERA_FIREWALL_UNIT || firewall_undo "$fw_failed"
+[Unit]
+Description=Aethera firewall: tell the node page every 2 minutes whether it is on
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+AETHERA_FIREWALL_UNIT
   mkdir -p -m 0755 "$DATA_DIR/${FIREWALL_DIR}" || firewall_undo "$fw_failed"
   { systemctl daemon-reload && systemctl enable aethera-firewall.service && systemctl enable aethera-firewall-early.service &&
-    systemctl enable aethera-firewall-pending.service && systemctl enable --now aethera-firewall.path; } || firewall_undo "$fw_failed"
+    systemctl enable aethera-firewall-pending.service && systemctl enable aethera-firewall-status.service &&
+    systemctl enable --now aethera-firewall.path && systemctl enable --now aethera-firewall-status.timer; } || firewall_undo "$fw_failed"
 
   # ufw keeps IPv6 rules, SSH's among them, only with IPV6=yes. Where the
   # kernel has IPv6, it is set before SSH is allowed, and the line before
   # noted for off: the one from before the first --firewall.
   if fw_ipv6_to_set; then
+    # Asked before IPV6 changes: ufw status fails while ufw's defaults say
+    # IPV6=yes and it still runs without its IPv6 chains.
+    fw_reload6=
+    if fw_ufw_active; then fw_reload6=1; fi
     if [ -z "$(fw_value ipv6_line before)" ]; then
       fw_line=$(grep '^IPV6=' "$UFW_DEFAULTS" 2>/dev/null | tail -n 1)
       fw_before=$(cat "$FW_STATE_DIR/before") &&
@@ -634,6 +732,13 @@ AETHERA_FIREWALL_UNIT
     fw_put_ipv6 IPV6=yes || firewall_undo "$fw_failed"
     fw_ipv6_yes ||
       firewall_undo "ufw does not read IPV6=yes from $UFW_DEFAULTS, and without it Docker's containers stay open over IPv6: the firewall was not turned on."
+    # An active ufw loads its IPv6 chains now: ufw allow, below, adds the
+    # rule to them too, and fails while ufw still runs without them. IPv6
+    # then has ufw's rules and incoming policy, as IPv4 has them, until the
+    # policy below denies.
+    if [ -n "$fw_reload6" ]; then
+      ufw reload >/dev/null || firewall_undo "$fw_failed"
+    fi
   fi
 
   # SSH stays open: an allow rule for each of its ports, unless the owner lets
@@ -696,12 +801,18 @@ AETHERA_FIREWALL_UNIT
   "$LIB_DIR/firewall-sync" --data "$DATA_DIR" --jump || firewall_undo "$fw_failed"
   "$LIB_DIR/firewall-sync" --data "$DATA_DIR" --check ||
     firewall_undo "The firewall was not turned on: Docker's published ports would not pass through it (see above)."
+  # The status says on now: the sync's first apply ran before ufw was on.
+  # Information alone: the timer says it again within 2 minutes.
+  "$LIB_DIR/firewall-sync" --data "$DATA_DIR" --recheck ||
+    say "The node page may show the firewall as off for up to 2 minutes (see above)."
 
   # In hundredths of a second: confirm takes an SSH session started after it,
   # also one a script opens right away.
   fw_enabled_at=$(fw_since_boot)
   fw_write_state || firewall_undo "$fw_failed"
+  fw_unlock
 
+  say "The node page shows whether the firewall is on, checked every 2 minutes (aethera-firewall-status.timer)."
   say "The firewall is on. Open: SSH and the ports of Aethera's servers."
   say "Open a NEW SSH session to this machine within 2 minutes and run: sudo aethera-firewall confirm"
   say "Without it, the firewall is turned off again."

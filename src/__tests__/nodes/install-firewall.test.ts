@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -332,8 +332,8 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(alone.out).toContain(`[aethera] ${WAITED}\n`);
     expect(alone.calls.match(/^sleep .*$/gm)).toEqual(Array(30).fill("sleep 1"));
     expect(alone.calls).not.toMatch(CHANGES);
-    // ufw was only asked for the owner's rules, by the checks before.
-    expect(alone.calls.match(/^ufw .*$/gm)).toEqual(["ufw show added"]);
+    // ufw was only asked whether it is on and for the owner's rules, by the checks before.
+    expect(alone.calls.match(/^ufw .*$/gm)).toEqual(["ufw status", "ufw show added"]);
     expect(files()).toEqual(before);
 
     // In one command with --token, the runner was installed first: it runs,
@@ -358,7 +358,9 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "systemctl enable aethera-firewall.service",
       "systemctl enable aethera-firewall-early.service",
       "systemctl enable aethera-firewall-pending.service",
+      "systemctl enable aethera-firewall-status.service",
       "systemctl enable --now aethera-firewall.path",
+      "systemctl enable --now aethera-firewall-status.timer",
       "ufw show added",
       "ufw allow 22/tcp comment aethera-ssh",
       "iptables-restore --test --noflush",
@@ -403,6 +405,14 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     // The sync ran: the block is in both after-files.
     expect(readFileSync(sys("/etc/ufw/after.rules"), "utf-8")).toContain("# BEGIN aethera\n");
     expect(readFileSync(sys("/etc/ufw/after6.rules"), "utf-8")).toContain("# BEGIN aethera\n");
+    // Its first apply ran while ufw was off; the status says on now, as it is.
+    expect(JSON.parse(readFileSync(path.join(fwDir(), "status.json"), "utf-8"))).toMatchObject({
+      on: true,
+      ports: [{ port: 25565, proto: "tcp" }],
+      sshPorts: [22],
+      error: null,
+    });
+    expect(existsSync(path.join(fw.dir, "status-timer"))).toBe(true);
   });
 
   it("writes the units as above, the sync and the command 0755, the units 0644, the state folder 0700 and its files 0600", () => {
@@ -467,6 +477,35 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "WantedBy=multi-user.target",
       "",
     ].join("\n");
+    // Whether it is on, for the node page: once at boot, after the list is applied, and every 2 minutes.
+    const statusUnit = [
+      "[Unit]",
+      "Description=Aethera firewall: tell the node page whether it is on",
+      "After=ufw.service docker.service aethera-firewall.service",
+      "",
+      "[Service]",
+      "Type=oneshot",
+      `ExecStart=${sys(FILES.sync)} --data ${dataDir()} --recheck`,
+      "",
+      "[Install]",
+      "WantedBy=multi-user.target",
+      "",
+    ].join("\n");
+    const statusTimer = [
+      "[Unit]",
+      "Description=Aethera firewall: tell the node page every 2 minutes whether it is on",
+      "",
+      "[Timer]",
+      "OnBootSec=2min",
+      "OnUnitActiveSec=2min",
+      "AccuracySec=10s",
+      // A run missed while the machine was off is not made up for.
+      "Persistent=false",
+      "",
+      "[Install]",
+      "WantedBy=timers.target",
+      "",
+    ].join("\n");
     // A state folder from before is closed again.
     mkdirSync(sys("/var/lib/aethera/firewall"), { recursive: true, mode: 0o755 });
     chmodSync(sys("/var/lib/aethera/firewall"), 0o755);
@@ -479,14 +518,26 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       expect(readFileSync(sys(FILES.service), "utf-8")).toBe(serviceUnit);
       expect(readFileSync(sys(FILES.pendingUnit), "utf-8")).toBe(pendingUnit);
       expect(readFileSync(sys(FILES.earlyUnit), "utf-8")).toBe(earlyUnit);
+      expect(readFileSync(sys(FILES.statusUnit), "utf-8")).toBe(statusUnit);
+      expect(readFileSync(sys(FILES.statusTimer), "utf-8")).toBe(statusTimer);
       expect(readFileSync(sys(FILES.sync), "utf-8")).toBe(rewrite(FIREWALL_SYNC));
       expect(readFileSync(sys(FILES.command), "utf-8")).toBe(rewrite(FIREWALL_COMMAND));
       expect(
-        [FILES.sync, FILES.command, FILES.path, FILES.service, FILES.pendingUnit, FILES.earlyUnit, FILES.before, FILES.state, PENDING].map((at) =>
-          mode(sys(at)),
-        ),
+        [
+          FILES.sync,
+          FILES.command,
+          FILES.path,
+          FILES.service,
+          FILES.pendingUnit,
+          FILES.earlyUnit,
+          FILES.statusUnit,
+          FILES.statusTimer,
+          FILES.before,
+          FILES.state,
+          PENDING,
+        ].map((at) => mode(sys(at))),
         umask,
-      ).toEqual([0o755, 0o755, 0o644, 0o644, 0o644, 0o644, 0o600, 0o600, 0o600]);
+      ).toEqual([0o755, 0o755, 0o644, 0o644, 0o644, 0o644, 0o644, 0o644, 0o600, 0o600, 0o600]);
       expect(mode(sys("/var/lib/aethera/firewall")), umask).toBe(0o700);
       // The folder it makes for the sync, which root runs, is no one else's to write in.
       expect(mode(sys("/usr/local/lib/aethera")) & 0o022, umask).toBe(0);
@@ -781,6 +832,212 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(readFileSync(sys("/etc/default/ufw"), "utf-8")).toBe(NO);
   });
 
+  it("waits for an off that holds the firewall's lock, and goes on whole when that off took the state folder away", async () => {
+    ready();
+    const stateDir = sys("/var/lib/aethera/firewall");
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const lock = await fw.holdLock();
+    const on = fw.start(["--firewall"], node());
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(on.ended()).toBe(false);
+    expect(existsSync(sys(FILES.before))).toBe(false);
+    // The off that held the lock ends: its state, the lock's file with it, is gone.
+    rmSync(stateDir, { recursive: true, force: true });
+    await lock.release();
+    const res = await on.done;
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain("The firewall is on.");
+    expect(mode(stateDir)).toBe(0o700);
+    expect(existsSync(sys(FILES.before))).toBe(true);
+  });
+
+  it("refuses, before it changes anything, where ufw keeps the owner's SSH rule for IPv4 alone though IPV6 is yes, or for IPv6 alone", () => {
+    const V4 = "### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in\n";
+    const V6 = "### tuple ### allow tcp 22 ::/0 any ::/0 in\n";
+    const refused = (tuples: string, tuples6: string, rule = "ufw allow 22/tcp") => {
+      ready();
+      ufwStub({ rules: `${rule}\n`, tuples, tuples6 });
+      const before = files();
+      const { status, out, calls } = run(["--firewall"], node());
+      expect(status, out).not.toBe(0);
+      expect(calls).not.toMatch(CHANGES);
+      expect(files()).toEqual(before);
+      return out;
+    };
+    const goesOn = (tuples: string, tuples6: string, options: { ipv6?: boolean } = {}) => {
+      ready(options);
+      ufwStub({ rules: "ufw allow 22/tcp\n", tuples, tuples6 });
+      const { status, out } = run(["--firewall"], node());
+      expect(status, `${tuples}${tuples6}${out}`).toBe(0);
+      expect(out).toContain("[aethera] SSH 22: your rule stays: ufw allow 22/tcp\n");
+      expect(firewallCommand(["off"]).status).toBe(0);
+    };
+
+    // IPV6=yes already, but ufw has no IPv6 twin of the rule: added while
+    // IPV6 was not yes, or for IPv4 sources alone.
+    expect(refused(V4, "")).toContain(
+      "ufw keeps your SSH rule for IPv4 only: ufw allow 22/tcp. Add one that lets SSH in over IPv6 too (with IPV6=yes, adding your rule again adds its IPv6 twin, unless it names IPv4 sources), then run --firewall again.",
+    );
+    expect(refused("### tuple ### allow tcp 22 0.0.0.0/0 any 10.0.0.0/8 in\n", "", "ufw allow from 10.0.0.0/8 to any port 22 proto tcp")).toContain(
+      "ufw keeps your SSH rule for IPv4 only: ufw allow from 10.0.0.0/8 to any port 22 proto tcp.",
+    );
+    // For IPv6 sources alone: SSH over IPv4 would be shut.
+    expect(refused("", "### tuple ### allow tcp 22 ::/0 any 2001:db8::/32 in\n", "ufw allow from 2001:db8::/32 to any port 22 proto tcp")).toContain(
+      "ufw keeps your SSH rule for IPv6 only: ufw allow from 2001:db8::/32 to any port 22 proto tcp. Add one that lets SSH in over IPv4 too, then run --firewall again.",
+    );
+    // Tuples that do not let SSH's port in over TCP.
+    for (const tuple6 of [
+      "### tuple ### deny tcp 22 ::/0 any ::/0 in",
+      "### tuple ### reject tcp 22 ::/0 any ::/0 in",
+      "### tuple ### allow tcp 22 ::/0 any ::/0 out",
+      "### tuple ### allow udp 22 ::/0 any ::/0 in",
+      "### tuple ### allow tcp 2222 ::/0 any ::/0 in",
+      "### tuple ### allow tcp 2000:2021 ::/0 any ::/0 in",
+      "### tuple ### route:allow tcp 22 ::/0 any ::/0 in",
+      "# ### tuple ### allow tcp 22 ::/0 any ::/0 in",
+    ]) {
+      expect(refused(V4, `${tuple6}\n`), tuple6).toContain("ufw keeps your SSH rule for IPv4 only");
+    }
+
+    // Both, in the forms ufw writes them: it goes on, and the owner's rule stays.
+    goesOn(V4, V6);
+    goesOn(
+      "### tuple ### limit_log any 22 0.0.0.0/0 any 0.0.0.0/0 in_eth0 comment=7373682c20736c6f776c79\n",
+      "### tuple ### allow_log-all tcp 20:30 ::/0 any ::/0 in\n",
+    );
+    // An app's tuple, with its ports and its name; ports in a list.
+    goesOn("### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 OpenSSH - in\n", "### tuple ### allow tcp 80,22 ::/0 any ::/0 in\n");
+    // A kernel without IPv6: IPv4's is enough.
+    goesOn(V4, "", { ipv6: false });
+  });
+
+  it("holds the firewall's lock from its first state write to its end: an earlier run's rollback that fires meanwhile waits, then turns this run off whole", async () => {
+    ready();
+    expect(run(["--firewall"], node()).status).toBe(0);
+    const calls = () => readFileSync(path.join(fw.dir, "calls.log"), "utf-8");
+
+    // Run again, and held where it arms its own rollback.
+    const pause = path.join(fw.dir, "pause");
+    expect(spawnSync("mkfifo", [pause]).status).toBe(0);
+    const again = fw.start(["--firewall"], { ...node(), STUB_SYSTEMD_RUN_PAUSE: pause });
+    await vi.waitFor(() => expect(calls()).toMatch(/^systemd-run /m), { timeout: 15_000, interval: 50 });
+
+    // The first run's rollback fires now: it waits for the lock.
+    const rollback = fw.start(["off", "--rollback"], {}, { command: true, beside: true });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(rollback.ended()).toBe(false);
+    expect(calls()).not.toMatch(/^systemctl disable/m);
+    expect(existsSync(sys(FILES.path))).toBe(true);
+
+    writeFileSync(pause, "go\n");
+    const on = await again.done;
+    expect(on.status, on.out).toBe(0);
+    expect(on.out).toContain("The firewall is on.");
+    const off = await rollback.done;
+    expect(off.status, off.out).toBe(0);
+    expect(off.out).toContain(`Aethera's firewall was turned off again: it was not confirmed from a new SSH session within 2 minutes. To try again: ${TRY_AGAIN}`);
+
+    // No interleaving: after the rollback was armed, the run's last changes
+    // (deny incoming, ufw's reload, the sync's -N of DOCKER-USER for the
+    // jump, which iptables refuses, as it is there), then off's, from its
+    // first on.
+    const lines = calls().split("\n");
+    const changes = lines.slice(lines.findIndex((line) => line.startsWith("systemd-run ")) + 1).filter((line) => FIREWALL_CHANGES.test(line));
+    expect(changes.slice(0, 5)).toEqual([
+      "ufw default deny incoming",
+      "ufw reload",
+      "iptables -N DOCKER-USER",
+      "systemctl stop aethera-firewall-rollback.timer",
+      "systemctl disable --now aethera-firewall.path",
+    ]);
+    // And off went through whole: nothing of the firewall is left.
+    for (const at of [...Object.values(FILES), PENDING]) expect(existsSync(sys(at)), at).toBe(false);
+    expect(existsSync(sys("/var/lib/aethera/firewall"))).toBe(false);
+    expect(ufwState().active).toBe(false);
+  });
+
+  it("refuses while ufw's status fails; turns on over an owner's active ufw with IPV6=no, its IPv6 loaded before SSH's rule; off keeps Docker's IPv6 chains through ufw's reload", () => {
+    const NO = 'IPV6=no\nDEFAULT_INPUT_POLICY="ACCEPT"\n';
+    // ip6tables' filter table before off's reload: ufw's, Aethera's and Docker's.
+    const DUMP = [
+      "# Generated by ip6tables-save v1.8.9 (nf_tables) on Mon Dec 14 00:00:00 2026",
+      "*filter",
+      ":INPUT DROP [0:0]",
+      ":FORWARD DROP [0:0]",
+      ":OUTPUT ACCEPT [0:0]",
+      ":DOCKER - [0:0]",
+      ":DOCKER-USER - [0:0]",
+      ":aethera-forward - [0:0]",
+      ":ufw6-before-input - [0:0]",
+      ":ufw6-user-input - [0:0]",
+      // ufw's for loopback, from when it ran with IPV6=no.
+      "-A INPUT -i lo -j ACCEPT",
+      "-A INPUT -j ufw6-before-input",
+      "-A FORWARD -j DOCKER-USER",
+      "-A FORWARD -o docker0 -j DOCKER",
+      "-A OUTPUT -o lo -j ACCEPT",
+      "-A OUTPUT -j ufw6-before-output",
+      "-A DOCKER-USER -j aethera-forward",
+      "-A DOCKER-USER -s 2001:db8::/32 -j DROP",
+      "-A aethera-forward -o docker0 -m conntrack --ctstate NEW -j DROP",
+      "-A ufw6-before-input -g ufw6-user-input",
+      "-A ufw6-user-input -p tcp -m tcp --dport 22 -j ACCEPT",
+      "COMMIT",
+      "# Completed on Mon Dec 14 00:00:00 2026",
+    ].join("\n");
+    const DOCKERS = ["*filter", ":DOCKER - [0:0]", ":DOCKER-USER - [0:0]", "-A FORWARD -j DOCKER-USER", "-A FORWARD -o docker0 -j DOCKER", "-A DOCKER-USER -s 2001:db8::/32 -j DROP", "COMMIT", ""].join("\n");
+    const restored = path.join(fw.dir, "ip6tables-restore.in");
+
+    // ufw's defaults say IPV6=yes, but ufw still runs without IPv6: its
+    // status fails, and --firewall, which could not tell whether ufw is on,
+    // refuses before it changes anything.
+    ready();
+    ufwStub({ active: true });
+    writeFileSync(path.join(fw.dir, "ufw-stub", "loaded6"), "IPV6=no\n");
+    const unchanged = files();
+    const unsure = run(["--firewall"], node());
+    expect(unsure.status).not.toBe(0);
+    expect(unsure.out).toContain(
+      "ufw status fails (ERROR: problem running), so --firewall cannot tell whether ufw is on: run ufw reload, then run --firewall again.",
+    );
+    expect(unsure.calls).not.toMatch(CHANGES);
+    expect(files()).toEqual(unchanged);
+
+    ready({ defaults: NO });
+    ufwStub({ active: true });
+    const on = run(["--firewall"], node());
+    expect(on.status, on.out).toBe(0);
+    // ufw runs with IPv6 before SSH's rule goes in: an allow fails while it runs without.
+    inOrder(on.calls, ["ufw reload", "ufw allow 22/tcp comment aethera-ssh"]);
+    expect(had(on.calls, "ufw allow 22/tcp")).toEqual(["IPV6=yes"]);
+
+    // ufw with IPV6=no empties ip6tables' filter table: Docker's chains and rules
+    // are loaded again on top, without ufw's and Aethera's, and without policies.
+    writeFileSync(path.join(fw.dir, "ip6tables-save.out"), `${DUMP}\n`);
+    rmSync(restored, { force: true });
+    const off = firewallCommand(["off"], { STUB_ip6tables_EMPTY: "1" });
+    expect(off.status, off.out).toBe(0);
+    inOrder(off.calls, ["ip6tables-save -t filter", "ufw delete allow 22/tcp", "ufw reload", "ip6tables-restore -n"]);
+    expect(readFileSync(restored, "utf-8")).toBe(DOCKERS);
+    expect(readFileSync(sys("/etc/default/ufw"), "utf-8")).toBe(NO);
+
+    // Where ufw did not empty the table, nothing is loaded on top of it.
+    ready({ defaults: NO });
+    ufwStub({ active: true });
+    expect(run(["--firewall"], node()).status).toBe(0);
+    const kept = firewallCommand(["off"]);
+    expect(kept.status, kept.out).toBe(0);
+    expect(kept.calls).toMatch(/^ip6tables-save -t filter$/m);
+    expect(kept.calls).not.toMatch(/^ip6tables-restore -n/m);
+    // Nor where off sets no IPV6 line back: ufw keeps IPv6, and Docker's chains.
+    ready();
+    ufwStub({ active: true });
+    expect(run(["--firewall"], node()).status).toBe(0);
+    const yes = firewallCommand(["off"], { STUB_ip6tables_EMPTY: "1" });
+    expect(yes.status, yes.out).toBe(0);
+    expect(yes.calls).not.toMatch(/^ip6tables-(save|restore -n)/m);
+  });
+
   it("makes no DOCKER-USER in ip6tables where Docker keeps no IPv6 rules, but at boot before Docker; off takes that one away again", () => {
     // Docker's ip6tables is off: no DOCKER chain there, and no DOCKER-USER.
     const noV6 = { ...node(), STUB_ip6tables_NO_DOCKER: "1" };
@@ -883,12 +1140,18 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     inOrder(calls, [
       "systemctl stop aethera-firewall-rollback.timer",
       "systemctl disable --now aethera-firewall.path",
+      // The status's timer too, before --remove: a run of it would say on.
+      "systemctl disable --now aethera-firewall-status.timer",
+      "systemctl stop aethera-firewall-status.service",
+      "systemctl disable aethera-firewall-status.service",
       // A run in progress ends first: it could put the block back.
       "systemctl stop aethera-firewall.service",
       "systemctl disable aethera-firewall.service",
       "systemctl disable aethera-firewall-early.service",
       "systemctl disable aethera-firewall-pending.service",
       "systemctl daemon-reload",
+      // A unit whose last run failed is listed no more.
+      "systemctl reset-failed aethera-firewall.path aethera-firewall.service aethera-firewall-early.service aethera-firewall-status.service aethera-firewall-status.timer",
       // ufw was off before: off first, so that deleting its SSH rule shuts nothing.
       "ufw --force disable",
       "ufw delete allow 22/tcp",
@@ -921,6 +1184,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
 
     for (const at of [...Object.values(FILES), PENDING]) expect(existsSync(sys(at)), at).toBe(false);
     expect(existsSync(sys("/var/lib/aethera/firewall"))).toBe(false);
+    expect(existsSync(path.join(fw.dir, "status-timer"))).toBe(false);
     expect(existsSync(path.join(fw.bin, "ufw"))).toBe(false);
     expect(ufwState()).toEqual({ active: false, rules: "", incoming: "deny" });
     // The block is out: ufw's files are as its package put them.
@@ -1129,7 +1393,7 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
 
     // The command without its state and units says it is not on, and goes nowhere.
     expect(run(["--firewall"], node()).status).toBe(0);
-    for (const at of [FILES.state, FILES.path, FILES.service, FILES.pendingUnit, FILES.earlyUnit]) rmSync(sys(at));
+    for (const at of [FILES.state, FILES.path, FILES.service, FILES.pendingUnit, FILES.earlyUnit, FILES.statusUnit, FILES.statusTimer]) rmSync(sys(at));
     const gone = firewallCommand(["off"]);
     expect(gone.status, gone.out).toBe(0);
     expect(gone.out).toBe("Aethera's firewall is not on here.\n");

@@ -26,8 +26,9 @@ export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 # active ufw and says what it did in the status next to the list. The block
 # fills its own chain, aethera-forward; a jump first in Docker's DOCKER-USER
 # leads there, which the sync puts after each reload, and never more. In
-# after6.rules it also lets the list's ports in through ufw's
-# ufw6-after-input, where Docker's userland proxy serves them over IPv6.
+# after6.rules it also lets the ports whose container runs in through ufw's
+# ufw6-after-input, where Docker's userland proxy serves them over IPv6: not
+# SSH's, and none while that proxy is not known to be on.
 #
 #   firewall-sync --data <dir>                              apply the list
 #   firewall-sync --data <dir> --remove [--reason <text>]   take the block out
@@ -39,11 +40,15 @@ export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 #                                                           Docker starts)
 #   firewall-sync --data <dir> --check                      whether Docker's
 #                                                           traffic passes it
+#   firewall-sync --data <dir> --recheck                    the status's on and
+#                                                           error as they are
+#                                                           now; no rule changes
 #
 # The runner writes the list, so nothing in it is trusted: no link is
-# followed, and anything but a short list of { port, proto } is refused. A
-# refusal changes no rule but the jump, which it puts back where it is
-# missing, and says why in the status. No shell is run.
+# followed, and anything but a short list of { port, proto }, with the ones
+# that run among them, is refused. A refusal changes no rule but the jump,
+# which it puts back where it is missing, and says why in the status. No
+# shell is run.
 
 import argparse
 import contextlib
@@ -58,10 +63,12 @@ import sys
 import tempfile
 import time
 
-# Every path of the system is in one of these three.
+# Every path of the system is in one of these.
 UFW_DIR = ${JSON.stringify(FIREWALL_PATHS.UFW_DIR)}
 FW_STATE_DIR = ${JSON.stringify(FIREWALL_PATHS.FW_STATE_DIR)}
 KERNEL_IPV6 = ${JSON.stringify(FIREWALL_PATHS.KERNEL_IPV6)}
+PROC_DIR = ${JSON.stringify(FIREWALL_PATHS.PROC_DIR)}
+DOCKER_DAEMON_JSON = ${JSON.stringify(FIREWALL_PATHS.DOCKER_DAEMON_JSON)}
 
 FIREWALL_DIR = ${JSON.stringify(FIREWALL_DIR)}
 PORTS_FILE = ${JSON.stringify(PORTS_FILE)}
@@ -72,6 +79,9 @@ SSH_PORTS_MAX = ${FIREWALL_SSH_PORTS_MAX}
 ERROR_MAX = ${FIREWALL_ERROR_MAX}
 
 SYNC_LOCK = "sync.lock"
+# The last apply's refusal, which --recheck keeps in the status: root's, in
+# the firewall's state folder; none after an apply that went through.
+REFUSED_NOTE = "sync-refused"
 AFTER_FILES = ("after.rules", "after6.rules")
 BEGIN = "# BEGIN aethera"
 END = "# END aethera"
@@ -79,6 +89,7 @@ PROTOS = ("tcp", "udp")
 STATUS_KEYS = ("on", "ports", "sshPorts", "appliedAt", "error")
 APPLIED_AT = re.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 DIGITS = re.compile("[0-9]{1,5}")
+PID = re.compile("[0-9]{1,10}")
 COMMAND_SECONDS = 120
 # Times a list is applied at most while it keeps changing as it is applied.
 SETTLE_ROUNDS = 5
@@ -212,8 +223,14 @@ def ordered(ports):
     return sorted(set(ports), key=lambda port: (port[1], port[0]))
 
 
+LISTS = ("ports", "running")
+
+
 def read_ports(dir_fd):
-    """The list in ports.json, checked, as [(port, proto)] in order."""
+    """ports.json, checked: (ports, running), each [(port, proto)] in order.
+    ports is the list; running, the ports of the list whose container runs
+    now. Each is a list of at most PORTS_MAX entries, and every port of
+    running is on the list."""
     try:
         fd = open_plain(PORTS_FILE, dir_fd)
     except Missing:
@@ -222,14 +239,26 @@ def read_ports(dir_fd):
     if len(data) > FILE_MAX_BYTES:
         raise Refused(PORTS_FILE + " is larger than " + str(FILE_MAX_BYTES) + " bytes")
     value = parse_json(data, PORTS_FILE)
-    if type(value) is not list:
-        raise Refused(PORTS_FILE + " is not a list")
-    if len(value) > PORTS_MAX:
-        raise Refused(PORTS_FILE + " has more than " + str(PORTS_MAX) + " entries")
-    for number, entry in enumerate(value, 1):
-        if not is_entry(entry):
-            raise Refused("Entry " + str(number) + " of " + PORTS_FILE + ' is not { "port": 1-65535, "proto": "tcp" or "udp" }')
-    return ordered((entry["port"], entry["proto"]) for entry in value)
+    if type(value) is not dict or sorted(value) != sorted(LISTS):
+        raise Refused(PORTS_FILE + ' is not { "ports": [...], "running": [...] }')
+    found = []
+    for name in LISTS:
+        entries = value[name]
+        where = '"' + name + '" in ' + PORTS_FILE
+        if type(entries) is not list:
+            raise Refused(where + " is not a list")
+        if len(entries) > PORTS_MAX:
+            raise Refused(where + " has more than " + str(PORTS_MAX) + " entries")
+        for number, entry in enumerate(entries, 1):
+            if not is_entry(entry):
+                raise Refused("Entry " + str(number) + " of " + where + ' is not { "port": 1-65535, "proto": "tcp" or "udp" }')
+        found.append(ordered((entry["port"], entry["proto"]) for entry in entries))
+    ports, running = found
+    listed = set(ports)
+    for port, proto in running:
+        if (port, proto) not in listed:
+            raise Refused('"running" in ' + PORTS_FILE + " has " + str(port) + "/" + proto + ', which "ports" has not')
+    return ports, running
 
 
 # ── The block ───────────────────────────────────────────────────────────────
@@ -239,7 +268,7 @@ FORWARD_CHAIN = ":aethera-forward - [0:0]"
 INPUT6 = "ufw6-after-input"
 
 
-def render_block(ports, ipv6=False):
+def render_block(ports, input6=()):
     """Aethera's block: a NEW connection from outside to a container passes
     only on a port of the list, and only where Docker DNATed it to the
     container: a published port, never one a neighbour routes straight to a
@@ -248,15 +277,15 @@ def render_block(ports, ipv6=False):
     iptables-restore -n, which empties each chain they declare, the owner's
     rules in DOCKER-USER with it.
 
-    The block for after6.rules (ipv6) also lets each port of the list in
-    through ufw6-after-input: where a published port's container network has
-    no IPv6, Docker's userland proxy serves it on [::], and an IPv6 client
+    The block for after6.rules also lets each port of input6 in through
+    ufw6-after-input: where a published port's container network has no
+    IPv6, Docker's userland proxy serves it on [::], and an IPv6 client
     reaches it through INPUT, not FORWARD. Over IPv4 Docker DNATs it, through
     FORWARD alone, so after.rules has no such line. ufw6-after-input is ufw's
     own chain, declared earlier in after6.rules: the block never declares it,
     which would empty it. An owner's deny in ufw's user chains comes before
-    it, and wins."""
-    for port, proto in ports:
+    it, and wins. Which ports go there: inputs6()."""
+    for port, proto in list(ports) + list(input6):
         if not is_port(port) or proto not in PROTOS:
             raise Refused("Not a port: " + repr((port, proto)))
     lines = [
@@ -281,9 +310,8 @@ def render_block(ports, ipv6=False):
         "-A aethera-forward -o docker0 -m conntrack --ctstate NEW -j DROP",
         "-A aethera-forward -o br-+ -m conntrack --ctstate NEW -j DROP",
     ]
-    if ipv6:
-        for port, proto in ordered(ports):
-            lines.append("-A " + INPUT6 + " -p " + proto + " --dport " + str(port) + " -j ACCEPT")
+    for port, proto in ordered(input6):
+        lines.append("-A " + INPUT6 + " -p " + proto + " --dport " + str(port) + " -j ACCEPT")
     lines += ["COMMIT", END]
     return "\\n".join(lines) + "\\n"
 
@@ -293,6 +321,104 @@ def tested6(block):
     ufw6-after-input declared: ufw's chain is not there while ufw is inactive.
     The test loads nothing, so that declaration empties nothing."""
     return block.replace(FORWARD_CHAIN + "\\n", FORWARD_CHAIN + "\\n:" + INPUT6 + " - [0:0]\\n", 1)
+
+
+# Go's strconv.ParseBool, which dockerd's flags take: these are true.
+TRUE_WORDS = ("1", "t", "T", "true", "TRUE", "True")
+USERLAND_PROXY = "--userland-proxy="
+CONFIG_FILE = "--config-file"
+DAEMON_JSON_MAX_BYTES = 1 << 20
+CMDLINE_MAX_BYTES = 1 << 20
+
+
+def dockerd_args():
+    """The arguments of each dockerd that runs, as the kernel's cmdline of
+    it has them; None where one of them cannot be read, or the process
+    files cannot be listed."""
+    try:
+        names = os.listdir(PROC_DIR)
+    except OSError:
+        return None
+    found = []
+    for name in names:
+        if not PID.fullmatch(name):
+            continue
+        folder = os.path.join(PROC_DIR, name)
+        try:
+            with open(os.path.join(folder, "comm"), "rb") as comm:
+                if comm.read(64).rstrip(b"\\n") != b"dockerd":
+                    continue
+        except OSError:
+            # Gone meanwhile, or not ours to read: no dockerd is root's.
+            continue
+        try:
+            with open(os.path.join(folder, "cmdline"), "rb") as cmdline:
+                args = cmdline.read(CMDLINE_MAX_BYTES)
+        except OSError:
+            return None
+        found.append([arg.decode("utf-8", "replace") for arg in args.split(b"\\0") if arg])
+    return found
+
+
+def userland_proxy():
+    """Whether Docker's userland proxy is known to be on, which serves a
+    published port on [::] where the container's network has no IPv6: only
+    then do the INPUT lines let anything in that Docker holds.
+
+    Off where a dockerd runs with --userland-proxy= anything Go does not read
+    as true, or with a --config-file of its own (whose settings are not read
+    here), or where daemon.json says "userland-proxy": anything but true.
+    Unknown counts as off: no dockerd, a cmdline that cannot be read, or a
+    daemon.json there that cannot be read or is not a JSON object of its own.
+    Then no INPUT line is written, and over IPv6 the servers are shut, never
+    a host's own listener open on a guess.
+
+    Trust: both are root's. A dockerd's cmdline is what root started it
+    with; a process of another user that calls itself dockerd can only add
+    a cmdline that says off, as each dockerd must say on. daemon.json is
+    root's file in /etc. The runner can write neither, only its list.
+
+    The residual: the proxy is asked at each apply, so a change of Docker's
+    settings counts from the next apply on; and between a container's stop
+    and the apply the runner's next list brings (about a second's debounce,
+    then the sync), its port stays let in over IPv6, with nothing of
+    Docker's behind it."""
+    found = dockerd_args()
+    if not found:
+        return False
+    for args in found:
+        for arg in args[1:]:
+            if arg == CONFIG_FILE or arg.startswith(CONFIG_FILE + "="):
+                return False
+            if arg.startswith(USERLAND_PROXY) and arg[len(USERLAND_PROXY):] not in TRUE_WORDS:
+                return False
+    try:
+        fd = os.open(DOCKER_DAEMON_JSON, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return False
+    data = read_and_close(fd, DAEMON_JSON_MAX_BYTES + 1)
+    if len(data) > DAEMON_JSON_MAX_BYTES:
+        return False
+    try:
+        value = parse_json(data, DOCKER_DAEMON_JSON)
+    except Refused:
+        return False
+    return type(value) is dict and value.get("userland-proxy", True) is True
+
+
+def inputs6(running, ssh):
+    """The ports let in over IPv6 through INPUT: those of the list whose
+    container runs (Docker's proxy holds no other), but none of SSH's (ssh),
+    whichever protocol, whose rules are the owner's or aethera-ssh's alone;
+    and none while Docker's userland proxy is not known to be on."""
+    if not userland_proxy():
+        return []
+    return [(port, proto) for port, proto in running if port not in ssh]
 
 
 def replace_block(text, block):
@@ -422,11 +548,12 @@ def ufw_active():
     return code == 0 and out.startswith("Status: active")
 
 
-def put_block(ports):
-    """Puts the block for the list in ufw's after-files, each its own, and
-    reloads an active ufw: whether ufw is active, so that the rules are
-    live. Every check comes before the first change."""
-    blocks = {AFTER_FILES[0]: render_block(ports), AFTER_FILES[1]: render_block(ports, ipv6=True)}
+def put_block(ports, input6):
+    """Puts the block for the list in ufw's after-files, each its own (the
+    IPv6 one lets input6 in through INPUT too), and reloads an active ufw:
+    whether ufw is active, so that the rules are live. Every check comes
+    before the first change."""
+    blocks = {AFTER_FILES[0]: render_block(ports), AFTER_FILES[1]: render_block(ports, input6)}
     changes = []
     tests = [("iptables-restore", blocks[AFTER_FILES[0]])]
     # In every after-file there is, whatever ufw's IPV6 says: ufw-init and
@@ -645,15 +772,75 @@ def write_status(dir_fd, status):
     os.fsync(dir_fd)
 
 
+def note_refused(reason):
+    """Notes the apply's refusal (None: it went through) in root's state
+    folder, for --recheck, which keeps it in the status. A note that cannot
+    be written is left: the status says it all the same."""
+    try:
+        put_note(reason)
+    except OSError:
+        pass
+
+
+def put_note(reason):
+    path = os.path.join(FW_STATE_DIR, REFUSED_NOTE)
+    if reason is None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        return
+    temp = path + "." + os.urandom(8).hex()
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            write_and_sync(fd, clean(reason).encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def noted_refusal():
+    """The last apply's refusal, as note_refused noted it; None without one."""
+    try:
+        fd = open_plain(os.path.join(FW_STATE_DIR, REFUSED_NOTE))
+    except Refused:
+        return None
+    return read_and_close(fd, 4 * ERROR_MAX).decode("utf-8", "replace") or None
+
+
+NOT_FILTERED = "Docker's published ports are not filtered: "
+
+
+def live(reasons, active):
+    """The status's on and error as things stand: on while ufw is active
+    (active) and Docker's published ports pass through the block (no
+    bypasses); the error is the reasons that are not None (the apply's own),
+    then, while ufw is active, why those ports do not pass. It changes
+    nothing."""
+    found = bypasses() if active else []
+    told = [reason for reason in reasons if reason]
+    if found:
+        told.append(NOT_FILTERED + "; ".join(found))
+    return active and not found, "; ".join(told) or None
+
+
 # ── What it is asked ────────────────────────────────────────────────────────
 
 
 def apply(data):
-    """Applies the list. A refusal keeps on, ports and appliedAt as they were
-    last applied and puts the reason in the status. It still puts the jump to
-    the block first, as an apply does, wherever ufw loaded the block: the
-    block in place stays in Docker's path, also when the early unit failed at
-    boot. What it says of the refusal stays the same."""
+    """Applies the list. A refusal keeps ports and appliedAt as they were
+    last applied, notes why for --recheck and puts it in the status. It still
+    puts the jump to the block first, as an apply does, wherever ufw loaded
+    the block: the block in place stays in Docker's path, also when the
+    early unit failed at boot. on and the rest of the error are as they
+    stand (live)."""
     ssh = ssh_ports()
     try:
         dir_fd = open_folder(data)
@@ -662,25 +849,50 @@ def apply(data):
         raise
     try:
         try:
-            ports = read_ports(dir_fd)
-            on = put_block(ports)
+            ports, running = read_ports(dir_fd)
+            active = put_block(ports, inputs6(running, ssh))
         except Refused as refused:
             ensure_jump()
+            note_refused(str(refused))
             try:
                 last = read_status(dir_fd)
             except Refused:
-                last = {"on": False, "ports": [], "appliedAt": None}
-            status = {"on": last["on"], "ports": last["ports"], "sshPorts": ssh, "appliedAt": last["appliedAt"], "error": str(refused)}
+                last = {"ports": [], "appliedAt": None}
+            on, error = live([str(refused)], ufw_active())
+            status = {"on": on, "ports": last["ports"], "sshPorts": ssh, "appliedAt": last["appliedAt"], "error": error}
             try:
                 write_status(dir_fd, status)
             except OSError as error:
                 raise Refused(str(refused) + " (" + STATUS_FILE + " cannot be written: " + why(error) + ")") from None
             raise
+        note_refused(None)
         # ufw loaded the block: Docker's traffic reaches it through the jump.
-        failed = "; ".join(ensure_jump()) if on else ""
-        write_status(dir_fd, {"on": on, "ports": ports, "sshPorts": ssh, "appliedAt": now(), "error": failed or None})
+        failed = "; ".join(ensure_jump()) if active else ""
+        on, error = live([failed], active)
+        write_status(dir_fd, {"on": on, "ports": ports, "sshPorts": ssh, "appliedAt": now(), "error": error})
         if failed:
             raise Refused(failed)
+    finally:
+        os.close(dir_fd)
+
+
+def recheck(data):
+    """The status's on and error as they stand now (live), the last apply's
+    refusal kept; its ports and appliedAt stay, and no rule changes. Run at
+    the end of --firewall, at boot and every 2 minutes, so that the node page
+    learns of an ufw disabled by hand or a jump that went missing. Nothing
+    before the first apply wrote a status."""
+    try:
+        dir_fd = open_folder(data)
+    except Missing:
+        return
+    try:
+        try:
+            last = read_status(dir_fd)
+        except Missing:
+            return
+        on, error = live([noted_refusal()], ufw_active())
+        write_status(dir_fd, {"on": on, "ports": last["ports"], "sshPorts": ssh_ports(), "appliedAt": last["appliedAt"], "error": error})
     finally:
         os.close(dir_fd)
 
@@ -808,6 +1020,7 @@ def main(argv):
     what.add_argument("--ports", action="store_true", help="print the list as last applied, a port/proto a line")
     what.add_argument("--jump", action="store_true", help="put the jump to the block first in DOCKER-USER; nothing is applied")
     what.add_argument("--check", action="store_true", help="whether Docker's published ports pass through the block")
+    what.add_argument("--recheck", action="store_true", help="the status's on and error as they are now; no rule changes")
     parser.add_argument("--reason", help="with --remove: why, for the status")
     parser.add_argument("--boot", action="store_true", help="with --jump: at boot, before Docker starts; DOCKER-USER is made in ip6tables too")
     args = parser.parse_args(argv)
@@ -834,6 +1047,8 @@ def main(argv):
                     remove(args.data, args.reason)
                 elif args.jump:
                     jump(args.boot)
+                elif args.recheck:
+                    recheck(args.data)
                 else:
                     apply_settled(args.data)
     except Refused as refused:
