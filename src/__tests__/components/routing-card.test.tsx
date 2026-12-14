@@ -107,6 +107,29 @@ describe("the routing card of Admin → System", () => {
       });
     });
 
+    it("says only that the name resolves to a non-public address, with no address (#94)", async () => {
+      routed({ result: "private", name: "aethera-check-ab.mc.example.com", ips: [] });
+      render(<AdminDashboardClient data={DATA} canManageNodes />);
+      await waitFor(() =>
+        expect(screen.getByTestId("dns-hint").textContent).toBe("aethera-check-ab.mc.example.com resolves to a non-public address."),
+      );
+    });
+
+    it("says why the panel did not look: too many checks, or a name it does not look up (#94)", async () => {
+      for (const [code, text] of [
+        ["DNS_CHECK_LIMIT", "Too many DNS checks. Try again in a minute."],
+        ["DOMAIN_INTERNAL", "The panel does not look up IP addresses, names of a private network or its own names."],
+      ]) {
+        globalThis.fetch = vi.fn(async (url: string) => {
+          if (url.includes("dns-check")) return { ok: false, status: code === "DNS_CHECK_LIMIT" ? 429 : 400, json: async () => ({ code }) } as Response;
+          return { ok: true, status: 200, json: async () => VIEW } as Response;
+        }) as unknown as typeof fetch;
+        render(<AdminDashboardClient data={DATA} canManageNodes />);
+        await waitFor(() => expect(screen.getByTestId("dns-hint").textContent).toBe(text));
+        cleanup();
+      }
+    });
+
     it("shows no record before the domain is valid (S-M1)", async () => {
       routed({ result: "unresolved", name: "x.mc.example.com", ips: [] });
       render(<AdminDashboardClient data={DATA} canManageNodes />);

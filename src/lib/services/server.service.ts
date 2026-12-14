@@ -85,8 +85,10 @@ import { logTailLines } from "@/host/limits";
 import {
   assertHostRoutes,
   assertRouteNameFree,
+  assertRouteQuota,
   assertRouteRoom,
   assertRoutableContainer,
+  holdRouteName,
   parseRouteName,
   routeKeyOf,
   syncAfterChange,
@@ -332,8 +334,9 @@ export async function createServer(
     // have nothing on them. The same port on another host is fine.
     if (routeName) {
       await assertHostRoutes(host);
-      await assertRouteNameFree(host, routeName);
+      await assertRouteNameFree(host, routeName, undefined, projectKey);
       await assertRouteRoom(host);
+      await assertRouteQuota(host, projectKey, routeName);
     }
     await assertPortsFree({ ports: published, host });
     await assertServerNamesFree({ projectKey, identifier: named.identifier, host });
@@ -684,9 +687,20 @@ export async function deleteServer(
     ...(containerLeft ? { containerLeft, reason: "The node was removed" } : {}),
   });
 
-  await ServerModel.findByIdAndDelete(serverId);
+  // Its name stays the project's for the hold time: held before the record
+  // goes, so it is never free for another project in between. Under the
+  // host's names lock, as a rename, and as the record has it now: a rename
+  // while the container was removed must not leave the new name unheld
+  // (#94 S-M1).
+  const gaveUp = await withServerNamesLock(server.host, async () => {
+    const last = await ServerModel.findById(serverId).select("host route").lean<Pick<IServer, "host" | "route">>();
+    const name = last?.route?.name ?? null;
+    if (name) await holdRouteName(last!.host, name, server.projectKey);
+    await ServerModel.findByIdAndDelete(serverId);
+    return name;
+  });
   // Its route goes from the host's router.
-  if (server.route?.name) await syncAfterChange(server.host);
+  if (gaveUp || server.route?.name) await syncAfterChange(server.host);
 
   // Release any blueprint that was linked to this server
   await BlueprintModel.updateOne(
