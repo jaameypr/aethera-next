@@ -416,6 +416,59 @@ describe("a container made with env keys the panel no longer allows", () => {
   });
 });
 
+describe("a server with autopause on a host that hardens", () => {
+  const REASON = /server hardening is on for its host, and the image's autopause \(ENABLE_AUTOPAUSE\) does not work with it/i;
+  const FIX = /Remove ENABLE_AUTOPAUSE from its environment variables/;
+
+  it("is pointed out on its page, saying why it does not start and the fix", () => {
+    render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status: "stopped", autopauseRefused: true, begin, refresh }}
+        canUseConsole
+      />,
+    );
+    const notice = screen.getByText(REASON);
+    expect(notice.textContent).toMatch(FIX);
+    expect(notice.closest("[role]")?.getAttribute("role")).toBe("alert");
+  });
+
+  it("is not mentioned otherwise", () => {
+    renderTab("stopped");
+    expect(screen.queryByText(REASON)).toBeNull();
+  });
+
+  it("has its refused start said in the user's words, not the panel's", async () => {
+    answer = () =>
+      Response.json(
+        { error: "the panel's own words", code: "AUTOPAUSE_HARDENED", keys: ["ENABLE_AUTOPAUSE"] },
+        { status: 409 },
+      );
+    renderTab("stopped");
+    fireEvent.click(mainButton("Start"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    const said = String(toast.error.mock.calls[0][0]);
+    expect(said).toMatch(REASON);
+    expect(said).toMatch(FIX);
+    expect(answered).toHaveBeenCalledWith(false);
+  });
+
+  it("has the refusal a node stored as the server's error said in the user's words", async () => {
+    const { AUTOPAUSE_HARDENED_TEXT } = await import("@/host/rules/hardening");
+    render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status: "error", containerStatus: AUTOPAUSE_HARDENED_TEXT, begin, refresh }}
+        canUseConsole
+      />,
+    );
+    expect(screen.getAllByText(REASON).length).toBeGreaterThan(0);
+    expect(screen.queryByText(AUTOPAUSE_HARDENED_TEXT)).toBeNull();
+  });
+});
+
 /** Opens the menu behind the arrow next to Restart. */
 const openRestartMenu = () =>
   fireEvent.keyDown(mainButton("More ways to restart"), { key: "Enter" });

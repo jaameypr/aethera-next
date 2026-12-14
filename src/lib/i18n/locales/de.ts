@@ -961,6 +961,8 @@ export const de = {
         ENV_KEY_INVALID:
           "Das sind keine Namen von Umgebungsvariablen: {keys}. Ein Name besteht aus Buchstaben, Ziffern und Unterstrichen und beginnt nicht mit einer Ziffer.",
         ENV_KEY_RESERVED: "Diese Umgebungsvariablen setzt das Panel selbst, ein Server kann sie nicht setzen: {keys}.",
+        AUTOPAUSE_HARDENED:
+          "Auf dem Host dieses Servers ist die Server-Härtung an, und die Autopause des Images funktioniert damit nicht: Entferne {keys} aus den Umgebungsvariablen des Servers.",
       },
     },
     routing: {
@@ -1174,6 +1176,8 @@ export const de = {
         ROUTING_NEEDS_UPDATE: "Der Runner dieses Hosts muss erst aktualisiert werden, bevor der Server dorthin ziehen kann.",
         ROUTING_OFF: "Dieser Host hat keine Spieler-Domain, oder sein Runner braucht ein Update.",
         ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen und beginnt und endet nicht mit einem Bindestrich.",
+        AUTOPAUSE_HARDENED:
+          "Der Ziel-Host härtet die Container seiner Server, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne zuerst ENABLE_AUTOPAUSE aus den Umgebungsvariablen des Servers.",
       },
     },
     tabs: {
@@ -1233,6 +1237,8 @@ export const de = {
       restartPending: "Einstellungen wurden geändert. Sie gelten ab dem nächsten Neustart.",
       envOutdated:
         "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
+      autopauseHardened:
+        "Dieser Server startet nicht: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE aus seinen Umgebungsvariablen und starte ihn dann.",
       restartNow: "Jetzt neu starten",
       restartHard: "Hard Restart",
       restartHardDesc:

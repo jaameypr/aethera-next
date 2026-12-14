@@ -79,6 +79,7 @@ const KNOWN_CODES = new Set([
   "ROUTING_NEEDS_UPDATE",
   "ROUTING_OFF",
   "ROUTE_NAME_INVALID",
+  "AUTOPAUSE_HARDENED",
 ]);
 
 export interface ApiError {

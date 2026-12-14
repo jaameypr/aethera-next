@@ -2,8 +2,9 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
-// While a node is there the panel asks it for its version and capacity and
-// keeps what it says on the node's record; it is online while it calls.
+// While a node is there the panel asks it for its version, its capacity and
+// whether it hardens its servers' containers, and keeps what it says on the
+// node's record; it is online while it calls.
 
 let mongo: MongoMemoryServer;
 let presence: typeof import("@/lib/nodes/presence");
@@ -38,38 +39,76 @@ beforeEach(async () => {
 });
 
 describe("a node that is there", () => {
-  it("is asked for its version and capacity, and the answers land on its record", async () => {
+  /** The orders the panel sends a node that connected, with their types, once all are there. */
+  async function ordersOf(nodeId: string, count: number) {
+    let orders: ReturnType<typeof outbox.pendingOrders> = [];
+    for (let i = 0; i < 50 && orders.length < count; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      orders = outbox.pendingOrders(nodeId);
+    }
+    return orders.map((o) => ({
+      id: o.id,
+      type: JSON.parse(Buffer.from(o.sealFor("s1").order, "base64url").toString()).type as string,
+    }));
+  }
+
+  async function storedWhen(nodeId: string, done: (node: Record<string, unknown> | null) => boolean) {
+    let stored = (await NodeModel.findById(nodeId).lean()) as Record<string, unknown> | null;
+    for (let i = 0; i < 50 && !done(stored); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      stored = (await NodeModel.findById(nodeId).lean()) as Record<string, unknown> | null;
+    }
+    return stored;
+  }
+
+  const capacity = { memory: { total: 8e9, free: 4e9 }, cores: 4, disk: { data: null, backup: null } };
+
+  it("is asked for its version, its capacity and whether it hardens, and the answers land on its record", async () => {
     const node = await NodeModel.create({ name: "n1", state: "active", createdBy: new mongoose.Types.ObjectId() });
     const nodeId = node._id.toString();
 
     presence.connected(nodeId);
-    let orders: ReturnType<typeof outbox.pendingOrders> = [];
-    for (let i = 0; i < 50 && orders.length < 2; i++) {
-      await new Promise((r) => setTimeout(r, 10));
-      orders = outbox.pendingOrders(nodeId);
-    }
-    expect(orders).toHaveLength(2);
+    const orders = await ordersOf(nodeId, 3);
+    expect(orders.map((o) => o.type).sort()).toEqual(["node.capacity", "node.hardening", "node.version"]);
 
-    const capacity = { memory: { total: 8e9, free: 4e9 }, cores: 4, disk: { data: null, backup: null } };
-    const [first, second] = orders.map((o) => ({
-      id: o.id,
-      type: JSON.parse(Buffer.from(o.sealFor("s1").order, "base64url").toString()).type as string,
-    }));
-    for (const o of [first, second]) {
+    for (const o of orders) {
       outbox.answerOrder(nodeId, {
         orderId: o.id,
         ok: true,
-        result: o.type === "node.version" ? { version: "1.2.3" } : capacity,
+        result: o.type === "node.version" ? { version: "1.2.3" } : o.type === "node.hardening" ? { on: true } : capacity,
       });
     }
 
-    let stored = await NodeModel.findById(nodeId).lean();
-    for (let i = 0; i < 50 && !stored?.capacity; i++) {
-      await new Promise((r) => setTimeout(r, 10));
-      stored = await NodeModel.findById(nodeId).lean();
-    }
-    expect(stored).toMatchObject({ runnerVersion: "1.2.3", capacity });
+    const stored = await storedWhen(nodeId, (n) => !!n?.capacity);
+    expect(stored).toMatchObject({ runnerVersion: "1.2.3", capacity, serverHardening: true });
     expect(stored?.capacityAt).toBeInstanceOf(Date);
+  });
+
+  it("forgets whether it hardens when its runner does not know the order (a runner from before)", async () => {
+    const node = await NodeModel.create({
+      name: "n2",
+      state: "active",
+      createdBy: new mongoose.Types.ObjectId(),
+      serverHardening: false,
+    });
+    const nodeId = node._id.toString();
+
+    presence.connected(nodeId);
+    for (const o of await ordersOf(nodeId, 3)) {
+      if (o.type === "node.hardening") {
+        outbox.answerOrder(nodeId, {
+          orderId: o.id,
+          ok: false,
+          error: { code: "UNKNOWN_ORDER", message: 'This runner does not take the order "node.hardening"' },
+        });
+      } else {
+        outbox.answerOrder(nodeId, { orderId: o.id, ok: true, result: o.type === "node.version" ? { version: "1.2.3" } : capacity });
+      }
+    }
+
+    const stored = await storedWhen(nodeId, (n) => !!n?.capacity && n.serverHardening === undefined);
+    expect(stored?.runnerVersion).toBe("1.2.3");
+    expect(stored).not.toHaveProperty("serverHardening");
   });
 
   it("is online while it calls, and offline a minute after it stopped", () => {

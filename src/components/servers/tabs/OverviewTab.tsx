@@ -47,6 +47,7 @@ import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components
 import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
 import { PORT_IN_USE_STATUS } from "@/host/rules/ports";
+import { AUTOPAUSE_HARDENED, AUTOPAUSE_HARDENED_TEXT } from "@/host/rules/hardening";
 
 const STATUS_STYLES: Record<string, string> = {
   running:
@@ -242,6 +243,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
           setUpdatePrompt({ action, current: body.current ?? null, latest: body.latest });
           return;
         }
+        // Refused for autopause on a hardened host: said in the user's language, with the fix.
+        if (body.code === AUTOPAUSE_HARDENED) throw new Error(t("servers.overview.autopauseHardened"));
         throw new Error(body.error ?? t("servers.overview.actionFailed"));
       }
       toast.success(
@@ -332,8 +335,14 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
 
   const crash = live.crash;
   const storedStatus = live.containerStatus ?? server.containerStatus;
-  // A container that could not have its port: said as the create page says it.
-  const containerStatus = storedStatus === PORT_IN_USE_STATUS ? t("servers.create.portTaken") : storedStatus;
+  // A container that could not have its port, or a start a hardened host refused
+  // for autopause: said in the user's language.
+  const containerStatus =
+    storedStatus === PORT_IN_USE_STATUS
+      ? t("servers.create.portTaken")
+      : storedStatus === AUTOPAUSE_HARDENED_TEXT
+        ? t("servers.overview.autopauseHardened")
+        : storedStatus;
 
   const spinnerOrIcon = (
     Icon: React.ComponentType<{ className?: string }>,
@@ -532,6 +541,17 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
           onCancel={() => void cancelPlannedRestart()}
           cancelling={cancellingPlan}
         />
+      )}
+
+      {/* Its host hardens and its env turns autopause on: it does not start until the key is removed */}
+      {live.autopauseRefused && (
+        <div
+          role="alert"
+          className="flex gap-3 rounded-lg border border-destructive/40 bg-destructive-muted p-3 text-sm"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          <p className="min-w-0 flex-1 text-destructive">{t("servers.overview.autopauseHardened")}</p>
+        </div>
       )}
 
       {/* A container made with env keys the panel no longer allows: they run as root in it until it is made anew */}

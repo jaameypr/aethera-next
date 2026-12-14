@@ -2,6 +2,11 @@ import "server-only";
 
 import { isDeepStrictEqual } from "node:util";
 import { connectDB } from "@/lib/db/connection";
+import {
+  assertNoAutopauseWhenHardened,
+  assertStartAllowed,
+  autopauseRefusedById,
+} from "@/lib/servers/hardening";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { BlueprintModel } from "@/lib/db/models/blueprint";
 import { ProjectModel } from "@/lib/db/models/project";
@@ -283,6 +288,8 @@ export async function createServer(
   const host = await placementFor(projectKey, data.host);
   const { host: _asked, ...rest } = data;
   data = host ? { ...rest, host } : rest;
+  // Not made with the image's autopause on a host that hardens: it could never start there.
+  await assertNoAutopauseWhenHardened(data as unknown as Partial<IServer>, host);
 
   // Whatever the page checked before: the identifier is one the wizard
   // allows, and no other server of the host has, or may have, the folder and
@@ -509,7 +516,11 @@ export async function updateServer(
 
   // A new image must be an allowed one; a server keeps the one it has.
   if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
-  if (patch.env !== undefined) assertServerEnv(patch.env);
+  if (patch.env !== undefined) {
+    assertServerEnv(patch.env);
+    // The env a hardened host could not start the server with is not saved.
+    await assertNoAutopauseWhenHardened({ ...server.toObject(), ...patch } as Partial<IServer>);
+  }
 
   if (patch.memory != null && server.maxRamMb != null && patch.memory > server.maxRamMb) {
     throw new Error(
@@ -764,6 +775,8 @@ async function claimStop(
 
 /** Creates and starts a new container from the server's current settings. */
 async function deployContainer(server: IServer) {
+  // Whatever way the start came: autopause and hardening are never made together (lib/servers/hardening).
+  await assertNoAutopauseWhenHardened(server);
   // The host names the container and mounts the server's folder itself.
   const spec = toContainerSpec(deployConfigFromDoc(server, fingerprintDataDir(server)));
 
@@ -1078,6 +1091,7 @@ export async function startServer(
   actorId: string,
 ): Promise<{ containerId: string }> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
@@ -1331,6 +1345,7 @@ export async function beginStartServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
@@ -1497,6 +1512,8 @@ export async function beginRestartServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  // Refused while it runs: stopped for a start that is refused, it would stay down.
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   // A restart starts the server again, which a running backup must not see.
@@ -1527,6 +1544,7 @@ export async function beginRecreateServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
@@ -1580,6 +1598,11 @@ export interface ServerStatusInfo {
    * start makes it anew without them.
    */
   envOutdated: boolean;
+  /**
+   * Its host hardens its servers' containers and its env turns the image's
+   * autopause on (ENABLE_AUTOPAUSE): it is not started until that key is removed.
+   */
+  autopauseRefused: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
   scheduledRestart?: RestartPlanInfo;
   /**
@@ -1655,6 +1678,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
       observed.kind === "present" && !!server.containerId
         ? await containerHoldsDroppedEnv(server, server.containerId)
         : false,
+    autopauseRefused: await autopauseRefusedById(serverId, server.host),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)
