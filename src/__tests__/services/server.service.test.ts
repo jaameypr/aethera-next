@@ -667,12 +667,16 @@ describe("restarting a server", () => {
 
   it("ends as an error, with the reason, when the server cannot be stopped", async () => {
     const serverId = await running();
-    mockStopSignal.mockRejectedValueOnce(new Error("docker did not answer"));
+    // Refused while it runs: a failure the stop does not ride out, as it
+    // does one Docker may get over.
+    mockStopSignal.mockRejectedValueOnce(
+      Object.assign(new Error("Docker refused the stop signal"), { statusCode: 409 }),
+    );
 
     await serverService.beginRestartServer(serverId, ACTOR_ID);
     await waitForStatus(serverId, "error");
 
-    expect((await serverService.getServer(serverId))!.containerStatus).toBe("docker did not answer");
+    expect((await serverService.getServer(serverId))!.containerStatus).toBe("Docker refused the stop signal");
     expect(mockStartContainer).not.toHaveBeenCalled();
   });
 

@@ -546,6 +546,52 @@ describe("starting, stopping and removing a container", () => {
       expect(proc.running).toBe(false);
     }));
 
+  it("rides out a look at the container that Docker fails once", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      const proc = processOf(container, { takesSignalAt: NOW + 3_000 });
+      const look = container.inspect.getMockImplementation()!;
+      let looks = 0;
+      container.inspect.mockImplementation(async () => {
+        looks += 1;
+        // The first look after the first signal.
+        if (looks === 2) throw Object.assign(new Error("connection reset"), { statusCode: 500 });
+        return look();
+      });
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(7_000);
+      await stopped;
+
+      expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM", "SIGTERM", "SIGTERM"]);
+      expect(proc.running).toBe(false);
+    }));
+
+  it("ends at its timeout, never later, when Docker keeps failing", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      processOf(container, { takesSignalAt: Infinity });
+      const look = container.inspect.getMockImplementation()!;
+      let looks = 0;
+      container.inspect.mockImplementation(async () => {
+        looks += 1;
+        if (looks > 1) throw Object.assign(new Error("connection reset"), { statusCode: 500 });
+        return look();
+      });
+      container.kill.mockRejectedValue(Object.assign(new Error("Cannot kill container"), { statusCode: 500 }));
+
+      let settled = false;
+      const stopped = host.containers.stop("c-1", 70);
+      const failed = expect(stopped).rejects.toThrow("did not stop");
+      void stopped.catch(() => {}).finally(() => (settled = true));
+      // The kill at 70 s, then its 10 s.
+      await vi.advanceTimersByTimeAsync(79_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await failed;
+      expect(container.kill).toHaveBeenLastCalledWith({ signal: "SIGKILL" });
+    }));
+
   it("gives up within a node order's time when even the kill does not end it", () =>
     withClock(async () => {
       const { host, container } = setup();
@@ -656,7 +702,7 @@ describe("starting, stopping and removing a container", () => {
       const proc = processOf(container, { takesSignalAt: NOW + 3_000 });
 
       const removed = host.containers.remove("c-1", { mode: "graceful", stopTimeoutSeconds: 70 });
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(7_000);
       await removed;
 
       expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM", "SIGTERM", "SIGTERM"]);
@@ -664,6 +710,96 @@ describe("starting, stopping and removing a container", () => {
       expect(container.kill.mock.invocationCallOrder.at(-1)!).toBeLessThan(
         orchestrator.destroy.mock.invocationCallOrder[0],
       );
+    }));
+
+  const dockerFailed = () => Object.assign(new Error("Cannot kill container: dockerd is busy"), { statusCode: 500 });
+
+  it("removes gracefully also when Docker fails a kill once: the server is not killed before its time", () =>
+    withClock(async () => {
+      const { host, container, orchestrator } = setup();
+      const proc = processOf(container, { takesSignalAt: NOW + 3_000 });
+      container.kill.mockImplementationOnce(async () => {
+        throw dockerFailed();
+      });
+
+      const removed = host.containers.remove("c-1", { mode: "graceful", stopTimeoutSeconds: 70 });
+      await vi.advanceTimersByTimeAsync(7_000);
+      await removed;
+
+      expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM", "SIGTERM"]);
+      expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { timeout: 70 });
+    }));
+
+  it("gives a graceful removal whose stop failed before any signal the whole timeout, and says why", () =>
+    withClock(async () => {
+      const { host, container, orchestrator } = setup();
+      container.inspect.mockRejectedValue(dockerFailed());
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      await host.containers.remove("c-1", { mode: "graceful", stopTimeoutSeconds: 70 });
+
+      expect(container.kill).not.toHaveBeenCalled();
+      expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { timeout: 70 });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("c-1"), expect.objectContaining({ statusCode: 500 }));
+      warn.mockRestore();
+    }));
+
+  it("gives a graceful removal whose stop failed midway the time that is left", () =>
+    withClock(async () => {
+      const { host, container, orchestrator } = setup();
+      processOf(container, { takesSignalAt: Infinity });
+      const kill = container.kill.getMockImplementation()!;
+      let kills = 0;
+      container.kill.mockImplementation(async (options: { signal: string }) => {
+        kills += 1;
+        // Refused while it runs (paused, say): not a stop that ran to its end.
+        if (kills === 2) throw Object.assign(new Error("Container is paused"), { statusCode: 409 });
+        return kill(options);
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      const removed = host.containers.remove("c-1", { mode: "graceful", stopTimeoutSeconds: 70 });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await removed;
+
+      expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { timeout: 68 });
+      warn.mockRestore();
+    }));
+
+  it("kills at once only after a stop that ran to its end with its kill", () =>
+    withClock(async () => {
+      const { host, container, orchestrator } = setup();
+      const proc = processOf(container, { takesSignalAt: Infinity, unkillable: true });
+
+      const removed = host.containers.remove("c-1", { mode: "graceful", stopTimeoutSeconds: 70 });
+      await vi.advanceTimersByTimeAsync(81_000);
+      await removed;
+
+      expect(proc.sent.at(-1)).toEqual({ signal: "SIGKILL", at: 70_000 });
+      // It had its time: the removal does not wait it again.
+      expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { timeout: 0 });
+    }));
+
+  it("replaces after a stop that failed early with Docker's own stop for the time left, and not after one that ran to its end", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      container.inspect.mockRejectedValueOnce(dockerFailed()).mockRejectedValueOnce(dockerFailed());
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      await host.containers.remove("c-1", { mode: "replace", stopTimeoutSeconds: 70 });
+
+      expect(container.stop).toHaveBeenCalledWith({ t: 70 });
+      expect(container.stop.mock.invocationCallOrder[0]).toBeLessThan(container.remove.mock.invocationCallOrder[0]);
+      expect(container.remove).toHaveBeenCalledWith({ force: true });
+      warn.mockRestore();
+
+      container.stop.mockClear();
+      processOf(container, { takesSignalAt: Infinity, unkillable: true });
+      const replaced = host.containers.remove("c-1", { mode: "replace", stopTimeoutSeconds: 70 });
+      await vi.advanceTimersByTimeAsync(81_000);
+      await replaced;
+      expect(container.stop).not.toHaveBeenCalled();
+      expect(container.remove).toHaveBeenCalledTimes(2);
     }));
 
   it("removes by force, keeping named volumes", async () => {
@@ -680,7 +816,7 @@ describe("starting, stopping and removing a container", () => {
       const proc = processOf(container, { takesSignalAt: NOW + 3_000 });
 
       const replaced = host.containers.remove("c-1", { mode: "replace", stopTimeoutSeconds: 70 });
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(7_000);
       await replaced;
       expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM", "SIGTERM", "SIGTERM"]);
       expect(container.remove).toHaveBeenCalledWith({ force: true });

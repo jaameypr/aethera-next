@@ -389,7 +389,11 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
 
   it("keeps running when Docker cannot stop it (Docker restarts it anyway)", async () => {
     const { id, containerId } = await makeServer();
-    mockStopSignal.mockRejectedValueOnce(new Error("docker did not answer"));
+    // Refused while it runs: a failure the stop does not ride out, as it
+    // does one Docker may get over.
+    mockStopSignal.mockRejectedValueOnce(
+      Object.assign(new Error("Docker refused the stop signal"), { statusCode: 409 }),
+    );
 
     await events.handleContainerEvent(cleanExit(containerId));
 

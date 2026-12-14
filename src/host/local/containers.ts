@@ -58,8 +58,16 @@ const DATA_MOUNT = "/data";
  * first. Docker takes a kill with the container's stop signal as a stop
  * that was asked for: unless-stopped leaves the container down.
  *
- * At most RESTART_WAIT_MS + RESTARTED_GRACE_MS + the timeout +
- * KILLED_WAIT_MS, within the timeout + 60 s a node's order allows.
+ * Docker failing a look or a signal once (a 500 while containerd is busy, a
+ * connection that breaks) is ridden out: the stop goes on to its timeout.
+ * Only "gone", "not running" and a refusal of the signal while it runs (a
+ * paused container) end it early. A stop that ran to its end,
+ * the kill included, says so (StopGaveUp): a removal after it does not wait
+ * again. One that failed before then leaves the removal the time left.
+ *
+ * At most RESTART_WAIT_MS + RESTARTED_GRACE_MS + the timeout + Docker's own
+ * wait inside the kill (up to 12 s) + KILLED_WAIT_MS, within the timeout +
+ * 60 s a node's order allows.
  */
 const RESTART_WAIT_MS = 15_000;
 const RESTART_POLL_MS = 100;
@@ -110,18 +118,24 @@ async function untilRestarted(client: DockerClient, containerId: string): Promis
   return seen;
 }
 
-/** Whether the container still runs. One that is gone does not. */
+/**
+ * Whether the container still runs. One that is gone does not; one Docker
+ * could not look at is taken to run (the stop goes on to its timeout).
+ */
 async function stillRuns(client: DockerClient, containerId: string): Promise<boolean> {
   try {
     const seen = (await client.getContainer(containerId).inspect()) as StopView | undefined;
     return seen?.State?.Running === true;
   } catch (err) {
-    if (isContainerNotFound(err)) return false;
-    throw err;
+    return !isContainerNotFound(err);
   }
 }
 
-/** Sends the container `signal`: false when it does not run (any more) to take it. */
+/**
+ * Sends the container `signal`: false when it does not run (any more) to
+ * take it. A signal Docker failed to send for another reason counts as sent:
+ * the next one goes out as planned.
+ */
 async function send(client: DockerClient, containerId: string, signal: string): Promise<boolean> {
   try {
     await client.getContainer(containerId).kill({ signal });
@@ -131,16 +145,48 @@ async function send(client: DockerClient, containerId: string, signal: string): 
     if (status === 404) return false;
     // "Not running", or a refusal for another reason (a paused container):
     // only the first ends the stop.
-    if (status === 409 && !(await stillRuns(client, containerId))) return false;
-    throw err;
+    if (status === 409) {
+      if (!(await stillRuns(client, containerId))) return false;
+      throw err;
+    }
+    return true;
   }
+}
+
+/** A stop that ran to its end, its kill included, and the container still runs. */
+class StopGaveUp extends Error {
+  constructor(containerId: string) {
+    super(`The container ${containerId} did not stop, not even when killed`);
+    this.name = "StopGaveUp";
+  }
+}
+
+/** A stop's deadline (its first signal + the timeout), once it has one. */
+interface StopRun {
+  deadline: number | null;
+}
+
+/** The seconds a stop that failed early leaves for the removal's own stop. */
+function timeLeft(run: StopRun, timeoutSeconds: number): number {
+  if (run.deadline === null) return timeoutSeconds;
+  return Math.max(0, Math.ceil((run.deadline - Date.now()) / 1000));
+}
+
+/** Whether a stop failed only because there was nothing to stop. */
+function nothingToStop(err: unknown): boolean {
+  return isContainerNotFound(err) || (err as { code?: string } | null)?.code === "CONTAINER_ALREADY_STOPPED";
 }
 
 /**
  * Stops a container (see above). Says, as Docker's own stop did, that it is
  * gone (ContainerNotFoundError) or not running (ContainerAlreadyStoppedError).
  */
-async function stopGently(client: DockerClient, containerId: string, timeoutSeconds: number): Promise<void> {
+async function stopGently(
+  client: DockerClient,
+  containerId: string,
+  timeoutSeconds: number,
+  run: StopRun = { deadline: null },
+): Promise<void> {
   let seen = await untilRestarted(client, containerId);
   if (!seen) {
     try {
@@ -154,6 +200,7 @@ async function stopGently(client: DockerClient, containerId: string, timeoutSeco
 
   const signal = seen.Config?.StopSignal || "SIGTERM";
   const deadline = Date.now() + Math.max(0, timeoutSeconds) * 1000;
+  run.deadline = deadline;
   for (;;) {
     if (!(await send(client, containerId, signal))) return;
     const next = Math.min(Date.now() + RESEND_MS, deadline);
@@ -169,7 +216,7 @@ async function stopGently(client: DockerClient, containerId: string, timeoutSeco
   if (!(await send(client, containerId, "SIGKILL"))) return;
   const end = Date.now() + KILLED_WAIT_MS;
   while (await stillRuns(client, containerId)) {
-    if (Date.now() >= end) throw new Error(`The container ${containerId} did not stop, not even when killed`);
+    if (Date.now() >= end) throw new StopGaveUp(containerId);
     await sleep(STOP_POLL_MS);
   }
 }
@@ -450,14 +497,22 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
     async remove(containerId, how) {
       if (how.mode === "graceful") {
         // The server saves first: the stop reaches it (or it has stopped
-        // already, or is gone, which the removal then says). Once a stop
-        // did not end it, it had its time: the removal's own stop only kills.
-        const stopped = await stopGently(await docker(), containerId, how.stopTimeoutSeconds).then(
-          () => true,
-          () => false,
-        );
+        // already, or is gone, which the removal then says). A stop that ran
+        // to its end, its kill included, had its time: the removal's own stop
+        // only kills. One that failed before then leaves it the time left.
+        const run: StopRun = { deadline: null };
+        let timeout = how.stopTimeoutSeconds;
+        try {
+          await stopGently(await docker(), containerId, how.stopTimeoutSeconds, run);
+        } catch (err) {
+          if (err instanceof StopGaveUp) timeout = 0;
+          else if (!nothingToStop(err)) {
+            timeout = timeLeft(run, how.stopTimeoutSeconds);
+            console.warn(`[containers] The stop before removing ${containerId} failed; Docker's own stop goes on:`, err);
+          }
+        }
         const orch = await orchestrator();
-        await orch.destroy(containerId, { timeout: stopped ? how.stopTimeoutSeconds : 0 });
+        await orch.destroy(containerId, { timeout });
         await refreshRoutes();
         return;
       }
@@ -469,8 +524,21 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
       }
 
       const client = await docker();
-      // Normally already stopped; if not, the stop reaches the server, which saves first.
-      await stopGently(client, containerId, how.stopTimeoutSeconds).catch(() => {});
+      // Normally already stopped; if not, the stop reaches the server, which
+      // saves first. One that failed early: Docker's own stop for the time
+      // left, before the removal kills.
+      const run: StopRun = { deadline: null };
+      try {
+        await stopGently(client, containerId, how.stopTimeoutSeconds, run);
+      } catch (err) {
+        if (!(err instanceof StopGaveUp) && !nothingToStop(err)) {
+          console.warn(`[containers] The stop before replacing ${containerId} failed; Docker's own stop goes on:`, err);
+          await client
+            .getContainer(containerId)
+            .stop({ t: timeLeft(run, how.stopTimeoutSeconds) })
+            .catch(() => {});
+        }
+      }
       await client.getContainer(containerId).remove({ force: true });
       await refreshRoutes();
     },
