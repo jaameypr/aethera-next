@@ -15,8 +15,9 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 // that Docker runs (the server folders it makes are mounted into the
 // containers), as root: a privileged Node container with docker.io (see
 // single-vm.docker.test.ts), or a Node container beside a docker:dind one
-// that share the data folder's volume at the same path, with DOCKER_HOST
-// naming the Docker and NODES_TEST_LOCAL_DOCKER_ADDRESS its address:
+// that share the data folder's volume at the same path and the daemon's
+// socket at /var/run/docker.sock (the panel's Docker client takes no
+// DOCKER_HOST), with NODES_TEST_LOCAL_DOCKER_ADDRESS the dind's address:
 //
 //   AETHERA_DATA_ROOT=/srv/aethera NODES_TEST_LOCAL_ITZG=1 npx vitest run src/__tests__/host/hardening-local.docker.test.ts
 //
