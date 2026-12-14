@@ -1100,6 +1100,47 @@ describe("a container that holds env keys the panel now drops", () => {
     }
   });
 
+  it("leaves no value of a container's env in the panel's memory, only what the notice needs", async () => {
+    const serverId = await runningWith(["EULA=TRUE", "CF_API_KEY=cf-key-only-in-the-container", "LD_PRELOAD=/data/x.so"]);
+
+    expect(await envOutdated(serverId)).toBe(true);
+
+    // Anything the panel keeps across requests (on globalThis), searched whole.
+    const holds = (value: unknown, text: string, seen: Set<unknown>): boolean => {
+      if (typeof value === "string") return value.includes(text);
+      if (!value || typeof value !== "object" || seen.has(value)) return false;
+      seen.add(value);
+      const parts = value instanceof Map ? [...value].flat() : value instanceof Set ? [...value] : Object.values(value);
+      return parts.some((part) => holds(part, text, seen));
+    };
+    const kept = (text: string) =>
+      Object.getOwnPropertyNames(globalThis)
+        .filter((name) => /aethera/i.test(name))
+        .some((name) => holds((globalThis as Record<string, unknown>)[name], text, new Set()));
+    expect(kept("cf-key-only-in-the-container")).toBe(false);
+    expect(kept("/data/x.so")).toBe(false);
+    // Asked again, it is still known.
+    expect(await envOutdated(serverId)).toBe(true);
+  });
+
+  it("remembers at most 1000 containers, those it could not read too", async () => {
+    const server = await createTestServer();
+    const hosts = await import("@/lib/hosts");
+    const { containerHoldsDroppedEnv } = await import("@/lib/docker/kept-container");
+    const asked = vi
+      .spyOn(hosts.getLocalHost().containers, "givenEnv")
+      .mockRejectedValue(Object.assign(new Error("This runner does not take the order"), { code: "UNKNOWN_ORDER" }));
+    try {
+      for (let i = 0; i < 1100; i++) {
+        expect(await containerHoldsDroppedEnv(server, `container-unread-${i}`)).toBe(false);
+      }
+      expect(asked).toHaveBeenCalledTimes(1100);
+      expect(globalThis.aetheraGivenEnv!.size).toBeLessThanOrEqual(1000);
+    } finally {
+      asked.mockRestore();
+    }
+  });
+
   it("is not reported for a server without a container", async () => {
     const server = await createTestServer();
     const serverId = String(server._id);

@@ -22,12 +22,16 @@ import { fingerprintDataDir, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts"
  * (autonomy). So it is kept only while it is current.
  */
 
-/** Containers whose env was read, by host and id: a container's env never changes. */
+/**
+ * Containers looked at, by host and id: whether each holds an env key the
+ * panel now drops. A container's env never changes. Only that is kept, never
+ * the env itself: it holds the server's secrets (CF_API_KEY and the like).
+ */
 const ENV_KEPT = 1000;
 /** How long a failure to read one counts, before it is asked again. */
 const ENV_FAILED_MS = 60_000;
 
-type Read = { env: string[] } | { failedAt: number };
+type Read = { dropsKeys: boolean } | { failedAt: number };
 
 declare global {
   var aetheraGivenEnv: Map<string, Read> | undefined;
@@ -35,37 +39,17 @@ declare global {
 
 const read = () => (globalThis.aetheraGivenEnv ??= new Map());
 
+/** Notes what was read of a container, the newest last; the oldest go past ENV_KEPT, failures too. */
+function remember(key: string, value: Read): void {
+  const known = read();
+  known.delete(key);
+  known.set(key, value);
+  while (known.size > ENV_KEPT) known.delete(known.keys().next().value!);
+}
+
 /** For tests, whose containers' ids come again: forgets every env read. */
 export function forgetGivenEnv(): void {
   read().clear();
-}
-
-/**
- * The env the server's container was given beyond its image's own (see
- * HostContainers.givenEnv). Null when it is gone; undefined when that cannot
- * be told: a runner from before the order, or a host that did not answer.
- */
-async function givenEnvOf(server: IServer, containerId: string): Promise<string[] | null | undefined> {
-  const key = `${server.host ?? LOCAL_HOST_ID}:${containerId}`;
-  const known = read().get(key);
-  if (known && "env" in known) return known.env;
-  if (known && Date.now() - known.failedAt < ENV_FAILED_MS) return undefined;
-
-  let env: string[] | null;
-  try {
-    env = await hostFor(server).containers.givenEnv(containerId);
-  } catch {
-    read().set(key, { failedAt: Date.now() });
-    return undefined;
-  }
-  if (env === null) {
-    read().delete(key);
-    return null;
-  }
-  read().delete(key);
-  read().set(key, { env });
-  while (read().size > ENV_KEPT) read().delete(read().keys().next().value!);
-  return env;
 }
 
 /** The keys of a container's env ("NAME=value" each) the panel now drops (see droppedEnvKeys). */
@@ -80,12 +64,31 @@ export function droppedKeysIn(env: readonly string[]): string[] {
 
 /**
  * Whether the server's container holds an env key the panel now drops: read
- * from the container, never from the record, which may have been saved anew
- * since. False when that cannot be told (see givenEnvOf).
+ * from the container (see HostContainers.givenEnv), never from the record,
+ * which may have been saved anew since. False when it is gone, or when that
+ * cannot be told: a runner from before the order, or a host that did not
+ * answer.
  */
 export async function containerHoldsDroppedEnv(server: IServer, containerId: string): Promise<boolean> {
-  const env = await givenEnvOf(server, containerId);
-  return !!env && droppedKeysIn(env).length > 0;
+  const key = `${server.host ?? LOCAL_HOST_ID}:${containerId}`;
+  const known = read().get(key);
+  if (known && "dropsKeys" in known) return known.dropsKeys;
+  if (known && Date.now() - known.failedAt < ENV_FAILED_MS) return false;
+
+  let env: string[] | null;
+  try {
+    env = await hostFor(server).containers.givenEnv(containerId);
+  } catch {
+    remember(key, { failedAt: Date.now() });
+    return false;
+  }
+  if (env === null) {
+    read().delete(key);
+    return false;
+  }
+  const dropsKeys = droppedKeysIn(env).length > 0;
+  remember(key, { dropsKeys });
+  return dropsKeys;
 }
 
 /**
