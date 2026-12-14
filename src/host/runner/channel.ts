@@ -371,7 +371,7 @@ export async function runChannel(options: {
     }
     notePanelProtocol(s.protocol);
     if (onSession) {
-      const said = onSession().catch((err: unknown) => log(`Saying the update is done failed: ${message(err)}`));
+      const said = onSession().catch((err: unknown) => log(`The after-session step failed: ${message(err)}`));
       afterSessions = afterSessions.then(() => said);
     }
     // Counted from when the runner asked, so it never outlasts the panel's.

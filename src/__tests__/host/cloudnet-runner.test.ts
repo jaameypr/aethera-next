@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { b64url } from "@/host/protocol/codec";
 import { generateKeyPair, signBytes } from "@/host/protocol/keys";
 import {
@@ -522,6 +522,46 @@ describe("the CloudNet runner's program", () => {
     expect(await readFile(path.join(dir, SESSION_OK_FILE), "utf-8")).toBe(RUNNER_VERSION);
     if (linux) expect((await stat(path.join(dir, SESSION_OK_FILE))).mode & 0o777).toBe(0o644);
   });
+
+  it("says neutrally when it could not write session-ok after a session, and keeps running", async () => {
+    await saveState(dir, STATE);
+    await storeKey(dir, generateKeyPair().privateKeyPem);
+    const configPath = path.join(dir, "cloudnet.json");
+    await writeFile(configPath, JSON.stringify(CONFIG_FILE), { mode: 0o644 });
+    // A folder where session-ok goes: it cannot be written.
+    await mkdir(path.join(dir, SESSION_OK_FILE));
+    const stop = new AbortController();
+    const logs: string[] = [];
+    const panelFetch: typeof fetch = async (input, init) => {
+      const route = new URL(String(input)).pathname;
+      const body = JSON.parse(String(init?.body ?? "{}")) as { nonce?: string };
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
+      if (route === RUNNER_ROUTES.challenge) {
+        const challenge = b64url(randomBytes(48));
+        return json({
+          challenge,
+          generation: 1,
+          signature: signBytes(panel.privateKeyPem, statement("challenge", NODE, body.nonce!, challenge, 1)),
+        });
+      }
+      if (route === RUNNER_ROUTES.session) return json({ token: "t".repeat(43), expiresInMs: 60_000, protocol: PROTOCOL });
+      // Long enough for the write to fail first (Windows tries a rename again for 2 s).
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      stop.abort();
+      throw new TypeError("fetch failed");
+    };
+    await runCloudnet({
+      stateDir: dir,
+      configPath,
+      fetch: panelFetch,
+      signal: stop.signal,
+      timing: { backoffMinMs: 10, backoffMaxMs: 20, stopWaitMs: 100 },
+      log: (line) => logs.push(line),
+    });
+    const said = logs.filter((line) => /after-session|update is done/.test(line));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/^The after-session step failed: /);
+  }, 15_000);
 
   it("writes no session-ok when the panel took no session", async () => {
     await saveState(dir, STATE);
