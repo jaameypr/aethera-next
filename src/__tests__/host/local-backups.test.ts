@@ -439,12 +439,16 @@ describe("an archive that is uploaded", () => {
     const staging = host.backups.stageStream(stream, { owner: OWNER, id, size: 1000 });
     // What it said, less what has arrived.
     await vi.waitFor(async () => expect((await promisedOn(imports)) - before).toBe(996));
-    // Another folder of the same disk counts it too; the download itself does not.
+    // Another folder of the same disk counts it too; the download's own claim, in a file every process reads, does not.
     expect((await promisedOn(dataDir)) - before).toBe(996);
-    expect(await promisedOn(imports, path.join(imports, `download-${OWNER}-${id}`))).toBe(before);
+    const claims = path.join(dataDir, ".room-claims");
+    const [claim] = await readdir(claims);
+    expect(claim).toMatch(/^claim-[a-f0-9-]{36}\.json$/);
+    expect(await promisedOn(imports, path.join(claims, claim))).toBe(before);
     more();
     await staging;
     expect(await promisedOn(imports)).toBe(before);
+    expect(await readdir(claims)).toEqual([]);
     await host.backups.removeStaged(`imports/download-${OWNER}-${id}`);
   });
 

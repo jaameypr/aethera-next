@@ -2,11 +2,13 @@ import path from "node:path";
 import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import yauzl from "yauzl";
 import { HostError } from "../errors";
-import { assertPlainName, IMPORT_FOLDER } from "../paths";
+import { assertPlainName, IMPORT_FOLDER, PACK_UPLOAD_FOLDER } from "../paths";
 import type { PanelStore } from "../types";
 import type { LocalHostDeps } from "./deps";
 import { nodeStreamToWeb } from "./files";
 import { assertUploadOwner, sweepOld } from "./staging";
+import { claimRoom } from "./disk-room";
+import { claimsFolder, roomClaims } from "./room-claims";
 import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
 
 /**
@@ -21,7 +23,6 @@ import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
  */
 
 const UPLOAD_ID = /^[a-f0-9-]{36}$/;
-const PACK_FOLDER = ".mrpack-uploads";
 const PACK_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|pack-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.mrpack)$/i;
 /** A kept file of a user's: "pack-<owner>-<id>.mrpack". */
 const KEPT_FILE = /^pack-[a-z0-9]{1,64}-[a-f0-9-]{36}\.mrpack$/;
@@ -101,7 +102,7 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
   }
 
   function packDir(): string {
-    return path.join(path.resolve(deps.storage.getDataDir()), PACK_FOLDER);
+    return path.join(path.resolve(deps.storage.getDataDir()), PACK_UPLOAD_FOLDER);
   }
 
   function packId(uploadId: string): string {
@@ -122,6 +123,10 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
   function keptFile(uploadId: string, owner: string): string {
     return path.join(packDir(), `pack-${assertUploadOwner(owner)}-${packId(uploadId)}.mrpack`);
   }
+
+  // The uploads count what a restore, a converted world or a download
+  // promised on their disk (room-claims), in this process or the worker's.
+  claimRoom(roomClaims(() => claimsFolder(deps.storage.getDataDir())));
 
   return {
     uploads: {
@@ -183,9 +188,13 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
           if (isMissing(err)) return [];
           throw err;
         }
-        return names
-          .filter((name) => name.startsWith(prefix) && KEPT_FILE.test(name))
-          .map((name) => name.slice(prefix.length, -".mrpack".length));
+        const kept: Array<{ id: string; at: number }> = [];
+        for (const name of names) {
+          if (!name.startsWith(prefix) || !KEPT_FILE.test(name)) continue;
+          const seen = await stat(path.join(packDir(), name)).catch(() => null);
+          if (seen) kept.push({ id: name.slice(prefix.length, -".mrpack".length), at: seen.mtimeMs });
+        }
+        return kept.sort((a, b) => a.at - b.at).map((pack) => pack.id);
       },
 
       async open(uploadId, owner) {

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { stat, statfs } from "node:fs/promises";
 import { HostError } from "../errors";
-import { receiveMargin } from "../limits";
+import { receiveMargin, uploadMaxBytes } from "../limits";
 
 /**
  * Whether a disk has room for what is to be written to it, with a margin
@@ -10,10 +10,13 @@ import { receiveMargin } from "../limits";
  *
  * What is promised to a disk and not written yet counts as taken: an upload
  * in pieces that is open has the rest of its declared size to come, a
- * download its rest. Whatever promises room says so here (claimRoom), and
- * every check of this process subtracts what the others promised on the same
- * disk. A check and the promise it lets in are one step (inRoomTurn): two
- * uploads at once cannot both be let in on the same free space.
+ * download its rest, a restore what it unpacks. Whatever promises room says
+ * so here (claimRoom): the uploads by their records (local/upload-rests), the
+ * rest by claim files (local/room-claims). Both are files on the disk, so the
+ * panel's process and the backup worker's see the same promises. Every check
+ * subtracts what the others promised on the same disk. A check and the
+ * promise it lets in are one step (inRoomTurn) in a process; across
+ * processes each promises first and checks after (see room-claims).
  */
 
 const MIB = 1024 * 1024;
@@ -27,14 +30,60 @@ export async function diskFree(dir: string): Promise<number> {
 /** What a refusal for want of room is named for the page that says it in the user's language. */
 export const NO_DISK_ROOM = "NO_DISK_ROOM";
 
+/** A refusal because the room promised on a disk could not be read: no room is let in unknown. */
+export const ROOM_UNKNOWN = "ROOM_UNKNOWN";
+
+/** A refusal because a user's uploads under way promise more than one upload may hold. */
+export const UPLOADS_PROMISED = "UPLOADS_PROMISED";
+
 /**
- * Bytes promised to the folder `dir()` and not written yet, each by a key of
- * its own (the path of the file they go to): two sources for one folder name
- * the same promise by the same key, and it is counted once.
+ * Which disk a folder is on: its device, and what statfs says of its file
+ * system. Two folders are on the same disk when their devices are the same,
+ * or when type, block size and blocks are (a btrfs subvolume, a bind mount
+ * of the disk: devices of their own, free space of one).
+ */
+export interface DiskKey {
+  dev: number;
+  type: number;
+  bsize: number;
+  blocks: number;
+}
+
+/** The disk `dir` is on; null if it is not there. */
+export async function diskKeyOf(dir: string): Promise<DiskKey | null> {
+  try {
+    const [seen, fs] = await Promise.all([stat(dir), statfs(dir)]);
+    return { dev: Number(seen.dev), type: Number(fs.type), bsize: Number(fs.bsize), blocks: Number(fs.blocks) };
+  } catch {
+    return null;
+  }
+}
+
+export function sameDisk(a: DiskKey, b: DiskKey): boolean {
+  if (a.dev === b.dev) return true;
+  return a.blocks > 0 && a.type === b.type && a.bsize === b.bsize && a.blocks === b.blocks;
+}
+
+/**
+ * Bytes promised and not written yet, by the user they are promised for
+ * where there is one, on the disk `disk` (the disk of the source's folder
+ * when not said).
+ */
+export interface Promised {
+  bytes: number;
+  owner?: string;
+  disk?: DiskKey;
+}
+
+/**
+ * Promises of room kept in the folder `dir()`, each by a key of its own (the
+ * path of the file they go to, or of the claim): two sources for one folder
+ * are read once, and a promise named by two sources is counted once. A
+ * source that cannot be read fails the check (ROOM_UNKNOWN).
  */
 export interface RoomClaims {
   dir(): string;
-  claims(): Promise<Map<string, number>> | Map<string, number>;
+  claims(): Promise<Map<string, Promised>> | Map<string, Promised>;
 }
 
 /** Calls with the same key run one after the other; the entry is gone when none is left. */
@@ -81,22 +130,16 @@ export function openRoomTurns(): number {
   return turns.size;
 }
 
-/** The device a directory is on; null if it is not there. */
-async function deviceOf(dir: string): Promise<number | null> {
-  return stat(dir).then(
-    (s) => s.dev,
-    () => null,
-  );
+interface Counted {
+  bytes: number;
+  owner?: string;
+  disk: DiskKey | null;
 }
 
-/**
- * The bytes promised on the disk `dir` is on, by every source of this
- * process, but for the promise `except`.
- */
-export async function promisedOn(dir: string, except?: string): Promise<number> {
-  const device = await deviceOf(dir);
-  if (device === null) return 0;
-  const promised = new Map<string, number>();
+/** Every promise of every source of this process, each once, with the disk it is on. */
+async function allPromises(): Promise<Map<string, Counted>> {
+  // One source per folder: copies of a module, and stores made again, name the same folder.
+  const byFolder = new Map<string, RoomClaims>();
   for (const source of [...sources]) {
     let folder: string;
     try {
@@ -104,18 +147,78 @@ export async function promisedOn(dir: string, except?: string): Promise<number> 
     } catch {
       continue;
     }
-    if ((await deviceOf(folder)) !== device) continue;
-    const claims = await Promise.resolve()
-      .then(() => source.claims())
-      .catch(() => new Map<string, number>());
-    for (const [key, bytes] of claims) {
-      if (Number.isSafeInteger(bytes) && bytes > 0) promised.set(key, bytes);
+    if (!byFolder.has(folder)) byFolder.set(folder, source);
+  }
+  const all = new Map<string, Counted>();
+  for (const [folder, source] of byFolder) {
+    let claims: Map<string, Promised>;
+    try {
+      claims = await source.claims();
+    } catch (err) {
+      console.warn(`[disk] The room promised in ${folder} could not be read:`, err);
+      throw new HostError("REFUSED", "The room promised on the disk could not be read; try again later", {
+        reason: ROOM_UNKNOWN,
+      });
+    }
+    let folderDisk: DiskKey | null | undefined;
+    for (const [key, promised] of claims) {
+      if (!Number.isSafeInteger(promised.bytes) || promised.bytes <= 0) continue;
+      let disk = promised.disk ?? null;
+      if (!disk) disk = folderDisk === undefined ? (folderDisk = await diskKeyOf(folder)) : folderDisk;
+      all.set(key, { bytes: promised.bytes, owner: promised.owner, disk });
     }
   }
-  if (except !== undefined) promised.delete(except);
+  return all;
+}
+
+/**
+ * The bytes promised on the disk `dir` is on, by every source of this
+ * process, but for the promise `except`.
+ */
+export async function promisedOn(dir: string, except?: string): Promise<number> {
+  const disk = await diskKeyOf(dir);
+  if (disk === null) return 0;
   let sum = 0;
-  for (const bytes of promised.values()) sum += bytes;
+  for (const [key, promised] of await allPromises()) {
+    if (key === except || !promised.disk || !sameDisk(promised.disk, disk)) continue;
+    sum += promised.bytes;
+  }
   return sum;
+}
+
+/** The bytes promised for `owner`, on any disk, but for the promise `except`. */
+export async function promisedBy(owner: string, except?: string): Promise<number> {
+  let sum = 0;
+  for (const [key, promised] of await allPromises()) {
+    if (key !== except && promised.owner === owner) sum += promised.bytes;
+  }
+  return sum;
+}
+
+/**
+ * Refuses `rest` more bytes promised for `owner` when what is promised for
+ * them already (but for `except`, the promise `rest` is) would take them
+ * past `cap`, the most one upload may hold: a user cannot promise the disk
+ * away from everyone else with uploads they never send.
+ */
+export async function assertOwnerPromise(
+  owner: string,
+  rest: number,
+  except?: string,
+  cap: number = uploadMaxBytes(),
+): Promise<void> {
+  const promised = await promisedBy(owner, except);
+  if (promised + rest > cap) {
+    console.warn(
+      `[disk] The uploads of ${owner} under way promise ${Math.ceil(promised / MIB)} MiB; ` +
+        `${Math.ceil(rest / MIB)} MiB more would pass ${Math.floor(cap / MIB)} MiB`,
+    );
+    throw new HostError(
+      "REFUSED",
+      "Your uploads under way already add up to as much as one upload may hold; wait until one has finished",
+      { reason: UPLOADS_PROMISED, limit: cap },
+    );
+  }
 }
 
 /**
@@ -140,7 +243,7 @@ export async function assertRoomFor(
     const text = `Not enough free space ${what}`;
     console.warn(
       `[disk] ${text}: ${Math.ceil(needed / MIB)} MiB needed (with room to spare), ${Math.floor(free / MIB)} MiB free` +
-        (promised > 0 ? `, ${Math.ceil(promised / MIB)} MiB of it promised to uploads under way` : ""),
+        (promised > 0 ? `, ${Math.ceil(promised / MIB)} MiB of it promised to uploads and jobs under way` : ""),
     );
     throw new HostError("REFUSED", text, { reason: NO_DISK_ROOM });
   }

@@ -8,6 +8,7 @@ import { createGzip, createGunzip } from "node:zlib";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
+import { decode as decodeTarHeader, decodePax } from "tar-stream/headers";
 import yauzl from "yauzl";
 import {
   ensureFolderInside,
@@ -228,6 +229,107 @@ export async function packArchive(
 // Reading an archive
 // ---------------------------------------------------------------------------
 
+/**
+ * The most a long header of a tar may hold (a PAX header, a GNU long name):
+ * tar-stream holds one whole before it reads on. A name takes a few KiB.
+ */
+export const TAR_LONG_HEADER_MAX_BYTES = 1024 * 1024;
+
+const LONG_HEADERS = new Set(["gnu-long-path", "gnu-long-link-path", "pax-global-header", "pax-header"]);
+
+/** The padding after `size` bytes of a tar, up to its next 512-byte block. */
+const padding = (size: number) => (size % 512 === 0 ? 0 : 512 - (size % 512));
+
+/**
+ * A stream in front of tar-stream's extract that reads the headers of the
+ * tar as it does (its own header reader, the same PAX sizes) and fails the
+ * walk at a long header of more than `max` bytes, before tar-stream would
+ * hold it whole. Where tar-stream will fail itself (a header it cannot
+ * read), the rest passes unlooked-at.
+ */
+function longHeaderCap(max = TAR_LONG_HEADER_MAX_BYTES): Transform {
+  let header = Buffer.alloc(0);
+  /** Bytes of an entry's data, and padding, to pass by. */
+  let skip = 0;
+  /** A long header being read: its type, what is left of it, and what has come. */
+  let long: { type: string; left: number; size: number; parts: Buffer[] } | null = null;
+  let pax: Record<string, string> | null = null;
+  let paxGlobal: Record<string, string> | null = null;
+  let blind = false;
+
+  const unreadable = (what: string) => new Error(`The archive cannot be read: ${what}`);
+
+  function endLong(): void {
+    const done = long!;
+    long = null;
+    skip = padding(done.size);
+    const body = Buffer.concat(done.parts);
+    try {
+      if (done.type === "pax-global-header") paxGlobal = decodePax(body);
+      else if (done.type === "pax-header") pax = paxGlobal === null ? decodePax(body) : { ...paxGlobal, ...decodePax(body) };
+    } catch {
+      blind = true;
+    }
+  }
+
+  /** Reads one header block; an error is the walk's end. */
+  function onHeader(block: Buffer): Error | null {
+    let decoded;
+    try {
+      decoded = decodeTarHeader(block, "utf-8", false);
+    } catch {
+      blind = true;
+      return null;
+    }
+    if (decoded === null) return null;
+    if (LONG_HEADERS.has(decoded.type)) {
+      if (!Number.isSafeInteger(decoded.size) || decoded.size < 0) return unreadable("a header of no readable size");
+      if (decoded.size > max) return unreadable(`a header of more than ${max} bytes`);
+      long = { type: decoded.type, left: decoded.size, size: decoded.size, parts: [] };
+      if (decoded.size === 0) endLong();
+      return null;
+    }
+    let size = decoded.size;
+    if (pax) {
+      if (pax.size) size = parseInt(pax.size, 10);
+      pax = null;
+    }
+    if (!Number.isSafeInteger(size) || size < 0) return unreadable("an entry of no readable size");
+    skip = size === 0 || decoded.type === "directory" ? 0 : size + padding(size);
+    return null;
+  }
+
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      let at = 0;
+      while (at < chunk.length && !blind) {
+        if (skip > 0) {
+          const n = Math.min(skip, chunk.length - at);
+          skip -= n;
+          at += n;
+        } else if (long) {
+          const n = Math.min(long.left, chunk.length - at);
+          long.parts.push(Buffer.from(chunk.subarray(at, at + n)));
+          long.left -= n;
+          at += n;
+          if (long.left === 0) endLong();
+        } else {
+          const n = Math.min(512 - header.length, chunk.length - at);
+          header = Buffer.concat([header, chunk.subarray(at, at + n)]);
+          at += n;
+          if (header.length === 512) {
+            const block = header;
+            header = Buffer.alloc(0);
+            const err = onHeader(block);
+            if (err) return done(err);
+          }
+        }
+      }
+      done(null, chunk);
+    },
+  });
+}
+
 /** Reads through a .tar.gz and hands every entry to `onEntry`, which decides what becomes of it. */
 export function walkArchive(
   archivePath: string,
@@ -243,6 +345,8 @@ export function walkArchive(
     const extract = tar.extract();
     const source = createReadStream(archivePath);
     const gunzip = createGunzip();
+    // No long header is held whole past TAR_LONG_HEADER_MAX_BYTES.
+    const headers = longHeaderCap();
     countBytes(source, progress);
 
     // Whatever fails first ends the walk, and every stream with it: the
@@ -253,11 +357,17 @@ export function walkArchive(
       settled = true;
       source.destroy();
       gunzip.destroy();
+      headers.destroy();
       extract.destroy();
       settleWithError(err);
     };
 
-    extract.on("entry", (header, stream, next) => onEntry(header, stream, next, reject));
+    extract.on("entry", (header, stream, next) => {
+      // An entry ended by the walk's failure fails with it: that failure is
+      // the walk's (extract's "error"), not one of a stream no one reads yet.
+      stream.on("error", () => {});
+      onEntry(header, stream, next, reject);
+    });
     extract.on("finish", () => {
       settled = true;
       resolve();
@@ -265,7 +375,8 @@ export function walkArchive(
     extract.on("error", reject);
     source.on("error", reject);
     gunzip.on("error", reject);
-    source.pipe(gunzip).pipe(extract);
+    headers.on("error", reject);
+    source.pipe(gunzip).pipe(headers).pipe(extract);
   });
 }
 
@@ -348,65 +459,154 @@ function restoredEntry(
   return { segments: segmentsInside(serverDir, destPath), isFolder };
 }
 
-/** A block of a file system: what a file takes on its disk is counted in whole ones. */
+/** The least a block of a file system is counted as: what a file takes on its disk is counted in whole ones. */
 const BLOCK_BYTES = 4096;
 
-const inBlocks = (bytes: number) => Math.ceil(bytes / BLOCK_BYTES) * BLOCK_BYTES;
+/** What a restore makes on a disk: bytes, and files and folders, each an inode. */
+export interface RestoreGrowth {
+  bytes: number;
+  inodes: number;
+}
+
+/**
+ * The disk a restore unpacks to, as restoreGrowth counts it: its block (at
+ * least BLOCK_BYTES), and whether what a file there takes is freed when it is
+ * written over. On a copy-on-write file system (btrfs, XFS, ZFS) it may not
+ * be (a reflinked copy, compression): `gross` counts every file whole.
+ */
+export interface RestoreDisk {
+  block: number;
+  gross: boolean;
+}
+
+/** How much of an archive a restore takes: entries it unpacks, folders deep, and the names of the folders it makes. */
+export interface RestoreLimits {
+  entries: number;
+  depth: number;
+  folderNameBytes: number;
+}
+
+export const RESTORE_LIMITS: RestoreLimits = {
+  entries: 200_000,
+  depth: 64,
+  folderNameBytes: 64 * 1024 * 1024,
+};
 
 /**
  * What unpackArchive adds to the disk when it unpacks the .tar.gz
  * `archivePath` into `serverDir` (all of it, or the entries of
  * `components`), read from the archive itself, not from anything said about
- * it: each file it writes in whole blocks (one at least where there is no
- * file of that name), less what a plain file of that name takes there now (it
- * is written over), and a block for each folder that is not there. Nothing is
- * read through a link in the server's folder: what is behind one counts as
- * nothing there. `fits` is asked after each entry with the total so far; once
- * it says no, the archive is not read further and `refused()` is thrown.
+ * it:
+ *
+ * - each file it writes, in whole blocks, from its header, before a byte of
+ *   it is read; one block at least, and an inode, where there is no file of
+ *   that name; less what a plain file of that name takes there now, as it is
+ *   written over (not on a disk that counts `gross`);
+ * - a block and an inode for each folder that is not there, the folders an
+ *   entry's path makes on its way (implied) as well as those the archive
+ *   names.
+ *
+ * Nothing is read through a link in the server's folder: what is behind one
+ * counts as nothing there. More entries than `limits.entries`, a path deeper
+ * than `limits.depth` folders, or more folder names than they may hold, are
+ * refused: what is counted stays bounded. `fits` is asked with the total after
+ * each entry's header, before its bytes are read; once it says no, the
+ * archive is not read further and `refused()` is thrown.
  */
 export async function restoreGrowth(
   archivePath: string,
   serverDir: string,
   components: BackupComponent[] | undefined,
-  fits: (bytes: number) => boolean,
+  disk: RestoreDisk,
+  fits: (growth: RestoreGrowth) => boolean,
   refused: () => Error,
   progress?: ArchiveProgress,
-): Promise<number> {
+  limits: RestoreLimits = RESTORE_LIMITS,
+): Promise<RestoreGrowth> {
   const wanted = wantedFor(components);
-  let total = 0;
+  const block = Math.max(BLOCK_BYTES, Number.isSafeInteger(disk.block) ? disk.block : 0);
+  const inBlocks = (bytes: number) => Math.ceil(bytes / block) * block;
+  const growth: RestoreGrowth = { bytes: 0, inodes: 0 };
+  let entries = 0;
+  /** Folders seen on the way, by their path: whether each is there on the disk. */
+  const folders = new Map<string, boolean>();
+  let folderNameBytes = 0;
+
+  /** Counts the folders on the way to `segments` (and the folder itself, with `itself`) that are not there. */
+  async function countFolders(segments: string[], itself: boolean): Promise<void> {
+    const last = itself ? segments.length : segments.length - 1;
+    // The deepest folder seen already: the ones above it are counted.
+    let known = last;
+    while (known > 0 && !folders.has(segments.slice(0, known).join("/"))) known--;
+    let parentThere = known === 0 ? true : folders.get(segments.slice(0, known).join("/"))!;
+    for (let depth = known + 1; depth <= last; depth++) {
+      const key = segments.slice(0, depth).join("/");
+      folderNameBytes += key.length;
+      if (folders.size >= limits.entries || folderNameBytes > limits.folderNameBytes) {
+        throw new Error("The backup makes more folders than a restore takes; it is not restored");
+      }
+      // Below a folder that is not there, nothing is.
+      const there = parentThere
+        ? (await lookInside(serverDir, segments.slice(0, depth)).catch(() => null))?.kind === "folder"
+        : false;
+      folders.set(key, there);
+      if (!there) {
+        growth.bytes += block;
+        growth.inodes += 1;
+      }
+      parentThere = there;
+    }
+  }
+
   await walkArchive(
     archivePath,
     (header, stream, next, fail) => {
-      const entry = restoredEntry(serverDir, header, wanted);
-      // What is there now, looked at while the entry's bytes are read past.
-      const there = entry ? lookInside(serverDir, entry.segments).catch(() => null) : Promise.resolve(null);
-      stream.on("end", () => {
-        there.then((seen) => {
-          if (entry?.isFolder) {
-            if (seen?.kind !== "folder") total += BLOCK_BYTES;
-          } else if (entry) {
-            const size = Number(header.size) || 0;
-            // A file that is not there takes a block, empty or not.
-            total +=
-              seen?.kind === "file"
-                ? Math.max(0, inBlocks(size) - takenOnDisk(seen.stats))
-                : Math.max(BLOCK_BYTES, inBlocks(size));
+      const counted = async () => {
+        const entry = restoredEntry(serverDir, header, wanted);
+        if (!entry) return;
+        if (++entries > limits.entries) {
+          throw new Error(`The backup holds more than ${limits.entries} entries; it is not restored`);
+        }
+        if (entry.segments.length > limits.depth) {
+          throw new Error(`The backup holds a path deeper than ${limits.depth} folders; it is not restored`);
+        }
+        await countFolders(entry.segments, entry.isFolder);
+        if (!entry.isFolder) {
+          const size = Number(header.size);
+          if (!Number.isSafeInteger(size) || size < 0) throw new Error("The backup holds an entry of no readable size");
+          const seen = await lookInside(serverDir, entry.segments).catch(() => null);
+          if (seen?.kind === "file") {
+            growth.bytes += disk.gross
+              ? Math.max(block, inBlocks(size))
+              : Math.max(0, inBlocks(size) - takenOnDisk(seen.stats, inBlocks));
+          } else {
+            // A file that is not there takes a block and an inode, empty or not.
+            growth.bytes += Math.max(block, inBlocks(size));
+            growth.inodes += 1;
           }
-          if (!fits(total)) return fail(refused());
-          next();
-        }, fail);
-      });
-      stream.resume();
+        }
+        if (!fits(growth)) throw refused();
+      };
+      // Counted from the header: an entry that does not fit is never inflated.
+      // Its bytes are then read past; a folder's are none, whatever it says.
+      counted().then(() => {
+        stream.resume();
+        next();
+      }, fail);
     },
     progress,
   );
-  return total;
+  return growth;
 }
 
-/** What a plain file takes on its disk: its blocks, or nothing where the system does not say. */
-function takenOnDisk(stats: Stats): number {
+/**
+ * What a plain file takes on its disk: its blocks (a sparse file takes less
+ * than its size), or its size in whole blocks where the system does not say
+ * (Windows).
+ */
+function takenOnDisk(stats: Stats, inBlocks: (bytes: number) => number): number {
   const blocks = Number(stats.blocks);
-  return Number.isFinite(blocks) && blocks > 0 ? blocks * 512 : 0;
+  return Number.isFinite(blocks) && blocks >= 0 ? blocks * 512 : inBlocks(Number(stats.size) || 0);
 }
 
 /**

@@ -71,6 +71,7 @@ import {
   type BackupSelection,
 } from "@/components/backups/backup-selector";
 import { finishRefusal, uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { useKeptPack } from "@/lib/utils/kept-pack";
 import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
@@ -1244,6 +1245,8 @@ export function CreateServerWizard({
     maxCpus: maxCpus ?? null,
   });
   const [isPending, startTransition] = useTransition();
+  // A pack this wizard uploaded and replaced, cleared or left is let go of.
+  const packTaken = useKeptPack(state.packReference.mrpackUploadId);
 
   // Where the server may run: only who creates servers chooses (a blueprint names its host).
   const hosts = useProjectHosts(projectKey, open && !blueprintId);
@@ -1409,6 +1412,8 @@ export function CreateServerWizard({
           toast.error(routingCodeText(t, result.refusal) ?? t("servers.create.createFailed"));
           return;
         }
+        // The server took the pack.
+        packTaken();
 
         // Restore main backup
         // A restore is a job: followed until it has ended.

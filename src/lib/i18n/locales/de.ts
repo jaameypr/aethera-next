@@ -2292,6 +2292,7 @@ export const de = {
     worldUnknown: "Der Ordner des Servers hat zu viele Einträge, um zu erkennen, ob er schon eine Welt hat.",
     roomUnknown: "Der freie Platz auf der Platte des Servers konnte nicht ermittelt werden. Versuche es später erneut.",
     noDiskRoom: "Auf der Platte des Panels ist nicht genug Platz für diesen Upload.",
+    promised: "Deine laufenden Uploads sind zusammen schon so groß, wie ein Upload sein darf. Warte, bis einer fertig ist.",
     zipEntries: "Die Zip enthält mehr als 200.000 Einträge.",
     zipNames: "Die Namen der Dateien in der Zip sind zusammen zu lang.",
     zipTooLarge: "Die Zip ist entpackt größer als {size}, mehr darf ein Upload nicht sein.",

@@ -57,6 +57,7 @@ const CODES: [string, string][] = [
   ["WORLD_UNKNOWN", "uploads.worldUnknown"],
   ["ROOM_UNKNOWN", "uploads.roomUnknown"],
   ["NO_DISK_ROOM", "uploads.noDiskRoom"],
+  ["UPLOADS_PROMISED", "uploads.promised"],
   ["ZIP_ENTRIES", "uploads.zipEntries"],
   ["ZIP_NAMES", "uploads.zipNames"],
   ["ZIP_UNREADABLE", "uploads.zipUnreadable"],

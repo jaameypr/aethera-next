@@ -51,13 +51,23 @@ function checkId(uploadId: unknown): asserts uploadId is string {
   if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) throw badRequest("Valid uploadId required");
 }
 
-/** The user's open uploads, and their packs that are kept: each takes a place. */
+/**
+ * The user's open uploads, and their packs that are kept: each takes a place.
+ * A new upload that finds the places taken only by kept packs lets the
+ * oldest go: the newest pack is the one the user means to use.
+ */
 function limits(owner: string): OpenUploadLimits {
   return {
     maxOpen: OPEN_UPLOADS_PER_USER,
     idleMs: UPLOAD_IDLE_MS,
     alsoOpen: () => [],
-    alsoCounted: () => panelStore().packs.kept(owner),
+    kept: {
+      ids: () => panelStore().packs.kept(owner),
+      async letGo(uploadId) {
+        console.info(`[mrpack] The kept pack ${uploadId} of ${owner} makes room for a new upload`);
+        await panelStore().packs.remove(uploadId, owner);
+      },
+    },
   };
 }
 
@@ -85,6 +95,20 @@ export function acceptPackPiece(
       { max: uploadMaxBytes(), ...limits(owner) },
     ),
   );
+}
+
+/**
+ * Removes the user's kept pack `uploadId`, one no server took: the wizard
+ * lets go of a pack it replaced or no longer uses. Only the user's own: a
+ * pack of another user's under the same id is none of theirs (NOT_FOUND).
+ */
+export function discardKeptPack(owner: string, uploadId: unknown): Promise<void> {
+  checkId(uploadId);
+  return inTurn(`${owner}:${uploadId}`, async () => {
+    const packs = panelStore().packs;
+    if (!(await packs.kept(owner)).includes(uploadId)) throw new HttpError(404, "There is no such pack");
+    await packs.remove(uploadId, owner);
+  });
 }
 
 /**

@@ -72,5 +72,11 @@ export function receiveMargin(size: number): number {
  */
 export const UPLOAD_IDLE_MS = 30 * 60 * 1000;
 
+/**
+ * The longest a promise of room in a claim file holds (local/room-claims):
+ * as long as a backup job may run. One whose process has ended goes at once.
+ */
+export const ROOM_CLAIM_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
 /** How long an upload that is not finished, or a file waiting for its server, is kept. */
 export const STAGED_MAX_AGE_MS = 24 * 60 * 60 * 1000;

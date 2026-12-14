@@ -758,11 +758,16 @@ export interface OpenUploadLimits {
   idleMs: number;
   alsoOpen: () => readonly string[];
   /**
-   * What else takes one of the user's places without being an upload that
-   * takes pieces (a finished file kept until it is taken), by id. Asked in
-   * the owner's turn, when an upload that is not open comes.
+   * Finished files kept for the user until they are taken: each takes one of
+   * the user's places. When a new upload (or a finish of an idle one) finds
+   * the places taken only because of them, the oldest are let go of to make
+   * room for it; open uploads are never. Asked in the owner's turn.
    */
-  alsoCounted?: () => Promise<readonly string[]>;
+  kept?: {
+    /** Their ids, oldest first. */
+    ids(): Promise<readonly string[]>;
+    letGo(id: string): Promise<void>;
+  };
 }
 
 /**
@@ -855,7 +860,7 @@ export interface PanelStore {
     stagedIndex(uploadId: string, owner: string): Promise<string | null>;
     /** Keeps a file that has arrived until a server takes it. */
     keep(uploadId: string, owner: string): Promise<void>;
-    /** The ids of the files kept for `owner`. */
+    /** The ids of the files kept for `owner`, the oldest first. */
     kept(owner: string): Promise<string[]>;
     /** A kept file as a stream, or null if there is none. */
     open(uploadId: string, owner: string): Promise<ReadableStream<Uint8Array> | null>;

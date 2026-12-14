@@ -11,6 +11,7 @@ import {
 } from "@/host/local/upload-staging";
 import { tooLarge, UploadOffsetError } from "@/host/local/staging";
 import { openRoomTurns } from "@/host/local/disk-room";
+import { claimRoomFor } from "@/host/local/room-claims";
 import type { PieceUploadRecord, PieceUploads } from "@/host/types";
 
 // Uploads that arrive in pieces: one record and one file per upload, a cap on
@@ -236,7 +237,7 @@ describe("piece uploads", () => {
       });
       await expect(roomy.append(A, id(3), 0, bytes(10), rec, limits)).rejects.toMatchObject({ reason: "NO_DISK_ROOM" });
       expect(await roomy.get(B, id(2))).toBeNull();
-      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/1 MiB of it promised to uploads under way/));
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/1 MiB of it promised to uploads and jobs under way/));
 
       // Its own rest is not counted twice: it goes on, and once 50 of it
       // have arrived, 40 are left to come and the other fits.
@@ -277,6 +278,63 @@ describe("piece uploads", () => {
       // Gone, it promises nothing.
       await packs.remove(A, id(1));
       expect(await uploads.append(B, id(2), 0, bytes(10), rec, limits)).toBe(10);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("caps what one user has promised and not sent at the most one upload may hold, so another user's upload still goes", async () => {
+    const margin = 256 * 1024 * 1024;
+    const before = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = "1000";
+    // Room for two uploads of 900 above the margin.
+    const free = async () => 1800 + margin;
+    const roomy = createPieceUploads(() => dir, { freeBytes: free });
+    const packs = createPieceUploads(() => path.join(dir, "packs"), { freeBytes: free });
+    const big = { ...rec, size: 900 };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // A promises 899 more.
+      expect(await roomy.append(A, id(1), 0, bytes(1), big, limits)).toBe(1);
+      // A second of A's would make it 1798: past what one upload may hold.
+      const refused = roomy.append(A, id(2), 0, bytes(1), big, limits);
+      await expect(refused).rejects.toMatchObject({ code: "REFUSED", reason: "UPLOADS_PROMISED", limit: 1000 });
+      expect(await roomy.get(A, id(2))).toBeNull();
+      // In another store as well: what A promised is counted across them.
+      await expect(packs.append(A, id(3), 0, bytes(1), { ...rec, size: 200 }, limits)).rejects.toMatchObject({
+        reason: "UPLOADS_PROMISED",
+      });
+      // B's goes: A holds no more of the disk than one upload's worth.
+      expect(await roomy.append(B, id(4), 0, bytes(1), big, limits)).toBe(1);
+
+      // One that was idle comes back only within the cap.
+      const long = new Date(Date.now() - 31 * 60_000);
+      await utimes(tmpOf(A, id(1)), long, long);
+      await utimes(jsonOf(A, id(1)), long, long);
+      expect(await packs.append(A, id(5), 0, bytes(1), { ...rec, size: 200 }, limits)).toBe(1);
+      await expect(roomy.append(A, id(1), 1, bytes(1), big, limits)).rejects.toMatchObject({ reason: "UPLOADS_PROMISED" });
+      expect((await roomy.get(A, id(1)))!.arrived).toBe(1);
+      // Refused, it is idle as it was: it promises nothing.
+      expect((await stat(tmpOf(A, id(1)))).mtimeMs).toBeLessThan(Date.now() - 30 * 60_000);
+    } finally {
+      warn.mockRestore();
+      if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = before;
+    }
+  });
+
+  it("refuses a first piece while a restore, a conversion or a download claims the room, and lets it in once that is taken back", async () => {
+    const margin = 256 * 1024 * 1024;
+    const claims = path.join(dir, "claims");
+    // What a restore unpacks, claimed on this disk (in this process here; the worker writes the same file).
+    const takeBack = await claimRoomFor({ claims, dir, bytes: 500, what: "for the test", freeBytes: async () => 10_000 + margin });
+    const roomy = createPieceUploads(() => dir, { freeBytes: async () => 500 + 100 + margin - 1 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(roomy.append(A, id(1), 0, bytes(1), rec, limits)).rejects.toMatchObject({ reason: "NO_DISK_ROOM" });
+      await takeBack();
+      expect(await readdir(claims)).toEqual([]);
+      expect(await roomy.append(A, id(1), 0, bytes(1), rec, limits)).toBe(1);
     } finally {
       warn.mockRestore();
     }

@@ -15,7 +15,7 @@ import {
   walkArchive,
 } from "./backup-archives";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
-import { assertRoomFor, claimRoom, inRoomTurn } from "./disk-room";
+import { claimRoomFor, claimsFolder } from "./room-claims";
 import { nodeStreamToWeb } from "./files";
 import { assertUploadOwner, sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
@@ -221,16 +221,25 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       const target = locate(location);
       const dir = path.dirname(target);
       await mkdir(dir, { recursive: true });
-      // Said before anything of it is read: one that would not fit is not begun.
+      const part = path.join(dir, `.aethera-${randomBytes(8).toString("hex")}.part`);
+      // Said before anything of it is read: one that would not fit is not
+      // begun. What it has still to bring is promised on its disk while it
+      // arrives, as a download's is.
+      let unclaim = async () => {};
       if (options?.size !== undefined) {
         try {
-          await assertRoomFor(dir, options.size);
+          unclaim = await claimRoomFor({
+            claims: claimsFolder(deps.storage.getDataDir()),
+            dir,
+            bytes: options.size,
+            what: "in the backup folder for this archive",
+            file: part,
+          });
         } catch (err) {
           await stream.cancel().catch(() => {});
           throw err;
         }
       }
-      const part = path.join(dir, `.aethera-${randomBytes(8).toString("hex")}.part`);
       let received = 0;
       const count = new Transform({
         transform(chunk: Buffer, _encoding, done) {
@@ -259,6 +268,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         throw err;
       } finally {
         await unlink(part).catch(() => {});
+        await unclaim();
       }
       return { location: locationOf(target), size: received };
     },
@@ -318,17 +328,18 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       const file = path.join(importDir(), `download-${owner}-${by.id}`);
       let received = 0;
       // What the download has still to bring is promised on its disk while it
-      // runs: other uploads and downloads count it as taken.
-      let unclaim = () => {};
+      // runs (a claim, less what of its file is written): other uploads,
+      // downloads and jobs count it as taken, the backup worker's too.
+      let unclaim = async () => {};
       try {
         await mkdir(importDir(), { recursive: true });
         // The folder is on the disk servers and backups are written to.
-        await inRoomTurn(async () => {
-          await assertRoomFor(importDir(), size, "for this download", undefined, file);
-          unclaim = claimRoom({
-            dir: importDir,
-            claims: () => new Map([[file, Math.max(0, size - received)]]),
-          });
+        unclaim = await claimRoomFor({
+          claims: claimsFolder(deps.storage.getDataDir()),
+          dir: importDir(),
+          bytes: size,
+          what: "for this download",
+          file,
         });
       } catch (err) {
         await stream.cancel().catch(() => {});
@@ -355,7 +366,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         await stream.cancel().catch(() => {});
         throw err;
       } finally {
-        unclaim();
+        await unclaim();
       }
       return { staged: locationOf(file) };
     },
