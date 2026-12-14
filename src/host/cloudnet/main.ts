@@ -39,6 +39,20 @@ export const SESSION_OK_FILE = "session-ok";
 
 const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | version";
 
+/**
+ * The runner's own commands never run as root: what root wrote to the state
+ * folder (the key, state.json, `point`), the runner as aethera-runner could
+ * not read, and the unit would say "not enrolled".
+ */
+function refuseRoot(command: string): void {
+  if (process.getuid?.() === 0) {
+    throw new Error(
+      `The CloudNet runner does not ${command} as root: run it as the user aethera-runner, ` +
+        `as in runuser -u aethera-runner -- aethera-runner ${command} …`,
+    );
+  }
+}
+
 function option(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -70,9 +84,8 @@ export async function runCloudnet(options: {
     log: options.log,
     // After the state and key are loaded: a runner that is not enrolled says so first.
     orders: async (setup) => {
-      if (process.getuid?.() === 0) {
-        throw new Error("The CloudNet runner does not run as root: run it as the user aethera-runner (its systemd unit does).");
-      }
+      // Its systemd unit runs it as aethera-runner.
+      refuseRoot("run");
       const config = await loadCloudnetConfig(options.configPath);
       const relay = new RestRelay({ baseUrl: config.restUrl, credentials: () => loadRestCredentials(dir) });
       const handlers = createCloudnetHandlers({
@@ -103,6 +116,7 @@ export async function main(args: string[]): Promise<number> {
     return 0;
   }
   if (command === "enroll") {
+    refuseRoot("enroll");
     const panelUrl = option(rest, "--panel");
     const token = process.env.AETHERA_INSTALL_TOKEN ?? "";
     if (!panelUrl) throw new Error("enroll needs --panel <https address of the panel>");
@@ -128,6 +142,7 @@ export async function main(args: string[]): Promise<number> {
     return 0;
   }
   if (command === "point") {
+    refuseRoot("point");
     console.log(await pointRunner(stateDir(), rest));
     return 0;
   }

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { b64url } from "@/host/protocol/codec";
 import { generateKeyPair, signBytes } from "@/host/protocol/keys";
 import {
@@ -77,6 +77,8 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  if (realGetuid) Object.defineProperty(process, "getuid", realGetuid);
+  else delete (process as { getuid?: unknown }).getuid;
   vi.unstubAllGlobals();
   for (const key of ["AETHERA_RUNNER_STATE", "AETHERA_CLOUDNET_CONFIG", "AETHERA_INSTALL_TOKEN"]) {
     if (envBefore[key] === undefined) delete process.env[key];
@@ -353,11 +355,19 @@ describe("the CloudNet runner's orders", () => {
   });
 });
 
+/** What process.getuid answers in the program's tests: they run as root on Linux too. */
+const realGetuid = Object.getOwnPropertyDescriptor(process, "getuid");
+function actAs(uid: number): void {
+  Object.defineProperty(process, "getuid", { value: () => uid, configurable: true, writable: true });
+}
+
 describe("the CloudNet runner's program", () => {
   let printed: string[];
   let errors: string[];
 
   beforeEach(() => {
+    // Not root, unless a test says so.
+    actAs(1000);
     printed = [];
     errors = [];
     vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void printed.push(args.join(" ")));
@@ -397,15 +407,39 @@ describe("the CloudNet runner's program", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.runIf(linux)("does not run as root", async () => {
+  it("does not run as root", async () => {
     await saveState(dir, STATE);
     await storeKey(dir, generateKeyPair().privateKeyPem);
     const configPath = path.join(dir, "cloudnet.json");
     await writeFile(configPath, JSON.stringify(CONFIG_FILE), { mode: 0o644 });
-    vi.spyOn(process, "getuid").mockReturnValue(0);
+    actAs(0);
     const fetch = vi.fn();
-    await expect(runCloudnet({ stateDir: dir, configPath, fetch: fetch as never, log: () => {} })).rejects.toThrow(/root/);
+    await expect(runCloudnet({ stateDir: dir, configPath, fetch: fetch as never, log: () => {} })).rejects.toThrow(
+      "The CloudNet runner does not run as root: run it as the user aethera-runner, as in runuser -u aethera-runner -- aethera-runner run …",
+    );
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not enroll as root, and makes no file: the runner could not read what root wrote", async () => {
+    actAs(0);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    process.env.AETHERA_INSTALL_TOKEN = "b".repeat(43);
+    await expect(main(["enroll", "--panel", "https://panel.test"])).rejects.toThrow(
+      "The CloudNet runner does not enroll as root: run it as the user aethera-runner, as in runuser -u aethera-runner -- aethera-runner enroll …",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("does not point itself as root, and makes no file", async () => {
+    await saveState(dir, STATE);
+    const before = (await readdir(dir)).sort();
+    actAs(0);
+    await expect(main(["point", "https://panel-2.test/"])).rejects.toThrow(
+      "The CloudNet runner does not point as root: run it as the user aethera-runner, as in runuser -u aethera-runner -- aethera-runner point …",
+    );
+    expect((await readdir(dir)).sort()).toEqual(before);
   });
 
   it("enrolls as a CloudNet runner with the token from its environment", async () => {
