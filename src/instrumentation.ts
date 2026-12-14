@@ -1,6 +1,17 @@
 export async function register() {
   // Only seed on the Node.js runtime (not edge)
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    // Server hardening as this panel applies it to the servers' containers of
+    // its own machine: in effect, and the value it was read from.
+    try {
+      const { HARDENING_ENV, hardeningStartLog } = await import("@/host/rules/hardening");
+      const hardening = hardeningStartLog(process.env[HARDENING_ENV]);
+      console.log(`[aethera] ${hardening.line}`);
+      if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
+    } catch (error) {
+      console.error("[instrumentation] server hardening log failed:", error);
+    }
+
     try {
       const { seed } = await import("@/lib/db/seed");
       await seed();
@@ -70,6 +81,26 @@ export async function register() {
     } catch (error) {
       console.error("[instrumentation] assignFolderKeys failed:", error);
     }
+
+    // Each server's port keys (one server per port of a host, kept by the
+    // database): filled in for servers stored before them, and put right
+    // where a process stopped between two writes. A port two servers shared
+    // from before is reserved by neither, and said.
+    try {
+      const { assignPortKeys } = await import("@/lib/services/port-reservations");
+      await assignPortKeys();
+    } catch (error) {
+      console.error("[instrumentation] assignPortKeys failed:", error);
+    }
+
+    // Port probes a check left on this machine when the panel stopped in the
+    // middle of one. Not awaited: a Docker that does not answer holds up nothing.
+    void import("@/lib/hosts")
+      .then(({ removeLeftoverProbes }) => removeLeftoverProbes())
+      .then((removed) => {
+        if (removed > 0) console.log(`[instrumentation] Removed ${removed} port probe(s) left by a check that did not end.`);
+      })
+      .catch((error) => console.error("[instrumentation] removeLeftoverProbes failed:", error));
 
     try {
       const { startEventListener } = await import("@/lib/docker/event-listener");

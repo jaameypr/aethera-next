@@ -648,7 +648,9 @@ export async function restoreBackupViaWorker(
  * first, in the job. With `sha256`, the archive is checked against it before
  * anything is unpacked. `payload` is kept with the job. `afterCopy` is called
  * once, when the job no longer reads the archive at `source`: after its copy,
- * when the job has ended, or when no job was started.
+ * when the job has ended, or when no job was started. `ended` is called once
+ * a job that was started has ended, after what came of it was written down,
+ * with whether it is done; also, as not done, when it could not be run.
  * Returns a job record that the client can poll via GET /api/jobs/[jobId].
  */
 export async function restoreArchiveViaWorker(
@@ -656,7 +658,12 @@ export async function restoreArchiveViaWorker(
   serverId: string,
   components: BackupComponent[],
   actorId: string,
-  options: { sha256?: string; payload?: Record<string, unknown>; afterCopy?: () => void } = {},
+  options: {
+    sha256?: string;
+    payload?: Record<string, unknown>;
+    afterCopy?: () => void;
+    ended?: (done: boolean) => void | Promise<void>;
+  } = {},
 ): Promise<IAsyncJob> {
   // The job says it after the copy and again when it ends: said once.
   let said = false;
@@ -679,7 +686,7 @@ async function startRestore(
   serverId: string,
   components: BackupComponent[],
   actorId: string,
-  options: { sha256?: string; payload?: Record<string, unknown> },
+  options: { sha256?: string; payload?: Record<string, unknown>; ended?: (done: boolean) => void | Promise<void> },
   afterCopy: () => void,
 ): Promise<IAsyncJob> {
   await connectDB();
@@ -723,6 +730,15 @@ async function startRestore(
   }
 
   const jobId = job._id.toString();
+  // Said once: when the job has ended, or when it could not be run.
+  let endedSaid = false;
+  const ended = async () => {
+    if (endedSaid || !options.ended) return;
+    endedSaid = true;
+    // A status that cannot be read is not done: what is kept for another try stays.
+    const now = await AsyncJobModel.findById(jobId).select("status").lean().catch(() => null);
+    await options.ended(now?.status === "done");
+  };
   dispatchBackupJob(
     jobId,
     "backup:restore",
@@ -732,11 +748,12 @@ async function startRestore(
       components,
       ...(server.host ? { host: server.host } : {}),
     },
-    { copyDone, ...(options.sha256 ? { sha256: options.sha256 } : {}) },
+    { copyDone, ended, ...(options.sha256 ? { sha256: options.sha256 } : {}) },
   ).catch((err) => {
     console.error(`[backup-strategy] Failed to dispatch backup:restore job ${jobId}:`, err);
     copyDone();
     void releaseRestore(serverId).catch(() => {});
+    void ended().catch((e) => console.warn(`[backup-strategy] What follows job ${jobId} failed:`, e));
   });
 
   return job.toObject() as IAsyncJob;
@@ -751,6 +768,13 @@ export async function importBackupViaWorker(
   staged: string,
   filename: string,
   actorId: string,
+  options: {
+    /**
+     * Called once the job has ended, done or failed, after its backup was
+     * written down; also when it could not be started.
+     */
+    ended?: () => void | Promise<void>;
+  } = {},
 ): Promise<IAsyncJob> {
   await connectDB();
 
@@ -762,11 +786,20 @@ export async function importBackupViaWorker(
     payload: { actorId },
   });
 
-  dispatchBackupJob(job._id.toString(), "backup:import", {
-    staged,
-    filename,
-  }).catch((err) => {
+  dispatchBackupJob(
+    job._id.toString(),
+    "backup:import",
+    {
+      staged,
+      filename,
+    },
+    { ended: options.ended },
+  ).catch(async (err) => {
     console.error(`[backup-strategy] Failed to dispatch backup:import job ${job._id}:`, err);
+    // Not started, so it will not end: what waits for its end is let go now.
+    await Promise.resolve()
+      .then(options.ended)
+      .catch((e) => console.warn(`[backup-strategy] What follows the end of job ${job._id} failed:`, e));
   });
 
   return job.toObject() as IAsyncJob;

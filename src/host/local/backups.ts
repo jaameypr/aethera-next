@@ -15,14 +15,15 @@ import {
   walkArchive,
 } from "./backup-archives";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
-import { assertRoomFor } from "./disk-room";
+import { claimRoomFor, claimsFolder } from "./room-claims";
 import { nodeStreamToWeb } from "./files";
-import { appendAt, assertUploadOwner, sweepOld, tooLarge } from "./staging";
+import { assertUploadOwner, sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
 import { HostError } from "../errors";
 import {
   assertPlainName,
   assertServerRef,
+  IMPORT_FOLDER,
   isInsideDir,
   resolveInside,
   RESTORE_COPY_FOLDER,
@@ -44,11 +45,16 @@ export { entryName } from "./backup-archives";
  * backup worker (a process of its own, see backup-jobs) is built from.
  */
 
-const IMPORT_FOLDER = "imports";
-const UPLOAD_ID = /^[a-f0-9-]{36}$/;
-/** What the import folder holds before it is imported: chunked uploads and downloads. */
+/**
+ * What the import folder holds before it is imported: uploads in pieces (the
+ * panel's store keeps them there, PanelStore.importUploads), downloads, and
+ * archives being converted.
+ */
 const STAGED =
-  /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|\d+-.+\.tar\.gz\.part)$/i;
+  /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|download-[a-z0-9]{1,64}-[a-f0-9-]{36}|\d+-.+\.tar\.gz\.part)$/i;
+/** A download of a user's: "download-<owner>-<id>". */
+const DOWNLOAD_FILE = /^download-([a-z0-9]{1,64})-([a-f0-9-]{36})$/;
+const DOWNLOAD_ID = /^[a-f0-9-]{36}$/;
 
 /** What the folder of restore copies holds (paths.ts, restoreCopyLocation). */
 const RESTORE_COPY_NAME = /^[0-9a-f-]{36}\.tar\.gz$/;
@@ -97,17 +103,6 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       server.identifier,
       olderFolderCheck(deps, server),
     );
-  }
-
-  /**
-   * The file an upload arrives in. Its owner is part of the name: another
-   * user who sends a piece under the same id adds to an upload of their own.
-   */
-  function uploadFile(uploadId: string, owner: string): string {
-    if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) {
-      throw new HostError("INVALID_NAME", "Not an upload id");
-    }
-    return path.join(importDir(), `upload-${assertUploadOwner(owner)}-${uploadId}.tmp`);
   }
 
   return {
@@ -226,16 +221,25 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       const target = locate(location);
       const dir = path.dirname(target);
       await mkdir(dir, { recursive: true });
-      // Said before anything of it is read: one that would not fit is not begun.
+      const part = path.join(dir, `.aethera-${randomBytes(8).toString("hex")}.part`);
+      // Said before anything of it is read: one that would not fit is not
+      // begun. What it has still to bring is promised on its disk while it
+      // arrives, as a download's is.
+      let unclaim = async () => {};
       if (options?.size !== undefined) {
         try {
-          await assertRoomFor(dir, options.size);
+          unclaim = await claimRoomFor({
+            claims: claimsFolder(deps.storage.getDataDir()),
+            dir,
+            bytes: options.size,
+            what: "in the backup folder for this archive",
+            file: part,
+          });
         } catch (err) {
           await stream.cancel().catch(() => {});
           throw err;
         }
       }
-      const part = path.join(dir, `.aethera-${randomBytes(8).toString("hex")}.part`);
       let received = 0;
       const count = new Transform({
         transform(chunk: Buffer, _encoding, done) {
@@ -264,6 +268,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         throw err;
       } finally {
         await unlink(part).catch(() => {});
+        await unclaim();
       }
       return { location: locationOf(target), size: received };
     },
@@ -281,13 +286,6 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         storedFilename: stored.storedFilename,
         components: stored.components,
       };
-    },
-
-    async stageChunk(uploadId, offset, data, owner) {
-      const file = uploadFile(uploadId, owner);
-      await mkdir(importDir(), { recursive: true });
-      const size = await appendAt(file, offset, data, uploadMaxBytes());
-      return { staged: locationOf(file), size };
     },
 
     async sweepStaged(maxAgeMs) {
@@ -308,26 +306,50 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       );
     },
 
-    async stagedUpload(uploadId, owner) {
-      const file = uploadFile(uploadId, owner);
+    async stageStream(stream, by) {
+      // The owner is part of the name: what a user has staged is counted
+      // from the folder, also after the panel was restarted.
+      let owner: string;
       try {
-        const s = await stat(file);
-        return { staged: locationOf(file), size: s.size };
-      } catch {
-        return null;
+        owner = assertUploadOwner(by?.owner);
+      } catch (err) {
+        await stream.cancel().catch(() => {});
+        throw err;
       }
-    },
-
-    async stageStream(stream) {
-      await mkdir(importDir(), { recursive: true });
-      const file = path.join(
-        importDir(),
-        `download-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      );
+      if (typeof by.id !== "string" || !DOWNLOAD_ID.test(by.id)) {
+        await stream.cancel().catch(() => {});
+        throw new HostError("INVALID_NAME", "Not a download id");
+      }
+      const size = by.size;
+      if (!Number.isSafeInteger(size) || size < 0) {
+        await stream.cancel().catch(() => {});
+        throw new HostError("INVALID_NAME", "Not a size");
+      }
+      const file = path.join(importDir(), `download-${owner}-${by.id}`);
+      let received = 0;
+      // What the download has still to bring is promised on its disk while it
+      // runs (a claim, less what of its file is written): other uploads,
+      // downloads and jobs count it as taken, the backup worker's too; and
+      // among what its user has promised, as their uploads' rests.
+      let unclaim = async () => {};
+      try {
+        await mkdir(importDir(), { recursive: true });
+        // The folder is on the disk servers and backups are written to.
+        unclaim = await claimRoomFor({
+          claims: claimsFolder(deps.storage.getDataDir()),
+          dir: importDir(),
+          bytes: size,
+          what: "for this download",
+          owner,
+          file,
+        });
+      } catch (err) {
+        await stream.cancel().catch(() => {});
+        throw err;
+      }
       const nodeStream = Readable.fromWeb(stream as unknown as Parameters<typeof Readable.fromWeb>[0]);
       // As much as an upload may hold, and not a byte more.
       const max = uploadMaxBytes();
-      let received = 0;
       const limit = new Transform({
         transform(chunk: Buffer, _encoding, done) {
           received += chunk.length;
@@ -335,13 +357,41 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
           else done(null, chunk);
         },
       });
+      let created = false;
       try {
-        await pipeline(nodeStream, limit, createWriteStream(file));
+        // Never onto a file that is there: an id is used once.
+        const out = createWriteStream(file, { flags: "wx" });
+        out.once("open", () => (created = true));
+        await pipeline(nodeStream, limit, out);
       } catch (err) {
-        await rm(file, { force: true });
+        if (created) await rm(file, { force: true });
+        await stream.cancel().catch(() => {});
         throw err;
+      } finally {
+        await unclaim();
       }
       return { staged: locationOf(file) };
+    },
+
+    async stagedDownloads(owner) {
+      const who = assertUploadOwner(owner);
+      const names = await readdir(importDir()).catch(() => [] as string[]);
+      const downloads: Array<{ id: string; size: number }> = [];
+      for (const name of names) {
+        const match = DOWNLOAD_FILE.exec(name);
+        if (!match || match[1] !== who) continue;
+        const seen = await stat(path.join(importDir(), name)).catch(() => null);
+        if (seen?.isFile()) downloads.push({ id: match[2], size: seen.size });
+      }
+      return downloads;
+    },
+
+    async removeStaged(staged) {
+      const file = resolveInside(backupDir(), staged, OUTSIDE_IMPORTS);
+      if (path.dirname(file) !== importDir() || !STAGED.test(path.basename(file))) {
+        throw new HostError("OUTSIDE_SERVER_DIR", OUTSIDE_IMPORTS);
+      }
+      await rm(file, { force: true });
     },
 
     async runJob(job, sink) {

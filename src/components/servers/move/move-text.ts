@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import type { TFunction } from "@/lib/i18n/index";
 import type { MoveStateView, MoveView } from "@/lib/moves/types";
+import { routingRefusalParams } from "@/components/servers/routing-errors";
 
 /** The id the panel's own machine has among the hosts. */
 export const LOCAL_HOST = "local";
@@ -75,15 +76,22 @@ const KNOWN_CODES = new Set([
   "ROUTED_SERVER_MOVE",
   "PORT_NEEDED",
   "ROUTE_NAME_TAKEN",
+  "ROUTE_NAME_HELD",
+  "ROUTE_QUOTA",
   "ROUTES_FULL",
   "ROUTING_NEEDS_UPDATE",
   "ROUTING_OFF",
   "ROUTE_NAME_INVALID",
+  "AUTOPAUSE_HARDENED",
 ]);
 
 export interface ApiError {
   error?: string;
   code?: string;
+  /** ROUTE_QUOTA: the most names one project may have on the host. */
+  limit?: number;
+  /** ROUTE_NAME_HELD: until when the name is held for another project (ISO time). */
+  until?: string;
 }
 
 /** What a refused request said, or nothing readable. */
@@ -95,7 +103,10 @@ export async function readError(res: Response): Promise<ApiError> {
 /** Shows a refusal the way the other pages do: a toast with the panel's message. */
 export function toastError(body: ApiError, t: TFunction, fallbackKey: string): void {
   if (body.code && KNOWN_CODES.has(body.code)) {
-    toast.error(t(`servers.move.errors.${body.code}`), body.error ? { description: body.error } : undefined);
+    toast.error(
+      t(`servers.move.errors.${body.code}`, routingRefusalParams(body)),
+      body.error ? { description: body.error } : undefined,
+    );
     return;
   }
   toast.error(body.error ?? t(fallbackKey));

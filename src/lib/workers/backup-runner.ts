@@ -21,6 +21,7 @@ import { HostError } from "@/host/errors";
 import { assertArchiveUnchanged, checksumOf, copyForRestore } from "@/lib/services/backup-copy";
 import { isSha256Hex } from "@/lib/utils/backup-checksum";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
+import { failureForLog } from "@/lib/utils/failure-text";
 import {
   assertContainerStopped,
   leaveRestoreToNode,
@@ -97,6 +98,11 @@ export interface JobOptions {
   /** Called once a restore's copy has ended (copied or not), or the job without one. */
   copyDone?: () => void;
   /**
+   * Called once the job has ended, after what came of it was written down:
+   * done or failed. A failure of its own is only logged.
+   */
+  ended?: () => void | Promise<void>;
+  /**
    * For a restore: the checksum the backup's record keeps. The archive is
    * checked against it before anything is unpacked (a copy as it is made).
    * None for a record of before: nothing is checked.
@@ -114,6 +120,11 @@ async function runJob(
     await runJobOnce(jobId, type, workerPayload, options);
   } finally {
     options.copyDone?.();
+    if (options.ended) {
+      await Promise.resolve()
+        .then(options.ended)
+        .catch((err) => console.warn(`[backup-runner] What follows the end of job ${jobId} failed:`, err));
+    }
   }
 }
 
@@ -130,6 +141,22 @@ async function runJobOnce(
   const targetId = typeof hostId === "string" ? hostId : undefined;
   const onNode = !isLocalHost({ host: targetId });
   let leftToNode = false;
+  let restoreSettled = false;
+  // A restore's claim is given back (or left to the node) before the job
+  // reads as ended: whoever sees it done or failed may start the server.
+  const settleRestore = async () => {
+    if (type !== "backup:restore" || restoreSettled) return;
+    restoreSettled = true;
+    if (leftToNode) {
+      leaveRestoreToNode(restoredServerId(workerPayload));
+      settleLater();
+    } else {
+      // The claim of restoreBackupViaWorker: the server may be started again.
+      await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
+        console.warn("[backup-runner] Could not give the server free after the restore:", e),
+      );
+    }
+  };
 
   try {
     const fields = { ...workerPayload };
@@ -193,6 +220,7 @@ async function runJobOnce(
     }
     await writes;
 
+    await settleRestore();
     await recordResult(jobId, type, result);
   } catch (err) {
     failure = messageOf(err);
@@ -209,26 +237,17 @@ async function runJobOnce(
       await BackupModel.updateOne({ jobId }, { $set: { archiveLeft: true } }).catch(() => {});
       settleLater();
     }
+    await settleRestore();
     await recordFailure(jobId, type, failure).catch((e) =>
       console.warn(`[backup-runner] Could not record the failure of job ${jobId}:`, e),
     );
+    await logJobFailed(jobId, type, failure);
   }
 
   if (type === "backup:create") {
     await afterCreate(jobId, failure).catch((e) =>
       console.warn("[backup-runner] Post-worker cleanup failed:", e),
     );
-  }
-  if (type === "backup:restore") {
-    if (leftToNode) {
-      leaveRestoreToNode(restoredServerId(workerPayload));
-      settleLater();
-    } else {
-      // The claim of restoreBackupViaWorker: the server may be started again.
-      await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
-        console.warn("[backup-runner] Could not give the server free after the restore:", e),
-      );
-    }
   }
 }
 
@@ -370,6 +389,39 @@ async function logJobDone(jobId: string, type: AsyncJobType, meta: Record<string
     console.warn(`[backup-runner] Could not log job ${jobId} in the project's activity:`, messageOf(err));
   }
 }
+
+/**
+ * A backup the worker failed to make goes into the log of its server's
+ * project as failed, with why, as one that was made goes in as created: who,
+ * which server, which backup and what of it. One made before an update is
+ * logged as failed by the update, which stops for it (server.service), with
+ * the same why: not twice. A log that cannot be written changes nothing of
+ * the job.
+ */
+async function logJobFailed(jobId: string, type: AsyncJobType, failure: string): Promise<void> {
+  if (type !== "backup:create") return;
+  try {
+    const job = await AsyncJobModel.findById(jobId).select("payload").lean();
+    const meta = (job?.payload ?? {}) as Record<string, unknown>;
+    if (meta.reason === PRE_UPDATE) return;
+    const serverId = String(meta.serverId);
+    const server = await ServerModel.findById(serverId).select("projectKey").lean();
+    if (!server) return;
+    await logAction(server.projectKey, "BACKUP_FAILED", String(meta.actorId), {
+      backupId: meta.backupId,
+      serverId,
+      components: meta.components,
+      ...(typeof meta.reason === "string" ? { reason: meta.reason } : {}),
+      // Every member of the project reads the log: no host paths in it.
+      error: failureForLog(failure),
+    });
+  } catch (err) {
+    console.warn(`[backup-runner] Could not log job ${jobId} in the project's activity:`, messageOf(err));
+  }
+}
+
+/** The reason of a backup made before an update (server.service). */
+const PRE_UPDATE = "pre-update";
 
 function sizeOf(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;

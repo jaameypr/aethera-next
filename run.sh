@@ -42,6 +42,12 @@ if [ ! -f .env ]; then
   sed -i "s|<random-32-char-hex>|${MONGO_PASS}|" .env
 
   info "Generated JWT_SECRET and MONGO_PASS in .env"
+
+  # Server hardening, on for a new installation. .env.example names it only
+  # commented out, so that no installer from before copies it into an older .env.
+  sed -i 's/^# AETHERA_SERVER_HARDENING=true$/AETHERA_SERVER_HARDENING=true/' .env
+  grep -q "^AETHERA_SERVER_HARDENING=" .env || printf '\nAETHERA_SERVER_HARDENING=true\n' >> .env
+  info "Server hardening is on (AETHERA_SERVER_HARDENING=true in .env)"
   warn "Review .env and set ADMIN_PASSWORD before first run!"
 fi
 

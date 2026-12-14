@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   confirmUpdate,
+  helperOptions,
   HELPER_NAME,
   lastUpdateFailure,
   nextRunnerConfig,
@@ -254,6 +255,70 @@ describe("the new runner's container: the old one's, on the new image", () => {
     expect(b.create.NetworkingConfig).toBeUndefined();
     expect((b.create.HostConfig as Record<string, unknown>).NetworkMode).toBe("bridge");
     expect(b.connect).toEqual([{ network: "aethera-net", aliases: ["aethera-runner"] }]);
+  });
+});
+
+describe("server hardening turned on or off with an update (install command --update --server-hardening)", () => {
+  const withSetting = (value: string) =>
+    runnerInfo({ Config: { ...runnerInfo().Config, Env: [...(runnerInfo().Config.Env ?? []), `AETHERA_SERVER_HARDENING=${value}`] } });
+
+  it("sets AETHERA_SERVER_HARDENING of the new runner, in place of the old one's", () => {
+    for (const [old, on, expected] of [
+      [runnerInfo(), true, "true"],
+      [withSetting("false"), true, "true"],
+      [withSetting("true"), false, "false"],
+      [withSetting("1"), false, "false"],
+    ] as const) {
+      const { create } = nextRunnerConfig(old, oldImageInfo, NEW_IMAGE, "aethera-runner", { serverHardening: on });
+      const env = create.Env as string[];
+      expect(env.filter((e) => e.startsWith("AETHERA_SERVER_HARDENING="))).toEqual([`AETHERA_SERVER_HARDENING=${expected}`]);
+      // Nothing else of what was set for it changes.
+      expect(env.filter((e) => !e.startsWith("AETHERA_SERVER_HARDENING="))).toEqual([
+        "AETHERA_DATA_DIR=/srv/aethera",
+        "AETHERA_BACKUP_DIR=/srv/aethera-backups",
+        "AETHERA_ALLOWED_IMAGES=example/img",
+      ]);
+    }
+  });
+
+  it("keeps the old runner's setting, or its lack of one, when not told", () => {
+    expect(nextRunnerConfig(withSetting("false"), oldImageInfo, NEW_IMAGE, "r").create.Env).toContain("AETHERA_SERVER_HARDENING=false");
+    expect(
+      (nextRunnerConfig(runnerInfo(), oldImageInfo, NEW_IMAGE, "r").create.Env as string[]).some((e) =>
+        e.startsWith("AETHERA_SERVER_HARDENING="),
+      ),
+    ).toBe(false);
+  });
+
+  it("replaces the runner on the image it runs already, with the new setting", async () => {
+    docker.containers.set(RUNNER_ID, runnerInfo({ Config: { ...runnerInfo().Config, Image: NEW_IMAGE } }));
+    docker.onStart = async (id) => {
+      const c = docker.find(id)!;
+      if (c.Name === "/aethera-runner") await confirmUpdate(dir, NEW_IMAGE);
+    };
+    const code = await runUpdateHelper({
+      docker,
+      stateDir: dir,
+      container: RUNNER_ID,
+      image: NEW_IMAGE,
+      serverHardening: true,
+      startDelayMs: 0,
+      waitMs: 2_000,
+      pollMs: 10,
+    });
+    expect(code).toBe(0);
+    expect(docker.find("aethera-runner")!.Config.Env).toContain("AETHERA_SERVER_HARDENING=true");
+    expect(docker.find(SERVER_ID)!.State).toEqual({ Running: true });
+  });
+
+  it("reads the helper's options: --server-hardening on or off, nothing else", () => {
+    const base = ["--container", "aethera-runner", "--image", NEW_IMAGE];
+    expect(helperOptions(base)).toEqual({ container: "aethera-runner", image: NEW_IMAGE });
+    expect(helperOptions([...base, "--server-hardening", "on"])).toMatchObject({ serverHardening: true });
+    expect(helperOptions([...base, "--server-hardening", "off"])).toMatchObject({ serverHardening: false });
+    expect(() => helperOptions([...base, "--server-hardening", "maybe"])).toThrow(/on or off/);
+    expect(() => helperOptions([...base, "--server-hardening"])).toThrow(/on or off/);
+    expect(() => helperOptions(["--image", NEW_IMAGE])).toThrow(/--container/);
   });
 });
 

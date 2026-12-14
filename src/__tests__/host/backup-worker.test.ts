@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
@@ -477,6 +477,178 @@ describe("the worker restoring a backup", () => {
     expect(await exists(path.join(dataDir, "escaped.txt"))).toBe(false);
   });
 
+  /** Runs a restore of `archive` (in the server's backup folder) on disks that say `free` bytes are free. */
+  function restoreWith(
+    free: number,
+    s: { server: { id: string } },
+    archive: string,
+    components = ["world"],
+    env: Record<string, string> = {},
+  ) {
+    const said = { AETHERA_TEST_FREE_BYTES: String(free), ...env };
+    Object.assign(process.env, said);
+    try {
+      // The worker takes the environment as it is when it starts, at once.
+      return runWorker(
+        {
+          dirs: dirs(),
+          job: { type: "backup:restore", server: s.server, location: `${s.server.id}/${archive}`, components },
+        },
+        false,
+        ["--require", path.resolve(__dirname, "fixtures/little-room.cjs")],
+      );
+    } finally {
+      for (const key of Object.keys(said)) delete process.env[key];
+    }
+  }
+
+  const MiB = 1024 * 1024;
+  /** The margin a disk keeps free besides what a restore of a few MiB writes. */
+  const MARGIN = 256 * MiB;
+
+  it("refuses, before it unpacks anything, an archive that unpacks to more than the disk has free above its margin", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    // Two MiB of one byte again and again: the archive itself is a few KiB.
+    await writeTarGz(path.join(backupDir, s.server.id, "big.tar.gz"), {
+      "world/level.dat": "theirs",
+      "world/region/r.0.0.mca": "x".repeat(2 * MiB),
+    });
+    expect((await stat(path.join(backupDir, s.server.id, "big.tar.gz"))).size).toBeLessThan(64 * 1024);
+
+    const run = await restoreWith(MARGIN + MiB, s, "big.tar.gz");
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not enough free space on the server's disk to restore this backup");
+    // Another run may pass once there is room; the code names it for the page.
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", code: "NO_DISK_ROOM" });
+    expect(run.lines.at(-1)).not.toHaveProperty("input");
+    // How much the disk holds is not the user's to know: the numbers go to the log.
+    expect(run.stderr).toMatch(/Not enough free space on the server's disk to restore this backup: more than \d+ MiB needed/);
+    expect(await s.content("world/level.dat")).toBe("mine");
+    expect(await s.exists("world/region/r.0.0.mca")).toBe(false);
+
+    // With room for it, it is restored.
+    const roomy = await restoreWith(MARGIN + 4 * MiB, s, "big.tar.gz");
+    expect(roomy.code).toBe(0);
+    expect(await s.content("world/level.dat")).toBe("theirs");
+  });
+
+  it("counts only what the restore adds: files it writes over, and components it leaves out, take no room", async () => {
+    const s = await seedServer({ "world/level.dat": "mine", "world/region/r.0.0.mca": "y".repeat(2 * MiB) });
+    await writeTarGz(path.join(backupDir, s.server.id, "same.tar.gz"), {
+      "world/region/r.0.0.mca": "x".repeat(2 * MiB),
+      "mods/huge.jar": "m".repeat(4 * MiB),
+    });
+
+    const run = await restoreWith(MARGIN + MiB, s, "same.tar.gz");
+
+    expect(run.code).toBe(0);
+    expect(await s.content("world/region/r.0.0.mca")).toBe("x".repeat(2 * MiB));
+    expect(await s.exists("mods/huge.jar")).toBe(false);
+    // All of it, the mods too, does not fit.
+    expect((await restoreWith(MARGIN + MiB, s, "same.tar.gz", ["world", "mods"])).code).toBe(1);
+    expect(await s.exists("mods/huge.jar")).toBe(false);
+  });
+
+  it("counts a file behind a link in the server's folder as nothing there: the restore replaces the link", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    const outside = path.join(root, `elsewhere-${++counter}.mca`);
+    await writeFile(outside, "z".repeat(2 * MiB));
+    await mkdir(path.join(s.dir, "world", "region"), { recursive: true });
+    await symlink(outside, path.join(s.dir, "world", "region", "r.0.0.mca"), "file");
+    await writeTarGz(path.join(backupDir, s.server.id, "linked.tar.gz"), { "world/region/r.0.0.mca": "x".repeat(2 * MiB) });
+
+    const run = await restoreWith(MARGIN + MiB, s, "linked.tar.gz");
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not enough free space on the server's disk to restore this backup");
+    expect(await readFile(outside, "utf-8")).toBe("z".repeat(2 * MiB));
+  });
+
+  it("counts the rest of an upload in pieces under way on the disk: a restore does not take it", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    await writeTarGz(path.join(backupDir, s.server.id, "beside.tar.gz"), { "world/region/r.0.0.mca": "x".repeat(2 * MiB) });
+    // A user's upload of 2 MiB has just begun: all of it is still to come.
+    const uploads = path.join(dataDir, ".uploads-in-pieces");
+    await mkdir(uploads, { recursive: true });
+    const base = path.join(uploads, `upload-65f0000000000000000000aa-${randomUUID()}`);
+    await writeFile(`${base}.json`, JSON.stringify({ target: { kind: "server", id: "s" }, purpose: "world", size: 2 * MiB }));
+    await writeFile(`${base}.tmp`, "");
+    try {
+      const run = await restoreWith(MARGIN + 3 * MiB, s, "beside.tar.gz");
+      expect(run.code).toBe(1);
+      expect(run.error).toBe("Not enough free space on the server's disk to restore this backup");
+      expect(run.stderr).toMatch(/2 MiB of it promised/);
+      expect(await s.exists("world/region/r.0.0.mca")).toBe(false);
+    } finally {
+      await rm(`${base}.json`, { force: true });
+      await rm(`${base}.tmp`, { force: true });
+    }
+    // Once it is gone, there is room.
+    expect((await restoreWith(MARGIN + 3 * MiB, s, "beside.tar.gz")).code).toBe(0);
+  });
+
+  it("claims what it unpacks while it does: a second restore on the disk counts it, and the claim goes with the first", async () => {
+    const first = await seedServer({ "world/level.dat": "one" });
+    const second = await seedServer({ "world/level.dat": "two" });
+    for (const s of [first, second]) {
+      await writeTarGz(path.join(backupDir, s.server.id, "half.tar.gz"), { "world/region/r.0.0.mca": "x".repeat(2 * MiB) });
+    }
+    const hold = await mkdtemp(path.join(root, "hold-"));
+    const claims = path.join(dataDir, ".room-claims");
+
+    // Room for one of them: the first holds once it has claimed its room.
+    const one = restoreWith(MARGIN + 3 * MiB, first, "half.tar.gz", ["world"], { AETHERA_TEST_HOLD_DIR: hold });
+    await vi.waitFor(() => expect(exists(path.join(hold, "claimed"))).resolves.toBe(true), { timeout: 30_000, interval: 50 });
+    expect((await readdir(claims)).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+
+    const two = await restoreWith(MARGIN + 3 * MiB, second, "half.tar.gz");
+    expect(two.code).toBe(1);
+    expect(two.error).toBe("Not enough free space on the server's disk to restore this backup");
+    expect(await second.exists("world/region/r.0.0.mca")).toBe(false);
+
+    await writeFile(path.join(hold, "go"), "");
+    expect((await one).code).toBe(0);
+    expect(await first.exists("world/region/r.0.0.mca")).toBe(true);
+    expect(await readdir(claims)).toEqual([]);
+    // Its room is free again.
+    expect((await restoreWith(MARGIN + 3 * MiB, second, "half.tar.gz")).code).toBe(0);
+  }, 60_000);
+
+  it("counts an inode for each file and folder it makes, against the inodes the disk has free", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    const files = Object.fromEntries(Array.from({ length: 20 }, (_, n) => [`world/data/f${n}.dat`, ""]));
+    await writeTarGz(path.join(backupDir, s.server.id, "many.tar.gz"), files);
+    // Twenty files and their folder, and the margin of 1024 inodes.
+    const few = await restoreWith(MARGIN + 4 * MiB, s, "many.tar.gz", ["world"], { AETHERA_TEST_FREE_INODES: String(21 + 1024 - 1) });
+    expect(few.code).toBe(1);
+    expect(few.error).toBe("Not enough free space on the server's disk to restore this backup");
+    expect(await s.exists("world/data/f0.dat")).toBe(false);
+
+    const enough = await restoreWith(MARGIN + 4 * MiB, s, "many.tar.gz", ["world"], { AETHERA_TEST_FREE_INODES: String(21 + 1024) });
+    expect(enough.code).toBe(0);
+    expect(await s.exists("world/data/f19.dat")).toBe(true);
+  });
+
+  it("counts a file in the blocks of the disk, and whole on a disk that copies on write", async () => {
+    const s = await seedServer({ "world/level.dat": "mine", "world/region/r.0.0.mca": "y".repeat(2 * MiB) });
+    await writeTarGz(path.join(backupDir, s.server.id, "tiny.tar.gz"), { "world/a": "a", "world/b": "b", "world/c": "c" });
+    // Three bytes, in three blocks of 1 MiB.
+    expect((await restoreWith(MARGIN + 2 * MiB, s, "tiny.tar.gz", ["world"], { AETHERA_TEST_BLOCK: String(MiB) })).code).toBe(1);
+    expect(await s.exists("world/a")).toBe(false);
+
+    // Written over, a file frees what it took; on btrfs it may not.
+    await writeTarGz(path.join(backupDir, s.server.id, "over.tar.gz"), { "world/region/r.0.0.mca": "x".repeat(2 * MiB) });
+    const btrfs = String(0x9123683e);
+    expect((await restoreWith(MARGIN + MiB, s, "over.tar.gz", ["world"], { AETHERA_TEST_FS_TYPE: btrfs })).code).toBe(1);
+    expect(await s.content("world/region/r.0.0.mca")).toBe("y".repeat(2 * MiB));
+    // What the file takes, as the system says (Windows does not: its size).
+    const blocks = (await stat(path.join(s.dir, "world/region/r.0.0.mca"))).blocks;
+    const taken = Number.isFinite(blocks) ? blocks * 512 : 2 * MiB;
+    expect((await restoreWith(MARGIN + MiB + Math.max(0, 2 * MiB - taken), s, "over.tar.gz")).code).toBe(0);
+    expect(await s.content("world/region/r.0.0.mca")).toBe("x".repeat(2 * MiB));
+  });
+
   it.each(["../outside.tar.gz", "a/../../outside.tar.gz", "ABSOLUTE"])(
     "refuses an archive named as %j, which is not in the backup directory",
     async (name) => {
@@ -804,8 +976,37 @@ describe("the worker converting a world zip", () => {
     ]);
 
     expect(run.code).toBe(1);
-    expect(run.error).toMatch(/^Not enough free space in the backup folder for the converted world: \d+ MiB needed/);
+    // How much the disk holds is not the user's to know: the numbers go to the log.
+    expect(run.error).toBe("Not enough free space in the backup folder for the converted world");
+    expect(run.stderr).toMatch(
+      /Not enough free space in the backup folder for the converted world: \d+ MiB needed \(with room to spare\), \d+ MiB free/,
+    );
     expect(run.lines.at(-1)).not.toHaveProperty("input");
+    // Another run may pass once there is room; the code names it for the page.
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", code: "NO_DISK_ROOM" });
+    expect(await inRestores()).toEqual(before);
+  });
+
+  it("says a world zip that unpacks past the upload limit as the zip's fault, with its code and the limit", async () => {
+    const staged = await stageZip((a) => {
+      a.append("level", { name: "world/level.dat" });
+      a.append(Buffer.alloc(3 * 1024 * 1024), { name: "world/region/r.0.0.mca" });
+    });
+    const before = await inRestores();
+    const was = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(2 * 1024 * 1024);
+
+    let run: WorkerRun;
+    try {
+      run = await runWorker({ dirs: dirs(), job: { type: "world:convert", staged, into: into() } });
+    } finally {
+      if (was === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = was;
+    }
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("The zip unpacks to more than 2 MiB");
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true, code: "ZIP_TOO_LARGE", limit: 2 * 1024 * 1024 });
     expect(await inRestores()).toEqual(before);
   });
 
@@ -819,7 +1020,7 @@ describe("the worker converting a world zip", () => {
 
     expect(run.code).toBe(1);
     expect(run.error).toMatch(/^The zip could not be read as a world \(.+\)$/);
-    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true });
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", input: true, code: "ZIP_UNREADABLE" });
     expect(await inRestores()).toEqual(before);
   });
 

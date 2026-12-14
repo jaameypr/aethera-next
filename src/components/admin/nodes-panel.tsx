@@ -33,10 +33,12 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { HardeningBadge } from "./hardening-badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useLocale } from "@/context/locale-context";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
+import type { FirewallState } from "@/host/types";
 import { HostFigures } from "@/components/hosts/host-figures";
 import { NodeSettingsDialog, type ProjectOption } from "./node-settings-dialog";
 import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
@@ -44,6 +46,7 @@ import { EmptyHostRun } from "./empty-host-run";
 import { NodeRemoveDialog } from "./node-remove-dialog";
 import { RouterState } from "./router-state";
 import { useRouterView } from "./use-router-view";
+import { FirewallLine } from "./firewall-state";
 import {
   canUpdateFromHere,
   RunnerBadge,
@@ -67,6 +70,8 @@ export interface LocalHostView {
   version: string;
   capacity: NodeCapacityView | null;
   serverCount?: number;
+  /** Whether this machine hardens its servers' containers. */
+  serverHardening?: boolean;
 }
 
 export interface NodeView {
@@ -93,6 +98,8 @@ export interface NodeView {
   /** The panel can order its update (else it is done by hand on the node). */
   updatesItself?: boolean;
   update?: { state: "running" | "failed"; at: string; error: string | null } | null;
+  /** Whether it hardens its servers' containers, as its runner said last; null: its runner did not say. */
+  serverHardening?: boolean | null;
 }
 
 type RouterViewData = ComponentProps<typeof RouterState>["view"];
@@ -102,6 +109,16 @@ function NodeRouter({ node }: { node: NodeView }) {
   const { view } = useRouterView<RouterViewData>(node.playersDomain ? `/api/nodes/${node.id}/router` : null, node.online);
   if (!view || !node.playersDomain) return null;
   return <RouterState hostId={node.id} hostName={node.name} view={view} />;
+}
+
+/** The node's firewall as its sync applied it last; nothing while the node cannot say (a runner before protocol 4). */
+function NodeFirewall({ node }: { node: NodeView }) {
+  const { view } = useRouterView<{ state: FirewallState | null }>(
+    node.state === "active" ? `/api/nodes/${node.id}/firewall` : null,
+    node.online,
+  );
+  if (!view?.state) return null;
+  return <FirewallLine state={view.state} />;
 }
 
 export type SetupView = { ready: true } | { ready: false; reason: "missing" | "not-https" | "no-runner-image" };
@@ -508,6 +525,7 @@ export function NodesPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-medium">{t("admin.nodes.localName")}</p>
                 <StatusBadge variant="running">{t("admin.nodes.online")}</StatusBadge>
+                {local.serverHardening !== undefined && <HardeningBadge hardens={local.serverHardening} />}
                 <span className="text-xs text-muted-foreground">{t("admin.nodes.localHint")}</span>
               </div>
               <p className="text-sm text-muted-foreground">{t("admin.nodes.panelVersion", { version: local.version })}</p>
@@ -565,6 +583,7 @@ export function NodesPanel({
                   <p className="font-medium">{node.name}</p>
                   {stateBadge(node, t)}
                   <RunnerBadge node={node} t={t} />
+                  {node.state === "active" && <HardeningBadge hardens={node.serverHardening} />}
                   {node.hostname && <span className="font-mono text-xs text-muted-foreground">{node.hostname}</span>}
                 </div>
                 {node.runnerVersion && (
@@ -589,6 +608,7 @@ export function NodesPanel({
                   </p>
                 )}
                 {node.state === "active" && <NodeRouter node={node} />}
+                {node.state === "active" && <NodeFirewall node={node} />}
                 {node.state !== "pending" && (
                   <HostFigures capacity={node.capacity} serverCount={node.serverCount} className="mt-1" />
                 )}

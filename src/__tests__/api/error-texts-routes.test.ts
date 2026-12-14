@@ -92,8 +92,18 @@ describe("the metrics of a server", () => {
 });
 
 describe("a modpack that is processed", () => {
+  /** A modpack upload that has arrived whole, as the modpack route leaves it. */
+  async function arrived(id: string, content: string) {
+    const dir = path.join(root, "run", ".mrpack-uploads");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, `upload-${OWNER}-${id}.tmp`), content);
+    const record = { target: { kind: "pack", id: "mrpack" }, purpose: "mrpack", size: Buffer.byteLength(content) };
+    await writeFile(path.join(dir, `upload-${OWNER}-${id}.json`), JSON.stringify(record));
+  }
+
   it("answers an error of the file system with the generic text, naming no path", async () => {
     const id = "dddddddd-0000-0000-0000-000000000001";
+    await arrived(id, "x");
     const { panelStore } = await import("@/lib/hosts");
     vi.spyOn(panelStore().packs, "stagedIndex").mockRejectedValue(
       Object.assign(new Error(`EACCES: permission denied, open '${root}/run/.mrpack-uploads/x.tmp'`), {
@@ -119,9 +129,7 @@ describe("a modpack that is processed", () => {
 
   it("still says plainly what is wrong with a file that is no .mrpack", async () => {
     const id = "dddddddd-0000-0000-0000-000000000002";
-    const dir = path.join(root, "run", ".mrpack-uploads");
-    await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, `upload-${OWNER}-${id}.tmp`), "not a zip");
+    await arrived(id, "not a zip");
     const route = await import("@/app/api/servers/mrpack/process/route");
 
     const res = await route.POST(

@@ -26,8 +26,10 @@ import { useLocale } from "@/context/locale-context";
 import SystemMetricsCharts from "@/components/admin/SystemMetricsCharts";
 import { HostFigures, type HostCapacityView } from "@/components/hosts/host-figures";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { HardeningBadge } from "@/components/admin/hardening-badge";
 import { RoutingFields } from "@/components/admin/routing-fields";
 import { RouterState } from "@/components/admin/router-state";
+import { RouteLimitsCard } from "@/components/admin/route-limits-card";
 import { useRouterView } from "@/components/admin/use-router-view";
 import type { MaintenanceNotice } from "@/lib/panel-move/types";
 
@@ -61,6 +63,8 @@ interface SystemData {
   memory: { total: number; free: number; used: number };
   containers: ContainerInfo[];
   containerCount: { total: number; running: number };
+  /** Whether this machine hardens its servers' containers (AETHERA_SERVER_HARDENING). */
+  serverHardening?: boolean;
 }
 
 function formatBytes(bytes: number): string {
@@ -398,7 +402,35 @@ function MovePanelCard({ maintenance }: { maintenance: MaintenanceNotice | null 
   );
 }
 
+/**
+ * Admin → System. Someone who may not see the system (`admin.system` or
+ * `admin.users`) but may manage nodes gets the routing card alone: the page
+ * sends no system data for them, and nothing of the system is asked.
+ */
 export function AdminDashboardClient({
+  data,
+  canViewSystem = true,
+  canManageNodes = false,
+  ...system
+}: {
+  /** Null for someone who may not see the system. */
+  data: SystemData | null;
+  /** `admin.system` or `admin.users`: the system's cards. Without it only the routing card is shown. */
+  canViewSystem?: boolean;
+  /** `nodes.manage`: may set the players' domain of this machine and restart its router. */
+  canManageNodes?: boolean;
+  hosts?: HostRowView[];
+  canMovePanel?: boolean;
+  maintenance?: MaintenanceNotice | null;
+  sharedFolders?: SharedFolderView[];
+}) {
+  if (!canViewSystem || !data) {
+    return <div className="space-y-6">{canManageNodes && <RoutingCard />}</div>;
+  }
+  return <SystemDashboard data={data} canManageNodes={canManageNodes} {...system} />;
+}
+
+function SystemDashboard({
   data,
   hosts = [],
   canMovePanel = false,
@@ -408,7 +440,7 @@ export function AdminDashboardClient({
 }: {
   data: SystemData;
   hosts?: HostRowView[];
-  /** `admin.system`: may move the panel to another machine. */
+  /** `admin.system`: may move the panel to another machine, and set the routing limits per project. */
   canMovePanel?: boolean;
   /** `nodes.manage`: may set the players' domain of this machine and restart its router. */
   canManageNodes?: boolean;
@@ -491,6 +523,16 @@ export function AdminDashboardClient({
       {/* Live system metrics charts */}
       <SystemMetricsCharts />
 
+      {/* Server hardening of this machine's servers' containers (nodes: Admin → Nodes) */}
+      {systemData.serverHardening !== undefined && (
+        <Card>
+          <CardContent data-testid="hardening-line" className="flex items-center justify-between gap-3 p-4">
+            <span className="text-sm text-muted-foreground">{t("admin.dashboard.serverHardening")}</span>
+            <HardeningBadge hardens={systemData.serverHardening} />
+          </CardContent>
+        </Card>
+      )}
+
       {/* Docker Health */}
       {systemData.docker && (
         <Card>
@@ -567,6 +609,9 @@ export function AdminDashboardClient({
       {hosts.length > 0 && <HostsCard hosts={hosts} />}
 
       {canManageNodes && <RoutingCard />}
+
+      {/* The limits of routing per project are a panel setting: admin.system. */}
+      {canMovePanel && <RouteLimitsCard />}
 
       {sharedFolders.length > 0 && <SharedFoldersCard shared={sharedFolders} />}
 

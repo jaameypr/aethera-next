@@ -32,6 +32,12 @@ async function seedOld() {
     path.join(pieces, "upload-aaaaaaaa-dddddddd-0000-0000-0000-000000000003.tmp"),
     path.join(imports, "upload-dddddddd-0000-0000-0000-000000000001.tmp"),
     path.join(packs, "upload-dddddddd-0000-0000-0000-000000000002.tmp"),
+    // An import's upload in pieces, and its record.
+    path.join(imports, "upload-aaaaaaaa-dddddddd-0000-0000-0000-000000000004.tmp"),
+    path.join(imports, "upload-aaaaaaaa-dddddddd-0000-0000-0000-000000000004.json"),
+    // A modpack's upload in pieces, and its record.
+    path.join(packs, "upload-aaaaaaaa-dddddddd-0000-0000-0000-000000000005.tmp"),
+    path.join(packs, "upload-aaaaaaaa-dddddddd-0000-0000-0000-000000000005.json"),
   ];
   const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
   for (const file of old) {
@@ -51,9 +57,22 @@ describe("staged uploads", () => {
     await seedOld();
     const { sweepStagedUploads } = await import("@/lib/services/staged-uploads");
 
-    expect(await sweepStagedUploads()).toBe(3);
+    expect(await sweepStagedUploads()).toBe(7);
 
     for (const file of old) expect(await gone(file)).toBe(true);
+  });
+
+  it("leave the backups imported long ago where they are, beside them in the import folder", async () => {
+    await seedOld();
+    const backup = path.join(root, "backup", "imports", "1700000000000-world.tar.gz");
+    await writeFile(backup, "x");
+    const longAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    await utimes(backup, longAgo, longAgo);
+    const { sweepStagedUploads } = await import("@/lib/services/staged-uploads");
+
+    await sweepStagedUploads();
+
+    expect(await gone(backup)).toBe(false);
   });
 
   it("are swept when the panel starts and once a day after that", async () => {

@@ -149,6 +149,12 @@ export function fakeHost(name = "node") {
           labels: c.labels,
         };
       },
+      async givenEnv(id) {
+        const c = containers.get(id);
+        if (!c) return null;
+        const env = (c.spec.env ?? {}) as Record<string, string>;
+        return Object.entries(env).map(([name, value]) => `${name}=${value}`);
+      },
       async start(id) {
         const c = get(id);
         if (c.running) throw Object.assign(new Error("already running"), { code: "CONTAINER_ALREADY_RUNNING" });

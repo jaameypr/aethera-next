@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import mongoose from "mongoose";
 import { requireSession } from "@/lib/auth/guards";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import { connectDB } from "@/lib/db/connection";
@@ -15,7 +16,7 @@ import {
   getServer,
   fetchLogs,
   sendConsoleCommand,
-  isPortAvailable,
+  publishedPortInUse,
   type LogEntry,
   type ServerCreateInput,
 } from "@/lib/services/server.service";
@@ -30,9 +31,10 @@ import {
 } from "@/lib/services/blueprint.service";
 import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
 import { assertProjectAdmin } from "@/lib/services/project-access";
-import { CREATE_ROUTING_CODES } from "@/lib/routing/refusals";
+import { createRefusalOf, type CreateRefusal } from "@/lib/routing/refusals";
 import { isRouteNameFree } from "@/lib/routing/server-routing.service";
 import { normaliseRouteName } from "@/host/rules/routing";
+import type { PortProtocol } from "@/host/rules/ports";
 import { hostsOpenTo, placementFor, type HostChoice } from "@/lib/nodes/node.service";
 
 // ---------------------------------------------------------------------------
@@ -61,7 +63,7 @@ export async function createServerAction(data: {
   projectKey: string;
   input: ServerCreateInput;
   autoStartNow?: boolean;
-}): Promise<{ serverId: string } | { refusal: string }> {
+}): Promise<{ serverId: string } | CreateRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
@@ -84,8 +86,8 @@ export async function createServerAction(data: {
     revalidateServer(serverId, data.projectKey);
     return { serverId };
   } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (typeof code === "string" && CREATE_ROUTING_CODES.has(code)) return { refusal: code };
+    const refusal = createRefusalOf(err);
+    if (refusal) return refusal;
     throw new Error(
       publicErrorMessage(err, "Failed to create server"),
     );
@@ -487,14 +489,26 @@ export async function listHostsAction(data: { projectKey: string }): Promise<Hos
   return hostsOpenTo(data.projectKey);
 }
 
+/** What the create page's port check says: all free, or the first port in use. */
+export type PortCheckAnswer = { free: true } | { free: false; port: number; protocol: PortProtocol };
+
+/**
+ * Whether the ports a new server would publish are free on its host: every
+ * one of them (its game port unless it is reached by name, its RCON port when
+ * it has one), as the deploy would publish them. Says the first that is not.
+ */
 export async function checkPortAction(data: {
   projectKey: string;
+  /** The game port. */
   port: number;
+  rconPort?: number | null;
+  /** Reached by name: it publishes no game port. */
+  routed?: boolean;
   /** On a blueprint's page: the blueprint that is to be claimed. */
   blueprintId?: string;
   /** The host the server is to go to ("local" or a node's id). A blueprint's own host wins. */
   host?: string | null;
-}): Promise<boolean> {
+}): Promise<PortCheckAnswer> {
   const session = await requireSession();
   // Answered only for someone who may create a server in the project, or
   // claim the blueprint of it that the page is for. Either way it is the
@@ -514,7 +528,11 @@ export async function checkPortAction(data: {
   }
 
   try {
-    return await isPortAvailable(data.port, host);
+    const taken = await publishedPortInUse(
+      { port: data.port, rconPort: data.rconPort, routed: data.routed === true },
+      host,
+    );
+    return taken ? { free: false, port: taken.port, protocol: taken.protocol } : { free: true };
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to check port"),
@@ -522,13 +540,39 @@ export async function checkPortAction(data: {
   }
 }
 
-/** Whether a route name is valid and free on the host, for the wizard while the user types. */
+/**
+ * Whether a route name is valid and free, while the user types. The wizard
+ * (and the move dialog) ask for a host of the project: for its owner and
+ * admins, who place servers. A server's settings ask for the server itself
+ * (`serverId`): whoever may change its settings gets an answer for its own
+ * host only, without the name it has now, as its save checks it. Either way
+ * the answer is free or taken, nothing more.
+ */
 export async function checkRouteNameAction(data: {
   projectKey: string;
   name: string;
   host?: string | null;
+  /** A server's settings: the server whose name is typed. Its own host is checked; `host` is not read. */
+  serverId?: string;
 }): Promise<boolean> {
   const session = await requireSession();
+
+  if (data.serverId !== undefined) {
+    const serverId = data.serverId;
+    const server =
+      typeof serverId === "string" && mongoose.isValidObjectId(serverId) ? await getServer(serverId) : null;
+    // No such server, one of another project, or no right to its settings: one refusal for all.
+    if (!server || server.projectKey !== data.projectKey) throw new Error("Permission denied");
+    try {
+      await assertServerPermission(server, session.userId, "server.settings");
+    } catch {
+      throw new Error("Permission denied");
+    }
+    const name = normaliseRouteName(data.name);
+    // A name held for another project is not free; one held for this project is.
+    return name !== null && (await isRouteNameFree(server.host ?? null, name, String(server._id), server.projectKey));
+  }
+
   await assertProjectAdmin(data.projectKey, session.userId);
   let host: string | undefined;
   try {
@@ -537,7 +581,7 @@ export async function checkRouteNameAction(data: {
     throw new Error(publicErrorMessage(err, "Not a host of this project"));
   }
   const name = normaliseRouteName(data.name);
-  return name !== null && (await isRouteNameFree(host, name));
+  return name !== null && (await isRouteNameFree(host, name, undefined, data.projectKey));
 }
 
 // ---------------------------------------------------------------------------
@@ -632,12 +676,17 @@ export async function updateBlueprintAction(data: {
   }
 }
 
+/**
+ * Claims a blueprint: creates its server. As with createServerAction, a
+ * refusal about how players connect comes back as `{ refusal: code }`, so the
+ * wizard shows it in the user's language; every other failure throws.
+ */
 export async function initializeBlueprintAction(data: {
   blueprintId: string;
   projectKey: string;
   input: ServerCreateInput;
   autoStartNow?: boolean;
-}): Promise<{ serverId: string }> {
+}): Promise<{ serverId: string } | CreateRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
@@ -660,6 +709,8 @@ export async function initializeBlueprintAction(data: {
     revalidatePath(`/projects/${data.projectKey}`);
     return { serverId };
   } catch (err) {
+    const refusal = createRefusalOf(err);
+    if (refusal) return refusal;
     throw new Error(
       publicErrorMessage(err, "Failed to initialize blueprint"),
     );

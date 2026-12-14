@@ -1,4 +1,4 @@
-import { HttpError } from "@/lib/api/errors";
+import { EnvKeysError } from "@/lib/api/errors";
 
 /**
  * The user the game runs as, given to itzg's start after the user's own env.
@@ -74,32 +74,48 @@ export function isServerEnvKey(key: string): boolean {
   return isPlainEnvName(key) && !isReservedEnvKey(key);
 }
 
+/**
+ * The keys of a server's stored env that its container does not get (see
+ * isServerEnvKey): stored before the panel refused them. A key of the game's
+ * user that holds the panel's own value is left out: the container gets that
+ * all the same.
+ */
+export function droppedEnvKeys(env: unknown): string[] {
+  if (env === null || typeof env !== "object") return [];
+  const entries = env instanceof Map ? [...env.entries()] : Object.entries(env);
+  return entries
+    .map(([key, value]) => [String(key), String(value)] as const)
+    .filter(([key, value]) => !isServerEnvKey(key) && !(Object.hasOwn(GAME_USER_ENV, key) && GAME_USER_ENV[key] === value))
+    .map(([key]) => key);
+}
+
 export const ENV_KEY_INVALID = "ENV_KEY_INVALID";
 export const ENV_KEY_RESERVED = "ENV_KEY_RESERVED";
 
 /**
  * Refuses a server's env, as a create or a save sends it, with a key that is
  * no plain env name (400 ENV_KEY_INVALID) or that is the panel's (400
- * ENV_KEY_RESERVED). The one check for every way a server's env is written.
+ * ENV_KEY_RESERVED), and names the keys it refused (EnvKeysError). The one
+ * check for every way a server's env is written.
  */
 export function assertServerEnv(env: unknown): void {
   if (env === null || typeof env !== "object") return;
   const keys = env instanceof Map ? [...env.keys()] : Object.keys(env);
-  const invalid = keys.filter((key) => typeof key !== "string" || !isPlainEnvName(key));
+  const invalid = keys.filter((key) => typeof key !== "string" || !isPlainEnvName(key)).map(String);
   if (invalid.length > 0) {
-    throw new HttpError(
-      400,
-      `These are not names of environment variables: ${invalid.map((key) => JSON.stringify(String(key))).join(", ")}. ` +
+    throw new EnvKeysError(
+      `These are not names of environment variables: ${invalid.map((key) => JSON.stringify(key)).join(", ")}. ` +
         "A name is letters, digits and underscores, and does not start with a digit",
       ENV_KEY_INVALID,
+      invalid,
     );
   }
   const reserved = keys.filter((key): key is string => isReservedEnvKey(key as string));
   if (reserved.length > 0) {
-    throw new HttpError(
-      400,
+    throw new EnvKeysError(
       `These environment variables are the panel's and cannot be set for a server: ${reserved.join(", ")}`,
       ENV_KEY_RESERVED,
+      reserved,
     );
   }
 }
