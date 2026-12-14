@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { buildContainerConfig, mergePresetConfig, type ContainerConfig } from "@pruefertit/docker-orchestrator";
 
 import { createLocalHost } from "@/host/local";
-import { serverHardening, SERVER_CAPABILITIES } from "@/host/local/hardening";
+import { serverHardening, SERVER_CAPABILITIES, showsHardening } from "@/host/local/hardening";
 import {
   AUTOPAUSE_HARDENED_TEXT,
   DEFAULT_PIDS_LIMIT,
@@ -161,7 +161,7 @@ function localHost(
     storage,
     portProbe: { image: async () => null },
   });
-  return { host, orchestrator, created, handed, storage, pulled };
+  return { host, docker, orchestrator, created, handed, storage, pulled };
 }
 
 let stateDir: string;
@@ -449,6 +449,90 @@ describe("a server's container on the panel's machine", () => {
   });
 });
 
+/**
+ * What Docker's inspect gives for a container Docker made from `made` (its
+ * create options), with the image's own labels merged in as Docker merges
+ * them: the container's own win.
+ */
+function inspectOf(made: { Labels?: Record<string, string>; HostConfig?: Record<string, unknown> }, imageLabels: Record<string, string> = {}) {
+  return {
+    State: { Running: true, ExitCode: 0, OOMKilled: false, Status: "running", StartedAt: "2026-12-14T10:00:00Z" },
+    Config: { Labels: { ...imageLabels, ...(made.Labels ?? {}) } },
+    HostConfig: made.HostConfig ?? {},
+  };
+}
+
+/** The create options of SPEC's container on a host whose setting is `hardening`. */
+async function madeWith(hardening: string | undefined) {
+  if (hardening === undefined) delete process.env.AETHERA_SERVER_HARDENING;
+  else process.env.AETHERA_SERVER_HARDENING = hardening;
+  const { host, created } = localHost("/data/run");
+  await host.containers.deploy(SERVER, SPEC);
+  delete process.env.AETHERA_SERVER_HARDENING;
+  return created[0];
+}
+
+// Docker merges an image's labels into its container's, so an image can carry
+// aethera.hardened as well. A host says a container is hardened only where its
+// own settings show it: those hardening gives it (#118 review I1).
+describe("the hardened label a host reports", () => {
+  async function reported(inspection: ReturnType<typeof inspectOf>) {
+    const { host, docker } = localHost("/data/run");
+    docker.getContainer.mockReturnValue({ inspect: async () => inspection });
+    return (await host.containers.inspect(CID))!.labels;
+  }
+
+  it("is there for a container made hardened, its other labels as they are", async () => {
+    const made = await madeWith("true");
+    const labels = await reported(inspectOf(made, { maintainer: "itzg" }));
+    expect(labels[HARDENED_LABEL]).toBe("true");
+    expect(labels).toEqual({ ...made.Labels, maintainer: "itzg" });
+  });
+
+  it("is not there when an image of a container made without hardening carries it", async () => {
+    const made = await madeWith(undefined);
+    expect(made.Labels).not.toHaveProperty(HARDENED_LABEL);
+    const labels = await reported(inspectOf(made, { [HARDENED_LABEL]: "true", maintainer: "itzg" }));
+    expect(labels).not.toHaveProperty(HARDENED_LABEL);
+    expect(labels).toEqual({ ...made.Labels, maintainer: "itzg" });
+  });
+
+  it.each([
+    ["without a pids limit (made before it had one)", { PidsLimit: undefined }],
+    ["with a pids limit of 0 (none)", { PidsLimit: 0 }],
+    ["with a pids limit of -1 (none)", { PidsLimit: -1 }],
+    ["with its capabilities not dropped", { CapDrop: undefined }],
+    ["with only some capabilities dropped", { CapDrop: ["NET_RAW"] }],
+    ["with a capability more than the server's", { CapAdd: [...SERVER_CAPABILITIES, "SYS_ADMIN"] }],
+    ["without no-new-privileges", { SecurityOpt: undefined }],
+    ["with no-new-privileges turned off", { SecurityOpt: ["no-new-privileges:false"] }],
+    ["privileged", { Privileged: true }],
+  ])("is not there for a container labeled hardened %s", async (_how, change) => {
+    const made = await madeWith("true");
+    const labels = await reported(inspectOf({ ...made, HostConfig: { ...made.HostConfig, ...change } }));
+    expect(labels).not.toHaveProperty(HARDENED_LABEL);
+  });
+
+  it("is there however Docker spells the settings back", async () => {
+    const made = await madeWith("true");
+    const spelled = {
+      ...made.HostConfig,
+      CapDrop: ["CAP_ALL"],
+      CapAdd: SERVER_CAPABILITIES.map((cap) => `CAP_${cap}`),
+      SecurityOpt: ["label=disable", "no-new-privileges:true"],
+      PidsLimit: 256,
+    };
+    expect((await reported(inspectOf({ ...made, HostConfig: spelled })))[HARDENED_LABEL]).toBe("true");
+  });
+
+  it("is told by the very settings a hardened container is made with", async () => {
+    const made = await madeWith("true");
+    expect(showsHardening(made.HostConfig)).toBe(true);
+    expect(showsHardening((await madeWith(undefined)).HostConfig)).toBe(false);
+    expect(showsHardening(undefined)).toBe(false);
+  });
+});
+
 describe("a server's container on a node", () => {
   function setup(images?: Record<string, string[]>) {
     const local = localHost("/srv/aethera/data", images);
@@ -506,6 +590,19 @@ describe("a server's container on a node", () => {
     expect(answer).toMatchObject({ ok: true, result: { containerId: CID } });
     expect(created[0].HostConfig).toEqual({ ...hostConfigBefore("/srv/aethera/data"), ...HARDENED });
     expect(created[0].Labels?.[HARDENED_LABEL]).toBe("true");
+  });
+
+  it("is reported hardened to the panel only when it is, not by its image's label", async () => {
+    const made = await madeWith(undefined);
+    const { host, docker } = setup();
+    docker.getContainer.mockReturnValue({ inspect: async () => inspectOf(made, { [HARDENED_LABEL]: "true" }) });
+    const answer = (await (await handler(host)).handle(order("containers.inspect", { containerId: CID }))) as {
+      ok: boolean;
+      result: { labels: Record<string, string> };
+    };
+    expect(answer.ok).toBe(true);
+    expect(answer.result.labels["aethera.type"]).toBe("minecraft");
+    expect(answer.result.labels).not.toHaveProperty(HARDENED_LABEL);
   });
 
   it("is refused hardened with ENABLE_AUTOPAUSE, with the text the panel knows it by", async () => {

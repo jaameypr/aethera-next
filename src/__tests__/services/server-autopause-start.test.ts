@@ -22,6 +22,8 @@ const mockOrchestrator = {
 interface FakeContainer {
   running: boolean;
   labels: Record<string, string>;
+  /** Docker's HostConfig of it: what the host's inspect tells hardening by. */
+  hostConfig?: Record<string, unknown>;
   env?: string[];
 }
 const containers = new Map<string, FakeContainer>();
@@ -50,6 +52,7 @@ const fakeDocker = {
         },
         Image: "sha256:image",
         Config: { Labels: c.labels, Env: [...IMAGE_ENV, ...(c.env ?? [])] },
+        HostConfig: c.hostConfig ?? {},
       };
     },
     stop: async () => {
@@ -65,6 +68,31 @@ const fakeDocker = {
   getImage: (_ref: string) => ({ inspect: async () => ({ Config: { Env: IMAGE_ENV } }) }),
   listContainers: async () => [],
   ping: async () => "OK",
+};
+
+/** What the host hands the orchestrator, as far as these tests look. */
+interface DeployedConfig {
+  labels?: Record<string, string>;
+  security?: { capDrop?: string[]; capAdd?: string[]; noNewPrivileges?: boolean };
+  resources?: { pids?: { limit: number } };
+}
+
+/** The HostConfig Docker gives a container made from `config`, as the orchestrator builds it. */
+function hostConfigOf(config: DeployedConfig): Record<string, unknown> {
+  return {
+    ...(config.security?.capDrop ? { CapDrop: config.security.capDrop } : {}),
+    ...(config.security?.capAdd ? { CapAdd: config.security.capAdd } : {}),
+    ...(config.security?.noNewPrivileges ? { SecurityOpt: ["no-new-privileges"] } : {}),
+    ...(config.resources?.pids ? { PidsLimit: config.resources.pids.limit } : {}),
+  };
+}
+
+/** The HostConfig of a container a hardening host made. */
+const HARDENED_HOST = {
+  CapDrop: ["ALL"],
+  CapAdd: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"],
+  SecurityOpt: ["no-new-privileges"],
+  PidsLimit: 4096,
 };
 
 const mockStartContainer = vi.fn(async (_docker: unknown, id: string) => {
@@ -165,10 +193,10 @@ beforeEach(async () => {
   containers.clear();
   deployed = 0;
   mockDeploy.mockReset();
-  mockDeploy.mockImplementation(async (config: { labels?: Record<string, string>; env?: Record<string, string> }) => {
+  mockDeploy.mockImplementation(async (config: DeployedConfig) => {
     deployed += 1;
     const containerId = `container-${deployed}`;
-    containers.set(containerId, { running: true, labels: { ...(config.labels ?? {}) } });
+    containers.set(containerId, { running: true, labels: { ...(config.labels ?? {}) }, hostConfig: hostConfigOf(config) });
     return { containerId, status: "running" };
   });
   mockRemove.mockClear();
@@ -322,10 +350,10 @@ describe("a server on a node", () => {
 });
 
 describe("a container made before its host hardened, as the server's page sees it", () => {
-  /** A running server whose container was made with these labels. */
-  async function running(labels: Record<string, string>) {
+  /** A running server whose container was made with these labels and host settings. */
+  async function running(labels: Record<string, string>, hostConfig?: Record<string, unknown>) {
     const server = await storedServer({ MOTD: "Hi" }, { status: "running", containerId: "run-1", containerStatus: "running" });
-    containers.set("run-1", { running: true, labels: { "aethera.config": stampOf(server), ...labels } });
+    containers.set("run-1", { running: true, labels: { "aethera.config": stampOf(server), ...labels }, hostConfig });
     return String(server._id);
   }
 
@@ -339,8 +367,22 @@ describe("a container made before its host hardened, as the server's page sees i
 
   it("is not pointed out when the container was made hardened", async () => {
     process.env.AETHERA_SERVER_HARDENING = "true";
-    const id = await running({ [HARDENED_LABEL]: "true" });
+    const id = await running({ [HARDENED_LABEL]: "true" }, HARDENED_HOST);
     expect((await serverService.getServerStatus(id)).hardeningPending).toBe(false);
+  });
+
+  // An image can carry the label too: Docker merges its labels into the container's (#118 review I1).
+  it("is pointed out when the label comes from the image of a container made without hardening", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const id = await running({ [HARDENED_LABEL]: "true" });
+    expect((await serverService.getServerStatus(id)).hardeningPending).toBe(true);
+  });
+
+  it("is pointed out for a container made hardened before it had a pids limit", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const { PidsLimit: _none, ...withoutLimit } = HARDENED_HOST;
+    const id = await running({ [HARDENED_LABEL]: "true" }, withoutLimit);
+    expect((await serverService.getServerStatus(id)).hardeningPending).toBe(true);
   });
 
   it("is not pointed out while the host does not harden", async () => {
@@ -355,11 +397,11 @@ describe("a container made before its host hardened, as the server's page sees i
   });
 
   it.each([
-    [{}, true],
-    [{ [HARDENED_LABEL]: "true" }, false],
-  ])("is told from the one look a poll takes at the container (labels %j)", async (labels, pending) => {
+    [{}, undefined, true],
+    [{ [HARDENED_LABEL]: "true" }, HARDENED_HOST, false],
+  ])("is told from the one look a poll takes at the container (labels %j)", async (labels, hostConfig, pending) => {
     process.env.AETHERA_SERVER_HARDENING = "true";
-    const id = await running(labels);
+    const id = await running(labels, hostConfig);
     // The first poll reads the container's env too, which is kept from then on.
     await serverService.getServerStatus(id);
     inspected.mockClear();
@@ -380,9 +422,9 @@ describe("a container made before its host hardened, as the server's page sees i
 
 describe("a stopped server's kept container", () => {
   /** A stopped server whose container was kept by a soft stop, made from its settings now. */
-  async function kept(labels: Record<string, string> = {}) {
+  async function kept(labels: Record<string, string> = {}, hostConfig?: Record<string, unknown>) {
     const server = await storedServer({ MOTD: "Hi" }, { containerId: "kept-1", containerStatus: "exited" });
-    containers.set("kept-1", { running: false, labels: { "aethera.config": stampOf(server), ...labels } });
+    containers.set("kept-1", { running: false, labels: { "aethera.config": stampOf(server), ...labels }, hostConfig });
     return String(server._id);
   }
 
@@ -396,9 +438,24 @@ describe("a stopped server's kept container", () => {
     expect((await stored(id)).containerId).toBe("container-1");
   });
 
+  it.each([
+    ["its image's label says hardened, but it was made without", {}],
+    ["it was made hardened before it had a pids limit", { ...HARDENED_HOST, PidsLimit: 0 }],
+  ])("is made anew, hardened, when the host hardens and %s", async (_how, hostConfig) => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const id = await kept({ [HARDENED_LABEL]: "true" }, hostConfig);
+    await serverService.startServer(id, ACTOR_ID);
+    expect(mockRemove).toHaveBeenCalledWith("kept-1");
+    expect(mockDeploy).toHaveBeenCalledTimes(1);
+    const made = mockDeploy.mock.calls[0][0] as DeployedConfig;
+    expect(made.labels?.[HARDENED_LABEL]).toBe("true");
+    expect(made.resources?.pids?.limit).toBe(4096);
+    expect((await stored(id)).containerId).toBe("container-1");
+  });
+
   it("is started as it is when the host hardens and it was made hardened", async () => {
     process.env.AETHERA_SERVER_HARDENING = "true";
-    const id = await kept({ [HARDENED_LABEL]: "true" });
+    const id = await kept({ [HARDENED_LABEL]: "true" }, HARDENED_HOST);
     await serverService.startServer(id, ACTOR_ID);
     expect(mockRemove).not.toHaveBeenCalled();
     expect(mockDeploy).not.toHaveBeenCalled();

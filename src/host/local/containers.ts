@@ -14,13 +14,13 @@ import { CONTAINER_PREFIX_MC } from "../container-spec";
 import { followContainerLog } from "./log-follow";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
 import type { DockerClient } from "./docker-client";
-import { hardenedSecurity, serverHardening } from "./hardening";
+import { hardenedPids, hardenedSecurity, serverHardening, showsHardening } from "./hardening";
 import { refuseNewServerFolder } from "./new-folder-guard";
 import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
 import { HostError, isContainerNotFound } from "../errors";
 import { ROUTE_PROXY_LABEL } from "../rules/routing";
-import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL, serverPidsLimit } from "../rules/hardening";
+import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL } from "../rules/hardening";
 import { ROUTING_OFF_TEXT, type LocalRouting } from "../routing";
 import { turnProxyOff } from "../routing/proxy-setup";
 import { assertServerRef } from "../paths";
@@ -120,9 +120,22 @@ export function containerConfig(
   // hardens, never taken from a spec (a node's guard refuses one).
   const resources: Record<string, unknown> = { ...((config.resources ?? {}) as Record<string, unknown>) };
   delete resources.pids;
-  if (options.hardened) resources.pids = { limit: serverPidsLimit() };
+  if (options.hardened) resources.pids = hardenedPids();
   if (config.resources !== undefined || options.hardened) config.resources = resources;
   return config as unknown as ContainerConfig;
+}
+
+/**
+ * A container's labels, the hardened label only where its host settings show
+ * the hardening (showsHardening): Docker merges an image's labels into its
+ * container's, so an image could otherwise pass one made without hardening as
+ * hardened, and the panel would keep it as it is. Whoever reads the label
+ * (a kept container, the server page's notice) reads what the container is.
+ */
+function labelsAsMade(labels: Record<string, string> | undefined, hostConfig: unknown): Record<string, string> {
+  const seen = { ...(labels ?? {}) };
+  if (HARDENED_LABEL in seen && !showsHardening(hostConfig as Record<string, unknown> | undefined)) delete seen[HARDENED_LABEL];
+  return seen;
 }
 
 /**
@@ -306,7 +319,7 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
               startedAt: state.StartedAt,
             }
           : null,
-        labels: { ...(data.Config?.Labels ?? {}) },
+        labels: labelsAsMade(data.Config?.Labels, data.HostConfig),
       };
     },
 
