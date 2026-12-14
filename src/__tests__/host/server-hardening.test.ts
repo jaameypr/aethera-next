@@ -8,9 +8,13 @@ import { createLocalHost } from "@/host/local";
 import { serverHardening, SERVER_CAPABILITIES } from "@/host/local/hardening";
 import {
   AUTOPAUSE_HARDENED_TEXT,
+  DEFAULT_PIDS_LIMIT,
   enablesAutopause,
   HARDENED_LABEL,
+  pidsLimitStartWarning,
   readHardening,
+  readPidsLimit,
+  serverPidsLimit,
 } from "@/host/rules/hardening";
 import { guardHost } from "@/host/guard";
 import { generateKeyPair } from "@/host/protocol/keys";
@@ -29,6 +33,10 @@ import { StateStore, saveState, type RunnerState } from "@/host/runner/state";
 // container: its knockd needs NET_RAW from a file capability, which
 // no-new-privileges refuses. A hardened host refuses to make such a container,
 // whichever way the key comes: the spec's env, or the image's own.
+//
+// A hardened container also has a limit on its processes and threads
+// (AETHERA_SERVER_PIDS_LIMIT, 4096 unless set), so a fork bomb in a plugin
+// cannot use up the host's: high enough for a large modpack.
 
 const SERVER = { id: "65f000000000000000000001", projectKey: "proj", identifier: "mc" };
 const CID = "c".repeat(64);
@@ -86,6 +94,7 @@ const HARDENED = {
   CapDrop: ["ALL"],
   CapAdd: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"],
   SecurityOpt: ["no-new-privileges"],
+  PidsLimit: 4096,
 };
 
 /** Every value the image takes as true (its isTrue), in the cases a user may write. */
@@ -157,16 +166,21 @@ function localHost(
 
 let stateDir: string;
 let savedSetting: string | undefined;
+let savedPids: string | undefined;
 
 beforeEach(async () => {
   savedSetting = process.env.AETHERA_SERVER_HARDENING;
+  savedPids = process.env.AETHERA_SERVER_PIDS_LIMIT;
   delete process.env.AETHERA_SERVER_HARDENING;
+  delete process.env.AETHERA_SERVER_PIDS_LIMIT;
   stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-hardening-"));
 });
 
 afterEach(async () => {
   if (savedSetting === undefined) delete process.env.AETHERA_SERVER_HARDENING;
   else process.env.AETHERA_SERVER_HARDENING = savedSetting;
+  if (savedPids === undefined) delete process.env.AETHERA_SERVER_PIDS_LIMIT;
+  else process.env.AETHERA_SERVER_PIDS_LIMIT = savedPids;
   await rm(stateDir, { recursive: true, force: true });
 });
 
@@ -212,6 +226,75 @@ describe("the setting", () => {
 
   it("keeps the capabilities the itzg image needs, and no others", () => {
     expect([...SERVER_CAPABILITIES]).toEqual(["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"]);
+  });
+});
+
+describe("the pids limit of a hardened container", () => {
+  it.each([
+    [undefined, 4096, true],
+    ["", 4096, true],
+    ["  ", 4096, true],
+    ["8192", 8192, true],
+    [" 2048 ", 2048, true],
+    ["256", 256, true],
+    ["4194304", 4194304, true],
+    // Not a whole number it takes: the default, never no limit.
+    ["255", 4096, false],
+    ["0", 4096, false],
+    ["-1", 4096, false],
+    ["4194305", 4096, false],
+    ["1e4", 4096, false],
+    ["4096.5", 4096, false],
+    ["0x1000", 4096, false],
+    ["unlimited", 4096, false],
+  ])("AETHERA_SERVER_PIDS_LIMIT=%j is %d", (value, limit, known) => {
+    expect(readPidsLimit(value)).toEqual({ limit, known });
+    expect(serverPidsLimit(value === undefined ? {} : { AETHERA_SERVER_PIDS_LIMIT: value })).toBe(limit);
+  });
+
+  it("is 4096 unless set: room for a large modpack's threads", () => {
+    expect(DEFAULT_PIDS_LIMIT).toBe(4096);
+  });
+
+  it("is warned of at start when it is set to something it does not take", () => {
+    expect(pidsLimitStartWarning(undefined)).toBeNull();
+    expect(pidsLimitStartWarning("8192")).toBeNull();
+    expect(pidsLimitStartWarning("lots")).toMatch(/AETHERA_SERVER_PIDS_LIMIT=lots .*4096/);
+  });
+
+  it("is the host's own setting", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    process.env.AETHERA_SERVER_PIDS_LIMIT = "8192";
+    const { host, created } = localHost("/data/run");
+    await host.containers.deploy(SERVER, SPEC);
+    expect(created[0].HostConfig).toEqual({ ...hostConfigBefore("/data/run"), ...HARDENED, PidsLimit: 8192 });
+  });
+
+  it("is the default for a setting it does not take", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    process.env.AETHERA_SERVER_PIDS_LIMIT = "unlimited";
+    const { host, created } = localHost("/data/run");
+    await host.containers.deploy(SERVER, SPEC);
+    expect(created[0].HostConfig?.PidsLimit).toBe(4096);
+  });
+
+  it("is not set while hardening is off: the container is made as before", async () => {
+    process.env.AETHERA_SERVER_PIDS_LIMIT = "8192";
+    const { host, created } = localHost("/data/run");
+    await host.containers.deploy(SERVER, SPEC);
+    expect(created[0].HostConfig).toEqual(hostConfigBefore("/data/run"));
+  });
+
+  it("is the host's alone: a spec's own is replaced, or dropped while hardening is off", async () => {
+    const spec = { ...SPEC, resources: { ...SPEC.resources, pids: { limit: 1_000_000 } } };
+    const off = localHost("/data/run");
+    await off.host.containers.deploy(SERVER, spec);
+    expect(off.created[0].HostConfig).not.toHaveProperty("PidsLimit");
+
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const on = localHost("/data/run");
+    await on.host.containers.deploy(SERVER, spec);
+    expect(on.created[0].HostConfig?.PidsLimit).toBe(4096);
   });
 });
 
@@ -266,17 +349,19 @@ describe("a server's container on the panel's machine", () => {
     expect(created[0].HostConfig).not.toHaveProperty("Privileged");
   });
 
-  it("changes nothing else of the container but its label: name, mount, environment", async () => {
+  it("changes nothing else of the container but its label and its pids limit: name, mount, environment, memory", async () => {
     const off = localHost("/data/run");
     await off.host.containers.deploy(SERVER, SPEC);
     process.env.AETHERA_SERVER_HARDENING = "true";
     const on = localHost("/data/run");
     await on.host.containers.deploy(SERVER, SPEC);
 
-    const { security, labels: labelsOn, ...rest } = on.handed[0];
-    const { labels: labelsOff, ...restOff } = off.handed[0];
+    const { security, labels: labelsOn, resources: resourcesOn, ...rest } = on.handed[0];
+    const { labels: labelsOff, resources: resourcesOff, ...restOff } = off.handed[0];
     expect(security).toBeDefined();
     expect(rest).toEqual(restOff);
+    expect(resourcesOff).toEqual(SPEC.resources);
+    expect(resourcesOn).toEqual({ ...SPEC.resources, pids: { limit: 4096 } });
     expect(labelsOn).toEqual({ ...(labelsOff as Record<string, string>), [HARDENED_LABEL]: "true" });
     const { HostConfig: hostOn, Labels: createdLabelsOn, ...createdOn } = on.created[0];
     const { HostConfig: hostOff, Labels: createdLabelsOff, ...createdOff } = off.created[0];
@@ -448,6 +533,7 @@ describe("a server's container on a node", () => {
   it.each([
     ["settings of its own", { security: { capAdd: ["SYS_ADMIN"] } }],
     ["a profile of its own", { securityProfile: "permissive" }],
+    ["a pids limit of its own", { resources: { ...SPEC.resources, pids: { limit: 1_000_000 } } }],
   ])("cannot ask for %s, with the setting on or off", async (_what, extra) => {
     for (const value of [undefined, "true"]) {
       if (value === undefined) delete process.env.AETHERA_SERVER_HARDENING;

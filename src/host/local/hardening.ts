@@ -18,6 +18,8 @@
  * the owner of the server's files (CHOWN, DAC_OVERRIDE, FOWNER), switches
  * from root to the server's user (SETUID, SETGID) and passes the stop signal
  * on (KILL). All other capabilities Docker gives a container are dropped.
+ * Its processes and threads are limited as well (AETHERA_SERVER_PIDS_LIMIT,
+ * 4096 unless set; see rules/hardening.ts), so a fork bomb stops there.
  *
  * The panel reads it from its own environment for the servers on its machine;
  * a node's runner from its own, for the servers on that node. It applies to

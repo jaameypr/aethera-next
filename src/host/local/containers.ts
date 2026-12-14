@@ -20,7 +20,7 @@ import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
 import { HostError, isContainerNotFound } from "../errors";
 import { ROUTE_PROXY_LABEL } from "../rules/routing";
-import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL } from "../rules/hardening";
+import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL, serverPidsLimit } from "../rules/hardening";
 import { ROUTING_OFF_TEXT, type LocalRouting } from "../routing";
 import { turnProxyOff } from "../routing/proxy-setup";
 import { assertServerRef } from "../paths";
@@ -116,6 +116,12 @@ export function containerConfig(
     config.networks = { [options.network]: {} };
   }
   if (options.hardened) config.security = hardenedSecurity();
+  // The pids limit is the host's own, as the hardened label is: set while it
+  // hardens, never taken from a spec (a node's guard refuses one).
+  const resources: Record<string, unknown> = { ...((config.resources ?? {}) as Record<string, unknown>) };
+  delete resources.pids;
+  if (options.hardened) resources.pids = { limit: serverPidsLimit() };
+  if (config.resources !== undefined || options.hardened) config.resources = resources;
   return config as unknown as ContainerConfig;
 }
 

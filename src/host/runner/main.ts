@@ -2,7 +2,7 @@ import os from "node:os";
 import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { guardHost } from "../guard";
 import { parseAllowedImages } from "../rules/images";
-import { HARDENING_ENV, hardeningStartLog } from "../rules/hardening";
+import { HARDENING_ENV, hardeningStartLog, PIDS_LIMIT_ENV, pidsLimitStartWarning } from "../rules/hardening";
 import { createLocalHost } from "../local";
 import { defaultLocalHostDeps } from "../local/deps";
 import { getDockerClient } from "../local/docker-client";
@@ -96,6 +96,8 @@ export async function main(args: string[]): Promise<number> {
     const hardening = hardeningStartLog(process.env[HARDENING_ENV]);
     console.log(`[aethera] ${hardening.line}`);
     if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
+    const pids = pidsLimitStartWarning(process.env[PIDS_LIMIT_ENV]);
+    if (pids) console.warn(`[aethera] ${pids}`);
     const state = await loadState(stateDir());
     const local = createLocalHost(defaultLocalHostDeps, { hostId: state?.nodeId ?? "runner" });
     const host = guardHost(local, { allowedImages });
