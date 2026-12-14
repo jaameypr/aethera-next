@@ -2080,11 +2080,11 @@ export const de = {
       NODE_PORT_CLOSED: "{actor} hat den Port {port}/{proto} auf dem Node {node} geschlossen",
       CLOUDNET_RESTARTED: "{actor} hat CloudNet auf dem Node {node} neu gestartet",
       NODE_PORT_OPENED_UNKNOWN:
-        "{actor} wollte den Port {port}/{proto} auf dem Node {node} öffnen: Der Node hat nicht gesagt, ob er geöffnet wurde",
+        "{actor} wollte den Port {port}/{proto} auf dem Node {node} öffnen: Ergebnis unbekannt, der Node hat nicht gesagt, ob er geöffnet wurde",
       NODE_PORT_CLOSED_UNKNOWN:
-        "{actor} wollte den Port {port}/{proto} auf dem Node {node} schließen: Der Node hat nicht gesagt, ob er geschlossen wurde",
+        "{actor} wollte den Port {port}/{proto} auf dem Node {node} schließen: Ergebnis unbekannt, der Node hat nicht gesagt, ob er geschlossen wurde",
       CLOUDNET_RESTARTED_UNKNOWN:
-        "{actor} wollte CloudNet auf dem Node {node} neu starten: Der Node hat nicht gesagt, ob es neu startet",
+        "{actor} wollte CloudNet auf dem Node {node} neu starten: Ergebnis unbekannt, der Node hat nicht gesagt, ob es neu startet",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",

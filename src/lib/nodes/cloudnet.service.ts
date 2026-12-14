@@ -44,6 +44,14 @@ import { isPanelReservedPort } from "./setup";
 const NOT_A_CLOUDNET_NODE = "This is not a CloudNet node";
 const AWAY_TEXT = "The node cannot be reached right now";
 
+/**
+ * A port the owner opened in ufw by hand: the node's helper refuses to open
+ * (or later close) it, and books nothing (REFUSED with these words). The
+ * page names it with its own text.
+ */
+export const OPEN_OUTSIDE_PANEL = "OPEN_OUTSIDE_PANEL";
+const OUTSIDE_PANEL_WORDS = /\bis already open outside the panel\b/;
+
 /** The codes of the node's (and the host's) refusals: they come back as HostError. */
 const HOST_CODES = new Set<HostErrorCode>([
   "WRONG_ROLE",
@@ -136,6 +144,7 @@ function fromOrder(node: CloudnetNode, err: unknown): Error {
   if (err.code === "BUSY") return new HostError("HOST_UNREACHABLE", "The node has too many orders waiting");
   if (AWAY.has(err.code)) return new HostError("HOST_UNREACHABLE", notServedMessage(node.id) || AWAY_TEXT);
   const message = err.detail ?? err.message;
+  if (err.code === "REFUSED" && OUTSIDE_PANEL_WORDS.test(message)) return new HttpError(409, message, OPEN_OUTSIDE_PANEL);
   if (HOST_CODES.has(err.code as HostErrorCode)) return new HostError(err.code as HostErrorCode, message);
   // A text the node wrote for the user: told where it came from.
   if (err.code === "HOST_MESSAGE") return new Error(`Node ${node.name}: ${message}`);

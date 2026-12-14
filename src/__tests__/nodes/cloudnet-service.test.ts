@@ -3,6 +3,9 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
 import { orderTimeoutMs } from "@/host/protocol/messages";
+import { HELPER_ASK_MAX_MS } from "@/host/cloudnet/helper-client";
+import { HOST_METRICS_MAX_MS } from "@/host/cloudnet/metrics";
+import { RELAY_CALL_MAX_MS } from "@/host/cloudnet/rest";
 import type { PortList } from "@/host/protocol/cloudnet";
 
 // The panel's side of a CloudNet node: its ports, CloudNet's restart, and
@@ -287,6 +290,34 @@ describe("a port change whose outcome is not known (S-M3)", () => {
     expect(res.status).toBe(502);
     expect(await res.json()).toMatchObject({ code: "HELPER_UNREACHABLE", outcome: "unknown", ports: LIST });
   });
+
+  it("names a port the owner opened outside the panel, and audits nothing: the node left it alone", async () => {
+    const id = await cloudnetNode();
+    const words =
+      "25570/tcp is already open outside the panel: ufw has a rule for it that the panel did not add, so the panel neither opens nor closes it";
+    sent.fn = async () => {
+      throw new OrderError("refused", "REFUSED", words);
+    };
+    expect(await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin))).toMatchObject({
+      statusCode: 409,
+      code: "OPEN_OUTSIDE_PANEL",
+      message: words,
+    });
+    const { POST } = await import("@/app/api/nodes/[id]/ports/route");
+    const res = await POST(
+      req(`/api/nodes/${id}/ports`, "POST", await headersFor(MANAGER), { port: 25570, proto: "tcp" }),
+      ctx({ id }),
+    );
+    expect([res.status, (await res.json()).code]).toEqual([409, "OPEN_OUTSIDE_PANEL"]);
+    expect(await audits()).toEqual([]);
+    // Another refusal of the node keeps its own code.
+    sent.fn = async () => {
+      throw new OrderError("refused", "REFUSED", "Not a request the helper takes");
+    };
+    expect(await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin))).toMatchObject({
+      code: "REFUSED",
+    });
+  });
 });
 
 describe("restarting CloudNet", () => {
@@ -319,11 +350,13 @@ describe("restarting CloudNet", () => {
 });
 
 describe("the orders to the node's helper", () => {
-  it("wait longer than the runner's own budget for the helper (40 s) and for the relay (60 s) (M6)", () => {
-    for (const type of ["cloudnet.openPort", "cloudnet.closePort", "cloudnet.restart"] as const) {
-      expect(orderTimeoutMs(type, {})).toBeGreaterThan(40_000);
+  it("wait longer than the runner's own budget for each: the helper, the relay, the metrics (M6)", () => {
+    // The runner's budgets, as it has them: a change there is seen here.
+    for (const type of ["cloudnet.ports", "cloudnet.openPort", "cloudnet.closePort", "cloudnet.restart"] as const) {
+      expect(orderTimeoutMs(type, {})).toBeGreaterThan(HELPER_ASK_MAX_MS);
     }
-    expect(orderTimeoutMs("cloudnet.rest", {})).toBeGreaterThan(60_000);
+    expect(orderTimeoutMs("cloudnet.rest", {})).toBeGreaterThan(RELAY_CALL_MAX_MS);
+    expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBeGreaterThan(HOST_METRICS_MAX_MS);
   });
 
   it("are given one at a time per node: the next only once the last has its answer", async () => {
@@ -333,18 +366,17 @@ describe("the orders to the node's helper", () => {
     const first = service.openNodePort(id, { port: 25570, proto: "tcp" }, admin);
     const second = service.openNodePort(id, { port: 25571, proto: "tcp" }, admin);
     const third = service.listNodePorts(id);
-    await vi.waitFor(() => expect(answers).toHaveLength(1));
-    await new Promise((r) => setTimeout(r, 50));
-    expect(answers).toHaveLength(1);
-    answers[0](LIST);
-    await first;
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
-    answers[1](LIST);
-    await second;
-    await vi.waitFor(() => expect(answers).toHaveLength(3));
-    answers[2](LIST);
-    expect(await third).toEqual(LIST);
-    expect(types()).toEqual(["cloudnet.openPort", "cloudnet.openPort", "cloudnet.ports"]);
+    // Each looks the node up first, so they may queue in any order: one at a
+    // time is what holds, not which comes first.
+    for (let n = 1; n <= 3; n++) {
+      await vi.waitFor(() => expect(answers).toHaveLength(n), { timeout: 10_000 });
+      // The next is not given while this one waits for its answer.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(answers).toHaveLength(n);
+      answers[n - 1](LIST);
+    }
+    expect(await Promise.all([first, second, third])).toEqual([LIST, LIST, LIST]);
+    expect(types().sort()).toEqual(["cloudnet.openPort", "cloudnet.openPort", "cloudnet.ports"]);
   });
 
   it("go on after one that failed", async () => {
@@ -415,6 +447,25 @@ describe("the REST relay", () => {
       await caught(service.cloudnetRest("nope", { method: "GET", path: "/api/v3/user", query: {} })),
     ).toMatchObject({ code: "PATH_REFUSED" });
     expect(outbox.sendOrder).not.toHaveBeenCalled();
+  });
+
+  it("makes only the calls the relay allows: GET /api/v3/node and /api/v3/node/ping", async () => {
+    const id = await cloudnetNode();
+    for (const [method, path] of [
+      ["POST", "/api/v3/node"],
+      ["DELETE", "/api/v3/node"],
+      ["GET", "/api/v3/service"],
+      ["GET", "/api/v3/database"],
+      ["GET", "/api/v3/node/config"],
+    ] as const) {
+      expect(await caught(service.cloudnetRest(id, { method, path, query: {} } as never))).toMatchObject({
+        code: "PATH_REFUSED",
+      });
+    }
+    expect(outbox.sendOrder).not.toHaveBeenCalled();
+    sent.fn = async () => ({ status: 204, contentType: null, body: "" });
+    await service.cloudnetRest(id, { method: "GET", path: "/api/v3/node/ping", query: {} });
+    expect(types()).toEqual(["cloudnet.rest"]);
   });
 
   it("relays GET /api/v3/node and answers CloudNet's answer as it is", async () => {
