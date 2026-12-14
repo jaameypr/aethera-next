@@ -145,6 +145,8 @@ declare global {
         watching: boolean;
         timer: ReturnType<typeof setTimeout> | null;
         settling: Promise<boolean> | null;
+        /** The pass asked for while one runs: it starts once that one has ended. */
+        settleNext?: Promise<boolean> | null;
         /** Who takes a slot next is decided one move at a time. */
         slots: Promise<unknown>;
       }
@@ -158,6 +160,7 @@ function moves() {
     watching: false,
     timer: null,
     settling: null,
+    settleNext: null,
     slots: Promise.resolve(),
   });
 }
@@ -2268,7 +2271,18 @@ async function runPending(move: IServerMove): Promise<void> {
  */
 export function settleMoves(): Promise<boolean> {
   const s = moves();
-  s.settling ??= settleAll().finally(() => {
+  // Asked for while a pass runs (a node that connected, the timer): one more
+  // pass once it has ended, shared by all who asked meanwhile. The running one
+  // may have passed what was asked for already (a host it found away), and
+  // would leave it to the next round of the timer.
+  if (s.settling) {
+    const next = () => {
+      s.settleNext = null;
+      return settleMoves();
+    };
+    return (s.settleNext ??= s.settling.then(next, next));
+  }
+  s.settling = settleAll().finally(() => {
     s.settling = null;
   });
   return s.settling;

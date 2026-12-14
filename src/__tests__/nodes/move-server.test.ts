@@ -830,14 +830,36 @@ describe("a panel restart during a move", () => {
     expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
     expect(await treeOf(dir)).toEqual(before);
 
+    // A pass of the settling that found the target away has not ended yet when
+    // the target is back: it waits at its last look at what is owed.
+    const passing = gate();
+    let heldPass = false;
+    const moveExists = ServerMoveModel.exists.bind(ServerMoveModel);
+    const spy = vi.spyOn(ServerMoveModel, "exists").mockImplementation(((...args: Parameters<typeof moveExists>) => {
+      const filter = (args[0] ?? {}) as unknown as Record<string, unknown>;
+      if (!heldPass && Object.keys(filter).join() === "pending") {
+        heldPass = true;
+        return passing.pass().then(() => moveExists(...args));
+      }
+      return moveExists(...args);
+    }) as never);
+    void moves.settleMoves();
+    await passing.reached;
+
     // The target is back (the piece it asked for before it went away is answered now):
-    // its partial copy is removed.
+    // the pass asked for now removes its partial copy, not the timer's next round.
     onPiece = null;
     hold();
     await back(b);
-    await moves.settleMoves();
-    await until(async () => !(await exists(stagingDir(b, moveId))));
+    const asked = moves.settleMoves();
+    passing.open();
+    try {
+      await asked;
+    } finally {
+      spy.mockRestore();
+    }
     expect((await moveOf(id))!.pending).toEqual([]);
+    expect(await exists(stagingDir(b, moveId))).toBe(false);
   }, 60_000);
 
   it("after the switch: the move is carried on to its end", async () => {
