@@ -3,7 +3,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
 import { orderTimeoutMs } from "@/host/protocol/messages";
-import { HELPER_ASK_MAX_MS } from "@/host/cloudnet/helper-client";
+import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS } from "@/host/cloudnet/helper-client";
 import { HOST_METRICS_MAX_MS } from "@/host/cloudnet/metrics";
 import { RELAY_CALL_MAX_MS } from "@/host/cloudnet/rest";
 import type { PortList } from "@/host/protocol/cloudnet";
@@ -411,37 +411,60 @@ describe("a port change whose outcome is not known (S-M3)", () => {
     expect(await res.json()).toMatchObject({ code: "HELPER_UNREACHABLE", outcome: "unknown", ports: LIST });
   });
 
-  it("names a port the owner opened outside the panel, and audits it as refused: the node left it alone", async () => {
+  it("names a port the owner opened outside the panel by its code: 409, refused, not unknown (the node left it alone)", async () => {
     const id = await cloudnetNode();
     const words =
       "25570/tcp is already open outside the panel: ufw has a rule for it that the panel did not add, so the panel neither opens nor closes it";
     sent.fn = async () => {
-      throw new OrderError("refused", "REFUSED", words);
+      throw new OrderError("refused", "OPEN_OUTSIDE_PANEL", words);
     };
+    // The node's own refusal (HOST_CODES), with its words, not "could not do it".
     expect(await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin))).toMatchObject({
-      statusCode: 409,
+      name: "HostError",
       code: "OPEN_OUTSIDE_PANEL",
       message: words,
     });
+    // A conflict with the node's state (CONFLICT_CODES), not a fault of the request (400).
     const { POST } = await import("@/app/api/nodes/[id]/ports/route");
     const res = await POST(
       req(`/api/nodes/${id}/ports`, "POST", await headersFor(MANAGER), { port: 25570, proto: "tcp" }),
       ctx({ id }),
     );
-    expect([res.status, (await res.json()).code]).toEqual([409, "OPEN_OUTSIDE_PANEL"]);
-    expect((await audits()).map((a) => (a.details as { result?: string }).result)).toEqual([
-      "requested",
-      "refused",
-      "requested",
-      "refused",
+    const body = await res.json();
+    expect([res.status, body.code, body.error, body.outcome]).toEqual([409, "OPEN_OUTSIDE_PANEL", words, undefined]);
+    // Refused before the node acted (REFUSED_BEFORE_ACTING): its request and its refusal are
+    // logged, never an unknown outcome, and the node is not asked again for its ports.
+    expect(
+      (await audits()).map((a) => [(a.details as { result?: string }).result, (a.details as { error?: string }).error]),
+    ).toEqual([
+      ["requested", undefined],
+      ["refused", "OPEN_OUTSIDE_PANEL"],
+      ["requested", undefined],
+      ["refused", "OPEN_OUTSIDE_PANEL"],
     ]);
-    // Another refusal of the node keeps its own code.
+    expect(types()).toEqual(["cloudnet.openPort", "cloudnet.openPort"]);
+    // The words alone make no code: a REFUSED keeps its own.
     sent.fn = async () => {
-      throw new OrderError("refused", "REFUSED", "Not a request the helper takes");
+      throw new OrderError("refused", "REFUSED", words);
     };
     expect(await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin))).toMatchObject({
       code: "REFUSED",
     });
+  });
+
+  it("passes on the runner's word that a change was not sent, and still logs it as unknown", async () => {
+    // The runner's helper line was full: HELPER_UNREACHABLE, as for a helper that did not answer.
+    const id = await cloudnetNode();
+    const notSent =
+      "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute";
+    sent.fn = async (_node, type) => {
+      if (type === "cloudnet.ports") return LIST;
+      throw new OrderError("failed", "HELPER_UNREACHABLE", notSent);
+    };
+    const err = await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin));
+    expect(err).toMatchObject({ name: "OutcomeUnknown", code: "HELPER_UNREACHABLE", ports: LIST });
+    expect(String(err.message)).toContain(`on node lobby: ${notSent}`);
+    expect((await audits()).map((a) => (a.details as { result?: string }).result)).toEqual(["requested", "unknown"]);
   });
 });
 
@@ -483,6 +506,10 @@ describe("the orders to the node's helper", () => {
     }
     expect(orderTimeoutMs("cloudnet.rest", {})).toBeGreaterThan(RELAY_CALL_MAX_MS);
     expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBeGreaterThan(HOST_METRICS_MAX_MS);
+    // A request that waited in the runner's line goes out only with HELPER_SEND_MIN_MS of its
+    // HELPER_ASK_MAX_MS left: waiting and sending stay within that budget, so within the panel's wait.
+    expect(HELPER_SEND_MIN_MS).toBeGreaterThan(0);
+    expect(HELPER_SEND_MIN_MS).toBeLessThan(HELPER_ASK_MAX_MS);
   });
 
   it("are given one at a time per node: the next only once the last has its answer", async () => {

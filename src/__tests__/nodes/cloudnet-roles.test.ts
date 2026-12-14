@@ -434,6 +434,33 @@ describe("a CloudNet node as a host for servers", () => {
   });
 });
 
+describe("a node's answer with a CloudNet code", () => {
+  it("comes back from a remote host as a HostError of that code, OPEN_OUTSIDE_PANEL too", async () => {
+    const servers = await node("servers");
+    seen(servers.id);
+    const { hostFor } = await import("@/lib/hosts");
+    for (const code of [
+      "PATH_REFUSED",
+      "RESERVED_PORT",
+      "FIXED_PORT",
+      "NOT_OPENED",
+      "TOO_MANY_PORTS",
+      "OPEN_OUTSIDE_PANEL",
+      "HELPER_UNREACHABLE",
+      "CLOUDNET_UNREACHABLE",
+      "REST_AUTH_FAILED",
+    ]) {
+      const call = hostFor({ host: servers.id }).containers.list();
+      await vi.waitFor(() => expect(outbox.pendingCount(servers.id)).toBe(1));
+      const [order] = outbox.pendingOrders(servers.id);
+      expect(outbox.answerOrder(servers.id, { orderId: order.id, ok: false, error: { code, message: `refused: ${code}` } })).toBe(
+        "taken",
+      );
+      await expect(call).rejects.toMatchObject({ name: "HostError", code, message: `refused: ${code}` });
+    }
+  });
+});
+
 describe("the new codes as HTTP statuses (M5)", () => {
   it("map the request's own faults to 400 and the node's state to 409", async () => {
     const { errorResponse } = await import("@/lib/api/errors");
@@ -446,6 +473,7 @@ describe("the new codes as HTTP statuses (M5)", () => {
       "FIXED_PORT",
       "NOT_OPENED",
       "TOO_MANY_PORTS",
+      "OPEN_OUTSIDE_PANEL",
       "HELPER_UNREACHABLE",
       "CLOUDNET_UNREACHABLE",
       "REST_AUTH_FAILED",
