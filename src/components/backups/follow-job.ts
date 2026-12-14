@@ -67,7 +67,8 @@ export async function followJob(
     if (!res || !res.ok) {
       failures++;
       if (retry ? failures >= retry.giveUpAfter : failures > jobPolling.failuresAllowed) {
-        throw new Error("The restore's progress could not be followed");
+        // With the status of the last answer, where one came: a page may say a proxy's 5xx in its words.
+        throw Object.assign(new Error("The restore's progress could not be followed"), res ? { status: res.status } : {});
       }
       continue;
     }

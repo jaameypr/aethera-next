@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { PermissionListEditor } from "./permission-list-editor";
+import { ImportLimitCard, ImportTotalLine, type ImportsView } from "./import-limit-card";
 import {
   createUserAction,
   updateUserAction,
@@ -54,10 +55,13 @@ function initialsOf(name: string): string {
 interface AdminUsersPanelProps {
   initialUsers: AdminUserResponse[];
   roles: AdminRoleResponse[];
+  /** The import limit, and what each user has against it. */
+  imports: ImportsView;
 }
 
-export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
+export function AdminUsersPanel({ initialUsers, roles, imports }: AdminUsersPanelProps) {
   const [users, setUsers] = useState(initialUsers);
+  const [importLimit, setImportLimit] = useState(imports.limit);
   const [query, setQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [editUser, setEditUser] = useState<AdminUserResponse | null>(null);
@@ -234,6 +238,8 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
         </Button>
       </div>
 
+      <ImportLimitCard limit={importLimit} canEditLimit={imports.canEditLimit} onSaved={setImportLimit} />
+
       {/* Search */}
       {users.length > 0 && (
         <div className="relative max-w-sm">
@@ -295,6 +301,7 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
                     ))}
                   </div>
                 )}
+                <ImportTotalLine total={imports.totals[user._id]} limit={importLimit} />
               </div>
               <div className="flex items-center gap-1">
                 <Switch

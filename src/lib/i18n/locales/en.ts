@@ -182,6 +182,19 @@ export const en = {
       usernamePlaceholder: "username",
       emailPlaceholder: "user@example.com",
       searchPlaceholder: "Search users…",
+      imports: {
+        title: "Backup imports",
+        off: "Backup imports are switched off: with a limit of 0, no user can import.",
+        limitText:
+          "Each user may import backups of up to {limit} in all. Uploads and downloads under way count as well.",
+        label: "Limit per user (GiB)",
+        save: "Save",
+        hint: "0 switches imports off. A lower limit refuses new imports of users above it; imports under way go on.",
+        saved: "Import limit saved",
+        saveFailed: "The import limit could not be saved",
+        total: "Imports: {used} of {limit}",
+        inProgress: "{size} under way",
+      },
     },
     roles: {
       title: "Roles",
@@ -314,6 +327,8 @@ export const en = {
         serversRouted: "{count} servers on this node are reached by name. Switch them to their own port before you remove the domain.",
         portHeld: "A server on its way to this node, or that a move may bring back, has port 25565 of its own. Set the domain once its move has ended.",
         addressesChange: "{count} servers get a new address. The old ones stop working.",
+        confirmChange: "{count} servers get a new address, and the old ones stop working. Change the domain?",
+        confirmSave: "Change domain",
         invalid: "That is not a valid domain.",
         idn: "Enter the domain in its xn-- form (e.g. xn--bcher-kva.de).",
         range: "Project networks on this node use the range 10.213.0.0/16 by default. If your network uses that range, reinstall the runner with --routing-subnet and another range.",
@@ -946,6 +961,13 @@ export const en = {
     },
   },
   servers: {
+    env: {
+      errors: {
+        ENV_KEY_INVALID:
+          "These are not names of environment variables: {keys}. A name is letters, digits and underscores, and does not start with a digit.",
+        ENV_KEY_RESERVED: "The panel sets these environment variables itself; a server cannot set them: {keys}.",
+      },
+    },
     routing: {
       errors: {
         KEPT_BY_ROUTING: "Routing keeps this mod: it passes players' addresses on. Switch the server to its own port to remove it.",
@@ -1212,7 +1234,11 @@ export const en = {
       restartNormalDesc: "Shuts the server down and starts it again in the same container.",
       restartNormalPendingDesc:
         "Shuts the server down and starts it again with the changed settings.",
+      restartNormalEnvDesc:
+        "Shuts the server down and builds its container anew, without the environment variables the panel no longer allows.",
       restartPending: "Settings were changed. They apply with the next restart.",
+      envOutdated:
+        "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       restartNow: "Restart now",
       restartHard: "Hard restart",
       restartHardDesc:
@@ -1316,7 +1342,9 @@ export const en = {
         switchToPort: "Switch to own port",
         switchToName: "Switch to “by name”",
         stopToSwitch: "Stop the server to switch.",
-        fromNextStart: "From the next start, players connect to {address}. {old} stops working then.",
+        fromNextStart: "From the next start, players connect to {address}, and {old} stops working.",
+        portHere: "port {port} on this machine",
+        portOn: "port {port} on {host}",
         renamed: "Players who saved {old} must use {address} from now on.",
         addressesReal: "Players' real addresses reach the server.",
         addressesRouter: "The server sees the router's address for every player: IP bans do not work.",
@@ -1620,6 +1648,10 @@ export const en = {
       modsPluginsUnavailable: "Mods and plugins are not available for {modLoader} servers. Only datapacks are supported.",
       enableTitle: "Enable",
       disableTitle: "Disable",
+      enableLabel: "Enable {name}",
+      disableLabel: "Disable {name}",
+      removeTitle: "Remove",
+      removeLabel: "Remove {name}",
       enableTooltip: "Enable",
       disableTooltip: "Disable",
       catMods: "Mods",
@@ -1970,6 +2002,11 @@ export const en = {
       unsupportedFile: "Only .tar.gz and .zip files are supported",
       urlRequired: "Please enter a URL",
       fileRequired: "Please select a file",
+      usage: "Your imports: {used} of {limit}",
+      importsOff: "Backup imports are switched off.",
+      limitReached:
+        "This import would take you past your import limit ({used} of {limit} used). Delete imported backups you no longer need, or ask an admin for a higher limit.",
+      fileTooLarge: "This file is larger than what is left of your import limit ({size}).",
     },
     restore: {
       title: "Restore Backup",
@@ -2238,6 +2275,36 @@ export const en = {
     zipOverlap: "The zip is damaged or crafted (its entries overlap).",
     worldRatio: "The world would unpack to far more than its zip; it is refused.",
     noRoom: "There is not enough free space on the server's disk for this world.",
+    worldUnknown: "The server's folder holds too many entries to tell whether it already has a world.",
+    roomUnknown: "The free space on the server's disk could not be determined. Try again later.",
+    noDiskRoom: "There is not enough free space on the panel's disk for this upload.",
+    zipEntries: "The zip holds more than 200,000 entries.",
+    zipTooLarge: "The zip unpacks to more than {size}, more than an upload may hold.",
+    zipUnreadable: "The zip could not be read as a world. Is it a valid zip file?",
+    zipSizeMismatch: "The zip holds more than its own directory says; it is refused.",
+    serverNotFound: "The server no longer exists.",
+    serverMoving: "The server is being moved to another node. Try again once the move has finished.",
+    hostUnreachable: "The server's node cannot be reached right now. Try again later.",
+    nodeBusy: "The server's node has too many transfers at once. Try again shortly.",
+    restoreInProgress: "A backup is being restored into this server. Wait until the restore has finished.",
+    invalidName: "This file name is not allowed.",
+    outsideServerDir: "The path leads outside the server's folder.",
+    notAPlainFile: "There is a folder or a link where the file is to go.",
+    fileTooLarge: "The file is larger than {size}, the most an upload may hold.",
+    fileTooLargeForHost: "The file is too large for the server.",
+    modsUnsupported: "Mods are only available for Forge and Fabric servers.",
+    pluginsUnsupported: "Plugins are only available for Paper, Spigot and Purpur servers.",
+    addonName: "This is not a valid file name for an add-on.",
+    refused: "The upload was refused.",
+    refusedStatus: "The upload was refused (status {status}).",
+    proxyTooLarge:
+      "The upload was refused as too large (413) before it reached the panel. A proxy in front of the panel may limit the size of requests.",
+    proxyTooMany: "Too many requests: the upload was refused for now (429). Wait a moment and try again.",
+    proxyBadGateway: "The panel could not be reached (502). Try again later.",
+    proxyUnavailable: "The panel is unavailable right now (503). Try again later.",
+    proxyTimeout: "The panel did not answer in time (504). Try again later.",
+    importLimit:
+      "This import would take you past your import limit. Delete imported backups you no longer need, or ask an admin for a higher limit.",
   },
 } as const;
 

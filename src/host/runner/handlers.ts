@@ -348,6 +348,7 @@ export function createHandlers(ctx: {
       const found = await c.inspect(args(a, ["containerId"]).containerId as string);
       return found && { ...found, labels: ownLabels(found.labels) };
     },
+    "containers.givenEnv": async (a) => c.givenEnv(args(a, ["containerId"]).containerId as string),
     "containers.start": async (a) => {
       await c.start(args(a, ["containerId"]).containerId as string);
     },

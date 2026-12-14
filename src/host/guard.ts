@@ -1,5 +1,6 @@
 import { HostError } from "./errors";
 import { ADDON_MAX_BYTES, TEXT_FILE_MAX_BYTES, uploadMaxBytes } from "./limits";
+import { sizeText } from "./rules/sizes";
 import {
   assertFolderName,
   assertMoveId,
@@ -90,16 +91,19 @@ const LABEL_NAME = /^aethera\.[a-z0-9][a-z0-9._-]{0,119}$/;
 /** What of an event's attributes reaches the caller besides the Aethera labels. */
 const EVENT_ATTRIBUTES = new Set(["exitCode", "name", "image", "signal"]);
 const SERVER_ID = /^[a-f0-9]{24}$/;
-const UPLOAD_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const OWNER = /^[a-z0-9]{1,64}$/i;
 const ARCHIVE_FILE = /\.(tar\.gz|tgz)$/i;
 /** What the import folder holds before it is imported. */
-const STAGED_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+)$/i;
+const STAGED_FILE =
+  /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|download-\d+-[a-z0-9]+|download-[a-z0-9]{1,64}-[a-f0-9-]{36})$/i;
+/** The user a download belongs to, and its id (lowercase: case variants would be one name on some file systems). */
+const OWNER = /^[a-z0-9]{1,64}$/;
+const DOWNLOAD_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 /** Not an archive yet: on its way in. */
 const NOT_YET_ARCHIVE = /(^upload-.*\.tmp$|^download-|\.part$)/i;
 
-function refuse(message: string): never {
-  throw new HostError("REFUSED", message);
+/** Refuses with `message`; `reason` names the refusal for a page that says it in its user's language. */
+function refuse(message: string, reason?: string): never {
+  throw new HostError("REFUSED", message, reason === undefined ? {} : { reason });
 }
 
 // ---------------------------------------------------------------------------
@@ -166,7 +170,7 @@ function capped(stream: unknown): ReadableStream<Uint8Array> {
       transform(chunk, controller) {
         seen += chunk.byteLength;
         if (seen > max) {
-          controller.error(new HostError("TOO_LARGE", `An upload holds at most ${max} bytes`));
+          controller.error(new HostError("TOO_LARGE", `An upload holds at most ${sizeText(max)}`, { limit: max }));
           return;
         }
         controller.enqueue(chunk);
@@ -441,8 +445,11 @@ function addonKind(value: unknown): AddonKind {
   return value as AddonKind;
 }
 
+/** What a file name an add-on may not have is refused as (ADDON_NAME). */
+const NOT_AN_ADDON_NAME = "Not the file name of an add-on";
+
 function addonFilename(value: unknown): string {
-  if (!isPlainName(value) || value.length > 255) refuse("Not the file name of an add-on");
+  if (!isPlainName(value) || value.length > 255) refuse(NOT_AN_ADDON_NAME, "ADDON_NAME");
   return value;
 }
 
@@ -453,7 +460,7 @@ function addonFilename(value: unknown): string {
  */
 export function checkAddonUpload(kind: unknown, filename: unknown): void {
   addonKind(kind);
-  if (addonFilename(filename).startsWith(".")) refuse("Not the file name of an add-on");
+  if (addonFilename(filename).startsWith(".")) refuse(NOT_AN_ADDON_NAME, "ADDON_NAME");
 }
 
 function query(value: unknown): TextFileQuery {
@@ -563,6 +570,13 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         const seen = await c.inspect(containerId(id));
         // Another container is no business of the panel's: as if there were none.
         return seen && isServerContainer(seen.labels) ? seen : null;
+      },
+      async givenEnv(id) {
+        const checked = containerId(id);
+        const seen = await c.inspect(checked);
+        // As for inspect: another container's env is no business of the panel's.
+        if (!seen || !isServerContainer(seen.labels)) return null;
+        return c.givenEnv(checked);
       },
       start: async (id) => c.start(await serverContainer(id)),
       stop: async (id, timeout) => {
@@ -734,18 +748,18 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         text(filename, 512, "A file name");
         return host.backups.importArchive(staged, filename);
       },
-      stageChunk: async (uploadId, offset, bytes, owner) => {
-        if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) refuse("Not an upload id");
-        whole(offset, 0, Number.MAX_SAFE_INTEGER, "An offset");
-        if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not an owner");
-        return host.backups.stageChunk(uploadId, offset, data(bytes, PIECE_MAX_BYTES, "A piece"), owner);
+      stageStream: async (stream, by) => {
+        const b = plainObject(by, "The download");
+        if (typeof b.owner !== "string" || !OWNER.test(b.owner)) refuse("Not a user a download can belong to");
+        if (typeof b.id !== "string" || !DOWNLOAD_ID.test(b.id)) refuse("Not a download id");
+        const size = whole(b.size, 0, Number.MAX_SAFE_INTEGER, "A size");
+        return host.backups.stageStream(capped(stream), { owner: b.owner, id: b.id, size });
       },
-      stagedUpload: async (uploadId, owner) => {
-        if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) refuse("Not an upload id");
-        if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not an owner");
-        return host.backups.stagedUpload(uploadId, owner);
+      stagedDownloads: async (owner) => {
+        if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not a user a download can belong to");
+        return host.backups.stagedDownloads(owner);
       },
-      stageStream: async (stream) => host.backups.stageStream(capped(stream)),
+      removeStaged: async (staged) => host.backups.removeStaged(stagedLocation(staged)),
       sweepStaged: async (maxAgeMs) => {
         whole(maxAgeMs, 60_000, 365 * 24 * 3600 * 1000, "An age");
         return host.backups.sweepStaged(maxAgeMs);

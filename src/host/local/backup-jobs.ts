@@ -1,7 +1,7 @@
 import { exec, execFile } from "node:child_process";
 import type { BackupJob, BackupJobResult, BackupProgress } from "../types";
 import { withoutHostPaths } from "../paths";
-import { JobInputError } from "../errors";
+import { HostError, JobInputError } from "../errors";
 
 /**
  * Backup jobs in a process of their own, so that packing or unpacking a
@@ -53,10 +53,16 @@ interface WorkerLine {
   result?: unknown;
   input?: unknown;
   code?: unknown;
+  limit?: unknown;
 }
 
-/** A code the worker gives a failure for what it was given: capitals and underscores. */
-const INPUT_CODE = /^[A-Z][A-Z_]{0,39}$/;
+/** A code the worker gives a failure: capitals and underscores. */
+const FAILURE_CODE = /^[A-Z][A-Z_]{0,39}$/;
+
+/** A limit the worker names with a failure: a whole number of bytes. */
+function limitOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
 
 export function runBackupJob(
   dirs: { data: string; backup: string },
@@ -71,9 +77,10 @@ export function runBackupJob(
 
     let result: BackupJobResult | undefined;
     let failure: string | undefined;
-    /** Whether the job failed for what it was given (see JobInputError), and the failure's code. */
+    /** Whether the job failed for what it was given (see JobInputError), and the failure's code and limit. */
     let inputFailed = false;
-    let inputCode: string | undefined;
+    let failureCode: string | undefined;
+    let failureLimit: number | undefined;
     let pending = "";
 
     const idleMs = options.idleMs ?? WORKER_IDLE_LIMIT_MS;
@@ -119,7 +126,8 @@ export function runBackupJob(
       } else if (line.t === "error") {
         failure = typeof line.message === "string" ? line.message : "The backup worker failed";
         inputFailed = line.input === true;
-        inputCode = typeof line.code === "string" && INPUT_CODE.test(line.code) ? line.code : undefined;
+        failureCode = typeof line.code === "string" && FAILURE_CODE.test(line.code) ? line.code : undefined;
+        failureLimit = limitOf(line.limit);
       }
     };
 
@@ -131,10 +139,13 @@ export function runBackupJob(
     const child = exec(
       command,
       { env: { ...process.env }, maxBuffer: MAX_OUTPUT_BYTES },
-      (err) => {
+      (err, _stdout, stderr) => {
         clearTimeout(idleTimer);
         onLine(pending);
         pending = "";
+        // What the worker said besides its lines (how full a disk is, a warning) is for the log only.
+        const said = String(stderr ?? "").trim();
+        if (said && (failure !== undefined || err)) console.warn("[backup-runner] The backup worker said:", said.slice(-4000));
 
         if (endedForSilence) {
           const span =
@@ -148,7 +159,10 @@ export function runBackupJob(
         // host goes with it. The whole of it goes to the log.
         if (failure !== undefined) {
           const message = withoutHostPaths(failure);
-          return reject(inputFailed ? new JobInputError(message, inputCode) : new Error(message));
+          if (inputFailed) return reject(new JobInputError(message, failureCode, failureLimit));
+          // A refusal of the host's that another run may mend, with what it is (NO_DISK_ROOM).
+          if (failureCode) return reject(new HostError("REFUSED", message, { reason: failureCode }));
+          return reject(new Error(message));
         }
         if (err) {
           console.error("[backup-runner] The backup worker could not be run:", err.message);

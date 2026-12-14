@@ -934,7 +934,11 @@ describe("the runner fetching what the panel sends", () => {
     const outgoing = transfer.sendToNode(r.nodeId, randomBytes(2 * MiB));
     const { transfers } = wire(r);
     const { stream } = transfers.receive(outgoing.id, { maxBytes: MiB });
-    await expect(readAll(stream)).rejects.toMatchObject({ code: "TOO_LARGE" });
+    // The limit as a size, never as a raw count of bytes: an upload's hand-over says it.
+    await expect(readAll(stream)).rejects.toMatchObject({
+      code: "TOO_LARGE",
+      message: "The panel sends more than 1 MiB, which is more than may be taken",
+    });
   });
 
   it("takes no more than the size the order named", async () => {

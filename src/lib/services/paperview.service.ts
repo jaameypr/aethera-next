@@ -170,11 +170,12 @@ export async function listShares(): Promise<
 /**
  * Download a file from a Paperview share URL.
  * Hands back the response as a stream — safe for multi-GB files. Whoever
- * asked puts it where it belongs.
+ * asked puts it where it belongs. `size` is what the response says it holds
+ * (its content-length, unless it is encoded); it is not trusted.
  */
 export async function downloadFromPaperview(
   shareUrl: string,
-): Promise<{ body: ReadableStream<Uint8Array>; filename: string }> {
+): Promise<{ body: ReadableStream<Uint8Array>; filename: string; size?: number }> {
   const match = shareUrl.match(/\/shares\/([a-f0-9]+)\/?$/i);
   if (!match) throw new Error("Invalid Paperview share URL");
   const shareId = match[1];
@@ -218,7 +219,19 @@ export async function downloadFromPaperview(
 
   if (!res.body) throw new Error("Empty response body from Paperview");
 
-  return { body: res.body as ReadableStream<Uint8Array>, filename };
+  // An encoded body is longer than its content-length once it is decoded.
+  const encoding = res.headers.get("content-encoding");
+  const length = res.headers.get("content-length");
+  const size =
+    (encoding === null || encoding.trim().toLowerCase() === "identity") && length !== null && /^\d{1,16}$/.test(length.trim())
+      ? Number(length.trim())
+      : undefined;
+
+  return {
+    body: res.body as ReadableStream<Uint8Array>,
+    filename,
+    ...(size !== undefined && Number.isSafeInteger(size) ? { size } : {}),
+  };
 }
 
 /**

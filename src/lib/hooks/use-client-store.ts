@@ -33,8 +33,29 @@ export function useIsApplePlatform(): boolean {
 }
 
 const flagListeners = new Set<() => void>();
+/** Flags set while the browser keeps no localStorage (blocked, or none at all). */
+const flagsInMemory = new Map<string, boolean>();
 
-/** A boolean persisted in localStorage, shared across tabs. */
+/** The browser's localStorage, or null where it is missing or refused. */
+function storage(): Storage | null {
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readFlag(key: string): boolean {
+  try {
+    const stored = storage();
+    if (stored) return stored.getItem(key) === "1";
+  } catch {
+    // A refused read counts as not set.
+  }
+  return flagsInMemory.get(key) ?? false;
+}
+
+/** A boolean persisted in localStorage, shared across tabs. Without storage it lasts the page. */
 export function useStoredFlag(key: string): [boolean, (next: boolean) => void] {
   const value = useSyncExternalStore(
     (onChange) => {
@@ -45,12 +66,17 @@ export function useStoredFlag(key: string): [boolean, (next: boolean) => void] {
         window.removeEventListener("storage", onChange);
       };
     },
-    () => window.localStorage.getItem(key) === "1",
+    () => readFlag(key),
     () => false,
   );
 
   const set = (next: boolean) => {
-    window.localStorage.setItem(key, next ? "1" : "0");
+    flagsInMemory.set(key, next);
+    try {
+      storage()?.setItem(key, next ? "1" : "0");
+    } catch {
+      // Kept in memory for this page.
+    }
     flagListeners.forEach((notify) => notify());
   };
 

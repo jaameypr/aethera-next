@@ -136,6 +136,13 @@ export function isRestoreCopyLocation(location: unknown): boolean {
 }
 
 /**
+ * The folder in the backup directory of the panel's machine where imported
+ * archives are kept, and where an archive to import waits until it is taken
+ * in: an upload in pieces, or a download.
+ */
+export const IMPORT_FOLDER = "imports";
+
+/**
  * The folder in the panel's data directory where uploads in pieces are kept
  * (local/upload-staging), and the name of one such upload. They are here, not
  * there, so the backup worker can check a name without loading that code.

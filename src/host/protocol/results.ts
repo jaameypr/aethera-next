@@ -93,6 +93,16 @@ export function parseInspection(value: unknown): ContainerInspection | null {
   return { state, labels: labels(o.labels) };
 }
 
+/** The most variables, and the longest one, in what `containers.givenEnv` answers: what a spec may carry, and the image's own. */
+export const GIVEN_ENV_MAX = 1024;
+const GIVEN_ENV_ENTRY_MAX = 33 * 1024;
+
+/** A container's env beyond its image's own ("NAME=value" each), or null for a container that is not there. */
+export function parseGivenEnv(value: unknown): string[] | null {
+  if (value === null) return null;
+  return list(value, GIVEN_ENV_MAX, "variables").map((entry) => text(entry, GIVEN_ENV_ENTRY_MAX, "a variable"));
+}
+
 function summary(value: unknown): ContainerSummary {
   const o = object(value, ["id", "name", "image", "state", "status", "ports", "created"]);
   return {

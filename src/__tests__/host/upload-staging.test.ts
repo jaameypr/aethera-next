@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -9,7 +9,7 @@ import {
   PIECE_UPLOAD_FOLDER,
   TooManyUploadsError,
 } from "@/host/local/upload-staging";
-import { UploadOffsetError } from "@/host/local/staging";
+import { tooLarge, UploadOffsetError } from "@/host/local/staging";
 import type { PieceUploadRecord, PieceUploads } from "@/host/types";
 
 // Uploads that arrive in pieces: one record and one file per upload, a cap on
@@ -191,9 +191,16 @@ describe("piece uploads", () => {
 
     // The whole declared size (100) is to come.
     free = 100 + margin - 1;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const refused = roomy.append(A, ID, 0, bytes(10), rec, limits);
-    await expect(refused).rejects.toMatchObject({ code: "REFUSED" });
-    await expect(refused).rejects.toThrow(/^Not enough free space for this upload: /);
+    // A refusal as any other of the host's, named for the page that says it.
+    await expect(refused).rejects.toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
+    // How much the panel's disk holds is not the user's to know: the numbers go to the log.
+    await expect(refused).rejects.toThrow(/^Not enough free space for this upload$/);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Not enough free space for this upload: 257 MiB needed \(with room to spare\), 256 MiB free/),
+    );
+    warn.mockRestore();
     expect(await readdir(dir)).toEqual([]);
     free = 100 + margin;
     expect(await roomy.append(A, ID, 0, bytes(10), rec, limits)).toBe(10);
@@ -212,6 +219,15 @@ describe("piece uploads", () => {
     expect((await roomy.get(A, ID))!.arrived).toBe(20);
     free = 80 + margin;
     expect(await roomy.append(A, ID, 20, bytes(10), rec, limits)).toBe(30);
+  });
+
+  it("names the most an upload may hold as a size, with the limit for the page", () => {
+    expect(tooLarge(150 * 1024 * 1024)).toMatchObject({
+      code: "TOO_LARGE",
+      message: "An upload may be at most 150 MiB",
+      limit: 150 * 1024 * 1024,
+    });
+    expect(tooLarge(20 * 1024 * 1024 * 1024).message).toBe("An upload may be at most 20 GiB");
   });
 
   it("refuses a piece beyond the declared size, and a declared size beyond max", async () => {
@@ -361,6 +377,40 @@ describe("piece uploads", () => {
     await store.append(A, ID, 0, bytes(3), rec, limits);
     await rm(tmpOf(A, ID));
     expect(await store.get(A, ID)).toEqual({ ...rec, arrived: 0 });
+  });
+
+  it("lists every upload of a user, open or idle, by its declared size; one without a readable record by what arrived", async () => {
+    expect(await store.list(A)).toEqual([]);
+    await store.append(A, id(1), 0, bytes(10), rec, limits);
+    await store.append(A, id(2), 0, bytes(4), { ...rec, size: 40 }, limits);
+    await store.append(B, id(3), 0, bytes(4), rec, limits);
+    // Idle for long: still the user's.
+    const long = new Date(Date.now() - 3600_000);
+    await utimes(tmpOf(A, id(1)), long, long);
+    // A file whose record is not there, and a record whose file is not.
+    await writeFile(tmpOf(A, id(4)), bytes(7));
+    await store.append(A, id(5), 0, bytes(1), { ...rec, size: 50 }, limits);
+    await rm(tmpOf(A, id(5)));
+    // A record that does not parse.
+    await writeFile(tmpOf(A, id(6)), bytes(3));
+    await writeFile(jsonOf(A, id(6)), "{");
+
+    const listed = (await store.list(A)).sort((x, y) => x.uploadId.localeCompare(y.uploadId));
+
+    expect(listed).toEqual([
+      { uploadId: id(1), size: 100 },
+      { uploadId: id(2), size: 40 },
+      { uploadId: id(4), size: 7 },
+      { uploadId: id(5), size: 50 },
+      { uploadId: id(6), size: 3 },
+    ]);
+    expect(await store.list(B)).toEqual([{ uploadId: id(3), size: 100 }]);
+    await expect(store.list("../x")).rejects.toMatchObject({ code: "INVALID_NAME" });
+  });
+
+  it("lists nothing when its folder is not there", async () => {
+    const none = createPieceUploads(() => path.join(dir, "missing"));
+    expect(await none.list(A)).toEqual([]);
   });
 
   it("sweeps a stale record under construction", async () => {

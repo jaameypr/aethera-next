@@ -1,5 +1,6 @@
 import { isHostError } from "@/host/errors";
 import { withoutHostPaths } from "@/host/paths";
+import { formatBytes } from "@/lib/formatters";
 
 export class HttpError extends Error {
   public code?: string;
@@ -60,6 +61,44 @@ export class RoutedServersError extends HttpError {
   }
 }
 
+/**
+ * A server's env refused (400 ENV_KEY_INVALID or ENV_KEY_RESERVED, see
+ * reserved-env): the keys it refused, for the page to name them in the
+ * user's language.
+ */
+export class EnvKeysError extends HttpError {
+  constructor(
+    message: string,
+    code: string,
+    public readonly keys: string[],
+  ) {
+    super(400, message, code);
+    this.name = "EnvKeysError";
+  }
+}
+
+/**
+ * 413 IMPORT_LIMIT: a backup import would take its user past the most a user
+ * may import (`limit`), with `used` taken already by imports and uploads in
+ * progress. A limit of 0: imports are switched off.
+ */
+export class ImportLimitError extends HttpError {
+  constructor(
+    public readonly limit: number,
+    public readonly used: number,
+  ) {
+    super(
+      413,
+      limit === 0
+        ? "Backup imports are switched off"
+        : `This import would take you past your import limit of ${formatBytes(limit)} (${formatBytes(used)} taken): ` +
+            "delete imported backups you no longer need, or ask an admin for a higher limit",
+      "IMPORT_LIMIT",
+    );
+    this.name = "ImportLimitError";
+  }
+}
+
 /** How the panel says that a node's runner is too old to route by name, wherever it says it. */
 export const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 
@@ -71,11 +110,16 @@ export function routingNeedsUpdate(): HttpError {
 export const INTERNAL_ERROR = "INTERNAL_ERROR";
 export const INTERNAL_ERROR_TEXT = "Internal error";
 
-/** What a client is told about an error: a status, a text, and maybe a code. */
+/**
+ * What a client is told about an error: a status, a text, and maybe a code
+ * and the limit it names in bytes, for a page that says it in its user's
+ * language.
+ */
 interface PublicError {
   status: number;
   text: string;
   code?: string;
+  limit?: number;
 }
 
 /**
@@ -100,7 +144,10 @@ function classify(error: unknown): PublicError {
           : error.code === "NOT_FOUND" || error.code === "CONTAINER_NOT_FOUND"
             ? 404
             : 400;
-    return { status, text: withoutHostPaths(error.message), code: error.code };
+    // A refusal named more closely than by its code (NO_DISK_ROOM for a REFUSED) is told by that name.
+    const told: PublicError = { status, text: withoutHostPaths(error.message), code: error.reason ?? error.code };
+    if (error.limit !== undefined) told.limit = error.limit;
+    return told;
   }
   if (error instanceof Error && error.name === "SyntaxError") {
     return { status: 400, text: "The request body is not valid JSON" };
@@ -114,7 +161,11 @@ function classify(error: unknown): PublicError {
   }
   if (isPanelMessage(error)) {
     console.error("Unhandled error:", error);
-    return { status: 400, text: withoutHostPaths(error.message) };
+    // What it is, where it says so in a code (NotAPlainFileError: NOT_A_PLAIN_FILE).
+    const reason = (error as Error & { reason?: unknown }).reason;
+    const told: PublicError = { status: 400, text: withoutHostPaths(error.message) };
+    if (typeof reason === "string" && REASON.test(reason)) told.code = reason;
+    return told;
   }
   console.error("Unhandled error:", error);
   return { status: 500, text: INTERNAL_ERROR_TEXT, code: INTERNAL_ERROR };
@@ -131,17 +182,36 @@ export function publicErrorMessage(error: unknown, fallback?: string): string {
   return classify(error).text;
 }
 
+/**
+ * What a job may say of the error it failed with, by the same rule as
+ * errorResponse: its text, and the code and limit a page says it by in its
+ * user's language.
+ */
+export function publicError(error: unknown): { text: string; code?: string; limit?: number } {
+  const { text, code, limit } = classify(error);
+  return { text, ...(code ? { code } : {}), ...(limit !== undefined ? { limit } : {}) };
+}
+
 export function errorResponse(error: unknown) {
-  const { status, text, code } = classify(error);
+  const { status, text, code, limit } = classify(error);
   const body: Record<string, unknown> = { error: text };
   if (code) body.code = code;
+  if (limit !== undefined) body.limit = limit;
   if (error instanceof VersionUpdateAvailableError) {
     body.current = error.current;
     body.latest = error.latest;
   }
   if (error instanceof RoutedServersError) body.count = error.count;
+  if (error instanceof EnvKeysError) body.keys = error.keys;
+  if (error instanceof ImportLimitError) {
+    body.limit = error.limit;
+    body.used = error.used;
+  }
   return Response.json(body, { status });
 }
+
+/** A reason a panel's message names itself by: capitals and underscores, as the panel's codes. */
+const REASON = /^[A-Z][A-Z_]{0,39}$/;
 
 /** Errors the panel or the host throw with a text meant for the user. */
 const PANEL_ERROR_NAMES = new Set(["Error", "NotAPlainFileError"]);

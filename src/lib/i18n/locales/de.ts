@@ -185,6 +185,19 @@ export const de = {
       usernamePlaceholder: "benutzername",
       emailPlaceholder: "benutzer@example.com",
       searchPlaceholder: "Benutzer suchen…",
+      imports: {
+        title: "Backup-Importe",
+        off: "Backup-Importe sind ausgeschaltet: Bei einem Limit von 0 kann niemand importieren.",
+        limitText:
+          "Jeder Benutzer darf insgesamt Backups bis zu {limit} importieren. Laufende Uploads und Downloads zählen mit.",
+        label: "Limit pro Benutzer (GiB)",
+        save: "Speichern",
+        hint: "0 schaltet Importe aus. Ein niedrigeres Limit lehnt neue Importe von Benutzern darüber ab; laufende Importe gehen weiter.",
+        saved: "Import-Limit gespeichert",
+        saveFailed: "Das Import-Limit konnte nicht gespeichert werden",
+        total: "Importe: {used} von {limit}",
+        inProgress: "{size} laufend",
+      },
     },
     roles: {
       title: "Rollen",
@@ -317,6 +330,8 @@ export const de = {
         serversRouted: "{count} Server auf diesem Node werden über ihren Namen erreicht. Stelle sie auf einen eigenen Port um, bevor du die Domain entfernst.",
         portHeld: "Ein Server auf dem Weg zu diesem Node, oder einer, den ein Umzug zurückbringen kann, hat Port 25565 als eigenen. Setze die Domain, sobald sein Umzug beendet ist.",
         addressesChange: "{count} Server bekommen eine neue Adresse. Die alten funktionieren dann nicht mehr.",
+        confirmChange: "{count} Server bekommen eine neue Adresse, und die alten funktionieren dann nicht mehr. Domain ändern?",
+        confirmSave: "Domain ändern",
         invalid: "Das ist keine gültige Domain.",
         idn: "Gib die Domain in ihrer xn--Form ein (z.B. xn--bcher-kva.de).",
         range: "Die Netze der Projekte nutzen auf diesem Node standardmäßig den Bereich 10.213.0.0/16. Nutzt dein Netz diesen Bereich, installiere den Runner mit --routing-subnet und einem anderen Bereich neu.",
@@ -954,6 +969,13 @@ export const de = {
     },
   },
   servers: {
+    env: {
+      errors: {
+        ENV_KEY_INVALID:
+          "Das sind keine Namen von Umgebungsvariablen: {keys}. Ein Name besteht aus Buchstaben, Ziffern und Unterstrichen und beginnt nicht mit einer Ziffer.",
+        ENV_KEY_RESERVED: "Diese Umgebungsvariablen setzt das Panel selbst, ein Server kann sie nicht setzen: {keys}.",
+      },
+    },
     routing: {
       errors: {
         KEPT_BY_ROUTING: "Das Routing hält dieses Mod: Es gibt die Adressen der Spieler weiter. Stelle den Server auf einen eigenen Port um, um es zu entfernen.",
@@ -1220,7 +1242,11 @@ export const de = {
       restartNormalDesc: "Fährt den Server herunter und startet ihn im selben Container wieder.",
       restartNormalPendingDesc:
         "Fährt den Server herunter und startet ihn mit den geänderten Einstellungen wieder.",
+      restartNormalEnvDesc:
+        "Fährt den Server herunter und baut seinen Container neu, ohne die Umgebungsvariablen, die das Panel nicht mehr erlaubt.",
       restartPending: "Einstellungen wurden geändert. Sie gelten ab dem nächsten Neustart.",
+      envOutdated:
+        "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
       restartNow: "Jetzt neu starten",
       restartHard: "Hard Restart",
       restartHardDesc:
@@ -1325,7 +1351,9 @@ export const de = {
         switchToPort: "Auf eigenen Port umstellen",
         switchToName: "Auf „Über Namen“ umstellen",
         stopToSwitch: "Stoppe den Server, um umzustellen.",
-        fromNextStart: "Ab dem nächsten Start verbinden sich Spieler mit {address}. {old} funktioniert dann nicht mehr.",
+        fromNextStart: "Ab dem nächsten Start verbinden sich Spieler mit {address}, und {old} funktioniert dann nicht mehr.",
+        portHere: "Port {port} auf dieser Maschine",
+        portOn: "Port {port} auf {host}",
         renamed: "Spieler, die {old} gespeichert haben, müssen ab jetzt {address} nutzen.",
         addressesReal: "Die echten Adressen der Spieler kommen beim Server an.",
         addressesRouter: "Der Server sieht für jeden Spieler die Adresse des Routers: Bans nach IP wirken nicht.",
@@ -1629,6 +1657,10 @@ export const de = {
       modsPluginsUnavailable: "Mods und Plugins sind für {modLoader}-Server nicht verfügbar. Nur Datapacks werden unterstützt.",
       enableTitle: "Aktivieren",
       disableTitle: "Deaktivieren",
+      enableLabel: "{name} aktivieren",
+      disableLabel: "{name} deaktivieren",
+      removeTitle: "Entfernen",
+      removeLabel: "{name} entfernen",
       enableTooltip: "Aktivieren",
       disableTooltip: "Deaktivieren",
       catMods: "Mods",
@@ -1980,6 +2012,11 @@ export const de = {
       unsupportedFile: "Nur .tar.gz und .zip Dateien werden unterstützt",
       urlRequired: "Bitte eine URL eingeben",
       fileRequired: "Bitte eine Datei auswählen",
+      usage: "Deine Importe: {used} von {limit}",
+      importsOff: "Backup-Importe sind ausgeschaltet.",
+      limitReached:
+        "Dieser Import würde dein Import-Limit überschreiten ({used} von {limit} belegt). Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
+      fileTooLarge: "Diese Datei ist größer als das, was von deinem Import-Limit übrig ist ({size}).",
     },
     restore: {
       title: "Backup wiederherstellen",
@@ -2249,5 +2286,35 @@ export const de = {
     zipOverlap: "Die Zip ist beschädigt oder manipuliert (Einträge überlappen).",
     worldRatio: "Die Welt würde entpackt viel größer als ihre Zip; sie wird abgelehnt.",
     noRoom: "Auf der Platte des Servers ist nicht genug Platz für diese Welt.",
+    worldUnknown: "Der Ordner des Servers hat zu viele Einträge, um zu erkennen, ob er schon eine Welt hat.",
+    roomUnknown: "Der freie Platz auf der Platte des Servers konnte nicht ermittelt werden. Versuche es später erneut.",
+    noDiskRoom: "Auf der Platte des Panels ist nicht genug Platz für diesen Upload.",
+    zipEntries: "Die Zip enthält mehr als 200.000 Einträge.",
+    zipTooLarge: "Die Zip ist entpackt größer als {size}, mehr darf ein Upload nicht sein.",
+    zipUnreadable: "Die Zip konnte nicht als Welt gelesen werden. Ist es eine gültige Zip-Datei?",
+    zipSizeMismatch: "Die Zip enthält mehr, als ihr eigenes Inhaltsverzeichnis angibt; sie wird abgelehnt.",
+    serverNotFound: "Den Server gibt es nicht mehr.",
+    serverMoving: "Der Server wird gerade auf einen anderen Node verschoben. Versuche es nach dem Umzug erneut.",
+    hostUnreachable: "Der Node des Servers ist gerade nicht erreichbar. Versuche es später erneut.",
+    nodeBusy: "Der Node des Servers hat gerade zu viele Übertragungen gleichzeitig. Versuche es gleich erneut.",
+    restoreInProgress: "In diesen Server wird gerade ein Backup wiederhergestellt. Warte, bis die Wiederherstellung fertig ist.",
+    invalidName: "Dieser Dateiname ist nicht erlaubt.",
+    outsideServerDir: "Der Pfad führt aus dem Ordner des Servers hinaus.",
+    notAPlainFile: "Wo die Datei hin soll, liegt ein Ordner oder ein Link.",
+    fileTooLarge: "Die Datei ist größer als {size}, mehr darf ein Upload nicht sein.",
+    fileTooLargeForHost: "Die Datei ist zu groß für den Server.",
+    modsUnsupported: "Mods sind nur für Forge- und Fabric-Server verfügbar.",
+    pluginsUnsupported: "Plugins sind nur für Paper-, Spigot- und Purpur-Server verfügbar.",
+    addonName: "Das ist kein gültiger Dateiname für ein Add-on.",
+    refused: "Der Upload wurde abgelehnt.",
+    refusedStatus: "Der Upload wurde abgelehnt (Status {status}).",
+    proxyTooLarge:
+      "Der Upload wurde als zu groß abgelehnt (413), bevor er das Panel erreicht hat. Ein Proxy vor dem Panel begrenzt womöglich die Größe von Anfragen.",
+    proxyTooMany: "Zu viele Anfragen: Der Upload wurde vorerst abgelehnt (429). Warte kurz und versuche es erneut.",
+    proxyBadGateway: "Das Panel ist nicht erreichbar (502). Versuche es später erneut.",
+    proxyUnavailable: "Das Panel ist gerade nicht verfügbar (503). Versuche es später erneut.",
+    proxyTimeout: "Das Panel hat nicht rechtzeitig geantwortet (504). Versuche es später erneut.",
+    importLimit:
+      "Dieser Import würde dein Import-Limit überschreiten. Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
   },
 } satisfies TranslationDict;

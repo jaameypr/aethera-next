@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -354,33 +354,8 @@ describe("an archive in the backup directory", () => {
 describe("an archive that is uploaded", () => {
   const UPLOAD = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
-  it("arrives in pieces: the first starts the file, the others are added", async () => {
-    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([1, 2, 3]), OWNER);
-    const second = await host.backups.stageChunk(UPLOAD, 3, new Uint8Array([4, 5]), OWNER);
-
-    expect(second).toEqual({ staged: `imports/upload-${OWNER}-${UPLOAD}.tmp`, size: 5 });
-    expect(await host.backups.stagedUpload(UPLOAD, OWNER)).toEqual({
-      staged: `imports/upload-${OWNER}-${UPLOAD}.tmp`,
-      size: 5,
-    });
-
-    await host.backups.stageChunk(UPLOAD, 0, new Uint8Array([9]), OWNER);
-    expect([...(await readFile(path.join(backupDir, "imports", `upload-${OWNER}-${UPLOAD}.tmp`)))]).toEqual([9]);
-  });
-
-  it("is unknown before its first piece", async () => {
-    expect(await host.backups.stagedUpload("11111111-2222-3333-4444-555555555555", OWNER)).toBeNull();
-  });
-
-  it.each(["../../evil", "not-a-uuid", "0f8fad5b-d9cb-469f-a165-70867728950e/../x", "", "0F8FAD5B-D9CB-469F-A165-70867728950E"])(
-    "cannot be given the id %j",
-    async (id) => {
-      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(1), OWNER))).toBe("INVALID_NAME");
-      expect(await codeOf(host.backups.stagedUpload(id, OWNER))).toBe("INVALID_NAME");
-    },
-  );
-
-  it("can arrive as one stream, under a name the host chooses", async () => {
+  it("can arrive as one stream, a download of a user's, and is the user's in the import folder until it is removed", async () => {
+    const id = randomUUID();
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new Uint8Array([1, 2]));
@@ -389,10 +364,67 @@ describe("an archive that is uploaded", () => {
       },
     });
 
-    const { staged } = await host.backups.stageStream(stream);
+    const { staged } = await host.backups.stageStream(stream, { owner: OWNER, id, size: 3 });
 
-    expect(staged).toMatch(/^imports\/download-\d+-[a-z0-9]+$/);
+    expect(staged).toBe(`imports/download-${OWNER}-${id}`);
     expect([...(await readFile(path.join(backupDir, staged)))]).toEqual([1, 2, 3]);
+    expect(await host.backups.stagedDownloads(OWNER)).toEqual([{ id, size: 3 }]);
+    expect(await host.backups.stagedDownloads("65f00000000000000000b0b0")).toEqual([]);
+    // An id is used once.
+    await expect(
+      host.backups.stageStream(new Blob([new Uint8Array(1)]).stream(), { owner: OWNER, id, size: 1 }),
+    ).rejects.toBeTruthy();
+    expect([...(await readFile(path.join(backupDir, staged)))]).toEqual([1, 2, 3]);
+
+    await host.backups.removeStaged(staged);
+    expect(await exists(path.join(backupDir, staged))).toBe(false);
+    expect(await host.backups.stagedDownloads(OWNER)).toEqual([]);
+    await host.backups.removeStaged(staged);
+  });
+
+  it("from a download is refused when the disk has not room for the size it says, and nothing of it is read", async () => {
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(1));
+      },
+    });
+
+    await expect(
+      host.backups.stageStream(stream, { owner: OWNER, id: randomUUID(), size: 2 ** 52 }),
+    ).rejects.toMatchObject({ code: "REFUSED", message: expect.stringMatching(/^Not enough free space/) });
+    expect(pulled).toBeLessThanOrEqual(1);
+    expect(await host.backups.stagedDownloads(OWNER)).toEqual([]);
+  });
+
+  it.each([
+    ["an owner that is no user", { owner: "../x", id: "0f8fad5b-d9cb-469f-a165-70867728950e", size: 1 }],
+    ["an id in capitals", { owner: OWNER, id: "0F8FAD5B-D9CB-469F-A165-70867728950E", size: 1 }],
+    ["an id that is no UUID", { owner: OWNER, id: "../../x", size: 1 }],
+  ])("from a download is refused for %s", async (_what, by) => {
+    await expect(host.backups.stageStream(new Blob([new Uint8Array(1)]).stream(), by)).rejects.toBeTruthy();
+    expect(await exists(path.join(backupDir, "imports", `download-${by.owner}-${by.id}`))).toBe(false);
+    expect(await host.backups.stagedDownloads(OWNER)).toEqual([]);
+  });
+
+  it("of a user is listed only for a user", async () => {
+    await expect(host.backups.stagedDownloads("../x")).rejects.toMatchObject({ code: "INVALID_NAME" });
+  });
+
+  it("is removed as staged only when it is staged: never an imported archive, never outside the import folder", async () => {
+    const imports = path.join(backupDir, "imports");
+    await mkdir(imports, { recursive: true });
+    const kept = path.join(imports, "1700000000001-kept.tar.gz");
+    await writeFile(kept, "x");
+    const outside = await outsideArchive();
+
+    for (const name of ["imports/1700000000001-kept.tar.gz", ...outside.names, "imports", "imports/.."]) {
+      await expect(host.backups.removeStaged(name)).rejects.toBeTruthy();
+    }
+    expect(await exists(kept)).toBe(true);
+    expect(await exists(outside.file)).toBe(true);
+    await rm(kept);
   });
 
   it("is taken into the import folder as a backup, a .zip as a .tar.gz", async () => {
@@ -434,32 +466,6 @@ describe("an archive that is uploaded", () => {
     expect(await readdir(path.join(backupDir, "imports"))).toEqual(before);
   });
 
-  it("may not grow beyond the size an upload may have; what arrived is removed", async () => {
-    const id = "aaaaaaaa-0000-0000-0000-000000000003";
-    const before = process.env.AETHERA_MAX_UPLOAD_BYTES;
-    process.env.AETHERA_MAX_UPLOAD_BYTES = "10";
-    try {
-      await host.backups.stageChunk(id, 0, new Uint8Array(8), OWNER);
-      expect(await codeOf(host.backups.stageChunk(id, 8, new Uint8Array(8), OWNER))).toBe("TOO_LARGE");
-      expect(await host.backups.stagedUpload(id, OWNER)).toBeNull();
-      expect(await codeOf(host.backups.stageChunk(id, 0, new Uint8Array(11), OWNER))).toBe("TOO_LARGE");
-    } finally {
-      if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
-      else process.env.AETHERA_MAX_UPLOAD_BYTES = before;
-    }
-  });
-
-  it("belongs to the user who started it: another user's piece starts nothing of it", async () => {
-    const id = "aaaaaaaa-0000-0000-0000-000000000007";
-    const alice = "65f0000000000000000000a1";
-    const bob = "65f0000000000000000000b2";
-    await host.backups.stageChunk(id, 0, new Uint8Array([1, 2]), alice);
-
-    expect(await codeOf(host.backups.stageChunk(id, 2, new Uint8Array([9]), bob))).toBe("NOT_FOUND");
-    expect(await host.backups.stagedUpload(id, bob)).toBeNull();
-    expect((await host.backups.stagedUpload(id, alice))?.size).toBe(2);
-  });
-
   it("from a download stops at the size an upload may have, and leaves nothing", async () => {
     const imports = path.join(backupDir, "imports");
     await mkdir(imports, { recursive: true });
@@ -475,7 +481,9 @@ describe("an archive that is uploaded", () => {
     });
 
     try {
-      expect(await codeOf(host.backups.stageStream(stream))).toBe("TOO_LARGE");
+      expect(await codeOf(host.backups.stageStream(stream, { owner: OWNER, id: randomUUID(), size: 0 }))).toBe(
+        "TOO_LARGE",
+      );
     } finally {
       if (was === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
       else process.env.AETHERA_MAX_UPLOAD_BYTES = was;
@@ -483,30 +491,23 @@ describe("an archive that is uploaded", () => {
     expect(await readdir(imports)).toEqual(before);
   });
 
-  it("is not continued once it is gone", async () => {
-    expect(
-      await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", 3, new Uint8Array(1), OWNER)),
-    ).toBe("NOT_FOUND");
-    expect(await codeOf(host.backups.stageChunk("aaaaaaaa-0000-0000-0000-000000000004", -1, new Uint8Array(1), OWNER))).toBe(
-      "INVALID_NAME",
-    );
-  });
-
   it("is removed when it has waited more than a day; newer ones and kept archives stay", async () => {
     const imports = path.join(backupDir, "imports");
     await mkdir(imports, { recursive: true });
     const old = path.join(imports, "upload-aaaaaaaa-0000-0000-0000-000000000005.tmp");
     const oldDownload = path.join(imports, "download-1-abc");
+    const oldUsersDownload = path.join(imports, `download-${OWNER}-0f8fad5b-d9cb-469f-a165-70867728950e`);
     const fresh = path.join(imports, "upload-aaaaaaaa-0000-0000-0000-000000000006.tmp");
     const kept = path.join(imports, "1700000000000-kept.tar.gz");
-    for (const file of [old, oldDownload, fresh, kept]) await writeFile(file, "x");
+    for (const file of [old, oldDownload, oldUsersDownload, fresh, kept]) await writeFile(file, "x");
     const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
-    for (const file of [old, oldDownload, kept]) await utimes(file, twoDaysAgo, twoDaysAgo);
+    for (const file of [old, oldDownload, oldUsersDownload, kept]) await utimes(file, twoDaysAgo, twoDaysAgo);
 
-    expect(await host.backups.sweepStaged(24 * 60 * 60 * 1000)).toBe(2);
+    expect(await host.backups.sweepStaged(24 * 60 * 60 * 1000)).toBe(3);
 
     expect(await exists(old)).toBe(false);
     expect(await exists(oldDownload)).toBe(false);
+    expect(await exists(oldUsersDownload)).toBe(false);
     expect(await exists(fresh)).toBe(true);
     expect(await exists(kept)).toBe(true);
   });
@@ -680,6 +681,57 @@ describe("a backup job in a process of its own", () => {
     expect(gone).toBeInstanceOf(Error);
     expect(gone).not.toBeInstanceOf(JobInputError);
     expect((gone as Error).message).toBe("Not an upload to convert");
+  });
+
+  it("passes on the code and the limit the worker names, and a refusal another run may mend as the host's", async () => {
+    const { HostError, JobInputError } = await import("@/host/errors");
+    const archiver = (await import("archiver")).default;
+    const uploads = path.join(dataDir, ".uploads-in-pieces");
+    await mkdir(uploads, { recursive: true });
+    const stage = async (): Promise<string> => {
+      const staged = `upload-${OWNER}-${randomUUID()}.tmp`;
+      const archive = archiver("zip");
+      const done = pipeline(archive, createWriteStream(path.join(uploads, staged)));
+      archive.append("level", { name: "world/level.dat" });
+      archive.append(Buffer.alloc(3 * 1024 * 1024), { name: "world/region/r.0.0.mca" });
+      await archive.finalize();
+      await done;
+      return staged;
+    };
+    const convert = async (staged: string) =>
+      host.backups.runJob({ type: "world:convert", staged, into: `restores/${randomUUID()}.tar.gz` }).catch((err: Error) => err);
+
+    const limitBefore = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(2 * 1024 * 1024);
+    let tooLarge: unknown;
+    try {
+      tooLarge = await convert(await stage());
+    } finally {
+      if (limitBefore === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = limitBefore;
+    }
+    expect(tooLarge).toBeInstanceOf(JobInputError);
+    expect(tooLarge).toMatchObject({ message: "The zip unpacks to more than 2 MiB", code: "ZIP_TOO_LARGE", limit: 2 * 1024 * 1024 });
+
+    // The worker sees a backup disk with no room for the converted world.
+    const optionsBefore = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = `--require ${JSON.stringify(path.resolve(__dirname, "fixtures/no-room.cjs"))}`;
+    const logged: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((...said: unknown[]) => void logged.push(said.join(" ")));
+    let noRoom: unknown;
+    try {
+      noRoom = await convert(await stage());
+    } finally {
+      if (optionsBefore === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = optionsBefore;
+      warn.mockRestore();
+    }
+    expect(noRoom).toBeInstanceOf(HostError);
+    expect(noRoom).not.toBeInstanceOf(JobInputError);
+    expect(noRoom).toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
+    expect((noRoom as Error).message).toBe("Not enough free space in the backup folder for the converted world");
+    // What the worker said besides, the numbers of the disk among it, goes to the panel's log.
+    expect(logged.join("\n")).toMatch(/\d+ MiB needed \(with room to spare\), \d+ MiB free/);
   });
 
   it("fails with what the worker says went wrong", async () => {
