@@ -226,6 +226,52 @@ describe("a node that connects and reports its boot", () => {
 
     expect(looks).toBe(2);
   });
+
+  it("compares again after a compare that failed, and a report whose compare failed starts nothing", async () => {
+    const node = await makeNode();
+    const autonomy = () =>
+      vi.mocked(outbox.sendOrder).mock.calls.filter(([id, type]) => id === node.id && type === "node.autonomy");
+    let fail = true;
+    vi.mocked(outbox.sendOrder).mockImplementation(async (_id, type) => {
+      if (type === "node.autonomy" && fail) {
+        fail = false;
+        throw new Error("the node did not answer");
+      }
+      return {};
+    });
+    try {
+      let started = false;
+      const report = alone.takeReport(
+        node.id,
+        [{ id: `${"F".repeat(21)}1`, type: "booted", at: Date.now() }],
+        { compare: listener.compareNode, bootStart: async () => void (started = true) },
+        "session-1",
+      );
+
+      await expect(report).rejects.toThrow("the node did not answer");
+      expect(started).toBe(false);
+      const before = autonomy().length;
+      await expect(listener.compareNode(node.id)).resolves.toBeUndefined();
+      expect(autonomy().length).toBe(before + 1);
+    } finally {
+      vi.mocked(outbox.sendOrder).mockImplementation(async () => ({}));
+    }
+  });
+
+  it("compares anew once the compares before it are done, not with what one of them saw", async () => {
+    const node = await makeNode();
+    let looks = 0;
+    const list = node.fake.host.containers.listRunningServers;
+    node.fake.host.containers.listRunningServers = async () => {
+      looks += 1;
+      return list();
+    };
+
+    await listener.compareNode(node.id);
+    await listener.compareNode(node.id);
+
+    expect(looks).toBe(2);
+  });
 });
 
 describe("a node's list of what it starts at a boot", () => {
