@@ -25,6 +25,7 @@ import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/me
 import { NetworkModel } from "@/lib/db/models/network";
 import { createNetwork, isNetworkKey, networkName } from "@/lib/networks/network.service";
 import { forgetActiveNodeIds } from "./gateway";
+import { roleFilter, roleOf } from "./roles";
 import { getPanelIdentity } from "./identity";
 import { GatewayError } from "./limits";
 import { endSessions } from "./sessions";
@@ -74,15 +75,7 @@ export function isNodeName(name: unknown): name is string {
   return typeof name === "string" && NODE_NAME_PATTERN.test(name) && !RESERVED_NODE_NAMES.includes(name);
 }
 
-/** A node's role as its record says it; a record from before roles is a servers node. */
-export function roleOf(node: { role?: NodeRole | null } | null | undefined): NodeRole {
-  return node?.role ?? "servers";
-}
-
-/** A filter for the nodes of `role`: one from before roles is a servers node. */
-export function roleFilter(role: NodeRole): Record<string, unknown> {
-  return role === "cloudnet" ? { role: "cloudnet" } : { role: { $ne: "cloudnet" } };
-}
+export { roleFilter, roleOf };
 
 const NETWORK_HAS_NODE = "This network has a node; more come with clusters";
 
@@ -566,11 +559,15 @@ export async function listNodeIdsOnline(): Promise<string[]> {
   return nodes.map((n) => n._id.toString()).filter((id) => isOnline(id));
 }
 
-/** Whether a node is a CloudNet node (an id the panel does not know is not). */
-export async function isCloudnetNode(nodeId: string): Promise<boolean> {
+/**
+ * Whether a node is a servers node: its role says so, or it has none (a
+ * record from before roles). A CloudNet node is not, nor is a node of a
+ * role the panel does not know, nor an id it does not know.
+ */
+export async function isServersNode(nodeId: string): Promise<boolean> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) return false;
   await connectDB();
-  return !!(await NodeModel.exists({ _id: nodeId, role: "cloudnet" }));
+  return !!(await NodeModel.exists({ _id: nodeId, ...roleFilter("servers") }));
 }
 
 // ---------------------------------------------------------------------------
@@ -709,7 +706,10 @@ export async function updateNode(
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
   await connectDB();
   // Before anything is checked or saved: the players' domain is saved first, below.
-  if (await isCloudnetNode(nodeId)) throw new HttpError(409, "Not for a CloudNet node", "WRONG_ROLE");
+  if (!(await isServersNode(nodeId))) {
+    if (!(await NodeModel.exists({ _id: nodeId }))) throw notFound("Node not found");
+    throw new HttpError(409, "Only a servers node has these settings", "WRONG_ROLE");
+  }
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw badRequest("Not a change");
   const p = patch as Record<string, unknown>;
   for (const key of Object.keys(p)) {

@@ -20,7 +20,7 @@ import { isHostError } from "@/host/errors";
 import type { Host, TransferFor } from "@/host/types";
 import { hostFor, isLocalHost, LOCAL_HOST_ID, onHost, placeLocation, recordPath } from "@/lib/hosts";
 import { isOnline } from "@/lib/nodes/presence";
-import { isCloudnetNode, isOpenTo, isRemovedNode } from "@/lib/nodes/node.service";
+import { isOpenTo, isRemovedNode, isServersNode } from "@/lib/nodes/node.service";
 import { findPortUse } from "@/lib/services/port-check.service";
 import { logAction } from "@/lib/services/project.service";
 import {
@@ -113,7 +113,7 @@ async function knownHost(value: unknown, what: string): Promise<string> {
     typeof value !== "string" ||
     !/^[a-f0-9]{24}$/.test(value) ||
     (await isRemovedNode(value)) ||
-    (await isCloudnetNode(value))
+    !(await isServersNode(value))
   ) {
     throw badRequest(`${what} is not a host`);
   }

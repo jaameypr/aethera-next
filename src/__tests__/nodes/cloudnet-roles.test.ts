@@ -192,12 +192,37 @@ describe("placing servers and the work for online nodes", () => {
     await expect(nodes.placementFor("any-project", servers.id)).resolves.toBe(servers.id);
   });
 
-  it("knows a CloudNet node as one", async () => {
-    const cn = await node("cloudnet");
+  it("knows a servers node, and one from before roles, as servers nodes, and no other", async () => {
+    const servers = await node("servers");
     const legacy = await node("legacy");
-    expect(await nodes.isCloudnetNode(cn.id)).toBe(true);
-    expect(await nodes.isCloudnetNode(legacy.id)).toBe(false);
-    expect(await nodes.isCloudnetNode("nope")).toBe(false);
+    const cn = await node("cloudnet");
+    const other = await node("legacy", "odd", { role: "other" });
+    expect(await nodes.isServersNode(servers.id)).toBe(true);
+    expect(await nodes.isServersNode(legacy.id)).toBe(true);
+    expect(await nodes.isServersNode(cn.id)).toBe(false);
+    expect(await nodes.isServersNode(other.id)).toBe(false);
+    expect(await nodes.isServersNode("nope")).toBe(false);
+  });
+
+  it("fails closed for a role it does not know: such a node gets no servers work (M4)", async () => {
+    // A value no panel writes (a later role, a stray migration), inserted raw.
+    const other = await node("legacy", "odd", { role: "other" });
+    seen(other.id);
+    expect(await nodes.listNodeIdsOnline()).not.toContain(other.id);
+    expect((await nodes.hostsOpenTo("any-project")).map((h) => h.id)).not.toContain(other.id);
+    await expect(nodes.placementFor("any-project", other.id)).rejects.toThrow("No such node");
+    const empty = await import("@/lib/services/host-empty.service");
+    await expect(empty.startHostEmptying(other.id, "local", admin.toString())).rejects.toThrow(
+      "The host to empty is not a host",
+    );
+    await expect(nodes.updateNode(other.id, { address: "mc.example.com" }, admin.toString())).rejects.toMatchObject({
+      statusCode: 409,
+      code: "WRONG_ROLE",
+    });
+    process.env.AETHERA_RUNNER_IMAGE = IMAGE;
+    await NodeModel.collection.updateOne({ _id: new mongoose.Types.ObjectId(other.id) }, { $set: { runnerVersion: "0.9.0" } });
+    const all = await updates.startAllRunnerUpdates(admin.toString());
+    expect([...all.started, ...all.skipped.map((s) => s.nodeId)]).not.toContain(other.id);
   });
 });
 
@@ -355,7 +380,7 @@ describe("a CloudNet node's settings and its removal", () => {
   it("are not a servers node's: no address, projects or domain (409)", async () => {
     const cn = await node("cloudnet");
     const refused = nodes.updateNode(cn.id, { address: "mc.example.com" }, admin.toString());
-    await expect(refused).rejects.toMatchObject({ statusCode: 409, message: "Not for a CloudNet node" });
+    await expect(refused).rejects.toMatchObject({ statusCode: 409, message: "Only a servers node has these settings" });
     await expect(nodes.updateNode(cn.id, { playersDomain: "x.example.com" }, admin.toString())).rejects.toMatchObject({
       statusCode: 409,
     });

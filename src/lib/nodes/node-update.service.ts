@@ -14,6 +14,7 @@ import { orderTimeoutMs, PROTOCOL_UNNAMED, type RunnerVersion } from "@/host/pro
 import { OrderError, sendOrder } from "./outbox";
 import { isConnected, onRunnerVersion } from "./presence";
 import { imageDigest, panelFacts, runnerSupport, type RunnerSupport } from "./runner-support";
+import { roleFilter } from "./roles";
 import { runnerImage } from "./setup";
 
 /**
@@ -209,7 +210,7 @@ export async function startAllRunnerUpdates(
   }
   await connectDB();
   // Servers nodes only (one from before roles is one): a CloudNet runner is not an image.
-  const nodes = await NodeModel.find({ state: "active", role: { $ne: "cloudnet" } }).lean<INode[]>();
+  const nodes = await NodeModel.find({ state: "active", ...roleFilter("servers") }).lean<INode[]>();
   const started: string[] = [];
   const skipped: { nodeId: string; reason: string }[] = [];
   for (const node of nodes) {

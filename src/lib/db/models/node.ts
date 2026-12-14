@@ -13,7 +13,8 @@ import { NODE_ROLES, type NodeRole } from "@/host/protocol/messages";
  * runs the panel's servers in Docker) or "cloudnet" (it runs CloudNet, in a
  * network). Records from before roles have none, and `.lean()` reads give
  * them no default: every reader takes a missing role as "servers", and
- * every filter for servers nodes is `role: { $ne: "cloudnet" }`.
+ * every filter for servers nodes is `role: { $in: ["servers", null] }`
+ * (lib/nodes/roles.ts), which a role the panel does not know never matches.
  */
 
 /** Lower case letters, digits and dashes; 1–40 characters; no dash at either end. */
