@@ -248,10 +248,12 @@ const MIB = 1024 * 1024;
 /**
  * Copy-on-write file systems, by the type statfs says: what a file takes
  * there may stay taken when it is written over (a reflinked copy,
- * compression). btrfs, XFS, ZFS, bcachefs, and overlayfs, whose disk below
- * is not known.
+ * compression). btrfs, XFS, ZFS and bcachefs. Not overlayfs (a container's
+ * own folders): a server's files there are of its upper layer, written over
+ * as on the disk below; one of an image's layer would be copied up whole,
+ * which is not counted.
  */
-const COPY_ON_WRITE = new Set([0x9123683e, 0x58465342, 0x2fc12fc1, 0xca451a4e, 0x794c7630]);
+const COPY_ON_WRITE = new Set([0x9123683e, 0x58465342, 0x2fc12fc1, 0xca451a4e]);
 
 /** Inodes left free besides what a restore makes: 1024, and 5 % of a large number. */
 const inodeMargin = (inodes: number) => Math.max(1024, Math.ceil(inodes * 0.05));
