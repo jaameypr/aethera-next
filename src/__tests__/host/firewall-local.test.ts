@@ -5,7 +5,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createFirewallDocker, type FirewallDocker } from "@/host/firewall/docker";
-import { createLocalFirewall, readFirewallStatus, type LocalFirewall } from "@/host/firewall";
+import { createLocalFirewall, FIREWALL_RESYNC_MS, readFirewallStatus, type LocalFirewall } from "@/host/firewall";
 import { FIREWALL_OFF } from "@/host/firewall/status";
 import type { FirewallContainer } from "@/host/firewall/ports";
 import { defaultLocalHostDeps } from "@/host/local/deps";
@@ -48,12 +48,13 @@ const serverLabels = (identifier: string) => ({
   "aethera.identifier": identifier,
 });
 
-function server(identifier: string, hostPort: number, more: FirewallContainer["bindings"] = []): FirewallContainer {
+function server(identifier: string, hostPort: number, more: FirewallContainer["bindings"] = [], running = true): FirewallContainer {
   return {
     name: `aethera-mc-p1-${identifier}`,
     labels: serverLabels(identifier),
     env: [],
     bindings: [{ containerPort: 25565, proto: "tcp", hostIp: "", hostPort: String(hostPort) }, ...more],
+    running,
   };
 }
 
@@ -62,6 +63,7 @@ const ROUTER: FirewallContainer = {
   labels: { "aethera.type": "router" },
   env: [],
   bindings: [{ containerPort: 25565, proto: "tcp", hostIp: "", hostPort: "25565" }],
+  running: true,
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -74,7 +76,9 @@ const made: LocalFirewall[] = [];
 
 const folder = () => path.join(dir, FIREWALL_DIR);
 const portsFile = () => path.join(folder(), PORTS_FILE);
-const written = async () => JSON.parse(await readFile(portsFile(), "utf-8"));
+const written = async () => JSON.parse(await readFile(portsFile(), "utf-8")) as { ports: unknown[]; running: unknown[] };
+/** The list in ports.json, without which of its ports run. */
+const listed = async () => (await written()).ports;
 
 function firewallOn(docker: FakeFirewallDocker): LocalFirewall {
   const firewall = createLocalFirewall(defaultLocalHostDeps, { docker });
@@ -103,9 +107,8 @@ describe("the runner's list of ports for the node's firewall", () => {
     docker.containers = [server("alpha", 25570, [{ containerPort: 19132, proto: "udp", hostIp: "", hostPort: "19132" }]), ROUTER];
     await firewallOn(docker).start();
 
-    expect(await readFile(portsFile(), "utf-8")).toBe(
-      '[{"port":25565,"proto":"tcp"},{"port":25570,"proto":"tcp"},{"port":19132,"proto":"udp"}]',
-    );
+    const list = '[{"port":25565,"proto":"tcp"},{"port":25570,"proto":"tcp"},{"port":19132,"proto":"udp"}]';
+    expect(await readFile(portsFile(), "utf-8")).toBe(`{"ports":${list},"running":${list}}`);
     expect(await readdir(folder())).toEqual([PORTS_FILE]);
     if (posix) {
       expect((await stat(folder())).mode & 0o777).toBe(0o755);
@@ -115,7 +118,7 @@ describe("the runner's list of ports for the node's firewall", () => {
 
   it("writes an empty list when Aethera publishes nothing", async () => {
     await firewallOn(new FakeFirewallDocker()).start();
-    expect(await readFile(portsFile(), "utf-8")).toBe("[]");
+    expect(await readFile(portsFile(), "utf-8")).toBe('{"ports":[],"running":[]}');
   });
 
   it("does not write again when the list is the same", async () => {
@@ -128,7 +131,7 @@ describe("the runner's list of ports for the node's firewall", () => {
 
     // Another server on the same port, a container not Aethera's, and RCON: the same list.
     docker.containers.push(server("bravo", 25570, [{ containerPort: 25575, proto: "tcp", hostIp: "", hostPort: "25575" }]));
-    docker.containers.push({ name: "nginx", labels: {}, env: [], bindings: [{ containerPort: 80, proto: "tcp", hostIp: "", hostPort: "80" }] });
+    docker.containers.push({ name: "nginx", labels: {}, env: [], bindings: [{ containerPort: 80, proto: "tcp", hostIp: "", hostPort: "80" }], running: true });
     await firewall.refresh();
 
     const second = await stat(portsFile());
@@ -157,7 +160,7 @@ describe("the runner's list of ports for the node's firewall", () => {
     docker.containers = [server("alpha", 25571)];
     await Promise.all([first, firewall.refresh(), firewall.refresh()]);
     expect(most).toBe(1);
-    expect(await written()).toEqual([{ port: 25571, proto: "tcp" }]);
+    expect(await listed()).toEqual([{ port: 25571, proto: "tcp" }]);
   });
 
   it("writes once more after a burst of events for a server with a new port", async () => {
@@ -169,7 +172,7 @@ describe("the runner's list of ports for the node's firewall", () => {
 
     docker.containers.push(server("bravo", 25571));
     for (let i = 0; i < 5; i++) docker.emit({ action: "create", labels: serverLabels("bravo") });
-    await vi.waitFor(async () => expect(await written()).toContainEqual({ port: 25571, proto: "tcp" }));
+    await vi.waitFor(async () => expect(await listed()).toContainEqual({ port: 25571, proto: "tcp" }));
     await sleep(100);
     expect(docker.lists).toBe(2);
 
@@ -180,7 +183,7 @@ describe("the runner's list of ports for the node's firewall", () => {
     await sleep(200);
     expect(docker.lists).toBe(2);
     await vi.waitFor(() => expect(docker.lists).toBe(3), { timeout: 2500 });
-    await vi.waitFor(async () => expect(await written()).toEqual([{ port: 25570, proto: "tcp" }]));
+    await vi.waitFor(async () => expect(await listed()).toEqual([{ port: 25570, proto: "tcp" }]));
 
     firewall.stop();
     docker.emit({ action: "create", labels: serverLabels("bravo") });
@@ -202,8 +205,99 @@ describe("the runner's list of ports for the node's firewall", () => {
     // The router is Aethera's: its port is on the list.
     docker.containers = [ROUTER];
     docker.emit({ action: "create", labels: { "aethera.type": "router" } });
-    await vi.waitFor(async () => expect(await written()).toEqual([{ port: 25565, proto: "tcp" }]));
+    await vi.waitFor(async () => expect(await listed()).toEqual([{ port: 25565, proto: "tcp" }]));
     expect(docker.lists).toBe(2);
+  });
+
+  it("writes which of the ports run: a server that stops (die) leaves running but stays on the list, and joins it again when it starts", async () => {
+    const docker = new FakeFirewallDocker();
+    docker.containers = [server("alpha", 25570), server("bravo", 25571, [{ containerPort: 19132, proto: "udp", hostIp: "", hostPort: "19132" }], false)];
+    await firewallOn(docker).start();
+    const list = [
+      { port: 25570, proto: "tcp" },
+      { port: 25571, proto: "tcp" },
+      { port: 19132, proto: "udp" },
+    ];
+    expect(await written()).toEqual({ ports: list, running: [{ port: 25570, proto: "tcp" }] });
+
+    docker.containers[0].running = false;
+    docker.emit({ action: "die", labels: serverLabels("alpha") });
+    await vi.waitFor(async () => expect(await written()).toEqual({ ports: list, running: [] }));
+
+    docker.containers[1].running = true;
+    docker.emit({ action: "start", labels: serverLabels("bravo") });
+    await vi.waitFor(async () => expect(await written()).toEqual({ ports: list, running: list.slice(1) }), { timeout: 2500 });
+  });
+
+  it("refreshes at most once a second through a crash loop's starts and stops", async () => {
+    const docker = new FakeFirewallDocker();
+    docker.containers = [server("alpha", 25570)];
+    await firewallOn(docker).start();
+    expect(docker.lists).toBe(1);
+
+    // A start and a die every 20 ms for 2.2 s: refreshes at about 0, 1 and 2 s.
+    const began = Date.now();
+    while (Date.now() - began < 2200) {
+      docker.containers[0].running = !docker.containers[0].running;
+      docker.emit({ action: docker.containers[0].running ? "start" : "die", labels: serverLabels("alpha") });
+      await sleep(20);
+    }
+    const refreshes = docker.lists - 1;
+    expect(refreshes).toBeGreaterThanOrEqual(2);
+    expect(refreshes).toBeLessThanOrEqual(3);
+  });
+
+  it(`writes the list again every ${FIREWALL_RESYNC_MS / 60_000} minutes: after a first refresh that failed, and for a container no event told of`, async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    // Polled on real time: vi.waitFor would move the fake clock on.
+    const until = async (check: () => Promise<boolean>) => {
+      for (let tries = 0; !(await check()); tries++) {
+        if (tries > 200) throw new Error("not in 2 s");
+        await sleep(10);
+      }
+    };
+    const has = (port: number) => async () =>
+      (await readFile(portsFile(), "utf-8").catch(() => "")).includes(`{"port":${port},"proto":"tcp"}`);
+    try {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const docker = new FakeFirewallDocker();
+      const list = docker.listAethera.bind(docker);
+      let away = true;
+      docker.listAethera = async () => {
+        if (away) {
+          away = false;
+          docker.lists++;
+          throw new Error("daemon away");
+        }
+        return list();
+      };
+      docker.containers = [server("alpha", 25570)];
+      const firewall = firewallOn(docker);
+      await expect(firewall.start()).rejects.toThrow("daemon away");
+      await expect(readFile(portsFile())).rejects.toThrow();
+
+      vi.advanceTimersByTime(FIREWALL_RESYNC_MS);
+      await until(has(25570));
+      expect(await listed()).toEqual([{ port: 25570, proto: "tcp" }]);
+      expect(docker.lists).toBe(2);
+
+      // Created while Docker's event stream was down: no event tells of it.
+      docker.containers.push(server("bravo", 25571));
+      vi.advanceTimersByTime(FIREWALL_RESYNC_MS - 1);
+      await sleep(50);
+      expect(docker.lists).toBe(2);
+      vi.advanceTimersByTime(1);
+      await until(has(25571));
+      expect(docker.lists).toBe(3);
+
+      // Stopped: no more.
+      firewall.stop();
+      vi.advanceTimersByTime(FIREWALL_RESYNC_MS * 3);
+      await sleep(50);
+      expect(docker.lists).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("writes nothing through a link at .aethera-firewall or ports.json, and logs why", async () => {
@@ -257,10 +351,12 @@ describe("the runner's list of ports for the node's firewall", () => {
     docker.containers = Array.from({ length: FIREWALL_PORTS_MAX + 1 }, (_, i) => server(`s${i}`, 1000 + i));
     await firewall.refresh();
 
-    const list = await written();
-    expect(list).toHaveLength(FIREWALL_PORTS_MAX + 1);
-    expect(list[0]).toEqual({ port: 1000, proto: "tcp" });
-    expect(list[FIREWALL_PORTS_MAX]).toEqual({ port: 1000 + FIREWALL_PORTS_MAX, proto: "tcp" });
+    const { ports, running } = await written();
+    for (const list of [ports, running]) {
+      expect(list).toHaveLength(FIREWALL_PORTS_MAX + 1);
+      expect(list[0]).toEqual({ port: 1000, proto: "tcp" });
+      expect(list[FIREWALL_PORTS_MAX]).toEqual({ port: 1000 + FIREWALL_PORTS_MAX, proto: "tcp" });
+    }
     expect(logged).not.toHaveBeenCalled();
   });
 });
@@ -341,10 +437,11 @@ describe("the firewall's Docker adapter", () => {
   const notFound = () => Object.assign(new Error("no such container"), { statusCode: 404 });
 
   it("reads port bindings, env and labels from Docker, and skips a container gone between list and inspect", async () => {
-    const listContainers = vi.fn(async () => [{ Id: "a" }, { Id: "gone" }, { Id: "b" }, { Id: "c" }]);
+    const listContainers = vi.fn(async () => [{ Id: "a" }, { Id: "gone" }, { Id: "b" }, { Id: "c" }, { Id: "d" }, { Id: "e" }]);
     const inspects: Record<string, () => Promise<unknown>> = {
       a: async () => ({
         Name: "/aethera-mc-p1-alpha",
+        State: { Status: "running", Running: true },
         Config: { Labels: serverLabels("alpha"), Env: ["SERVER_PORT=25566", "RCON_PORT=25580"] },
         HostConfig: {
           PortBindings: {
@@ -355,8 +452,11 @@ describe("the firewall's Docker adapter", () => {
         },
       }),
       gone: async () => Promise.reject(notFound()),
-      b: async () => ({ Name: "/aethera-router", Config: { Labels: { "aethera.type": "router" } }, HostConfig: {} }),
+      // Docker counts a container that waits to be restarted as Running: its ports are given up meanwhile.
+      b: async () => ({ Name: "/aethera-router", State: { Status: "restarting", Running: true, Restarting: true }, Config: { Labels: { "aethera.type": "router" } }, HostConfig: {} }),
       c: async () => ({ Name: "/odd", Config: null, HostConfig: { PortBindings: { "80/tcp": [{}] } } }),
+      d: async () => ({ Name: "/paused", State: { Status: "paused", Running: true, Paused: true }, Config: {}, HostConfig: {} }),
+      e: async () => ({ Name: "/exited", State: { Status: "exited", Running: false }, Config: {}, HostConfig: {} }),
     };
     const getContainer = vi.fn((id: string) => ({ inspect: inspects[id] }));
     const docker = createFirewallDocker({ listContainers, getContainer } as unknown as DockerClient);
@@ -371,23 +471,80 @@ describe("the firewall's Docker adapter", () => {
           { containerPort: 25566, proto: "tcp", hostIp: "127.0.0.1", hostPort: "25571" },
           { containerPort: 19132, proto: "udp", hostIp: "0.0.0.0", hostPort: "19132" },
         ],
+        running: true,
       },
-      { name: "aethera-router", labels: { "aethera.type": "router" }, env: [], bindings: [] },
-      { name: "odd", labels: {}, env: [], bindings: [{ containerPort: 80, proto: "tcp", hostIp: "", hostPort: "" }] },
+      { name: "aethera-router", labels: { "aethera.type": "router" }, env: [], bindings: [], running: false },
+      { name: "odd", labels: {}, env: [], bindings: [{ containerPort: 80, proto: "tcp", hostIp: "", hostPort: "" }], running: false },
+      { name: "paused", labels: {}, env: [], bindings: [], running: true },
+      { name: "exited", labels: {}, env: [], bindings: [], running: false },
     ]);
     expect(listContainers).toHaveBeenCalledWith({ all: true, filters: { label: ["aethera.type"] } });
-    expect(getContainer.mock.calls.map(([id]) => id)).toEqual(["a", "gone", "b", "c"]);
+    expect(getContainer.mock.calls.map(([id]) => id)).toEqual(["a", "gone", "b", "c", "d", "e"]);
 
     // Any other failure is one.
     inspects.b = async () => Promise.reject(new Error("daemon away"));
     await expect(docker.listAethera()).rejects.toThrow("daemon away");
   });
 
-  it("follows Docker's create and destroy events", async () => {
-    const getEvents = vi.fn(async () => new PassThrough());
+  it("follows Docker's create, destroy, start and die events, a line split across pieces too", async () => {
+    const stream = new PassThrough();
+    const getEvents = vi.fn(async () => stream);
     const docker = createFirewallDocker({ getEvents } as unknown as DockerClient);
-    const stop = docker.events(() => {});
-    await vi.waitFor(() => expect(getEvents).toHaveBeenCalledWith({ filters: { type: ["container"], event: ["create", "destroy"] } }));
+    const seen: unknown[] = [];
+    const stop = docker.events((e) => seen.push(e));
+    await vi.waitFor(() =>
+      expect(getEvents).toHaveBeenCalledWith({ filters: { type: ["container"], event: ["create", "destroy", "start", "die"] } }),
+    );
+
+    stream.write('{"Action":"create","Actor":{"Attributes":{"aethera.type":"minecraft"}}}\n{"Action":"st');
+    stream.write('art","Actor":{"Attributes":{"aethera.type":"minecraft"}}}\n{"Action":"kill"}\nnot json\n');
+    stream.write('{"Action":"die","Actor":{"Attributes":{"aethera.type":"router"}}}\n{"Action":"destroy"}\n');
+    await vi.waitFor(() => expect(seen).toHaveLength(4));
+    expect(seen).toEqual([
+      { action: "create", labels: { "aethera.type": "minecraft" } },
+      { action: "start", labels: { "aethera.type": "minecraft" } },
+      { action: "die", labels: { "aethera.type": "router" } },
+      { action: "destroy", labels: {} },
+    ]);
     stop();
+  });
+
+  it("opens the event stream again after it ended (a Docker restart), and not after it was stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      const streams: PassThrough[] = [];
+      const getEvents = vi.fn(async () => {
+        const stream = new PassThrough();
+        streams.push(stream);
+        return stream;
+      });
+      const docker = createFirewallDocker({ getEvents } as unknown as DockerClient);
+      const seen: unknown[] = [];
+      const stop = docker.events((e) => seen.push(e));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getEvents).toHaveBeenCalledTimes(1);
+
+      streams[0].end();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getEvents).toHaveBeenCalledTimes(2);
+      streams[1].write('{"Action":"die","Actor":{"Attributes":{"aethera.type":"minecraft"}}}\n');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toHaveLength(1);
+
+      // A stream that cannot be opened is tried again as well.
+      getEvents.mockRejectedValueOnce(new Error("daemon away"));
+      streams[1].destroy(new Error("connection reset"));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getEvents).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getEvents).toHaveBeenCalledTimes(4);
+
+      stop();
+      streams.at(-1)!.end();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(getEvents).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -15,6 +15,8 @@ export interface FirewallContainer {
   env: string[];
   /** Its HostConfig.PortBindings, one entry each. */
   bindings: { containerPort: number; proto: string; hostIp: string; hostPort: string }[];
+  /** Whether it runs now (running or paused): only then does Docker hold its ports. */
+  running: boolean;
 }
 
 /** The port a server's game listens on in its container when SERVER_PORT sets none. */
@@ -71,7 +73,23 @@ export function firewallPorts(containers: FirewallContainer[]): FirewallPort[] {
   return [...found.values()].sort((a, b) => (a.proto === b.proto ? a.port - b.port : a.proto === "tcp" ? -1 : 1));
 }
 
+/**
+ * What ports.json holds: the list (ports), and the ports of the list whose
+ * container runs now (running). The sync lets the list in through Docker's
+ * DNAT (FORWARD), and only the running ones over IPv6 through INPUT, where
+ * Docker's userland proxy holds them while their container runs.
+ */
+export interface FirewallList {
+  ports: FirewallPort[];
+  running: FirewallPort[];
+}
+
+/** The list for the containers, and its ports whose container runs. */
+export function firewallList(containers: FirewallContainer[]): FirewallList {
+  return { ports: firewallPorts(containers), running: firewallPorts(containers.filter((container) => container.running)) };
+}
+
 /** The text of ports.json for the list. */
-export function portsFileText(ports: FirewallPort[]): string {
-  return JSON.stringify(ports);
+export function portsFileText(list: FirewallList): string {
+  return JSON.stringify({ ports: list.ports, running: list.running });
 }
