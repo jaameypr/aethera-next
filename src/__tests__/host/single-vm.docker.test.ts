@@ -239,6 +239,18 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
     expect(server.containerId).toBe(containerId);
   }, 120_000);
 
+  it("tells the env the container was given from what its image sets, and finds nothing in it the panel drops", async () => {
+    const given = await hosts.getLocalHost().containers.givenEnv(containerId);
+    const image = await docker.getImage((await inspect()).Image).inspect();
+    const own: string[] = image.Config?.Env ?? [];
+
+    // The stand-in's image sets PATH (and Node's versions): the image's, not given.
+    expect(own.some((entry) => entry.startsWith("PATH="))).toBe(true);
+    for (const entry of own) expect(given).not.toContain(entry);
+    expect(given).toContain("EULA=TRUE");
+    expect((await servers.getServerStatus(serverId)).envOutdated).toBe(false);
+  }, 60_000);
+
   it("shows the server's log", async () => {
     await logSays("Done (0.1s)!");
   }, 60_000);
