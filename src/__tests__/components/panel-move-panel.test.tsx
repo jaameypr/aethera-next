@@ -160,7 +160,7 @@ describe("the prepare view", () => {
   it("holds it back while servers run here, points to the nodes page, and lets them travel with the panel", async () => {
     serve(view({}, { checks: { jobsRunning: 0, localServers: [{ id: "s1", name: "lobby", projectKey: "net" }], serverMovesPending: 0 } }));
     routes["POST /api/admin/panel-move/prepare"] = () => ({ status: 200, body: view({}, { prepared: preparedView() }) });
-    render(<PanelMovePanel viewer={{ canManageNodes: true, projects: ["net"] }} />);
+    render(<PanelMovePanel viewer={{ canManageNodes: true, projects: ["net"], servers: [] }} />);
 
     expect(await screen.findByText("1 on this machine. Choose how they travel.")).toBeTruthy();
     expect(screen.getByRole("link", { name: /lobby/ }).getAttribute("href")).toBe("/projects/net/servers/s1");
@@ -191,7 +191,7 @@ describe("the prepare view", () => {
       }),
     );
     // admin.system without nodes.manage, a member of "build" only.
-    render(<PanelMovePanel viewer={{ canManageNodes: false, projects: ["build"] }} />);
+    render(<PanelMovePanel viewer={{ canManageNodes: false, projects: ["build"], servers: [] }} />);
 
     expect(await screen.findByText("Move these servers to a node first, or export them with the panel.")).toBeTruthy();
     expect(screen.queryByRole("link", { name: /Open Nodes/ })).toBeNull();
@@ -199,6 +199,26 @@ describe("the prepare view", () => {
     expect(screen.getByText("lobby")).toBeTruthy();
     expect(screen.getByRole("link", { name: /creative/ }).getAttribute("href")).toBe("/projects/build/servers/s2");
     expect(document.querySelector('a[href="/admin/nodes"]')).toBeNull();
+  });
+
+  it("links a server the viewer was given on its own, outside its projects (#113 review)", async () => {
+    serve(
+      view({}, {
+        checks: {
+          jobsRunning: 0,
+          localServers: [
+            { id: "s1", name: "lobby", projectKey: "net" },
+            { id: "s2", name: "creative", projectKey: "build" },
+          ],
+          serverMovesPending: 0,
+        },
+      }),
+    );
+    render(<PanelMovePanel viewer={{ canManageNodes: false, projects: [], servers: ["s1"] }} />);
+
+    expect((await screen.findByRole("link", { name: /lobby/ })).getAttribute("href")).toBe("/projects/net/servers/s1");
+    expect(screen.queryByRole("link", { name: /creative/ })).toBeNull();
+    expect(screen.getByText("creative")).toBeTruthy();
   });
 
   it("links nothing it was not told the viewer may open", async () => {

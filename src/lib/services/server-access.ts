@@ -2,7 +2,7 @@ import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
 import { ProjectModel } from "@/lib/db/models/project";
-import type { IServer } from "@/lib/db/models/server";
+import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { forbidden, notFound } from "@/lib/api/errors";
 
 /**
@@ -30,6 +30,21 @@ export async function canAccessServer(
     project.owner.toString() === userId ||
     project.members.some((m) => m.userId.toString() === userId)
   );
+}
+
+/**
+ * What canAccessServer lets `userId` open, as lists, for a page that links to
+ * servers it does not read one by one: the keys of the projects they own or
+ * are a member of (every server in them), and the ids of the servers they are
+ * listed on by a server-level grant.
+ */
+export async function serversOpenTo(userId: string): Promise<{ projects: string[]; servers: string[] }> {
+  await connectDB();
+  const [projects, granted] = await Promise.all([
+    ProjectModel.find({ $or: [{ owner: userId }, { "members.userId": userId }] }).select("key").lean(),
+    ServerModel.find({ "access.userId": userId }).select("_id").lean(),
+  ]);
+  return { projects: projects.map((p) => p.key), servers: granted.map((s) => String(s._id)) };
 }
 
 /**

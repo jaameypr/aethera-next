@@ -31,8 +31,10 @@ vi.mock("@/components/admin/module-detail-panel", () => ({ ModuleDetailPanel: ()
 vi.mock("@/lib/services/permission-check", () => ({
   checkPermission: async (_userId: string, name: string) => granted.names.has(name),
 }));
-const projects = vi.hoisted(() => ({ listProjects: vi.fn(async () => [{ key: "net" }, { key: "lobby" }]) }));
-vi.mock("@/lib/services/project.service", () => projects);
+const access = vi.hoisted(() => ({
+  serversOpenTo: vi.fn(async () => ({ projects: ["net", "lobby"], servers: ["s9"] })),
+}));
+vi.mock("@/lib/services/server-access", () => access);
 vi.mock("@/components/admin/panel-move-panel", () => ({ PanelMovePanel: () => null }));
 
 import AdminModulesPage from "@/app/(app)/admin/modules/page";
@@ -72,14 +74,17 @@ describe("Admin → Modules", () => {
 describe("Admin → System → Move this panel", () => {
   // admin.system opens it, but not Admin → Nodes, nor every project's servers: it links to those only for whoever may open them.
   async function viewer() {
-    const page = (await AdminPanelMovePage()) as { props: { viewer: { canManageNodes: boolean; projects: string[] } } };
+    const page = (await AdminPanelMovePage()) as {
+      props: { viewer: { canManageNodes: boolean; projects: string[]; servers: string[] } };
+    };
     return page.props.viewer;
   }
 
   it("links admin.system alone to no nodes page", async () => {
     granted.names.add("admin.system");
-    expect(await viewer()).toEqual({ canManageNodes: false, projects: ["net", "lobby"] });
-    expect(projects.listProjects).toHaveBeenCalledWith("u1");
+    // What canAccessServer opens to the reader: its projects, and servers it was given on their own.
+    expect(await viewer()).toEqual({ canManageNodes: false, projects: ["net", "lobby"], servers: ["s9"] });
+    expect(access.serversOpenTo).toHaveBeenCalledWith("u1");
   });
 
   it("links admin.system with nodes.manage to the nodes page", async () => {

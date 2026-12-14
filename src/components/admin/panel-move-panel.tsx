@@ -257,16 +257,19 @@ interface PrepareForm {
 
 /**
  * What the viewer may open besides this page (admin.system gives neither):
- * Admin → Nodes with nodes.manage, and the servers of the projects they are
- * in. Only those are linked; a link must not end on /unauthorized or a 404.
+ * Admin → Nodes with nodes.manage, and the servers canAccessServer lets them
+ * open (serversOpenTo). Only those are linked; a link must not end on
+ * /unauthorized or a 404.
  */
 export interface PanelMoveViewer {
   canManageNodes: boolean;
   /** The keys of the projects the viewer owns or is a member of. */
   projects: readonly string[];
+  /** The ids of the servers the viewer was given on their own (server.access). */
+  servers: readonly string[];
 }
 
-const NO_VIEWER: PanelMoveViewer = { canManageNodes: false, projects: [] };
+const NO_VIEWER: PanelMoveViewer = { canManageNodes: false, projects: [], servers: [] };
 
 function ChecksCard({
   prepare,
@@ -311,7 +314,7 @@ function ChecksCard({
               <ul className="flex flex-wrap gap-1.5">
                 {localServers.map((s) => (
                   <li key={s.id}>
-                    {viewer.projects.includes(s.projectKey) ? (
+                    {viewer.projects.includes(s.projectKey) || viewer.servers.includes(s.id) ? (
                       <Link
                         href={`/projects/${s.projectKey}/servers/${s.id}`}
                         className="focus-ring inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-accent"
@@ -320,7 +323,7 @@ function ChecksCard({
                         <span className="font-mono text-muted-foreground">{s.projectKey}</span>
                       </Link>
                     ) : (
-                      // Not in its project: its page would be a 404 for the viewer.
+                      // Neither in its project nor given it: its page would be a 404 for the viewer.
                       <span className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground">
                         {s.name}
                         <span className="font-mono text-muted-foreground">{s.projectKey}</span>
