@@ -26,7 +26,7 @@ const DOCKER_PACKAGES = new Set(["@pruefertit/docker-orchestrator", "dockerode"]
  * protocol it speaks with a runner. The runner and the backup worker are
  * programs of their own.
  */
-const HOST_WORK = ["local", "runner", "worker"];
+const HOST_WORK = ["local", "runner", "worker", "cloudnet"];
 /** The old import paths of host code. They load it just the same. */
 const SHIMS = new Set([
   "@/lib/docker/orchestrator",
@@ -67,6 +67,10 @@ const EXCEPTIONS: Record<string, { imports: string[]; why: string }> = {
   "src/lib/services/app-update.service.ts": {
     imports: ["@/lib/docker/orchestrator", "@pruefertit/docker-orchestrator"],
     why: "the panel updates its own container, on its own machine",
+  },
+  "scripts/build-cloudnet-runner.mjs": {
+    imports: ["fs/promises"],
+    why: "a build step the panel never loads: it writes the single executable's config next to the CloudNet runner's bundle",
   },
 };
 

@@ -63,7 +63,7 @@ describe("pull requests", () => {
     const job = jobs(ci).images ?? "";
     expect(job).toContain("file: Dockerfile.runner");
     expect(job).toContain("docker run --rm aethera-runner:ci version");
-    expect(ci).toMatch(/\n {2}image:\n[\s\S]*needs: \[lint, ci, build, images\]/);
+    expect(ci).toMatch(/\n {2}image:\n[\s\S]*needs: \[lint, ci, build, images, cloudnet-runner\]/);
   });
 
   it("build both images for each platform of a release, on a machine of that platform, and run them", () => {
@@ -96,6 +96,77 @@ describe("pull requests", () => {
     expect(all.ci).toContain("run: npm test");
     expect(all.build).toContain("run: npm run build:host");
     expect(all.build).toContain("run: npm run build\n");
+  });
+});
+
+// The CloudNet runner is one executable, not an image: built with the Node
+// that Dockerfile.runner pins (one Node pin for both runners), on a machine
+// of each architecture, and run on the oldest systems the install takes.
+describe("the CloudNet runner", () => {
+  const ci = read(".github/workflows/ci.yml");
+  const all = jobs(ci);
+  const job = all["cloudnet-runner"] ?? "";
+  const ordered = steps(job);
+  const at = (pattern: RegExp) => ordered.findIndex((s) => pattern.test(s));
+
+  it("is built on each machine the images are built on, one architecture each", () => {
+    expect(job).not.toBe("");
+    const machines = (text: string) => [...text.matchAll(/^\s+machine: (\S+)$/gm)].map((m) => m[1]).sort();
+    expect(machines(job)).toEqual(machines(all.images ?? ""));
+    const legs = [...job.matchAll(/- arch: (\S+)\n\s+machine: (\S+)\n/g)].map((m) => [m[1], m[2]]);
+    expect(legs).toEqual([
+      ["amd64", "ubuntu-latest"],
+      ["arm64", "ubuntu-24.04-arm"],
+    ]);
+    expect(job).toContain("runs-on: ${{ matrix.machine }}\n");
+  });
+
+  it("bundles it after npm ci, then makes the single executable with --build-sea inside the Node image of Dockerfile.runner", () => {
+    const install = at(/^ +run: npm ci$/m);
+    const bundle = at(/^ +run: npm run build:cloudnet-runner -- --out dist\/cloudnet$/m);
+    const sea = at(/--build-sea/);
+    expect(install).toBeGreaterThanOrEqual(0);
+    expect(bundle).toBeGreaterThan(install);
+    expect(sea).toBeGreaterThan(bundle);
+    expect(ordered[sea]).toContain(`NODE_IMAGE=$(sed -n 's/^FROM \\(node:[^ ]*\\).*/\\1/p' Dockerfile.runner | head -1)`);
+    expect(ordered[sea]).toContain('docker run --rm -v "$PWD:/w" -w /w "$NODE_IMAGE" node --build-sea dist/cloudnet/sea-config.json');
+    // What that sed finds: the runner image's own Node, pinned by its digest.
+    const pinned = read("Dockerfile.runner")
+      .split("\n")
+      .map((line) => /^FROM (node:[^ ]*).*/.exec(line)?.[1])
+      .find(Boolean);
+    expect(pinned).toMatch(/^node:26[^@]*@sha256:[0-9a-f]{64}$/);
+  });
+
+  it("runs it on Debian 12 and Ubuntu 22.04: it names its role, and refuses to run unenrolled", () => {
+    const smoke = at(/aethera-runner run 2>&1/);
+    expect(smoke).toBeGreaterThan(at(/--build-sea/));
+    expect(ordered[smoke]).toMatch(/for img in debian:12@sha256:[0-9a-f]{64} ubuntu:22\.04@sha256:[0-9a-f]{64}; do/);
+    expect(ordered[smoke]).toContain(
+      `docker run --rm -v "$PWD/dist/cloudnet:/x:ro" "$img" sh -ec 'apt-get update -qq && apt-get install -y -qq libatomic1 >/dev/null; ` +
+        `/x/aethera-runner version | grep -q "\\"role\\":\\"cloudnet\\""; if out=$(/x/aethera-runner run 2>&1); then exit 1; fi; ` +
+        `echo "$out" | grep -q "not enrolled"'`,
+    );
+  });
+
+  it("runs it in images pinned by digest, and lets no container write the executable it then keeps", () => {
+    for (const image of job.match(/\b(debian|ubuntu):[\w.]+(@sha256:[0-9a-f]{64})?/g) ?? []) {
+      expect(image, image).toMatch(/@sha256:[0-9a-f]{64}$/);
+    }
+    // Every mount of dist/cloudnet but the build's own is read-only.
+    const mounts = job.match(/-v "\$PWD[^"]*:[^"]*"/g) ?? [];
+    expect(mounts).toEqual(['-v "$PWD:/w"', '-v "$PWD/dist/cloudnet:/x:ro"']);
+  });
+
+  it("keeps the executable of each architecture as an artifact", () => {
+    const upload = at(/uses: actions\/upload-artifact@[0-9a-f]{40} /);
+    expect(upload).toBeGreaterThan(at(/aethera-runner run 2>&1/));
+    expect(ordered[upload]).toContain("name: aethera-runner-cloudnet-linux-${{ matrix.arch }}\n");
+    expect(ordered[upload]).toMatch(/path: dist\/cloudnet\/aethera-runner$/m);
+  });
+
+  it("must pass before the edge image is pushed", () => {
+    expect(all.image).toMatch(/needs: \[[^\]]*\bcloudnet-runner\b[^\]]*\]/);
   });
 });
 

@@ -322,12 +322,12 @@ describe("the firewall's order", () => {
   const ports = (n: number) => Array.from({ length: n }, (_, i) => ({ port: 1 + i, proto: i % 2 ? "udp" : "tcp" }));
   const sshPorts = (n: number) => Array.from({ length: n }, (_, i) => 22 + i);
 
-  it("has firewall.status in the list; speaks protocol 4, keeps serving protocol 2, and routing stays at 3", () => {
+  it("has firewall.status in the list; speaks protocol 5, keeps serving protocol 2, and routing stays at 3", () => {
     expect(isOrderType("firewall.status")).toBe(true);
     expect(ORDER_RESULTS["firewall.status"]).toBe(parseFirewallState);
     expect(answerMaxBytes("firewall.status")).toBe(64 * 1024);
     expect(orderTimeoutMs("firewall.status", {})).toBe(ORDER_TIMEOUT_MS);
-    expect(PROTOCOL).toBe(4);
+    expect(PROTOCOL).toBe(5);
     expect(FIREWALL_PROTOCOL).toBe(4);
     expect(PROTOCOL_MIN).toBe(2);
     expect(ROUTING_PROTOCOL).toBe(3);

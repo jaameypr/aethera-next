@@ -1,9 +1,9 @@
 import type { RunningJobs } from "./jobs";
-import { HostError, errorCode } from "../errors";
+import { HostError } from "../errors";
 import { checkAddonUpload } from "../guard";
 import { ADDON_MAX_BYTES, LOG_TAIL_MAX_LINES, uploadMaxBytes } from "../limits";
 import { withoutHostPaths } from "../paths";
-import { ANSWER_MAX_BYTES, isStreamId, PROTOCOL, TRANSFER_MAX_BYTES, type OrderType } from "../protocol/messages";
+import { ANSWER_MAX_BYTES, isStreamId, PROTOCOL, TRANSFER_MAX_BYTES, type ServersOrderType } from "../protocol/messages";
 import { ADDONS_MAX, AETHERA_LABEL, FILE_TREE_MAX_NODES } from "../protocol/results";
 import type {
   BackupJob,
@@ -15,7 +15,8 @@ import type {
   LogLine,
   StreamHandle,
 } from "../types";
-import { keepAnnouncement } from "./address";
+import { takeAnnouncement } from "./announce";
+export { answerError } from "./answer-error";
 import type { StateStore } from "./state";
 import { RUNNER_VERSION } from "./version";
 import { serverHardening } from "../rules/hardening";
@@ -32,7 +33,8 @@ import { serverHardening } from "../rules/hardening";
  * or less is refused here, before the host is asked.
  */
 
-export type Handlers = Record<OrderType, (args: unknown) => Promise<unknown>>;
+/** A servers runner's: one for every order but the CloudNet orders, which it never takes. */
+export type Handlers = Record<ServersOrderType, (args: unknown) => Promise<unknown>>;
 
 /** Where a followed log or metrics are fed, until the stream is stopped. */
 export interface StreamFeed {
@@ -331,22 +333,7 @@ export function createHandlers(ctx: {
     "node.announce": async (a) => {
       const o = args(a, ["announcement"]);
       const store = ctx.store ?? refuse("This runner keeps no address of the panel");
-      let kept: ReturnType<typeof keepAnnouncement>;
-      try {
-        kept = keepAnnouncement(store.state, o.announcement);
-      } catch (err) {
-        refuse(err instanceof Error ? err.message : String(err));
-      }
-      // Nothing is awaited between the check and the change: it is made to
-      // the state it was checked against.
-      await store.update(() => kept.state);
-      const { url, generation } = kept.announcement;
-      const { panelUrl } = kept.state;
-      ctx.log?.(
-        url === panelUrl
-          ? `The panel announced the address this runner talks to, ${url} (generation ${generation}).`
-          : `The panel announced another address, ${url} (generation ${generation}): kept, to try when ${panelUrl} stops answering.`,
-      );
+      await takeAnnouncement(store, o.announcement, ctx.log);
     },
 
     "containers.deploy": async (a) => {
@@ -623,34 +610,4 @@ export function createHandlers(ctx: {
       await host.addons.setEnabled(o.server as never, o.kind as never, o.filename as string, o.enabled as boolean);
     },
   };
-}
-
-const CODE = /^[A-Z][A-Z_]{0,63}$/;
-
-/**
- * What the panel is told of a failure: a code it reads (the host's own, or
- * the one Docker's library gave) and a message without a path of the node.
- */
-export function answerError(err: unknown): { code: string; message: string } {
-  const message = withoutHostPaths(err instanceof Error ? err.message : String(err)).slice(0, 400);
-  const code = errorCode(err);
-  if (typeof code === "string" && CODE.test(code)) return { code, message };
-  const status = (err as { statusCode?: unknown; cause?: { statusCode?: unknown } } | null) ?? {};
-  if (status.statusCode === 404 || status.cause?.statusCode === 404) return { code: "CONTAINER_NOT_FOUND", message };
-  if (isUserMessage(err)) return { code: "HOST_MESSAGE", message };
-  return { code: "FAILED", message };
-}
-
-/** Errors the host throws with a text meant for the user ("Cannot read a directory"). */
-const USER_MESSAGE_NAMES = new Set(["Error", "NotAPlainFileError"]);
-
-/**
- * A message the host wrote for the user, as the panel shows one of its own
- * host's (lib/api/errors.ts): a plain error that carries nothing of the
- * system (no code, no errno, no system call, no status).
- */
-function isUserMessage(err: unknown): boolean {
-  if (!(err instanceof Error) || !err.message || !USER_MESSAGE_NAMES.has(err.name)) return false;
-  const e = err as Error & Record<string, unknown>;
-  return e.code === undefined && e.errno === undefined && e.syscall === undefined && e.statusCode === undefined;
 }

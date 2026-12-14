@@ -37,6 +37,13 @@ import {
   parseUptime,
   parseHardening,
 } from "./results";
+import {
+  isCloudnetVersion,
+  parseHostMetrics,
+  parsePortList,
+  parseRestAnswer,
+  parseRestartAnswer,
+} from "./cloudnet";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 
 export { ProtocolError };
@@ -70,9 +77,10 @@ export { ProtocolError };
  * What runner and panel speak, as one number: raised whenever an order, an
  * answer or a message changes so that the other side must know of it. A
  * runner says its own when it opens a session; one that says none is from
- * before there was a number, protocol 1.
+ * before there was a number, protocol 1. Protocol 5: a runner has a role
+ * (servers or CloudNet), names it at enrollment, and the CloudNet orders.
  */
-export const PROTOCOL = 4;
+export const PROTOCOL = 5;
 /**
  * The oldest protocol a panel serves. A panel serves runners of its own
  * version and the one before (design 6.13): a release that changes the
@@ -181,8 +189,43 @@ export const ORDER_HEADER = "x-aethera-order";
 // ---------------------------------------------------------------------------
 
 /**
+ * What a node is for: running servers (in Docker), or running CloudNet. A
+ * runner has one role from its enrollment on and takes only the orders of
+ * its role (ordersFor); a node that names none is a servers node.
+ */
+export const NODE_ROLES = ["servers", "cloudnet"] as const;
+export type NodeRole = (typeof NODE_ROLES)[number];
+
+/** Orders about the node itself, which a runner of either role takes. */
+export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "node.announce"] as const;
+
+/**
+ * The orders of a CloudNet runner, and of no other. None drives Docker or
+ * runs a command: the REST relay calls CloudNet's own REST API on 127.0.0.1
+ * (protocol/cloudnet.ts), the ports and the restart go to the node's root
+ * helper, which checks each port again.
+ *
+ *   cloudnet.rest         a RestCall → a RestAnswer
+ *   cloudnet.hostMetrics  {} → HostMetrics
+ *   cloudnet.restart      {} → { state: "restarting" }
+ *   cloudnet.ports        {} → PortList
+ *   cloudnet.openPort     a PortSpec → PortList
+ *   cloudnet.closePort    a PortSpec → PortList
+ */
+export const CLOUDNET_ORDERS = [
+  "cloudnet.rest",
+  "cloudnet.hostMetrics",
+  "cloudnet.restart",
+  "cloudnet.ports",
+  "cloudnet.openPort",
+  "cloudnet.closePort",
+] as const;
+export type CloudnetOrderType = (typeof CLOUDNET_ORDERS)[number];
+
+/**
  * The orders a panel may give. There is no order to run a command: each one
- * is a call of the host interface (types.ts) or about the node itself.
+ * is a call of the host interface (types.ts), a CloudNet order, or about the
+ * node itself.
  */
 export const ORDER_TYPES = [
   "node.version",
@@ -285,6 +328,8 @@ export const ORDER_TYPES = [
    * its status.json says; off where it never ran. It takes nothing.
    */
   "firewall.status",
+  // Before the transfer orders, which stay last.
+  ...CLOUDNET_ORDERS,
   /**
    * A server's folder on its way to another node (a move): marked for the
    * move and listed on the first, sent from one and received on the other as
@@ -310,6 +355,21 @@ export const ORDER_TYPES = [
   "transfer.checksumArchive",
 ] as const;
 export type OrderType = (typeof ORDER_TYPES)[number];
+/** The orders of a servers runner: every order but CloudNet's. */
+export type ServersOrderType = Exclude<OrderType, CloudnetOrderType>;
+
+/**
+ * The orders a runner of `role` takes: a servers runner every one but the
+ * CloudNet orders (the firewall's and node.update among them), a CloudNet
+ * runner the CloudNet orders and the shared ones. A set of its own each
+ * time, so nobody changes what another is given.
+ */
+export function ordersFor(role: NodeRole): ReadonlySet<OrderType> {
+  const cloudnet = new Set<OrderType>(CLOUDNET_ORDERS);
+  if (role === "servers") return new Set(ORDER_TYPES.filter((type) => !cloudnet.has(type)));
+  if (role === "cloudnet") return new Set<OrderType>([...SHARED_ORDERS, ...CLOUDNET_ORDERS]);
+  throw new Error(`Not a role: ${String(role).slice(0, 32)}`);
+}
 
 const ROUTING_ANSWER_MAX_BYTES = 256 * 1024;
 
@@ -337,6 +397,8 @@ export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
   "routing.apply": ROUTING_ANSWER_MAX_BYTES,
   "routing.status": ROUTING_ANSWER_MAX_BYTES,
   "routing.restartRouter": ROUTING_ANSWER_MAX_BYTES,
+  // A body of up to RELAY_BODY_MAX bytes, as JSON text: escaping makes it up to six times as long.
+  "cloudnet.rest": ANSWER_MAX_BYTES,
 };
 
 export function answerMaxBytes(type: OrderType): number {
@@ -420,6 +482,21 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "transfer.setAside":
     case "transfer.restoreAside":
       return 2 * MINUTE;
+    // Each longer than the CloudNet runner's worst case for it, with a margin
+    // (pinned in cloudnet-runner.test.ts):
+    // - a relayed call ends within one deadline of 60 s, its token and a
+    //   second try after a 401 included (cloudnet/rest.ts RELAY_CALL_MAX_MS);
+    case "cloudnet.rest":
+      return 75_000;
+    // - a request to the root helper ends within 40 s, its wait for its turn
+    //   included (cloudnet/helper-client.ts HELPER_ASK_MAX_MS);
+    case "cloudnet.restart":
+    case "cloudnet.ports":
+    case "cloudnet.openPort":
+    case "cloudnet.closePort":
+      return 60_000;
+    // - cloudnet.hostMetrics reads the disk within 10 s
+    //   (cloudnet/metrics.ts HOST_METRICS_MAX_MS): the default 30 s below.
     default:
       return ORDER_TIMEOUT_MS;
   }
@@ -649,15 +726,23 @@ export interface EnrollRequest {
   proof: string;
   runnerVersion: string;
   hostname?: string;
+  /** What the runner is for; "servers" when it names none (every runner before PROTOCOL 5). */
+  role: NodeRole;
+}
+
+export function isNodeRole(value: unknown): value is NodeRole {
+  return (NODE_ROLES as readonly unknown[]).includes(value);
 }
 
 export function parseEnrollRequest(body: unknown): EnrollRequest {
-  const o = object(body, ["token", "publicKey", "proof", "runnerVersion"], ["hostname"]);
+  const o = object(body, ["token", "publicKey", "proof", "runnerVersion"], ["hostname", "role"]);
   if (!isPublicKey(o.publicKey)) fail("Not a public key");
   if (o.hostname !== undefined && !isHostname(o.hostname)) {
     fail("Not a host name");
   }
+  if (o.role !== undefined && !isNodeRole(o.role)) fail("Not a role");
   return {
+    role: (o.role as NodeRole | undefined) ?? "servers",
     token: bytesOf(o.token, 32, "a token"),
     publicKey: o.publicKey,
     proof: bytesOf(o.proof, 64, "a signature"),
@@ -782,10 +867,12 @@ export interface RunnerVersion {
   image?: string;
   /** Its last update failed, and why (the helper went back to the runner before). */
   updateFailed?: { image: string; error: string };
+  /** A CloudNet runner: the CloudNet version its install pinned. */
+  cloudnetVersion?: string;
 }
 
 export function parseVersion(value: unknown): RunnerVersion {
-  const o = object(value, ["version"], ["protocol", "image", "updateFailed"]);
+  const o = object(value, ["version"], ["protocol", "image", "updateFailed", "cloudnetVersion"]);
   const said: RunnerVersion = { version: version(o.version) };
   if (o.protocol !== undefined) said.protocol = protocolOf(o.protocol);
   if (o.image !== undefined && o.image !== null) {
@@ -797,6 +884,10 @@ export function parseVersion(value: unknown): RunnerVersion {
     if (!isPinnedImage(f.image)) fail("Not a pinned image");
     if (typeof f.error !== "string" || f.error.length > 300) fail("Not an error");
     said.updateFailed = { image: f.image, error: printable(f.error) };
+  }
+  if (o.cloudnetVersion !== undefined) {
+    if (!isCloudnetVersion(o.cloudnetVersion)) fail("Not a CloudNet version");
+    said.cloudnetVersion = o.cloudnetVersion;
   }
   return said;
 }
@@ -865,6 +956,12 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "routing.status": parseRoutingState,
   "routing.restartRouter": parseRoutingState,
   "firewall.status": parseFirewallState,
+  "cloudnet.rest": parseRestAnswer,
+  "cloudnet.hostMetrics": parseHostMetrics,
+  "cloudnet.restart": parseRestartAnswer,
+  "cloudnet.ports": parsePortList,
+  "cloudnet.openPort": parsePortList,
+  "cloudnet.closePort": parsePortList,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,
