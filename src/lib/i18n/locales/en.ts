@@ -1024,9 +1024,9 @@ export const en = {
         ROUTE_QUOTA_RENAME:
           "This project already has {limit} names on this host, the most one project may have. A rename keeps the old name held for the project for a while, and held names count too, so it would have one more. Take back one of its held names, wait until a hold ends, or ask an admin to release one.",
         ROUTE_QUOTA_NONE_HELD:
-          "A project may have at most {limit} names on this host, and this project has reached that. Ask an admin to raise the limit. Or free one of its names (switch a server to its own port, or delete it): it counts until its hold ends, which an admin can end early.",
+          "A project may have at most {limit} names on this host, and this project has reached that. Ask an admin to raise the limit, or, once the project has given up a name, to release its hold: a name given up stays held for the project and counts until its hold ends.",
         ROUTE_QUOTA_RENAME_NONE_HELD:
-          "This project already has {limit} names on this host, the most one project may have. A rename keeps the old name held for the project for a while, and held names count too, so it would have one more. Ask an admin to raise the limit. Or free another of its names (switch a server to its own port, or delete it): it counts until its hold ends, which an admin can end early.",
+          "This project already has {limit} names on this host, the most one project may have. A rename keeps the old name held for the project for a while, and held names count too, so it would have one more. Ask an admin to raise the limit, or, once the project has given up another name, to release its hold: a name given up stays held for the project and counts until its hold ends.",
         ROUTE_NAME_HELD: "Another project gave this name up lately. It is held for that project until {until}.",
         ROUTE_CONTAINER_NAME: "This server's project key and identifier are too long to be reached by name.",
         SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",

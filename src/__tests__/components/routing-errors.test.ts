@@ -57,9 +57,12 @@ describe("routingCodeText", () => {
       // None of the ways out through a held name: there is none to take back, wait for or release.
       expect(en0).not.toMatch(/take (one of them|back)|wait until a hold ends|release one/i);
       expect(de0).not.toMatch(/Nimm .* zurück|warte, bis eine Reservierung endet|eine freizugeben/);
-      // What is left: free a name, or have the limit raised.
-      expect(en0).toMatch(/raise the limit/);
-      expect(de0).toMatch(/Grenze zu erhöhen/);
+      // What is left goes through an admin: raise the limit, or release the hold of a name given up.
+      expect(en0).toMatch(/Ask an admin to raise the limit, or, once the project has given up (a|another) name, to release its hold/);
+      expect(de0).toMatch(/Bitte einen Admin, die Grenze zu erhöhen oder, sobald das Projekt einen (anderen )?Namen aufgegeben hat, dessen Reservierung aufzuheben/);
+      // Giving up a name is no way out by itself: it stays held and counts (#116 review).
+      expect(en0).not.toMatch(/free (one|another) of its names|own port|delete it/i);
+      expect(de0).not.toMatch(/gib .* frei|eigenen Port|lösche/i);
       expect(de0).not.toMatch(/\b(Sie|Ihr|Ihnen)\b/);
     }
     // A rename still says why it is refused.
