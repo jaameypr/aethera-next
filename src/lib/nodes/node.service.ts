@@ -21,7 +21,9 @@ import { ServerModel } from "@/lib/db/models/server";
 import { BackupModel } from "@/lib/db/models/backup";
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
-import { parseEnrollRequest, statement } from "@/host/protocol/messages";
+import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
+import { NetworkModel } from "@/lib/db/models/network";
+import { createNetwork, isNetworkKey, networkName } from "@/lib/networks/network.service";
 import { forgetActiveNodeIds } from "./gateway";
 import { getPanelIdentity } from "./identity";
 import { GatewayError } from "./limits";
@@ -62,32 +64,113 @@ export interface AddedNode {
   expiresAt: Date;
 }
 
+/** What a CloudNet node is added as: in a network the panel has, or in a new one made with it. */
+export interface CloudnetKind {
+  role: "cloudnet";
+  network: { id: string } | { name: string; key: string };
+}
+
 export function isNodeName(name: unknown): name is string {
   return typeof name === "string" && NODE_NAME_PATTERN.test(name) && !RESERVED_NODE_NAMES.includes(name);
+}
+
+/** A node's role as its record says it; a record from before roles is a servers node. */
+export function roleOf(node: { role?: NodeRole | null } | null | undefined): NodeRole {
+  return node?.role ?? "servers";
+}
+
+/** A filter for the nodes of `role`: one from before roles is a servers node. */
+export function roleFilter(role: NodeRole): Record<string, unknown> {
+  return role === "cloudnet" ? { role: "cloudnet" } : { role: { $ne: "cloudnet" } };
+}
+
+const NETWORK_HAS_NODE = "This network has a node; more come with clusters";
+
+/** The id of the network a CloudNet node goes into: one the panel has, checked free, or made now. */
+async function networkFor(
+  network: CloudnetKind["network"],
+  actorId: string,
+  waiting: { _id: mongoose.Types.ObjectId; network?: mongoose.Types.ObjectId } | null,
+): Promise<mongoose.Types.ObjectId> {
+  if ("id" in network) {
+    if (!mongoose.Types.ObjectId.isValid(network.id)) throw badRequest("Not a network");
+    const found = await NetworkModel.findById(network.id).select("_id").lean();
+    if (!found) throw notFound("Network not found");
+    if (waiting && waiting.network?.toString() !== found._id.toString()) {
+      throw conflict("A node of this name waits for its install in another network: remove it first");
+    }
+    const other = await NodeModel.exists({
+      network: found._id,
+      state: { $in: ["pending", "active"] },
+      ...(waiting ? { _id: { $ne: waiting._id } } : {}),
+    });
+    if (other) throw conflict(NETWORK_HAS_NODE);
+    return found._id;
+  }
+  // A new network: a waiting node is in one already.
+  if (waiting) throw conflict("A node of this name waits for its install in another network: remove it first");
+  const made = await createNetwork(network.name, network.key, actorId);
+  return new mongoose.Types.ObjectId(made.id);
+}
+
+/** Checks what a CloudNet node is added as, before anything is made. */
+function checkKind(kind: CloudnetKind): void {
+  if (!kind || kind.role !== "cloudnet") throw badRequest("Not a role");
+  const n = kind.network as Record<string, unknown> | null;
+  if (!n || typeof n !== "object" || Array.isArray(n)) throw badRequest("A CloudNet node needs a network");
+  const keys = Object.keys(n).sort().join(",");
+  if (keys === "id") {
+    if (typeof n.id !== "string" || !mongoose.Types.ObjectId.isValid(n.id)) throw badRequest("Not a network");
+    return;
+  }
+  if (keys !== "key,name") throw badRequest("A network is named by its id, or made with a name and a key");
+  if (!networkName(n.name)) throw badRequest("A network's name has 1 to 40 characters");
+  if (!isNetworkKey(n.key)) {
+    throw badRequest("A network's key has 2 to 32 lower-case letters and digits, in groups joined by single dashes");
+  }
 }
 
 /**
  * Adds a node by name (or takes the pending one of that name) and makes an
  * install token for it, good for 15 minutes and once. Earlier tokens of the
  * node that were not used end now.
+ *
+ * Without `kind` the node is a servers node. With it, a CloudNet node in a
+ * network: one the panel has, which no pending or active node is in, or a
+ * new one made here. Node and token are bound to the role (and the network),
+ * and a pending node of the name with the other role is refused.
  */
-export async function addNode(name: string, actorId: string): Promise<AddedNode> {
+export async function addNode(
+  name: string,
+  actorId: string,
+  kind?: CloudnetKind,
+): Promise<AddedNode & { role: NodeRole; networkId: string | null }> {
   if (!isNodeName(name)) {
     throw badRequest(
       "A node name has 1 to 40 lower-case letters, digits and dashes, and does not start or end with a dash",
     );
   }
+  if (kind !== undefined) checkKind(kind);
+  const role: NodeRole = kind ? "cloudnet" : "servers";
   await connectDB();
   // The panel's key is made now, not by the first runner that asks.
   await getPanelIdentity();
 
   let node = await NodeModel.findOne({ name, state: { $in: ["pending", "active"] } });
   if (node?.state === "active") throw conflict("A node of this name is enrolled already");
+  if (node && roleOf(node) !== role) {
+    throw conflict(`A node of this name waits for its install as a ${roleOf(node)} node: remove it first`);
+  }
+  const network = kind ? await networkFor(kind.network, actorId, node) : null;
   if (!node) {
     try {
-      node = await NodeModel.create({ name, createdBy: actorId });
+      node = await NodeModel.create({ name, createdBy: actorId, ...(network ? { role, network } : {}) });
     } catch (err) {
-      if ((err as { code?: number }).code === 11000) throw conflict("A node of this name is being added already");
+      if ((err as { code?: number }).code === 11000) {
+        const index = (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {};
+        if ("network" in index) throw conflict(NETWORK_HAS_NODE);
+        throw conflict("A node of this name is being added already");
+      }
       throw err;
     }
   }
@@ -105,8 +188,16 @@ export async function addNode(name: string, actorId: string): Promise<AddedNode>
     nodeName: node.name,
     createdBy: actorId,
     expiresAt,
+    ...(network ? { role, network } : {}),
   });
-  return { nodeId: node._id.toString(), nodeName: node.name, token, expiresAt };
+  return {
+    nodeId: node._id.toString(),
+    nodeName: node.name,
+    token,
+    expiresAt,
+    role,
+    networkId: network ? network.toString() : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -126,20 +217,25 @@ export interface Enrollment {
   issuedAt: number;
   /** The panel's signature over statement("enrolled", node id, runner key, generation, issuedAt). */
   signature: string;
+  /** What the node is for: the role its token was made for. */
+  role: NodeRole;
 }
 
 /**
  * Why an enrollment was refused: the token was used or ran out, the runner
- * could not prove it holds its key, the key is another node's, or the node
- * is no longer waiting (revoked, or enrolled already).
+ * could not prove it holds its key, the key is another node's, the node is
+ * no longer waiting (revoked, or enrolled already), or the token is for a
+ * node of the other role.
  */
-type Refusal = "used" | "expired" | "proof" | "key" | "node";
+type Refusal = "used" | "expired" | "proof" | "key" | "node" | "role";
 
 /**
  * Notes a refused enrollment: in the audit log when the token is one the
- * panel made (its maker is the actor), in the server log always.
+ * panel made (its maker is the actor), in the server log always. A runner
+ * of the wrong role is told so (the admin ran the other installer); every
+ * other refusal says nothing more.
  */
-async function refuseEnrollment(tokenHash: string, fallback: Refusal): Promise<never> {
+async function refuseEnrollment(tokenHash: string, fallback: Refusal, runnerRole?: NodeRole): Promise<never> {
   const token = await InstallTokenModel.findOne({ tokenHash }).lean();
   if (!token) {
     console.warn("[nodes] Enrollment refused: a token the panel does not know");
@@ -153,7 +249,9 @@ async function refuseEnrollment(tokenHash: string, fallback: Refusal): Promise<n
     nodeName: token.nodeName,
     reason,
     by: "runner",
+    ...(reason === "role" && runnerRole ? { runnerRole } : {}),
   });
+  if (reason === "role") throw new GatewayError(403, `This token is for a ${roleOf(token)} node`);
   throw new GatewayError(403, "Enrollment refused");
 }
 
@@ -173,19 +271,25 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
   }
 
   const now = new Date();
+  const good = { tokenHash, usedAt: { $exists: false }, expiresAt: { $gt: now } };
+  // Only a token for the runner's own role is taken; one for the other role stays unused.
   const taken = await InstallTokenModel.findOneAndUpdate(
-    { tokenHash, usedAt: { $exists: false }, expiresAt: { $gt: now } },
+    { ...good, ...roleFilter(request.role) },
     { $set: { usedAt: now } },
     { new: true },
   ).lean();
-  if (!taken) return refuseEnrollment(tokenHash, "used");
+  if (!taken) {
+    const otherRole = await InstallTokenModel.exists(good);
+    return refuseEnrollment(tokenHash, otherRole ? "role" : "used", request.role);
+  }
 
   const panel = await getPanelIdentity();
   const keyFingerprint = fingerprint(request.publicKey);
   let node: INode | null;
   try {
     node = await NodeModel.findOneAndUpdate(
-      { _id: taken.node, state: "pending" },
+      // The node is of the token's role too (both are set when it is added).
+      { _id: taken.node, state: "pending", ...roleFilter(request.role) },
       {
         $set: {
           state: "active",
@@ -213,6 +317,7 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     keyFingerprint,
     runnerVersion: request.runnerVersion,
     ...(request.hostname ? { hostname: request.hostname } : {}),
+    ...(request.role === "cloudnet" ? { nodeRole: "cloudnet", networkId: String(taken.network ?? "") } : {}),
   });
   const issuedAt = Date.now();
   return {
@@ -226,6 +331,7 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
       panel.privateKey,
       statement("enrolled", nodeId, request.publicKey, panel.generation, issuedAt),
     ),
+    role: request.role,
   };
 }
 

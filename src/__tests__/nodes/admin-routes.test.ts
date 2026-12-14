@@ -259,3 +259,111 @@ describe("updating and removing a node", () => {
     await mongoose.connection.collection("servers").deleteMany({});
   });
 });
+
+describe("adding a CloudNet node", () => {
+  const PIN = `1.4.0 ${"a".repeat(64)} ${"b".repeat(64)}`;
+  const body = (extra: Record<string, unknown> = {}) => ({
+    name: "lobby-1",
+    role: "cloudnet",
+    network: { name: "Main", key: "main" },
+    ...extra,
+  });
+
+  beforeEach(async () => {
+    delete process.env.AETHERA_CLOUDNET_RUNNER;
+    await mongoose.connection.collection("networks").deleteMany({});
+  });
+
+  afterAll(() => {
+    delete process.env.AETHERA_CLOUDNET_RUNNER;
+  });
+
+  it("is refused with no-cloudnet-runner while the panel has no CloudNet runner, and makes nothing", async () => {
+    const { POST, GET } = await import("@/app/api/nodes/route");
+    const headers = await headersFor(MANAGER);
+    const res = await POST(req("/api/nodes", "POST", headers, body()), ctx());
+    expect(res.status).toBe(409);
+    expect((await res.json()).reason).toBe("no-cloudnet-runner");
+    expect(await NodeModel.countDocuments()).toBe(0);
+    expect(await mongoose.connection.collection("networks").countDocuments()).toBe(0);
+    const list = await (await GET(req("/api/nodes", "GET", headers), ctx())).json();
+    expect(list.cloudnetSetup).toEqual({ ready: false, reason: "no-cloudnet-runner" });
+    // Servers nodes are added as before.
+    expect(list.setup).toEqual({ ready: true });
+  });
+
+  it("answers with the CloudNet install command, its proxy's port in it", async () => {
+    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
+    const { POST } = await import("@/app/api/nodes/route");
+    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), body({ proxyPort: 25570 })), ctx());
+    expect(res.status).toBe(201);
+    const answer = await res.json();
+    expect(answer.role).toBe("cloudnet");
+    expect(answer.command).toMatch(
+      /^curl -fsSL https:\/\/panel\.example\.com\/api\/nodes\/install\.sh \| sudo sh -s -- --token [A-Za-z0-9_-]{43} --role cloudnet --proxy-port 25570$/,
+    );
+    const node = await NodeModel.findById(answer.nodeId).lean();
+    expect(node).toMatchObject({ role: "cloudnet", state: "pending" });
+    expect(String(node?.network)).toBe(answer.networkId);
+  });
+
+  it("leaves the proxy's port out of the command when it is 25565, and needs no runner image", async () => {
+    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
+    delete process.env.AETHERA_RUNNER_IMAGE;
+    const { POST } = await import("@/app/api/nodes/route");
+    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), body()), ctx());
+    expect(res.status).toBe(201);
+    expect((await res.json()).command).toMatch(/--role cloudnet$/);
+  });
+
+  it("is refused while the panel is not on https", async () => {
+    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
+    process.env.APP_PUBLIC_URL = "http://panel.example.com";
+    const { POST } = await import("@/app/api/nodes/route");
+    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), body()), ctx());
+    expect(res.status).toBe(409);
+    expect((await res.json()).reason).toBe("not-https");
+  });
+
+  it.each([
+    ["a port below 1024", { proxyPort: 1023 }],
+    ["CloudNet's node port", { proxyPort: 1410 }],
+    ["CloudNet's REST port", { proxyPort: 2812 }],
+    ["WireGuard's port", { proxyPort: 51820 }],
+    ["a port above 65535", { proxyPort: 65536 }],
+    ["a port as text", { proxyPort: "25570" }],
+    ["a port that is not whole", { proxyPort: 25570.5 }],
+    ["a role that is not one", { role: "proxy" }],
+    ["no network", { network: undefined }],
+    ["a network of the wrong shape", { network: { id: "x", name: "Main" } }],
+    ["a network key the panel would refuse", { network: { name: "Main", key: "Main Net" } }],
+  ])("refuses %s with 400", async (_what, extra) => {
+    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
+    const { POST } = await import("@/app/api/nodes/route");
+    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), body(extra)), ctx());
+    expect(res.status).toBe(400);
+    expect(await NodeModel.countDocuments()).toBe(0);
+  });
+
+  it("refuses a network or a proxy port for a servers node", async () => {
+    const { POST } = await import("@/app/api/nodes/route");
+    const headers = await headersFor(MANAGER);
+    for (const extra of [{ network: { name: "Main", key: "main" } }, { proxyPort: 25570 }]) {
+      const res = await POST(req("/api/nodes", "POST", headers, { name: "berlin", ...extra }), ctx());
+      expect(res.status).toBe(400);
+    }
+    expect(await NodeModel.countDocuments()).toBe(0);
+  });
+
+  it("lists the networks a new CloudNet node may join, and says whether CloudNet nodes can be added", async () => {
+    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
+    const { POST, GET } = await import("@/app/api/nodes/route");
+    const headers = await headersFor(MANAGER);
+    await POST(req("/api/nodes", "POST", headers, body()), ctx());
+    const { createNetwork } = await import("@/lib/networks/network.service");
+    const free = await createNetwork("Spare", "spare", new mongoose.Types.ObjectId().toString());
+    const list = await (await GET(req("/api/nodes", "GET", headers), ctx())).json();
+    expect(list.cloudnetSetup).toEqual({ ready: true });
+    expect(list.networks).toEqual([free]);
+  });
+});
