@@ -246,6 +246,37 @@ describe("a node that connects", () => {
     expect(applied[1].routes.map((r) => r.name)).toEqual(["alpha"]);
   });
 
+  it("asks whether it hardens before it checks the kept containers: one made without hardening goes", async () => {
+    const outbox = await import("@/lib/nodes/outbox");
+    const { deployConfigFromDoc } = await import("@/lib/docker/helpers");
+    const { fingerprintDataDir, serverRef } = await import("@/lib/hosts");
+    const { toContainerSpec } = await import("@/host/container-spec");
+    const a = await makeNode();
+    const made = await makeServer(a, "kept");
+    const server = made.toObject();
+    // Kept by a soft stop while the node did not harden: made from these settings, without the label.
+    const host = remote.get(a)!.host;
+    const { containerId } = await host.containers.deploy(
+      serverRef(server),
+      toContainerSpec(deployConfigFromDoc(server, fingerprintDataDir(server))),
+    );
+    await host.containers.stop(containerId, 10);
+    await ServerModel.updateOne({ _id: made._id }, { $set: { status: "stopped", containerId, containerStatus: "exited" } });
+
+    // Its runner now hardens (the install command's --update --server-hardening).
+    vi.mocked(outbox.sendOrder).mockImplementation((async (_node: string, type: string) =>
+      type === "node.hardening" ? { on: true } : {}) as never);
+    try {
+      await listener.compareNode(a);
+    } finally {
+      vi.mocked(outbox.sendOrder).mockImplementation((async () => ({})) as never);
+    }
+
+    expect((await NodeModel.findById(a).lean())?.serverHardening).toBe(true);
+    expect(await host.containers.inspect(containerId)).toBeNull();
+    expect((await ServerModel.findById(made._id).lean())?.containerId).toBeUndefined();
+  });
+
   it("turns the router off once a node whose domain was cleared while away connects", async () => {
     const a = await makeNode({ playersDomain: "node1.mc.test" });
     await sync.syncRoutes(a);

@@ -11,6 +11,7 @@ import { getServerT } from "@/lib/i18n/server";
 import { PageHeader } from "@/components/layout/page-header";
 import { listNodes, localHostRow } from "@/lib/nodes/node.service";
 import { getMaintenanceNotice } from "@/lib/services/maintenance";
+import { serverHardening } from "@/host/rules/hardening";
 
 export default async function AdminDashboardPage() {
   const session = await requireSession();
@@ -69,6 +70,8 @@ export default async function AdminDashboardPage() {
         (c) => c.state === "running",
       ).length,
     },
+    // This machine's own setting; each node's is on Admin → Nodes.
+    serverHardening: serverHardening(),
   };
 
   // What each host has: shown once there are nodes besides this machine.

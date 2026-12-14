@@ -2,6 +2,7 @@ import os from "node:os";
 import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { guardHost } from "../guard";
 import { parseAllowedImages } from "../rules/images";
+import { HARDENING_ENV, hardeningStartLog } from "../rules/hardening";
 import { createLocalHost } from "../local";
 import { defaultLocalHostDeps } from "../local/deps";
 import { getDockerClient } from "../local/docker-client";
@@ -11,6 +12,7 @@ import { removePoint, withoutTrailingSlashes, writePoint } from "./address";
 import { enroll } from "./enroll";
 import { runRunner } from "./runner";
 import {
+  helperOptions,
   confirmUpdate,
   dockerForUpdate,
   lastUpdateFailure,
@@ -29,10 +31,11 @@ import { RUNNER_VERSION } from "./version";
  *   run                          keep the connection to the panel (the container's command)
  *   point <url>                  the panel's new address, to try at the next connection
  *                                attempt (the panel moved, and this node was not told)
- *   update-helper --container <name or id> --image <image@sha256:…>
+ *   update-helper --container <name or id> --image <image@sha256:…> [--server-hardening on|off]
  *                                replace the runner's container with one of the image
  *                                (self-update.ts); run from the new image, by the runner
- *                                or by the install command's --update
+ *                                or by the install command's --update (which may change
+ *                                AETHERA_SERVER_HARDENING with it)
  *   version                      print the version
  *
  * The orders it carries out act on this machine through a host that checks
@@ -89,6 +92,10 @@ export async function main(args: string[]): Promise<number> {
     // list, so no order can make it run another (see guard.ts).
     const allowedImages = parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES);
     if (allowedImages.length) console.log(`[aethera] Images allowed besides itzg/minecraft-server: ${allowedImages.join(", ")}`);
+    // Server hardening as this runner applies it to its servers' containers.
+    const hardening = hardeningStartLog(process.env[HARDENING_ENV]);
+    console.log(`[aethera] ${hardening.line}`);
+    if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
     const state = await loadState(stateDir());
     const local = createLocalHost(defaultLocalHostDeps, { hostId: state?.nodeId ?? "runner" });
     const host = guardHost(local, { allowedImages });
@@ -111,10 +118,7 @@ export async function main(args: string[]): Promise<number> {
     return 0;
   }
   if (command === "update-helper") {
-    const container = option(rest, "--container");
-    const image = option(rest, "--image");
-    if (!container || !image) throw new Error("update-helper needs --container <runner container> --image <image@sha256:…>");
-    return runUpdateHelper({ docker: updateDocker(), stateDir: stateDir(), container, image });
+    return runUpdateHelper({ docker: updateDocker(), stateDir: stateDir(), ...helperOptions(rest) });
   }
   if (command === "point") {
     // Run beside `run` (docker exec): it writes a file the running runner

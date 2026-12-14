@@ -18,6 +18,7 @@ import type {
 import { keepAnnouncement } from "./address";
 import type { StateStore } from "./state";
 import { RUNNER_VERSION } from "./version";
+import { serverHardening } from "../rules/hardening";
 
 /**
  * What the runner does for each order of the fixed list: it calls the same
@@ -304,6 +305,10 @@ export function createHandlers(ctx: {
     "node.uptime": async (a) => {
       args(a, []);
       return { uptimeSeconds: await host.system.uptimeSeconds() };
+    },
+    "node.hardening": async (a) => {
+      args(a, []);
+      return { on: serverHardening() };
     },
     "node.autonomy": async (a) => {
       const o = args(a, ["list"]);

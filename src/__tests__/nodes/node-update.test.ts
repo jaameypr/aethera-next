@@ -103,6 +103,31 @@ describe("the panel serves a node's runner, as its record says", () => {
   });
 });
 
+describe("the node list and server hardening", () => {
+  it("gives each node what its runner said last of server hardening, null when it said nothing", async () => {
+    const hardens = await activeNode({ serverHardening: true });
+    const plain = await activeNode({ serverHardening: false });
+    const old = await activeNode();
+    const listed = new Map((await nodes.listNodes()).map((n) => [n.id, n]));
+    expect(listed.get(hardens)?.serverHardening).toBe(true);
+    expect(listed.get(plain)?.serverHardening).toBe(false);
+    expect(listed.get(old)?.serverHardening).toBeNull();
+  });
+
+  it("gives the panel's own machine its own setting", async () => {
+    const before = process.env.AETHERA_SERVER_HARDENING;
+    try {
+      process.env.AETHERA_SERVER_HARDENING = "true";
+      expect((await nodes.localHostRow()).serverHardening).toBe(true);
+      delete process.env.AETHERA_SERVER_HARDENING;
+      expect((await nodes.localHostRow()).serverHardening).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_SERVER_HARDENING;
+      else process.env.AETHERA_SERVER_HARDENING = before;
+    }
+  });
+});
+
 describe("updating a node's runner", () => {
   it("orders the panel's runner image, puts the update on record, and does not touch a server", async () => {
     const nodeId = await activeNode();

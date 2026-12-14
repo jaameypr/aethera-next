@@ -242,6 +242,12 @@ export function parseUptime(value: unknown): { uptimeSeconds: number } {
   return { uptimeSeconds: amount(o.uptimeSeconds, "an uptime") };
 }
 
+/** Whether the runner makes its servers' containers hardened (AETHERA_SERVER_HARDENING). */
+export function parseHardening(value: unknown): { on: boolean } {
+  const o = object(value, ["on"]);
+  return { on: bool(o.on, "whether it hardens") };
+}
+
 // ---------------------------------------------------------------------------
 // Files and add-ons of a server on a node
 // ---------------------------------------------------------------------------

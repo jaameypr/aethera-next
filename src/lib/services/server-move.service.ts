@@ -55,6 +55,7 @@ import { logAction } from "@/lib/services/project.service";
 import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
 import { syncServerStatus } from "@/lib/docker/status-sync";
+import { assertNoAutopauseWhenHardened } from "@/lib/servers/hardening";
 import { archiveToCopy, passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
 import type { MoveAddressView, MoveHostView, MovePreview, MoveView } from "@/lib/moves/types";
 import { serverAddress } from "@/lib/routing/address";
@@ -681,6 +682,8 @@ export async function beginMove(
   // A PROXY switch the source may have set in its folder is turned off by the
   // first deploy on the target (proxyOff), which a runner too old for routing refuses.
   if (server.proxySetUp && !(await speaksRouting(target))) throw routingNeedsUpdate();
+  // It would be started on the target: not with the image's autopause where the target hardens.
+  await assertNoAutopauseWhenHardened(server, target);
   if (await openMoveOf(server._id)) {
     throw new HttpError(
       409,

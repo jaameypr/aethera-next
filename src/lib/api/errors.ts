@@ -105,8 +105,10 @@ export class EnvKeysError extends HttpError {
     message: string,
     code: string,
     public readonly keys: string[],
+    /** 400 for a key the panel refuses; 409 for one its host's settings refuse (AUTOPAUSE_HARDENED). */
+    status = 400,
   ) {
-    super(400, message, code);
+    super(status, message, code);
     this.name = "EnvKeysError";
   }
 }

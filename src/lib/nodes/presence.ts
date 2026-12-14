@@ -3,7 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { NODE_OFFLINE_AFTER_MS } from "@/host/protocol/messages";
-import { failOrders, reachable, sendOrder } from "./outbox";
+import { failOrders, OrderError, reachable, sendOrder } from "./outbox";
 import { endStreamsOf } from "./streams";
 import { forgetRunner, noteRunner, runnerFactsOf, servedNode } from "./runner-support";
 import type { NodeCapacity } from "@/lib/db/models/node";
@@ -146,13 +146,48 @@ export function isOnline(nodeId: string, recorded?: Date | null, now = Date.now(
   return isConnected(nodeId, recorded, now) && servedNode(nodeId);
 }
 
+/**
+ * What a runner's answer to `node.hardening` makes of the node's record:
+ * whether it hardens; unset when its runner does not know the order (one from
+ * before it). Nothing for any other failure: what it said last stays.
+ */
+function hardeningChange(
+  answer: PromiseSettledResult<unknown>,
+): { set?: { serverHardening: boolean }; unset?: true } {
+  if (answer.status === "fulfilled") {
+    const on = (answer.value as { on?: unknown } | null)?.on;
+    return typeof on === "boolean" ? { set: { serverHardening: on } } : {};
+  }
+  return answer.reason instanceof OrderError && answer.reason.code === "UNKNOWN_ORDER" ? { unset: true } : {};
+}
+
+/**
+ * Asks the node whether it hardens its servers' containers, and keeps the
+ * answer on its record (hostHardens reads it). Before its kept containers are
+ * checked (compareNode): one made without hardening goes on a node that hardens.
+ */
+export async function askHardening(nodeId: string): Promise<void> {
+  const [answer] = await Promise.allSettled([sendOrder(nodeId, "node.hardening", {})]);
+  const change = hardeningChange(answer);
+  if (!change.set && !change.unset) return;
+  await connectDB();
+  await NodeModel.updateOne(
+    { _id: nodeId, state: "active" },
+    change.set ? { $set: change.set } : { $unset: { serverHardening: 1 } },
+  );
+}
+
 async function ask(nodeId: string): Promise<void> {
-  const [version, capacity] = await Promise.allSettled([
+  const [version, capacity, hardening] = await Promise.allSettled([
     sendOrder(nodeId, "node.version", {}),
     sendOrder(nodeId, "node.capacity", {}),
+    sendOrder(nodeId, "node.hardening", {}),
   ]);
   const set: Record<string, unknown> = {};
   const $unset: Record<string, 1> = {};
+  const hardens = hardeningChange(hardening);
+  if (hardens.set) Object.assign(set, hardens.set);
+  if (hardens.unset) $unset.serverHardening = 1;
   let said: RunnerVersion | null = null;
   if (version.status === "fulfilled") {
     said = version.value as RunnerVersion;
@@ -168,7 +203,7 @@ async function ask(nodeId: string): Promise<void> {
     set.capacity = capacity.value as NodeCapacity;
     set.capacityAt = new Date();
   }
-  if (Object.keys(set).length === 0) return;
+  if (Object.keys(set).length === 0 && Object.keys($unset).length === 0) return;
   await connectDB();
   const before = await NodeModel.findOneAndUpdate(
     { _id: nodeId, state: "active" },
