@@ -20,6 +20,7 @@ import {
   syncAllServerStatuses,
   syncHostServerStatuses,
   syncServerStatus,
+  syncServerStatusChanged,
 } from "@/lib/docker/status-sync";
 import {
   CRASH_LOOP_LIMIT,
@@ -169,13 +170,14 @@ async function handleStart(event: ContainerEvent, hostId: string): Promise<void>
   const serverId = server._id.toString();
   if (isLifecycleOpActive(serverId)) return;
 
-  await syncServerStatus(serverId);
+  const { changed } = await syncServerStatusChanged(serverId);
 
-  // Started from outside the panel. A restart after a crash does not get
-  // here as a change: the status stayed "running" throughout.
-  if (server.status === "stopped" || server.status === "error") {
-    const now = await ServerModel.findById(serverId).select("status").lean();
-    if (now?.status === "running") notify(server, "SERVER_STARTED", "Server is now online.");
+  // Started from outside the panel, said by the write that stored it running
+  // (the pass over the kept containers may be the one, #121). A restart
+  // after a crash does not get here as a change: the status stayed "running"
+  // throughout.
+  if (changed?.to === "running" && (changed.from === "stopped" || changed.from === "error")) {
+    notify(server, "SERVER_STARTED", "Server is now online.");
   }
 }
 

@@ -6,7 +6,7 @@ import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { holdLifecycleOp, isLifecycleOpActive, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { droppedEnvKeys } from "@/lib/docker/reserved-env";
-import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
+import { isContainerNotFound, syncServerStatusChanged } from "@/lib/docker/status-sync";
 import { fingerprintDataDir, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
 import { hostHardens } from "@/lib/servers/hardening";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
@@ -177,9 +177,9 @@ export async function removeOutdatedKeptContainers(hostId: string): Promise<void
     move: null,
     ...onHost(hostId),
   })
-    .select("_id containerId")
-    .lean<Pick<IServer, "_id" | "containerId">[]>();
-  for (const { _id, containerId } of listed) {
+    .select("_id containerId name")
+    .lean<Pick<IServer, "_id" | "containerId" | "name">[]>();
+  for (const { _id, containerId, name } of listed) {
     const serverId = _id.toString();
     if (isLifecycleOpActive(serverId)) continue;
     const release = holdLifecycleOp(serverId);
@@ -195,11 +195,12 @@ export async function removeOutdatedKeptContainers(hostId: string): Promise<void
     // stored now, and said, as that event would have (#121).
     if (startedMeanwhile) {
       try {
-        await syncServerStatus(serverId);
-        const now = await ServerModel.findById(_id).select("status name").lean<Pick<IServer, "status" | "name">>();
-        if (now?.status === "running") {
+        // Said by this write only: the start event's handler may have
+        // stored it running first, and said so.
+        const { changed } = await syncServerStatusChanged(serverId);
+        if (changed?.to === "running") {
           // Never rejects: the Discord module being away does not hold the pass.
-          void sendServerEventToDiscordModule(serverId, "SERVER_STARTED", now.name, "Server is now online.");
+          void sendServerEventToDiscordModule(serverId, "SERVER_STARTED", name, "Server is now online.");
         }
       } catch (err) {
         console.warn(`[kept-container] Could not sync server ${serverId}:`, err);

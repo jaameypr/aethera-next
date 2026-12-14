@@ -1477,6 +1477,65 @@ describe("the pass over the kept containers, while a server is started", () => {
     );
   });
 
+  it("says the server is online once when its start event and the pass both find it started", async () => {
+    // The node's start event comes as the pass begins: its handler reads the
+    // server stopped and looks at the container; the pass takes the server,
+    // finds the container up, lets it go; the handler stores it running; the
+    // pass's own sync then finds it running already. Only the write that
+    // stored it running says so (#121).
+    const { sendServerEventToDiscordModule } = await import("@/lib/services/discord-module.service");
+    const { handleContainerEvent } = await import("@/lib/docker/event-listener");
+    const { serverId, containerId } = await keptServer(1);
+    containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
+    containers.get(containerId)!.running = true;
+    vi.mocked(sendServerEventToDiscordModule).mockClear();
+
+    let reachHandler!: () => void;
+    const handlerLooks = new Promise<void>((resolve) => (reachHandler = resolve));
+    let releaseHandler!: () => void;
+    const handlerGoesOn = new Promise<void>((resolve) => (releaseHandler = resolve));
+    const handler: { done?: Promise<void> } = {};
+    let looks = 0;
+    let taken = false;
+    wrapContainers((id, container) => ({
+      inspect: async () => {
+        const seen = await container.inspect();
+        if (id !== containerId) return seen;
+        looks += 1;
+        if (looks === 1) {
+          // The handler's look, held until the pass has let the server go.
+          reachHandler();
+          await handlerGoesOn;
+          return seen;
+        }
+        const status = (await ServerModel.findById(serverId).select("status").lean())?.status;
+        if (status === "stopping") taken = true;
+        else if (taken && status === "stopped") {
+          // The pass's own sync: the handler's write comes first.
+          taken = false;
+          releaseHandler();
+          await handler.done;
+        }
+        return seen;
+      },
+    }));
+
+    handler.done = handleContainerEvent({
+      action: "start",
+      actor: { id: containerId, attributes: { "aethera.type": "minecraft" } },
+      timestamp: new Date(),
+    } as Parameters<typeof handleContainerEvent>[0]);
+    await handlerLooks;
+    await kept.removeOutdatedKeptContainers(localHost);
+    await handler.done;
+
+    expect((await serverService.getServer(serverId))!.status).toBe("running");
+    const online = vi
+      .mocked(sendServerEventToDiscordModule)
+      .mock.calls.filter(([id, type]) => id === serverId && type === "SERVER_STARTED");
+    expect(online).toHaveLength(1);
+  });
+
   it("says nothing when the pass finds the server stopped, as it was", async () => {
     const { sendServerEventToDiscordModule } = await import("@/lib/services/discord-module.service");
     await keptServer(1);
