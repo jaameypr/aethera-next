@@ -177,6 +177,34 @@ describe("the walk through an archive", () => {
     );
   });
 
+  it.each([
+    ["PAX", "x"],
+    ["GNU long name", "L"],
+  ])("refuses an empty %s header: after one, tar-stream reads its headers at other places than the cap", async (_what, type) => {
+    // After an empty long header tar-stream takes the padding of the next
+    // entry for a long header, and reads its next header 100 bytes later:
+    // there, a PAX header of 2 MiB; where the cap reads, a broken block.
+    const big = paxRecord(2 * 1024 * KiB);
+    const file = await archive([
+      header("LongHeader", 0, type),
+      entry("a.dat", "x".repeat(100)),
+      Buffer.alloc(100, 0x41),
+      header("PaxHeader", big.length, "x"),
+      pad(big),
+      entry("world/level.dat", "x"),
+    ]);
+    const names: string[] = [];
+
+    await expect(
+      walkArchive(file, (h, stream, next) => {
+        names.push(h.name);
+        stream.resume();
+        next();
+      }),
+    ).rejects.toThrow(/^The archive cannot be read: an empty long header$/);
+    expect(names).toEqual([]);
+  });
+
   it("reads one within it as tar-stream does, with the names and sizes it says", async () => {
     const small = paxRecord(4096);
     const file = await archive([header("PaxHeader", small.length, "x"), pad(small), entry("world/level.dat", "x")]);

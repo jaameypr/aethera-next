@@ -285,8 +285,10 @@ function longHeaderCap(max = TAR_LONG_HEADER_MAX_BYTES): Transform {
     if (LONG_HEADERS.has(decoded.type)) {
       if (!Number.isSafeInteger(decoded.size) || decoded.size < 0) return unreadable("a header of no readable size");
       if (decoded.size > max) return unreadable(`a header of more than ${max} bytes`);
+      // tar-stream reads past an empty one at another place than here (it
+      // takes the padding of the next entry for one), and no writer makes one.
+      if (decoded.size === 0) return unreadable("an empty long header");
       long = { type: decoded.type, left: decoded.size, size: decoded.size, parts: [] };
-      if (decoded.size === 0) endLong();
       return null;
     }
     let size = decoded.size;
