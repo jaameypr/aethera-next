@@ -19,7 +19,7 @@ import { createGunzip, createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import { createLocalHost } from "@/host/local";
-import { promisedOn } from "@/host/local/disk-room";
+import { promisedBy, promisedOn } from "@/host/local/disk-room";
 import type { BackupProgress, Host, ServerRef } from "@/host/types";
 
 // The local host's backups on throwaway data and backup directories: an
@@ -435,10 +435,13 @@ describe("an archive that is uploaded", () => {
       },
     });
     const before = await promisedOn(imports);
+    const ownersBefore = await promisedBy(OWNER);
 
     const staging = host.backups.stageStream(stream, { owner: OWNER, id, size: 1000 });
     // What it said, less what has arrived.
     await vi.waitFor(async () => expect((await promisedOn(imports)) - before).toBe(996));
+    // Among what its user has promised, beside the rests of their uploads.
+    expect((await promisedBy(OWNER)) - ownersBefore).toBe(996);
     // Another folder of the same disk counts it too; the download's own claim, in a file every process reads, does not.
     expect((await promisedOn(dataDir)) - before).toBe(996);
     const claims = path.join(dataDir, ".room-claims");

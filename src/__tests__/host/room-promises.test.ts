@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createPanelStore } from "@/host/local";
 import { uploadMaxBytes } from "@/host/limits";
 import { ROOM_CLAIMS_FOLDER } from "@/host/paths";
-import { claimRoom, diskKeyOf, promisedOn, sameDisk, type DiskKey } from "@/host/local/disk-room";
-import { claimedIn } from "@/host/local/room-claims";
+import { claimRoom, diskKeyOf, promisedBy, promisedOn, sameDisk, type DiskKey } from "@/host/local/disk-room";
+import { claimedIn, claimRoomFor, PROCESS_STARTED_AT, roomClaims } from "@/host/local/room-claims";
 import { openRests } from "@/host/local/upload-rests";
 
 // What is promised on a disk and not written yet, as every check of room
@@ -142,6 +142,68 @@ describe("the claims of restores, conversions and downloads", () => {
 
     expect([...(await claimedIn(dir)).keys()]).toEqual([path.resolve(dir, `claim-${uuid(3)}.json`)]);
     expect(await readdir(dir)).toEqual([`claim-${uuid(3)}.json`]);
+  });
+
+  it("count nothing of a claim of this pid made by an earlier process (pid 1 after a container's restart), and remove it", async () => {
+    // Made by the process that had this pid before: started earlier.
+    await claim(uuid(1), { processStartedAt: PROCESS_STARTED_AT - 60_000, startedAt: Date.now() - 30_000 });
+    // The same, written before a claim said when its process started.
+    await claim(uuid(2), { startedAt: PROCESS_STARTED_AT - 30_000 });
+    // This process's own.
+    await claim(uuid(3), { processStartedAt: PROCESS_STARTED_AT });
+
+    expect([...(await claimedIn(dir)).keys()]).toEqual([path.resolve(dir, `claim-${uuid(3)}.json`)]);
+    expect(await readdir(dir)).toEqual([`claim-${uuid(3)}.json`]);
+  });
+
+  it.runIf(process.platform === "linux")(
+    "count nothing of a claim whose pid is another process's now, one started after the claim was made",
+    async () => {
+      const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+      try {
+        await vi.waitFor(() => readFile(`/proc/${other.pid}/stat`, "utf-8"));
+        // A claim made a minute ago by a process of this pid that is gone since.
+        await claim(uuid(1), { pid: other.pid, startedAt: Date.now() - 60_000 });
+        // One made by the process that has it now.
+        await claim(uuid(2), { pid: other.pid, startedAt: Date.now() });
+
+        expect([...(await claimedIn(dir)).keys()]).toEqual([path.resolve(dir, `claim-${uuid(2)}.json`)]);
+        expect(await readdir(dir)).toEqual([`claim-${uuid(2)}.json`]);
+      } finally {
+        other.kill();
+      }
+    },
+  );
+
+  it("remove a claim left half-written once it is a minute old, and count none", async () => {
+    const disk = await diskKeyOf(dir);
+    const record = JSON.stringify({ bytes: 1000, disk, pid: process.pid, startedAt: Date.now() });
+    await writeFile(path.join(dir, `claim-${uuid(1)}.json.part`), record);
+    await writeFile(path.join(dir, `claim-${uuid(2)}.json.part`), record);
+    const old = new Date(Date.now() - 2 * 60_000);
+    await utimes(path.join(dir, `claim-${uuid(1)}.json.part`), old, old);
+
+    expect(await claimedIn(dir)).toEqual(new Map());
+    // One being written now stays.
+    expect(await readdir(dir)).toEqual([`claim-${uuid(2)}.json.part`]);
+  });
+
+  it("count among what a user has promised, where they are for one (a download)", async () => {
+    const owner = "65f00000000000000000c0c0";
+    const counted = claimRoom(roomClaims(() => dir));
+    try {
+      const before = await promisedBy(owner);
+      const takeBack = await claimRoomFor({ claims: dir, dir, bytes: 700, what: "for the test", owner, freeBytes: async () => 2 ** 40 });
+      expect((await promisedBy(owner)) - before).toBe(700);
+      expect(await promisedBy("65f00000000000000000d0d0")).toBe(0);
+      await takeBack();
+      expect(await promisedBy(owner)).toBe(before);
+    } finally {
+      counted();
+    }
+    await expect(claimRoomFor({ claims: dir, dir, bytes: 1, what: "for the test", owner: "../x" })).rejects.toMatchObject({
+      code: "INVALID_NAME",
+    });
   });
 
   it("are counted by every check of the panel's store, from its data directory", async () => {

@@ -329,7 +329,8 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       let received = 0;
       // What the download has still to bring is promised on its disk while it
       // runs (a claim, less what of its file is written): other uploads,
-      // downloads and jobs count it as taken, the backup worker's too.
+      // downloads and jobs count it as taken, the backup worker's too; and
+      // among what its user has promised, as their uploads' rests.
       let unclaim = async () => {};
       try {
         await mkdir(importDir(), { recursive: true });
@@ -339,6 +340,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
           dir: importDir(),
           bytes: size,
           what: "for this download",
+          owner,
           file,
         });
       } catch (err) {

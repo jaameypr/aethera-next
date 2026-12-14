@@ -136,7 +136,18 @@ interface Counted {
   disk: DiskKey | null;
 }
 
-/** Every promise of every source of this process, each once, with the disk it is on. */
+/**
+ * Every promise of every source of this process as read at one time, each
+ * once, with the disk it is on (promisesNow). One check that asks more than
+ * one question of them reads them once.
+ */
+export type PromisesNow = ReadonlyMap<string, Counted>;
+
+/** Reads every promise of every source of this process (see PromisesNow); fails as a source that cannot be read. */
+export function promisesNow(): Promise<PromisesNow> {
+  return allPromises();
+}
+
 async function allPromises(): Promise<Map<string, Counted>> {
   // One source per folder: copies of a module, and stores made again, name the same folder.
   const byFolder = new Map<string, RoomClaims>();
@@ -173,23 +184,23 @@ async function allPromises(): Promise<Map<string, Counted>> {
 
 /**
  * The bytes promised on the disk `dir` is on, by every source of this
- * process, but for the promise `except`.
+ * process, but for the promise `except`: of `promises`, or as they are now.
  */
-export async function promisedOn(dir: string, except?: string): Promise<number> {
+export async function promisedOn(dir: string, except?: string, promises?: PromisesNow): Promise<number> {
   const disk = await diskKeyOf(dir);
   if (disk === null) return 0;
   let sum = 0;
-  for (const [key, promised] of await allPromises()) {
+  for (const [key, promised] of promises ?? (await allPromises())) {
     if (key === except || !promised.disk || !sameDisk(promised.disk, disk)) continue;
     sum += promised.bytes;
   }
   return sum;
 }
 
-/** The bytes promised for `owner`, on any disk, but for the promise `except`. */
-export async function promisedBy(owner: string, except?: string): Promise<number> {
+/** The bytes promised for `owner`, on any disk, but for the promise `except`: of `promises`, or as they are now. */
+export async function promisedBy(owner: string, except?: string, promises?: PromisesNow): Promise<number> {
   let sum = 0;
-  for (const [key, promised] of await allPromises()) {
+  for (const [key, promised] of promises ?? (await allPromises())) {
     if (key !== except && promised.owner === owner) sum += promised.bytes;
   }
   return sum;
@@ -206,8 +217,9 @@ export async function assertOwnerPromise(
   rest: number,
   except?: string,
   cap: number = uploadMaxBytes(),
+  promises?: PromisesNow,
 ): Promise<void> {
-  const promised = await promisedBy(owner, except);
+  const promised = await promisedBy(owner, except, promises);
   if (promised + rest > cap) {
     console.warn(
       `[disk] The uploads of ${owner} under way promise ${Math.ceil(promised / MIB)} MiB; ` +
@@ -235,9 +247,10 @@ export async function assertRoomFor(
   what = "in the backup folder for this archive",
   freeBytes: (dir: string) => Promise<number> = diskFree,
   except?: string,
+  promises?: PromisesNow,
 ): Promise<void> {
   const free = await freeBytes(dir);
-  const promised = await promisedOn(dir, except);
+  const promised = await promisedOn(dir, except, promises);
   const needed = size + receiveMargin(size);
   if (needed > free - promised) {
     const text = `Not enough free space ${what}`;

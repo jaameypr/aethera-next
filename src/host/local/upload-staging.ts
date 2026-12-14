@@ -3,7 +3,7 @@ import { mkdir, open as openFile, readdir, readFile, rename, rm, stat, utimes, w
 import { HostError, TooManyUploadsError } from "../errors";
 import { PIECE_UPLOAD_FILE, PIECE_UPLOAD_FOLDER } from "../paths";
 import type { OpenUploadLimits, PieceUploadRecord, PieceUploads } from "../types";
-import { assertOwnerPromise, assertRoomFor, claimRoom, inRoomTurn } from "./disk-room";
+import { assertOwnerPromise, assertRoomFor, claimRoom, inRoomTurn, promisesNow } from "./disk-room";
 import { nodeStreamToWeb } from "./files";
 import { appendAt, sweepOld } from "./staging";
 import { isUploadRecord as isRecord, uploadRests } from "./upload-rests";
@@ -191,8 +191,10 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
    */
   async function assertDiskRoom(owner: string, uploadId: string, bytes: number): Promise<void> {
     const own = path.resolve(tmpFile(owner, uploadId));
-    await assertOwnerPromise(owner, bytes, own);
-    await assertRoomFor(dir(), bytes, FOR_AN_UPLOAD, options.freeBytes, own);
+    // Read once for both questions: every source of the process, each a folder.
+    const promises = await promisesNow();
+    await assertOwnerPromise(owner, bytes, own, undefined, promises);
+    await assertRoomFor(dir(), bytes, FOR_AN_UPLOAD, options.freeBytes, own, promises);
   }
 
   // Every check of room on this disk counts what these uploads promised.

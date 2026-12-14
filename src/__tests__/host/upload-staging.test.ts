@@ -10,7 +10,7 @@ import {
   TooManyUploadsError,
 } from "@/host/local/upload-staging";
 import { tooLarge, UploadOffsetError } from "@/host/local/staging";
-import { openRoomTurns } from "@/host/local/disk-room";
+import { claimRoom, openRoomTurns } from "@/host/local/disk-room";
 import { claimRoomFor } from "@/host/local/room-claims";
 import type { PieceUploadRecord, PieceUploads } from "@/host/types";
 
@@ -337,6 +337,24 @@ describe("piece uploads", () => {
       expect(await roomy.append(A, id(1), 0, bytes(1), rec, limits)).toBe(1);
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it("reads what is promised once for each first piece, for the user's share and the disk's room alike", async () => {
+    let reads = 0;
+    const counted = claimRoom({
+      dir: () => path.join(dir, "elsewhere"),
+      claims: () => {
+        reads++;
+        return new Map();
+      },
+    });
+    try {
+      const roomy = createPieceUploads(() => dir, { freeBytes: async () => 2 ** 40 });
+      expect(await roomy.append(A, id(1), 0, bytes(1), rec, limits)).toBe(1);
+      expect(reads).toBe(1);
+    } finally {
+      counted();
     }
   });
 
