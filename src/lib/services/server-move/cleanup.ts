@@ -7,7 +7,9 @@ import type { Host, ServerRef } from "@/host/types";
 import { placeLocation } from "@/lib/hosts";
 import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { syncServerStatus } from "@/lib/docker/status-sync";
-import { MoveError, moveFailure, unreachable, notThere, messageOf } from "./failures";
+import { ROUTER_PORT } from "@/host/rules/routing";
+import { playersDomainOf } from "@/lib/routing/routes-sync";
+import { MoveError, moveFailure, unreachable, notThere, messageOf, ROUTER_PORT_TAKEN } from "./failures";
 import { hostOf, reachable, targetFolder, archiveReferenced } from "./hosts";
 
 /** What a move leaves on its hosts: put back, set aside or removed, as far as it is the move's own. */
@@ -68,12 +70,27 @@ export async function putBackNowOrOwe(move: IServerMove): Promise<boolean> {
 }
 
 /**
+ * Whether the server, on its own port 25565 there, would start over the
+ * source's router: a source that reaches servers by name (a players' domain)
+ * gave its router that port once the server stopped for the move.
+ */
+async function routerHasItsPort(move: IServerMove): Promise<boolean> {
+  const server = await ServerModel.findById(move.serverId).select("port route").lean<Pick<IServer, "port" | "route">>();
+  if (!server || server.route?.name || server.port !== ROUTER_PORT) return false;
+  return !!(await playersDomainOf(move.from));
+}
+
+/**
  * Starts the server on its source again; says whether that is still owed.
  * What the server does there is looked at first: one that still runs (a
  * restart came during the chat warning) is left running, and a stop that a
- * restart cut is finished before the start.
+ * restart cut is finished before the start. One whose port the source's
+ * router has now is not started (ROUTER_PORT): its folder is put back, and the
+ * user gives it another port or a name.
  */
-export async function restartOnSource(move: IServerMove): Promise<{ owed: boolean; error?: string }> {
+export async function restartOnSource(
+  move: IServerMove,
+): Promise<{ owed: boolean; error?: string; code?: typeof ROUTER_PORT_TAKEN }> {
   if (!reachable(move.from)) return { owed: true };
   const serverId = move.serverId.toString();
   const id = move._id.toString();
@@ -86,6 +103,9 @@ export async function restartOnSource(move: IServerMove): Promise<{ owed: boolea
     if (now?.status === "running" || now?.status === "starting") {
       if (before?.status !== "stopping") return { owed: false };
       await stopForMove(serverId, id, actor);
+    }
+    if (await routerHasItsPort(move)) {
+      return { owed: false, error: `port ${ROUTER_PORT} is the router's there now`, code: ROUTER_PORT_TAKEN };
     }
     await startForMove(serverId, id, actor);
     return { owed: false };

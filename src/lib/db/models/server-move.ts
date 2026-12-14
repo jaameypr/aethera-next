@@ -147,12 +147,19 @@ export interface IServerMove extends Document {
    */
   previousProxySetUp?: ProxyKind;
   /**
+   * The other PROXY kinds the source's folder may have on (the server's
+   * `proxyStillOn` then): owed again with `previousProxySetUp`.
+   */
+  previousProxyStillOn?: ProxyKind[];
+  /**
    * What the server had on the target when going back began (its name there,
    * or none, and its game port): what giving the going back up puts back. The
    * target keeps that name for it meanwhile.
    */
   targetRoute?: { name: string };
   targetPort?: number;
+  /** The game port asked for going back, its own being taken on the source then (revertMove). */
+  backPort?: number;
   wasRunning: boolean;
   /** The move stopped the server (so a failure starts it again on the source). */
   stoppedByMove: boolean;
@@ -189,6 +196,11 @@ export interface IServerMove extends Document {
   errorParams?: Record<string, string | number>;
   /** After a failure the server could not be started again on its source. */
   notRestarted?: boolean;
+  /**
+   * Why it was not started again, where the page has words of its own:
+   * ROUTER_PORT (its own port 25565 is the source's router's now).
+   */
+  notRestartedCode?: string;
   /** Past the switch, the move waits for this host (its id) to be reachable again. */
   waitingFor?: string;
   /** What a confirmation that was given up left on a host, for an admin to remove by hand. */
@@ -237,8 +249,10 @@ const ServerMoveSchema = new Schema<IServerMove>(
     route: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     previousRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     previousProxySetUp: { type: String, enum: ["paper", "fabric", "neoforge"] },
+    previousProxyStillOn: { type: [{ type: String, enum: ["paper", "fabric", "neoforge"] }], default: undefined },
     targetRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     targetPort: { type: Number },
+    backPort: { type: Number },
     wasRunning: { type: Boolean, default: false },
     stoppedByMove: { type: Boolean, default: false },
     sourceFolder: { type: String },
@@ -269,6 +283,7 @@ const ServerMoveSchema = new Schema<IServerMove>(
     errorCode: { type: String },
     errorParams: { type: Schema.Types.Mixed },
     notRestarted: { type: Boolean },
+    notRestartedCode: { type: String },
     waitingFor: { type: String },
     givenUp: {
       type: new Schema(

@@ -1131,6 +1131,8 @@ export const en = {
       failedTitlePort: "Moving from {from} to {to}, on port {port}, failed",
       details: "Details: {detail}",
       notRestarted: "The server could not be started again on {host}.",
+      notRestartedRouterPort:
+        "The server was not started again on {host}: port 25565 is its router's there now, which reaches servers by name. Give the server another port, or switch it to a name, then start it.",
       leftAfterFailure:
         "The server is back on {from}. Its folder on {to} was set aside; it may hold newer data than the copy on {from}.",
       logLines: "Last log lines ({count})",
@@ -1161,6 +1163,11 @@ export const en = {
       revertAction: "Go back",
       revertStarted: "Going back to {host}",
       revertFailed: "Could not go back",
+      revertPortTaken: "The server's port is taken on {host} now. Keep the move by confirming it, or go back with another port.",
+      revertPortTakenByName:
+        "A port of the server is taken on {host} now. Keep the move by confirming it, or go back once that port is free there.",
+      revertPort: "Port on {host}",
+      revertPortHint: "The game port the server gets there instead of its own. 1 to 65535.",
       giveUp: "Give up",
       giveUpConfirmTitle: "Give up the confirmation?",
       giveUpConfirmDesc:
@@ -1168,6 +1175,8 @@ export const en = {
       giveUpRevertTitle: "Give up going back?",
       giveUpRevertDesc: "The panel stops going back to {host}. The move stays as it was before going back started.",
       givenUpToast: "The move was given up",
+      givingUpToast: "The move is given up as soon as the try that runs now has ended.",
+      givingUp: "An admin gave this up: it ends as soon as the try that runs now has ended.",
       giveUpFailed: "Could not give up the move",
       markAgain: "Set aside anyway",
       markAgainTitle: "Set the folder aside anyway?",

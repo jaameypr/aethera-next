@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
  * POST /api/servers/<id>/move/give-up — gives up a confirmation or a going
  * back of the server's move that keeps failing: it is no longer tried, and
  * what it left is listed for an admin to remove by hand. nodes.manage only
- * (checked by the service); nothing is removed.
+ * (checked by the service); nothing is removed. Answered at once: a give-up
+ * that waits for a try running now ends the move after it (`move.givingUp`).
  */
 export const POST = withAuth(async (_req: NextRequest, { session, params }) => {
   try {

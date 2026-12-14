@@ -337,11 +337,29 @@ describe("onSource: what the record gets back on the source", () => {
     expect(onSource(own, null)).toEqual({ set: { port: 25570, proxySetUp: "fabric" }, unset: { route: 1, routeKey: 1 } });
   });
 
-  it("leaves the PROXY switch of a record that still has one", () => {
+  it("keeps the PROXY switch of a record that still has one, and owes the source's beside it (#93)", () => {
     const m = move({ previousProxySetUp: "paper" } as Partial<IServerMove>);
     expect(onSource(m, { route: null, proxySetUp: "neoforge" } as IServer)).toEqual({
+      set: { port: 25570, proxyStillOn: ["paper"] },
+      unset: { route: 1, routeKey: 1 },
+    });
+    // Owed already: nothing to write.
+    expect(onSource(m, { route: null, proxySetUp: "neoforge", proxyStillOn: ["paper"] } as IServer)).toEqual({
       set: { port: 25570 },
       unset: { route: 1, routeKey: 1 },
+    });
+  });
+
+  it("owes again the kinds the source's folder still had on, with those the record owes (#93)", () => {
+    const m = move({ previousProxySetUp: "fabric", previousProxyStillOn: ["paper"] } as Partial<IServerMove>);
+    expect(onSource(m, null)).toEqual({
+      set: { port: 25570, proxySetUp: "fabric", proxyStillOn: ["paper"] },
+      unset: { route: 1, routeKey: 1 },
+    });
+    const only = move({ previousProxyStillOn: ["paper"] } as Partial<IServerMove>);
+    expect(onSource(only, { route: null, proxyStillOn: ["neoforge"] } as IServer).set).toEqual({
+      port: 25570,
+      proxyStillOn: ["neoforge", "paper"],
     });
   });
 });

@@ -1719,6 +1719,83 @@ describe("starting a server reached by name", () => {
     expect((await ServerModel.findById(serverId).lean())?.proxySetUp).toBeUndefined();
   });
 
+  /** The server's loader becomes Fabric, whose PROXY mod for its version the panel knows already. */
+  async function toFabric(serverId: string) {
+    await ServerModel.updateOne(
+      { _id: serverId },
+      {
+        $set: {
+          serverType: "fabric",
+          "route.modFor": "fabric@1.21.1",
+          "route.modVersion": "abcdefgh",
+          "route.modFile": "proxy-protocol.jar",
+        },
+        $inc: { configRevision: 1 },
+      },
+    );
+  }
+
+  it("keeps the kind set up before a loader change known when the deploy fails before turning it off (#93)", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    await serverService.stopServer(serverId, ACTOR_ID);
+    await toFabric(serverId);
+    const hosts = await import("@/lib/hosts");
+    vi.mocked(hosts.getLocalHost().containers.deploy).mockImplementationOnce(async (_ref, spec) => {
+      // The deploy failed before the host turned Paper's switch off.
+      specs.push(spec as Spec);
+      throw new Error("the project's network could not be made");
+    });
+    specs.length = 0;
+
+    await expect(serverService.startServer(serverId, ACTOR_ID)).rejects.toThrow("network could not be made");
+    expect(specs[0]).toMatchObject({ routing: { proxy: "fabric" }, proxyOff: "paper" });
+    const failed = (await ServerModel.findById(serverId).lean())!;
+    // Both may be on now: Fabric's (written before the deploy) and Paper's (never turned off).
+    expect(failed.proxySetUp).toBe("fabric");
+    expect(failed.proxyStillOn).toEqual(["paper"]);
+
+    // Back to Paper on a port of its own: Paper's switch is the one a forged header would pass, and goes first.
+    await ServerModel.updateOne(
+      { _id: serverId },
+      { $set: { serverType: "paper", port: 25570 }, $unset: { route: 1, routeKey: 1 }, $inc: { configRevision: 1 } },
+    );
+    specs.length = 0;
+    await serverService.startServer(serverId, ACTOR_ID);
+    expect(specs).toHaveLength(1);
+    expect(specs[0].routing).toBeUndefined();
+    expect(specs[0].proxyOff).toBe("paper");
+    const after = (await ServerModel.findById(serverId).lean())!;
+    expect(after.proxySetUp).toBeUndefined();
+    expect(after.proxyStillOn).toEqual(["fabric"]);
+
+    // Fabric's with the next deploy; then none is left.
+    await serverService.stopServer(serverId, ACTOR_ID);
+    specs.length = 0;
+    await serverService.startServer(serverId, ACTOR_ID);
+    expect(specs[0].proxyOff).toBe("fabric");
+    const clean = (await ServerModel.findById(serverId).lean())!;
+    expect(clean.proxySetUp).toBeUndefined();
+    expect(clean.proxyStillOn).toBeUndefined();
+  });
+
+  it("turns off a kind still owed before it starts a kept container: it deploys anew (#93)", async () => {
+    const serverId = await routedPaper();
+    await serverService.startServer(serverId, ACTOR_ID);
+    // Stopped with its container kept; Fabric's switch is still owed from a deploy that failed once.
+    await ServerModel.updateOne({ _id: serverId }, { $set: { status: "stopped", proxyStillOn: ["fabric"] } });
+    containers.get("routed-1")!.running = false;
+    specs.length = 0;
+
+    await serverService.startServer(serverId, ACTOR_ID);
+
+    expect(specs).toHaveLength(1);
+    expect(specs[0]).toMatchObject({ routing: { proxy: "paper" }, proxyOff: "fabric" });
+    const after = (await ServerModel.findById(serverId).lean())!;
+    expect(after.proxySetUp).toBe("paper");
+    expect(after.proxyStillOn).toBeUndefined();
+  });
+
   it("refuses to start it on a host whose runner is too old to route", async () => {
     const serverId = await routedPaper();
     const sync = await import("@/lib/routing/routes-sync");

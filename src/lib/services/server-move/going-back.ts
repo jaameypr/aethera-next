@@ -15,6 +15,7 @@ import { logAction } from "@/lib/services/project.service";
 import { startForMove, stopForMove } from "@/lib/services/server.service";
 import type { MoveView } from "@/lib/moves/types";
 import { speaksRouting } from "@/lib/routing/routes-sync";
+import { proxyKindsOn } from "@/lib/routing/proxy";
 import { assertHostRoutes, assertRouteQuota, assertRouteRoom } from "@/lib/routing/server-routing.service";
 import { HOLDS_MARK, moves } from "./state";
 import {
@@ -43,7 +44,7 @@ import {
   syncLater,
   switchBackups,
 } from "./hosts";
-import { onSource, portsAfter, syncHosts } from "./routing";
+import { assertGamePort, onSource, portsAfter, syncHosts } from "./routing";
 import { save, clearMark, audit, mayDecide, latestMove, waitsForMark, markableAsRead, markedOn } from "./record";
 import { drive } from "./drive";
 import {
@@ -95,7 +96,7 @@ export async function finishReturn(move: IServerMove): Promise<void> {
   // The record back: the server, with its route or port there and the ports
   // it publishes there reserved, then each archive. The source kept its name
   // for it meanwhile (server-routing).
-  const current = await ServerModel.findById(move.serverId).select("route proxySetUp port rconPort").lean<IServer>();
+  const current = await ServerModel.findById(move.serverId).select("route proxySetUp proxyStillOn port rconPort").lean<IServer>();
   const back = onSource(move, current);
   await serverToHost(
     markedOn(move, move.to),
@@ -139,6 +140,7 @@ export async function finishReturn(move: IServerMove): Promise<void> {
 
   let error = move.error ?? "The move failed";
   let notRestarted = false;
+  let notRestartedCode: string | undefined;
   // Never two of it running: it starts on the source only once it is gone from the target.
   if (move.stoppedByMove) {
     if (pending.has("removeTargetContainer")) {
@@ -148,6 +150,7 @@ export async function finishReturn(move: IServerMove): Promise<void> {
       if (restarted.owed) pending.add("restartOnSource");
       if (restarted.error) {
         notRestarted = true;
+        notRestartedCode = restarted.code;
         error += ` (it could not be started again: ${restarted.error})`;
       }
     }
@@ -163,6 +166,7 @@ export async function finishReturn(move: IServerMove): Promise<void> {
     state: "failed",
     error,
     notRestarted,
+    ...(notRestartedCode ? { notRestartedCode } : {}),
     asideOnTarget,
     ...(leftBytes !== undefined ? { leftBytes } : {}),
     pending: [...pending],
@@ -183,13 +187,16 @@ export async function finishReturn(move: IServerMove): Promise<void> {
  * "Back to the state before the move" (design 6.7, until confirmed): the
  * server goes back to its source folder; what it has on the target is set
  * aside there and waits for a confirmation. Who may: as for a confirmation
- * (mayDecide).
+ * (mayDecide). `port`: another game port on the source than the one it had,
+ * when that one is taken there now (not for one that goes back by name).
  */
 export async function revertMove(serverId: string, userId: string, body: unknown): Promise<MoveView> {
   await connectDB();
   if (!body || typeof body !== "object" || (body as { understood?: unknown }).understood !== true) {
     throw badRequest("Going back loses everything since the move: say that you understood");
   }
+  const asked = (body as { port?: unknown }).port;
+  assertGamePort(asked);
   const move = await latestMove(serverId);
   if (!move || move.state !== "moved") throw new HttpError(409, "There is no move to go back from", MOVE_PENDING);
   if (!(await mayDecide(move, userId))) throw new HttpError(403, "Forbidden");
@@ -209,10 +216,12 @@ export async function revertMove(serverId: string, userId: string, body: unknown
   // moves kept its port has nothing to say for one switched to a name since.
   const name = move.previousRoute?.name;
   if (!name && move.previousPort === undefined && server.route) throw routedServerMove();
-  const back = name ? undefined : (move.previousPort ?? server.port);
+  if (name && asked !== undefined) throw badRequest("A server that goes back by name gets no port of its own");
+  const back = name ? undefined : (asked ?? move.previousPort ?? server.port);
   // A PROXY switch set on the target, or still on in the source's folder (which
   // a deploy on the target did not touch), is turned off by its first deploy on the source.
-  if ((server.proxySetUp ?? move.previousProxySetUp) && !(await speaksRouting(move.from))) throw routingNeedsUpdate();
+  const owed = [...proxyKindsOn(server), ...(move.previousProxySetUp ? [move.previousProxySetUp] : []), ...(move.previousProxyStillOn ?? [])];
+  if (owed.length && !(await speaksRouting(move.from))) throw routingNeedsUpdate();
   const now = server.route?.name;
   await withServerNamesLock(move.from, async () => {
     // What it had there may have been given to another server since the move,
@@ -241,8 +250,15 @@ export async function revertMove(serverId: string, userId: string, body: unknown
           revertedBy: userId,
           targetPort: server.port,
           ...(now ? { targetRoute: { name: now } } : {}),
+          ...(asked !== undefined ? { backPort: asked } : {}),
         },
-        $unset: { error: 1, errorCode: 1, errorParams: 1, ...(now ? {} : { targetRoute: 1 }) },
+        $unset: {
+          error: 1,
+          errorCode: 1,
+          errorParams: 1,
+          ...(now ? {} : { targetRoute: 1 }),
+          ...(asked !== undefined ? {} : { backPort: 1 }),
+        },
       },
     );
     if (claimed.modifiedCount === 0) throw new HttpError(409, "The move changed meanwhile; try again", MOVE_PENDING);
@@ -250,7 +266,7 @@ export async function revertMove(serverId: string, userId: string, body: unknown
     const unclaim = () =>
       ServerMoveModel.updateOne(
         { _id: move._id, state: "reverting", step: "revertStopping" },
-        { $set: { state: "moved", step: "done" }, $unset: { revertedBy: 1, targetRoute: 1, targetPort: 1 } },
+        { $set: { state: "moved", step: "done" }, $unset: { revertedBy: 1, targetRoute: 1, targetPort: 1, backPort: 1 } },
       );
     let marked;
     try {
@@ -294,7 +310,7 @@ export async function revertStep(move: IServerMove): Promise<void> {
     }
     case "revertSwitching": {
       // What the move says it had on the source; the target's route stays there.
-      const current = await ServerModel.findById(move.serverId).select("route proxySetUp port rconPort").lean<IServer>();
+      const current = await ServerModel.findById(move.serverId).select("route proxySetUp proxyStillOn port rconPort").lean<IServer>();
       const back = onSource(move, current);
       await serverToHost(
         markedOn(move, move.to),

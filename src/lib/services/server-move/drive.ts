@@ -174,6 +174,7 @@ export async function failBeforeSwitch(move: IServerMove, err: unknown): Promise
   await save(move, failureFields(failure));
   let error = failure.error;
   let notRestarted = false;
+  let notRestartedCode: string | undefined;
   if (reachable(move.to)) {
     await hostOf(move.to)
       .transfer.discardReceived(move._id.toString())
@@ -188,13 +189,22 @@ export async function failBeforeSwitch(move: IServerMove, err: unknown): Promise
     if (restarted.owed) pending.add("restartOnSource");
     if (restarted.error) {
       notRestarted = true;
+      notRestartedCode = restarted.code;
       error += ` (it could not be started again: ${restarted.error})`;
     }
   }
   await settleKeys(move.serverId, move._id);
   await save(
     move,
-    { state: "failed", ...failureFields(failure), error, notRestarted, pending: [...pending], finishedAt: new Date() },
+    {
+      state: "failed",
+      ...failureFields(failure),
+      error,
+      notRestarted,
+      ...(notRestartedCode ? { notRestartedCode } : {}),
+      pending: [...pending],
+      finishedAt: new Date(),
+    },
     { $unset: { waitingFor: 1 } },
   );
   if (!HOLDS_MARK.some((p) => pending.has(p))) await clearMark(move);

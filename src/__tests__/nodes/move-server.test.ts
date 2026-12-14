@@ -652,6 +652,35 @@ describe("moving a running server", () => {
     expect(await treeOf(leftDir(a, move._id.toString()))).toEqual(before);
   }, 60_000);
 
+  it("is not started again over the port 25565 its source's router has now, and says to give it another port or a name (#93)", async () => {
+    const servers = await import("@/lib/services/server.service");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    b.comesUp = false;
+    // It had 25565 on node-a when node-a got its players' domain: the router waited for the port.
+    const { id, dir } = await serverOn(a);
+    await ServerModel.updateOne({ _id: id }, { $set: { port: 25565 }, $unset: { portKeys: 1 } });
+    await servers.startServer(id, OWNER);
+    await withDomain(a, "a.example.com");
+    const before = await treeOf(dir);
+
+    // It left node-a, whose router took 25565 then; the move fails past the switch.
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move).toMatchObject({ state: "failed", errorCode: "MOVE_NOT_READY", notRestarted: true, notRestartedCode: "ROUTER_PORT" });
+    expect(move.error).toMatch(/router/);
+    expect(move.pending).toEqual([]);
+
+    // Back on node-a with its folder as it was, not started over the router's port.
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(server).toMatchObject({ host: a.nodeId, port: 25565, status: "stopped" });
+    expect(server.move).toBeFalsy();
+    expect([...a.fake.containers.values()].filter((c) => c.running)).toEqual([]);
+    expect([...b.fake.containers.values()]).toEqual([]);
+    expect(await treeOf(dir)).toEqual(before);
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ notRestarted: true, notRestartedCode: "ROUTER_PORT" });
+  }, 60_000);
+
   it("that does not start on the target runs on the source again, with the last lines of the failed start", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
@@ -1064,6 +1093,36 @@ describe("after a move", () => {
     expect((await finished(id)).state).toBe("reverted");
     const back = (await ServerModel.findById(id).lean())!;
     expect(back).toMatchObject({ host: a.nodeId, port: server.port });
+  }, 60_000);
+
+  it("goes back with another port when its own is taken on the source now (#93)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a, { running: true });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    a.fake.listen(server.port);
+    await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({ code: "PORT_IN_USE" });
+    await expect(moves.revertMove(id, OWNER, { understood: true, port: 70000 })).rejects.toMatchObject({ statusCode: 400 });
+
+    await moves.revertMove(id, OWNER, { understood: true, port: 27989 });
+    expect((await finished(id)).state).toBe("reverted");
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back).toMatchObject({ host: a.nodeId, port: 27989, status: "running" });
+    expect(a.fake.containers.get(back.containerId!)?.ports).toContain(27989);
+    expect(back.portKeys).toEqual([`${a.nodeId}:27989/tcp`]);
+  }, 60_000);
+
+  it("takes no port of its own for going back by name", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    const { id } = await serverByName(a, "lobby");
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27988 });
+    expect((await finished(id)).state).toBe("moved");
+    await expect(moves.revertMove(id, OWNER, { understood: true, port: 27987 })).rejects.toMatchObject({ statusCode: 400 });
+    expect((await moveOf(id))?.state).toBe("moved");
+    expect((await moves.moveView(id, OWNER))?.backByName).toBe(true);
   }, 60_000);
 
   it("that fails to start on another port gets its own port back on the source", async () => {
@@ -3351,18 +3410,96 @@ describe("a server reached by name", () => {
     const at = (slow = gate());
     restore.state.failing = false;
     await at.reached;
-    const givingUp = moves.giveUpMove(id, await nodesAdmin());
-    // Taken by the give-up (or, had it not waited, ended by it already).
-    await until(async () => {
-      const now = await moveOf(id);
-      return now?.driver?.startsWith("given-up-") || now?.state !== "reverting";
-    });
-    at.open();
-    expect(await givingUp).toMatchObject({ state: "moved" });
+    const admin = await nodesAdmin();
+    try {
+      // Answered at once (#93): it ends once the try has ended, and the page says so meanwhile.
+      const answer = await Promise.race([
+        moves.giveUpMove(id, admin),
+        new Promise((resolve) => setTimeout(() => resolve("still waiting for the try"), 5_000)),
+      ]);
+      expect(answer).toMatchObject({ state: "reverting", givingUp: true, canGiveUp: false });
+      expect((await moveOf(id))?.driver).toMatch(/^given-up-/);
+      // Asked again meanwhile: the same give-up goes on.
+      expect(await moves.giveUpMove(id, admin)).toMatchObject({ state: "reverting", givingUp: true });
+    } finally {
+      at.open();
+    }
+    await until(async () => (await moveOf(id))?.state === "moved");
     await moves.movesDriven(given.moveId);
+    await until(async () => (await moves.moveView(id, admin))?.givingUp === false);
     await endedOnTarget(given);
     // The source's folder is set aside, not left in place for no server.
     expect(await exists(path.join(serversDir(a), `proj-${server.identifier}`))).toBe(false);
+  }, 60_000);
+
+  it("decides on what the try it waited for left: a folder that try set aside on the target is left there, no hint of one gone (#93)", async () => {
+    const aside = flaky("setAside");
+    aside.state.failing = false;
+    let slow: ReturnType<typeof gate> | null = null;
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", (host) => {
+      const flakyHost = aside.tamper(host);
+      return {
+        ...flakyHost,
+        transfer: {
+          ...flakyHost.transfer,
+          setAside: async (...args: Parameters<Host["transfer"]["setAside"]>) => {
+            await slow?.pass();
+            return flakyHost.transfer.setAside(...args);
+          },
+        },
+      };
+    });
+    const { id, server } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move.state).toBe("moved");
+    const moveId = move._id.toString();
+    // Going back is back on node-a, and stops at setting node-b's folder aside.
+    aside.state.failing = true;
+    await moves.revertMove(id, OWNER, { understood: true });
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && !!now.error;
+    });
+    expect((await moveOf(id))!.step).toBe("revertSettingAside");
+
+    // The settling's next try sets it aside, slowly; an admin gives up meanwhile.
+    const at = (slow = gate());
+    aside.state.failing = false;
+    await at.reached;
+    const givingUp = moves.giveUpMove(id, await nodesAdmin());
+    await until(async () => !!(await moveOf(id))?.driver?.startsWith("given-up-"));
+    at.open();
+    await givingUp;
+    await until(async () => (await moveOf(id))?.state === "reverted");
+    await moves.movesDriven(moveId);
+
+    // The try set node-b's folder aside: that is what is left there, counted, with no folder to remove by hand.
+    expect(await exists(leftDir(b, moveId))).toBe(true);
+    expect(await exists(path.join(serversDir(b), `proj-${server.identifier}`))).toBe(false);
+    const ended = (await moveOf(id))!;
+    expect(ended).toMatchObject({ state: "reverted", asideOnTarget: true, errorCode: "MOVE_GIVEN_UP" });
+    expect(ended.givenUp).toBeFalsy();
+    expect(ended.leftBytes).toBeGreaterThan(0);
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ givenUp: null, left: { host: { id: b.nodeId } } });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId });
+  }, 60_000);
+
+  it("holds the source's name for its project when a give-up puts it back on the target, also once the move's own hold ended (#116)", async () => {
+    const given = await stuckGoingBack();
+    const { a, id } = given;
+    // The move's own hold of node-a's name has ended: the give-up's is the only one.
+    const { RouteHoldModel } = await import("@/lib/db/models/route-hold");
+    await RouteHoldModel.updateMany({}, { $set: { until: new Date(Date.now() - 60_000) } });
+
+    await moves.giveUpMove(id, await nodesAdmin());
+    await endedOnTarget(given);
+    await expect(serverRouting.assertRouteNameFree(a.nodeId, "lobby", undefined, "other")).rejects.toMatchObject({
+      statusCode: 409,
+      code: "ROUTE_NAME_HELD",
+    });
+    expect(await serverRouting.isRouteNameFree(a.nodeId, "lobby", undefined, "proj")).toBe(true);
   }, 60_000);
 
   it("leaves a give-up a panel restart cut as it stood, to be given up again (I3)", async () => {
@@ -3664,6 +3801,44 @@ describe("a server reached by name", () => {
     const server = (await ServerModel.findById(id).lean())!;
     expect(b.fake.containers.get(server.containerId!)?.spec.proxyOff).toBe("paper");
     expect(server.proxySetUp).toBeUndefined();
+  }, 60_000);
+
+  it("refuses moving a server with a PROXY kind still owed to a node whose runner speaks protocol 2 (#93)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    // A deploy after a loader change failed once: Paper's switch may still be on in node-a's folder.
+    const { id } = await serverOn(a, { running: true });
+    await ServerModel.updateOne({ _id: id }, { $set: { proxyStillOn: ["paper"] } });
+
+    const facts = runnerSupport.runnerFactsOf(b.nodeId)!;
+    b.away = true;
+    try {
+      runnerSupport.noteRunner(b.nodeId, { ...facts, protocol: 2 });
+      await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({
+        statusCode: 409,
+        code: "ROUTING_NEEDS_UPDATE",
+      });
+    } finally {
+      runnerSupport.noteRunner(b.nodeId, facts);
+      b.away = false;
+    }
+    expect(await moveOf(id)).toBeNull();
+
+    // A runner that can: its first deploy on the target turns the switch off there, and it is known no more.
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const done = await finished(id);
+    expect(done.state).toBe("moved");
+    expect(done.previousProxyStillOn).toEqual(["paper"]);
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(b.fake.containers.get(server.containerId!)?.spec.proxyOff).toBe("paper");
+    expect(server.proxyStillOn).toBeUndefined();
+
+    // Going back owes it again: node-a's folder was not touched.
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(a.fake.containers.get(back.containerId!)?.spec.proxyOff).toBe("paper");
+    expect(back.proxyStillOn).toBeUndefined();
   }, 60_000);
 
   it("owes the source's PROXY switch again after going back, for a later start on its own port (I1)", async () => {

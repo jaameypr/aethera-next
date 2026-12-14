@@ -1139,6 +1139,8 @@ export const de = {
       failedTitlePort: "Umzug von {from} nach {to}, auf Port {port}, fehlgeschlagen",
       details: "Details: {detail}",
       notRestarted: "Der Server ließ sich auf {host} nicht wieder starten.",
+      notRestartedRouterPort:
+        "Der Server wurde auf {host} nicht wieder gestartet: Port 25565 gehört dort jetzt dem Router, der Server über ihren Namen erreichbar macht. Gib dem Server einen anderen Port oder stell ihn auf einen Namen um und starte ihn dann.",
       leftAfterFailure:
         "Der Server ist wieder auf {from}. Sein Ordner auf {to} wurde beiseitegelegt; er kann neuere Daten enthalten als die Kopie auf {from}.",
       logLines: "Letzte Logzeilen ({count})",
@@ -1169,6 +1171,12 @@ export const de = {
       revertAction: "Zurückgehen",
       revertStarted: "Zurück nach {host}",
       revertFailed: "Zurückgehen ist fehlgeschlagen",
+      revertPortTaken:
+        "Der Port des Servers ist auf {host} inzwischen belegt. Behalte den Umzug, indem du ihn bestätigst, oder geh mit einem anderen Port zurück.",
+      revertPortTakenByName:
+        "Ein Port des Servers ist auf {host} inzwischen belegt. Behalte den Umzug, indem du ihn bestätigst, oder geh zurück, sobald der Port dort frei ist.",
+      revertPort: "Port auf {host}",
+      revertPortHint: "Der Spiel-Port, den der Server dort statt seines eigenen bekommt. 1 bis 65535.",
       giveUp: "Aufgeben",
       giveUpConfirmTitle: "Die Bestätigung aufgeben?",
       giveUpConfirmDesc:
@@ -1176,6 +1184,8 @@ export const de = {
       giveUpRevertTitle: "Das Zurückgehen aufgeben?",
       giveUpRevertDesc: "Das Panel geht nicht weiter nach {host} zurück. Der Umzug bleibt so, wie er vor dem Zurückgehen war.",
       givenUpToast: "Der Umzug wurde aufgegeben",
+      givingUpToast: "Der Umzug wird aufgegeben, sobald der laufende Versuch beendet ist.",
+      givingUp: "Ein Admin hat das aufgegeben: Es endet, sobald der laufende Versuch beendet ist.",
       giveUpFailed: "Der Umzug konnte nicht aufgegeben werden",
       markAgain: "Trotzdem beiseitelegen",
       markAgainTitle: "Den Ordner trotzdem beiseitelegen?",

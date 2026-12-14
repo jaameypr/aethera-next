@@ -271,6 +271,14 @@ export interface IServer extends Document {
    * state from `route.proxy` of a running server.
    */
   proxySetUp?: ProxyKind;
+  /**
+   * The other kinds the host may still have on in the server's folder: one
+   * the server left (a loader change, a move back to a folder that had it)
+   * whose turning off no deploy confirmed yet. A deploy turns one off at a
+   * time (`proxyOff`); a kind leaves the list once a deploy that sent it
+   * succeeded (proxyOffOf).
+   */
+  proxyStillOn?: ProxyKind[];
   access: IServerAccess[];
   createdAt: Date;
   updatedAt: Date;
@@ -439,6 +447,7 @@ const ServerSchema = new Schema<IServer>(
     routeKey: { type: String },
     portKeys: { type: [String], default: undefined },
     proxySetUp: { type: String, enum: ["paper", "fabric", "neoforge"] },
+    proxyStillOn: { type: [{ type: String, enum: ["paper", "fabric", "neoforge"] }], default: undefined },
     access: [ServerAccessSchema],
   },
   { timestamps: true },

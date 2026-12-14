@@ -73,6 +73,12 @@ export interface MoveView {
   errorParams: Record<string, string | number> | null;
   /** After a failure: the server could not be started again on its source. */
   notRestarted: boolean;
+  /** Why, where the page has words of its own: ROUTER_PORT (port 25565 is the source's router's now). */
+  notRestartedCode: string | null;
+  /** Going back puts it on the source by its name there: no port of its own is asked for it. */
+  backByName: boolean;
+  /** An admin gave it up: it ends as soon as the try that runs now has ended. */
+  givingUp: boolean;
   /** Past the switch, the move waits for this host to be reachable again, and goes on then. */
   waitingFor: MoveHostView | null;
   /** The last log lines of a start that failed on the target. */

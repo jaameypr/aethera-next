@@ -24,6 +24,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
 import { formatBytes } from "@/lib/formatters";
 import type { MoveView } from "@/lib/moves/types";
@@ -62,6 +64,8 @@ export function MoveStatus() {
   const [open, setOpen] = useState<Action | null>(null);
   const [understood, setUnderstood] = useState(false);
   const [busy, setBusy] = useState<Action | null>(null);
+  // Another port for going back, asked once going back was refused as its own is taken there.
+  const [backPort, setBackPort] = useState<string | null>(null);
 
   const move = ctx?.move ?? null;
   if (!ctx || !move) return null;
@@ -78,7 +82,12 @@ export function MoveStatus() {
   const close = () => {
     setOpen(null);
     setUnderstood(false);
+    setBackPort(null);
   };
+  const backPortNumber = Number(backPort);
+  const backPortValid =
+    backPort === null ||
+    (backPort.trim() !== "" && Number.isInteger(backPortNumber) && backPortNumber >= 1 && backPortNumber <= 65535);
 
   const act = async (action: Action) => {
     const { path, failed } = ACTIONS[action];
@@ -90,14 +99,26 @@ export function MoveStatus() {
           ? {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ understood: true }),
+              body: JSON.stringify({ understood: true, ...(backPort !== null ? { port: backPortNumber } : {}) }),
             }
           : { method: "POST" },
       );
       if (!res.ok) {
-        toastError(await readError(res), t, failed);
+        const error = await readError(res);
+        if (action === "revert" && error.code === "PORT_IN_USE") {
+          // The ways on: keep the move, or go back with another port (not by name: its port there is not the game's).
+          toast.error(
+            t(move.backByName ? "servers.move.revertPortTakenByName" : "servers.move.revertPortTaken", { host: from }),
+            error.error ? { description: error.error } : undefined,
+          );
+          if (!move.backByName && backPort === null) setBackPort("");
+          return;
+        }
+        toastError(error, t, failed);
         return;
       }
+      // A give-up that waits for the try that runs now is answered at once.
+      const answer = (await res.json().catch(() => null)) as { move?: { givingUp?: boolean } } | null;
       toast.success(
         action === "confirm"
           ? t("servers.move.confirmedToast", { host: leftHost ?? from })
@@ -105,7 +126,9 @@ export function MoveStatus() {
             ? t("servers.move.revertStarted", { host: from })
             : action === "markAgain"
               ? t("servers.move.markedAgainToast", { host: to })
-              : t("servers.move.givenUpToast"),
+              : answer?.move?.givingUp
+                ? t("servers.move.givingUpToast")
+                : t("servers.move.givenUpToast"),
       );
       close();
       ctx.refreshPage();
@@ -195,6 +218,7 @@ export function MoveStatus() {
             </p>
           )}
           <ReasonLines reason={reason} />
+          {move.givingUp && <p className="text-foreground/90">{t("servers.move.givingUp")}</p>}
           {(move.canMarkAgain || move.canGiveUp) && (
             <div className="flex flex-wrap gap-2">
               {move.canMarkAgain && (
@@ -220,7 +244,12 @@ export function MoveStatus() {
           <p className="font-medium text-destructive">{title("failedTitle")}</p>
           <ReasonLines reason={reason} />
           {move.notRestarted && (
-            <p className="text-foreground/90">{t("servers.move.notRestarted", { host: from })}</p>
+            <p className="text-foreground/90">
+              {t(
+                move.notRestartedCode === "ROUTER_PORT" ? "servers.move.notRestartedRouterPort" : "servers.move.notRestarted",
+                { host: from },
+              )}
+            </p>
           )}
           {move.logLines.length > 0 && (
             <details className="group">
@@ -295,6 +324,26 @@ export function MoveStatus() {
             />
             {t("servers.move.understood")}
           </label>
+          {backPort !== null && (
+            <div className="space-y-1">
+              <Label htmlFor="move-back-port">{t("servers.move.revertPort", { host: from })}</Label>
+              <Input
+                id="move-back-port"
+                type="number"
+                min={1}
+                max={65535}
+                step={1}
+                value={backPort}
+                onChange={(e) => setBackPort(e.target.value)}
+                className="w-32"
+                aria-invalid={!backPortValid}
+                aria-describedby="move-back-port-hint"
+              />
+              <p id="move-back-port-hint" className={cn("text-xs", backPortValid ? "text-muted-foreground" : "text-destructive")}>
+                {t("servers.move.revertPortHint")}
+              </p>
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={close} disabled={busy !== null}>
               {t("servers.move.cancel")}
@@ -302,7 +351,7 @@ export function MoveStatus() {
             <Button
               variant="destructive"
               onClick={() => void act("revert")}
-              disabled={!understood || busy !== null}
+              disabled={!understood || busy !== null || !backPortValid}
             >
               {busy === "revert" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Undo2 className="mr-1 h-4 w-4" />}
               {t("servers.move.revertAction")}

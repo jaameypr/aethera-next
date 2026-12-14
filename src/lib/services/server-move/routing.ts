@@ -83,13 +83,23 @@ export function onTarget(move: IServerMove, current: Pick<IServer, "route"> | nu
  * after a failure): what the move says it had there. Its route there
  * (`previousRoute`) under the source's routeKey, or its port then and no
  * route: a name it took on the target since never goes with it. The PROXY
- * switch the source's folder may have on (`previousProxySetUp`) is owed again,
- * though a deploy on the target turned off the target's and cleared the
- * record's: the next deploy there without it turns it off (a redundant turning
- * off is harmless).
+ * switches the source's folder may have on (`previousProxySetUp`,
+ * `previousProxyStillOn`) are owed again, though a deploy on the target turned
+ * off the target's and cleared the record's: the next deploys there turn them
+ * off (a redundant turning off is harmless). The record's own stay owed too.
  */
-export function onSource(move: IServerMove, current: Pick<IServer, "route" | "proxySetUp"> | null): RecordChange {
-  const proxy = move.previousProxySetUp && !current?.proxySetUp ? { proxySetUp: move.previousProxySetUp } : {};
+export function onSource(
+  move: IServerMove,
+  current: Pick<IServer, "route" | "proxySetUp" | "proxyStillOn"> | null,
+): RecordChange {
+  const setUp = current?.proxySetUp ?? move.previousProxySetUp;
+  const had = current?.proxyStillOn ?? [];
+  const owed = [...(move.previousProxySetUp ? [move.previousProxySetUp] : []), ...(move.previousProxyStillOn ?? [])];
+  const stillOn = [...new Set([...had, ...owed])].filter((kind) => kind !== setUp);
+  const proxy = {
+    ...(move.previousProxySetUp && !current?.proxySetUp ? { proxySetUp: move.previousProxySetUp } : {}),
+    ...(stillOn.some((kind) => !had.includes(kind)) ? { proxyStillOn: stillOn } : {}),
+  };
   if (move.previousRoute) {
     const name = move.previousRoute.name;
     return {
@@ -102,7 +112,9 @@ export function onSource(move: IServerMove, current: Pick<IServer, "route" | "pr
       unset: {},
     };
   }
-  return { set: { ...(move.previousPort ? { port: move.previousPort } : {}), ...proxy }, unset: { route: 1, routeKey: 1 } };
+  // The port asked for going back, when its own was taken there (revertMove).
+  const port = move.backPort ?? move.previousPort;
+  return { set: { ...(port ? { port } : {}), ...proxy }, unset: { route: 1, routeKey: 1 } };
 }
 
 /**

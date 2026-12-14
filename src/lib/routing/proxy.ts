@@ -3,7 +3,7 @@ import "server-only";
 import { isDeepStrictEqual } from "node:util";
 import semver from "semver";
 import { connectDB } from "@/lib/db/connection";
-import { ServerModel, type IServer, type IServerRoute } from "@/lib/db/models/server";
+import { ServerModel, type IServer, type IServerRoute, type ProxyKind } from "@/lib/db/models/server";
 import { resolveEffectiveVersion } from "@/lib/services/minecraft-version.service";
 import { isAtLeast } from "@/lib/utils/semver";
 
@@ -170,15 +170,66 @@ export async function prepareRoute(server: IServer): Promise<IServer> {
   return server;
 }
 
-/** The projects of MODRINTH_PROJECTS (comma or line separated) but the PROXY mod, by its id or slug. */
+/** What may stand before a project in MODRINTH_PROJECTS: the loader or kind it is for. */
+const PROJECT_PREFIX = /^(?:datapack|fabric|forge|neoforge|paper):/i;
+
+/**
+ * The projects of MODRINTH_PROJECTS (comma or line separated) but the PROXY
+ * mod, by its id or slug, also behind a loader or datapack prefix
+ * (`fabric:proxy-protocol-support`): the image would install it twice.
+ */
 function withoutMod(projects: string | undefined, mod: { id: string; slug: string }): string[] {
   return (projects ?? "")
     .split(/[,\n]/)
     .map((entry) => entry.trim())
     .filter((entry) => {
-      const project = entry.split(":")[0].trim().toLowerCase();
+      const project = entry.replace(PROJECT_PREFIX, "").split(":")[0].trim().toLowerCase();
       return entry !== "" && project !== mod.id.toLowerCase() && project !== mod.slug;
     });
+}
+
+/** The PROXY kinds the host may have on in the server's folder: the one set up and those not turned off yet. */
+export function proxyKindsOn(server: Pick<IServer, "proxySetUp" | "proxyStillOn">): ProxyKind[] {
+  return [...new Set([...(server.proxySetUp ? [server.proxySetUp] : []), ...(server.proxyStillOn ?? [])])];
+}
+
+/** The kind a start of the server sets up: its route's, if it takes one. */
+function kindNowOf(server: Pick<IServer, "route">): ProxyKind | undefined {
+  const kind = server.route?.proxy;
+  return kind && kind !== "none" ? kind : undefined;
+}
+
+/**
+ * The kind the server's next deploy turns off (its `proxyOff`; one a deploy):
+ * of those that may be on but are not the one it sets up, its own loader's
+ * first, as that is the switch the game reads, which a forged PROXY header
+ * would pass. The others follow with later deploys.
+ */
+export function proxyOffOf(server: IServer): ProxyKind | undefined {
+  const kindNow = kindNowOf(server);
+  const off = proxyKindsOn(server).filter((kind) => kind !== kindNow);
+  const own = loaderOf(server);
+  return off.find((kind) => kind === own) ?? off[0];
+}
+
+/**
+ * What the server's record keeps of the PROXY kinds after a deploy that
+ * succeeded: the kind it set up, or none, and those still on but for the
+ * one it turned off (`turnedOff`, its `proxyOff`).
+ */
+export function proxyKindsAfterDeploy(
+  server: IServer,
+  turnedOff: ProxyKind | undefined,
+): { $set: Record<string, unknown>; $unset: Record<string, 1> } {
+  const kindNow = kindNowOf(server);
+  const stillOn = proxyKindsOn(server).filter((kind) => kind !== kindNow && kind !== turnedOff);
+  const $set: Record<string, unknown> = {};
+  const $unset: Record<string, 1> = {};
+  if (kindNow) $set.proxySetUp = kindNow;
+  else $unset.proxySetUp = 1;
+  if (stillOn.length) $set.proxyStillOn = stillOn;
+  else $unset.proxyStillOn = 1;
+  return { $set, $unset };
 }
 
 /**

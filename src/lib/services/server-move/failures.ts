@@ -105,6 +105,9 @@ export function messageOf(err: unknown): string {
 
 export const MOVE_PENDING = "MOVE_PENDING";
 
+/** Not started again on the source: its own port 25565 is the router's there now (restartOnSource). */
+export const ROUTER_PORT_TAKEN = "ROUTER_PORT";
+
 export const MOVE_SAME_HOST = "MOVE_SAME_HOST";
 
 export const NOT_ENOUGH_DISK = "NOT_ENOUGH_DISK";

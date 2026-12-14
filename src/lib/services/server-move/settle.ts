@@ -59,11 +59,13 @@ async function runPending(move: IServerMove): Promise<void> {
   });
   await tryOn("removeCopies", move.to, () => removeCopies(move));
   let notRestarted = move.notRestarted ?? false;
+  let notRestartedCode = move.notRestartedCode;
   if (pending.has("restartOnSource") && !pending.has("removeTargetContainer") && reachable(move.from)) {
     const restarted = await restartOnSource(move);
     if (!restarted.owed) pending.delete("restartOnSource");
     if (restarted.error) {
       notRestarted = true;
+      notRestartedCode = restarted.code;
       console.warn(`[move] ${id}: the server could not be started again: ${restarted.error}`);
     }
   }
@@ -93,6 +95,7 @@ async function runPending(move: IServerMove): Promise<void> {
         asideOnSource: aside,
         asideOnTarget,
         notRestarted,
+        ...(notRestartedCode ? { notRestartedCode } : {}),
         ...(leftBytes !== undefined ? { leftBytes } : {}),
       },
     },

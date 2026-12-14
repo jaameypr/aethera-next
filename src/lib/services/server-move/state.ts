@@ -19,6 +19,8 @@ export const moveTiming = {
   queuePollMs: 1_000,
   /** How long a move waits for changes to the server's files that began before its mark. */
   writesWaitMs: 10 * 60_000,
+  /** How long an admin's give-up waits for a running try before it answers and ends the move after it. */
+  giveUpWaitMs: 2_000,
 };
 
 export const ACTIVE = ["moving", "reverting", "confirming"] as const;
@@ -44,11 +46,13 @@ declare global {
         settleNext?: Promise<boolean> | null;
         /** Who takes a slot next is decided one move at a time. */
         slots: Promise<unknown>;
+        /** The moves an admin gave up that wait for the try this process runs to end (giveUpMove). */
+        givingUp?: Set<string>;
       }
     | undefined;
 }
 
-export function moves() {
+export function moves(): NonNullable<typeof globalThis.aetheraMoves> {
   return (globalThis.aetheraMoves ??= {
     driver: randomUUID(),
     driving: new Map(),
@@ -58,6 +62,11 @@ export function moves() {
     settleNext: null,
     slots: Promise.resolve(),
   });
+}
+
+/** The moves this process ends as given up once the try it runs has ended (giveUpMove). */
+export function givingUp(): Set<string> {
+  return (moves().givingUp ??= new Set());
 }
 
 /** For tests: until the move this process drives now has stopped (at once if none). */
@@ -70,6 +79,7 @@ export function forgetMoveDriver(): void {
   const s = moves();
   s.driver = randomUUID();
   s.driving.clear();
+  s.givingUp?.clear();
 }
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
