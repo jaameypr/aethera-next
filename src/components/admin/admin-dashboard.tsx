@@ -26,6 +26,7 @@ import { useLocale } from "@/context/locale-context";
 import SystemMetricsCharts from "@/components/admin/SystemMetricsCharts";
 import { HostFigures, type HostCapacityView } from "@/components/hosts/host-figures";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { HardeningBadge } from "@/components/admin/hardening-badge";
 import { RoutingFields } from "@/components/admin/routing-fields";
 import { RouterState } from "@/components/admin/router-state";
 import { RouteLimitsCard } from "@/components/admin/route-limits-card";
@@ -62,6 +63,8 @@ interface SystemData {
   memory: { total: number; free: number; used: number };
   containers: ContainerInfo[];
   containerCount: { total: number; running: number };
+  /** Whether this machine hardens its servers' containers (AETHERA_SERVER_HARDENING). */
+  serverHardening?: boolean;
 }
 
 function formatBytes(bytes: number): string {
@@ -519,6 +522,16 @@ function SystemDashboard({
 
       {/* Live system metrics charts */}
       <SystemMetricsCharts />
+
+      {/* Server hardening of this machine's servers' containers (nodes: Admin → Nodes) */}
+      {systemData.serverHardening !== undefined && (
+        <Card>
+          <CardContent data-testid="hardening-line" className="flex items-center justify-between gap-3 p-4">
+            <span className="text-sm text-muted-foreground">{t("admin.dashboard.serverHardening")}</span>
+            <HardeningBadge hardens={systemData.serverHardening} />
+          </CardContent>
+        </Card>
+      )}
 
       {/* Docker Health */}
       {systemData.docker && (

@@ -9,7 +9,7 @@ describe("envCodeText", () => {
   const de = buildT(getTranslations("de"));
   const en = buildT(getTranslations("en"));
 
-  it.each(["ENV_KEY_INVALID", "ENV_KEY_RESERVED"])(
+  it.each(["ENV_KEY_INVALID", "ENV_KEY_RESERVED", "AUTOPAUSE_HARDENED"])(
     "has a German and an English text for %s, which names the refused keys",
     (code) => {
       const body = { code, keys: ["LD_PRELOAD", "PATH"] };
@@ -21,6 +21,14 @@ describe("envCodeText", () => {
       expect(german).not.toBe(english);
     },
   );
+
+  it("says for autopause on a hardened host why, and the fix: remove the key", () => {
+    const body = { code: "AUTOPAUSE_HARDENED", keys: ["ENABLE_AUTOPAUSE"] };
+    expect(envCodeText(en, body)).toMatch(/hardening/);
+    expect(envCodeText(en, body)).toMatch(/remove ENABLE_AUTOPAUSE/i);
+    // German speaks to the user with "du".
+    expect(envCodeText(de, body)).toMatch(/Entferne ENABLE_AUTOPAUSE/);
+  });
 
   it("has none for a code it does not know", () => {
     expect(envCodeText(de, { code: "SOMETHING_ELSE", keys: ["X"] })).toBeNull();

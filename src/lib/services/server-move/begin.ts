@@ -12,6 +12,7 @@ import { assertPortsFree } from "@/lib/services/port-check.service";
 import { isPortKeyTaken, markKeys, portTakenRefusal } from "@/lib/services/port-reservations";
 import { assertMoveNamesFree, withServerNamesLock } from "@/lib/services/server-folders.service";
 import { assertProjectAdmin } from "@/lib/services/project-access";
+import { assertNoAutopauseWhenHardened } from "@/lib/servers/hardening";
 import type { MoveView } from "@/lib/moves/types";
 import { speaksRouting } from "@/lib/routing/routes-sync";
 import { assertRouteQuota, assertRouteRoom } from "@/lib/routing/server-routing.service";
@@ -77,6 +78,8 @@ export async function beginMove(
   // A PROXY switch the source may have set in its folder is turned off by the
   // first deploy on the target (proxyOff), which a runner too old for routing refuses.
   if (server.proxySetUp && !(await speaksRouting(target))) throw routingNeedsUpdate();
+  // It would be started on the target: not with the image's autopause where the target hardens.
+  await assertNoAutopauseWhenHardened(server, target);
   if (await openMoveOf(server._id)) {
     throw new HttpError(
       409,

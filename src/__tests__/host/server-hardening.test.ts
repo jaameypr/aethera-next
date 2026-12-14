@@ -6,16 +6,29 @@ import { buildContainerConfig, mergePresetConfig, type ContainerConfig } from "@
 
 import { createLocalHost } from "@/host/local";
 import { serverHardening, SERVER_CAPABILITIES } from "@/host/local/hardening";
+import {
+  AUTOPAUSE_HARDENED_TEXT,
+  enablesAutopause,
+  HARDENED_LABEL,
+  readHardening,
+} from "@/host/rules/hardening";
 import { guardHost } from "@/host/guard";
 import { generateKeyPair } from "@/host/protocol/keys";
-import { signOrder } from "@/host/protocol/messages";
+import { ORDER_RESULTS, signOrder } from "@/host/protocol/messages";
 import { OrderHandler } from "@/host/runner/orders";
 import { StateStore, saveState, type RunnerState } from "@/host/runner/state";
 
-// AETHERA_SERVER_HARDENING (default off): a server's container is created
-// with no-new-privileges and only the capabilities the itzg image needs. Off,
-// the container is created exactly as before, on the panel's machine and on a
-// node (where the runner reads the setting from its own environment).
+// AETHERA_SERVER_HARDENING: a server's container is created with
+// no-new-privileges and only the capabilities the itzg image needs. Unset it
+// is off (an installation from before it was the default keeps what it had;
+// the installers write it out). Off, the container is created exactly as
+// before, on the panel's machine and on a node (where the runner reads the
+// setting from its own environment).
+//
+// The image's autopause (ENABLE_AUTOPAUSE) cannot work in a hardened
+// container: its knockd needs NET_RAW from a file capability, which
+// no-new-privileges refuses. A hardened host refuses to make such a container,
+// whichever way the key comes: the spec's env, or the image's own.
 
 const SERVER = { id: "65f000000000000000000001", projectKey: "proj", identifier: "mc" };
 const CID = "c".repeat(64);
@@ -49,6 +62,9 @@ const SPEC = {
   interactive: true,
 };
 
+/** The env of the real image (its Dockerfile's ENV), by the reference a deploy makes of SPEC. */
+const ITZG_ENV = ["PATH=/usr/local/bin:/usr/bin", "TYPE=VANILLA", "VERSION=LATEST", "EULA=", "UID=1000", "GID=1000"];
+
 /** The Docker host settings a server's container has always been created with, for SPEC. */
 function hostConfigBefore(dataDir: string) {
   return {
@@ -72,14 +88,25 @@ const HARDENED = {
   SecurityOpt: ["no-new-privileges"],
 };
 
+/** Every value the image takes as true (its isTrue), in the cases a user may write. */
+const AUTOPAUSE_ON = ["TRUE", "true", "True", "yes", "YES", "on", "On", "1", " true ", "TRUE\n"];
+/** Values the image takes as false, or not as true. */
+const AUTOPAUSE_OFF = ["FALSE", "false", "no", "off", "0", "", "2", "truee", "enabled"];
+
 /**
  * A local host on a stand-in for Docker. Its orchestrator does what the real
  * one does with a configuration before it asks Docker: merges the preset and
- * builds Docker's create options, which are kept.
+ * builds Docker's create options, which are kept. Its images: the env each
+ * has, by reference; one not there is pulled (then it has `pulledEnv`).
  */
-function localHost(dataDir: string) {
-  const created: { HostConfig?: Record<string, unknown> }[] = [];
+function localHost(
+  dataDir: string,
+  images: Record<string, string[]> = { "itzg/minecraft-server:java21": ITZG_ENV },
+  pulledEnv: string[] = ITZG_ENV,
+) {
+  const created: { HostConfig?: Record<string, unknown>; Labels?: Record<string, string> }[] = [];
   const handed: Record<string, unknown>[] = [];
+  const pulled: string[] = [];
   const orchestrator = {
     deploy: vi.fn(async (config: ContainerConfig) => {
       handed.push(config as unknown as Record<string, unknown>);
@@ -90,7 +117,23 @@ function localHost(dataDir: string) {
     destroy: vi.fn(),
     attach: { send: vi.fn() },
   };
-  const docker = { getContainer: vi.fn(), listContainers: vi.fn(), ping: vi.fn() };
+  const docker = {
+    getContainer: vi.fn(),
+    listContainers: vi.fn(),
+    ping: vi.fn(),
+    getImage: vi.fn((ref: string) => ({
+      inspect: async () => {
+        if (!images[ref]) throw Object.assign(new Error(`No such image: ${ref}`), { statusCode: 404 });
+        return { Config: { Env: images[ref] } };
+      },
+    })),
+    pull: vi.fn(async (ref: string) => {
+      pulled.push(ref);
+      images[ref] = pulledEnv;
+      return "stream";
+    }),
+    modem: { followProgress: (_stream: unknown, done: (err: Error | null) => void) => done(null) },
+  };
   const storage = {
     getDataDir: vi.fn(() => dataDir),
     getBackupDir: vi.fn(() => "/srv/aethera/backups"),
@@ -109,7 +152,7 @@ function localHost(dataDir: string) {
     storage,
     portProbe: { image: async () => null },
   });
-  return { host, orchestrator, created, handed };
+  return { host, orchestrator, created, handed, storage, pulled };
 }
 
 let stateDir: string;
@@ -131,27 +174,68 @@ describe("the setting", () => {
   it.each([
     [undefined, false],
     ["", false],
+    ["  ", false],
     ["false", false],
+    ["FALSE", false],
     ["0", false],
     ["no", false],
     ["off", false],
-    ["yes", false],
+    ["OFF", false],
+    ["disabled", false],
     ["true", true],
     ["TRUE", true],
     [" true ", true],
     ["1", true],
+    ["on", true],
+    ["yes", true],
+    ["enabled", true],
+    // A word it does not know: on, so a typo cannot turn it off.
+    ["ture", true],
+    ["2", true],
   ])("AETHERA_SERVER_HARDENING=%j is %s", (value, on) => {
     expect(serverHardening(value === undefined ? {} : { AETHERA_SERVER_HARDENING: value })).toBe(on);
+  });
+
+  it("says when it does not know the word it was given", () => {
+    expect(readHardening("ture")).toEqual({ on: true, known: false });
+    expect(readHardening("off")).toEqual({ on: false, known: true });
+    expect(readHardening(undefined)).toEqual({ on: false, known: true });
   });
 
   it("is read from the environment of the program", () => {
     expect(serverHardening()).toBe(false);
     process.env.AETHERA_SERVER_HARDENING = "true";
     expect(serverHardening()).toBe(true);
+    process.env.AETHERA_SERVER_HARDENING = "off";
+    expect(serverHardening()).toBe(false);
   });
 
   it("keeps the capabilities the itzg image needs, and no others", () => {
     expect([...SERVER_CAPABILITIES]).toEqual(["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"]);
+  });
+});
+
+describe("whether an env turns the image's autopause on", () => {
+  it.each(AUTOPAUSE_ON)("ENABLE_AUTOPAUSE=%j does", (value) => {
+    expect(enablesAutopause({ ENABLE_AUTOPAUSE: value })).toBe(true);
+    expect(enablesAutopause([`ENABLE_AUTOPAUSE=${value}`])).toBe(true);
+    expect(enablesAutopause(new Map([["ENABLE_AUTOPAUSE", value]]) as never)).toBe(true);
+  });
+
+  it.each(AUTOPAUSE_OFF)("ENABLE_AUTOPAUSE=%j does not", (value) => {
+    expect(enablesAutopause({ ENABLE_AUTOPAUSE: value })).toBe(false);
+    expect(enablesAutopause([`ENABLE_AUTOPAUSE=${value}`])).toBe(false);
+  });
+
+  it("reads the key as env does: case-sensitively, the last one of a list", () => {
+    expect(enablesAutopause({ enable_autopause: "true" })).toBe(false);
+    expect(enablesAutopause({ ENABLE_AUTOPAUSE_X: "true" })).toBe(false);
+    expect(enablesAutopause(["ENABLE_AUTOPAUSE=true", "ENABLE_AUTOPAUSE=false"])).toBe(false);
+    expect(enablesAutopause(["ENABLE_AUTOPAUSE=false", "ENABLE_AUTOPAUSE=true"])).toBe(true);
+    expect(enablesAutopause(["X_ENABLE_AUTOPAUSE=true"])).toBe(false);
+    expect(enablesAutopause({})).toBe(false);
+    expect(enablesAutopause(null)).toBe(false);
+    expect(enablesAutopause(undefined)).toBe(false);
   });
 });
 
@@ -163,16 +247,17 @@ describe("a server's container on the panel's machine", () => {
     expect(handed[0]).not.toHaveProperty("security");
     expect(handed[0]).not.toHaveProperty("securityProfile");
     expect(created[0].HostConfig).toEqual(hostConfigBefore("/data/run"));
+    expect(created[0].Labels).not.toHaveProperty(HARDENED_LABEL);
   });
 
-  it.each(["false", "0", ""])("is created exactly as before with the setting %j", async (value) => {
+  it.each(["false", "0", "", "off", "no"])("is created exactly as before with the setting %j", async (value) => {
     process.env.AETHERA_SERVER_HARDENING = value;
     const { host, created } = localHost("/data/run");
     await host.containers.deploy(SERVER, SPEC);
     expect(created[0].HostConfig).toEqual(hostConfigBefore("/data/run"));
   });
 
-  it.each(["true", "1"])("drops every capability but the server's, and new privileges, with the setting %j", async (value) => {
+  it.each(["true", "1", "on", "yes"])("drops every capability but the server's, and new privileges, with the setting %j", async (value) => {
     process.env.AETHERA_SERVER_HARDENING = value;
     const { host, created } = localHost("/data/run");
     await host.containers.deploy(SERVER, SPEC);
@@ -181,26 +266,107 @@ describe("a server's container on the panel's machine", () => {
     expect(created[0].HostConfig).not.toHaveProperty("Privileged");
   });
 
-  it("changes nothing else of the container: name, mount, labels, environment", async () => {
+  it("changes nothing else of the container but its label: name, mount, environment", async () => {
     const off = localHost("/data/run");
     await off.host.containers.deploy(SERVER, SPEC);
     process.env.AETHERA_SERVER_HARDENING = "true";
     const on = localHost("/data/run");
     await on.host.containers.deploy(SERVER, SPEC);
 
-    const { security, ...rest } = on.handed[0];
+    const { security, labels: labelsOn, ...rest } = on.handed[0];
+    const { labels: labelsOff, ...restOff } = off.handed[0];
     expect(security).toBeDefined();
-    expect(rest).toEqual(off.handed[0]);
-    const { HostConfig: hostOn, ...createdOn } = on.created[0];
-    const { HostConfig: hostOff, ...createdOff } = off.created[0];
+    expect(rest).toEqual(restOff);
+    expect(labelsOn).toEqual({ ...(labelsOff as Record<string, string>), [HARDENED_LABEL]: "true" });
+    const { HostConfig: hostOn, Labels: createdLabelsOn, ...createdOn } = on.created[0];
+    const { HostConfig: hostOff, Labels: createdLabelsOff, ...createdOff } = off.created[0];
     expect(createdOn).toEqual(createdOff);
     expect(hostOn).toEqual({ ...hostOff, ...HARDENED });
+    expect(createdLabelsOn).toEqual({ ...createdLabelsOff, [HARDENED_LABEL]: "true" });
+  });
+
+  it("carries the hardened label only when the host made it hardened: a spec cannot give it", async () => {
+    const spec = { ...SPEC, labels: { ...SPEC.labels, [HARDENED_LABEL]: "true" } };
+    const off = localHost("/data/run");
+    await off.host.containers.deploy(SERVER, spec);
+    expect(off.created[0].Labels).not.toHaveProperty(HARDENED_LABEL);
+
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const on = localHost("/data/run");
+    await on.host.containers.deploy(SERVER, { ...SPEC, labels: { ...SPEC.labels, [HARDENED_LABEL]: "no" } });
+    expect(on.created[0].Labels?.[HARDENED_LABEL]).toBe("true");
+  });
+
+  it.each(AUTOPAUSE_ON)("is refused hardened with ENABLE_AUTOPAUSE=%j in its env, before anything is made", async (value) => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const { host, orchestrator, storage } = localHost("/data/run");
+    const spec = { ...SPEC, env: { ...SPEC.env, ENABLE_AUTOPAUSE: value } };
+
+    await expect(host.containers.deploy(SERVER, spec)).rejects.toMatchObject({
+      code: "REFUSED",
+      message: AUTOPAUSE_HARDENED_TEXT,
+    });
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+    expect(storage.ensureServerDir).not.toHaveBeenCalled();
+  });
+
+  it.each(AUTOPAUSE_OFF)("is made hardened with ENABLE_AUTOPAUSE=%j", async (value) => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const { host, created } = localHost("/data/run");
+    await host.containers.deploy(SERVER, { ...SPEC, env: { ...SPEC.env, ENABLE_AUTOPAUSE: value } });
+    expect(created[0].HostConfig).toEqual({ ...hostConfigBefore("/data/run"), ...HARDENED });
+  });
+
+  it("is made as before with ENABLE_AUTOPAUSE while the setting is off: autopause works there", async () => {
+    const { host, created } = localHost("/data/run");
+    await host.containers.deploy(SERVER, { ...SPEC, env: { ...SPEC.env, ENABLE_AUTOPAUSE: "TRUE" } });
+    expect(created[0].HostConfig).toEqual(hostConfigBefore("/data/run"));
+  });
+
+  it("is refused hardened when the image itself turns autopause on", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const { host, orchestrator } = localHost("/data/run", {
+      "itzg/minecraft-server:java21": [...ITZG_ENV, "ENABLE_AUTOPAUSE=true"],
+    });
+    await expect(host.containers.deploy(SERVER, SPEC)).rejects.toMatchObject({
+      code: "REFUSED",
+      message: AUTOPAUSE_HARDENED_TEXT,
+    });
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+  });
+
+  it("takes the server's own ENABLE_AUTOPAUSE=false over the image's true, as the container would", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const { host, created } = localHost("/data/run", {
+      "itzg/minecraft-server:java21": [...ITZG_ENV, "ENABLE_AUTOPAUSE=true"],
+    });
+    await host.containers.deploy(SERVER, { ...SPEC, env: { ...SPEC.env, ENABLE_AUTOPAUSE: "false" } });
+    expect(created[0].HostConfig).toEqual({ ...hostConfigBefore("/data/run"), ...HARDENED });
+  });
+
+  it("pulls an image that is not there before it reads its env, and refuses one that turns autopause on", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const fine = localHost("/data/run", {});
+    await fine.host.containers.deploy(SERVER, SPEC);
+    expect(fine.pulled).toEqual(["itzg/minecraft-server:java21"]);
+    expect(fine.orchestrator.deploy).toHaveBeenCalledTimes(1);
+
+    const paused = localHost("/data/run", {}, [...ITZG_ENV, "ENABLE_AUTOPAUSE=on"]);
+    await expect(paused.host.containers.deploy(SERVER, SPEC)).rejects.toMatchObject({ message: AUTOPAUSE_HARDENED_TEXT });
+    expect(paused.orchestrator.deploy).not.toHaveBeenCalled();
+  });
+
+  it("does not look at the image while the setting is off", async () => {
+    const { host, pulled, orchestrator } = localHost("/data/run", {});
+    await host.containers.deploy(SERVER, SPEC);
+    expect(pulled).toEqual([]);
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("a server's container on a node", () => {
-  function setup() {
-    const local = localHost("/srv/aethera/data");
+  function setup(images?: Record<string, string[]>) {
+    const local = localHost("/srv/aethera/data", images);
     return { ...local, host: guardHost(local.host) };
   }
 
@@ -225,17 +391,18 @@ describe("a server's container on a node", () => {
   }
 
   let nextId = 1;
-  function deployOrder(spec: Record<string, unknown>) {
+  function order(type: string, args: Record<string, unknown>) {
     return signOrder(panel.privateKeyPem, {
       id: nextId++,
-      type: "containers.deploy",
-      args: { server: SERVER, spec },
+      type,
+      args,
       nodeId: NODE,
       generation: 1,
       issuedAt: Date.now(),
       session: SESSION,
     });
   }
+  const deployOrder = (spec: Record<string, unknown>) => order("containers.deploy", { server: SERVER, spec });
 
   it("is created exactly as before while the runner's setting is off", async () => {
     const { host, created, handed } = setup();
@@ -253,6 +420,29 @@ describe("a server's container on a node", () => {
 
     expect(answer).toMatchObject({ ok: true, result: { containerId: CID } });
     expect(created[0].HostConfig).toEqual({ ...hostConfigBefore("/srv/aethera/data"), ...HARDENED });
+    expect(created[0].Labels?.[HARDENED_LABEL]).toBe("true");
+  });
+
+  it("is refused hardened with ENABLE_AUTOPAUSE, with the text the panel knows it by", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const { host, orchestrator } = setup();
+    const answer = await (await handler(host)).handle(
+      deployOrder({ ...SPEC, env: { ...SPEC.env, ENABLE_AUTOPAUSE: "TRUE" } }),
+    );
+    expect(answer).toEqual({
+      orderId: expect.any(Number),
+      ok: false,
+      error: { code: "REFUSED", message: AUTOPAUSE_HARDENED_TEXT },
+    });
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
+  });
+
+  it("is refused hardened when its image turns autopause on", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const { host, orchestrator } = setup({ "itzg/minecraft-server:java21": [...ITZG_ENV, "ENABLE_AUTOPAUSE=yes"] });
+    const answer = await (await handler(host)).handle(deployOrder(SPEC));
+    expect(answer).toMatchObject({ ok: false, error: { code: "REFUSED", message: AUTOPAUSE_HARDENED_TEXT } });
+    expect(orchestrator.deploy).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -267,5 +457,28 @@ describe("a server's container on a node", () => {
       expect(answer).toMatchObject({ ok: false, error: { code: "REFUSED" } });
       expect(orchestrator.deploy).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    [undefined, false],
+    ["true", true],
+    ["off", false],
+  ])("says whether it hardens (node.hardening) with the setting %j", async (value, on) => {
+    if (value !== undefined) process.env.AETHERA_SERVER_HARDENING = value;
+    const { host } = setup();
+    const answer = await (await handler(host)).handle(order("node.hardening", {}));
+    expect(answer).toEqual({ orderId: expect.any(Number), ok: true, result: { on } });
+    // What the panel takes of the answer.
+    expect(ORDER_RESULTS["node.hardening" as keyof typeof ORDER_RESULTS]({ on })).toEqual({ on });
+  });
+
+  it("node.hardening takes no arguments, and the panel takes nothing but `on` back", async () => {
+    const { host } = setup();
+    const answer = await (await handler(host)).handle(order("node.hardening", { on: false }));
+    expect(answer).toMatchObject({ ok: false, error: { code: "REFUSED" } });
+    const parse = ORDER_RESULTS["node.hardening" as keyof typeof ORDER_RESULTS];
+    expect(() => parse({ on: true, extra: 1 })).toThrow();
+    expect(() => parse({ on: "true" })).toThrow();
+    expect(() => parse({})).toThrow();
   });
 });

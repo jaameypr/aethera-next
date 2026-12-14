@@ -12,6 +12,7 @@ import {
   Cpu,
   MemoryStick,
   TriangleAlert,
+  ShieldAlert,
   ChevronDown,
   CalendarClock,
   CalendarX,
@@ -47,6 +48,7 @@ import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components
 import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
 import { PORT_IN_USE_STATUS } from "@/host/rules/ports";
+import { AUTOPAUSE_HARDENED, AUTOPAUSE_HARDENED_TEXT } from "@/host/rules/hardening";
 
 const STATUS_STYLES: Record<string, string> = {
   running:
@@ -242,6 +244,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
           setUpdatePrompt({ action, current: body.current ?? null, latest: body.latest });
           return;
         }
+        // Refused for autopause on a hardened host: said in the user's language, with the fix.
+        if (body.code === AUTOPAUSE_HARDENED) throw new Error(t("servers.overview.autopauseHardened"));
         throw new Error(body.error ?? t("servers.overview.actionFailed"));
       }
       toast.success(
@@ -311,9 +315,11 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       // With changed settings waiting, the container is replaced either way.
       description: live.envOutdated
         ? t("servers.overview.restartNormalEnvDesc")
-        : live.restartPending
-          ? t("servers.overview.restartNormalPendingDesc")
-          : t("servers.overview.restartNormalDesc"),
+        : live.hardeningPending
+          ? t("servers.overview.restartNormalHardenDesc")
+          : live.restartPending
+            ? t("servers.overview.restartNormalPendingDesc")
+            : t("servers.overview.restartNormalDesc"),
     },
     {
       id: "recreate",
@@ -332,8 +338,14 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
 
   const crash = live.crash;
   const storedStatus = live.containerStatus ?? server.containerStatus;
-  // A container that could not have its port: said as the create page says it.
-  const containerStatus = storedStatus === PORT_IN_USE_STATUS ? t("servers.create.portTaken") : storedStatus;
+  // A container that could not have its port, or a start a hardened host refused
+  // for autopause: said in the user's language.
+  const containerStatus =
+    storedStatus === PORT_IN_USE_STATUS
+      ? t("servers.create.portTaken")
+      : storedStatus === AUTOPAUSE_HARDENED_TEXT
+        ? t("servers.overview.autopauseHardened")
+        : storedStatus;
 
   const spinnerOrIcon = (
     Icon: React.ComponentType<{ className?: string }>,
@@ -534,6 +546,22 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         />
       )}
 
+      {/* Its host hardens and its env turns autopause on: it does not start until the key is removed
+          (one that runs, in a container made before, does not start again) */}
+      {live.autopauseRefused && (
+        <div
+          role="alert"
+          className="flex gap-3 rounded-lg border border-destructive/40 bg-destructive-muted p-3 text-sm"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          <p className="min-w-0 flex-1 text-destructive">
+            {liveStatus === "running" || liveStatus === "starting"
+              ? t("servers.overview.autopauseHardenedRunning")
+              : t("servers.overview.autopauseHardened")}
+          </p>
+        </div>
+      )}
+
       {/* A container made with env keys the panel no longer allows: they run as root in it until it is made anew */}
       {live.envOutdated && (
         <div
@@ -550,6 +578,23 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         </div>
       )}
 
+      {/* A container made before its host hardened: the panel's next start or restart makes it anew, hardened */}
+      {live.hardeningPending && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"
+        >
+          <ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
+          <p className="min-w-0 flex-1 text-warning">{t("servers.overview.hardeningPending")}</p>
+          {/* One restart offered (the banner above has it); none that would be refused. */}
+          {isRunning && !live.envOutdated && !live.autopauseRefused && (
+            <Button size="sm" variant="outline" onClick={() => setAsking("restart")} disabled={busy}>
+              {t("servers.overview.restartNow")}
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Saved settings the running server does not use yet */}
       {live.restartPending && (
         <div
@@ -559,7 +604,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
           <RotateCcw className="h-4 w-4 shrink-0 text-warning" />
           <p className="min-w-0 flex-1 text-warning">{t("servers.overview.restartPending")}</p>
           {/* The same restart is offered once: by the banner above, when it shows one. */}
-          {!(live.envOutdated && isRunning) && (
+          {!((live.envOutdated || (live.hardeningPending && !live.autopauseRefused)) && isRunning) && (
             <Button
               size="sm"
               variant="outline"

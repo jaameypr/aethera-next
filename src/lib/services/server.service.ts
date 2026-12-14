@@ -2,6 +2,12 @@ import "server-only";
 
 import { isDeepStrictEqual } from "node:util";
 import { connectDB } from "@/lib/db/connection";
+import {
+  assertNoAutopauseWhenHardened,
+  assertStartAllowed,
+  hostHardens,
+  serverEnablesAutopause,
+} from "@/lib/servers/hardening";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { BlueprintModel } from "@/lib/db/models/blueprint";
 import { ProjectModel } from "@/lib/db/models/project";
@@ -25,7 +31,7 @@ import {
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { assertServerEnv } from "@/lib/docker/reserved-env";
-import { containerHoldsDroppedEnv, keepIfCurrent } from "@/lib/docker/kept-container";
+import { containerHoldsDroppedEnv, containerLacksHardening, keepIfCurrent } from "@/lib/docker/kept-container";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
@@ -293,6 +299,8 @@ export async function createServer(
   const host = await placementFor(projectKey, data.host);
   const { host: _asked, ...rest } = data;
   data = host ? { ...rest, host } : rest;
+  // Not made with the image's autopause on a host that hardens: it could never start there.
+  await assertNoAutopauseWhenHardened(data as unknown as Partial<IServer>, host);
 
   // Whatever the page checked before: the identifier is one the wizard
   // allows, and no other server of the host has, or may have, the folder and
@@ -530,7 +538,11 @@ export async function updateServer(
 
   // A new image must be an allowed one; a server keeps the one it has.
   if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
-  if (patch.env !== undefined) assertServerEnv(patch.env);
+  if (patch.env !== undefined) {
+    assertServerEnv(patch.env);
+    // The env a hardened host could not start the server with is not saved.
+    await assertNoAutopauseWhenHardened({ ...server.toObject(), ...patch } as Partial<IServer>);
+  }
 
   if (patch.memory != null && server.maxRamMb != null && patch.memory > server.maxRamMb) {
     throw new Error(
@@ -832,6 +844,8 @@ async function claimStop(
 
 /** Creates and starts a new container from the server's current settings. */
 async function deployContainer(server: IServer) {
+  // Whatever way the start came: autopause and hardening are never made together (lib/servers/hardening).
+  await assertNoAutopauseWhenHardened(server);
   // The host names the container and mounts the server's folder itself.
   const spec = toContainerSpec(deployConfigFromDoc(server, fingerprintDataDir(server)));
 
@@ -1146,6 +1160,7 @@ export async function startServer(
   actorId: string,
 ): Promise<{ containerId: string }> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
@@ -1201,6 +1216,8 @@ export async function recreateServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  // Refused before it is stopped: stopped for a start that is refused, it would stay down.
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   const existing = await ServerModel.findById(serverId).select("containerId").lean();
@@ -1399,6 +1416,7 @@ export async function beginStartServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
@@ -1565,6 +1583,8 @@ export async function beginRestartServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  // Refused while it runs: stopped for a start that is refused, it would stay down.
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   // A restart starts the server again, which a running backup must not see.
@@ -1595,6 +1615,7 @@ export async function beginRecreateServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
@@ -1648,6 +1669,17 @@ export interface ServerStatusInfo {
    * start makes it anew without them.
    */
   envOutdated: boolean;
+  /**
+   * Its host hardens its servers' containers and its env turns the image's
+   * autopause on (ENABLE_AUTOPAUSE): it is not started until that key is removed.
+   */
+  autopauseRefused: boolean;
+  /**
+   * Its host hardens its servers' containers, and its container was made
+   * before (no hardened label): Docker's own restarts start it as it is, the
+   * panel's next start or restart makes it anew, hardened.
+   */
+  hardeningPending: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
   scheduledRestart?: RestartPlanInfo;
   /**
@@ -1681,12 +1713,10 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   await connectDB();
 
   const observed = await syncServerStatus(serverId);
-  const server = await ServerModel.findById(serverId)
-    .select(
-      "status containerId containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route",
-    )
-    .lean<IServer>();
+  // The whole record: whether its env turns autopause on is read from it too (one read).
+  const server = await ServerModel.findById(serverId).lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
+  const hardens = (await hostHardens(server.host)) === true;
 
   const startedAt =
     observed.kind === "present" && observed.running && observed.startedAt
@@ -1723,6 +1753,14 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
       observed.kind === "present" && !!server.containerId
         ? await containerHoldsDroppedEnv(server, server.containerId)
         : false,
+    // Its container lacks the hardened label while its host hardens: made
+    // before. Docker's own restarts (a crash, a reboot) start it as it is;
+    // the panel's next start or restart makes it anew, hardened.
+    hardeningPending:
+      hardens && observed.kind === "present" && !!server.containerId
+        ? await containerLacksHardening(server, server.containerId)
+        : false,
+    autopauseRefused: hardens && serverEnablesAutopause(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)
