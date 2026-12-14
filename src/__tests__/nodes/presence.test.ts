@@ -111,6 +111,30 @@ describe("a node that is there", () => {
     expect(stored).not.toHaveProperty("serverHardening");
   });
 
+  it("does not ask a CloudNet node whether it hardens: a servers order its runner refuses", async () => {
+    const node = await NodeModel.create({
+      name: "lobby",
+      state: "active",
+      role: "cloudnet",
+      network: new mongoose.Types.ObjectId(),
+      createdBy: new mongoose.Types.ObjectId(),
+    });
+    const nodeId = node._id.toString();
+
+    presence.connected(nodeId, "cloudnet");
+    const orders = await ordersOf(nodeId, 2);
+    // Time for a third order, which never comes.
+    await new Promise((r) => setTimeout(r, 100));
+    expect(outbox.pendingOrders(nodeId)).toHaveLength(2);
+    expect(orders.map((o) => o.type).sort()).toEqual(["node.capacity", "node.version"]);
+    for (const o of orders) {
+      outbox.answerOrder(nodeId, { orderId: o.id, ok: true, result: o.type === "node.version" ? { version: "1.2.3" } : capacity });
+    }
+    const stored = await storedWhen(nodeId, (n) => !!n?.capacity);
+    expect(stored?.runnerVersion).toBe("1.2.3");
+    expect(stored).not.toHaveProperty("serverHardening");
+  });
+
   it("is online while it calls, and offline a minute after it stopped", () => {
     const nodeId = new mongoose.Types.ObjectId().toString();
     expect(presence.isOnline(nodeId)).toBe(false);

@@ -40,6 +40,7 @@ const SYSTEM_PATHS = [
   "/run/sshd",
   "/usr/sbin/sshd",
   "/proc/sys/net/ipv6",
+  "/etc/docker/daemon.json",
 ];
 
 /** The machine's own tools on PATH; every other name there is a stub. */
@@ -58,6 +59,8 @@ export const FILES = {
   service: "/etc/systemd/system/aethera-firewall.service",
   pendingUnit: "/etc/systemd/system/aethera-firewall-pending.service",
   earlyUnit: "/etc/systemd/system/aethera-firewall-early.service",
+  statusUnit: "/etc/systemd/system/aethera-firewall-status.service",
+  statusTimer: "/etc/systemd/system/aethera-firewall-status.timer",
 };
 /** The line of the installer's constant for the machine's process files, where --firewall looks for its SSH session. */
 const PROC_LINE = "\nPROC_DIR=/proc\n";
@@ -65,9 +68,11 @@ const PROC_LINE = "\nPROC_DIR=/proc\n";
 export const PENDING = "/var/lib/aethera/firewall/pending";
 /** What confirm and off take, one after the other. */
 export const LOCK = "/var/lib/aethera/firewall/lock";
+/** There from off's first change until off went through: confirm is too late then. */
+export const OFF_STARTED = "/var/lib/aethera/firewall/off-started";
 
-/** Logs, under the call, which of the firewall's files (and pending) are there at that moment. */
-const HAS = `for f in ${[...Object.values(FILES), PENDING].join(" ")}; do if [ -f "$STUB_DIR/root$f" ]; then echo "  has $f" >> "$STUB_DIR/calls.log"; fi; done`;
+/** Logs, under the call, which of the firewall's files (and pending, and off's mark) are there at that moment. */
+const HAS = `for f in ${[...Object.values(FILES), PENDING, OFF_STARTED].join(" ")}; do if [ -f "$STUB_DIR/root$f" ]; then echo "  has $f" >> "$STUB_DIR/calls.log"; fi; done`;
 
 /**
  * The stubs, by name. Each logs its call to calls.log (the name and its
@@ -120,7 +125,13 @@ const STUBS: Record<string, string[]> = {
     "esac",
   ],
   // ufw, its state in $STUB_DIR/ufw-stub: active (there or not), rules (as
-  // show added prints them) and default (the incoming policy). What the
+  // show added prints them), default (the incoming policy) and loaded6 (the
+  // IPV6 line it last loaded with: as ufw does, its status and an allow fail
+  // while it runs without IPv6 and its defaults say IPV6=yes) and jump6
+  // (there while its ufw6-after-input jumps to aethera-input6, as the
+  // after6.rules it last loaded said). A reload with STUB_UFW_RELOAD_OFF
+  // leaves ufw off and exits 0, as one cut short leaves ENABLED=no; --force
+  // enable fails with STUB_UFW_ENABLE_FAIL. What the
   // firewall reads of it, it answers in German, as on a German Ubuntu, unless
   // asked with LC_ALL=C and LANGUAGE unset or C (ufw's frontend asks python's
   // gettext, which takes LANGUAGE before LC_ALL); such an answer notes
@@ -130,10 +141,17 @@ const STUBS: Record<string, string[]> = {
     'mkdir -p "$s"',
     '[ -f "$s/rules" ] || : > "$s/rules"',
     'german=1',
+    'loaded() {',
+    '  grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1 > "$s/loaded6" || true',
+    '  if grep -qx -e "-A ufw6-after-input -j aethera-input6" "$STUB_DIR/root/etc/ufw/after6.rules" 2>/dev/null; then : > "$s/jump6"; else rm -f "$s/jump6"; fi',
+    "}",
+    // Whether ufw runs without IPv6 while its defaults say IPV6=yes: then its status and an allow fail.
+    'unloaded() { [ -f "$s/active" ] && [ -f "$s/loaded6" ] && [ "$(cat "$s/loaded6")" != IPV6=yes ] && [ "$(grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1)" = IPV6=yes ]; }',
     'if [ "${LC_ALL:-}" = C ]; then case "${LANGUAGE:-}" in "" | C) german= ;; esac; fi',
     '[ -z "$german" ] || case "$*" in status* | "show added" | "app info "*) echo "  in German" >> "$STUB_DIR/calls.log" ;; esac',
     'case "$*" in',
     '  status*)',
+    '    if unloaded; then echo "ERROR: problem running" >&2; exit 1; fi',
     '    if [ -n "$german" ]; then if [ -f "$s/active" ]; then echo "Status: aktiv"; else echo "Status: inaktiv"; fi',
     '    elif [ -f "$s/active" ]; then echo "Status: active"; else echo "Status: inactive"; fi ;;',
     '  "show added")',
@@ -145,13 +163,14 @@ const STUBS: Record<string, string[]> = {
     '    l=$(grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1); echo "  has ${l:-no IPV6 line}" >> "$STUB_DIR/calls.log"',
     '    if grep -Eq "^ufw allow $2( |\\$)" "$s/rules"; then echo "Skipping adding existing rule"',
     '    elif [ "${3:-}" = comment ]; then echo "ufw allow $2 comment \'$4\'" >> "$s/rules"; echo "Rule added"',
-    '    else echo "ufw allow $2" >> "$s/rules"; echo "Rule added"; fi ;;',
+    '    else echo "ufw allow $2" >> "$s/rules"; echo "Rule added"; fi',
+    '    if unloaded; then echo "ERROR: problem running" >&2; exit 1; fi ;;',
     '  "delete allow "*)',
     '    if grep -Eq "^ufw allow $3( |\\$)" "$s/rules"; then',
     '      grep -Ev "^ufw allow $3( |\\$)" "$s/rules" > "$s/rules.new" || true',
     '      mv "$s/rules.new" "$s/rules"; echo "Rule deleted"',
     '    else echo "Could not delete non-existent rule"; fi ;;',
-    '  "default "*) echo "$2" > "$s/default"; echo "Default incoming policy changed to \'$2\'" ;;',
+    '  "default "*) echo "$2" > "$s/default"; [ ! -f "$s/active" ] || loaded; echo "Default incoming policy changed to \'$2\'" ;;',
     // An app's profile, from STUB_UFW_APPS's lines "<name>|<ports>".
     '  "app info "*)',
     '    shift 2; name="$*"',
@@ -159,11 +178,16 @@ const STUBS: Record<string, string[]> = {
     '    if [ -z "$ports" ]; then echo "ERROR: Could not find profile \'$name\'" >&2; exit 1; fi',
     '    if [ -n "$german" ]; then printf "Profil: %s\\nTitel: %s\\nBeschreibung: %s\\n\\nPort:\\n  %s\\n" "$name" "$name" "The owner\'s" "$ports"',
     '    else printf "Profile: %s\\nTitle: %s\\nDescription: %s\\n\\nPort:\\n  %s\\n" "$name" "$name" "The owner\'s" "$ports"; fi ;;',
-    '  "--force enable") : > "$s/active"; echo "Firewall is active and enabled on system startup" ;;',
+    '  "--force enable")',
+    '    if [ -n "${STUB_UFW_ENABLE_FAIL:-}" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
+    '    : > "$s/active"; loaded; echo "Firewall is active and enabled on system startup" ;;',
     '  "--force disable")',
     '    if [ -n "${STUB_UFW_DISABLE_FAIL:-}" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
-    '    rm -f "$s/active"; echo "Firewall stopped and disabled on system startup" ;;',
-    '  reload) if [ -f "$s/active" ]; then echo "Firewall reloaded"; else echo "Firewall not enabled (skipping reload)"; fi ;;',
+    '    rm -f "$s/active" "$s/jump6"; echo "Firewall stopped and disabled on system startup" ;;',
+    '  reload)',
+    '    if [ ! -f "$s/active" ]; then echo "Firewall not enabled (skipping reload)"',
+    '    elif [ -n "${STUB_UFW_RELOAD_OFF:-}" ]; then rm -f "$s/active" "$s/jump6"; echo "Firewall reloaded"',
+    '    else loaded; echo "Firewall reloaded"; fi ;;',
     '  *) echo "ERROR: Invalid syntax" >&2; exit 1 ;;',
     "esac",
   ],
@@ -181,9 +205,13 @@ const STUBS: Record<string, string[]> = {
     "esac",
   ],
   // The rollback's timer is armed while $STUB_DIR/armed is there; its service
-  // runs while $STUB_DIR/rolling is.
+  // runs while $STUB_DIR/rolling is. The status's timer runs while
+  // $STUB_DIR/status-timer is there.
   systemctl: [
     'case "$*" in',
+    '  "enable --now aethera-firewall-status.timer") : > "$STUB_DIR/status-timer" ;;',
+    '  "disable --now aethera-firewall-status.timer") rm -f "$STUB_DIR/status-timer" ;;',
+    '  *is-active*aethera-firewall-status.timer*) if [ -f "$STUB_DIR/status-timer" ]; then echo active; else echo inactive; exit 3; fi ;;',
     '  "show -p Version"*)',
     '    if [ -n "${STUB_NO_SYSTEMD:-}" ]; then echo "System has not been booted with systemd as init system (PID 1). Can\'t operate." >&2; exit 1; fi',
     "    echo 252 ;;",
@@ -192,13 +220,14 @@ const STUBS: Record<string, string[]> = {
     '  *is-enabled*nftables.service*) [ -n "${STUB_NFTABLES_ENABLED:-}" ] || exit 1 ;;',
     '  *is-active*aethera-firewall-rollback.timer*) [ -f "$STUB_DIR/armed" ] || exit 3 ;;',
     '  *is-active*aethera-firewall-rollback.service*) [ -f "$STUB_DIR/rolling" ] || exit 3 ;;',
-    '  stop*aethera-firewall-rollback.timer*) rm -f "$STUB_DIR/armed" ;;',
+    `  stop*aethera-firewall-rollback.timer*) ${HAS}; rm -f "$STUB_DIR/armed" ;;`,
     // Whether the block was still in after.rules when the sync's last run ended.
     '  "stop aethera-firewall.service") if grep -q "^# BEGIN aethera" "$STUB_DIR/root/etc/ufw/after.rules" 2>/dev/null; then echo "  has block in after.rules" >> "$STUB_DIR/calls.log"; fi ;;',
     `  daemon-reload) ${HAS} ;;`,
     "esac",
   ],
-  "systemd-run": [HAS, ': > "$STUB_DIR/armed"'],
+  // With STUB_SYSTEMD_RUN_PAUSE, a FIFO: it reads a line from it first, so a test holds --firewall there.
+  "systemd-run": [HAS, '[ -z "${STUB_SYSTEMD_RUN_PAUSE:-}" ] || read go < "$STUB_SYSTEMD_RUN_PAUSE"', ': > "$STUB_DIR/armed"'],
   // sshd -T: a port line for each of STUB_SSH_PORTS (22 when unset), and a
   // listenaddress line, with its port as sshd -T prints it, for each line of
   // STUB_SSH_LISTEN (when unset: [::] and 0.0.0.0 on each port), among lines
@@ -215,9 +244,11 @@ const STUBS: Record<string, string[]> = {
     'else for port in ${STUB_SSH_PORTS-22}; do echo "listenaddress [::]:$port"; echo "listenaddress 0.0.0.0:$port"; done; fi',
     'echo "permitrootlogin without-password"',
   ],
-  // Docker's chains are there: DOCKER, and DOCKER-USER (unless
-  // STUB_NO_DOCKER_USER), which starts with Aethera's jump as often as
-  // $STUB_DIR/iptables-jumps says, then has STUB_DOCKER_USER's and
+  // Docker's chains are there, unless Docker keeps no rules here
+  // (STUB_iptables_NO_DOCKER): DOCKER, and DOCKER-USER (unless
+  // STUB_NO_DOCKER_USER, or until -N made one, which -X takes away while it
+  // is empty: Docker's is in use), which starts with Aethera's jump as often
+  // as $STUB_DIR/iptables-jumps says, then has STUB_DOCKER_USER's and
   // STUB_iptables_OWN's lines; FORWARD passes through it unless
   // STUB_iptables_NO_FORWARD. -S lists the built-in chains' policies,
   // STUB_POLICIES's lines (or else Docker's), among other lines, and warns of
@@ -226,22 +257,29 @@ const STUBS: Record<string, string[]> = {
   iptables: [
     'n=$(cat "$STUB_DIR/iptables-jumps" 2>/dev/null || echo 0)',
     'none() { echo "iptables: No chain/target/match by that name." >&2; exit 1; }',
+    'user() { [ -f "$STUB_DIR/iptables-made" ] || { [ -z "${STUB_NO_DOCKER_USER:-}" ] && [ -z "${STUB_iptables_NO_DOCKER:-}" ]; }; }',
     'case "$*" in',
     '  "-S")',
     '    [ -z "${STUB_LEGACY:-}" ] || echo "# Warning: iptables-legacy tables present, use iptables-legacy to see them" >&2',
+    '    if [ -n "${STUB_iptables_EMPTY:-}" ]; then printf "%s\\n" "-P INPUT DROP" "-P FORWARD DROP" "-P OUTPUT DROP" "-A INPUT -i lo -j ACCEPT" "-A OUTPUT -o lo -j ACCEPT"; exit 0; fi',
     '    printf "%b\\n" "${STUB_POLICIES:--P INPUT ACCEPT\\n-P FORWARD DROP\\n-P OUTPUT ACCEPT}" "-N DOCKER-USER" "-A FORWARD -j DOCKER-USER" ;;',
     '  "-S DOCKER-USER")',
-    '    [ -z "${STUB_NO_DOCKER_USER:-}" ] || none',
+    "    user || none",
     '    echo "-N DOCKER-USER"',
     '    i=0; while [ "$i" -lt "$n" ]; do echo "-A DOCKER-USER -j aethera-forward"; i=$((i + 1)); done',
     '    printf "%b\\n" "${STUB_DOCKER_USER:-}" "${STUB_iptables_OWN:-}" | grep -vx -e "-N DOCKER-USER" -e "" || true ;;',
     '  "-S FORWARD") echo "-P FORWARD DROP"; [ -n "${STUB_iptables_NO_FORWARD:-}" ] || echo "-A FORWARD -j DOCKER-USER" ;;',
-    '  "-S DOCKER") echo "-N DOCKER" ;;',
+    '  "-S DOCKER") [ -z "${STUB_iptables_NO_DOCKER:-}" ] || none; echo "-N DOCKER" ;;',
     '  "-S aethera-forward") echo "-N aethera-forward" ;;',
-    '  "-N DOCKER-USER") echo "iptables: Chain already exists." >&2; exit 1 ;;',
-    '  "-C DOCKER-USER -j aethera-forward") [ "$n" -gt 0 ] || { echo "iptables: Bad rule (does a matching rule exist in that chain?)." >&2; exit 1; } ;;',
-    '  "-I DOCKER-USER 1 -j aethera-forward") echo $((n + 1)) > "$STUB_DIR/iptables-jumps" ;;',
+    // ip6tables alone is asked these: ufw's chain is there while ufw is on, the jump from it while ufw loaded it.
+    '  "-S ufw6-after-input") [ -f "$STUB_DIR/ufw-stub/active" ] || none; echo "-N ufw6-after-input" ;;',
+    '  "-S aethera-input6" | "-C ufw6-after-input -j aethera-input6") [ -f "$STUB_DIR/ufw-stub/jump6" ] || none ;;',
+    '  "-N DOCKER-USER") if user; then echo "iptables: Chain already exists." >&2; exit 1; fi; : > "$STUB_DIR/iptables-made" ;;',
+    '  "-X DOCKER-USER") user || none; [ -f "$STUB_DIR/iptables-made" ] && [ "$n" = 0 ] || { echo "iptables: Too many links." >&2; exit 1; }; rm "$STUB_DIR/iptables-made" ;;',
+    '  "-C DOCKER-USER -j aethera-forward") user || none; [ "$n" -gt 0 ] || { echo "iptables: Bad rule (does a matching rule exist in that chain?)." >&2; exit 1; } ;;',
+    '  "-I DOCKER-USER 1 -j aethera-forward") user || none; echo $((n + 1)) > "$STUB_DIR/iptables-jumps" ;;',
     '  "-D DOCKER-USER -j aethera-forward")',
+    "    user || none",
     '    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB_DIR/iptables-jumps"; else echo "iptables: Bad rule (does a matching rule exist in that chain?)." >&2; exit 1; fi ;;',
     "esac",
   ],
@@ -279,6 +317,11 @@ const STUBS: Record<string, string[]> = {
 };
 STUBS.ip6tables = STUBS.iptables.map((line) => line.replaceAll("iptables", "ip6tables"));
 STUBS["ip6tables-restore"] = STUBS["iptables-restore"].map((line) => line.replaceAll("iptables", "ip6tables"));
+// The filter table: $STUB_DIR/ip6tables-save.out, or else the built-in chains alone.
+STUBS["ip6tables-save"] = [
+  '[ "$*" = "-t filter" ] || exit 2',
+  'cat "$STUB_DIR/ip6tables-save.out" 2>/dev/null || printf "%s\\n" "*filter" ":INPUT ACCEPT [0:0]" ":FORWARD DROP [0:0]" ":OUTPUT ACCEPT [0:0]" COMMIT',
+];
 
 /** A change to the firewall: any of these in calls.log. */
 export const FIREWALL_CHANGES =
@@ -382,7 +425,7 @@ export function firewallKit() {
     else rmSync(sys("proc"), { recursive: true, force: true });
     if (ports) {
       mkdirSync(fwDir(), { recursive: true });
-      writeFileSync(path.join(fwDir(), "ports.json"), '[{"port":25565,"proto":"tcp"}]');
+      writeFileSync(path.join(fwDir(), "ports.json"), '{"ports":[{"port":25565,"proto":"tcp"}],"running":[{"port":25565,"proto":"tcp"}]}');
     }
     if (ufw) {
       mkdirSync(sys("etc/ufw"), { recursive: true });
@@ -393,12 +436,26 @@ export function firewallKit() {
     }
   }
 
-  /** The ufw stub's state: whether it is active, its rules as show added prints them, its incoming policy. */
+  /**
+   * The ufw stub's state: whether it is active, its rules as show added prints
+   * them, its incoming policy. ufw's own note of the rules, the tuples in
+   * user.rules (IPv4) and user6.rules (IPv6), as `tuples` and `tuples6`
+   * give them; when not given, one that lets every TCP port in, as if each
+   * of the owner's rules were kept for both.
+   */
   const ufwDir = () => path.join(dir, "ufw-stub");
-  function ufwStub({ active = false, rules = "" }) {
+  const EVERY_PORT = "### tuple ### allow tcp any 0.0.0.0/0 any 0.0.0.0/0 in\n";
+  function ufwStub({ active = false, rules = "", tuples = EVERY_PORT, tuples6 = EVERY_PORT.replaceAll("0.0.0.0/0", "::/0") }) {
     mkdirSync(ufwDir(), { recursive: true });
-    if (active) writeFileSync(path.join(ufwDir(), "active"), "");
+    if (active) {
+      writeFileSync(path.join(ufwDir(), "active"), "");
+      const defaults = existsSync(sys("etc/default/ufw")) ? readFileSync(sys("etc/default/ufw"), "utf-8") : "";
+      writeFileSync(path.join(ufwDir(), "loaded6"), `${defaults.split("\n").filter((line) => line.startsWith("IPV6=")).at(-1) ?? ""}\n`);
+    }
     writeFileSync(path.join(ufwDir(), "rules"), rules);
+    mkdirSync(sys("etc/ufw"), { recursive: true });
+    writeFileSync(sys("etc/ufw/user.rules"), `*filter\n${tuples}COMMIT\n`);
+    writeFileSync(sys("etc/ufw/user6.rules"), `*filter\n${tuples6}COMMIT\n`);
   }
   function ufwState() {
     const at = (name: string) => path.join(ufwDir(), name);
@@ -498,6 +555,34 @@ export function firewallKit() {
   }
   /** Runs the aethera-firewall command the script wrote, as root runs it. */
   const firewallCommand = (args: string[], env: Record<string, string> = {}) => run(args, env, { command: true });
+
+  /**
+   * run(), started now: it ends when the promise does. With `beside`, PATH
+   * and calls.log stay as the run before left them, for a run beside one
+   * that runs still.
+   */
+  function start(args: string[], env: Record<string, string> = {}, { command = false, beside = false } = {}) {
+    if (!beside) fresh([]);
+    const inner = command
+      ? [sh, "-c", 'umask 077 && exec "$0" "$@"', sys(FILES.command), ...args]
+      : [sh, "-c", 'umask 077 && exec sh -s -- "$@"', "sh", ...args];
+    const child = spawn(setsid || sh, setsid ? inner : inner.slice(1), {
+      env: { PATH: bin, STUB_DIR: dir, ...env } as unknown as NodeJS.ProcessEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout?.on("data", (chunk) => (out += chunk));
+    child.stderr?.on("data", (chunk) => (out += chunk));
+    child.stdin?.end(command ? "" : script);
+    let ended = false;
+    const done = new Promise<{ status: number | null; out: string }>((resolve) =>
+      child.on("close", (status) => {
+        ended = true;
+        resolve({ status, out });
+      }),
+    );
+    return { done, ended: () => ended };
+  }
 
   /**
    * Runs the command the script wrote as root runs it from an SSH session:
@@ -636,6 +721,7 @@ export function firewallKit() {
     had,
     run,
     firewallCommand,
+    start,
     firewallCommandFrom,
     holdLock,
     onTerminal,

@@ -3,7 +3,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
-import { isNodeId, NODE_HEADER, ProtocolError } from "@/host/protocol/messages";
+import { isNodeId, NODE_HEADER, ProtocolError, type NodeRole } from "@/host/protocol/messages";
 import { PanelKeyUnreadable } from "./identity";
 import { GatewayError, limitNode, noteFailedOpening } from "./limits";
 import { findSession, type RunnerSession } from "./sessions";
@@ -93,13 +93,15 @@ export function forgetActiveNodeIds(): void {
 export interface RunnerCaller {
   nodeId: string;
   session: RunnerSession;
+  /** The node's role, as its record says (one from before roles is a servers node). */
+  role: NodeRole;
 }
 
 /**
  * The node a request comes from: a session token that is good, for the node
  * the request names, whose record is still active and still has the key the
  * session was opened with. 401 otherwise: the runner opens a new session,
- * and a revoked node cannot.
+ * and a revoked node cannot. Says the node's role.
  */
 export async function authenticateRunner(req: Request): Promise<RunnerCaller> {
   const nodeId = req.headers.get(NODE_HEADER);
@@ -111,12 +113,22 @@ export async function authenticateRunner(req: Request): Promise<RunnerCaller> {
 
   limitNode(nodeId);
   await connectDB();
-  const node = await NodeModel.findById(nodeId).select("state publicKey").lean();
+  const node = await NodeModel.findById(nodeId).select("state publicKey role").lean();
   if (!node || node.state !== "active" || node.publicKey !== session.publicKey) {
     throw new GatewayError(401, "No session");
   }
   touch(nodeId);
-  return { nodeId, session };
+  return { nodeId, session, role: node.role ?? "servers" };
+}
+
+/**
+ * For the routes only a servers runner calls (events, the autonomy report,
+ * stream data, bulk pieces): 403 for any other caller, before its body is
+ * read. A CloudNet runner has no containers, streams or transfers.
+ */
+export function serversOnly(caller: RunnerCaller): RunnerCaller {
+  if (caller.role !== "servers") throw new GatewayError(403, "Not a servers node");
+  return caller;
 }
 
 const NO_STORE = { "Cache-Control": "no-store" };

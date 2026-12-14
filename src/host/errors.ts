@@ -23,7 +23,30 @@ export type HostErrorCode =
    * An argument the host does not take: a container that is no server's, a
    * value outside its range, a name of the wrong kind (see guard).
    */
-  | "REFUSED";
+  | "REFUSED"
+  /** An order of the other role: a CloudNet runner takes no servers order, and the other way round. */
+  | "WRONG_ROLE"
+  /** A CloudNet REST call the relay does not make: not one of its allowed (method, path) pairs. */
+  | "PATH_REFUSED"
+  /** A port no CloudNet node opens: SSH's, CloudNet's own, WireGuard's, or one below 1024. */
+  | "RESERVED_PORT"
+  /** A port that stays open on a CloudNet node: SSH's, and the proxy's. */
+  | "FIXED_PORT"
+  /** A port the CloudNet node's helper did not open, so it does not close it. */
+  | "NOT_OPENED"
+  /** As many ports are open on the CloudNet node as may be. */
+  | "TOO_MANY_PORTS"
+  /**
+   * A port the CloudNet node's owner opened in ufw by hand (a rule for it
+   * the panel did not add): the panel neither opens nor closes it.
+   */
+  | "OPEN_OUTSIDE_PANEL"
+  /** The root helper of a CloudNet node did not answer. */
+  | "HELPER_UNREACHABLE"
+  /** CloudNet's REST API on the node did not answer. */
+  | "CLOUDNET_UNREACHABLE"
+  /** CloudNet's REST API did not take the runner's credentials. */
+  | "REST_AUTH_FAILED";
 
 /**
  * What a refusal names besides its code, for a page that says it in its

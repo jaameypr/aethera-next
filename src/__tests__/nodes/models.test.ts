@@ -50,11 +50,12 @@ describe("a node record", () => {
     await expect(NodeModel.create({ name, createdBy: someone })).rejects.toThrow();
   });
 
-  it("starts pending, with every project allowed and no role", async () => {
+  it("starts pending, with every project allowed, as a servers node", async () => {
     const node = await NodeModel.create({ name: "n1", createdBy: someone });
     expect(node.state).toBe("pending");
     expect(node.allowedProjects).toBeNull();
-    expect((node.toObject() as unknown as Record<string, unknown>).role).toBeUndefined();
+    expect(node.role).toBe("servers");
+    expect((await NodeModel.findById(node._id).lean())?.role).toBe("servers");
   });
 
   it("refuses a second live node of the same name, but a revoked one leaves its name free", async () => {
@@ -71,7 +72,86 @@ describe("a node record", () => {
   });
 });
 
+describe("a node's role", () => {
+  const network = new mongoose.Types.ObjectId();
+
+  it("cannot be changed once saved, by an update or on the document", async () => {
+    const node = await NodeModel.create({ name: "n1", createdBy: someone });
+    await NodeModel.updateOne({ _id: node._id }, { $set: { role: "cloudnet", network } });
+    await NodeModel.findOneAndUpdate({ _id: node._id }, { role: "cloudnet" });
+    const read = await NodeModel.findById(node._id).lean();
+    expect(read?.role).toBe("servers");
+    // Nor does a network come onto a servers node with it.
+    expect(read?.network).toBeUndefined();
+
+    const doc = (await NodeModel.findById(node._id))!;
+    doc.role = "cloudnet";
+    await doc.save();
+    expect((await NodeModel.findById(node._id).lean())?.role).toBe("servers");
+  });
+
+  it("keeps a CloudNet node in its network", async () => {
+    const node = await NodeModel.create({ name: "n1", createdBy: someone, role: "cloudnet", network });
+    const other = new mongoose.Types.ObjectId();
+    await NodeModel.updateOne({ _id: node._id }, { $set: { network: other } });
+    await NodeModel.updateOne({ _id: node._id }, { $unset: { network: 1 } });
+    expect((await NodeModel.findById(node._id).lean())?.network?.toString()).toBe(network.toString());
+  });
+
+  it("refuses a role that is not one", async () => {
+    await expect(NodeModel.create({ name: "n1", createdBy: someone, role: "proxy" })).rejects.toThrow(/role/);
+  });
+
+  it("refuses a CloudNet node without a network, and a servers node with one", async () => {
+    await expect(NodeModel.create({ name: "n1", createdBy: someone, role: "cloudnet" })).rejects.toThrow(/network/);
+    await expect(NodeModel.create({ name: "n2", createdBy: someone, network })).rejects.toThrow(/network/);
+    const node = await NodeModel.create({ name: "n3", createdBy: someone, role: "cloudnet", network });
+    expect(node.role).toBe("cloudnet");
+    expect(node.network?.toString()).toBe(network.toString());
+  });
+
+  it("keeps the CloudNet version a runner says", async () => {
+    const node = await NodeModel.create({ name: "n1", createdBy: someone, role: "cloudnet", network });
+    await NodeModel.updateOne({ _id: node._id }, { $set: { cloudnetVersion: "4.0.0-RC17" } });
+    expect((await NodeModel.findById(node._id).lean())?.cloudnetVersion).toBe("4.0.0-RC17");
+  });
+
+  it("gives a network one live node: a revoked one frees it", async () => {
+    const first = await NodeModel.create({ name: "n1", createdBy: someone, role: "cloudnet", network });
+    await expect(NodeModel.create({ name: "n2", createdBy: someone, role: "cloudnet", network })).rejects.toThrow(
+      /duplicate/i,
+    );
+    await NodeModel.updateOne({ _id: first._id }, { state: "revoked", revokedAt: new Date() });
+    await expect(NodeModel.create({ name: "n2", createdBy: someone, role: "cloudnet", network })).resolves.toBeTruthy();
+  });
+
+  it("reads as missing on a record from before roles: every reader takes that as servers", async () => {
+    // Production nodes have no role field, and .lean() applies no default (H4).
+    const { insertedId } = await NodeModel.collection.insertOne({
+      name: "old",
+      state: "active",
+      createdBy: someone,
+      createdAt: new Date(),
+      allowedProjects: null,
+    });
+    expect((await NodeModel.findById(insertedId).lean())?.role).toBeUndefined();
+  });
+});
+
 describe("an install token record", () => {
+  it("is for a servers node unless it says CloudNet, with its network", async () => {
+    const node = new mongoose.Types.ObjectId();
+    const fields = { node, nodeName: "n1", createdBy: someone, expiresAt: new Date(Date.now() + 60_000) };
+    const servers = await InstallTokenModel.create({ ...fields, tokenHash: "a".repeat(64) });
+    expect(servers.role).toBe("servers");
+    expect(servers.network).toBeUndefined();
+    const network = new mongoose.Types.ObjectId();
+    const cloudnet = await InstallTokenModel.create({ ...fields, tokenHash: "b".repeat(64), role: "cloudnet", network });
+    expect(cloudnet.role).toBe("cloudnet");
+    expect(cloudnet.network?.toString()).toBe(network.toString());
+    await expect(InstallTokenModel.create({ ...fields, tokenHash: "c".repeat(64), role: "proxy" })).rejects.toThrow(/role/);
+  });
+
   it("holds only the hash of the token", async () => {
     const paths = Object.keys(InstallTokenModel.schema.paths);
     expect(paths).toContain("tokenHash");
@@ -100,7 +180,15 @@ describe("the permission and the audit actions", () => {
   });
 
   it("records a node added, revoked and a refused enrollment, with labels in both languages", () => {
-    for (const action of ["NODE_ADDED", "NODE_REVOKED", "NODE_ENROLL_REFUSED"] as const) {
+    for (const action of [
+      "NODE_ADDED",
+      "NODE_REVOKED",
+      "NODE_ENROLL_REFUSED",
+      "NETWORK_CREATED",
+      "NODE_PORT_OPENED",
+      "NODE_PORT_CLOSED",
+      "CLOUDNET_RESTARTED",
+    ] as const) {
       expect(PROJECT_LOG_ACTIONS).toContain(action);
       expect(ACTION_GROUPS.find((g) => g.key === "node")?.actions).toContain(action);
       expect(en.activity.audit.actionLabels[action]).toBeTypeOf("string");

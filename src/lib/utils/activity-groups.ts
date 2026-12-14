@@ -65,6 +65,10 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "ROUTE_HOLD_RELEASED",
       "PANEL_MOVE_PREPARED",
       "PANEL_MAINTENANCE_ENDED",
+      "NETWORK_CREATED",
+      "NODE_PORT_OPENED",
+      "NODE_PORT_CLOSED",
+      "CLOUDNET_RESTARTED",
     ],
   },
 ];

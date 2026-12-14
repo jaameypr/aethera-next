@@ -7,8 +7,7 @@ import { createLocalHost } from "../local";
 import { defaultLocalHostDeps } from "../local/deps";
 import { getDockerClient } from "../local/docker-client";
 import { pullImage } from "@pruefertit/docker-orchestrator";
-import { INTERNAL_PANEL_URL, isRunnerPanelUrl } from "../protocol/messages";
-import { removePoint, withoutTrailingSlashes, writePoint } from "./address";
+import { pointRunner } from "./address";
 import { enroll } from "./enroll";
 import { runRunner } from "./runner";
 import {
@@ -98,6 +97,8 @@ export async function main(args: string[]): Promise<number> {
     if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
     const state = await loadState(stateDir());
     const local = createLocalHost(defaultLocalHostDeps, { hostId: state?.nodeId ?? "runner" });
+    // The firewall's list stops following Docker, and its timers end, with the runner.
+    stop.signal.addEventListener("abort", () => local.firewall.stop(), { once: true });
     const host = guardHost(local, { allowedImages });
     keepBackupFolderClean(host, { signal: stop.signal });
     void removeLeftoverProbes(local.ports);
@@ -108,6 +109,7 @@ export async function main(args: string[]): Promise<number> {
       host,
       signal: stop.signal,
       routing: { start: () => local.routing.start() },
+      firewall: { start: () => local.firewall.start() },
       updater: {
         selfImage: () => updater.selfImage(),
         update: (image) => updater.update(image),
@@ -123,24 +125,7 @@ export async function main(args: string[]): Promise<number> {
   if (command === "point") {
     // Run beside `run` (docker exec): it writes a file the running runner
     // reads at its next connection attempt, and removes once it took it.
-    if (rest.length !== 1) throw new Error("point needs the panel's address, and nothing more: point <url>");
-    const url = withoutTrailingSlashes(rest[0]);
-    if (!isRunnerPanelUrl(url)) {
-      throw new Error(
-        `Not an address the runner talks to: give the panel's https address (or ${INTERNAL_PANEL_URL} on the panel's own machine)`,
-      );
-    }
-    const state = await loadState(stateDir());
-    if (!state) throw new Error("This runner is not enrolled: there is no panel to point it to.");
-    if (url === state.panelUrl) {
-      await removePoint(stateDir());
-      console.log(`[aethera] The runner talks to ${url} already.`);
-      return 0;
-    }
-    await writePoint(stateDir(), url);
-    console.log(
-      `[aethera] The runner tries ${url} at its next connection attempt: when the panel at ${state.panelUrl} stops answering, within a minute.`,
-    );
+    console.log(await pointRunner(stateDir(), rest));
     return 0;
   }
   console.error(
