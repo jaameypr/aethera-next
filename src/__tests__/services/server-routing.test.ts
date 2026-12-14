@@ -130,6 +130,8 @@ beforeEach(async () => {
   await ServerModel.deleteMany({});
   await NodeModel.deleteMany({});
   await SystemSettingsModel.deleteMany({});
+  // A name a test gave up stays held for its project (#94): each test starts with none.
+  await (await import("@/lib/db/models/route-hold")).RouteHoldModel.deleteMany({});
   hosts.byId.clear();
   remote.clear();
   online.ids.clear();
@@ -254,6 +256,8 @@ describe("a server reached by name", () => {
   });
 
   it("refuses the 1001st routed server of a host and keeps applying the 1000 (Review Focus 1)", async () => {
+    // One project may have them all here (the most the quota per project takes), and a rename keeps no hold.
+    await SystemSettingsModel.updateOne({ key: "system" }, { $set: { routeQuota: 1000, routeHoldHours: 0 } });
     await ServerModel.insertMany(
       Array.from({ length: 1000 }, (_, i) => ({
         name: `s${i}`,

@@ -66,6 +66,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   HOST_EMPTIED: { Icon: ArrowRightLeft, className: "text-info" },
   ROUTING_CHANGED: { Icon: Network, className: "text-warning" },
   ROUTER_RESTARTED: { Icon: RotateCw, className: "text-warning" },
+  ROUTE_LIMITS_CHANGED: { Icon: Network, className: "text-warning" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };

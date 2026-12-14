@@ -42,6 +42,8 @@ export function formatActivityLabel(
     moved: String(details.moved ?? 0),
     failed: String(details.failed ?? 0),
     skipped: String(details.skipped ?? 0),
+    quota: String(details.quota ?? ""),
+    hours: String(details.holdHours ?? ""),
   };
   // A move that failed, went back to the state before it, or was given up says so.
   let key =

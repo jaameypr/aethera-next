@@ -461,14 +461,15 @@ export async function assignFolderKeys(): Promise<{ assigned: number; shared: Sh
  * naming could then belong to either, and neither would use it. A server
  * that is to be reached there by `routeName` is refused (409,
  * ROUTE_NAME_TAKEN) when another server of the host has that name, or a move
- * keeps it for one (server-routing isRouteNameFree).
+ * keeps it for one (server-routing isRouteNameFree), and (409,
+ * ROUTE_NAME_HELD) when it is held there for another project.
  */
 export async function assertMoveNamesFree(
   server: { _id: { toString(): string }; projectKey: string; identifier: string; createdAt?: Date | null },
   host: string | null | undefined,
   routeName?: string | null,
 ): Promise<void> {
-  if (routeName) await assertRouteNameFree(host, routeName, server._id.toString());
+  if (routeName) await assertRouteNameFree(host, routeName, server._id.toString(), server.projectKey);
   await connectDB();
   const folder = folderOf(server);
   const local = !host || host === LOCAL_HOST_ID;

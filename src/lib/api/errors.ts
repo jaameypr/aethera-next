@@ -60,6 +60,30 @@ export class RoutedServersError extends HttpError {
   }
 }
 
+/** 409 ROUTE_QUOTA: the project has as many route names on the host as one project may (`limit`). */
+export class RouteQuotaError extends HttpError {
+  constructor(public readonly limit: number) {
+    super(
+      409,
+      `A project may have at most ${limit} names on this host, names it gave up and that are held for it included`,
+      "ROUTE_QUOTA",
+    );
+    this.name = "RouteQuotaError";
+  }
+}
+
+/** 409 ROUTE_NAME_HELD: another project gave the name up on this host, and it is held for that one `until`. */
+export class RouteNameHeldError extends HttpError {
+  constructor(public readonly until: Date) {
+    super(
+      409,
+      `Another project gave this name up on this host; it is held for that project until ${until.toISOString()}`,
+      "ROUTE_NAME_HELD",
+    );
+    this.name = "RouteNameHeldError";
+  }
+}
+
 /**
  * A server's env refused (400 ENV_KEY_INVALID or ENV_KEY_RESERVED, see
  * reserved-env): the keys it refused, for the page to name them in the
@@ -179,6 +203,8 @@ export function errorResponse(error: unknown) {
     body.latest = error.latest;
   }
   if (error instanceof RoutedServersError) body.count = error.count;
+  if (error instanceof RouteQuotaError) body.limit = error.limit;
+  if (error instanceof RouteNameHeldError) body.until = error.until.toISOString();
   if (error instanceof EnvKeysError) body.keys = error.keys;
   return Response.json(body, { status });
 }

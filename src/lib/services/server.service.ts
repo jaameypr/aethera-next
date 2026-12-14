@@ -71,8 +71,10 @@ import { logTailLines } from "@/host/limits";
 import {
   assertHostRoutes,
   assertRouteNameFree,
+  assertRouteQuota,
   assertRouteRoom,
   assertRoutableContainer,
+  holdRouteName,
   parseRouteName,
   routeKeyOf,
   syncAfterChange,
@@ -308,8 +310,9 @@ export async function createServer(
     // have nothing on them. The same port on another host is fine.
     if (routeName) {
       await assertHostRoutes(host);
-      await assertRouteNameFree(host, routeName);
+      await assertRouteNameFree(host, routeName, undefined, projectKey);
       await assertRouteRoom(host);
+      await assertRouteQuota(host, projectKey, routeName);
     }
     await assertPortsFree({
       ports: [...(routeName ? [] : [named.port]), ...(named.rconPort != null ? [named.rconPort] : [])],
@@ -618,6 +621,9 @@ export async function deleteServer(
     ...(containerLeft ? { containerLeft, reason: "The node was removed" } : {}),
   });
 
+  // Its name stays the project's for the hold time: held before the record
+  // goes, so it is never free for another project in between.
+  if (server.route?.name) await holdRouteName(server.host, server.route.name, server.projectKey);
   await ServerModel.findByIdAndDelete(serverId);
   // Its route goes from the host's router.
   if (server.route?.name) await syncAfterChange(server.host);

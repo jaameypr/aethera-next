@@ -142,8 +142,8 @@ export function ConnectionSection({
         body: JSON.stringify(body),
       });
       if (!res.ok) {
-        const failure = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
-        throw new Error(routingCodeText(t, failure.code) ?? failure.error ?? t("servers.settings.saveFailed"));
+        const failure = (await res.json().catch(() => ({}))) as { error?: string; code?: string; limit?: number; until?: string };
+        throw new Error(routingCodeText(t, failure.code, failure) ?? failure.error ?? t("servers.settings.saveFailed"));
       }
       toast.success(t("servers.settings.routing.saved"));
       setPort(DEFAULT_OWN_PORT);

@@ -28,6 +28,7 @@ import { HostFigures, type HostCapacityView } from "@/components/hosts/host-figu
 import { StatusBadge } from "@/components/ui/status-badge";
 import { RoutingFields } from "@/components/admin/routing-fields";
 import { RouterState } from "@/components/admin/router-state";
+import { RouteLimitsCard } from "@/components/admin/route-limits-card";
 import { useRouterView } from "@/components/admin/use-router-view";
 import type { MaintenanceNotice } from "@/lib/panel-move/types";
 
@@ -436,7 +437,7 @@ function SystemDashboard({
 }: {
   data: SystemData;
   hosts?: HostRowView[];
-  /** `admin.system`: may move the panel to another machine. */
+  /** `admin.system`: may move the panel to another machine, and set the routing limits per project. */
   canMovePanel?: boolean;
   /** `nodes.manage`: may set the players' domain of this machine and restart its router. */
   canManageNodes?: boolean;
@@ -595,6 +596,9 @@ function SystemDashboard({
       {hosts.length > 0 && <HostsCard hosts={hosts} />}
 
       {canManageNodes && <RoutingCard />}
+
+      {/* The limits of routing per project are a panel setting: admin.system. */}
+      {canMovePanel && <RouteLimitsCard />}
 
       {sharedFolders.length > 0 && <SharedFoldersCard shared={sharedFolders} />}
 

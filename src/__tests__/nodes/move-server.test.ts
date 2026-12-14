@@ -328,6 +328,11 @@ async function until<T>(check: () => Promise<T | undefined | false | null> | T |
 
 beforeEach(async () => {
   await NodeModel.deleteMany({});
+  await (await import("@/lib/db/models/route-hold")).RouteHoldModel.deleteMany({});
+  await (await import("@/lib/db/models/system-settings")).SystemSettingsModel.updateOne(
+    { key: "system" },
+    { $unset: { routeQuota: 1, routeHoldHours: 1 } },
+  );
   await ServerModel.deleteMany({});
   await BackupModel.deleteMany({});
   await ServerMoveModel.deleteMany({});
@@ -2695,8 +2700,9 @@ describe("a server reached by name", () => {
     const move = await finished(id);
     expect(move.state).toBe("moved");
 
-    // Its name on the source is free for others once the move ended.
-    const thief = await serverOn(a, { projectKey: "other" });
+    // Its name on the source is given up once the move ended: held for its
+    // project (#94), so another server of the project may take it.
+    const thief = await serverOn(a, { projectKey: "proj" });
     await serverRouting.setServerRouting(thief.id, { mode: "routed", name: "lobby" }, OWNER);
     await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({
       statusCode: 409,
@@ -2948,6 +2954,96 @@ describe("a server reached by name", () => {
     const view = (await empty.emptyRunView(a.nodeId))!;
     expect(view.items.find((i) => i.id === routed.id)).toMatchObject({ state: "skipped", reasonCode: "ROUTES_FULL" });
     expect(await ServerModel.findById(routed.id).lean()).toMatchObject({ host: a.nodeId, routeKey: `${a.nodeId}:lobby` });
+  }, 60_000);
+
+  /** `count` servers of `projectKey` reached by name on the host. */
+  async function namesOf(r: Running, projectKey: string, count: number) {
+    await ServerModel.insertMany(
+      Array.from({ length: count }, (_, i) => ({
+        name: `q${i}`,
+        projectKey,
+        identifier: `q${i}`,
+        folderKey: `${r.nodeId}:${projectKey}-q${i}`,
+        host: r.nodeId,
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "latest",
+        port: 25565,
+        memory: 512,
+        status: "stopped",
+        route: { name: `q${i}` },
+        routeKey: `${r.nodeId}:q${i}`,
+      })),
+    );
+  }
+
+  it("refuses a move that would give its project more names on the target than the quota (409 ROUTE_QUOTA, #94)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    await namesOf(b, "proj", 20);
+    const { id } = await serverByName(a, "lobby");
+
+    await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({ statusCode: 409, code: "ROUTE_QUOTA", limit: 20 });
+    expect(await moveOf(id)).toBeNull();
+    expect((await ServerModel.findById(id).lean())?.move ?? null).toBeNull();
+
+    // Another project's names there do not count.
+    await ServerModel.updateMany({ host: b.nodeId }, { $set: { projectKey: "other" } });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+  }, 60_000);
+
+  it("holds the name a moved server left on the source for its project: another project gets ROUTE_NAME_HELD, going back passes (#94)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { id } = await serverByName(a, "lobby");
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+
+    expect(await serverRouting.isRouteNameFree(a.nodeId, "lobby", undefined, "other")).toBe(false);
+    expect(await serverRouting.isRouteNameFree(a.nodeId, "lobby", undefined, "proj")).toBe(true);
+    await expect(serverRouting.assertRouteNameFree(a.nodeId, "lobby", undefined, "other")).rejects.toMatchObject({
+      statusCode: 409,
+      code: "ROUTE_NAME_HELD",
+    });
+    // Another project's server cannot be moved onto it there either (who may move it is the caller's business).
+    const theirs = await serverByName(b, "lobby2", { projectKey: "other" });
+    await expect(moves.beginMove(theirs.id, a.nodeId, OWNER, { route: { name: "lobby" } })).rejects.toMatchObject({
+      code: "ROUTE_NAME_HELD",
+    });
+    expect(await moveOf(theirs.id)).toBeNull();
+
+    // Its own project goes back to it.
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId, route: { name: "lobby" } });
+    // The name it had on the target is held there for it now.
+    expect(await serverRouting.isRouteNameFree(b.nodeId, "lobby", undefined, "other")).toBe(false);
+  }, 90_000);
+
+  it("skips a routed server when emptying a host onto one where the name is held for another project, or its project is at the quota (#94)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    await withDomain(b, "b.example.com");
+    const { RouteHoldModel } = await import("@/lib/db/models/route-hold");
+    await RouteHoldModel.create({ host: b.nodeId, name: "lobby", projectKey: "other", until: new Date(Date.now() + 3600_000) });
+    await namesOf(b, "proj", 20);
+    const held = await serverByName(a, "lobby");
+    const full = await serverByName(a, "arena");
+
+    await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+    await until(async () => (await HostEmptyRunModel.findOne({ from: a.nodeId }).lean())?.state === "done", 30_000);
+    const view = (await empty.emptyRunView(a.nodeId))!;
+    expect(view.items.find((i) => i.id === held.id)).toMatchObject({ state: "skipped", reasonCode: "ROUTE_NAME_HELD" });
+    expect(view.items.find((i) => i.id === held.id)?.reasonParams).toMatchObject({ name: "lobby" });
+    expect(view.items.find((i) => i.id === full.id)).toMatchObject({ state: "skipped", reasonCode: "ROUTE_QUOTA" });
+    expect(view.items.find((i) => i.id === full.id)?.reasonParams).toMatchObject({ limit: 20 });
+    expect(await ServerModel.findById(held.id).lean()).toMatchObject({ host: a.nodeId, routeKey: `${a.nodeId}:lobby` });
   }, 60_000);
 
   it("refuses moving a server with PROXY set up to a node whose runner speaks protocol 2", async () => {

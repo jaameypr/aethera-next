@@ -4,6 +4,7 @@ import { connectDB } from "@/lib/db/connection";
 import { ProjectModel, type IProject } from "@/lib/db/models/project";
 import { ServerModel } from "@/lib/db/models/server";
 import { BackupModel } from "@/lib/db/models/backup";
+import { RouteHoldModel } from "@/lib/db/models/route-hold";
 import {
   ProjectLogModel,
   type IProjectLog,
@@ -237,6 +238,8 @@ export async function deleteProject(
   await BackupModel.deleteMany({ serverId: { $in: [] } });
   await ProjectLogModel.deleteMany({ projectKey: key });
   await ProjectModel.deleteOne({ _id: project._id });
+  // The route names held for it are free: no project is left to hold them for.
+  await RouteHoldModel.deleteMany({ projectKey: key });
 }
 
 // ---------------------------------------------------------------------------

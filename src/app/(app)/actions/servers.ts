@@ -31,7 +31,7 @@ import {
 } from "@/lib/services/blueprint.service";
 import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
 import { assertProjectAdmin } from "@/lib/services/project-access";
-import { CREATE_ROUTING_CODES } from "@/lib/routing/refusals";
+import { createRefusalOf, type CreateRefusal } from "@/lib/routing/refusals";
 import { isRouteNameFree } from "@/lib/routing/server-routing.service";
 import { normaliseRouteName } from "@/host/rules/routing";
 import { hostsOpenTo, placementFor, type HostChoice } from "@/lib/nodes/node.service";
@@ -62,7 +62,7 @@ export async function createServerAction(data: {
   projectKey: string;
   input: ServerCreateInput;
   autoStartNow?: boolean;
-}): Promise<{ serverId: string } | { refusal: string }> {
+}): Promise<{ serverId: string } | CreateRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
@@ -85,8 +85,8 @@ export async function createServerAction(data: {
     revalidateServer(serverId, data.projectKey);
     return { serverId };
   } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (typeof code === "string" && CREATE_ROUTING_CODES.has(code)) return { refusal: code };
+    const refusal = createRefusalOf(err);
+    if (refusal) return refusal;
     throw new Error(
       publicErrorMessage(err, "Failed to create server"),
     );
@@ -552,7 +552,8 @@ export async function checkRouteNameAction(data: {
       throw new Error("Permission denied");
     }
     const name = normaliseRouteName(data.name);
-    return name !== null && (await isRouteNameFree(server.host ?? null, name, String(server._id)));
+    // A name held for another project is not free; one held for this project is.
+    return name !== null && (await isRouteNameFree(server.host ?? null, name, String(server._id), server.projectKey));
   }
 
   await assertProjectAdmin(data.projectKey, session.userId);
@@ -563,7 +564,7 @@ export async function checkRouteNameAction(data: {
     throw new Error(publicErrorMessage(err, "Not a host of this project"));
   }
   const name = normaliseRouteName(data.name);
-  return name !== null && (await isRouteNameFree(host, name));
+  return name !== null && (await isRouteNameFree(host, name, undefined, data.projectKey));
 }
 
 // ---------------------------------------------------------------------------
@@ -668,7 +669,7 @@ export async function initializeBlueprintAction(data: {
   projectKey: string;
   input: ServerCreateInput;
   autoStartNow?: boolean;
-}): Promise<{ serverId: string } | { refusal: string }> {
+}): Promise<{ serverId: string } | CreateRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
@@ -691,8 +692,8 @@ export async function initializeBlueprintAction(data: {
     revalidatePath(`/projects/${data.projectKey}`);
     return { serverId };
   } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (typeof code === "string" && CREATE_ROUTING_CODES.has(code)) return { refusal: code };
+    const refusal = createRefusalOf(err);
+    if (refusal) return refusal;
     throw new Error(
       publicErrorMessage(err, "Failed to initialize blueprint"),
     );
