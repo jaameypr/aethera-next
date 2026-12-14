@@ -686,6 +686,28 @@ describe("a server upload in pieces", () => {
     expect(await stagedOf(ALICE, id)).toEqual([]);
   });
 
+  it("offers no other finish of a hand-over the panel stopped in once its upload is gone, and says why", async () => {
+    // One was put in place, its upload removed, and the panel stopped before its job said so; the other was under way.
+    const gone = randomUUID();
+    const there = randomUUID();
+    await send(ALICE, serverA, there, randomBytes(10));
+    const [placed, underWay] = await AsyncJobModel.create(
+      [gone, there].map((uploadId) => ({
+        type: "upload:finish",
+        status: "running",
+        payload: { actorId: ALICE, serverId: serverA, uploadId, purpose: "file" },
+      })),
+    );
+
+    await (await import("@/lib/workers/backup-runner")).resetStuckJobs();
+
+    const said = await jobOf(ALICE, String(placed._id));
+    expect(said).toMatchObject({ status: "error", result: { canRetry: false, code: "HAND_OVER_UNKNOWN" } });
+    expect(said.error).toMatch(/Look in the server's files whether it is there/);
+    expect(await jobOf(ALICE, String(underWay._id))).toMatchObject({ status: "error", result: { canRetry: true } });
+    expect(await stagedBytes(ALICE, there)).toBe(10);
+  });
+
   it("refuses pieces and DELETE while the upload is being finished", async () => {
     const id = randomUUID();
     const data = randomBytes(1000);
@@ -721,7 +743,7 @@ describe("a server upload in pieces", () => {
     expect((await piece(ALICE, serverA, id, 4, data.subarray(4), 10)).status).toBe(404);
   });
 
-  it("clears on DELETE the user's own upload whose record cannot be read, so it can start again", async () => {
+  it("clears on DELETE the user's own upload whose record cannot be read, so it no longer counts", async () => {
     const id = randomUUID();
     await mkdir(staging, { recursive: true });
     await writeFile(path.join(staging, `upload-${ALICE}-${id}.tmp`), randomBytes(4));
@@ -732,7 +754,41 @@ describe("a server upload in pieces", () => {
 
     expect(res.status).toBe(404);
     expect(await stagedOf(ALICE, id)).toEqual([]);
-    expect((await piece(ALICE, serverA, id, 0, randomBytes(4), 10)).status).toBe(200);
+    // Its id is cancelled as any other's; the browser starts a new upload under a new one.
+    expect((await piece(ALICE, serverA, id, 0, randomBytes(4), 10)).status).toBe(410);
+    expect((await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 10)).status).toBe(200);
+  });
+
+  it("refuses a first piece that arrives after the DELETE of its upload, and stages nothing again", async () => {
+    // A small file goes in one piece. The user cancels while it is on its way, and the DELETE is there first.
+    const id = randomUUID();
+    let arrive!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        arrive = () => {
+          controller.enqueue(randomBytes(10));
+          controller.close();
+        };
+      },
+    });
+    const late = piece(ALICE, serverA, id, 0, body, 10);
+    expect((await cancel(ALICE, serverA, id)).status).toBe(404);
+    arrive();
+
+    const res = await late;
+    expect(res.status).toBe(410);
+    expect(await res.json()).toMatchObject({ error: "This upload was cancelled", code: "UPLOAD_CANCELLED" });
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+
+    // Cancelled after its first piece: that piece sent again stages nothing either, a later one finds nothing.
+    const other = randomUUID();
+    expect((await piece(ALICE, serverA, other, 0, randomBytes(4), 10)).status).toBe(200);
+    expect((await cancel(ALICE, serverA, other)).status).toBe(204);
+    expect((await piece(ALICE, serverA, other, 0, randomBytes(4), 10)).status).toBe(410);
+    expect((await piece(ALICE, serverA, other, 4, randomBytes(6), 10)).status).toBe(404);
+    expect(await stagedOf(ALICE, other)).toEqual([]);
+    // Another user's upload under the same id is theirs, and goes.
+    expect((await piece(BOB, serverA, id, 0, randomBytes(4), 10)).status).toBe(200);
   });
 
   it("refuses a piece without a valid offset, size, purpose or id (400), and one larger than an upload may be (413)", async () => {
@@ -791,6 +847,48 @@ describe("the uploads a user may have open, with finishes", () => {
     hold.release();
     const jobs = await AsyncJobModel.find({ type: "upload:finish" }).lean();
     for (const job of jobs) expect(await ended(ALICE, String(job._id))).toMatchObject({ status: "done" });
+  });
+
+  it("keeps an upload whose hand-over failed after more than 30 minutes open: it is finished again while three others are open", async () => {
+    const { HostError } = await import("@/host/errors");
+    const { getLocalHost } = await import("@/lib/hosts");
+    const id = randomUUID();
+    const data = randomBytes(100);
+    await send(ALICE, serverA, id, data);
+    // The hand-over runs long, then fails in a way another finish may mend.
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    let fail!: () => void;
+    const failing = new Promise<void>((resolve) => (fail = resolve));
+    vi.spyOn(getLocalHost().files, "uploadStream").mockImplementationOnce(async () => {
+      reach();
+      await failing;
+      throw new HostError("HOST_UNREACHABLE", "The node cannot be reached");
+    });
+    const first = await startFinish(ALICE, serverA, id);
+    await reached;
+    // Two other uploads are opened while it runs: it is the third.
+    const [one, two, three] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const other of [one, two]) expect((await piece(ALICE, serverA, other, 0, randomBytes(4), 10)).status).toBe(200);
+    expect((await piece(ALICE, serverA, three, 0, randomBytes(4), 10)).status).toBe(429);
+    // Its last piece came more than 30 minutes before it ends.
+    await makeIdle(ALICE, id);
+    fail();
+    expect(await ended(ALICE, first)).toMatchObject({ status: "error", result: { canRetry: true, code: "HOST_UNREACHABLE" } });
+
+    // It is open as it was while it ran: a new upload is still one too many.
+    expect((await piece(ALICE, serverA, three, 0, randomBytes(4), 10)).status).toBe(429);
+    // And with three others open (the third as a piece would have left it), its finish is let in.
+    await writeFile(
+      path.join(staging, `upload-${ALICE}-${three}.json`),
+      JSON.stringify({ target: { kind: "server", id: serverA }, purpose: "file", size: 10 }),
+    );
+    await writeFile(path.join(staging, `upload-${ALICE}-${three}.tmp`), randomBytes(4));
+    const again = await finish(ALICE, serverA, id);
+    expect(again.status).toBe(202);
+    const { jobId } = (await again.json()) as { jobId: string };
+    expect(await ended(ALICE, jobId)).toMatchObject({ status: "done", result: { path: "big.bin" } });
+    expect(sha(await readFile(path.join(folderA, "big.bin")))).toBe(sha(data));
   });
 
   it("counts a hand-over that started while a piece waited for its turn", async () => {
@@ -1952,6 +2050,74 @@ describe("a world zip in pieces", () => {
     const second = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
     expect(second).toMatchObject({ status: "done" });
     expect(await ended(ALICE, (second.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+    await vi.waitFor(async () => expect(await stagedOf(ALICE, id)).toEqual([]));
+  });
+
+  /** Fails the first restore once `failNow` is called, after `before` ran; restores after it as they are. */
+  async function failFirstRestore(before: () => Promise<void> = async () => {}) {
+    const { getLocalHost } = await import("@/lib/hosts");
+    const backups = getLocalHost().backups;
+    const original = backups.runJob.bind(backups);
+    let failNow!: () => void;
+    const failing = new Promise<void>((resolve) => (failNow = resolve));
+    let restores = 0;
+    vi.spyOn(backups, "runJob").mockImplementation(async (job, sink) => {
+      if (job.type === "backup:restore" && ++restores === 1) {
+        await failing;
+        await before();
+        throw new Error("The disk failed");
+      }
+      return original(job, sink);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    return failNow;
+  }
+
+  it("keeps the upload of a world whose restore failed after more than 30 minutes open, as it was while it ran", async () => {
+    const { id, level, region } = await stagedWorld();
+    const failNow = await failFirstRestore();
+    const first = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    // Two other uploads are opened while the restore runs: the world is the third.
+    for (const other of [randomUUID(), randomUUID()]) {
+      expect((await piece(ALICE, serverA, other, 0, randomBytes(4), 10)).status).toBe(200);
+    }
+    await makeIdle(ALICE, id);
+    failNow();
+    expect(await ended(ALICE, (first.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "error" });
+    await vi.waitFor(() => expect(uploads.openHandOvers()).toBe(0));
+
+    // Still open: a new upload is one too many, and the world's next finish is let in.
+    expect((await piece(ALICE, serverA, randomUUID(), 0, randomBytes(4), 10)).status).toBe(429);
+    const second = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(await ended(ALICE, (second.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+  });
+
+  it("keeps the upload when its restore failed part way and the server has a world since, and puts it in place once the folder is cleared", async () => {
+    const { id, level, region } = await stagedWorld();
+    const size = await stagedBytes(ALICE, id);
+    // The restore writes part of the world before it fails.
+    const failNow = await failFirstRestore(async () => {
+      await mkdir(path.join(folderA, "world"), { recursive: true });
+      await writeFile(path.join(folderA, "world", "level.dat"), "half");
+    });
+    failNow();
+    const first = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(await ended(ALICE, (first.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "error" });
+    await vi.waitFor(() => expect(uploads.openHandOvers()).toBe(0));
+
+    // What it left is a world: refused for now, and the zip is kept.
+    const refused = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(refused).toMatchObject({ status: "error", error: HAS_WORLD, result: { canRetry: true, code: "SERVER_HAS_WORLD" } });
+    expect(await stagedBytes(ALICE, id)).toBe(size);
+    expect(await restoreCopies()).toEqual([]);
+    expect(await readFile(path.join(folderA, "world", "level.dat"), "utf-8")).toBe("half");
+
+    // The user clears the world folder, as the page says, and tries again.
+    await rm(path.join(folderA, "world"), { recursive: true, force: true });
+    const done = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(await ended(ALICE, (done.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
     await worldIsInPlace(level, region);
     await vi.waitFor(async () => expect(await stagedOf(ALICE, id)).toEqual([]));
   });

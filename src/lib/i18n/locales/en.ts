@@ -1626,6 +1626,8 @@ export const en = {
       notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
       restoreNoRoom:
         "There is not enough free space on the server's disk to restore this backup. Nothing was restored. Free up some space and try again.",
+      restoreNoRoomCow:
+        "There is not enough free space on the server's disk to restore this backup over the files that are there: its file system (copy-on-write, such as btrfs or XFS) may keep what they take while they are written over. Nothing was restored. Delete the files the backup replaces first (for a world, its folder), or free up some space, and try again.",
     },
     files: {
       loading: "Loading files…",
@@ -1937,6 +1939,7 @@ export const en = {
       worldUploadRestoreFailed: "The world could not be put in place",
       worldRestoreClearHint: "The server's world folder may need clearing before another upload.",
       worldTryAgain: "Try again",
+      worldDiscard: "Discard",
       createFailed: "Failed to create server",
       autoStartLabel: "Start server immediately",
       next: "Next",
@@ -2371,6 +2374,15 @@ export const en = {
     proxyTimeout: "The panel did not answer in time (504). Try again later.",
     importLimit:
       "This import would take you past your import limit. Delete imported backups you no longer need, or ask an admin for a higher limit.",
+    handOverUnknown:
+      "The panel restarted just as the file was put in place, and the upload is gone. Look in the server's files whether it is there; upload it again if it is not.",
+    dropped: "The upload stopped when you left the page. Start it again.",
+  },
+  jobFollow: {
+    signedOut: "You were signed out, so the progress could not be followed. Sign in again to see how it went.",
+    forbidden: "You may no longer see this progress.",
+    notFound: "The progress is no longer there.",
+    lost: "The progress could not be followed.",
   },
 } as const;
 

@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { buildT, getTranslations } from "@/lib/i18n";
+
+// A page follows a job (a restore, or the hand-over of an add-on, a file or a
+// world) by asking for it until it has ended. Asks that get no answer, or a
+// 5xx, are waited out, as while the panel restarts. A 401, 403 or 404 ends the
+// following at once: asking again will not change it. What it says when it
+// ends names no kind of job, and a page says it in its user's words.
+
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.fn(), info: vi.fn(), warning: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
+
+import { FollowError, followEndTexts, followInToast, followJob, jobPolling } from "@/components/backups/follow-job";
+
+const everyMs = jobPolling.everyMs;
+let asked = 0;
+
+/** The panel answers each ask for a job with the next of `answers` (the last one again), or none for "none". */
+function answering(...answers: Array<number | "none" | Record<string, unknown>>) {
+  asked = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      const answer = answers[Math.min(asked++, answers.length - 1)];
+      if (answer === "none") throw new TypeError("Failed to fetch");
+      if (typeof answer === "number") return Response.json({ error: "No" }, { status: answer });
+      return Response.json(answer);
+    }),
+  );
+}
+
+beforeEach(() => {
+  jobPolling.everyMs = 0;
+  for (const fn of Object.values(toast)) fn.mockReset();
+});
+afterEach(() => {
+  jobPolling.everyMs = everyMs;
+  vi.unstubAllGlobals();
+});
+
+describe("following a job", () => {
+  it("ends at once on a 401, 403 or 404, says why, and names no restore", async () => {
+    for (const [status, reason] of [
+      [401, "signedOut"],
+      [403, "forbidden"],
+      [404, "notFound"],
+    ] as const) {
+      answering(status);
+
+      const err = await followJob("j1").catch((e) => e);
+
+      expect(err).toBeInstanceOf(FollowError);
+      expect(err).toMatchObject({ reason, status });
+      expect(asked, String(status)).toBe(1);
+      expect(err.message).not.toMatch(/restore/i);
+    }
+  });
+
+  it("waits out an ask without an answer, a 5xx, a 408 and a 429", async () => {
+    answering("none", 502, 408, 429, { status: "done", progress: 100 });
+
+    expect(await followJob("j1")).toMatchObject({ status: "done" });
+    expect(asked).toBe(5);
+  });
+
+  it("gives up after its failed asks in a row with a text that names no restore, and the last status", async () => {
+    answering(503);
+
+    const err = await followJob("j1").catch((e) => e);
+
+    expect(err).toBeInstanceOf(FollowError);
+    expect(err).toMatchObject({ reason: "lost", status: 503 });
+    expect(asked).toBe(jobPolling.failuresAllowed + 1);
+    expect(err.message).not.toMatch(/restore/i);
+  });
+
+  it("is said in the user's words in its toast when it ends before the job did", async () => {
+    const t = buildT(getTranslations("de"));
+    answering(404);
+
+    const restored = await followInToast("j1", {
+      restoring: (percent) => `${percent}`,
+      restored: "Fertig",
+      failed: "Fehlgeschlagen",
+      unknown: "Unbekannt",
+      followEnded: followEndTexts(t),
+    });
+
+    expect(restored).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith(`Fehlgeschlagen: ${t("jobFollow.notFound")}`, expect.anything());
+    expect(t("jobFollow.notFound")).not.toBe("jobFollow.notFound");
+  });
+});

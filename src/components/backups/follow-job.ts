@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
+import { RESTORE_NO_ROOM_COW_TEXT, RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
 import { BACKUP_NOT_COMPLETED } from "@/lib/utils/backup-status";
 
@@ -19,6 +19,62 @@ export interface FollowedJob {
 
 /** How often a job is asked, and how many failed asks in a row end the following. */
 export const jobPolling = { everyMs: 1000, failuresAllowed: 5 };
+
+/**
+ * Why a following ended before its job did: the user was signed out (401),
+ * may no longer see the job (403), the job is not there (404), or the asks
+ * failed too often, or were refused otherwise.
+ */
+export type FollowEnd = "signedOut" | "forbidden" | "notFound" | "lost";
+
+/** What each end says, in English; a page says it in its user's words (followEndTexts). Names no kind of job. */
+const FOLLOW_END_TEXTS: Record<FollowEnd, string> = {
+  signedOut: "You were signed out, so the job could not be followed. Sign in again to see how it went.",
+  forbidden: "You may no longer see this job.",
+  notFound: "The job is not there any more.",
+  lost: "The job's progress could not be followed.",
+};
+
+/** The following of a job ended before the job did. `status` is the last answer's, where one came. */
+export class FollowError extends Error {
+  readonly reason: FollowEnd;
+  readonly status?: number;
+
+  constructor(reason: FollowEnd, status?: number) {
+    super(FOLLOW_END_TEXTS[reason]);
+    this.name = "FollowError";
+    this.reason = reason;
+    this.status = status;
+  }
+}
+
+/** The answers that end a following at once, each with its end. */
+const ENDS_AT_ONCE: ReadonlyMap<number, FollowEnd> = new Map([
+  [401, "signedOut"],
+  [403, "forbidden"],
+  [404, "notFound"],
+]);
+
+/**
+ * Whether an answer is waited out, as while the panel restarts: a 5xx, or one
+ * that says to come back later (408, 429). Any other refusal ends the
+ * following at once: asking again will not change it.
+ */
+function waitedOut(status: number): boolean {
+  return status >= 500 || status === 408 || status === 429;
+}
+
+type Translate = (key: string, vars?: Record<string, string | number>) => string;
+
+/** What each end of a following says, in the language of `t`. */
+export function followEndTexts(t: Translate): Record<FollowEnd, string> {
+  return {
+    signedOut: t("jobFollow.signedOut"),
+    forbidden: t("jobFollow.forbidden"),
+    notFound: t("jobFollow.notFound"),
+    lost: t("jobFollow.lost"),
+  };
+}
 
 function abortError(): Error {
   const err = new Error("The following was stopped");
@@ -51,8 +107,10 @@ export interface FollowRetry {
 
 /**
  * Asks the job until it has ended; `onUpdate` hears every state. Resolves with its last one.
- * An abort of `signal` ends the following with an AbortError. Without `retry`,
- * more than jobPolling.failuresAllowed failed asks in a row end it.
+ * An abort of `signal` ends the following with an AbortError. An ask that
+ * gets no answer, or one that is waited out (a 5xx), fails; without `retry`,
+ * more than jobPolling.failuresAllowed failed asks in a row end it. Any other
+ * refusal (401, 403, 404) ends it at once. It ends with a FollowError.
  */
 export async function followJob(
   jobId: string,
@@ -65,11 +123,12 @@ export async function followJob(
     await sleep(retry && failures > 0 ? retry.waitMs(failures - 1) : jobPolling.everyMs, signal);
     const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { signal }).catch(() => null);
     if (signal?.aborted) throw abortError();
+    if (res && !res.ok && !waitedOut(res.status)) throw new FollowError(ENDS_AT_ONCE.get(res.status) ?? "lost", res.status);
     if (!res || !res.ok) {
       failures++;
       if (retry ? failures >= retry.giveUpAfter : failures > jobPolling.failuresAllowed) {
         // With the status of the last answer, where one came: a page may say a proxy's 5xx in its words.
-        throw Object.assign(new Error("The restore's progress could not be followed"), res ? { status: res.status } : {});
+        throw new FollowError("lost", res?.status);
       }
       continue;
     }
@@ -115,8 +174,14 @@ export interface RestoreToastText {
   notCompleted?: string;
   /** Said when the server's disk has not room for what the backup unpacks to (the job says it in English). */
   noRoom?: string;
+  /** The same on a disk that copies on write, where deleting what the backup replaces first may make the room. */
+  noRoomCow?: string;
   /** Said after the reason when the restore failed. */
   failedHint?: string;
+  /** Said as the reason when the following ended before the job did (followEndTexts); its English text otherwise. */
+  followEnded?: Record<FollowEnd, string>;
+  /** The button on a failed restore that lets go of what it would have tried again (with `again`). */
+  discard?: string;
 }
 
 /**
@@ -134,12 +199,19 @@ export interface ToastAction {
   onClick: () => void;
 }
 
+/** Why a following ended, in the words `text` has for it, else in English. */
+export function followEndText(err: unknown, text: Pick<RestoreToastText, "followEnded">): string {
+  if (err instanceof FollowError) return text.followEnded?.[err.reason] ?? err.message;
+  return err instanceof Error ? err.message : "";
+}
+
 /**
  * Follows a restore job with the toast `id`: how far it is, then that it is
  * restored, or why not. Says whether it is restored. With `retry`, failed asks
  * are waited out as it says. With `again`, a restore job that ended in an
  * error offers it on its toast, which then stays until the user acts or
- * closes it: the button would be gone with it.
+ * closes it: the button would be gone with it. With `discard` as well, the
+ * toast offers to let go of what `again` would try again.
  */
 export async function followInToast(
   jobId: string,
@@ -147,6 +219,7 @@ export async function followInToast(
   id = `job-${jobId}`,
   retry?: FollowRetry,
   again?: ToastAction,
+  discard?: ToastAction,
 ): Promise<boolean> {
   try {
     const ended = await followJob(
@@ -165,31 +238,39 @@ export async function followInToast(
           ? text.archiveChanged
           : ended.error === RESTORE_NO_ROOM_TEXT && text.noRoom
             ? text.noRoom
-            : ended.error;
-      toast.error(failedText(text, reason ?? "", true), {
-        id,
-        ...(again
-          ? {
-              duration: Infinity,
-              action: {
-                label: again.label,
-                onClick: (event: { preventDefault(): void }) => {
-                  // The toast stays: what the button starts goes on in it.
-                  event.preventDefault();
-                  again.onClick();
-                },
-              },
-            }
-          : {}),
-      });
+            : ended.error === RESTORE_NO_ROOM_COW_TEXT && text.noRoomCow
+              ? text.noRoomCow
+              : ended.error;
+      toast.error(failedText(text, reason ?? "", true), { id, ...(again ? offerAgain(again, discard) : {}) });
       return false;
     }
     toast.success(text.restored, { id });
     return true;
   } catch (err) {
-    toast.error(failedText(text, err instanceof Error ? err.message : ""), { id });
+    toast.error(failedText(text, followEndText(err, text)), { id });
     return false;
   }
+}
+
+/**
+ * The options of a toast that offers to try again, and, with `discard`, to
+ * let go instead: it stays until the user acts or closes it, as its buttons
+ * would be gone with it.
+ */
+export function offerAgain(again: ToastAction, discard?: ToastAction) {
+  return {
+    duration: Infinity,
+    action: {
+      label: again.label,
+      onClick: (event: { preventDefault(): void }) => {
+        // The toast stays: what the button starts goes on in it.
+        event.preventDefault();
+        again.onClick();
+      },
+    },
+    // The toast goes with this one.
+    ...(discard ? { cancel: { label: discard.label, onClick: () => discard.onClick() } } : {}),
+  };
 }
 
 /**

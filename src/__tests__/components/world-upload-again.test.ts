@@ -7,7 +7,7 @@ import { buildT, getTranslations } from "@/lib/i18n";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.fn(), info: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
-const uploads = vi.hoisted(() => ({ uploadToServer: vi.fn(), finishAgain: vi.fn() }));
+const uploads = vi.hoisted(() => ({ uploadToServer: vi.fn(), finishAgain: vi.fn(), discardUpload: vi.fn() }));
 vi.mock("@/lib/utils/server-upload", () => uploads);
 
 import { jobPolling } from "@/components/backups/follow-job";
@@ -23,6 +23,8 @@ beforeEach(() => {
   for (const fn of Object.values(toast)) fn.mockReset();
   uploads.uploadToServer.mockReset();
   uploads.finishAgain.mockReset();
+  uploads.discardUpload.mockReset();
+  uploads.discardUpload.mockResolvedValue(undefined);
   restores = {};
   vi.stubGlobal(
     "fetch",
@@ -78,5 +80,55 @@ describe("a world upload whose restore failed", () => {
     toast.error.mock.calls.at(-1)![1].action.onClick({ preventDefault() {} });
 
     await vi.waitFor(() => expect(toast.error).toHaveBeenLastCalledWith(`${text.uploadFailed}: No such upload`, expect.anything()));
+    // Nothing is kept: nothing is offered.
+    const [, options] = toast.error.mock.calls.at(-1)!;
+    expect(options.action).toBeUndefined();
+    expect(options.cancel).toBeUndefined();
+  });
+
+  /** Uploads a world whose restore r1 fails; says the toast's options. */
+  async function failedWorld() {
+    uploads.uploadToServer.mockImplementation(async (_server, _file, _purpose, _body, options) => {
+      options.onStarted(UPLOAD);
+      return { status: "done", result: { restoreJobId: "r1" } };
+    });
+    restores.r1 = { status: "error", error: "The disk failed" };
+    expect(await uploadWorldInToast("s1", new File(["zip"], "w.zip"), text)).toBe(false);
+    return toast.error.mock.calls.at(-1)![1];
+  }
+
+  it("offers to let go of the world the panel keeps instead, which it then does", async () => {
+    const options = await failedWorld();
+    expect(options.cancel.label).toBe("Verwerfen");
+
+    options.cancel.onClick({ preventDefault() {} });
+
+    expect(uploads.discardUpload).toHaveBeenCalledWith("s1", UPLOAD);
+    expect(uploads.finishAgain).not.toHaveBeenCalled();
+  });
+
+  it("offers both again when the panel still keeps the world after another try: the server has a world now, the folder is to be cleared", async () => {
+    const options = await failedWorld();
+    const { UploadError } = await vi.importActual<typeof import("@/lib/utils/upload-chunked")>("@/lib/utils/upload-chunked");
+    uploads.finishAgain.mockRejectedValue(
+      new UploadError("refused", "The server already has a world", undefined, "SERVER_HAS_WORLD", { kept: true }),
+    );
+
+    options.action.onClick({ preventDefault() {} });
+
+    await vi.waitFor(() => expect(toast.error.mock.calls.length).toBeGreaterThan(1));
+    const [said, again] = toast.error.mock.calls.at(-1)!;
+    expect(said).toContain(t("uploads.serverHasWorld").replace(/\.+$/, ""));
+    expect(said).toContain(text.failedHint);
+    expect(again.action.label).toBe("Noch einmal versuchen");
+    expect(again.cancel.label).toBe("Verwerfen");
+    expect(again.duration).toBe(Infinity);
+
+    // The next try puts it in place.
+    uploads.finishAgain.mockResolvedValue({ status: "done", result: { restoreJobId: "r2" } });
+    restores.r2 = { status: "done" };
+    again.action.onClick({ preventDefault() {} });
+    await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith(text.restored, expect.anything()));
+    expect(uploads.finishAgain).toHaveBeenCalledTimes(2);
   });
 });

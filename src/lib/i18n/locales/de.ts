@@ -1635,6 +1635,8 @@ export const de = {
       notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
       restoreNoRoom:
         "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup wiederherzustellen. Es wurde nichts wiederhergestellt. Mach etwas Platz frei und versuch es noch einmal.",
+      restoreNoRoomCow:
+        "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup über die vorhandenen Dateien wiederherzustellen: Ihr Dateisystem (Copy-on-Write, etwa btrfs oder XFS) kann den Platz, den sie belegen, behalten, während sie überschrieben werden. Es wurde nichts wiederhergestellt. Lösch zuerst die Dateien, die das Backup ersetzt (bei einer Welt ihren Ordner), oder mach Platz frei, und versuch es noch einmal.",
     },
     files: {
       loading: "Lade Dateien…",
@@ -1946,6 +1948,7 @@ export const de = {
       worldUploadRestoreFailed: "Die Welt konnte nicht eingesetzt werden",
       worldRestoreClearHint: "Der Welt-Ordner des Servers muss vor einem neuen Upload eventuell geleert werden.",
       worldTryAgain: "Noch einmal versuchen",
+      worldDiscard: "Verwerfen",
       createFailed: "Fehler beim Erstellen",
       autoStartLabel: "Server sofort starten",
       next: "Weiter",
@@ -2382,5 +2385,14 @@ export const de = {
     proxyTimeout: "Das Panel hat nicht rechtzeitig geantwortet (504). Versuche es später erneut.",
     importLimit:
       "Dieser Import würde dein Import-Limit überschreiten. Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
+    handOverUnknown:
+      "Das Panel wurde neu gestartet, gerade als die Datei abgelegt wurde, und der Upload ist weg. Schau in den Dateien des Servers nach, ob sie da ist; lade sie sonst noch einmal hoch.",
+    dropped: "Der Upload hat aufgehört, als du die Seite verlassen hast. Starte ihn noch einmal.",
+  },
+  jobFollow: {
+    signedOut: "Du wurdest abgemeldet, daher konnte der Fortschritt nicht weiter verfolgt werden. Melde dich wieder an, um zu sehen, wie es ausging.",
+    forbidden: "Du darfst diesen Fortschritt nicht mehr sehen.",
+    notFound: "Den Fortschritt gibt es nicht mehr.",
+    lost: "Der Fortschritt konnte nicht verfolgt werden.",
   },
 } satisfies TranslationDict;
