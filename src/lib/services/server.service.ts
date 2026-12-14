@@ -740,16 +740,23 @@ function nodeWentAway(server: { host?: string | null }, err: unknown): boolean {
   return !isLocalHost(server) && errorCode(err) === "HOST_UNREACHABLE";
 }
 
-/** A stop that failed: an error, unless the node went away meanwhile (see nodeWentAway). */
+/**
+ * A stop that failed: an error, unless the node went away meanwhile (see
+ * nodeWentAway). In error, the server is off its node's start list at once.
+ */
 async function storeStopFailure(serverId: string, server: IServer, err: unknown): Promise<void> {
   if (nodeWentAway(server, err)) {
     console.warn(`[server] The node of ${serverId} went away during a stop; it stays stopping until the node is back`);
     return;
   }
-  await ServerModel.updateOne(
+  const failed = await ServerModel.updateOne(
     { _id: serverId, status: "stopping" },
     { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
   );
+  if (failed.modifiedCount) {
+    const { leaveNodeList } = await import("@/lib/nodes/alone");
+    await leaveNodeList(server);
+  }
 }
 
 function notifyDiscord(

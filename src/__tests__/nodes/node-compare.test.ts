@@ -34,6 +34,8 @@ let mongo: MongoMemoryServer;
 let listener: typeof import("@/lib/docker/event-listener");
 let alone: typeof import("@/lib/nodes/alone");
 let bootStart: typeof import("@/lib/docker/boot-start");
+let servers: typeof import("@/lib/services/server.service");
+let outbox: typeof import("@/lib/nodes/outbox");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
 let ProjectModel: typeof import("@/lib/db/models/project").ProjectModel;
@@ -123,6 +125,8 @@ beforeAll(async () => {
   listener = await import("@/lib/docker/event-listener");
   alone = await import("@/lib/nodes/alone");
   bootStart = await import("@/lib/docker/boot-start");
+  servers = await import("@/lib/services/server.service");
+  outbox = await import("@/lib/nodes/outbox");
   await ServerModel.syncIndexes();
   await ProjectModel.create({ name: "Proj", key: PROJECT, owner: OWNER, members: [] });
 });
@@ -203,5 +207,80 @@ describe("a node that connects and reports its boot", () => {
     await Promise.all([first, ...more]);
 
     expect(looks).toBe(2);
+  });
+});
+
+describe("a server of a node that goes to error with its container kept", () => {
+  /** The servers on the list of what the node starts at a boot, as it was sent last. */
+  function sentList(nodeId: string): string[] {
+    const sent = vi
+      .mocked(outbox.sendOrder)
+      .mock.calls.filter(([node, type]) => node === nodeId && type === "node.autonomy");
+    const last = sent.at(-1)?.[2] as { list: { servers: { identifier: string }[] } } | undefined;
+    return last?.list.servers.map((s) => s.identifier) ?? [];
+  }
+
+  /** A running server of the node, set to start with it, whose node has its list. */
+  async function runningOnNode() {
+    const { serverRef } = await import("@/lib/hosts");
+    const node = await makeNode();
+    const made = await makeServer(node.id, { startOnBoot: true });
+    const { containerId } = await node.fake.host.containers.deploy(serverRef(made.toObject()), {});
+    await ServerModel.updateOne({ _id: made._id }, { $set: { status: "running", containerId } });
+    await alone.syncAutonomy(node.id);
+    expect(sentList(node.id)).toEqual([made.identifier]);
+    return { node, serverId: made._id.toString(), identifier: made.identifier, containerId };
+  }
+
+  const died = (containerId: string, labels: Record<string, string>, exitCode: number, at: number) => ({
+    action: "die",
+    actor: { id: containerId, attributes: { ...labels, exitCode: String(exitCode) } },
+    timestamp: new Date(at),
+  });
+
+  beforeEach(() => {
+    vi.mocked(outbox.sendOrder).mockClear();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  it("leaves the node's start list at once when its soft stop fails", async () => {
+    const { node, serverId } = await runningOnNode();
+    node.fake.host.containers.stop = async () => {
+      throw new Error("docker did not answer");
+    };
+
+    await expect(servers.softStopServer(serverId, OWNER.toString())).rejects.toThrow("docker did not answer");
+
+    expect((await ServerModel.findById(serverId).lean())?.status).toBe("error");
+    expect(sentList(node.id)).toEqual([]);
+  });
+
+  it("leaves it at once when the container of an in-game /stop cannot be checked", async () => {
+    const { node, serverId, containerId } = await runningOnNode();
+    const container = node.fake.containers.get(containerId)!;
+    container.running = false;
+    node.fake.host.containers.inspect = async () => {
+      throw new Error("docker did not answer");
+    };
+
+    await listener.handleContainerEvent(died(containerId, container.labels, 0, Date.now()), node.id);
+
+    expect((await ServerModel.findById(serverId).lean())?.status).toBe("error");
+    expect(sentList(node.id)).toEqual([]);
+  });
+
+  it("leaves it at once when the panel halts its crash loop", async () => {
+    const { node, serverId, containerId } = await runningOnNode();
+    const container = node.fake.containers.get(containerId)!;
+    const now = Date.now();
+
+    for (let n = 0; n < 3; n++) {
+      await listener.handleContainerEvent(died(containerId, container.labels, 1, now - 3_000 + n * 1_000), node.id);
+    }
+
+    const after = await ServerModel.findById(serverId).lean();
+    expect(after?.status).toBe("error");
+    expect(after?.crash?.halted).toBe(true);
+    expect(sentList(node.id)).toEqual([]);
   });
 });

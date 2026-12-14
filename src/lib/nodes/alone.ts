@@ -73,6 +73,19 @@ export async function syncAutonomy(nodeId: string, force = false): Promise<void>
   state().sent.set(nodeId, json);
 }
 
+/**
+ * A server of a node that went to "error" with its container kept: its node
+ * gets its list without it now, not at the next list sync up to a minute
+ * later, so a boot in between does not start that container (#121). Nothing
+ * for a server of this machine, nor of a node that is away: that one gets its
+ * list when it connects. Never throws.
+ */
+export async function leaveNodeList(server: { host?: string | null }): Promise<void> {
+  const nodeId = server.host;
+  if (!nodeId || !isOnline(nodeId)) return;
+  await syncAutonomy(nodeId).catch((err) => console.warn(`[nodes] Sending node ${nodeId} its list failed:`, err));
+}
+
 /** Forgets what a node was sent: it is sent again. */
 export function forgetAutonomy(nodeId?: string): void {
   if (nodeId) state().sent.delete(nodeId);

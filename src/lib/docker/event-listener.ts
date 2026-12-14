@@ -308,6 +308,12 @@ async function stopForGood(
   }
 }
 
+/** A server of a node in error: off the node's list of what it starts at a boot, now (alone.leaveNodeList). */
+async function offNodeList(server: IServer): Promise<void> {
+  const { leaveNodeList } = await import("@/lib/nodes/alone");
+  await leaveNodeList(server);
+}
+
 /**
  * Stops a server that keeps crashing, so Docker does not restart it forever.
  * The container is kept: its log is the only record of what went wrong.
@@ -330,6 +336,7 @@ async function haltCrashLoop(
         },
       },
     );
+    await offNodeList(server);
     notify(
       server,
       "SERVER_ERROR",
@@ -382,6 +389,7 @@ async function handleCleanExit(server: IServer, containerId: string): Promise<vo
           "SERVER_ERROR",
           "Server was stopped from inside the server, but its container could not be checked. Start it again from the panel.",
         );
+        await offNodeList(server);
       }
       return;
     }
