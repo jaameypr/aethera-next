@@ -14,10 +14,10 @@ import {
 import type { HelperSystem } from "./system";
 
 /**
- * The root helper (`aethera-runner helper`): started by systemd as root for
- * one connection to its socket (root:aethera-runner 0660), with that
- * connection as its stdin and stdout. It reads one request line, carries it
- * out, answers one JSON line, and ends.
+ * The root helper (`aethera-runner helper %i`): started by systemd as root
+ * for one connection to its socket (root:aethera-runner 0660), with that
+ * connection as its stdin and stdout. It checks who connected (peer.ts),
+ * reads one request line, carries it out, answers one JSON line, and ends.
  *
  * It trusts nothing it is sent: the request is checked field by field, the
  * port rules are checked here against the config root wrote, and only the
@@ -95,6 +95,8 @@ function describe(r: HelperRequest | null): string {
 export async function runHelper(o: {
   input: Readable;
   output: Writable;
+  /** Why the connection's peer is not served (peer.ts), or null: asked before a byte is read. */
+  admit: () => Promise<string | null>;
   /** The CloudNet config root wrote (its reserved ports). */
   config: () => Promise<CloudnetConfig>;
   /** The file of the helper's book of the ports it opened (ports.ts). */
@@ -111,11 +113,22 @@ export async function runHelper(o: {
   o.output.on("error", hungUp);
   let request: HelperRequest | null = null;
   let answer: HelperAnswer;
+  let refusal: string | null;
   try {
-    request = parseHelperRequest(await readLine(o.input, HELPER_LINE_MAX, HELPER_READ_TIMEOUT_MS));
-    answer = await carryOut(request, o);
+    refusal = await o.admit();
   } catch (err) {
-    answer = failure(err);
+    refusal = `The helper's peer could not be checked: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  if (refusal !== null) {
+    // Not read: whatever the peer sent stays unread.
+    answer = { ok: false, code: "REFUSED", message: refusal.slice(0, ANSWER_MESSAGE_MAX) };
+  } else {
+    try {
+      request = parseHelperRequest(await readLine(o.input, HELPER_LINE_MAX, HELPER_READ_TIMEOUT_MS));
+      answer = await carryOut(request, o);
+    } catch (err) {
+      answer = failure(err);
+    }
   }
   o.log(`${describe(request)}: ${answer.ok ? "done" : `${answer.code}: ${answer.message}`}`);
   await new Promise<void>((resolve) => {

@@ -33,6 +33,7 @@ const { parseHelperRequest, parseHelperAnswer, HELPER_LINE_MAX, HELPER_RUNTIME_M
 const { PortBook, HELPER_STATE_DIR, PORTS_FILE, LOCK_SUFFIX, BOOK_LOCK_WAIT_MS } = await import("@/host/cloudnet/helper/ports");
 const { realSystem, PROGRAM_TIMEOUT_MS } = await import("@/host/cloudnet/helper/system");
 const { runHelper, HELPER_READ_TIMEOUT_MS } = await import("@/host/cloudnet/helper/main");
+const { peerProblem, peerUid } = await import("@/host/cloudnet/helper/peer");
 const { askHelper, HELPER_SOCKET } = await import("@/host/cloudnet/helper-client");
 
 const CONFIG: CloudnetConfig = {
@@ -96,6 +97,7 @@ async function ask(
   const done = runHelper({
     input,
     output,
+    admit: async () => null,
     config: async () => options.config ?? CONFIG,
     book: bookFile,
     lockWaitMs: options.lockWaitMs,
@@ -331,6 +333,7 @@ describe("the helper", () => {
     const done = runHelper({
       input,
       output,
+      admit: async () => null,
       config: async () => CONFIG,
       book: bookFile,
       system,
@@ -427,6 +430,7 @@ describe("the helper", () => {
     const done = runHelper({
       input,
       output,
+      admit: async () => null,
       config: async () => {
         throw new Error("/etc/aethera-runner/cloudnet.json cannot be read (ENOENT)");
       },
@@ -458,7 +462,7 @@ describe("the helper", () => {
       restartCloudnet: async () => {},
     };
     const logs: string[] = [];
-    const done = runHelper({ input, output, config: async () => CONFIG, book: bookFile, system, log: (l) => logs.push(l) });
+    const done = runHelper({ input, output, admit: async () => null, config: async () => CONFIG, book: bookFile, system, log: (l) => logs.push(l) });
     input.write('{"verb":"openPort","port":25570,"proto":"tcp"}\n');
     await done;
     expect(calls).toEqual(["allow 25570/tcp"]);
@@ -469,6 +473,84 @@ describe("the helper", () => {
   it("keeps its book in root's folder for it", () => {
     expect(HELPER_STATE_DIR).toBe("/var/lib/aethera/cloudnet-helper");
     expect(PORTS_FILE).toBe("ports.json");
+  });
+});
+
+describe("who may ask the helper", () => {
+  it("is read from systemd's instance name of the connection, <n>-<pid>-<uid>, and nothing else", () => {
+    expect(peerUid("0-8614-996")).toBe(996);
+    expect(peerUid("12-1-0")).toBe(0);
+    for (const bad of [undefined, "", "0-8614", "0-8614-996-1", "a-b-c", "0-8614-99x", " 0-8614-996", "0-8614-996\n", "0--996", "0-1-12345678901"]) {
+      expect(peerUid(bad), String(bad)).toBeNull();
+    }
+  });
+
+  it("is the owner of the runner's state folder only", async () => {
+    const runner = path.join(dir, "runner-state");
+    await mkdir(runner);
+    const owner = (await stat(runner)).uid;
+    expect(await peerProblem(`0-8614-${owner}`, runner)).toBeNull();
+    expect(await peerProblem(`0-8614-${owner + 1}`, runner)).toMatch(/runner's user only/);
+    expect(await peerProblem(`0-8614-${owner}`, path.join(dir, "missing"))).toMatch(/cannot be read \(ENOENT\)/);
+    await writeFile(path.join(dir, "a-file"), "");
+    expect(await peerProblem(`0-8614-${owner}`, path.join(dir, "a-file"))).toMatch(/not a folder/);
+  });
+
+  it("is no one when the instance name is missing or not systemd's: the helper fails closed", async () => {
+    const runner = path.join(dir, "runner-state");
+    await mkdir(runner);
+    expect(await peerProblem(undefined, runner)).toMatch(/without its connection's name/);
+    expect(await peerProblem("", runner)).toMatch(/without its connection's name/);
+    expect(await peerProblem("996", runner)).toMatch(/not systemd's/);
+  });
+
+  it("refuses another peer before it reads a byte, and does nothing", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const chunks: Buffer[] = [];
+    output.on("data", (chunk: Buffer) => chunks.push(chunk));
+    const { system, calls } = recordingSystem();
+    const logs: string[] = [];
+    input.write('{"verb":"openPort","port":25570,"proto":"tcp"}\n');
+    await runHelper({
+      input,
+      output,
+      admit: async () => "The helper takes requests from the runner's user only",
+      config: async () => CONFIG,
+      book: bookFile,
+      system,
+      log: (line) => logs.push(line),
+    });
+    expect(JSON.parse(Buffer.concat(chunks).toString("utf-8"))).toEqual({
+      ok: false,
+      code: "REFUSED",
+      message: "The helper takes requests from the runner's user only",
+    });
+    // The request is still there, unread.
+    expect(input.readableLength).toBe(47);
+    expect(calls).toEqual([]);
+    expect(await bookText()).toBeNull();
+    expect(logs).toEqual(["A request: REFUSED: The helper takes requests from the runner's user only"]);
+  });
+
+  it("refuses when it cannot tell who connected", async () => {
+    const output = new PassThrough();
+    const chunks: Buffer[] = [];
+    output.on("data", (chunk: Buffer) => chunks.push(chunk));
+    const { system, calls } = recordingSystem();
+    await runHelper({
+      input: new PassThrough(),
+      output,
+      admit: async () => {
+        throw new Error("EACCES");
+      },
+      config: async () => CONFIG,
+      book: bookFile,
+      system,
+      log: () => {},
+    });
+    expect(JSON.parse(Buffer.concat(chunks).toString("utf-8"))).toMatchObject({ ok: false, code: "REFUSED" });
+    expect(calls).toEqual([]);
   });
 });
 
@@ -670,6 +752,7 @@ describe("the helper client", () => {
       void runHelper({
         input: socket,
         output: socket,
+        admit: async () => null,
         config: async () => CONFIG,
         book: bookFile,
         system,
@@ -728,6 +811,7 @@ describe("the helper client", () => {
       void runHelper({
         input: socket,
         output: socket,
+        admit: async () => null,
         config: async () => CONFIG,
         book: bookFile,
         system: recordingSystem().system,

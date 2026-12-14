@@ -352,6 +352,8 @@ describe("the CloudNet runner's program", () => {
   it("prints usage and exits 2 for a command it does not know", async () => {
     expect(await main(["frobnicate"])).toBe(2);
     expect(await main([])).toBe(2);
+    // The helper takes systemd's instance name, and nothing more.
+    expect(await main(["helper", "0-8614-996", "x"])).toBe(2);
     expect(errors.join("\n")).toMatch(/Usage: aethera-runner/);
   });
 

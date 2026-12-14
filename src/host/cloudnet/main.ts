@@ -7,12 +7,13 @@ import { pointRunner } from "../runner/address";
 import { runChannel, type Timing } from "../runner/channel";
 import { enroll } from "../runner/enroll";
 import { OrderHandler } from "../runner/order-handler";
-import { loadKey, stateDir } from "../runner/state";
+import { DEFAULT_STATE_DIR, loadKey, stateDir } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
 import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials } from "./config";
 import { createCloudnetHandlers } from "./handlers";
 import { askHelper, type HelperCall } from "./helper-client";
 import { runHelper } from "./helper/main";
+import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
 import type { HelperRequest } from "./helper/request";
 import { realSystem } from "./helper/system";
@@ -26,7 +27,7 @@ import { RestRelay } from "./rest";
  *   enroll --panel <https url>   enroll with the token in AETHERA_INSTALL_TOKEN, as a CloudNet node
  *   run                          keep the connection to the panel and carry out its CloudNet orders
  *   point <url>                  the panel's new address, to try at the next connection attempt
- *   helper                       the root helper: one request on stdin, one answer on stdout
+ *   helper <instance>            the root helper (systemd's `helper %i`): one request on stdin, one answer on stdout
  *
  * It holds no Docker code and runs no program itself: ports and CloudNet's
  * restart go to the root helper, CloudNet's REST API is reached on
@@ -36,7 +37,7 @@ import { RestRelay } from "./rest";
 /** In the state folder: the version of the last runner the panel took a session from (0644). */
 export const SESSION_OK_FILE = "session-ok";
 
-const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper | version";
+const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | version";
 
 function option(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
@@ -130,12 +131,14 @@ export async function main(args: string[]): Promise<number> {
     console.log(await pointRunner(stateDir(), rest));
     return 0;
   }
-  if (command === "helper" && rest.length === 0) {
-    // As root, for one connection to the helper's socket (stdin and stdout).
-    // Its paths are fixed: nothing the runner can set moves them.
+  if (command === "helper" && rest.length <= 1) {
+    // As root, for one connection to the helper's socket (stdin and stdout),
+    // named by systemd after its peer (`helper %i`). Its paths are fixed:
+    // nothing the runner can set moves them. A missing name is refused.
     await runHelper({
       input: process.stdin,
       output: process.stdout,
+      admit: () => peerProblem(rest[0], DEFAULT_STATE_DIR),
       config: () => loadCloudnetConfig(CLOUDNET_CONFIG_PATH),
       book: path.join(HELPER_STATE_DIR, PORTS_FILE),
       system: realSystem(),
