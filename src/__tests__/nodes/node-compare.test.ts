@@ -312,6 +312,25 @@ describe("a node's list of what it starts at a boot", () => {
       vi.mocked(outbox.sendOrder).mockImplementation(async () => ({}));
     }
   });
+
+  it("is sent again by the next sync after a forced send that failed", async () => {
+    const node = await makeNode();
+    await makeServer(node.id, { startOnBoot: true });
+    await alone.syncAutonomy(node.id);
+    const autonomy = () =>
+      vi.mocked(outbox.sendOrder).mock.calls.filter(([id, type]) => id === node.id && type === "node.autonomy").length;
+    vi.mocked(outbox.sendOrder).mockImplementationOnce(async () => {
+      throw new Error("the node did not answer");
+    });
+
+    // The compare after the runner connected forces its send, which fails.
+    await expect(alone.syncAutonomy(node.id, true)).rejects.toThrow("the node did not answer");
+    const before = autonomy();
+    // The minute sync: the list did not change, but the node may not have it.
+    await alone.syncAutonomy(node.id);
+
+    expect(autonomy()).toBe(before + 1);
+  });
 });
 
 describe("a server of a node that goes to error with its container kept", () => {

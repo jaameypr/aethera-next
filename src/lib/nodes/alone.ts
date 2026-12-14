@@ -114,7 +114,14 @@ async function syncAutonomyNow(nodeId: string, force: boolean): Promise<void> {
   const list = await autonomyList(nodeId);
   const json = JSON.stringify(list);
   if (!force && state().sent.get(nodeId) === json) return;
-  await sendOrder(nodeId, "node.autonomy", { list });
+  try {
+    await sendOrder(nodeId, "node.autonomy", { list });
+  } catch (err) {
+    // Whether the node has it is not known: the next sync sends it, changed
+    // or not (a forced send at a connect that failed included).
+    state().sent.delete(nodeId);
+    throw err;
+  }
   state().sent.set(nodeId, json);
 }
 
