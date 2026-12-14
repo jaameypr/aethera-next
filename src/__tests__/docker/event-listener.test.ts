@@ -257,6 +257,8 @@ describe("a server that crashes", () => {
 
 describe("a server stopped from inside (\"/stop\" in the game or console)", () => {
   const cleanExit = (containerId: string) => crash(containerId, 0);
+  /** A node's id: its servers are reached through its runner. */
+  const NODE = new mongoose.Types.ObjectId().toString();
 
   it("stays stopped instead of being restarted by Docker", async () => {
     const { id, containerId } = await makeServer();
@@ -312,6 +314,63 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
     const doc = await stored(id);
     expect(doc.status).toBe("stopped");
     expect(doc.containerId).toBeUndefined();
+    expect(ops.isLifecycleOpActive(id)).toBe(false);
+  });
+
+  it("is in error when its container cannot be checked, as after a soft stop: the node's boot must not start it", async () => {
+    const { id, containerId } = await makeServer();
+    containers.get(containerId)!.config = "settings-before";
+    const original = fakeDocker.getContainer;
+    const removal = vi.spyOn(fakeDocker, "getContainer").mockImplementation((cid: string) => ({
+      ...original(cid),
+      remove: async () => {
+        throw new Error("docker did not answer");
+      },
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await events.handleContainerEvent(cleanExit(containerId));
+    } finally {
+      removal.mockRestore();
+      warn.mockRestore();
+    }
+
+    // A server in error is not on its node's list of what to start at a boot.
+    const doc = await stored(id);
+    expect(doc.status).toBe("error");
+    expect(doc.containerStatus).toBe("docker did not answer");
+    expect(doc.containerId).toBe(containerId);
+    expect(containers.has(containerId)).toBe(true);
+    expect(ops.isLifecycleOpActive(id)).toBe(false);
+    const { autonomyList } = await import("@/lib/nodes/alone");
+    await ServerModel.updateOne({ _id: id }, { $set: { host: NODE, startOnBoot: true } });
+    expect((await autonomyList(NODE)).servers).toEqual([]);
+  });
+
+  it("stays stopping when its node went away during the check, as after a soft stop: the compare settles it", async () => {
+    const { id, containerId } = await makeServer({ host: NODE });
+    const { hostFor } = await import("@/lib/hosts");
+    const { HostError } = await import("@/host/errors");
+    const node = hostFor({ host: NODE }).containers;
+    const spies = [
+      vi.spyOn(node, "stop").mockResolvedValue(undefined),
+      vi.spyOn(node, "inspect").mockResolvedValue({
+        state: { running: false, exitCode: 0, oomKilled: false, status: "exited" },
+        labels: { "aethera.config": "settings-before" },
+      }),
+      vi.spyOn(node, "remove").mockRejectedValue(new HostError("HOST_UNREACHABLE", "The node went away")),
+    ];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await events.handleContainerEvent(cleanExit(containerId), NODE);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      warn.mockRestore();
+    }
+
+    const doc = await stored(id);
+    expect(doc.status).toBe("stopping");
+    expect(doc.containerId).toBe(containerId);
     expect(ops.isLifecycleOpActive(id)).toBe(false);
   });
 
