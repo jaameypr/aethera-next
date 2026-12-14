@@ -581,7 +581,7 @@ export function compareNode(nodeId: string): Promise<void> {
 }
 
 async function compareNodeNow(nodeId: string): Promise<void> {
-  const { forgetAutonomy, syncAutonomy } = await import("@/lib/nodes/alone");
+  const { syncAutonomy } = await import("@/lib/nodes/alone");
   await syncHostServerStatuses(nodeId);
   // Whether it hardens now (its runner may have been changed while away):
   // a kept container made without hardening is not current on a node that does.
@@ -593,8 +593,8 @@ async function compareNodeNow(nodeId: string): Promise<void> {
   await removeOutdatedKeptContainers(nodeId).catch((err) =>
     console.warn(`[event-listener] Checking the kept containers of node ${nodeId} failed:`, err),
   );
-  forgetAutonomy(nodeId);
-  await syncAutonomy(nodeId);
+  // Sent whatever it was sent before: its runner is a new one.
+  await syncAutonomy(nodeId, true);
   // Its router may have been away, or lost its file: the whole wish again.
   try {
     const { forgetRoutes, syncRoutes } = await import("@/lib/routing/routes-sync");

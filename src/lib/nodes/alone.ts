@@ -31,6 +31,15 @@ interface State {
   taken: Set<string>;
   /** Per node, the session whose report started its servers after a boot. */
   bootedIn: Map<string, string>;
+  /** Per node, its list's sends: one at a time (syncAutonomy). */
+  turns: Map<string, Turn>;
+}
+
+interface Turn {
+  tail: Promise<void>;
+  waiting: Promise<void> | null;
+  /** Whether the waiting send goes out even if the list did not change. */
+  force: boolean;
 }
 
 declare global {
@@ -38,8 +47,14 @@ declare global {
 }
 
 function state(): State {
-  const s = (globalThis.aetheraNodeAlone ??= { sent: new Map(), taken: new Set(), bootedIn: new Map() });
+  const s = (globalThis.aetheraNodeAlone ??= {
+    sent: new Map(),
+    taken: new Set(),
+    bootedIn: new Map(),
+    turns: new Map(),
+  });
   s.bootedIn ??= new Map();
+  s.turns ??= new Map();
   return s;
 }
 
@@ -64,8 +79,37 @@ export async function autonomyList(nodeId: string): Promise<NodeAutonomyList> {
   };
 }
 
-/** Sends a node its list if it changed since it was last sent (or `force`). */
-export async function syncAutonomy(nodeId: string, force = false): Promise<void> {
+/**
+ * Sends a node its list if it changed since it was last sent (or `force`).
+ *
+ * One send of a node's list at a time, read and sent in one turn (#121): of
+ * two that each read the list and then sent it, the older list could reach
+ * the node after the newer one. Calls while one runs are one send after it
+ * (forced if any of them was): it reads the list after each of them was
+ * made, so it sends what each would have sent.
+ */
+export function syncAutonomy(nodeId: string, force = false): Promise<void> {
+  const turns = state().turns;
+  const turn = turns.get(nodeId) ?? { tail: Promise.resolve(), waiting: null, force: false };
+  if (force) turn.force = true;
+  if (turn.waiting) return turn.waiting;
+  const run = turn.tail.then(() => {
+    turn.waiting = null;
+    const forced = turn.force;
+    turn.force = false;
+    return syncAutonomyNow(nodeId, forced);
+  });
+  turn.waiting = run;
+  const tail = run.catch(() => {});
+  turn.tail = tail;
+  turns.set(nodeId, turn);
+  void tail.then(() => {
+    if (turn.tail === tail && turns.get(nodeId) === turn) turns.delete(nodeId);
+  });
+  return run;
+}
+
+async function syncAutonomyNow(nodeId: string, force: boolean): Promise<void> {
   if (!isOnline(nodeId)) return;
   const list = await autonomyList(nodeId);
   const json = JSON.stringify(list);

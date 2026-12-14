@@ -228,6 +228,46 @@ describe("a node that connects and reports its boot", () => {
   });
 });
 
+describe("a node's list of what it starts at a boot", () => {
+  it("is sent one at a time, so an older list never reaches the node after a newer one", async () => {
+    const node = await makeNode();
+    // In error: off the list, until its user starts it again.
+    const made = await makeServer(node.id, { startOnBoot: true, status: "error" });
+    const delivered: string[][] = [];
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => (reach = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    vi.mocked(outbox.sendOrder).mockImplementation(async (_id, type, payload) => {
+      if (type !== "node.autonomy") return {};
+      const servers = (payload as { list: { servers: { identifier: string }[] } }).list.servers;
+      // The first list is slow to reach the node.
+      if (first) {
+        first = false;
+        reach();
+        await released;
+      }
+      delivered.push(servers.map((s) => s.identifier));
+      return {};
+    });
+    try {
+      const older = alone.syncAutonomy(node.id);
+      await reached;
+      // Its user starts it meanwhile: back on the list.
+      await ServerModel.updateOne({ _id: made._id }, { $set: { status: "stopped" } });
+      const newer = alone.syncAutonomy(node.id);
+      await Promise.race([newer, new Promise((resolve) => setTimeout(resolve, 500))]);
+      release();
+      await Promise.all([older, newer]);
+
+      expect(delivered.at(-1)).toEqual([made.identifier]);
+    } finally {
+      vi.mocked(outbox.sendOrder).mockImplementation(async () => ({}));
+    }
+  });
+});
+
 describe("a server of a node that goes to error with its container kept", () => {
   /** The servers on the list of what the node starts at a boot, as it was sent last. */
   function sentList(nodeId: string): string[] {
