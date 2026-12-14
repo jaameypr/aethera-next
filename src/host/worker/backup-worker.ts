@@ -5,13 +5,16 @@ import {
   convertWorldZip,
   importStagedArchive,
   packArchive,
+  restoreGrowth,
   unpackArchive,
   WORLD_ZIP_UNREADABLE,
   ZipRefused,
   type ArchiveProgress,
 } from "../local/backup-archives";
-import { assertRoomFor } from "../local/disk-room";
-import { isHostError, JobInputError } from "../errors";
+import { assertRoomFor, diskFree, NO_DISK_ROOM } from "../local/disk-room";
+import { HostError, isHostError, JobInputError } from "../errors";
+import { receiveMargin } from "../limits";
+import { RESTORE_NO_ROOM_TEXT } from "../rules/restore-room";
 import {
   assertServerRef,
   isInsideDir,
@@ -76,6 +79,11 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *                                        the same, for a refusal of the
  *                                        host's that another run may mend (no
  *                                        room on the disk): `code` names it
+ *
+ * A restore reads its archive once before it unpacks anything, for what the
+ * archive adds to the server's disk (restoreGrowth), and is refused with
+ * RESTORE_NO_ROOM_TEXT (NO_DISK_ROOM) when that and the margin a disk keeps
+ * do not fit into what is free there.
  *
  * A create's result says the SHA-256 of the archive as it was written
  * (`sha256`), which the panel keeps with the backup. A world:convert's says
@@ -206,6 +214,11 @@ async function runRestore(dirs: Dirs, job: Extract<BackupJob, { type: "backup:re
   const into = serverFolder(dirs.data, job.server, folder);
   const archive = resolveInside(dirs.backup, job.location, "Backup is outside the backup directory");
 
+  // Nothing is unpacked that the disk has not room for: the archive itself
+  // is read for what it adds, never what anyone said of it.
+  setProgress(3, "Checking the free space…");
+  await assertRoomForRestore(dirs, archive, into, job.components);
+
   setProgress(5, "Extracting backup…");
   const progress = counting(200, (count) =>
     setProgress(Math.min(85, 5 + Math.floor(count / 50)), `Extracting… (${count} files)`),
@@ -217,6 +230,43 @@ async function runRestore(dirs: Dirs, job: Extract<BackupJob, { type: "backup:re
     },
   });
   return { type: "backup:restore" as const };
+}
+
+const MIB = 1024 * 1024;
+
+/**
+ * Refuses a restore of `archive` into `into` when what it adds to the disk
+ * (restoreGrowth) and the margin a disk keeps do not fit into what is free
+ * there. The archive is read only as far as it fits. How much the disk holds
+ * is not told to whoever asked: the numbers go to the log.
+ */
+async function assertRoomForRestore(
+  dirs: Dirs,
+  archive: string,
+  into: string,
+  components: Extract<BackupJob, { type: "backup:restore" }>["components"],
+): Promise<void> {
+  // The server's folder, or the data directory it goes into while it is not there.
+  const free = await diskFree((await isThere(into, "folder")) ? into : dirs.data);
+  const fits = (bytes: number) => bytes + receiveMargin(bytes) <= free;
+  let needed = 0;
+  await restoreGrowth(
+    archive,
+    into,
+    components,
+    (bytes) => {
+      needed = bytes;
+      return fits(bytes);
+    },
+    () => {
+      console.warn(
+        `[disk] ${RESTORE_NO_ROOM_TEXT}: more than ${Math.floor((needed + receiveMargin(needed)) / MIB)} MiB needed ` +
+          `(with room to spare), ${Math.floor(free / MIB)} MiB free`,
+      );
+      return new HostError("REFUSED", RESTORE_NO_ROOM_TEXT, { reason: NO_DISK_ROOM });
+    },
+    { onBytes: sawBytes },
+  );
 }
 
 async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:import" }>) {

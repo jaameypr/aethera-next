@@ -1565,6 +1565,8 @@ export const en = {
       nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
       archiveChanged: "The backup archive is not the one that was made: its checksum differs",
       notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
+      restoreNoRoom:
+        "There is not enough free space on the server's disk to restore this backup. Nothing was restored. Free up some space and try again.",
     },
     files: {
       loading: "Loading files…",
@@ -1874,6 +1876,7 @@ export const en = {
       worldUploadRestored: "The world is in place!",
       worldUploadRestoreFailed: "The world could not be put in place",
       worldRestoreClearHint: "The server's world folder may need clearing before another upload.",
+      worldTryAgain: "Try again",
       createFailed: "Failed to create server",
       autoStartLabel: "Start server immediately",
       next: "Next",
@@ -2276,6 +2279,7 @@ export const en = {
     roomUnknown: "The free space on the server's disk could not be determined. Try again later.",
     noDiskRoom: "There is not enough free space on the panel's disk for this upload.",
     zipEntries: "The zip holds more than 200,000 entries.",
+    zipNames: "The names of the files in the zip are too long altogether.",
     zipTooLarge: "The zip unpacks to more than {size}, more than an upload may hold.",
     zipUnreadable: "The zip could not be read as a world. Is it a valid zip file?",
     zipSizeMismatch: "The zip holds more than its own directory says; it is refused.",

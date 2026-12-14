@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { finishWaitMs, uploadToServer } from "@/lib/utils/server-upload";
+import { finishAgain, finishWaitMs, uploadToServer } from "@/lib/utils/server-upload";
 import { UploadError } from "@/lib/utils/upload-chunked";
 import { jobPolling } from "@/components/backups/follow-job";
 
@@ -95,6 +95,12 @@ describe("uploadToServer", () => {
     expect(calls[0].url).toBe(`/api/servers/s1/uploads/${id}/finish`);
     expect(calls[0].init).toMatchObject({ method: "POST", body: JSON.stringify({ path: "a.txt" }) });
     expect(calls[1].url).toBe("/api/jobs/j1");
+  });
+
+  it("tells the upload's id before its first piece goes", async () => {
+    let told: string | undefined;
+    await uploadToServer("s1", file, "world", {}, { ...quick, onStarted: (id) => (told = id) });
+    expect(told).toBe(pieces[0].headers["X-Upload-Id"]);
   });
 
   it("finishes again when the job ends in a retryable error", async () => {
@@ -358,5 +364,31 @@ describe("uploadToServer", () => {
     ctl.abort();
     expect(await p).toMatchObject({ kind: "cancelled" });
     expect(deletes()).toHaveLength(1);
+  });
+});
+
+describe("finishAgain", () => {
+  const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+  it("finishes an upload the panel keeps, by its id, sends no piece and returns the done job", async () => {
+    jobs = [{ status: "done", result: { restoreJobId: "r2" } }];
+    const job = await finishAgain("s1", ID, {}, quick);
+    expect(job).toMatchObject({ status: "done", result: { restoreJobId: "r2" } });
+    expect(pieces).toHaveLength(0);
+    expect(finishes()).toEqual([
+      { url: `/api/servers/s1/uploads/${ID}/finish`, init: expect.objectContaining({ method: "POST", body: "{}" }) },
+    ]);
+  });
+
+  it("throws the panel's refusal and leaves the upload to the panel: no DELETE", async () => {
+    finishAnswer = { status: 404, body: { error: "No such upload" } };
+    const refused = await finishAgain("s1", ID, {}, quick).catch((e) => e);
+    expect(refused).toBeInstanceOf(UploadError);
+    expect(refused).toMatchObject({ kind: "refused", message: "No such upload" });
+
+    finishAnswer = { status: 202, body: { jobId: "j1" } };
+    jobs = [{ status: "error", error: "The server already has a world", result: { canRetry: false } }];
+    expect(await finishAgain("s1", ID, {}, quick).catch((e) => e)).toMatchObject({ kind: "refused" });
+    expect(deletes()).toHaveLength(0);
   });
 });

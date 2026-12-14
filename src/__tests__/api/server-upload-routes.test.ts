@@ -962,7 +962,7 @@ describe("mods, plugins and datapacks in pieces", () => {
   it("passes the user to the host's call", async () => {
     await loader("fabric");
     const { getLocalHost } = await import("@/lib/hosts");
-    const spy = vi.spyOn(getLocalHost().addons, "upload");
+    const spy = vi.spyOn(getLocalHost().addons, "uploadStream");
     const id = randomUUID();
     expect((await piece(ALICE, serverA, id, 0, randomBytes(10), 10, asMod)).status).toBe(200);
 
@@ -983,7 +983,7 @@ describe("mods, plugins and datapacks in pieces", () => {
   async function holdAddonCall() {
     const { getLocalHost } = await import("@/lib/hosts");
     const addons = getLocalHost().addons;
-    const original = addons.upload.bind(addons);
+    const original = addons.uploadStream.bind(addons);
     let release!: () => void;
     let fail!: () => void;
     const gate = new Promise<boolean>((resolve) => {
@@ -992,7 +992,7 @@ describe("mods, plugins and datapacks in pieces", () => {
     });
     let reach!: () => void;
     const reached = new Promise<void>((resolve) => (reach = resolve));
-    const spy = vi.spyOn(addons, "upload").mockImplementationOnce(async (...args) => {
+    const spy = vi.spyOn(addons, "uploadStream").mockImplementationOnce(async (...args) => {
       reach();
       if (!(await gate)) throw new Error("The disk is full");
       return original(...args);
@@ -1000,7 +1000,60 @@ describe("mods, plugins and datapacks in pieces", () => {
     return { release, fail, reached, spy };
   }
 
-  it("puts one add-on in place at a time: the second host call starts after the first ended", async () => {
+  it("puts the add-ons of two servers in place at once, each as a stream that is never held whole", async () => {
+    await loader("fabric");
+    await ServerModel.updateOne({ _id: serverB }, { $set: { modLoader: "fabric" } });
+    const size = 3 * MiB;
+    const dataA = randomBytes(size);
+    const dataB = randomBytes(size);
+    const one = randomUUID();
+    const two = randomUUID();
+    expect((await piece(ALICE, serverA, one, 0, dataA, size, asMod)).status).toBe(200);
+    expect((await piece(ALICE, serverB, two, 0, dataB, size, asMod)).status).toBe(200);
+
+    const { getLocalHost } = await import("@/lib/hosts");
+    const addons = getLocalHost().addons;
+    const original = addons.uploadStream.bind(addons);
+    const bytes = vi.spyOn(addons, "upload");
+    // Each call takes its first piece, then waits until the other call has one too.
+    const firstPieces: number[] = [];
+    let bothIn!: () => void;
+    const both = new Promise<void>((resolve) => (bothIn = resolve));
+    const spy = vi.spyOn(addons, "uploadStream").mockImplementation(async (server, kind, filename, data, by) => {
+      const reader = data.getReader();
+      const first = await reader.read();
+      firstPieces.push(first.value?.byteLength ?? 0);
+      if (firstPieces.length === 2) bothIn();
+      await both;
+      const rest = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (first.value) controller.enqueue(first.value);
+        },
+        async pull(controller) {
+          const next = await reader.read();
+          if (next.done) controller.close();
+          else controller.enqueue(next.value);
+        },
+        cancel: (reason) => reader.cancel(reason),
+      });
+      return original(server, kind, filename, rest, by);
+    });
+
+    const first = await startFinish(ALICE, serverA, one, { filename: "one.jar" });
+    const second = await startFinish(ALICE, serverB, two, { filename: "two.jar" });
+
+    expect(await ended(ALICE, first)).toMatchObject({ status: "done" });
+    expect(await ended(ALICE, second)).toMatchObject({ status: "done" });
+    expect(spy).toHaveBeenCalledTimes(2);
+    // Neither waited for the other, and neither was read whole before its host had it.
+    expect(firstPieces).toHaveLength(2);
+    for (const piece of firstPieces) expect(piece).toBeLessThan(size);
+    expect(bytes).not.toHaveBeenCalled();
+    expect(sha(await readFile(path.join(folderA, "mods", "one.jar")))).toBe(sha(dataA));
+    expect(sha(await readFile(path.join(folderB, "mods", "two.jar")))).toBe(sha(dataB));
+  });
+
+  it("puts one add-on of a server in place at a time: the second host call starts after the first ended", async () => {
     await loader("fabric");
     const one = await staged1();
     const two = await staged1();
@@ -1111,20 +1164,20 @@ describe("mods, plugins and datapacks in pieces", () => {
   });
 });
 
-describe("the gate for add-ons held in memory", () => {
+describe("the gate for add-ons, by server", () => {
   type Gate = { running: number; waiting: unknown[] };
-  const gate = () => (globalThis as { __aetheraAddonGate?: Gate }).__aetheraAddonGate!;
+  const gates = () => (globalThis as { __aetheraAddonGates?: Map<string, Gate> }).__aetheraAddonGates!;
   const stuck = Symbol("stuck");
   /** What the promise says, or "stuck" when it has not settled after a while. */
   const settled = <T,>(p: Promise<T>) => Promise.race([p, new Promise<symbol>((r) => setTimeout(() => r(stuck), 300))]);
 
   it("wakes a waiter whose message is still being written when the holder lets go", async () => {
-    const holder = await uploads.takeAddonGate(async () => {});
+    const holder = await uploads.takeAddonGate("s1", async () => {});
     let finishWrite!: () => void;
     let writing!: () => void;
     const started = new Promise<void>((r) => (writing = r));
     const write = new Promise<void>((r) => (finishWrite = r));
-    const waiter = uploads.takeAddonGate(async () => {
+    const waiter = uploads.takeAddonGate("s1", async () => {
       writing();
       await write;
     });
@@ -1136,12 +1189,13 @@ describe("the gate for add-ons held in memory", () => {
     const release = await settled(waiter);
     expect(release).not.toBe(stuck);
     (release as () => void)();
-    expect(gate()).toMatchObject({ running: 0, waiting: [] });
+    // A server's gate goes once nothing holds or waits in it.
+    expect(gates().has("s1")).toBe(false);
   });
 
   it("is not wedged by a message that cannot be written", async () => {
-    const holder = await uploads.takeAddonGate(async () => {});
-    const waiter = uploads.takeAddonGate(async () => {
+    const holder = await uploads.takeAddonGate("s1", async () => {});
+    const waiter = uploads.takeAddonGate("s1", async () => {
       throw new Error("The store cannot be reached");
     });
 
@@ -1150,7 +1204,22 @@ describe("the gate for add-ons held in memory", () => {
     const release = await settled(waiter);
     expect(release).not.toBe(stuck);
     (release as () => void)();
-    expect(gate()).toMatchObject({ running: 0, waiting: [] });
+    expect(gates().has("s1")).toBe(false);
+  });
+
+  it("holds one server's add-ons back, never another server's", async () => {
+    const holder = await uploads.takeAddonGate("s1", async () => {});
+    const other = await settled(uploads.takeAddonGate("s2", async () => {}));
+    expect(other).not.toBe(stuck);
+    const same = uploads.takeAddonGate("s1", async () => {});
+    expect(await settled(same)).toBe(stuck);
+
+    holder();
+    (other as () => void)();
+    const next = await settled(same);
+    expect(next).not.toBe(stuck);
+    (next as () => void)();
+    expect(gates().size).toBe(0);
   });
 });
 
@@ -1199,7 +1268,7 @@ describe("the gate for world conversions", () => {
 
   it("is not the add-ons' gate: a world and an add-on go at once", async () => {
     const world = await uploads.takeWorldGate(async () => {});
-    const addon = await settled(uploads.takeAddonGate(async () => {}));
+    const addon = await settled(uploads.takeAddonGate("s1", async () => {}));
     expect(addon).not.toBe(stuck);
     (addon as () => void)();
     world();
@@ -1280,7 +1349,8 @@ describe("a world zip in pieces", () => {
     // No backup record, and the converted archive does not outlive the restore.
     expect(await BackupModel.countDocuments()).toBe(0);
     await vi.waitFor(async () => expect(await restoreCopies()).toEqual([]));
-    expect(await stagedOf(ALICE, id)).toEqual([]);
+    // The upload goes once the restore has ended with the world in place.
+    await vi.waitFor(async () => expect(await stagedOf(ALICE, id)).toEqual([]));
     expect((await ServerModel.findById(serverA).lean())?.restoringSince).toBeFalsy();
     const restore = await AsyncJobModel.findById(restoreJobId).lean();
     expect(restore!.payload).toMatchObject({ uploadId: id, serverId: serverA, components: ["world"], actorId: ALICE });
@@ -1810,5 +1880,47 @@ describe("a world zip in pieces", () => {
     await vi.waitFor(async () => expect(await restoreCopies()).toEqual([]));
     await vi.waitFor(async () => expect((await ServerModel.findById(serverA).lean())?.restoringSince).toBeFalsy());
     expect(await BackupModel.countDocuments()).toBe(0);
+  });
+
+  it("holds the upload while its restore runs and keeps it when the restore fails, so another finish puts the world in place", async () => {
+    const { id, level, region } = await stagedWorld();
+    const size = await stagedBytes(ALICE, id);
+    const { getLocalHost } = await import("@/lib/hosts");
+    const backups = getLocalHost().backups;
+    const original = backups.runJob.bind(backups);
+    let failNow!: () => void;
+    const failing = new Promise<void>((resolve) => (failNow = resolve));
+    let restores = 0;
+    vi.spyOn(backups, "runJob").mockImplementation(async (job, sink) => {
+      if (job.type === "backup:restore" && ++restores === 1) {
+        await failing;
+        throw new Error("The server was started");
+      }
+      return original(job, sink);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const firstJob = await startFinish(ALICE, serverA, id, {});
+    const first = await ended(ALICE, firstJob);
+    expect(first).toMatchObject({ status: "done" });
+    const firstRestore = (first.result as { restoreJobId: string }).restoreJobId;
+
+    // While the restore runs, the upload is there, and held: a finish is told the same job, a DELETE is refused.
+    expect(await stagedBytes(ALICE, id)).toBe(size);
+    const again = await finish(ALICE, serverA, id, {});
+    expect(await again.json()).toMatchObject({ jobId: firstJob });
+    expect((await cancel(ALICE, serverA, id)).status).toBe(409);
+
+    failNow();
+    expect(await ended(ALICE, firstRestore)).toMatchObject({ status: "error", error: "The server was started" });
+    await vi.waitFor(() => expect(uploads.openHandOvers()).toBe(0));
+    // Kept for another try.
+    expect(await stagedBytes(ALICE, id)).toBe(size);
+
+    const second = await ended(ALICE, await startFinish(ALICE, serverA, id, {}));
+    expect(second).toMatchObject({ status: "done" });
+    expect(await ended(ALICE, (second.result as { restoreJobId: string }).restoreJobId)).toMatchObject({ status: "done" });
+    await worldIsInPlace(level, region);
+    await vi.waitFor(async () => expect(await stagedOf(ALICE, id)).toEqual([]));
   });
 });

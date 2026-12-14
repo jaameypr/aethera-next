@@ -1412,6 +1412,7 @@ export function CreateServerWizard({
             unknown: t("servers.create.unknownError"),
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
+            noRoom: t("servers.backups.restoreNoRoom"),
           });
         }
 
@@ -1429,6 +1430,7 @@ export function CreateServerWizard({
             unknown: t("servers.create.unknownError"),
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
+            noRoom: t("servers.backups.restoreNoRoom"),
           });
         }
 

@@ -58,6 +58,7 @@ const CODES: [string, string][] = [
   ["ROOM_UNKNOWN", "uploads.roomUnknown"],
   ["NO_DISK_ROOM", "uploads.noDiskRoom"],
   ["ZIP_ENTRIES", "uploads.zipEntries"],
+  ["ZIP_NAMES", "uploads.zipNames"],
   ["ZIP_UNREADABLE", "uploads.zipUnreadable"],
   ["ZIP_SIZE_MISMATCH", "uploads.zipSizeMismatch"],
   ["SERVER_NOT_FOUND", "uploads.serverNotFound"],

@@ -418,6 +418,19 @@ export interface AddonFile {
 export interface HostAddons {
   list(server: ServerRef, kind: AddonKind): Promise<AddonFile[]>;
   upload(server: ServerRef, kind: AddonKind, filename: string, data: Uint8Array, by?: TransferFor): Promise<AddonFile>;
+  /**
+   * The same, from a stream that is read one piece after the other and never
+   * held whole: at most ADDON_MAX_BYTES. The add-on takes its name once all
+   * of it is written; one that fails leaves the one before as it was. The
+   * stream is let go of however the call ends.
+   */
+  uploadStream(
+    server: ServerRef,
+    kind: AddonKind,
+    filename: string,
+    data: ReadableStream<Uint8Array>,
+    by?: TransferFor,
+  ): Promise<AddonFile>;
   remove(server: ServerRef, kind: AddonKind, filename: string): Promise<void>;
   setEnabled(server: ServerRef, kind: AddonKind, filename: string, enabled: boolean): Promise<void>;
 }

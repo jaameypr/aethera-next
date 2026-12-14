@@ -419,7 +419,7 @@ describe("converting a world zip", () => {
     });
   });
 
-  it("fails, and leaves nothing behind, when the zip read again holds no longer the level.dat it was laid out by", async () => {
+  it("reads the zip it was laid out by and no other: it is opened once, so a zip that changes after is never read", async () => {
     const zip = await writeZip((a) => {
       a.append("level", { name: "save/level.dat" });
       a.append("region", { name: "save/region/r.0.0.mca" });
@@ -428,7 +428,7 @@ describe("converting a world zip", () => {
       a.append("level", { name: "save/level.dat_old" });
       a.append("region", { name: "save/region/r.0.0.mca" });
     });
-    // The first read finds the level.dat; every read after it finds the other zip.
+    // The first open finds the level.dat; every open after it would find the other zip.
     const open = yauzl.open.bind(yauzl);
     let reads = 0;
     vi.spyOn(yauzl, "open").mockImplementation(((file: string, options: yauzl.Options, callback: never) =>
@@ -436,12 +436,14 @@ describe("converting a world zip", () => {
     const out = path.join(root, "changed.tar.gz");
 
     try {
-      await expect(convertWorldZip(zip, out)).rejects.toThrow(NO_WORLD);
+      expect(await convertWorldZip(zip, out)).toEqual({
+        names: ["world/level.dat", "world/region/r.0.0.mca"],
+        unpacked: 11,
+      });
     } finally {
       vi.restoreAllMocks();
     }
-    expect(reads).toBeGreaterThan(1);
-    expect(await exists(out)).toBe(false);
+    expect(reads).toBe(1);
   });
 
   it("removes what it wrote when the conversion fails part way", async () => {

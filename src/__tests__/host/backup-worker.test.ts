@@ -477,6 +477,86 @@ describe("the worker restoring a backup", () => {
     expect(await exists(path.join(dataDir, "escaped.txt"))).toBe(false);
   });
 
+  /** Runs a restore of `archive` (in the server's backup folder) on disks that say `free` bytes are free. */
+  async function restoreWith(free: number, s: { server: { id: string } }, archive: string, components = ["world"]) {
+    process.env.AETHERA_TEST_FREE_BYTES = String(free);
+    try {
+      return await runWorker(
+        {
+          dirs: dirs(),
+          job: { type: "backup:restore", server: s.server, location: `${s.server.id}/${archive}`, components },
+        },
+        false,
+        ["--require", path.resolve(__dirname, "fixtures/little-room.cjs")],
+      );
+    } finally {
+      delete process.env.AETHERA_TEST_FREE_BYTES;
+    }
+  }
+
+  const MiB = 1024 * 1024;
+  /** The margin a disk keeps free besides what a restore of a few MiB writes. */
+  const MARGIN = 256 * MiB;
+
+  it("refuses, before it unpacks anything, an archive that unpacks to more than the disk has free above its margin", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    // Two MiB of one byte again and again: the archive itself is a few KiB.
+    await writeTarGz(path.join(backupDir, s.server.id, "big.tar.gz"), {
+      "world/level.dat": "theirs",
+      "world/region/r.0.0.mca": "x".repeat(2 * MiB),
+    });
+    expect((await stat(path.join(backupDir, s.server.id, "big.tar.gz"))).size).toBeLessThan(64 * 1024);
+
+    const run = await restoreWith(MARGIN + MiB, s, "big.tar.gz");
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not enough free space on the server's disk to restore this backup");
+    // Another run may pass once there is room; the code names it for the page.
+    expect(run.lines.at(-1)).toMatchObject({ t: "error", code: "NO_DISK_ROOM" });
+    expect(run.lines.at(-1)).not.toHaveProperty("input");
+    // How much the disk holds is not the user's to know: the numbers go to the log.
+    expect(run.stderr).toMatch(/Not enough free space on the server's disk to restore this backup: more than \d+ MiB needed/);
+    expect(await s.content("world/level.dat")).toBe("mine");
+    expect(await s.exists("world/region/r.0.0.mca")).toBe(false);
+
+    // With room for it, it is restored.
+    const roomy = await restoreWith(MARGIN + 4 * MiB, s, "big.tar.gz");
+    expect(roomy.code).toBe(0);
+    expect(await s.content("world/level.dat")).toBe("theirs");
+  });
+
+  it("counts only what the restore adds: files it writes over, and components it leaves out, take no room", async () => {
+    const s = await seedServer({ "world/level.dat": "mine", "world/region/r.0.0.mca": "y".repeat(2 * MiB) });
+    await writeTarGz(path.join(backupDir, s.server.id, "same.tar.gz"), {
+      "world/region/r.0.0.mca": "x".repeat(2 * MiB),
+      "mods/huge.jar": "m".repeat(4 * MiB),
+    });
+
+    const run = await restoreWith(MARGIN + MiB, s, "same.tar.gz");
+
+    expect(run.code).toBe(0);
+    expect(await s.content("world/region/r.0.0.mca")).toBe("x".repeat(2 * MiB));
+    expect(await s.exists("mods/huge.jar")).toBe(false);
+    // All of it, the mods too, does not fit.
+    expect((await restoreWith(MARGIN + MiB, s, "same.tar.gz", ["world", "mods"])).code).toBe(1);
+    expect(await s.exists("mods/huge.jar")).toBe(false);
+  });
+
+  it("counts a file behind a link in the server's folder as nothing there: the restore replaces the link", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    const outside = path.join(root, `elsewhere-${++counter}.mca`);
+    await writeFile(outside, "z".repeat(2 * MiB));
+    await mkdir(path.join(s.dir, "world", "region"), { recursive: true });
+    await symlink(outside, path.join(s.dir, "world", "region", "r.0.0.mca"), "file");
+    await writeTarGz(path.join(backupDir, s.server.id, "linked.tar.gz"), { "world/region/r.0.0.mca": "x".repeat(2 * MiB) });
+
+    const run = await restoreWith(MARGIN + MiB, s, "linked.tar.gz");
+
+    expect(run.code).toBe(1);
+    expect(run.error).toBe("Not enough free space on the server's disk to restore this backup");
+    expect(await readFile(outside, "utf-8")).toBe("z".repeat(2 * MiB));
+  });
+
   it.each(["../outside.tar.gz", "a/../../outside.tar.gz", "ABSOLUTE"])(
     "refuses an archive named as %j, which is not in the backup directory",
     async (name) => {

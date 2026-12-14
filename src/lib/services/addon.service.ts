@@ -134,6 +134,35 @@ export async function uploadAddonBytes(
   });
 }
 
+/**
+ * The same, from a stream of `size` bytes (at most ADDON_MAX_BYTES), read one
+ * piece after the other on its way to the server's host: never held whole.
+ * The stream is let go of however this ends.
+ */
+export async function uploadAddonStream(
+  serverId: string,
+  kind: AddonKind,
+  filename: string,
+  data: ReadableStream<Uint8Array>,
+  size: number,
+  userId?: string,
+): Promise<AddonEntry> {
+  let handed = false;
+  try {
+    // A move marked meanwhile waits for it to end (whileWriting).
+    return await whileWriting(serverId, async () => {
+      const server = await requireStopped(serverId);
+      if (size > ADDON_MAX_BYTES) throw addonTooLarge();
+      const by = userId === undefined ? undefined : { userId };
+      handed = true;
+      return toEntry(await hostFor(server).addons.uploadStream(serverRef(server), kind, filename, data, by));
+    });
+  } finally {
+    // The host lets go of what it was given; what it was not given is let go of here.
+    if (!handed) await data.cancel().catch(() => {});
+  }
+}
+
 async function uploadAddon(serverId: string, kind: AddonKind, file: File): Promise<AddonEntry> {
   if (file.size > ADDON_MAX_BYTES) throw addonTooLarge();
   return uploadAddonBytes(serverId, kind, file.name, new Uint8Array(await file.arrayBuffer()));

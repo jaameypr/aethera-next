@@ -1185,10 +1185,14 @@ async function _executeVersionUpdateAndStart(
 
     if (final.status !== "completed") {
       await fail("pre-update backup failed");
+      // Why it failed, as the backup's record says: the backup runner leaves
+      // the log of a failed pre-update backup to this one.
+      const failed = await BackupModel.findById(backup._id).select("errorMessage").lean();
       await logAction(claimed.projectKey, "BACKUP_FAILED", actorId, {
         serverId,
         backupId: backup._id.toString(),
         reason: "pre-update backup failed",
+        ...(failed?.errorMessage ? { error: failed.errorMessage } : {}),
       });
       return;
     }

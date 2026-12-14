@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { guardHost } from "@/host/guard";
+import { ADDON_MAX_BYTES } from "@/host/limits";
 import { isContainerNotFound } from "@/host/errors";
 import type { Host } from "@/host/types";
 
@@ -50,7 +51,7 @@ function fakeHost(): Host {
       downloadZip: fn(),
     },
     textFiles: { read: fn(), write: fn(), create: fn(), find: fn() },
-    addons: { list: vi.fn(async () => []), upload: fn(), remove: fn(), setEnabled: fn() },
+    addons: { list: vi.fn(async () => []), upload: fn(), uploadStream: fn(), remove: fn(), setEnabled: fn() },
     backups: {
       create: fn(),
       restore: fn(),
@@ -440,6 +441,57 @@ describe("what was left open (A15)", () => {
       expect(pulled).toBeLessThanOrEqual(1);
     }
     expect(inner.backups.stageStream).not.toHaveBeenCalled();
+  });
+
+  it("lets go of an add-on stream it refuses, unread, and stops one past the most an add-on may hold", async () => {
+    const refused: Array<[unknown, unknown, unknown]> = [
+      [{ ...SERVER, identifier: "../x" }, "mods", "a.jar"],
+      [SERVER, "config", "a.jar"],
+      [SERVER, "mods", "../a.jar"],
+      [SERVER, "mods", ".hidden.jar"],
+    ];
+    for (const [ref, kind, filename] of refused) {
+      let cancelled = false;
+      let pulled = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled++;
+          controller.enqueue(new Uint8Array(1));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const what = JSON.stringify([ref, kind, filename]);
+      await expect(guardHost(inner).addons.uploadStream(ref as never, kind as never, filename as never, stream), what).rejects.toMatchObject({
+        code: expect.stringMatching(/^(REFUSED|INVALID_NAME|INVALID_SERVER_REF)$/),
+      });
+      expect(cancelled, what).toBe(true);
+      expect(pulled, what).toBeLessThanOrEqual(1);
+    }
+    expect(inner.addons.uploadStream).not.toHaveBeenCalled();
+
+    // Counted as it arrives: one byte past the most an add-on may hold fails it.
+    let read = 0;
+    inner.addons.uploadStream = vi.fn(async (_ref, _kind, _name, stream: ReadableStream<Uint8Array>) => {
+      const reader = stream.getReader();
+      for (let next = await reader.read(); !next.done; next = await reader.read()) read += next.value.byteLength;
+      return { name: "a", filename: "a.jar", size: read, modifiedAt: 0, enabled: true };
+    });
+    const MiB = 1024 * 1024;
+    let sent = 0;
+    const big = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent > ADDON_MAX_BYTES) return controller.close();
+        const part = new Uint8Array(sent + 8 * MiB > ADDON_MAX_BYTES ? ADDON_MAX_BYTES + 1 - sent : 8 * MiB);
+        sent += part.byteLength;
+        controller.enqueue(part);
+      },
+    });
+    await expect(guardHost(inner).addons.uploadStream(SERVER, "mods", "a.jar", big)).rejects.toMatchObject({
+      code: "TOO_LARGE",
+    });
+    expect(read).toBeLessThanOrEqual(ADDON_MAX_BYTES);
   });
 
   it("stops a streamed upload at the most an upload may hold, counted as it arrives", async () => {
