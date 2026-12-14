@@ -10,7 +10,7 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 // Aethera's firewall on Debian 12 and Ubuntu 24.04 stand-ins that boot
 // systemd, with Docker on them: turned on by hand on an installed node,
 // confirmed only from a new SSH session, scanned from node1, following the
-// list of ports, off again, rolled back, on and off over an owner's ufw that
+// list of ports (no connection let in while it changes), off again, rolled back, on and off over an owner's ufw that
 // was on before, and removed with the runner. In those cases the list of
 // ports is the test's own, with the runner stopped. Then a node installed
 // with --firewall in one command, whose runner writes the list: a routed
@@ -19,7 +19,9 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 // page's view of it; over IPv6, a server's port reached through Docker's
 // proxy only while the server runs; and --uninstall. Opt in: it takes minutes, downloads
 // Docker, the router and node's image, and needs at least 2 GB of free
-// memory (one machine at a time, each removed after its cases).
+// memory (one machine at a time, each removed after its cases). The IPv6
+// case needs an outer Docker that can make a network with --ipv6: without
+// one it fails, it does not skip, as it is the only probe over IPv6.
 //
 //   npx tsx src/__tests__/nodes/harness/cli.ts image   (the runner from this checkout)
 //   NODES_TEST_FIREWALL=1 npx vitest run src/__tests__/nodes/firewall.docker.test.ts
@@ -454,13 +456,65 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(exec(m.name, "aethera-firewall status").out).toContain("Open for Aethera's servers: 8080/tcp, 19132/udp");
     }, 300_000);
 
+    it("never lets a connection in while the list changes: servers start and stop again and again, a connect loop runs, and none gets through", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      expect(listening(m.name)).toEqual(LISTENERS);
+      const file = `${SHARED}/${PORTS_FILE}`;
+      const stopped = JSON.stringify({ ports: LIST, running: [] });
+      /** Connections that went through to port from node1: loops at once, each connecting again and again for seconds. */
+      const connects = (port: number, seconds: number, loops: number) =>
+        execAsync(
+          NODE1.name,
+          [
+            `end=$(($(date +%s) + ${seconds}))`,
+            `for i in $(seq ${loops}); do`,
+            `  ( while [ "$(date +%s)" -lt "$end" ]; do nc -w 1 ${m.ip} ${port} </dev/null >/dev/null 2>&1 && echo hit; done ) &`,
+            "done",
+            "wait",
+          ].join("\n"),
+          { timeoutMs: (seconds + 60) * 1000 },
+        );
+      const hits = (out: string) => out.split("\n").filter((line) => line === "hit").length;
+
+      // The loop finds a port that is open: 8080, on the list.
+      expect(hits(ok(await connects(8080, 3, 2), "connect to 8080"))).toBeGreaterThan(0);
+
+      // 9000, on the host and let in by nothing, while the list goes from
+      // running to stopped and back 16 times. A ufw reload would let
+      // everything in while it runs: its stop sets INPUT's policy to ACCEPT.
+      const loop = connects(9000, 45, 16);
+      await sleep(2000);
+      const toggles = Array.from({ length: 16 }, (_, i) => (i % 2 ? listText(LIST) : stopped));
+      ok(
+        exec(m.name, toggles.map((list) => `printf '%s' ${quote(list)} > ${file}.test.tmp && mv -f ${file}.test.tmp ${file} && sleep 2.5`).join("\n"), {
+          timeoutMs: 120_000,
+        }),
+        "the toggles",
+      );
+      expect(hits(ok(await loop, "connect to 9000")), "connections to 9000 that went through").toBe(0);
+
+      // The list is loaded live: aethera-input6 follows it, ufw's chain jumps to it once, and ufw stays on.
+      const input6 = () => exec(m.name, "ip6tables -S aethera-input6").out;
+      writeList(m.name, LIST);
+      expect(await within(15_000, () => /--dport 8080 /.test(input6()) && /--dport 19132 /.test(input6())), "running: let in").toBe(true);
+      ok(exec(m.name, `printf '%s' ${quote(stopped)} > ${file}.test.tmp && mv -f ${file}.test.tmp ${file}`), "stopped");
+      expect(await within(15_000, () => !/--dport/.test(input6())), "stopped: shut").toBe(true);
+      expect(exec(m.name, "ip6tables -S ufw6-after-input").out.split("\n").filter((line) => line.endsWith("-j aethera-input6"))).toEqual([
+        "-A ufw6-after-input -j aethera-input6",
+      ]);
+      expect(exec(m.name, "LC_ALL=C ufw status").out).toMatch(/^Status: active$/m);
+      writeList(m.name, LIST);
+      expect(await within(15_000, () => /--dport 8080 /.test(input6())), "running again").toBe(true);
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080]);
+    }, 300_000);
+
     it("keeps an owner's rule in DOCKER-USER through ufw reload and a sync, the jump first", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
       ok(exec(m.name, `iptables ${OWNERS}`), "the owner's rule");
       ok(exec(m.name, "ufw reload"), "ufw reload");
       expect(dockerUser(m.name, "iptables")).toContain(OWNERS);
       expect(jumpFirst(m.name)).toBe(true);
-      // A sync, which reloads ufw too.
+      // A sync, which loads the list live.
       writeList(m.name, [...LIST, { port: 8081, proto: "tcp" }]);
       expect(await within(15_000, () => tcpScan(m.ip, "8081").get(8081) === "open"), "8081 open").toBe(true);
       expect(dockerUser(m.name, "iptables")).toContain(OWNERS);
