@@ -418,6 +418,12 @@ const realGetuid = Object.getOwnPropertyDescriptor(process, "getuid");
 function actAs(uid: number): void {
   Object.defineProperty(process, "getuid", { value: () => uid, configurable: true, writable: true });
 }
+/**
+ * A user that is not root: the one the tests run as, where that is not root
+ * (the files they write are its own, as the config's owner check wants), or
+ * else 1000, where root's files pass that check anyway.
+ */
+const NOT_ROOT = ((uid) => (uid !== undefined && uid !== 0 ? uid : 1000))(process.getuid?.());
 
 describe("the CloudNet runner's program", () => {
   let printed: string[];
@@ -425,7 +431,7 @@ describe("the CloudNet runner's program", () => {
 
   beforeEach(() => {
     // Not root, unless a test says so.
-    actAs(1000);
+    actAs(NOT_ROOT);
     printed = [];
     errors = [];
     vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void printed.push(args.join(" ")));
