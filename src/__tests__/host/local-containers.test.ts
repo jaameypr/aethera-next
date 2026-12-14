@@ -483,6 +483,49 @@ describe("starting, stopping and removing a container", () => {
     }
   });
 
+  it("gives a process Docker restarted before the stop looked its moment too (#121)", async () => {
+    // After an in-game /stop, Docker restarts the container about 100 ms
+    // after the exit: by the time the panel's stop looks, the new process
+    // already runs, but may not listen for the signal yet.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const { host, docker, container } = setup();
+      container.inspect.mockResolvedValue({
+        State: { Status: "running", Running: true, Restarting: false, StartedAt: "2026-12-14T11:59:59.800Z" },
+      });
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(700);
+      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      await stopped;
+
+      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits no longer than that moment when Docker's clock is ahead of the panel's", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const { host, docker, container } = setup();
+      container.inspect.mockResolvedValue({
+        State: { Status: "running", Running: true, Restarting: false, StartedAt: "2026-12-14T13:00:00.000Z" },
+      });
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await stopped;
+
+      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops a container Docker keeps restarting after a while, as before", async () => {
     vi.useFakeTimers();
     try {
@@ -503,7 +546,9 @@ describe("starting, stopping and removing a container", () => {
 
   it("stops at once a container that is not being restarted, or that Docker cannot tell about", async () => {
     const { host, docker, container } = setup();
-    container.inspect.mockResolvedValueOnce({ State: { Status: "running", Running: true, Restarting: false } });
+    container.inspect.mockResolvedValueOnce({
+      State: { Status: "running", Running: true, Restarting: false, StartedAt: "2020-01-01T00:00:00.000Z" },
+    });
     container.inspect.mockRejectedValueOnce(notFound());
 
     await host.containers.stop("c-1", 70);

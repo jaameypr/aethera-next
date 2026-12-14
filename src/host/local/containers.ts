@@ -43,6 +43,11 @@ const DATA_MOUNT = "/data";
  * until Docker has the process running again, for at most RESTART_WAIT_MS,
  * and then gives the new process a moment to set up its handling of the stop
  * signal (as the container's first process it would otherwise ignore it).
+ *
+ * The moment counts from when the process started (State.StartedAt), not
+ * from when the stop saw the restart: Docker restarts about 100 ms after the
+ * exit, often before the stop looks (#121). Never longer than the moment
+ * itself, whatever Docker's clock says.
  */
 const RESTART_WAIT_MS = 15_000;
 const RESTART_POLL_MS = 100;
@@ -50,25 +55,41 @@ const RESTARTED_GRACE_MS = 1_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function isRestarting(client: DockerClient, containerId: string): Promise<boolean> {
+interface RestartState {
+  Restarting?: boolean;
+  Running?: boolean;
+  StartedAt?: string;
+}
+
+async function stateOf(client: DockerClient, containerId: string): Promise<RestartState | null> {
   try {
     const data = await client.getContainer(containerId).inspect();
-    return data?.State?.Restarting === true;
+    return (data?.State as RestartState | undefined) ?? null;
   } catch {
     // The stop itself says what is wrong.
-    return false;
+    return null;
   }
 }
 
 async function untilRestarted(client: DockerClient, containerId: string): Promise<void> {
   const end = Date.now() + RESTART_WAIT_MS;
+  let state = await stateOf(client, containerId);
   let waited = false;
-  while (await isRestarting(client, containerId)) {
+  while (state?.Restarting === true) {
     waited = true;
     if (Date.now() >= end) return;
     await sleep(RESTART_POLL_MS);
+    state = await stateOf(client, containerId);
   }
-  if (waited) await sleep(RESTARTED_GRACE_MS);
+  if (waited) {
+    await sleep(RESTARTED_GRACE_MS);
+    return;
+  }
+  if (!state?.Running) return;
+  const started = Date.parse(state.StartedAt ?? "");
+  if (!Number.isFinite(started)) return;
+  const left = Math.min(RESTARTED_GRACE_MS, started + RESTARTED_GRACE_MS - Date.now());
+  if (left > 0) await sleep(left);
 }
 
 /** The name of a server's container. */
