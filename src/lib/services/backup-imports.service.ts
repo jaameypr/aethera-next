@@ -28,11 +28,12 @@ import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
  * their records' sizes), their uploads in pieces from the first piece until
  * they are removed (by the size each declared, whether it arrived or not,
  * open or idle, being imported or not), and their downloads from the start
- * until their import has ended (by the size the download said, or the room
- * that was left; a staged download whose import a restart ended, by its
- * file). Each counts at least IMPORT_MIN_BYTES, so the limit also bounds how
- * many there are. A declared size is not trusted: an upload is never let
- * grow past it, a download is stopped when it brings more.
+ * until their import has ended (by the size the download said; one that said
+ * none, by what it has taken so far, a step ahead of what has arrived; a
+ * staged download whose import a restart ended, by its file). Each counts at
+ * least IMPORT_MIN_BYTES, so the limit also bounds how many there are. A
+ * declared size is not trusted: an upload is never let grow past it, a
+ * download is stopped when it brings more.
  *
  * Uploads in pieces, downloads and the imports of either that run share the
  * open uploads a user may have (OPEN_UPLOADS_PER_USER): a user cannot start
@@ -41,9 +42,12 @@ import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
  * Whether a new upload or download fits is decided in the user's turn, one
  * after the other, and what it takes is counted before the turn is given
  * on: two at once cannot both be let in on the same room. The limit is
- * checked when an upload starts (each piece at offset 0) and when a download
- * starts: one that was let in is not stopped by a lower limit set while it
- * runs.
+ * checked when an upload starts (each piece at offset 0), when a download
+ * starts, and again each time a download of no said size takes another step:
+ * that one is stopped midway (IMPORT_LIMIT) where the limit leaves it no more
+ * room, be it lowered meanwhile or taken by the user's other imports. An
+ * upload, or a download that said its size, once let in is not stopped by a
+ * lower limit set while it runs.
  */
 
 const GiB = 1024 * 1024 * 1024;
