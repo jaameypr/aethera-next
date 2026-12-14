@@ -1184,6 +1184,207 @@ describe("the containers stopped servers kept from before", () => {
   });
 });
 
+// The pass runs when a node's runner connects. A user's start, or the node's
+// own start after its boot, may work on the same server meanwhile: a held
+// lifecycle op is a count, not a lock. Each interleaving is made by holding
+// one call to Docker until the test lets it go.
+describe("the pass over the kept containers, while a server is started", () => {
+  type Container = ReturnType<typeof fakeDocker.getContainer>;
+  let kept: typeof import("@/lib/docker/kept-container");
+  let localHost: string;
+  const undo: (() => void)[] = [];
+
+  beforeEach(async () => {
+    kept = await import("@/lib/docker/kept-container");
+    localHost = (await import("@/lib/hosts")).LOCAL_HOST_ID;
+    // The stamp follows the record it is taken from (here: its memory), so a
+    // record read at another moment can judge the same container otherwise.
+    const helpers = await import("@/lib/docker/helpers");
+    const stamp = vi.mocked(helpers.deployConfigFromDoc);
+    const before = stamp.getMockImplementation()!;
+    stamp.mockImplementation((server, dataDir) => ({
+      ...before(server, dataDir),
+      labels: { "aethera.config": `memory-${server.memory}` },
+    }));
+    undo.push(() => stamp.mockImplementation(before));
+  });
+
+  afterEach(() => {
+    while (undo.length) undo.pop()!();
+  });
+
+  /** Docker's containers as `change` makes them, for the rest of the test. */
+  function wrapContainers(change: (id: string, container: Container) => Partial<Container>): void {
+    const original = fakeDocker.getContainer;
+    const spy = vi.spyOn(fakeDocker, "getContainer").mockImplementation((id: string) => {
+      const container = original(id);
+      return { ...container, ...change(id, container) };
+    });
+    undo.push(() => spy.mockRestore());
+  }
+
+  /**
+   * Holds the next call `what` to Docker (of any container) until `release`.
+   * `reached` says which container it was for, once it is held.
+   */
+  function holdNext(what: "inspect" | "stop"): { reached: Promise<string>; release: () => void } {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let reach!: (id: string) => void;
+    const reached = new Promise<string>((resolve) => (reach = resolve));
+    let armed = true;
+    wrapContainers((id, container) => ({
+      [what]: async () => {
+        if (armed) {
+          armed = false;
+          reach(id);
+          await released;
+        }
+        return container[what]();
+      },
+    }));
+    return { reached, release };
+  }
+
+  /** A server stopped with its container kept, made from 2048 MB. */
+  async function keptServer(n: number): Promise<{ serverId: string; containerId: string }> {
+    const server = await createTestServer({ name: `Kept ${n}`, identifier: `kept-${n}`, port: 25600 + n });
+    const serverId = String(server._id);
+    await serverService.startServer(serverId, ACTOR_ID);
+    const containerId = (await serverService.getServer(serverId))!.containerId!;
+    await ServerModel.updateOne({ _id: serverId }, { $set: { status: "stopped", containerStatus: "exited" } });
+    Object.assign(containers.get(containerId)!, { running: false, config: "memory-2048" });
+    return { serverId, containerId };
+  }
+
+  const setMemory = (serverId: string, memory: number) =>
+    ServerModel.updateOne({ _id: serverId }, { $set: { memory } });
+
+  it("leaves a server alone that its user started while the pass was busy with another", async () => {
+    // Both changed while stopped: neither container is what the panel would make now.
+    const servers = [await keptServer(1), await keptServer(2)];
+    for (const { serverId } of servers) await setMemory(serverId, 4096);
+    const first = holdNext("inspect");
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    const held = await first.reached;
+    // The other one is changed back and started: its container is current
+    // again, and the start runs it.
+    const other = servers.find((s) => s.containerId !== held)!;
+    await setMemory(other.serverId, 2048);
+    await serverService.startServer(other.serverId, ACTOR_ID);
+    expect(containers.get(other.containerId)?.running).toBe(true);
+    first.release();
+    await passing;
+
+    // The pass judged it by the record it read before its loop: it took the
+    // game down under its players.
+    expect(mockRemove).not.toHaveBeenCalledWith(other.containerId);
+    expect(containers.get(other.containerId)?.running).toBe(true);
+    const started = await serverService.getServer(other.serverId);
+    expect(started!.status).toBe("running");
+    expect(started!.containerId).toBe(other.containerId);
+  });
+
+  it("judges each server by its record as it is when the pass gets to it", async () => {
+    const servers = [await keptServer(1), await keptServer(2)];
+    for (const { serverId } of servers) await setMemory(serverId, 4096);
+    const first = holdNext("inspect");
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    const held = await first.reached;
+    const other = servers.find((s) => s.containerId !== held)!;
+    await setMemory(other.serverId, 2048);
+    first.release();
+    await passing;
+
+    // Changed back: current, kept for a quick start.
+    expect(containers.has(other.containerId)).toBe(true);
+    expect((await serverService.getServer(other.serverId))!.containerId).toBe(other.containerId);
+    // Still changed: removed.
+    expect(containers.has(held)).toBe(false);
+  });
+
+  it("leaves the container to a start that claimed the server between the pass's look and its removal", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    // The removal's own stop, which would let a running server save first.
+    const removal = holdNext("stop");
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    expect(await removal.reached).toBe(containerId);
+    await setMemory(serverId, 2048);
+    await serverService.startServer(serverId, ACTOR_ID);
+    removal.release();
+    await passing;
+
+    // Whatever runs now is the server's container, and it runs.
+    const started = await serverService.getServer(serverId);
+    expect(started!.status).toBe("running");
+    expect(containers.get(started!.containerId!)?.running).toBe(true);
+    expect(containers.has(containerId)).toBe(false);
+  });
+
+  it("leaves a container running that the node started after its boot, while the record still said stopped", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
+    // The runner's boot start, a moment before the pass.
+    containers.get(containerId)!.running = true;
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(containers.get(containerId)?.running).toBe(true);
+    // Left to the sync, which stores it running, and to the notice.
+    const { syncServerStatus } = await import("@/lib/docker/status-sync");
+    await syncServerStatus(serverId);
+    expect((await serverService.getServer(serverId))!.status).toBe("running");
+    expect((await serverService.getServerStatus(serverId)).envOutdated).toBe(true);
+  });
+
+  it("leaves it running also when the node starts it just after the pass first looked", async () => {
+    const { containerId } = await keptServer(1);
+    containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
+    let looked = false;
+    wrapContainers((id, container) => ({
+      inspect: async () => {
+        const seen = await container.inspect();
+        if (!looked && id === containerId) {
+          looked = true;
+          containers.get(id)!.running = true;
+        }
+        return seen;
+      },
+    }));
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    expect(looked).toBe(true);
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(containers.get(containerId)?.running).toBe(true);
+  });
+
+  it("gives the container back to the record when it cannot be removed, so the next pass tries again", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    wrapContainers(() => ({
+      remove: async () => {
+        throw new Error("docker did not answer");
+      },
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    undo.push(() => warn.mockRestore());
+
+    await kept.removeOutdatedKeptContainers(localHost);
+
+    const after = await serverService.getServer(serverId);
+    expect(after!.status).toBe("stopped");
+    expect(after!.containerId).toBe(containerId);
+    expect(after!.containerStatus).toBe("exited");
+    expect(containers.has(containerId)).toBe(true);
+  });
+});
+
 // server.properties belongs to the game while it runs. What is saved in the
 // meantime waits on the server record and is written while the server is down.
 describe("server.properties and the start of a server", () => {

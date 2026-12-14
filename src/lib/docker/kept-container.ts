@@ -1,6 +1,7 @@
 import "server-only";
 
 import { ServerModel, type IServer } from "@/lib/db/models/server";
+import type { ContainerInspection } from "@/host/types";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { holdLifecycleOp, isLifecycleOpActive, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
@@ -111,15 +112,8 @@ export async function isCurrentContainer(server: IServer, containerId: string): 
   return !(await containerHoldsDroppedEnv(server, containerId));
 }
 
-/**
- * Keeps the server's (stopped) container only if it is current (see
- * isCurrentContainer); removes it otherwise, so the next start makes it anew.
- * Says whether it is kept: false when it was removed or is gone.
- */
-export async function keepIfCurrent(server: IServer, containerId: string): Promise<boolean> {
-  const current = await isCurrentContainer(server, containerId);
-  if (current === null) return false;
-  if (current) return true;
+/** Removes a container that is not to be kept. One that is gone counts as removed. */
+async function removeKept(server: IServer, containerId: string): Promise<void> {
   try {
     // Normally already stopped; if not, the server saves first.
     await hostFor(server).containers.remove(containerId, {
@@ -129,37 +123,96 @@ export async function keepIfCurrent(server: IServer, containerId: string): Promi
   } catch (err) {
     if (!isContainerNotFound(err)) throw err;
   }
+}
+
+/**
+ * Keeps the server's (stopped) container only if it is current (see
+ * isCurrentContainer); removes it otherwise, so the next start makes it anew.
+ * Says whether it is kept: false when it was removed or is gone.
+ */
+export async function keepIfCurrent(server: IServer, containerId: string): Promise<boolean> {
+  const current = await isCurrentContainer(server, containerId);
+  if (current === null) return false;
+  if (current) return true;
+  await removeKept(server, containerId);
   return false;
+}
+
+/** Docker runs it, or is about to run it again. */
+function isUp(seen: ContainerInspection): boolean {
+  return !!seen.state && (seen.state.running || seen.state.status === "restarting");
 }
 
 /**
  * The containers the stopped servers of a host kept, each removed unless it
- * is current (keepIfCurrent): those kept before the panel checked them at a
- * stop. Run when a node's runner connects, before its next boot could start
- * them. A server the panel is busy with is left to that.
+ * is current (see isCurrentContainer): those kept before the panel checked
+ * them at a stop. Run when a node's runner connects, before its next boot
+ * could start them. A server the panel is busy with is left to that.
  */
 export async function removeOutdatedKeptContainers(hostId: string): Promise<void> {
-  const servers = await ServerModel.find({
+  const listed = await ServerModel.find({
     status: "stopped",
     containerId: { $nin: [null, ""] },
     move: null,
     ...onHost(hostId),
-  });
-  for (const server of servers) {
-    const serverId = server._id.toString();
+  })
+    .select("_id containerId")
+    .lean<Pick<IServer, "_id" | "containerId">[]>();
+  for (const { _id, containerId } of listed) {
+    const serverId = _id.toString();
     if (isLifecycleOpActive(serverId)) continue;
     const release = holdLifecycleOp(serverId);
     try {
-      const containerId = server.containerId!;
-      if (await keepIfCurrent(server, containerId)) continue;
-      await ServerModel.updateOne(
-        { _id: server._id, status: "stopped", containerId },
-        { $unset: { containerId: 1, containerStatus: 1 } },
-      );
+      await removeIfOutdated(hostId, _id, containerId!);
     } catch (err) {
       console.warn(`[kept-container] Could not check the kept container of server ${serverId}:`, err);
     } finally {
       release();
     }
+  }
+}
+
+/**
+ * One server's kept container, for removeOutdatedKeptContainers. A held
+ * lifecycle op is a count, not a lock: a user's start of the server can run
+ * meanwhile, and so can the node's own start after its boot.
+ */
+async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId: string): Promise<void> {
+  // The server as it is now, still stopped with this container: the list
+  // was read before the loop, and the server's settings may have changed
+  // since, or changed back, or a start may have taken it.
+  const stillKept = { _id, status: "stopped", containerId, move: null, ...onHost(hostId) };
+  const server = await ServerModel.findOne(stillKept);
+  if (!server) return;
+
+  const current = await isCurrentContainer(server, containerId);
+  if (current) return;
+  if (current !== null) {
+    // Started since the record said stopped, by the node's runner after its
+    // boot: not taken down under its players. The sync stores it running,
+    // and the server's page says what it holds. Looked at last, right before
+    // the removal: the runner may have started it while the pass judged it.
+    const seen = await hostFor(server).containers.inspect(containerId);
+    if (seen && isUp(seen)) return;
+  }
+
+  // Taken off the record first, and only while it is still stopped with this
+  // container: a start that claimed the server in the meantime got it with
+  // the container, and judges it itself (it reuses one that is current by
+  // its own record). One that claims it after this gets none, and makes one.
+  const taken = await ServerModel.updateOne(stillKept, { $unset: { containerId: 1, containerStatus: 1 } });
+  if (taken.modifiedCount === 0 || current === null) return;
+
+  try {
+    await removeKept(server, containerId);
+  } catch (err) {
+    // Still there: back on the record, so that the next pass tries again.
+    // Unless the server has moved on: a start's new container replaces this
+    // one by its name.
+    await ServerModel.updateOne(
+      { _id, status: "stopped", containerId: null, move: null, ...onHost(hostId) },
+      { $set: { containerId, ...(server.containerStatus ? { containerStatus: server.containerStatus } : {}) } },
+    );
+    throw err;
   }
 }
