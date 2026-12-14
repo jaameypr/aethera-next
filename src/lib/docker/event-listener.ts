@@ -539,11 +539,44 @@ export async function eventsHandled(): Promise<void> {
   while (listener.queues.size) await Promise.all([...listener.queues.values()]);
 }
 
+/** A node's compare that runs, and the one that waits for it (none yet: null). */
+interface NodeCompares {
+  tail: Promise<void>;
+  waiting: Promise<void> | null;
+}
+
+// On globalThis, as the listener: a dev-server module reload keeps the turns.
+const comparing = globalThis as typeof globalThis & { __aetheraNodeCompares?: Map<string, NodeCompares> };
+const nodeCompares = (comparing.__aetheraNodeCompares ??= new Map<string, NodeCompares>());
+
 /**
  * A node whose runner connected anew: every server of it compared with what
  * the node has (whatever happened while it was away), and its list sent.
+ *
+ * One compare of a node at a time (#121): the runner's connect and its
+ * report both ask for one, and the report's boot start must come after the
+ * pass over the kept containers, not meet a container it is removing. Calls
+ * while one runs are one compare after it: it starts after each of them was
+ * made, so it sees what each would have seen.
  */
-export async function compareNode(nodeId: string): Promise<void> {
+export function compareNode(nodeId: string): Promise<void> {
+  const turn = nodeCompares.get(nodeId) ?? { tail: Promise.resolve(), waiting: null };
+  if (turn.waiting) return turn.waiting;
+  const run = turn.tail.then(() => {
+    turn.waiting = null;
+    return compareNodeNow(nodeId);
+  });
+  turn.waiting = run;
+  const tail = run.catch(() => {});
+  turn.tail = tail;
+  nodeCompares.set(nodeId, turn);
+  void tail.then(() => {
+    if (turn.tail === tail && nodeCompares.get(nodeId) === turn) nodeCompares.delete(nodeId);
+  });
+  return run;
+}
+
+async function compareNodeNow(nodeId: string): Promise<void> {
   const { forgetAutonomy, syncAutonomy } = await import("@/lib/nodes/alone");
   await syncHostServerStatuses(nodeId);
   // Whether it hardens now (its runner may have been changed while away):
