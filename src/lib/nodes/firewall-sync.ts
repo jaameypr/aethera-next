@@ -16,19 +16,27 @@ import { FIREWALL_PATHS } from "./install-firewall-paths";
  *
  * firewall-sync: root's python3 (which ufw depends on anyway), started by a
  * systemd path unit whenever the runner rewrites its list of ports. It puts
- * Aethera's block for that list at the end of ufw's after-files and reloads
- * an active ufw. The firewall's names and limits come from the rules the
- * runner shares, so the two cannot drift apart.
+ * Aethera's block for that list at the end of ufw's after-files and loads it
+ * into an active ufw's running tables: live, or the first time by ufw's
+ * reload. The firewall's names and limits come from the rules the runner
+ * shares, so the two cannot drift apart.
  */
 export const FIREWALL_SYNC = `#!/usr/bin/python3 -I
 # Aethera's firewall sync. It renders Aethera's block from the list of ports
-# the runner writes, puts it at the end of ufw's after-files, reloads an
-# active ufw and says what it did in the status next to the list. The block
-# fills its own chain, aethera-forward; a jump first in Docker's DOCKER-USER
-# leads there, which the sync puts after each reload, and never more. In
-# after6.rules it also lets the ports whose container runs in through ufw's
-# ufw6-after-input, where Docker's userland proxy serves them over IPv6: not
-# SSH's, and none while that proxy is not known to be on.
+# the runner writes, puts it at the end of ufw's after-files, loads it into
+# an active ufw's running tables and says what it did in the status next to
+# the list. The block fills its own chain, aethera-forward; a jump first in
+# Docker's DOCKER-USER leads there, which the sync puts after each load, and
+# never more. In after6.rules it also fills aethera-input6, which ufw's
+# ufw6-after-input jumps to: it lets the ports whose container runs in, where
+# Docker's userland proxy serves them over IPv6: not SSH's, and none while
+# that proxy is not known to be on.
+#
+# A list change never reloads ufw: a reload stops ufw (its policies ACCEPT,
+# its chains gone) and starts it again (its policies last), so INPUT lets
+# everything in while it runs. Where the block is in the running tables, a
+# live load refills Aethera's chains alone, in one commit. ufw reloads only
+# where a file changed and the block is not live yet, as on the first apply.
 #
 #   firewall-sync --data <dir>                              apply the list
 #   firewall-sync --data <dir> --remove [--reason <text>]   take the block out
@@ -266,9 +274,14 @@ def read_ports(dir_fd):
 
 FORWARD_CHAIN = ":aethera-forward - [0:0]"
 INPUT6 = "ufw6-after-input"
+INPUT6_CHAIN = "aethera-input6"
+# The block's one line in a chain of ufw's: only ufw loads it, with its
+# after6.rules, which empties that chain first. A live load leaves it out,
+# or it would be there twice.
+INPUT6_JUMP = "-A " + INPUT6 + " -j " + INPUT6_CHAIN
 
 
-def render_block(ports, input6=()):
+def render_block(ports, input6=None):
     """Aethera's block: a NEW connection from outside to a container passes
     only on a port of the list, and only where Docker DNATed it to the
     container: a published port, never one a neighbour routes straight to a
@@ -277,15 +290,17 @@ def render_block(ports, input6=()):
     iptables-restore -n, which empties each chain they declare, the owner's
     rules in DOCKER-USER with it.
 
-    The block for after6.rules also lets each port of input6 in through
-    ufw6-after-input: where a published port's container network has no
-    IPv6, Docker's userland proxy serves it on [::], and an IPv6 client
-    reaches it through INPUT, not FORWARD. Over IPv4 Docker DNATs it, through
-    FORWARD alone, so after.rules has no such line. ufw6-after-input is ufw's
-    own chain, declared earlier in after6.rules: the block never declares it,
-    which would empty it. An owner's deny in ufw's user chains comes before
-    it, and wins. Which ports go there: inputs6()."""
-    for port, proto in list(ports) + list(input6):
+    The block for after6.rules (input6 not None) also fills a chain of its
+    own, aethera-input6, that lets each port of input6 in: where a published
+    port's container network has no IPv6, Docker's userland proxy serves it
+    on [::], and an IPv6 client reaches it through INPUT, not FORWARD. Over
+    IPv4 Docker DNATs it, through FORWARD alone, so after.rules has no such
+    chain. ufw's own ufw6-after-input, declared earlier in after6.rules,
+    jumps to it: the block's last rule, INPUT6_JUMP, there also when input6
+    is empty. The block never declares ufw's chain, which would empty it. An
+    owner's deny in ufw's user chains comes before it, and wins. Which ports
+    go there: inputs6()."""
+    for port, proto in list(ports) + list(input6 or ()):
         if not is_port(port) or proto not in PROTOS:
             raise Refused("Not a port: " + repr((port, proto)))
     lines = [
@@ -293,6 +308,10 @@ def render_block(ports, input6=()):
         "# Aethera's firewall (aethera-firewall-sync): replaced whenever the servers' ports change.",
         "*filter",
         FORWARD_CHAIN,
+    ]
+    if input6 is not None:
+        lines.append(":" + INPUT6_CHAIN + " - [0:0]")
+    lines += [
         "-A aethera-forward -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
         "-A aethera-forward -i docker0 -j RETURN",
         "-A aethera-forward -i br-+ -j RETURN",
@@ -310,8 +329,10 @@ def render_block(ports, input6=()):
         "-A aethera-forward -o docker0 -m conntrack --ctstate NEW -j DROP",
         "-A aethera-forward -o br-+ -m conntrack --ctstate NEW -j DROP",
     ]
-    for port, proto in ordered(input6):
-        lines.append("-A " + INPUT6 + " -p " + proto + " --dport " + str(port) + " -j ACCEPT")
+    if input6 is not None:
+        for port, proto in ordered(input6):
+            lines.append("-A " + INPUT6_CHAIN + " -p " + proto + " --dport " + str(port) + " -j ACCEPT")
+        lines.append(INPUT6_JUMP)
     lines += ["COMMIT", END]
     return "\\n".join(lines) + "\\n"
 
@@ -321,6 +342,25 @@ def tested6(block):
     ufw6-after-input declared: ufw's chain is not there while ufw is inactive.
     The test loads nothing, so that declaration empties nothing."""
     return block.replace(FORWARD_CHAIN + "\\n", FORWARD_CHAIN + "\\n:" + INPUT6 + " - [0:0]\\n", 1)
+
+
+def live_text(block):
+    """The block as a live load takes it: Aethera's chains alone, without
+    INPUT6_JUMP, the line in ufw's chain that a live load would add again."""
+    return "".join(line for line in block.splitlines(True) if line.rstrip("\\r\\n") != INPUT6_JUMP)
+
+
+def block_of(text):
+    """Aethera's block in an after-file's text, its markers and all; None
+    without one. The markers pair: replace_in checked them."""
+    kept = []
+    for line in text.splitlines(True):
+        mark = line.rstrip("\\r\\n")
+        if mark == BEGIN or kept:
+            kept.append(line)
+        if mark == END and kept:
+            break
+    return "".join(kept) or None
 
 
 # Go's strconv.ParseBool, which dockerd's flags take: these are true.
@@ -550,11 +590,19 @@ def ufw_active():
 
 def put_block(ports, input6):
     """Puts the block for the list in ufw's after-files, each its own (the
-    IPv6 one lets input6 in through INPUT too), and reloads an active ufw:
-    whether ufw is active, so that the rules are live. Every check comes
-    before the first change."""
+    IPv6 one lets input6 in through INPUT too), and into the running tables
+    of an active ufw. Whether ufw is active. Every check comes before the
+    first change, and where no file changes, nothing does.
+
+    It never reloads ufw for a list that changed while the block is live: a
+    reload stops ufw first (its policies ACCEPT, its chains gone) and starts
+    it again (its policies last), so INPUT lets everything in while it runs.
+    A live load refills Aethera's chains alone instead (load_live). ufw
+    reloads only where the block is not live yet: on the first apply, or
+    over a block of a release before aethera-input6."""
     blocks = {AFTER_FILES[0]: render_block(ports), AFTER_FILES[1]: render_block(ports, input6)}
     changes = []
+    olds = {}
     tests = [("iptables-restore", blocks[AFTER_FILES[0]])]
     # In every after-file there is, whatever ufw's IPV6 says: ufw-init and
     # ufw's frontend read it each in their own way. after.rules is always ufw's.
@@ -569,17 +617,83 @@ def put_block(ports, input6):
         if name != AFTER_FILES[0] and os.path.isdir(KERNEL_IPV6):
             tests.append(("ip6tables-restore", tested6(blocks[name])))
         new = replace_in(path, old, blocks[name])
+        olds[name] = old
         if new != old:
             changes.append((path, old, new, mode))
     for command, block in tests:
         test_block(command, block)
+    active = ufw_active()
+    # The files say what ufw loaded, or what the last live load did.
+    if not changes:
+        return active
     write_new(changes)
-    if not ufw_active():
+    if not active:
         return False
-    code, out, err = run(["ufw", "reload"])
+    loads = [("iptables-restore", blocks[AFTER_FILES[0]], block_of(olds[AFTER_FILES[0]]))]
+    if AFTER_FILES[1] in olds and ipv6_loaded():
+        loads.append(("ip6tables-restore", blocks[AFTER_FILES[1]], block_of(olds[AFTER_FILES[1]])))
+    if block_live(len(loads) > 1):
+        load_live(changes, loads)
+    else:
+        reload_with(changes)
+    return True
+
+
+def chain_there(tool, chain):
+    return run([tool, "-S", chain])[0] == 0
+
+
+def ipv6_loaded():
+    """Whether ufw runs with IPv6, its after6.rules loaded: its ufw6-after-input
+    is there. Never without the kernel's IPv6."""
+    return os.path.isdir(KERNEL_IPV6) and chain_there("ip6tables", INPUT6)
+
+
+def block_live(v6):
+    """Whether the block ufw loaded is in the running tables as a live load
+    refills it: aethera-forward in iptables, and where ufw runs with IPv6
+    (v6) aethera-forward and aethera-input6 in ip6tables, and the jump from
+    ufw6-after-input to it. A block of a release before aethera-input6 is not."""
+    if not chain_there("iptables", "aethera-forward"):
+        return False
+    return not v6 or (
+        chain_there("ip6tables", "aethera-forward")
+        and chain_there("ip6tables", INPUT6_CHAIN)
+        and run(["ip6tables", "-C", INPUT6, "-j", INPUT6_CHAIN])[0] == 0
+    )
+
+
+def load_live(changes, loads):
+    """Loads each block (tool, block, the block before or None) into the
+    running tables with <tool> --noflush: a text that declares only
+    Aethera's chains empties and refills them in one commit, ufw's chains and
+    policies untouched, so nothing is let in or shut out meanwhile. A load
+    that fails changes nothing: the files go back, and so do the loads before
+    it."""
+    done = []
+    for tool, block, old in loads:
+        code, out, err = run([tool, "--noflush"], live_text(block).encode("ascii"))
+        if code != 0:
+            failed = put_back(changes)
+            for done_tool, done_old in done:
+                if done_old is None or run([done_tool, "--noflush"], live_text(done_old).encode("latin-1"))[0] != 0:
+                    failed.append(done_tool + " (the rules from before could not be loaded again)")
+            reason = tool + " did not load the new rules (" + said(code, out, err) + ")."
+            if failed:
+                reason += " Putting the rules from before back failed: " + "; ".join(failed) + "."
+            else:
+                reason += " The rules from before are back."
+            raise Refused(reason)
+        done.append((tool, old))
+
+
+def reload_with(changes):
+    """Reloads ufw, with the after-files changed; where that fails, the files
+    go back and ufw reloads again."""
+    code, out, err = reload_ufw()
     if code != 0:
         failed = put_back(changes)
-        again = run(["ufw", "reload"])
+        again = reload_ufw()
         reason = "ufw did not reload the new rules (" + said(code, out, err) + ")."
         if failed:
             reason += " Putting the rules from before back failed: " + "; ".join(failed) + "."
@@ -588,7 +702,20 @@ def put_block(ports, input6):
         if again[0] != 0:
             reason += " ufw did not reload them either (" + said(*again) + ")."
         raise Refused(reason)
-    return True
+
+
+def reload_ufw():
+    """ufw reload of an active ufw, and ufw on after it: a reload cut short
+    leaves ufw's ENABLED=no, and the next one skips, exit code 0. Then ufw
+    --force enable. (exit code, stdout, stderr)."""
+    code, out, err = run(["ufw", "reload"])
+    if code != 0 or ufw_active():
+        return code, out, err
+    print("ufw was off after its reload: turning it on again", file=sys.stderr)
+    code, out, err = run(["ufw", "--force", "enable"])
+    if code == 0 and ufw_active():
+        return 0, out, err
+    return 1, "", "ufw was off after its reload, and ufw --force enable did not turn it on (" + said(code, out, err) + ")"
 
 
 # ── Docker's path ───────────────────────────────────────────────────────────
@@ -775,11 +902,12 @@ def write_status(dir_fd, status):
 def note_refused(reason):
     """Notes the apply's refusal (None: it went through) in root's state
     folder, for --recheck, which keeps it in the status. A note that cannot
-    be written is left: the status says it all the same."""
+    be written is told on stderr, the journal's: the status says the refusal
+    all the same, until the next recheck."""
     try:
         put_note(reason)
-    except OSError:
-        pass
+    except OSError as error:
+        print("Cannot note the refusal for --recheck in " + FW_STATE_DIR + ": " + why(error), file=sys.stderr)
 
 
 def put_note(reason):

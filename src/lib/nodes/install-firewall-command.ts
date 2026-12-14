@@ -57,8 +57,32 @@ usage() {
 # run one after the other, never at once. Nothing that runs under it takes it
 # again. Without the state folder there is nothing to take turns on.
 lock() {
-  { command exec 9>>"$FW_STATE_DIR/lock"; } 2>/dev/null || return 0
-  flock 9
+  while :; do
+    { command exec 9>>"$FW_STATE_DIR/lock"; } 2>/dev/null || return 0
+    flock 9
+    # An off that held it takes the folder away at its end: the lock counts
+    # only on the file that is there now, as --firewall's does.
+    [ "$FW_STATE_DIR/lock" -ef /proc/self/fd/9 ] && return 0
+    exec 9>&-
+  done
+}
+
+# Whether ufw is on, as ufw status says.
+ufw_on() {
+  ufw status 2>/dev/null | grep -qx 'Status: active'
+}
+
+# ufw reload, of an ufw that is on, and ufw on after it: a reload cut short
+# (a sync's ufw, ended with the sync) leaves ufw's ENABLED=no, and the next
+# reload then skips, exit code 0. Then ufw --force enable; where that does
+# not turn it on, it says so and fails.
+reload_on() {
+  ufw reload >/dev/null || return 1
+  ! ufw_on || return 0
+  say "ufw was off after its reload: turning it on again."
+  ufw --force enable >/dev/null && ufw_on && return 0
+  printf '%s\\n' "ufw is off after its reload, and ufw --force enable did not turn it on: run sudo ufw enable." >&2
+  return 1
 }
 
 # $1, the verb, is root's.
@@ -422,7 +446,7 @@ off() {
         others6=$(ip6tables-save -t filter 2>/dev/null | ip6_others) || others6=
       fi
       ufw_as_before
-      if ufw reload >/dev/null; then
+      if reload_on; then
         if [ -n "$others6" ] && ! ip6tables -S 2>/dev/null | grep -q '^-N '; then
           printf '%s\\n' "$others6" | ip6tables-restore -n || failed=1
         fi
@@ -438,7 +462,9 @@ off() {
   fi
 
   # The block's chain, which ufw leaves in place when it reloads or stops,
-  # and every jump to it in DOCKER-USER first.
+  # and every jump to it in DOCKER-USER first. In ip6tables also its
+  # aethera-input6, which nothing of ufw's jumps to once it reloaded the
+  # after6.rules without the block, or stopped.
   for tool in iptables ip6tables; do
     command -v "$tool" >/dev/null 2>&1 || continue
     tries=0
@@ -448,6 +474,10 @@ off() {
     "$tool" -F aethera-forward >/dev/null 2>&1 || true
     "$tool" -X aethera-forward >/dev/null 2>&1 || true
   done
+  if command -v ip6tables >/dev/null 2>&1; then
+    ip6tables -F aethera-input6 >/dev/null 2>&1 || true
+    ip6tables -X aethera-input6 >/dev/null 2>&1 || true
+  fi
   # Where ip6tables had no DOCKER-USER before --firewall, the one the early
   # unit made at boot goes too while it is empty: one that Docker took for
   # its own, which a rule of FORWARD jumps to, -X leaves.

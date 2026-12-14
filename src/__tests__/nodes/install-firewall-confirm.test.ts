@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { FIREWALL_COMMAND } from "@/lib/nodes/install-firewall-command";
@@ -219,6 +219,33 @@ describe.skipIf(!shell)("aethera-firewall status and confirm, run", () => {
     expect(changes(kept.calls)).toEqual([]);
     expect(existsSync(sys(FILES.state))).toBe(true);
     expect(ufwState()).toEqual(ufw);
+  });
+
+  it("an off that waited for the lock, which the off that held it took away with its folder, waits for the lock that is there now: a new --firewall's", async () => {
+    on(uptime() - 100 * SECONDS);
+    const folder = sys("/var/lib/aethera/firewall");
+    const first = await holdLock();
+    const run = firewallCommandFrom("sshd", ["off"], { peer: "" });
+    let ended = false;
+    void run.then(() => (ended = true));
+    await sleep(700);
+    expect(ended, "off waits").toBe(false);
+
+    // The off that held it ended, its folder gone; a new --firewall made it
+    // again, a new lock file in it, and holds that one.
+    renameSync(folder, `${folder}.gone`);
+    cpSync(`${folder}.gone`, folder, { recursive: true });
+    rmSync(`${folder}.gone`, { recursive: true });
+    const second = await holdLock();
+    await first.release();
+    await sleep(700);
+    expect(ended, "off waits for the new lock").toBe(false);
+    expect(existsSync(sys(OFF_STARTED))).toBe(false);
+
+    await second.release();
+    const done = await run;
+    expect(done.status, done.out).toBe(0);
+    expect(existsSync(folder)).toBe(false);
   });
 
   it.skipIf(!OUTSIDE)("confirm after a rollback whose off failed a step is too late and says to run off; status says it is half switched off", async () => {

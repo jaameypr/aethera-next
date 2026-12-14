@@ -127,7 +127,11 @@ const STUBS: Record<string, string[]> = {
   // ufw, its state in $STUB_DIR/ufw-stub: active (there or not), rules (as
   // show added prints them), default (the incoming policy) and loaded6 (the
   // IPV6 line it last loaded with: as ufw does, its status and an allow fail
-  // while it runs without IPv6 and its defaults say IPV6=yes). What the
+  // while it runs without IPv6 and its defaults say IPV6=yes) and jump6
+  // (there while its ufw6-after-input jumps to aethera-input6, as the
+  // after6.rules it last loaded said). A reload with STUB_UFW_RELOAD_OFF
+  // leaves ufw off and exits 0, as one cut short leaves ENABLED=no; --force
+  // enable fails with STUB_UFW_ENABLE_FAIL. What the
   // firewall reads of it, it answers in German, as on a German Ubuntu, unless
   // asked with LC_ALL=C and LANGUAGE unset or C (ufw's frontend asks python's
   // gettext, which takes LANGUAGE before LC_ALL); such an answer notes
@@ -137,7 +141,10 @@ const STUBS: Record<string, string[]> = {
     'mkdir -p "$s"',
     '[ -f "$s/rules" ] || : > "$s/rules"',
     'german=1',
-    'loaded() { grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1 > "$s/loaded6" || true; }',
+    'loaded() {',
+    '  grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1 > "$s/loaded6" || true',
+    '  if grep -qx -e "-A ufw6-after-input -j aethera-input6" "$STUB_DIR/root/etc/ufw/after6.rules" 2>/dev/null; then : > "$s/jump6"; else rm -f "$s/jump6"; fi',
+    "}",
     // Whether ufw runs without IPv6 while its defaults say IPV6=yes: then its status and an allow fail.
     'unloaded() { [ -f "$s/active" ] && [ -f "$s/loaded6" ] && [ "$(cat "$s/loaded6")" != IPV6=yes ] && [ "$(grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1)" = IPV6=yes ]; }',
     'if [ "${LC_ALL:-}" = C ]; then case "${LANGUAGE:-}" in "" | C) german= ;; esac; fi',
@@ -171,11 +178,16 @@ const STUBS: Record<string, string[]> = {
     '    if [ -z "$ports" ]; then echo "ERROR: Could not find profile \'$name\'" >&2; exit 1; fi',
     '    if [ -n "$german" ]; then printf "Profil: %s\\nTitel: %s\\nBeschreibung: %s\\n\\nPort:\\n  %s\\n" "$name" "$name" "The owner\'s" "$ports"',
     '    else printf "Profile: %s\\nTitle: %s\\nDescription: %s\\n\\nPort:\\n  %s\\n" "$name" "$name" "The owner\'s" "$ports"; fi ;;',
-    '  "--force enable") : > "$s/active"; loaded; echo "Firewall is active and enabled on system startup" ;;',
+    '  "--force enable")',
+    '    if [ -n "${STUB_UFW_ENABLE_FAIL:-}" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
+    '    : > "$s/active"; loaded; echo "Firewall is active and enabled on system startup" ;;',
     '  "--force disable")',
     '    if [ -n "${STUB_UFW_DISABLE_FAIL:-}" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
-    '    rm -f "$s/active"; echo "Firewall stopped and disabled on system startup" ;;',
-    '  reload) if [ -f "$s/active" ]; then loaded; echo "Firewall reloaded"; else echo "Firewall not enabled (skipping reload)"; fi ;;',
+    '    rm -f "$s/active" "$s/jump6"; echo "Firewall stopped and disabled on system startup" ;;',
+    '  reload)',
+    '    if [ ! -f "$s/active" ]; then echo "Firewall not enabled (skipping reload)"',
+    '    elif [ -n "${STUB_UFW_RELOAD_OFF:-}" ]; then rm -f "$s/active" "$s/jump6"; echo "Firewall reloaded"',
+    '    else loaded; echo "Firewall reloaded"; fi ;;',
     '  *) echo "ERROR: Invalid syntax" >&2; exit 1 ;;',
     "esac",
   ],
@@ -259,6 +271,9 @@ const STUBS: Record<string, string[]> = {
     '  "-S FORWARD") echo "-P FORWARD DROP"; [ -n "${STUB_iptables_NO_FORWARD:-}" ] || echo "-A FORWARD -j DOCKER-USER" ;;',
     '  "-S DOCKER") [ -z "${STUB_iptables_NO_DOCKER:-}" ] || none; echo "-N DOCKER" ;;',
     '  "-S aethera-forward") echo "-N aethera-forward" ;;',
+    // ip6tables alone is asked these: ufw's chain is there while ufw is on, the jump from it while ufw loaded it.
+    '  "-S ufw6-after-input") [ -f "$STUB_DIR/ufw-stub/active" ] || none; echo "-N ufw6-after-input" ;;',
+    '  "-S aethera-input6" | "-C ufw6-after-input -j aethera-input6") [ -f "$STUB_DIR/ufw-stub/jump6" ] || none ;;',
     '  "-N DOCKER-USER") if user; then echo "iptables: Chain already exists." >&2; exit 1; fi; : > "$STUB_DIR/iptables-made" ;;',
     '  "-X DOCKER-USER") user || none; [ -f "$STUB_DIR/iptables-made" ] && [ "$n" = 0 ] || { echo "iptables: Too many links." >&2; exit 1; }; rm "$STUB_DIR/iptables-made" ;;',
     '  "-C DOCKER-USER -j aethera-forward") user || none; [ "$n" -gt 0 ] || { echo "iptables: Bad rule (does a matching rule exist in that chain?)." >&2; exit 1; } ;;',

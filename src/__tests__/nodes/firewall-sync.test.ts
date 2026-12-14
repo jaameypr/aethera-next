@@ -53,15 +53,24 @@ const BLOCK = [
 ].join("\n");
 /** The block for an empty list: no RETURN line for a port. */
 const EMPTY_BLOCK = BLOCK.replace(/^-A aethera-forward -p .*\n/gm, "");
+/** The one line of the block in a chain of ufw's: ufw loads it, a live load never. */
+const JUMP6 = "-A ufw6-after-input -j aethera-input6";
 /**
- * The block in after6.rules: each port of the list let in through ufw's own
- * ufw6-after-input too, where Docker's userland proxy serves a published
- * port over IPv6 (INPUT, not FORWARD). An empty list has none: EMPTY_BLOCK.
+ * A block as after6.rules has it: a chain of its own too, aethera-input6,
+ * which lets in each of accepts (where Docker's userland proxy serves a
+ * published port over IPv6: INPUT, not FORWARD), and which ufw's
+ * ufw6-after-input jumps to, the block's last rule.
  */
-const BLOCK6 = BLOCK.replace(
-  "COMMIT\n",
-  "-A ufw6-after-input -p tcp --dport 25565 -j ACCEPT\n-A ufw6-after-input -p udp --dport 19132 -j ACCEPT\nCOMMIT\n",
-);
+const block6 = (block: string, accepts: string[]) =>
+  block
+    .replace(":aethera-forward - [0:0]\n", ":aethera-forward - [0:0]\n:aethera-input6 - [0:0]\n")
+    .replace("COMMIT\n", [...accepts, JUMP6, "COMMIT", ""].join("\n"));
+const BLOCK6 = block6(BLOCK, ["-A aethera-input6 -p tcp --dport 25565 -j ACCEPT", "-A aethera-input6 -p udp --dport 19132 -j ACCEPT"]);
+/** BLOCK's ports, none let in over IPv6: none runs, or Docker's userland proxy is not known to be on. */
+const SHUT_BLOCK6 = block6(BLOCK, []);
+const EMPTY_BLOCK6 = block6(EMPTY_BLOCK, []);
+/** A block as a live load takes it: Aethera's chains alone, without the jump in ufw's chain. */
+const live = (block: string) => block.replace(`${JUMP6}\n`, "");
 /** BLOCK6 as ip6tables-restore --test gets it: ufw's chain, missing while ufw is inactive, declared for the test alone. */
 const TESTED6 = BLOCK6.replace(":aethera-forward - [0:0]\n", ":aethera-forward - [0:0]\n:ufw6-after-input - [0:0]\n");
 
@@ -159,7 +168,9 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
   const writePorts = (text: string) => writeFileSync(portsPath(), text);
   const setState = (text: string) => writeFileSync(path.join(stateDir, "state"), text);
   const forget = () => {
-    for (const name of ["ufw.log", "restore.log", "iptables.log", "reload-1.rules", "reload-2.rules"]) rmSync(path.join(dir, name), { force: true });
+    for (const name of ["ufw.log", "restore.log", "iptables.log", "reload-1.rules", "reload-2.rules", "iptables-restore.live", "ip6tables-restore.live"]) {
+      rmSync(path.join(dir, name), { force: true });
+    }
   };
   /** The stub's DOCKER-USER (-A lines) of iptables or ip6tables; null without the chain. */
   const dockerUser = (tool: string) => (existsSync(path.join(dir, `${tool}.user`)) ? readFileSync(path.join(dir, `${tool}.user`), "utf-8") : null);
@@ -208,9 +219,18 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     // on a German Ubuntu, unless asked with LC_ALL=C and LANGUAGE unset or C
     // (python's gettext, which ufw's frontend asks, takes LANGUAGE first);
     // reload is logged, with the after.rules it saw, and fails while
-    // STUB_RELOAD_FAILS counts down above 0.
+    // STUB_RELOAD_FAILS counts down above 0. A reload or an enable loads the
+    // after-files: the block's chains are there after it, and ufw6-after-input
+    // jumps to aethera-input6 only where after6.rules says so. With
+    // STUB_RELOAD_DISABLES a reload leaves ufw off, as one cut short leaves
+    // ENABLED=no, and exits 0; --force enable fails with STUB_ENABLE_FAILS.
     stub("ufw", [
       'echo "$*" >> "$STUB_DIR/ufw.log"',
+      "load() {",
+      '  if grep -q "^:aethera-forward " "$STUB_UFW_DIR/after.rules"; then : > "$STUB_DIR/iptables.chain"; fi',
+      `  if grep -qx -e "${JUMP6}" "$STUB_UFW_DIR/after6.rules" 2>/dev/null; then : > "$STUB_DIR/ip6tables.chain"; : > "$STUB_DIR/ip6tables.input6"; : > "$STUB_DIR/ip6tables.jump6"`,
+      '  else rm -f "$STUB_DIR/ip6tables.jump6"; fi',
+      "}",
       "german=1",
       'if [ "${LC_ALL:-}" = C ]; then case "${LANGUAGE:-}" in "" | C) german= ;; esac; fi',
       'case "$1" in',
@@ -226,7 +246,12 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
       '      echo "ERROR: problem running ufw-init" >&2',
       "      exit 1",
       "    fi",
+      '    if [ -n "${STUB_RELOAD_DISABLES:-}" ]; then echo inactive > "$STUB_DIR/ufw-status"; echo "Firewall reloaded"; exit 0; fi',
+      "    load",
       '    echo "Firewall reloaded" ;;',
+      "  --force)",
+      '    if [ -n "${STUB_ENABLE_FAILS:-}" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
+      '    echo active > "$STUB_DIR/ufw-status"; load; echo "Firewall is active and enabled on system startup" ;;',
       "esac",
     ]);
     // Each records its arguments and stdin, and exits with STUB_RESTORE_EXIT.
@@ -243,6 +268,13 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
               "fi",
             ]
           : []),
+        // A live load (--noflush alone) keeps its text in <name>.live, and fails with STUB_<tool>_LIVE_EXIT.
+        'if [ "$*" = --noflush ]; then',
+        '  cat > "$STUB_DIR/$(basename "$0").live"',
+        `  e=\${STUB_${name.replace("-restore", "")}_LIVE_EXIT:-0}`,
+        '  if [ "$e" != 0 ]; then echo "$(basename "$0"): line 3 failed" >&2; fi',
+        '  exit "$e"',
+        "fi",
         'cat > "$STUB_DIR/$(basename "$0").in"',
         'if [ "${STUB_RESTORE_EXIT:-0}" != 0 ]; then printf "%s\\n" "${STUB_RESTORE_ERR:-$(basename "$0"): line 12 failed}" >&2; fi',
         'exit "${STUB_RESTORE_EXIT:-0}"',
@@ -252,7 +284,9 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     // iptables and ip6tables, their chains in files: <tool>.chain is there with
     // the block's chain, which ufw loaded; <tool>.user holds DOCKER-USER's rules
     // and is there with the chain; <tool>.forward holds FORWARD's rules;
-    // <tool>.docker is there with Docker's own chain, DOCKER.
+    // <tool>.docker is there with Docker's own chain, DOCKER. In ip6tables,
+    // .ufw6 is there while ufw runs with IPv6 (its ufw6-after-input), .input6
+    // with aethera-input6, and .jump6 with ufw6-after-input's jump to it.
     for (const name of ["iptables", "ip6tables"]) {
       stub(name, [
         't=$(basename "$0"); s="$STUB_DIR/$t"',
@@ -260,6 +294,9 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
         'none() { echo "$t: No chain/target/match by that name." >&2; exit 1; }',
         'case "$*" in',
         '  "-S aethera-forward") [ -f "$s.chain" ] || none; echo "-N aethera-forward" ;;',
+        '  "-S ufw6-after-input") [ -f "$s.ufw6" ] || none; echo "-N ufw6-after-input" ;;',
+        '  "-S aethera-input6") [ -f "$s.input6" ] || none; echo "-N aethera-input6" ;;',
+        '  "-C ufw6-after-input -j aethera-input6") [ -f "$s.jump6" ] || { echo "$t: Bad rule (does a matching rule exist in that chain?)." >&2; exit 1; } ;;',
         '  "-S DOCKER") [ -f "$s.docker" ] || none; echo "-N DOCKER" ;;',
         '  "-S DOCKER-USER") [ -f "$s.user" ] || none; echo "-N DOCKER-USER"; cat "$s.user" ;;',
         '  "-S FORWARD") echo "-P FORWARD DROP"; cat "$s.forward" 2>/dev/null ;;',
@@ -276,6 +313,8 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
       writeFileSync(path.join(dir, `${name}.forward`), "-A FORWARD -j DOCKER-USER\n-A FORWARD -j DOCKER-FORWARD\n");
       writeFileSync(path.join(dir, `${name}.docker`), "");
     }
+    // ufw runs with IPv6; the block it loaded, if any, has no aethera-input6 yet.
+    writeFileSync(path.join(dir, "ip6tables.ufw6"), "");
 
     const text = FIREWALL_SYNC.replaceAll("/etc/default/ufw", defaults)
       .replaceAll("/proc/sys/net/ipv6", kernelIpv6)
@@ -353,17 +392,17 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(stubFile("ip6tables-restore.in")).toBe(TESTED6);
   });
 
-  it("in after6.rules alone, lets each port of the list in through ufw6-after-input while its container runs, tcp and udp in the list's order, after the block's own lines", () => {
+  it("in after6.rules alone, lets each port of the list in through aethera-input6 while its container runs, tcp and udp in the list's order; ufw6-after-input jumps to it", () => {
     writePorts(fileOf('[{"port":19132,"proto":"udp"},{"port":8080,"proto":"tcp"},{"port":25565,"proto":"tcp"},{"port":7777,"proto":"udp"}]'));
 
     expect(sync()).toMatchObject({ code: 0, err: "" });
 
     // As the list is applied: tcp first, then by number.
     const input = [
-      "-A ufw6-after-input -p tcp --dport 8080 -j ACCEPT",
-      "-A ufw6-after-input -p tcp --dport 25565 -j ACCEPT",
-      "-A ufw6-after-input -p udp --dport 7777 -j ACCEPT",
-      "-A ufw6-after-input -p udp --dport 19132 -j ACCEPT",
+      "-A aethera-input6 -p tcp --dport 8080 -j ACCEPT",
+      "-A aethera-input6 -p tcp --dport 25565 -j ACCEPT",
+      "-A aethera-input6 -p udp --dport 7777 -j ACCEPT",
+      "-A aethera-input6 -p udp --dport 19132 -j ACCEPT",
     ];
     expect(status().ports).toEqual([
       { port: 8080, proto: "tcp" },
@@ -372,17 +411,24 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
       { port: 19132, proto: "udp" },
     ]);
     const block6 = rules6().slice(SAMPLE6.length).split("\n");
-    expect(block6.filter((line) => line.includes("ufw6-after-input"))).toEqual(input);
-    // In the block's own *filter section, after the aethera-forward lines and before COMMIT.
+    expect(block6.filter((line) => line.startsWith("-A aethera-input6"))).toEqual(input);
+    // In the block's own *filter section, after the aethera-forward lines; then ufw's chain jumps to them, before COMMIT.
     const at = block6.indexOf(input[0]);
-    expect(block6.slice(at - 1, at + input.length + 2)).toEqual(["-A aethera-forward -o br-+ -m conntrack --ctstate NEW -j DROP", ...input, "COMMIT", "# END aethera"]);
+    expect(block6.slice(at - 1, at + input.length + 3)).toEqual([
+      "-A aethera-forward -o br-+ -m conntrack --ctstate NEW -j DROP",
+      ...input,
+      JUMP6,
+      "COMMIT",
+      "# END aethera",
+    ]);
+    expect(block6.filter((line) => line.includes("ufw6-after-input"))).toEqual([JUMP6]);
     // Over IPv4 Docker DNATs a published port: it passes FORWARD, never INPUT.
     expect(rules().slice(SAMPLE.length)).not.toMatch(/input/);
 
     // An empty list lets nothing in.
     writePorts(fileOf("[]"));
     expect(sync().code).toBe(0);
-    expect(rules6()).toBe(SAMPLE6 + EMPTY_BLOCK);
+    expect(rules6()).toBe(SAMPLE6 + EMPTY_BLOCK6);
   });
 
   it("gives the same bytes when run twice, and replaces only its own block", () => {
@@ -408,12 +454,12 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(status().ports).toEqual(GOOD_PORTS);
   });
 
-  /** The block's lines in ufw6-after-input: what it lets in over IPv6 through INPUT. */
+  /** The block's lines in aethera-input6: what it lets in over IPv6 through INPUT. */
   const input6 = () =>
     rules6()
       .slice(rules6().indexOf("# BEGIN aethera"))
       .split("\n")
-      .filter((line) => line.startsWith("-A ufw6-after-input"));
+      .filter((line) => line.startsWith("-A aethera-input6"));
 
   it("lets in over IPv6 only the ports whose container runs: the list's others stay in FORWARD alone", () => {
     const list = '[{"port":8080,"proto":"tcp"},{"port":25565,"proto":"tcp"},{"port":19132,"proto":"udp"}]';
@@ -421,7 +467,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
 
     expect(sync()).toMatchObject({ code: 0, err: "" });
 
-    expect(input6()).toEqual(["-A ufw6-after-input -p tcp --dport 25565 -j ACCEPT"]);
+    expect(input6()).toEqual(["-A aethera-input6 -p tcp --dport 25565 -j ACCEPT"]);
     for (const [port, proto] of [[8080, "tcp"], [25565, "tcp"], [19132, "udp"]]) {
       const forward = `-A aethera-forward -p ${proto} -m conntrack --ctstate NEW --ctorigdstport ${port} `;
       expect(rules()).toContain(forward);
@@ -433,7 +479,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     writePorts(fileOf(GOOD_LIST, "[]"));
     expect(sync().code).toBe(0);
     expect(rules()).toBe(SAMPLE + BLOCK);
-    expect(rules6()).toBe(SAMPLE6 + BLOCK);
+    expect(rules6()).toBe(SAMPLE6 + SHUT_BLOCK6);
     expect(status().ports).toEqual(GOOD_PORTS);
   });
 
@@ -443,7 +489,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
 
     expect(sync()).toMatchObject({ code: 0, err: "" });
 
-    expect(input6()).toEqual(["-A ufw6-after-input -p tcp --dport 25565 -j ACCEPT"]);
+    expect(input6()).toEqual(["-A aethera-input6 -p tcp --dport 25565 -j ACCEPT"]);
     for (const [port, proto] of [[2222, "tcp"], [25565, "tcp"], [22, "udp"]]) {
       expect(rules6()).toContain(`-A aethera-forward -p ${proto} -m conntrack --ctstate NEW --ctorigdstport ${port} `);
     }
@@ -451,7 +497,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     // SSH on 25565 instead: that one is shut over IPv6 now, the others let in.
     setState(`data_dir=${data}\nssh_ports=25565\n`);
     expect(sync().code).toBe(0);
-    expect(input6()).toEqual(["-A ufw6-after-input -p tcp --dport 2222 -j ACCEPT", "-A ufw6-after-input -p udp --dport 22 -j ACCEPT"]);
+    expect(input6()).toEqual(["-A aethera-input6 -p tcp --dport 2222 -j ACCEPT", "-A aethera-input6 -p udp --dport 22 -j ACCEPT"]);
   });
 
   it.each<[string, () => void]>([
@@ -480,9 +526,9 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
 
     expect(sync()).toMatchObject({ code: 0, err: "" });
 
-    // The block in after6.rules without INPUT lines: FORWARD's, as in after.rules.
+    // The block in after6.rules without INPUT lines: FORWARD's, as in after.rules, and an empty aethera-input6.
     expect(rules()).toBe(SAMPLE + BLOCK);
-    expect(rules6()).toBe(SAMPLE6 + BLOCK);
+    expect(rules6()).toBe(SAMPLE6 + SHUT_BLOCK6);
     expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: null });
   });
 
@@ -765,7 +811,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(sync()).toMatchObject({ code: 0, err: "" });
 
     expect(rules().match(/--ctorigdstport/g)).toHaveLength(512);
-    expect(rules6().match(/^-A ufw6-after-input .* -j ACCEPT$/gm)).toHaveLength(512);
+    expect(rules6().match(/^-A aethera-input6 .* -j ACCEPT$/gm)).toHaveLength(512);
     expect(status().ports).toHaveLength(512);
   });
 
@@ -826,19 +872,23 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(status().error).toMatch(/; Docker's published ports are not filtered: iptables: DOCKER-USER does not begin with the jump to aethera-forward; ip6tables: /);
   });
 
-  it("reloads an active ufw; after a failed reload it puts the files back and reloads again", () => {
+  it("reloads an active ufw where the block is not live yet; after a failed reload it puts the files back and reloads again", () => {
     expect(sync().code).toBe(0);
-    expect(stubFile("ufw.log")).toBe("status\nreload\n");
+    // ufw is still on after its reload.
+    expect(stubFile("ufw.log")).toBe("status\nreload\nstatus\n");
     expect(stubFile("reload-1.rules")).toBe(SAMPLE + BLOCK);
     const applied = status();
     expect(applied).toMatchObject({ on: true, ports: GOOD_PORTS, error: null });
 
+    // A block of a release before aethera-input6, as ufw loaded it.
+    rmSync(path.join(dir, "ip6tables.input6"));
+    rmSync(path.join(dir, "ip6tables.jump6"));
     writePorts(OTHER);
     forget();
     const result = sync([], { STUB_RELOAD_FAILS: "1" });
 
     expect(result.code).toBe(1);
-    expect(stubFile("ufw.log")).toBe("status\nreload\nreload\nstatus\n");
+    expect(stubFile("ufw.log")).toBe("status\nreload\nreload\nstatus\nstatus\n");
     // The first reload saw the new list, the second the rules from before.
     expect(stubFile("reload-1.rules")).toContain("--ctorigdstport 8080 ");
     expect(stubFile("reload-2.rules")).toBe(SAMPLE + BLOCK);
@@ -848,10 +898,125 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(status().error).toMatch(/^ufw did not reload .*ERROR: problem running ufw-init.* The rules from before are back/);
   });
 
+  it("loads a changed list live where the block is live: Aethera's chains alone, one restore each, and no reload, which would let everything in", () => {
+    expect(sync().code).toBe(0);
+    forget();
+    // The server stopped: its ports leave aethera-input6.
+    writePorts(fileOf(GOOD_LIST, "[]"));
+
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+
+    expect(stubFile("ufw.log")).toBe("status\n");
+    expect(stubFile("restore.log")).toBe(
+      "iptables-restore --test --noflush\nip6tables-restore --test --noflush\niptables-restore --noflush\nip6tables-restore --noflush\n",
+    );
+    expect(rules6()).toBe(SAMPLE6 + SHUT_BLOCK6);
+    expect(stubFile("iptables-restore.live")).toBe(BLOCK);
+    expect(stubFile("ip6tables-restore.live")).toBe(live(SHUT_BLOCK6));
+    // Each declares Aethera's chains alone, which the restore empties and refills in one commit; nothing of ufw's.
+    expect(stubFile("iptables-restore.live").match(/^:.*$/gm)).toEqual([":aethera-forward - [0:0]"]);
+    expect(stubFile("ip6tables-restore.live").match(/^:.*$/gm)).toEqual([":aethera-forward - [0:0]", ":aethera-input6 - [0:0]"]);
+    expect(stubFile("ip6tables-restore.live")).not.toContain("ufw");
+    expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: null });
+
+    // It runs again: live again.
+    writePorts(GOOD);
+    forget();
+    expect(sync().code).toBe(0);
+    expect(stubFile("ufw.log")).toBe("status\n");
+    expect(stubFile("ip6tables-restore.live")).toBe(live(BLOCK6));
+
+    // Nothing changed: nothing is loaded, and ufw is not reloaded.
+    forget();
+    expect(sync().code).toBe(0);
+    expect(stubFile("ufw.log")).toBe("status\n");
+    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
+  });
+
+  it("reloads ufw only where a file changed and the block is not live; where ufw runs without IPv6, loads iptables' block alone", () => {
+    // ufw loaded no block of this release (no aethera-input6), but the files are as the list says: no reload.
+    writeFileSync(after(), SAMPLE + BLOCK);
+    writeFileSync(after6(), SAMPLE6 + BLOCK6);
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+    expect(stubFile("ufw.log")).toBe("status\n");
+    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
+
+    // ufw runs without IPv6: it loads no after6.rules, so the block in iptables is all that is live.
+    rmSync(path.join(dir, "ip6tables.ufw6"));
+    writePorts(OTHER);
+    forget();
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+    expect(stubFile("ufw.log")).toBe("status\n");
+    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\niptables-restore --noflush\n");
+    expect(rules6()).toContain("--ctorigdstport 8080 ");
+
+    // No block in iptables either, which ufw has not loaded yet: a reload.
+    rmSync(path.join(dir, "iptables.chain"));
+    writePorts(GOOD);
+    forget();
+    expect(sync()).toMatchObject({ code: 0, err: "" });
+    expect(stubFile("ufw.log")).toBe("status\nreload\nstatus\n");
+    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
+  });
+
+  it("changes nothing where a live load fails: the files go back, and iptables' load, done already, is loaded back as it was", () => {
+    expect(sync().code).toBe(0);
+    const applied = status();
+    writePorts(OTHER);
+    forget();
+
+    const failed = sync([], { STUB_ip6tables_LIVE_EXIT: "1" });
+
+    const why = "ip6tables-restore did not load the new rules (ip6tables-restore: line 3 failed). The rules from before are back.";
+    expect(failed).toEqual({ code: 1, out: "", err: `${why}\n` });
+    expect(rules()).toBe(SAMPLE + BLOCK);
+    expect(rules6()).toBe(SAMPLE6 + BLOCK6);
+    expect(stubFile("restore.log")).toBe(
+      "iptables-restore --test --noflush\nip6tables-restore --test --noflush\niptables-restore --noflush\nip6tables-restore --noflush\niptables-restore --noflush\n",
+    );
+    expect(stubFile("iptables-restore.live")).toBe(BLOCK);
+    expect(stubFile("ufw.log")).not.toContain("reload");
+    expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, appliedAt: applied.appliedAt, error: why });
+  });
+
+  it("turns ufw on again where its reload left it off, as one cut short does; where it stays off, puts the files back and says so", () => {
+    const left = sync([], { STUB_RELOAD_DISABLES: "1" });
+    expect(left).toMatchObject({ code: 0, err: "ufw was off after its reload: turning it on again\n" });
+    expect(stubFile("ufw.log")).toBe("status\nreload\nstatus\n--force enable\nstatus\n");
+    expect(stubFile("ufw-status").trim()).toBe("active");
+    expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: null });
+
+    rmSync(path.join(dir, "ip6tables.input6"));
+    writePorts(OTHER);
+    forget();
+    const off = sync([], { STUB_RELOAD_DISABLES: "1", STUB_ENABLE_FAILS: "1" });
+
+    expect(off.code).toBe(1);
+    expect(rules()).toBe(SAMPLE + BLOCK);
+    expect(stubFile("ufw-status").trim()).toBe("inactive");
+    const stayed = "ufw was off after its reload, and ufw --force enable did not turn it on (ERROR: problem running ufw-init)";
+    expect(status()).toMatchObject({
+      on: false,
+      ports: GOOD_PORTS,
+      error: `ufw did not reload the new rules (${stayed}). The rules from before are back. ufw did not reload them either (${stayed}).`,
+    });
+  });
+
+  it("tells on stderr when the refusal cannot be noted for --recheck", () => {
+    expect(sync().code).toBe(0);
+    mkdirSync(path.join(stateDir, "sync-refused"));
+    writePorts('{"ports":[{"port":25565,');
+
+    expect(sync()).toEqual({ code: 1, out: "", err: `Cannot note the refusal for --recheck in ${stateDir}: Is a directory\nports.json is not JSON\n` });
+    expect(status().error).toBe("ports.json is not JSON");
+  });
+
   it("applies the list again when the runner wrote a new one meanwhile, which systemd's path unit does not start it again for", () => {
     const changed = { STUB_LIST: OTHER, STUB_PORTS: portsPath(), STUB_LIST_WRITES: "1" };
     expect(sync([], changed)).toMatchObject({ code: 0, err: "" });
-    expect(stubFile("ufw.log")).toBe("status\nreload\nstatus\nreload\n");
+    // The first round's reload loaded the block: the second loads live.
+    expect(stubFile("ufw.log")).toBe("status\nreload\nstatus\nstatus\n");
+    expect(stubFile("restore.log")).toMatch(/\niptables-restore --noflush\nip6tables-restore --noflush\n$/);
     expect(stubFile("reload-1.rules")).toContain("--ctorigdstport 25565 ");
     expect(rules()).toContain("--ctorigdstport 8080 ");
     expect(rules()).not.toContain("25565");
@@ -871,7 +1036,8 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     rmSync(path.join(dir, "list-writes"));
     forget();
     expect(sync([], { ...changed, STUB_LIST_WRITES: "100" }).code).toBe(0);
-    expect(stubFile("ufw.log")).toBe("status\nreload\n".repeat(5));
+    // Live loads, and none once the files stay the same: no reload.
+    expect(stubFile("ufw.log")).toBe("status\n".repeat(5));
     expect(status()).toMatchObject({ ports: [{ port: 8080, proto: "tcp" }], error: null });
   });
 
@@ -881,14 +1047,19 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(statSync(path.join(stateDir, "sync.lock")).mode & 0o777).toBe(0o600);
     forget();
 
-    // The path unit's run holds it: the installer's own waits, then reads and reloads.
+    // The path unit's run holds it: the installer's own waits, then reads and applies.
+    writePorts(OTHER);
     let lock = await holdLock();
     const apply = started();
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(stubFile("ufw.log")).toBe("");
+    expect(rules()).toBe(SAMPLE + BLOCK);
     await lock.release();
     expect(await apply).toBe(0);
-    expect(stubFile("ufw.log")).toBe("released\nstatus\nreload\n");
+    expect(stubFile("ufw.log")).toBe("released\nstatus\n");
+    expect(rules()).toContain("--ctorigdstport 8080 ");
+    writePorts(GOOD);
+    expect(sync().code).toBe(0);
     expect(rules()).toBe(SAMPLE + BLOCK);
 
     // off's --remove waits for a run in progress too.
@@ -904,7 +1075,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
   it("asks ufw in English on a German machine: an active ufw is reloaded", () => {
     // As systemd runs it with the system's locale; LANGUAGE, which gettext takes first, too.
     expect(sync([], { LANG: "de_DE.UTF-8", LANGUAGE: "de_DE:de" })).toMatchObject({ code: 0, err: "" });
-    expect(stubFile("ufw.log")).toBe("status\nreload\n");
+    expect(stubFile("ufw.log")).toBe("status\nreload\nstatus\n");
     expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: null });
   });
 
@@ -930,10 +1101,10 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
     expect(dockerUser("ip6tables")).toBe(JUMP);
     expect(status()).toMatchObject({ on: true, ports: GOOD_PORTS, error: null });
 
-    // Again, and after a reload of its own: never twice.
+    // Again, the files as they were: no reload, and never twice.
     forget();
     expect(sync().code).toBe(0);
-    expect(stubFile("ufw.log")).toBe("status\nreload\n");
+    expect(stubFile("ufw.log")).toBe("status\n");
     expect(dockerUser("iptables")).toBe(JUMP + OWNER);
     expect(dockerUser("ip6tables")).toBe(JUMP);
     expect(stubFile("iptables.log")).not.toMatch(/ -I /);
@@ -1140,7 +1311,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
 
       expect(rules()).toBe(SAMPLE + BLOCK);
       expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK6}`);
-      expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\nip6tables-restore --test --noflush\n");
+      expect(stubFile("restore.log")).toMatch(/^iptables-restore --test --noflush\nip6tables-restore --test --noflush\n/);
     }
   });
 
@@ -1151,7 +1322,8 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
 
     expect(rules()).toBe(SAMPLE + BLOCK);
     expect(existsSync(after6())).toBe(false);
-    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\n");
+    // ufw loaded a block before: the new one goes in live, in iptables alone.
+    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\niptables-restore --noflush\n");
     expect(sync(["--remove"]).code).toBe(0);
     expect(rules()).toBe(SAMPLE);
 
@@ -1164,7 +1336,7 @@ describe.skipIf(!python)("the firewall's sync, run", () => {
 
     expect(rules()).toBe(SAMPLE + BLOCK);
     expect(rules6()).toBe(`${SAMPLE6.trimEnd()}\n${BLOCK6}`);
-    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\n");
+    expect(stubFile("restore.log")).toBe("iptables-restore --test --noflush\niptables-restore --noflush\n");
 
     // after.rules is ufw's own: without it, nothing.
     rmSync(after());

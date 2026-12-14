@@ -624,6 +624,46 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     expect(ufwState()).toEqual({ active: true, rules: `${owners}ufw allow 22/tcp comment 'aethera-ssh'\n`, incoming: "deny" });
   });
 
+  it("turns ufw on again where a reload left it off, as one cut short does: the sync's, --firewall's own and off's; where it stays off, each says so and fails", () => {
+    ready({ defaults: 'IPV6=yes\nDEFAULT_INPUT_POLICY="ACCEPT"\n' });
+    ufwStub({ active: true });
+    const OFF = { STUB_UFW_RELOAD_OFF: "1" };
+    const reloads = (calls: string) => calls.match(/^ufw (reload|--force enable)$/gm);
+
+    const on = run(["--firewall"], { ...node(), ...OFF });
+    expect(on.status, on.out).toBe(0);
+    // The sync's, where ufw has not loaded the block yet, and --firewall's own after incoming is denied.
+    expect(reloads(on.calls)).toEqual(["ufw reload", "ufw --force enable", "ufw reload", "ufw --force enable"]);
+    expect(on.out).toContain("ufw was off after its reload: turning it on again\n");
+    expect(on.out).toContain("[aethera] ufw was off after its reload: turning it on again.\n");
+    expect(ufwState().active).toBe(true);
+
+    const off = firewallCommand(["off"], OFF);
+    expect(off.status, off.out).toBe(0);
+    expect(reloads(off.calls)).toEqual(["ufw reload", "ufw --force enable"]);
+    expect(off.out).toContain("ufw was off after its reload: turning it on again.\n");
+    expect(ufwState().active).toBe(true);
+
+    // ufw stays off: --firewall fails, and the off it runs to undo itself says what to do.
+    const STAYS = "ufw is off after its reload, and ufw --force enable did not turn it on: run sudo ufw enable.";
+    ready({ defaults: 'IPV6=yes\nDEFAULT_INPUT_POLICY="ACCEPT"\n' });
+    ufwStub({ active: true });
+    const failed = run(["--firewall"], { ...node(), ...OFF, STUB_UFW_ENABLE_FAIL: "1" });
+    expect(failed.status).not.toBe(0);
+    expect(failed.out).toContain("ufw did not reload the new rules (ufw was off after its reload, and ufw --force enable did not turn it on (ERROR: problem running ufw-init))");
+    expect(failed.out).toContain(STAYS);
+    expect(failed.out).toContain("The firewall was not turned on (see above).");
+
+    // off alone, too.
+    ready({ defaults: 'IPV6=yes\nDEFAULT_INPUT_POLICY="ACCEPT"\n' });
+    ufwStub({ active: true });
+    expect(run(["--firewall"], node()).status).toBe(0);
+    const stays = firewallCommand(["off"], { ...OFF, STUB_UFW_ENABLE_FAIL: "1" });
+    expect(stays.status).toBe(1);
+    expect(stays.out).toContain(STAYS);
+    expect(ufwState().active).toBe(false);
+  });
+
   it("asks ufw in English on a German machine: an active ufw is noted as on, kept on by off, and an owner's app rule for SSH is seen", () => {
     // ufw's frontend asks python's gettext, which takes LANGUAGE before LC_ALL.
     const GERMAN = { LANG: "de_DE.UTF-8", LANGUAGE: "de_DE:de" };
@@ -922,7 +962,11 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
     const again = fw.start(["--firewall"], { ...node(), STUB_SYSTEMD_RUN_PAUSE: pause });
     await vi.waitFor(() => expect(calls()).toMatch(/^systemd-run /m), { timeout: 15_000, interval: 50 });
 
-    // The first run's rollback fires now: it waits for the lock.
+    // The first run's rollback fires now: it waits for the lock. (Not stood
+    // in for: real systemd refuses this run's systemd-run while the first
+    // run's rollback unit runs under the same name. This run then undoes
+    // itself through firewall_undo instead, after the rollback's off: two
+    // offs one after the other, and the same end, off whole.)
     const rollback = fw.start(["off", "--rollback"], {}, { command: true, beside: true });
     await new Promise((resolve) => setTimeout(resolve, 1000));
     expect(rollback.ended()).toBe(false);
@@ -1162,6 +1206,9 @@ describe.skipIf(!shell)("the install script's firewall, run", () => {
       "ip6tables -D DOCKER-USER -j aethera-forward",
       "ip6tables -F aethera-forward",
       "ip6tables -X aethera-forward",
+      // aethera-input6 too, which ufw's ufw6-after-input jumped to.
+      "ip6tables -F aethera-input6",
+      "ip6tables -X aethera-input6",
       "apt-get remove -y -qq ufw",
       // ufw's disable set them to ACCEPT: Docker's DROP for FORWARD is back.
       "iptables -P INPUT ACCEPT",

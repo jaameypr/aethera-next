@@ -293,6 +293,18 @@ fw_ufw_active() {
   LC_ALL=C LANGUAGE=C ufw status 2>/dev/null | grep -qx 'Status: active'
 }
 
+# ufw reload, of an ufw that is on, and ufw on after it: a reload cut short
+# leaves ufw's ENABLED=no, and the next reload then skips, exit code 0. Then
+# ufw --force enable; where that does not turn it on, it says so and fails.
+fw_reload() {
+  ufw reload >/dev/null || return 1
+  ! fw_ufw_active || return 0
+  say "ufw was off after its reload: turning it on again."
+  ufw --force enable >/dev/null && fw_ufw_active && return 0
+  printf '%s\\n' "ufw is off after its reload, and ufw --force enable did not turn it on." >&2
+  return 1
+}
+
 # awk: whether SSH's port (port) is among the ports spec ("any", or ports and
 # ranges: 22,2200:2300) for the protocol proto ("any" or "tcp" let it in).
 FW_COVERS='
@@ -737,7 +749,7 @@ AETHERA_FIREWALL_UNIT
     # then has ufw's rules and incoming policy, as IPv4 has them, until the
     # policy below denies.
     if [ -n "$fw_reload6" ]; then
-      ufw reload >/dev/null || firewall_undo "$fw_failed"
+      fw_reload || firewall_undo "$fw_failed"
     fi
   fi
 
@@ -792,7 +804,7 @@ AETHERA_FIREWALL_UNIT
   fi
   ufw default deny incoming >/dev/null || firewall_undo "$fw_failed"
   if fw_ufw_active; then
-    ufw reload >/dev/null || firewall_undo "$fw_failed"
+    fw_reload || firewall_undo "$fw_failed"
   else
     ufw --force enable >/dev/null || firewall_undo "$fw_failed"
   fi
