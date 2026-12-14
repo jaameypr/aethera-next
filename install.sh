@@ -27,6 +27,20 @@ set -euo pipefail
 #                      With loopback, set APP_PUBLIC_URL too for correct links.
 #   AETHERA_RAW_BASE   Where the companion files come from, in place of the
 #                      GitHub ref (a mirror, or a local copy in tests).
+#   AETHERA_SERVER_HARDENING
+#                      on|off, as the options below (an option wins).
+#
+# Server hardening (AETHERA_SERVER_HARDENING in .env): servers' containers get
+# no new privileges and only the capabilities a Minecraft server needs. On for
+# a new installation; one from before keeps what it had (off when its .env
+# does not name it). The image's autopause (ENABLE_AUTOPAUSE) does not work
+# with it: a server that turns it on is refused while it is on.
+#
+#   bash install.sh --no-server-hardening   a new installation without it, or
+#                                           turn it off
+#   bash install.sh --server-hardening      turn it on (refused, before
+#                                           anything changes, while a server's
+#                                           container has ENABLE_AUTOPAUSE)
 #
 # Restore a panel moved from another machine (Admin → System → Move this
 # panel), with the bundle `aethera-migrate.sh export` wrote there:
@@ -251,12 +265,80 @@ if [ "${1:-}" = "--restore" ]; then
   exit "$RESTORE_STATUS"
 fi
 
+# ── Options ──────────────────────────────────
+
+# on, off or nothing (word): the way AETHERA_SERVER_HARDENING reads, "?" for a
+# word it does not know (the panel takes that as on).
+hardening_word() {
+  local w
+  w="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "$w" in
+    '') echo "" ;;
+    true|1|on|yes|enabled|enable) echo on ;;
+    false|0|off|no|disabled|disable) echo off ;;
+    *) echo "?" ;;
+  esac
+}
+
+# What was asked for: on, off, or nothing (a new installation: on; one from
+# before: as it is).
+WANT_HARDENING="$(hardening_word "${AETHERA_SERVER_HARDENING:-}")"
+if [ "$WANT_HARDENING" = "?" ]; then
+  err "❌  AETHERA_SERVER_HARDENING is on or off, not \"${AETHERA_SERVER_HARDENING}\". Nothing was changed."
+  exit 1
+fi
+HARDENING_OPTION=""
+for a in "$@"; do
+  case "$a" in
+    --server-hardening|--no-server-hardening)
+      if [ -n "$HARDENING_OPTION" ]; then
+        err "❌  Give one of --server-hardening and --no-server-hardening. Nothing was changed."
+        exit 1
+      fi
+      HARDENING_OPTION="$a"
+      ;;
+    *)
+      err "❌  Unknown option: $a. Nothing was changed."
+      exit 1
+      ;;
+  esac
+done
+case "$HARDENING_OPTION" in
+  --server-hardening) WANT_HARDENING=on ;;
+  --no-server-hardening) WANT_HARDENING=off ;;
+esac
+
+# The servers' containers on this machine whose env turns the image's
+# autopause on (ENABLE_AUTOPAUSE, any value the image takes as true), by name.
+autopause_servers() {
+  local name env_out
+  for name in $(docker ps -a --filter label=aethera.type=minecraft --format '{{.Names}}' 2>/dev/null || true); do
+    env_out="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null || true)"
+    if [ "$(printf '%s\n' "$env_out" | grep -Eic '^ENABLE_AUTOPAUSE=[[:space:]]*(true|yes|on|1)[[:space:]]*$' || true)" -gt 0 ]; then
+      printf '%s ' "$name"
+    fi
+  done
+}
+
 # ── Target directory ─────────────────────────
 
 AETHERA_DIR="${AETHERA_DIR:-./aethera}"
 mkdir -p "$AETHERA_DIR"
 cd "$AETHERA_DIR"
 info "Installing into $(pwd)"
+
+# Turning server hardening on for an installation from before: not while a
+# server's container turns autopause on. Checked before anything is changed.
+HAS_HARDENING=""
+[ -f .env ] && HAS_HARDENING="$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")"
+if [ -f .env ] && [ "$WANT_HARDENING" = on ] && { [ -z "$HAS_HARDENING" ] || [ "$HAS_HARDENING" = off ]; }; then
+  PAUSED="$(autopause_servers)"
+  if [ -n "$PAUSED" ]; then
+    err "❌  Server hardening is not turned on: the image's autopause (ENABLE_AUTOPAUSE) does not work with it, and these servers' containers turn it on: ${PAUSED}"
+    err "   Remove ENABLE_AUTOPAUSE from each one's environment variables in the panel and start or restart it once (its container is made anew without it), then run this again. Nothing was changed."
+    exit 1
+  fi
+fi
 
 # ── Download deployment files ────────────────
 
@@ -271,9 +353,11 @@ curl -fsSL "${RAW_BASE}/${CF_SETUP}" -o "$CF_SETUP" && chmod +x "$CF_SETUP"
 
 # ── .env setup ───────────────────────────────
 
+NEW_ENV=0
 if [ ! -f .env ]; then
   warn ".env not found — creating from .env.example"
   cp .env.example .env
+  NEW_ENV=1
 
   # Generate a random JWT secret (matches run.sh)
   JWT_SECRET=$(openssl rand -hex 32 2>/dev/null || head -c 64 /dev/urandom | xxd -p | tr -d '\n' | head -c 64)
@@ -287,6 +371,29 @@ if [ ! -f .env ]; then
   warn "Review .env and set ADMIN_PASSWORD before exposing the panel!"
 else
   info ".env already exists — keeping your existing configuration"
+fi
+
+# ── Server hardening ─────────────────────────
+# A new installation: on unless asked otherwise. One from before: as it was
+# (off when its .env does not name it, never on by the .env.example below),
+# unless asked otherwise.
+HARDENING_NOTE=""
+if [ "$NEW_ENV" = 1 ]; then
+  if [ "$WANT_HARDENING" = off ]; then set_env AETHERA_SERVER_HARDENING false; else set_env AETHERA_SERVER_HARDENING true; fi
+elif [ "$WANT_HARDENING" = on ]; then
+  case "$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")" in
+    on|"?") ;;
+    *) set_env AETHERA_SERVER_HARDENING true; info "Server hardening turned on (AETHERA_SERVER_HARDENING=true)." ;;
+  esac
+elif [ "$WANT_HARDENING" = off ]; then
+  case "$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")" in
+    off) grep -q "^AETHERA_SERVER_HARDENING=" .env || set_env AETHERA_SERVER_HARDENING false ;;
+    *) set_env AETHERA_SERVER_HARDENING false; info "Server hardening turned off (AETHERA_SERVER_HARDENING=false)." ;;
+  esac
+elif ! grep -q "^AETHERA_SERVER_HARDENING=" .env; then
+  set_env AETHERA_SERVER_HARDENING false
+  HARDENING_NOTE="Server hardening stays off on this installation, as before (AETHERA_SERVER_HARDENING=false). To turn it on, run this installer again with --server-hardening (it refuses while a server's container has ENABLE_AUTOPAUSE), or set AETHERA_SERVER_HARDENING=true in .env and run: docker compose -f ${COMPOSE_FILE} up -d"
+  warn "$HARDENING_NOTE"
 fi
 
 # ── Migrate: pull any new keys from .env.example into the existing .env ──
@@ -503,6 +610,10 @@ if [ -n "$ENV_KEYS_ADDED" ]; then
   warn "New .env keys were added from .env.example — review their values:"
   for k in $ENV_KEYS_ADDED; do warn "    + ${k}=$(read_env "$k")"; done
   warn "     (e.g. on a preview install set AETHERA_CHANNEL=experimental, then 'up -d')"
+fi
+if [ -n "$HARDENING_NOTE" ]; then
+  echo ""
+  warn "$HARDENING_NOTE"
 fi
 if [ -n "$REGISTRY_WARN" ]; then
   echo ""

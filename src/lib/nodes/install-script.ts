@@ -29,7 +29,7 @@ const TEMPLATE = `#!/bin/sh
 # install token comes from the command the panel shows once.
 #
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token> [--firewall]
-#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --update
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --update [--server-hardening | --no-server-hardening]
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --uninstall [--purge]
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall-off
@@ -44,16 +44,25 @@ const TEMPLATE = `#!/bin/sh
 #                       images servers on this node may run besides
 #                       itzg/minecraft-server, comma-separated (for example
 #                       ghcr.io/me/mc); the runner refuses every other image
-#   --server-hardening  create the servers' containers with fewer rights
+#   --no-server-hardening
+#                       create the servers' containers as Docker does by
+#                       default. Without it they get fewer rights
 #                       (no-new-privileges, only the capabilities a Minecraft
-#                       server needs); experimental, see AETHERA_SERVER_HARDENING
+#                       server needs; see AETHERA_SERVER_HARDENING), and a
+#                       server whose environment turns the image's autopause
+#                       on (ENABLE_AUTOPAUSE) is refused: it does not work so
+#   --server-hardening  the default; with --update: turn it on for a runner
+#                       installed without it (refused while a server's
+#                       container has ENABLE_AUTOPAUSE)
 #   --routing-subnet <range>
 #                       the IPv4 range, /16 to /22, that the networks of servers
 #                       reached by hostname are cut from (default 10.213.0.0/16);
 #                       a LAN that uses 10.213.0.0/16 needs another range here
 #   --update            replace the runner with the panel's runner image; it keeps
 #                       its key, its settings and its networks, the servers keep
-#                       running (the panel does the same from Admin > Nodes)
+#                       running (the panel does the same from Admin > Nodes).
+#                       With --server-hardening or --no-server-hardening it
+#                       changes that setting too, on the image it runs already
 #   --uninstall         remove the runner, its key, the servers' containers, the
 #                       hostname router with its networks, and Aethera's firewall
 #                       (after the node was removed in the panel); the servers'
@@ -191,11 +200,19 @@ update_runner() {
   if [ "$(docker inspect -f '{{.State.Running}}' "$HELPER_NAME" 2>/dev/null || true)" = true ]; then
     fail "An update of the runner is under way. Wait a few minutes, then look again (docker ps)."
   fi
+  if [ "$SERVER_HARDENING" = on ]; then
+    paused=$(autopause_servers)
+    if [ -n "$paused" ]; then
+      fail "Server hardening is not turned on: the image's autopause (ENABLE_AUTOPAUSE) does not work with it, and these servers' containers turn it on: $paused. Remove ENABLE_AUTOPAUSE from each one's environment variables in the panel and start or restart it once (its container is made anew without it), then run this again."
+    fi
+  fi
   current=$(docker inspect -f '{{.Config.Image}}' "$RUNNER_NAME" 2>/dev/null || true)
   case "$current" in
     *"@\${RUNNER_IMAGE##*@}")
-      say "The runner runs $RUNNER_IMAGE already."
-      return 0
+      if [ -z "$SERVER_HARDENING" ]; then
+        say "The runner runs $RUNNER_IMAGE already."
+        return 0
+      fi
       ;;
   esac
   docker rm -f "$HELPER_NAME" >/dev/null 2>&1 || true
@@ -204,9 +221,25 @@ update_runner() {
   say "Replacing the runner. The servers keep running."
   docker run --rm --name "$HELPER_NAME" --label aethera.type=runner-update --network none \\
     -v /var/run/docker.sock:/var/run/docker.sock -v "$STATE_VOLUME:/var/lib/aethera-runner" \\
-    "$RUNNER_IMAGE" update-helper --container "$RUNNER_NAME" --image "$RUNNER_IMAGE" ||
+    "$RUNNER_IMAGE" update-helper --container "$RUNNER_NAME" --image "$RUNNER_IMAGE" \
+    \${SERVER_HARDENING:+--server-hardening "$SERVER_HARDENING"} ||
     fail "The runner could not be updated (see above). The runner from before runs again."
   say "The runner runs $RUNNER_IMAGE. The panel shows the node's new version within a minute."
+  case "$SERVER_HARDENING" in
+    on) say "Server hardening is on: servers' containers made from now on have fewer rights. A running server gets it at its next restart." ;;
+    off) say "Server hardening is off: servers' containers made from now on are made as Docker does by default." ;;
+  esac
+}
+
+# The servers' containers whose env turns the image's autopause on
+# (ENABLE_AUTOPAUSE, any value the image takes as true), by name.
+autopause_servers() {
+  for name in $(docker ps -a --filter label=aethera.type=minecraft --format '{{.Names}}'); do
+    if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null |
+      grep -Eiq '^ENABLE_AUTOPAUSE=[[:space:]]*(true|yes|on|1)[[:space:]]*$'; then
+      printf '%s ' "$name"
+    fi
+  done
 }
 
 # ── Removing the runner ─────────────────────────────────────────────────────
@@ -299,7 +332,11 @@ while [ $# -gt 0 ]; do
     --backup-dir) need_value "$@"; BACKUP_DIR=$2; INSTALL_OPTION=$1; shift 2 ;;
     --ca-cert) need_value "$@"; CA_CERT=$2; INSTALL_OPTION=$1; shift 2 ;;
     --allowed-images) need_value "$@"; ALLOWED_IMAGES=$2; INSTALL_OPTION=$1; shift 2 ;;
-    --server-hardening) SERVER_HARDENING=1; INSTALL_OPTION=$1; shift ;;
+    --server-hardening | --no-server-hardening)
+      [ -z "$SERVER_HARDENING" ] || fail "Give one of --server-hardening and --no-server-hardening"
+      case "$1" in --server-hardening) SERVER_HARDENING=on ;; *) SERVER_HARDENING=off ;; esac
+      shift
+      ;;
     --routing-subnet) need_value "$@"; ROUTING_SUBNET=$2; INSTALL_OPTION=$1; shift 2 ;;
     --yes | -y) ASSUME_YES=1; shift ;;
     --update) [ "$MODE" = install ] || fail "Give one of --update, --uninstall and --firewall-off"; MODE=update; shift ;;
@@ -326,6 +363,9 @@ esac
 if [ -n "$FIREWALL" ]; then
   [ "$MODE" = install ] || fail "--firewall goes with an install, or alone."
   [ -n "$INSTALL_OPTION" ] || MODE=firewall
+fi
+if [ -n "$SERVER_HARDENING" ] && [ "$MODE" != install ] && [ "$MODE" != update ]; then
+  fail "--server-hardening and --no-server-hardening go with an install or --update."
 fi
 if [ "$MODE" != install ]; then
   [ -z "$INSTALL_OPTION" ] || fail "$INSTALL_OPTION is for installing a runner, not with --$MODE."
@@ -467,7 +507,11 @@ say "Starting the runner..."
 if [ -n "$ALLOWED_IMAGES" ]; then
   set -- "$@" -e "AETHERA_ALLOWED_IMAGES=$ALLOWED_IMAGES"
 fi
-if [ -n "$SERVER_HARDENING" ]; then
+# Hardened unless told not to: written out either way, so the setting stays
+# with the runner across updates.
+if [ "$SERVER_HARDENING" = off ]; then
+  set -- "$@" -e AETHERA_SERVER_HARDENING=false
+else
   set -- "$@" -e AETHERA_SERVER_HARDENING=true
 fi
 if [ -n "$ROUTING_SUBNET" ]; then

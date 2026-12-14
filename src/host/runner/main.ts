@@ -11,6 +11,7 @@ import { removePoint, withoutTrailingSlashes, writePoint } from "./address";
 import { enroll } from "./enroll";
 import { runRunner } from "./runner";
 import {
+  helperOptions,
   confirmUpdate,
   dockerForUpdate,
   lastUpdateFailure,
@@ -29,10 +30,11 @@ import { RUNNER_VERSION } from "./version";
  *   run                          keep the connection to the panel (the container's command)
  *   point <url>                  the panel's new address, to try at the next connection
  *                                attempt (the panel moved, and this node was not told)
- *   update-helper --container <name or id> --image <image@sha256:…>
+ *   update-helper --container <name or id> --image <image@sha256:…> [--server-hardening on|off]
  *                                replace the runner's container with one of the image
  *                                (self-update.ts); run from the new image, by the runner
- *                                or by the install command's --update
+ *                                or by the install command's --update (which may change
+ *                                AETHERA_SERVER_HARDENING with it)
  *   version                      print the version
  *
  * The orders it carries out act on this machine through a host that checks
@@ -110,10 +112,7 @@ export async function main(args: string[]): Promise<number> {
     return 0;
   }
   if (command === "update-helper") {
-    const container = option(rest, "--container");
-    const image = option(rest, "--image");
-    if (!container || !image) throw new Error("update-helper needs --container <runner container> --image <image@sha256:…>");
-    return runUpdateHelper({ docker: updateDocker(), stateDir: stateDir(), container, image });
+    return runUpdateHelper({ docker: updateDocker(), stateDir: stateDir(), ...helperOptions(rest) });
   }
   if (command === "point") {
     // Run beside `run` (docker exec): it writes a file the running runner
