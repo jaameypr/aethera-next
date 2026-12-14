@@ -80,8 +80,8 @@ describe.skipIf(!ENABLED)("server hardening on the panel's machine, with the rea
     const info = await docker.getContainer(containerId).inspect();
     return {
       // Docker may give them back as CAP_…
-      capDrop: (info.HostConfig.CapDrop ?? []).map((c) => c.replace(/^CAP_/, "")),
-      capAdd: (info.HostConfig.CapAdd ?? []).map((c) => c.replace(/^CAP_/, "")),
+      capDrop: ((info.HostConfig.CapDrop ?? []) as string[]).map((c) => c.replace(/^CAP_/, "")),
+      capAdd: ((info.HostConfig.CapAdd ?? []) as string[]).map((c) => c.replace(/^CAP_/, "")),
       securityOpt: info.HostConfig.SecurityOpt ?? [],
       hardenedLabel: info.Config.Labels?.["aethera.hardened"],
     };
