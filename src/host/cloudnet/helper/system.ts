@@ -44,6 +44,12 @@ export const UFW_RULE_FILES = ["/etc/ufw/user.rules", "/etc/ufw/user6.rules"];
 const RULE_FILE_MAX_BYTES = 1024 * 1024;
 /** `### tuple ### <action> <proto> <dport> <dst> <sport> <src> <direction>[ comment=<hex>]`: a rule without an app. */
 const TUPLE = /^### tuple ### (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+)(?: comment=([0-9a-f]*))?$/;
+/**
+ * `### tuple ### <action> <proto> <dport> <dst> <sport> <src> <dapp> <sapp>
+ * <direction>[ comment=<hex>]`: an app's rule (`ufw allow OpenSSH`), which
+ * ufw keeps apart from `allow <port>/<proto>`.
+ */
+const APP_TUPLE = /^### tuple ### (?:\S+ ){6}(?!comment=)\S+ (?!comment=)\S+ (?:in|out)\S*(?: comment=[0-9a-f]*)?$/;
 const ANYWHERE = new Set(["0.0.0.0/0", "::/0"]);
 /** The most one run of ufw or systemctl takes before it is killed. */
 export const PROGRAM_TIMEOUT_MS = 30_000;
@@ -71,16 +77,24 @@ function rule(s: PortSpec): string {
  * allow` ignores the comment). It is the panel's when it is a plain allow with the
  * helper's comment; any other is another's. Rules for ranges, both
  * protocols, a source, an interface or an app are other rules to ufw, which
- * neither command touches.
+ * neither command touches. A rule line in any other form throws: what it
+ * cannot read, it does not take for "none".
  */
 export function ruleOwner(s: PortSpec, texts: readonly string[]): RuleOwner {
   const [port, proto] = rule(s).split("/");
   const ours = Buffer.from(RULE_COMMENT).toString("hex");
   let owner: RuleOwner = "none";
   for (const text of texts) {
-    for (const line of text.split("\n")) {
-      const m = TUPLE.exec(line.trimEnd());
-      if (!m) continue;
+    for (const raw of text.split("\n")) {
+      const line = raw.trimEnd();
+      if (!line.startsWith("### tuple ###")) continue;
+      const m = TUPLE.exec(line);
+      if (!m) {
+        if (APP_TUPLE.test(line)) continue;
+        // A form this helper does not know (another ufw): it cannot tell
+        // whether the rule is one an open would take over, so it opens nothing.
+        throw new Error("ufw's rules hold a rule in a form the helper does not know, so it cannot tell whose the port is");
+      }
       const [, action, p, dport, dst, sport, src, direction, comment] = m;
       if (action.startsWith("route:")) continue;
       if (p !== proto || dport !== port || sport !== "any" || direction !== "in") continue;

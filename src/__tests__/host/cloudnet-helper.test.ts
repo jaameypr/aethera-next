@@ -850,6 +850,36 @@ describe("the helper's system calls", () => {
     expect(() => ruleOwner({ port: "25570" as never, proto: "tcp" }, [])).toThrow();
   });
 
+  it("know an app's rule, and throw on a rule in any form they do not know, rather than call the port free", () => {
+    const spec = { port: 25570, proto: "tcp" } as const;
+    for (const app of [
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 Minecraft - in",
+      "### tuple ### allow any 22 0.0.0.0/0 any 0.0.0.0/0 OpenSSH - in",
+      "### tuple ### allow tcp 25570 ::/0 any ::/0 Minecraft%20Server - in_eth0 comment=6f776e6572",
+    ]) {
+      expect(ruleOwner(spec, [app]), app).toBe("none");
+    }
+    for (const unknown of [
+      // Old ufw's form without a direction, one field too many, one more after the comment, an upper-case comment.
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0",
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in extra",
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in comment=616574686572612d706f7274 priority=1",
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in comment=616574686572612D706F7274",
+      "### tuple ###allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in",
+    ]) {
+      expect(() => ruleOwner(spec, [`*filter\n${unknown}\n`]), unknown).toThrow("ufw's rules hold a rule in a form the helper does not know");
+    }
+  });
+
+  it("refuse the open over a rule file with a rule in a form they do not know: nothing booked, no ufw run", async () => {
+    const v4 = path.join(dir, "user.rules");
+    await writeFile(v4, "*filter\n### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in v2-field\nCOMMIT\n");
+    const { answer } = await ask('{"verb":"openPort","port":25571,"proto":"tcp"}\n', { system: realSystem({ ruleFiles: [v4] }) });
+    expect(answer).toMatchObject({ ok: false, code: "HOST_MESSAGE", message: expect.stringMatching(/form the helper does not know/) });
+    expect(exec.calls).toEqual([]);
+    expect(await bookText()).toBeNull();
+  });
+
   it("read ufw's rule files as they are, skip one that is not there, and fail on one they cannot read", async () => {
     const v4 = path.join(dir, "user.rules");
     const v6 = path.join(dir, "user6.rules");
