@@ -258,6 +258,8 @@ const CN_PATHS: [string, string][] = [
 ];
 /** Paths the CloudNet part may name outside its constants: what the units hold and what no run touches. */
 const NAMED = [
+  // CloudNet's REST path, in a message: no file.
+  "/api/v3/node",
   "/dev/null",
   "/usr/sbin/nologin",
   "/bin/sh",
@@ -420,7 +422,9 @@ const STUBS: Record<string, string[]> = {
   // curl: the release's files and CloudNet's from the test's folder; CloudNet's
   // REST API answers as the spike saw it: auth 200 once the user was typed
   // into the console with the password curl was given on stdin, the node
-  // 200 once its scope was too (STUB_AUTH_FAIL, STUB_NODE_403: never).
+  // 200 once its scope was too (STUB_AUTH_FAIL, STUB_NODE_403: never;
+  // STUB_SCOPE_DROPPED: CloudNet drops the first scope line). The token is
+  // STUB_TOKEN, if set.
   curl: [
     "out=; url=; cfg=",
     "while [ $# -gt 0 ]; do",
@@ -439,12 +443,14 @@ const STUBS: Record<string, string[]> = {
     "  http://127.0.0.1:2812/api/v3/auth)",
     '    pw=$(printf "%s\\n" "$cfg" | sed -n "s/^user = \\"aethera:\\(.*\\)\\"$/\\1/p")',
     '    if [ -z "${STUB_AUTH_FAIL:-}" ] && [ -n "$pw" ] && grep -qx "rest user create aethera $pw" "$console" 2>/dev/null; then',
-    '      printf "%s" \'{"accessToken":{"token":"tok-ok","expiresIn":43199981},"refreshToken":{"token":"r","expiresIn":259199989},"scopes":[]}\' > "$out"; printf 200',
+    '      printf \'{"accessToken":{"token":"%s","expiresIn":43199981},"refreshToken":{"token":"r","expiresIn":259199989},"scopes":[]}\' "${STUB_TOKEN-tok-ok}" > "$out"; printf 200',
     '    else : > "$out"; printf 401; fi',
     "    exit 0 ;;",
     "  http://127.0.0.1:2812/api/v3/node)",
     '    tok=$(printf "%s\\n" "$cfg" | sed -n "s/^header = \\"Authorization: Bearer \\(.*\\)\\"$/\\1/p")',
-    '    if [ -z "${STUB_NODE_403:-}" ] && [ "$tok" = tok-ok ] && grep -qx "rest user aethera add scope global:admin" "$console" 2>/dev/null; then printf 200; else printf 403; fi',
+    '    scoped=$(grep -cx "rest user aethera add scope global:admin" "$console" 2>/dev/null)',
+    '    if [ -n "${STUB_SCOPE_DROPPED:-}" ]; then scoped=$((scoped - 1)); fi',
+    '    if [ -z "${STUB_NODE_403:-}" ] && [ "$tok" = tok-ok ] && [ "${scoped:-0}" -gt 0 ]; then printf 200; else printf 403; fi',
     "    exit 0 ;;",
     "  *) exit 6 ;;",
     "esac",
@@ -1197,14 +1203,36 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
 
     it("a REST user CloudNet does not take: typed three times at most, then the install stops", () => {
       const res = run(accepted(), { STUB_AUTH_FAIL: "1" });
-      expect(res.out).toContain("CloudNet's REST API does not take the user the install created (journalctl -a -u cloudnet).");
+      expect(res.out).toContain("CloudNet's REST API does not take the user the install created (the auth answered 401; see above).");
+      expect(res.calls).toContain("journalctl -a -u cloudnet -n 30 --no-pager");
       undone(res, 7);
       expect(res.calls.split("\n").filter((line) => line.startsWith("runuser -u cloudnet"))).toHaveLength(3);
     });
 
     it("a REST user without its scope stops the install: an auth alone proves nothing", () => {
       const res = run(accepted(), { STUB_NODE_403: "1" });
-      expect(res.out).toContain("CloudNet's REST API does not let the install's user read the node (journalctl -a -u cloudnet).");
+      expect(res.out).toContain("CloudNet's REST API does not let the install's user read the node (GET /api/v3/node answered 403; see above).");
+      expect(res.calls).toContain("journalctl -a -u cloudnet -n 30 --no-pager");
+      undone(res, 7);
+      // The user typed once, its scope three times.
+      expect(res.calls.split("\n").filter((line) => line.startsWith("runuser -u cloudnet"))).toHaveLength(4);
+    });
+
+    it("a scope line CloudNet drops is typed again, and the install goes on", () => {
+      const res = run(accepted(), { STUB_SCOPE_DROPPED: "1" });
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain("Done: this node shows as online in the panel.");
+      expect(res.calls.split("\n").filter((line) => line.startsWith("runuser -u cloudnet"))).toHaveLength(3);
+    });
+
+    it.each([
+      ["no token", "", "the auth's answer holds no token"],
+      ["a token that is not a JWT", "a+b/c=", "the auth's token is not a JWT"],
+      ["a token that would end the line of curl's config", "a\\\\b", "the auth's token is not a JWT"],
+    ])("an auth with %s stops the install at step 7, and says so", (_name, token, seen) => {
+      const res = run(accepted(), { STUB_TOKEN: token });
+      expect(res.out).toContain(`CloudNet's REST API does not let the install's user read the node (${seen}; see above).`);
+      expect(res.calls).not.toContain("http://127.0.0.1:2812/api/v3/node");
       undone(res, 7);
     });
 

@@ -342,13 +342,28 @@ cn_auth() {
   [ "$cn_code" = 200 ]
 }
 
-# Whether the install's user may read the node: an auth alone proves no scope.
+# Whether the install's user may read the node: an auth alone proves no
+# scope. What it saw last is in cn_seen.
 cn_rest_ok() {
-  cn_auth || return 1
-  cn_token=$(sed -n 's/.*"accessToken":{[^}]*"token":"\\([A-Za-z0-9._-]*\\)".*/\\1/p' "$CN_TMP/auth.json" | head -n 1)
-  [ -n "$cn_token" ] || return 1
+  if ! cn_auth; then
+    cn_seen="the auth answered \${cn_code:-nothing}"
+    return 1
+  fi
+  cn_token=$(sed -n 's/.*"accessToken":{[^}]*"token":"\\([^"]*\\)".*/\\1/p' "$CN_TMP/auth.json" | head -n 1)
+  # A JWT, as the runner takes it: it goes into a quoted line of curl's config.
+  case "$cn_token" in
+    "")
+      cn_seen="the auth's answer holds no token"
+      return 1
+      ;;
+    *[!A-Za-z0-9._-]*)
+      cn_seen="the auth's token is not a JWT"
+      return 1
+      ;;
+  esac
   cn_code=$(printf 'header = "Authorization: Bearer %s"\\n' "$cn_token" |
     curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -K - "http://127.0.0.1:$CN_REST_PORT/api/v3/node" 2>/dev/null) || cn_code=
+  cn_seen="GET /api/v3/node answered \${cn_code:-nothing}"
   [ "$cn_code" = 200 ]
 }
 
@@ -361,7 +376,8 @@ cn_session_ok() {
 
 # CloudNet's REST user, typed into its console (it keeps users in its own
 # database): created, then given its scope, each its own command, since a
-# second command typed at once runs before the first has finished.
+# second command typed at once runs before the first has finished. A line
+# CloudNet drops (it says nothing then) is typed again, twice at most.
 cn_rest_user() {
   cn_password=$(openssl rand -hex 24) || fail "$CN_FAILED"
   case "$cn_password" in
@@ -372,10 +388,21 @@ cn_rest_user() {
     cn_type "rest user create $CN_REST_USER $cn_password" || fail "Could not write to CloudNet's console. $CN_FAILED"
     if cn_wait 10 cn_auth; then break; fi
     cn_round=$((cn_round + 1))
-    [ "$cn_round" -le 2 ] || fail "CloudNet's REST API does not take the user the install created (journalctl -a -u cloudnet). $CN_FAILED"
+    if [ "$cn_round" -gt 2 ]; then
+      journalctl -a -u cloudnet -n 30 --no-pager >&2 || true
+      fail "CloudNet's REST API does not take the user the install created (the auth answered \${cn_code:-nothing}; see above). $CN_FAILED"
+    fi
   done
-  cn_type "rest user $CN_REST_USER add scope global:admin" || fail "Could not write to CloudNet's console. $CN_FAILED"
-  cn_wait 30 cn_rest_ok || fail "CloudNet's REST API does not let the install's user read the node (journalctl -a -u cloudnet). $CN_FAILED"
+  cn_round=0
+  while :; do
+    cn_type "rest user $CN_REST_USER add scope global:admin" || fail "Could not write to CloudNet's console. $CN_FAILED"
+    if cn_wait 15 cn_rest_ok; then break; fi
+    cn_round=$((cn_round + 1))
+    if [ "$cn_round" -gt 2 ]; then
+      journalctl -a -u cloudnet -n 30 --no-pager >&2 || true
+      fail "CloudNet's REST API does not let the install's user read the node ($cn_seen; see above). $CN_FAILED"
+    fi
+  done
   (umask 077 && printf '{"user":"%s","password":"%s"}\\n' "$CN_REST_USER" "$cn_password" > "$CN_TMP/cloudnet-rest.json") || fail "$CN_FAILED"
   install -m 0600 -o aethera-runner -g aethera-runner "$CN_TMP/cloudnet-rest.json" "$CN_STATE/cloudnet-rest.json" || fail "$CN_FAILED"
   rm -f "$CN_TMP/cloudnet-rest.json" "$CN_TMP/auth.json"
