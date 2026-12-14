@@ -139,6 +139,8 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
     process.env.AETHERA_BACKUP_DIR = path.join(root, "backup");
     process.env.AETHERA_WORLD_UPLOAD_DIR = path.join(root, "upload");
     process.env.AETHERA_WORKER_SCRIPT = path.resolve("scripts/backup-worker.js");
+    // A server may run only an allowed image: the stand-in is allowed here.
+    process.env.AETHERA_ALLOWED_IMAGES = IMAGE;
     serverDir = path.join(root, "run", `${PROJECT_KEY}-${IDENTIFIER}`);
 
     servers = await import("@/lib/services/server.service");
@@ -191,6 +193,7 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
     delete process.env.AETHERA_BACKUP_DIR;
     delete process.env.AETHERA_WORLD_UPLOAD_DIR;
     delete process.env.AETHERA_WORKER_SCRIPT;
+    delete process.env.AETHERA_ALLOWED_IMAGES;
   }, 120_000);
 
   it("creates a server: a record and a folder, no container yet", async () => {
