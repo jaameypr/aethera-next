@@ -223,6 +223,11 @@ A node is another Linux machine with Docker whose servers the panel runs through
 
 **Removing a node.** **Admin → Nodes → Remove**. While servers or backups are on the node, move them first (Empty this host), or tick "leave their data on that machine": they then stay in the panel, marked as on a removed node, and can only be deleted. The node's key is revoked, and the page shows two commands to run on the machine as root: `--uninstall` removes the runner, its key and its servers' containers (their files and backups stay), `--uninstall --purge` also deletes the data and backup folders the runner was given. Both ask before they remove anything (`--yes` skips the question). **Revoke** alone cuts a node off at once and for good, without removing it from the list.
 
+### Upgrading from 1.3.0
+
+- **Env keys that run code as root.** A server's env can no longer set the keys that the image's start, which runs as root, would read (`LD_*`, `BASH_ENV`, `PATH`, `HOME`, `UID` and others): such a key stored before is left out of the server's next container. A running container made before can still hold one; the server's page says so until its next start or restart, which makes the container anew. A stopped server's container that holds one is removed at its stop, and when its node's runner connects, so that a node's boot does not start it as it is.
+- **On a node, that notice needs the runner of this release.** The page reads a running container's env through a runner order that 1.3.0 runners do not have: on their nodes the notice stays off, also for a container made before. Update the runners after the panel, with **Update all runners** (Admin → Nodes); a 1.3.0 runner updates itself on that order. The removal of a stopped server's container does not wait for the update: it works with a 1.3.0 runner too.
+
 ### Upgrading to 1.3.0
 
 1.3.0 brings nodes; they are optional. An installation without them keeps working as before, with these changes:
