@@ -180,3 +180,31 @@ describe("formatActivityLabel for hostname routing", () => {
     expect(formatActivityLabel(t, "ROUTER_RESTARTED", "alice", { host: "berlin" })).toBe("alice restarted the router of berlin");
   });
 });
+
+describe("formatActivityLabel for CloudNet", () => {
+  const tde = buildT(de);
+  const port = { nodeId: "n1", nodeName: "lobby", port: 25570, proto: "tcp" };
+
+  it("names the network that was created", () => {
+    const details = { networkId: "x", networkName: "Main", networkKey: "main" };
+    expect(formatActivityLabel(t, "NETWORK_CREATED", "alice", details)).toBe("alice created network Main");
+    expect(formatActivityLabel(tde, "NETWORK_CREATED", "alice", details)).toBe("alice hat das Netzwerk Main angelegt");
+  });
+
+  it("names the port and the node of a port opened or closed, and of CloudNet's restart", () => {
+    expect(formatActivityLabel(t, "NODE_PORT_OPENED", "alice", port)).toBe("alice opened port 25570/tcp on node lobby");
+    expect(formatActivityLabel(t, "NODE_PORT_CLOSED", "alice", port)).toBe("alice closed port 25570/tcp on node lobby");
+    expect(formatActivityLabel(tde, "NODE_PORT_OPENED", "alice", port)).toBe(
+      "alice hat den Port 25570/tcp auf dem Node lobby geöffnet",
+    );
+    expect(formatActivityLabel(tde, "NODE_PORT_CLOSED", "alice", port)).toBe(
+      "alice hat den Port 25570/tcp auf dem Node lobby geschlossen",
+    );
+    expect(formatActivityLabel(t, "CLOUDNET_RESTARTED", "alice", { nodeName: "lobby" })).toBe(
+      "alice restarted CloudNet on node lobby",
+    );
+    expect(formatActivityLabel(tde, "CLOUDNET_RESTARTED", "alice", { nodeName: "lobby" })).toBe(
+      "alice hat CloudNet auf dem Node lobby neu gestartet",
+    );
+  });
+});

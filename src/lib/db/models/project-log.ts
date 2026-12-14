@@ -48,6 +48,14 @@ export const PROJECT_LOG_ACTIONS = [
   "ROUTER_RESTARTED",
   /** A server was switched to a name, renamed, or switched back to its own port (`change`, `from`, `to`). */
   "SERVER_ROUTING_CHANGED",
+  /** An admin made a CloudNet network (in the nodes log: networkId, networkName, networkKey). */
+  "NETWORK_CREATED",
+  /** An admin opened a port on a CloudNet node (nodeId, nodeName, port, proto; `result: "unknown"` when the node did not say). */
+  "NODE_PORT_OPENED",
+  /** An admin closed a port on a CloudNet node (nodeId, nodeName, port, proto; `result: "unknown"` when the node did not say). */
+  "NODE_PORT_CLOSED",
+  /** An admin restarted CloudNet on a CloudNet node (nodeId, nodeName). */
+  "CLOUDNET_RESTARTED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

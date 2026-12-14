@@ -42,6 +42,10 @@ export function formatActivityLabel(
     moved: String(details.moved ?? 0),
     failed: String(details.failed ?? 0),
     skipped: String(details.skipped ?? 0),
+    // A CloudNet network, and a port on a CloudNet node.
+    network: String(details.networkName ?? ""),
+    port: String(details.port ?? ""),
+    proto: String(details.proto ?? ""),
   };
   // A move that failed, went back to the state before it, or was given up says so.
   let key =

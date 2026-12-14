@@ -1,4 +1,5 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
+import { NODE_ROLES, type NodeRole } from "@/host/protocol/messages";
 
 /**
  * A machine that runs servers for the panel through a runner (design 5.2).
@@ -8,8 +9,11 @@ import mongoose, { Schema, type Document, type Model } from "mongoose";
  * away, and "removed" when an admin removes it (its key revoked first). A
  * revoked or removed node keeps its record (and frees its name).
  *
- * A later epic (CloudNet) gives a node a role. Nothing here assumes there is
- * none: a new field can be added with a default.
+ * A node has a role from the day it is added, never changed: "servers" (it
+ * runs the panel's servers in Docker) or "cloudnet" (it runs CloudNet, in a
+ * network). Records from before roles have none, and `.lean()` reads give
+ * them no default: every reader takes a missing role as "servers", and
+ * every filter for servers nodes is `role: { $ne: "cloudnet" }`.
  */
 
 /** Lower case letters, digits and dashes; 1–40 characters; no dash at either end. */
@@ -53,6 +57,12 @@ export interface INode extends Document {
   _id: mongoose.Types.ObjectId;
   name: string;
   state: NodeState;
+  /** What the node is for; missing on a record from before roles (read it as `role ?? "servers"`). */
+  role?: NodeRole;
+  /** The network a CloudNet node belongs to; none for a servers node. */
+  network?: mongoose.Types.ObjectId;
+  /** The CloudNet version a CloudNet node's runner says it runs (the one its install pinned). */
+  cloudnetVersion?: string;
   /** The runner's Ed25519 public key (raw, base64url), bound at enrollment. */
   publicKey?: string;
   keyFingerprint?: string;
@@ -87,6 +97,11 @@ export interface INode extends Document {
   removedBy?: mongoose.Types.ObjectId;
 }
 
+/** Whether the node is a CloudNet node: only one belongs to a network, and it must. */
+function isCloudnet(this: INode): boolean {
+  return this.role === "cloudnet";
+}
+
 const NodeSchema = new Schema<INode>({
   name: {
     type: String,
@@ -98,6 +113,17 @@ const NodeSchema = new Schema<INode>({
     },
   },
   state: { type: String, enum: NODE_STATES, default: "pending", required: true },
+  // Set when the node is added, never changed after: a runner's orders depend on it.
+  role: { type: String, enum: NODE_ROLES, default: "servers", immutable: true },
+  // Set with the role, never changed after: a node does not move between
+  // networks, and no update puts a network on a servers node.
+  network: {
+    type: Schema.Types.ObjectId,
+    ref: "Network",
+    immutable: true,
+    required: [isCloudnet, "A CloudNet node belongs to a network"],
+  },
+  cloudnetVersion: { type: String, maxlength: 64 },
   publicKey: { type: String },
   keyFingerprint: { type: String },
   runnerVersion: { type: String, maxlength: 64 },
@@ -135,6 +161,10 @@ const NodeSchema = new Schema<INode>({
   removedBy: { type: Schema.Types.ObjectId, ref: "User" },
 });
 
+// Only a CloudNet node belongs to a network (set on the path: with the
+// field's immutable option the inline form does not type-check).
+NodeSchema.path("network").validate(isCloudnet, "Only a CloudNet node belongs to a network");
+
 // One live node per name; a revoked node leaves its name free.
 NodeSchema.index(
   { name: 1 },
@@ -146,6 +176,14 @@ NodeSchema.index(
   {
     unique: true,
     partialFilterExpression: { state: { $in: ["pending", "active"] }, playersDomain: { $type: "string" } },
+  },
+);
+// A network has one live node until clusters (#63).
+NodeSchema.index(
+  { network: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { state: { $in: ["pending", "active"] }, network: { $type: "objectId" } },
   },
 );
 // A key belongs to one node, ever.

@@ -9,6 +9,8 @@ import {
   Trash2,
   ArrowUpCircle,
   Database,
+  DoorClosed,
+  DoorOpen,
   DatabaseBackup,
   AlertTriangle,
   UserPlus,
@@ -66,6 +68,10 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   HOST_EMPTIED: { Icon: ArrowRightLeft, className: "text-info" },
   ROUTING_CHANGED: { Icon: Network, className: "text-warning" },
   ROUTER_RESTARTED: { Icon: RotateCw, className: "text-warning" },
+  NETWORK_CREATED: { Icon: Network, className: "text-brand" },
+  NODE_PORT_OPENED: { Icon: DoorOpen, className: "text-warning" },
+  NODE_PORT_CLOSED: { Icon: DoorClosed, className: "text-muted-foreground" },
+  CLOUDNET_RESTARTED: { Icon: RotateCw, className: "text-warning" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };
