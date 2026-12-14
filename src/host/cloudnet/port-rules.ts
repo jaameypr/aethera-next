@@ -17,6 +17,7 @@ import type { CloudnetConfig } from "./config";
  *   open  a port below 1024, or a reserved one (either protocol)  RESERVED_PORT
  *   open  the proxy's port over tcp, or one opened already          no change
  *   open  when OPEN_PORTS_MAX are open                              TOO_MANY_PORTS
+ *   open  a port the owner opened in ufw by hand (helper only)      OPEN_OUTSIDE_PANEL
  *   close an SSH port (either protocol) or the proxy's over tcp     FIXED_PORT
  *   close a port that was not opened                                NOT_OPENED
  *

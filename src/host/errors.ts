@@ -36,6 +36,11 @@ export type HostErrorCode =
   | "NOT_OPENED"
   /** As many ports are open on the CloudNet node as may be. */
   | "TOO_MANY_PORTS"
+  /**
+   * A port the CloudNet node's owner opened in ufw by hand (a rule for it
+   * the panel did not add): the panel neither opens nor closes it.
+   */
+  | "OPEN_OUTSIDE_PANEL"
   /** The root helper of a CloudNet node did not answer. */
   | "HELPER_UNREACHABLE"
   /** CloudNet's REST API on the node did not answer. */

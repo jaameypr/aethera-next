@@ -37,6 +37,7 @@ const HELPER_CODES = new Set<HostErrorCode>([
   "FIXED_PORT",
   "NOT_OPENED",
   "TOO_MANY_PORTS",
+  "OPEN_OUTSIDE_PANEL",
   "HELPER_UNREACHABLE",
   "REFUSED",
 ]);

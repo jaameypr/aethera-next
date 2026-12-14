@@ -501,7 +501,7 @@ describe("a rule an owner set in ufw by hand", () => {
   it("keeps the panel from opening that port: REFUSED, nothing booked, no ufw run", async () => {
     const { system, calls } = recordingSystem({}, "other");
     const { answer } = await ask(OWNERS_25570, { system });
-    expect(answer).toMatchObject({ ok: false, code: "REFUSED", message: expect.stringMatching(/already open outside the panel/) });
+    expect(answer).toMatchObject({ ok: false, code: "OPEN_OUTSIDE_PANEL", message: expect.stringMatching(/already open outside the panel/) });
     expect(system.existingRule).toHaveBeenCalledWith({ port: 25570, proto: "tcp" });
     expect(calls).toEqual([]);
     expect(await bookText()).toBeNull();
@@ -513,7 +513,7 @@ describe("a rule an owner set in ufw by hand", () => {
 
   it("is never deleted by the undo of an open that failed: the open is refused before ufw runs", async () => {
     const { system, calls } = recordingSystem({ allow: true }, "other");
-    expect((await ask(OWNERS_25570, { system })).answer).toMatchObject({ ok: false, code: "REFUSED" });
+    expect((await ask(OWNERS_25570, { system })).answer).toMatchObject({ ok: false, code: "OPEN_OUTSIDE_PANEL" });
     expect(calls).toEqual([]);
   });
 

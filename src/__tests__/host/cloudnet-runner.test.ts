@@ -221,6 +221,7 @@ describe("the CloudNet runner's orders", () => {
     for (const [code, expected] of [
       ["NOT_OPENED", "NOT_OPENED"],
       ["TOO_MANY_PORTS", "TOO_MANY_PORTS"],
+      ["OPEN_OUTSIDE_PANEL", "OPEN_OUTSIDE_PANEL"],
       ["RESERVED_PORT", "RESERVED_PORT"],
       ["HELPER_UNREACHABLE", "HELPER_UNREACHABLE"],
       ["HOST_MESSAGE", "HOST_MESSAGE"],
@@ -233,6 +234,17 @@ describe("the CloudNet runner's orders", () => {
       const err = await h["cloudnet.openPort"]!({ port: 25571, proto: "tcp" }).catch((e: unknown) => e);
       expect(answerError(err), code).toEqual({ code: expected, message: "ufw said no" });
     }
+  });
+
+  it("pass the helper's OPEN_OUTSIDE_PANEL on to the panel unchanged, its words included, and keep REFUSED for the rest", async () => {
+    const outside = { ok: false, code: "OPEN_OUTSIDE_PANEL", message: "25570/tcp is already open outside the panel: ufw has a rule for it" } as const;
+    const { h } = await handlers({ helper: fakeHelper(outside).helper });
+    const err = await h["cloudnet.openPort"]!({ port: 25570, proto: "tcp" }).catch((e: unknown) => e);
+    expect(answerError(err)).toEqual({ code: "OPEN_OUTSIDE_PANEL", message: outside.message });
+    const refused = await (await handlers({ helper: fakeHelper({ ok: false, code: "REFUSED", message: "Not a port" }).helper })).h[
+      "cloudnet.openPort"
+    ]!({ port: 25570, proto: "tcp" }).catch((e: unknown) => e);
+    expect(answerError(refused)).toEqual({ code: "REFUSED", message: "Not a port" });
   });
 
   it("refuse an answer of the helper that lacks what the order answers", async () => {

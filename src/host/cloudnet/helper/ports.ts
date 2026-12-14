@@ -163,7 +163,7 @@ export class PortBook {
     const found = await sys.existingRule(spec);
     if (found === "other") {
       throw new HostError(
-        "REFUSED",
+        "OPEN_OUTSIDE_PANEL",
         `${name(spec)} is already open outside the panel: ufw has a rule for it that the panel did not add, so the panel neither opens nor closes it`,
       );
     }
