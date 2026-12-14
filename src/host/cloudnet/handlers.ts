@@ -14,7 +14,7 @@ import type { OrderFn } from "../runner/order-handler";
 import type { StateStore } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
 import type { CloudnetConfig } from "./config";
-import { HELPER_ASK_MAX_MS, type HelperCall } from "./helper-client";
+import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS, type HelperCall } from "./helper-client";
 import { HELPER_RUNTIME_MAX_MS, type HelperAnswer, type HelperRequest } from "./helper/request";
 import { capacity, hostMetrics } from "./metrics";
 import { isFixed, isReserved, problemMessage } from "./port-rules";
@@ -103,8 +103,12 @@ export function createCloudnetHandlers(d: {
   // waiting for still finishes its work (and its port book) first. That
   // hold ends after HELPER_RUNTIME_MAX_MS at the latest, when systemd has
   // ended the helper. A request waits for its turn within its own
-  // HELPER_ASK_MAX_MS, so the panel (60 s) always hears back first.
+  // HELPER_ASK_MAX_MS, so the panel (60 s) always hears back first, and
+  // goes out only with HELPER_SEND_MIN_MS of it left: otherwise it is
+  // refused unsent, so its outcome is known (nothing changed).
   let free: Promise<void> = Promise.resolve();
+  const notSent = () =>
+    new HostError("HELPER_UNREACHABLE", "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute");
   async function ask(r: HelperRequest): Promise<HelperAnswer & { ok: true }> {
     const until = Date.now() + HELPER_ASK_MAX_MS;
     const before = free;
@@ -113,7 +117,12 @@ export function createCloudnetHandlers(d: {
     if (!(await within(before, until - Date.now()))) {
       // Not sent: the one after waits for the one before, as this one did.
       void before.then(done);
-      throw new HostError("HELPER_UNREACHABLE", "The CloudNet helper is still at work on an earlier request: try again in a minute");
+      throw notSent();
+    }
+    if (until - Date.now() < HELPER_SEND_MIN_MS) {
+      // Its turn came too late to be carried out within its time: not sent, and the next one's turn.
+      done();
+      throw notSent();
     }
     let call: HelperCall;
     try {

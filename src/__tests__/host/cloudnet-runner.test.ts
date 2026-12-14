@@ -17,7 +17,7 @@ import {
 import { parseHostMetrics, type PortList, type RestCall } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
 import type { HelperAnswer, HelperRequest } from "@/host/cloudnet/helper/request";
-import { HELPER_ASK_MAX_MS, type HelperCall } from "@/host/cloudnet/helper-client";
+import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS, type HelperCall } from "@/host/cloudnet/helper-client";
 import { HELPER_RUNTIME_MAX_MS } from "@/host/cloudnet/helper/request";
 import { createCloudnetHandlers } from "@/host/cloudnet/handlers";
 import { HOST_METRICS_MAX_MS } from "@/host/cloudnet/metrics";
@@ -293,15 +293,44 @@ describe("the CloudNet runner's orders", () => {
     await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS);
     expect(await second).toMatchObject({ code: "HELPER_UNREACHABLE", message: expect.stringMatching(/still at work/) });
     expect(asked).toHaveLength(1);
-    // One at 60 s goes at 90 s, when the hold ends, with what is left of its 40 s.
-    await vi.advanceTimersByTimeAsync(20_000);
+    // One at 70 s goes at 90 s, when the hold ends, with what is left of its 40 s.
+    await vi.advanceTimersByTimeAsync(30_000);
     const third = h["cloudnet.ports"]!({});
-    await vi.advanceTimersByTimeAsync(HELPER_RUNTIME_MAX_MS - 60_000 - 1);
+    await vi.advanceTimersByTimeAsync(HELPER_RUNTIME_MAX_MS - 70_000 - 1);
     expect(asked).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(await third).toEqual(LIST);
     expect(asked).toHaveLength(2);
-    expect(asked[1].totalMs).toBe(HELPER_ASK_MAX_MS - (HELPER_RUNTIME_MAX_MS - 60_000));
+    expect(asked[1].totalMs).toBe(HELPER_ASK_MAX_MS - (HELPER_RUNTIME_MAX_MS - 70_000));
+  });
+
+  it("send a request only with 15 s of its 40 s left: one whose turn comes later is refused unsent, and the next goes", async () => {
+    const asked: { r: HelperRequest; totalMs: number }[] = [];
+    const closes: (() => void)[] = [];
+    const helper: Helper = async (r, o) => {
+      asked.push({ r, totalMs: o.totalMs });
+      return { answer: { ok: true, ports: LIST }, closed: new Promise<void>((resolve) => closes.push(resolve)) };
+    };
+    const { h } = await handlers({ helper });
+    vi.useFakeTimers();
+    expect(HELPER_SEND_MIN_MS).toBe(15_000);
+    expect(await h["cloudnet.openPort"]!({ port: 25570, proto: "tcp" })).toEqual(LIST);
+    // Its turn comes with 1 ms of its 40 s left: not sent, so nothing changed.
+    const late = h["cloudnet.openPort"]!({ port: 25570, proto: "udp" }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS - 1);
+    closes[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await late).toMatchObject({ code: "HELPER_UNREACHABLE", message: expect.stringMatching(/still at work.*not sent/) });
+    expect(asked.map((a) => a.r)).toEqual([{ verb: "openPort", port: 25570, proto: "tcp" }]);
+    // The next goes at once; one whose turn comes with exactly 15 s left goes too.
+    expect(await h["cloudnet.ports"]!({})).toEqual(LIST);
+    expect(asked[1].totalMs).toBe(HELPER_ASK_MAX_MS);
+    const inTime = h["cloudnet.ports"]!({});
+    await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS - HELPER_SEND_MIN_MS);
+    closes[1]();
+    expect(await inTime).toEqual(LIST);
+    expect(asked).toHaveLength(3);
+    expect(asked[2].totalMs).toBe(HELPER_SEND_MIN_MS);
   });
 
   it("each end before the panel stops waiting: its wait is longer than the runner's worst case, with 10 s to spare", () => {

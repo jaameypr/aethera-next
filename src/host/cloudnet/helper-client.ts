@@ -35,6 +35,13 @@ export const HELPER_SOCKET = "/run/aethera-cloudnet-helper.sock";
 const TIMEOUT_MS = 35_000;
 /** All attempts together, the most a request takes the runner: the panel waits 60 s for the order. */
 export const HELPER_ASK_MAX_MS = 40_000;
+/**
+ * A request that waited for its turn goes out only with this much of its
+ * HELPER_ASK_MAX_MS left: a request sent with less would likely run out
+ * while the helper still carries it out, and its outcome be unknown. With
+ * less left it is refused unsent, and the panel knows nothing changed.
+ */
+export const HELPER_SEND_MIN_MS = 15_000;
 const RETRIES = 2;
 const RETRY_PAUSE_MS = 1000;
 
