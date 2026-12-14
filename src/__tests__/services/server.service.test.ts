@@ -1414,7 +1414,7 @@ describe("the pass over the kept containers, while a server is started", () => {
     expect((await serverService.getServer(serverId))!.status).toBe("stopped");
   });
 
-  it("leaves a container running that the node started after its boot, while the record still said stopped", async () => {
+  it("stores a container running that the node started after its boot, while the record still said stopped", async () => {
     const { serverId, containerId } = await keptServer(1);
     containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
     // The runner's boot start, a moment before the pass.
@@ -1424,15 +1424,16 @@ describe("the pass over the kept containers, while a server is started", () => {
 
     expect(mockRemove).not.toHaveBeenCalled();
     expect(containers.get(containerId)?.running).toBe(true);
-    // Left to the sync, which stores it running, and to the notice.
-    const { syncServerStatus } = await import("@/lib/docker/status-sync");
-    await syncServerStatus(serverId);
-    expect((await serverService.getServer(serverId))!.status).toBe("running");
+    // Its start event came while the pass held the server, and was let go:
+    // the pass stores what it saw. The notice says what the container holds.
+    const record = await serverService.getServer(serverId);
+    expect(record!.status).toBe("running");
+    expect(record!.containerId).toBe(containerId);
     expect((await serverService.getServerStatus(serverId)).envOutdated).toBe(true);
   });
 
   it("leaves it running also when the node starts it just after the pass first looked", async () => {
-    const { containerId } = await keptServer(1);
+    const { serverId, containerId } = await keptServer(1);
     containers.get(containerId)!.env = ["LD_PRELOAD=/data/x.so"];
     let looked = false;
     wrapContainers((id, container) => ({
@@ -1451,6 +1452,7 @@ describe("the pass over the kept containers, while a server is started", () => {
     expect(looked).toBe(true);
     expect(mockRemove).not.toHaveBeenCalled();
     expect(containers.get(containerId)?.running).toBe(true);
+    expect((await serverService.getServer(serverId))!.status).toBe("running");
   });
 
   it("leaves it running also when the node starts it right after the pass took the server", async () => {
@@ -1476,9 +1478,8 @@ describe("the pass over the kept containers, while a server is started", () => {
     expect(taken).toBe(true);
     expect(mockRemove).not.toHaveBeenCalled();
     expect(containers.get(containerId)?.running).toBe(true);
-    // As it was: the sync stores it running.
     const record = await serverService.getServer(serverId);
-    expect(record!.status).toBe("stopped");
+    expect(record!.status).toBe("running");
     expect(record!.containerId).toBe(containerId);
   });
 
