@@ -1,8 +1,26 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import os from "node:os";
 import { parseCapacity } from "@/host/protocol/messages";
 import { parseHostMetrics } from "@/host/protocol/cloudnet";
-import { capacity, hostMetrics, memAvailable } from "@/host/cloudnet/metrics";
+
+const fsState = vi.hoisted(() => ({ hang: false }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    // A file system that hangs (a dead network mount): statfs never returns.
+    statfs: ((...args: Parameters<typeof actual.statfs>) =>
+      fsState.hang ? new Promise(() => {}) : actual.statfs(...args)) as typeof actual.statfs,
+  };
+});
+
+const { capacity, hostMetrics, memAvailable, HOST_METRICS_MAX_MS } = await import("@/host/cloudnet/metrics");
+
+afterEach(() => {
+  fsState.hang = false;
+  vi.useRealTimers();
+});
 
 // What a CloudNet node says of its machine: cores, load, memory (what is
 // available, as /proc/meminfo says), the disk of CloudNet's folder and the
@@ -20,6 +38,22 @@ describe("the host's metrics", () => {
 
   it("fail for a folder that is not there", async () => {
     await expect(hostMetrics("/no/such/folder/aethera")).rejects.toThrow();
+  });
+
+  it(`fail after ${10} s when the disk's file system does not answer, and capacity names no disk then`, async () => {
+    expect(HOST_METRICS_MAX_MS).toBe(10_000);
+    fsState.hang = true;
+    vi.useFakeTimers();
+    const metrics = hostMetrics(os.tmpdir()).catch((e: unknown) => e);
+    const room = capacity(os.tmpdir());
+    await vi.advanceTimersByTimeAsync(HOST_METRICS_MAX_MS - 1);
+    let settled = false;
+    void metrics.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await metrics).toMatchObject({ message: expect.stringMatching(/did not answer within 10 s/) });
+    expect((await room).disk.data).toBeNull();
   });
 
   it("take MemAvailable from /proc/meminfo, in bytes, and nothing else", () => {

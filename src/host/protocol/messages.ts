@@ -467,14 +467,21 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "transfer.setAside":
     case "transfer.restoreAside":
       return 2 * MINUTE;
-    // Longer than the runner may take: the token and the call, 30 s each.
+    // Each longer than the CloudNet runner's worst case for it, with a margin
+    // (pinned in cloudnet-runner.test.ts):
+    // - a relayed call ends within one deadline of 60 s, its token and a
+    //   second try after a 401 included (cloudnet/rest.ts RELAY_CALL_MAX_MS);
     case "cloudnet.rest":
       return 75_000;
-    // Longer than the runner's wait for the root helper (ufw, systemctl).
+    // - a request to the root helper ends within 40 s, its wait for its turn
+    //   included (cloudnet/helper-client.ts HELPER_ASK_MAX_MS);
     case "cloudnet.restart":
+    case "cloudnet.ports":
     case "cloudnet.openPort":
     case "cloudnet.closePort":
       return 60_000;
+    // - cloudnet.hostMetrics reads the disk within 10 s
+    //   (cloudnet/metrics.ts HOST_METRICS_MAX_MS): the default 30 s below.
     default:
       return ORDER_TIMEOUT_MS;
   }

@@ -144,7 +144,7 @@ describe("the CloudNet orders' answers and timeouts", () => {
     expect(orderTimeoutMs("cloudnet.openPort", {})).toBe(60_000);
     expect(orderTimeoutMs("cloudnet.closePort", {})).toBe(60_000);
     expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBe(ORDER_TIMEOUT_MS);
-    expect(orderTimeoutMs("cloudnet.ports", {})).toBe(ORDER_TIMEOUT_MS);
+    expect(orderTimeoutMs("cloudnet.ports", {})).toBe(60_000);
   });
 
   it("speaks protocol 5, keeps serving 2, and the firewall and routing stay at 4 and 3", () => {

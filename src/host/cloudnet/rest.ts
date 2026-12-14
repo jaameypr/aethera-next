@@ -23,6 +23,9 @@ import {
  * - Every request: no redirect followed (a 3xx is answered as it is), 30 s
  *   at most, and no header but `authorization`, and `content-type:
  *   application/json` with a body. Nothing of the panel's reaches a header.
+ * - A whole call, its token, a second try after a 401 and the answer's body
+ *   included, ends within one deadline, RELAY_CALL_MAX_MS: the panel waits
+ *   75 s, so nothing is sent after it was told TIMEOUT.
  * - The method and path are checked again here (relayCallProblem: the
  *   allowed pairs only), and the URL made of them must name exactly that
  *   path at CloudNet's own address.
@@ -34,6 +37,8 @@ import {
  */
 
 const TIMEOUT_MS = 30_000;
+/** One relayed call, all its requests together. */
+export const RELAY_CALL_MAX_MS = 60_000;
 /** A token is not used in its last minute. */
 const TOKEN_EARLY_MS = 60_000;
 const AUTH_ANSWER_MAX_BYTES = 64 * 1024;
@@ -102,6 +107,7 @@ export class RestRelay {
   private readonly fetcher: typeof fetch | undefined;
   private readonly now: () => number;
   private readonly timeoutMs: number;
+  private readonly callMaxMs: number;
   private readonly allowed: RelayCheckOptions;
   private token: { value: string; until: number } | null = null;
   private asking: Promise<string> | null = null;
@@ -114,6 +120,8 @@ export class RestRelay {
     now?: () => number;
     /** For tests: the most a request may take. */
     timeoutMs?: number;
+    /** For tests: the most a call may take, all its requests together. */
+    callMaxMs?: number;
     /** For tests: other pairs than RELAY_ALLOWED. */
     allowed?: RelayPairs;
   }) {
@@ -126,6 +134,7 @@ export class RestRelay {
     this.fetcher = o.fetch;
     this.now = o.now ?? Date.now;
     this.timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
+    this.callMaxMs = o.callMaxMs ?? RELAY_CALL_MAX_MS;
     this.allowed = o.allowed ? { allowed: o.allowed } : {};
   }
 
@@ -146,12 +155,13 @@ export class RestRelay {
     const parsed = new URL(url);
     if (parsed.origin !== this.origin || parsed.pathname !== c.path) throw new HostError("PATH_REFUSED", "The path does not stay a path");
 
-    const token = await this.bearer();
-    let res = await this.send(url, c.method, `Bearer ${token}`, body);
+    const deadline = AbortSignal.timeout(this.callMaxMs);
+    const token = await this.untilDeadline(this.bearer(), deadline);
+    let res = await this.send(url, c.method, `Bearer ${token}`, body, deadline);
     if (res.status === 401) {
       await res.body?.cancel().catch(() => {});
       this.forget(token);
-      res = await this.send(url, c.method, `Bearer ${await this.bearer()}`, body);
+      res = await this.send(url, c.method, `Bearer ${await this.untilDeadline(this.bearer(), deadline)}`, body, deadline);
       if (res.status === 401) {
         await res.body?.cancel().catch(() => {});
         throw authFailed("CloudNet's REST API refused the runner's token twice");
@@ -167,17 +177,37 @@ export class RestRelay {
     }
   }
 
-  /** A request to CloudNet: no redirect followed, a time limit, and only the headers given here. */
-  private async send(url: string, method: string, authorization: string, body?: string): Promise<Response> {
+  /** `p`, unless the call's deadline comes first: then CLOUDNET_UNREACHABLE (a token asked for goes on, for the next call). */
+  private untilDeadline<T>(p: Promise<T>, deadline: AbortSignal): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const late = () => reject(unreachable(deadline.reason));
+      if (deadline.aborted) late();
+      deadline.addEventListener("abort", late, { once: true });
+      p.then(
+        (value) => {
+          deadline.removeEventListener("abort", late);
+          resolve(value);
+        },
+        (err: unknown) => {
+          deadline.removeEventListener("abort", late);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        },
+      );
+    });
+  }
+
+  /** A request to CloudNet: no redirect followed, a time limit (and the call's deadline), and only the headers given here. */
+  private async send(url: string, method: string, authorization: string, body?: string, deadline?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = { authorization };
     if (body !== undefined) headers["content-type"] = "application/json";
+    const limit = AbortSignal.timeout(this.timeoutMs);
     try {
       return await (this.fetcher ?? fetch)(url, {
         method,
         headers,
         ...(body !== undefined ? { body } : {}),
         redirect: "manual",
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: deadline ? AbortSignal.any([deadline, limit]) : limit,
       });
     } catch (err) {
       throw unreachable(err);

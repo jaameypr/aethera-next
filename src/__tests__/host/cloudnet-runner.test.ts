@@ -7,6 +7,7 @@ import { b64url } from "@/host/protocol/codec";
 import { generateKeyPair, signBytes } from "@/host/protocol/keys";
 import {
   ORDER_RESULTS,
+  orderTimeoutMs,
   ordersFor,
   PROTOCOL,
   RUNNER_ROUTES,
@@ -19,6 +20,8 @@ import type { HelperAnswer, HelperRequest } from "@/host/cloudnet/helper/request
 import { HELPER_ASK_MAX_MS, type HelperCall } from "@/host/cloudnet/helper-client";
 import { HELPER_RUNTIME_MAX_MS } from "@/host/cloudnet/helper/request";
 import { createCloudnetHandlers } from "@/host/cloudnet/handlers";
+import { HOST_METRICS_MAX_MS } from "@/host/cloudnet/metrics";
+import { RELAY_CALL_MAX_MS } from "@/host/cloudnet/rest";
 import { main, runCloudnet, SESSION_OK_FILE } from "@/host/cloudnet/main";
 import { answerError } from "@/host/runner/answer-error";
 import { readPoint } from "@/host/runner/address";
@@ -297,6 +300,19 @@ describe("the CloudNet runner's orders", () => {
     expect(await third).toEqual(LIST);
     expect(asked).toHaveLength(2);
     expect(asked[1].totalMs).toBe(HELPER_ASK_MAX_MS - (HELPER_RUNTIME_MAX_MS - 60_000));
+  });
+
+  it("each end before the panel stops waiting: its wait is longer than the runner's worst case, with 10 s to spare", () => {
+    // A relayed call: one deadline for all its requests.
+    expect(orderTimeoutMs("cloudnet.rest", {})).toBeGreaterThanOrEqual(RELAY_CALL_MAX_MS + 10_000);
+    // The helper's orders: their turn and the request, within HELPER_ASK_MAX_MS.
+    for (const type of ["cloudnet.ports", "cloudnet.openPort", "cloudnet.closePort", "cloudnet.restart"] as const) {
+      expect(orderTimeoutMs(type, {}), type).toBeGreaterThanOrEqual(HELPER_ASK_MAX_MS + 10_000);
+    }
+    // The metrics: the disk within HOST_METRICS_MAX_MS.
+    expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBeGreaterThanOrEqual(HOST_METRICS_MAX_MS + 10_000);
+    expect(orderTimeoutMs("node.capacity", {})).toBeGreaterThanOrEqual(HOST_METRICS_MAX_MS + 10_000);
+    expect([RELAY_CALL_MAX_MS, HELPER_ASK_MAX_MS, HOST_METRICS_MAX_MS]).toEqual([60_000, 40_000, 10_000]);
   });
 
   it("hand a REST call to the relay as the panel sent it, checked", async () => {

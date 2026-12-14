@@ -12,6 +12,29 @@ import type { parseCapacity } from "../protocol/messages";
 /** What every node answers to node.capacity (types.ts, HostCapacity). */
 type HostCapacity = ReturnType<typeof parseCapacity>;
 
+/**
+ * The most the disk's figures take: statfs on a file system that hangs
+ * never ends. Well inside the panel's 30 s for cloudnet.hostMetrics and
+ * node.capacity (messages.ts).
+ */
+export const HOST_METRICS_MAX_MS = 10_000;
+
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${what} did not answer within ${ms / 1000} s`)), ms);
+    p.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
 /** MemAvailable of /proc/meminfo in bytes, or null where it does not say. */
 export function memAvailable(meminfo: string): number | null {
   const match = /^MemAvailable:\s+(\d{1,15}) kB$/m.exec(meminfo);
@@ -33,9 +56,9 @@ function cores(): number {
   return os.cpus().length || os.availableParallelism();
 }
 
-/** The size and free space of the file system `dir` is on. Throws if it is not there. */
+/** The size and free space of the file system `dir` is on, within HOST_METRICS_MAX_MS. Throws if it is not there. */
 async function disk(dir: string): Promise<{ total: number; free: number }> {
-  const fs = await statfs(dir);
+  const fs = await within(statfs(dir), HOST_METRICS_MAX_MS, "The file system of CloudNet's folder");
   return { total: fs.blocks * fs.bsize, free: fs.bavail * fs.bsize };
 }
 

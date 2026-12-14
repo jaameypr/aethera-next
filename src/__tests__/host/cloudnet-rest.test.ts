@@ -3,7 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { HostError } from "@/host/errors";
 import { RELAY_BODY_MAX, type RelayMethod, type RelayPairs, type RestCall } from "@/host/protocol/cloudnet";
-import { RestRelay } from "@/host/cloudnet/rest";
+import { RELAY_CALL_MAX_MS, RestRelay } from "@/host/cloudnet/rest";
 
 // The relay against a stand-in for CloudNet's REST API on 127.0.0.1: it
 // gets a token with Basic auth, keeps it until a minute before it runs
@@ -275,6 +275,39 @@ describe("a relayed call", () => {
       // never answers
     };
     expect(await refusal(relay({ timeoutMs: 300 }).call(GET_NODE))).toBe("CLOUDNET_UNREACHABLE");
+  });
+
+  it("ends a whole call within one deadline, its token and a second try included: nothing is sent after it", async () => {
+    expect(RELAY_CALL_MAX_MS).toBe(60_000);
+    // A slow CloudNet: each request takes 120 ms, and the first call is answered 401.
+    const sent: string[] = [];
+    let calls = 0;
+    const slow: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      sent.push(`${init?.method} ${url.pathname}`);
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (url.pathname === "/api/v3/auth") {
+            resolve(Response.json({ accessToken: { token: `tok-${sent.length}`, expiresIn: 3600_000 } }));
+          } else {
+            resolve(new Response("{}", { status: ++calls === 1 ? 401 : 200 }));
+          }
+        }, 120);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(init.signal!.reason);
+        });
+      });
+    };
+    const r = new RestRelay({ baseUrl: base, credentials: async () => ({ user: USER, password: PASSWORD }), fetch: slow, timeoutMs: 5000, callMaxMs: 300 });
+    const started = Date.now();
+    const err = await r.call(GET_NODE).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HostError);
+    expect(err).toMatchObject({ code: "CLOUDNET_UNREACHABLE", message: expect.stringMatching(/in time/) });
+    expect(Date.now() - started).toBeLessThan(450);
+    // The second token comes in later (for the next call); the call itself is not sent again.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(sent).toEqual(["POST /api/v3/auth", "GET /api/v3/node", "POST /api/v3/auth"]);
   });
 
   it("carries no header but its authorization and a JSON content type, besides fetch's own", async () => {
