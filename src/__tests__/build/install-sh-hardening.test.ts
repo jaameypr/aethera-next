@@ -248,7 +248,47 @@ describe.skipIf(!shell)("install.sh and server hardening", () => {
       expect(env()).toBe(before);
     });
 
-    it.each([`"aus"`, `"false`, `"false'`])("still warns of AETHERA_SERVER_HARDENING=%s: not a word it knows", (value) => {
+    // Compose also drops a " #…" comment after an unquoted value, and anything after a closing quote (#118 review I2).
+    it.each([`false # off for now`, `"false" # x`, `'false'  # x`, `"false"x`, `off #`])(
+      "takes AETHERA_SERVER_HARDENING=%s as Compose does, as off, without a warning",
+      (value) => {
+        existing([`AETHERA_SERVER_HARDENING=${value}`]);
+        const { status, out } = run();
+        expect(status, out).toBe(0);
+        expect(setting()).toEqual([`AETHERA_SERVER_HARDENING=${value}`]);
+        expect(out).not.toMatch(/not a word it knows|taken as on/);
+      },
+    );
+
+    it.each([`false # x`, `"false" # x`, `aus`, `false#x`])(
+      "turns it on with --server-hardening over AETHERA_SERVER_HARDENING=%s, after checking the servers",
+      (value) => {
+        existing([`AETHERA_SERVER_HARDENING=${value}`]);
+        const { status, out } = run(["--server-hardening"], { STUB_SERVERS: "aethera-mc-proj-a\n" });
+        expect(status, out).toBe(0);
+        expect(setting()).toEqual(["AETHERA_SERVER_HARDENING=true"]);
+        expect(log()).toMatch(/docker ps/);
+        expect(out).not.toMatch(/not a word it knows|taken as on/);
+      },
+    );
+
+    it.each([`false # x`, `"false" # x`, `aus`])(
+      "refuses to turn it on over AETHERA_SERVER_HARDENING=%s while a server's container has ENABLE_AUTOPAUSE",
+      (value) => {
+        existing([`AETHERA_SERVER_HARDENING=${value}`]);
+        const before = env();
+        const { status, out } = run(["--server-hardening"], {
+          STUB_SERVERS: "aethera-mc-proj-b\n",
+          STUB_AUTOPAUSE: "aethera-mc-proj-b",
+        });
+        expect(status).not.toBe(0);
+        expect(out).toMatch(/aethera-mc-proj-b/);
+        expect(env()).toBe(before);
+      },
+    );
+
+    // Compose cuts a comment at " #" only: "false#x" and "false<tab># x" are not words it knows.
+    it.each([`"aus"`, `"false`, `"false'`, `false#x`, `false\t# x`])("still warns of AETHERA_SERVER_HARDENING=%s: not a word it knows", (value) => {
       existing([`AETHERA_SERVER_HARDENING=${value}`]);
       const { status, out } = run();
       expect(status, out).toBe(0);

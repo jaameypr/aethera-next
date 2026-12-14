@@ -270,15 +270,25 @@ fi
 # ── Options ──────────────────────────────────
 
 # on, off or nothing (word): the way AETHERA_SERVER_HARDENING reads, "?" for a
-# word it does not know (the panel takes that as on). One pair of quotes around
-# it is dropped first, as Compose drops it when it reads .env for the panel.
+# word it does not know (the panel takes that as on). Read as Compose reads it
+# from .env for the panel: a quoted value is what its quotes hold, and anything
+# after the closing one is dropped; an unquoted one ends where a comment begins
+# (" #": a space, then "#"). A quote that is not closed reads "?".
 hardening_word() {
-  local w
-  w="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  local w="${1:-}" q
+  w="${w#"${w%%[![:space:]]*}"}"
   case "$w" in
-    \"*\") w="${w#\"}"; w="${w%\"}" ;;
-    \'*\') w="${w#\'}"; w="${w%\'}" ;;
+    \"*|\'*)
+      q="${w:0:1}"
+      w="${w:1}"
+      case "$w" in
+        *"$q"*) w="${w%%"$q"*}" ;;
+        *) echo "?"; return ;;
+      esac
+      ;;
+    *) w="${w%% #*}" ;;
   esac
+  w="$(printf '%s' "$w" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
   case "$w" in
     '') echo "" ;;
     true|1|on|yes|enabled|enable) echo on ;;
@@ -337,10 +347,12 @@ cd "$AETHERA_DIR"
 info "Installing into $(pwd)"
 
 # Turning server hardening on for an installation from before: not while a
-# server's container turns autopause on. Checked before anything is changed.
+# server's container turns autopause on. Checked before anything is changed,
+# unless its .env says on already; over a word this installer does not know
+# too, which Compose may read otherwise than it does, as off.
 HAS_HARDENING=""
 [ -f .env ] && HAS_HARDENING="$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")"
-if [ -f .env ] && [ "$WANT_HARDENING" = on ] && { [ -z "$HAS_HARDENING" ] || [ "$HAS_HARDENING" = off ]; }; then
+if [ -f .env ] && [ "$WANT_HARDENING" = on ] && [ "$HAS_HARDENING" != on ]; then
   if ! docker info >/dev/null 2>&1; then
     err "❌  Docker does not answer (is it running, and may this user use it?): the servers' containers cannot be checked for ENABLE_AUTOPAUSE, so server hardening is not turned on. Nothing was changed."
     exit 1
@@ -397,8 +409,9 @@ HARDENING_NOTE=""
 if [ "$NEW_ENV" = 1 ]; then
   if [ "$WANT_HARDENING" = off ]; then set_env AETHERA_SERVER_HARDENING false; else set_env AETHERA_SERVER_HARDENING true; fi
 elif [ "$WANT_HARDENING" = on ]; then
+  # A word it does not know is written over too: asked for, it ends on.
   case "$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")" in
-    on|"?") ;;
+    on) ;;
     *)
       set_env AETHERA_SERVER_HARDENING true
       info "Server hardening turned on (AETHERA_SERVER_HARDENING=true). An existing server gets it at its next start or restart from the panel; Docker's own restarts (after a crash or a reboot) keep its old container until then."
