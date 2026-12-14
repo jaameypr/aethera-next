@@ -3,7 +3,7 @@ import "server-only";
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer, type IServerCrash } from "@/lib/db/models/server";
 import { nextCrash } from "@/host/rules/crash";
-import { getLocalHost, hostFor, LOCAL_HOST_ID, localHostOff, onHost } from "@/lib/hosts";
+import { getLocalHost, hostFor, isLocalHost, LOCAL_HOST_ID, localHostOff, onHost } from "@/lib/hosts";
 import type { HostContainerEvent } from "@/host/types";
 import { RecentSignals } from "@/lib/docker/recent-signals";
 import {
@@ -340,6 +340,14 @@ async function haltCrashLoop(
 }
 
 /**
+ * Whether a call to the server's node failed because the node could not be
+ * asked: what it did is not known (as server.service's nodeWentAway).
+ */
+function nodeWentAway(server: IServer, err: unknown): boolean {
+  return !isLocalHost(server) && (err as { code?: string } | null)?.code === "HOST_UNREACHABLE";
+}
+
+/**
  * The server process ended on its own with exit code 0: someone typed "/stop"
  * in the game or the console. They want the server off, but Docker's restart
  * policy starts the container again on any exit, so the panel stops it.
@@ -353,12 +361,30 @@ async function handleCleanExit(server: IServer, containerId: string): Promise<vo
   await stopForGood(server, containerId, {}, async () => {
     // The record as a start reads it, so the stamp is the one a start compares.
     const now = await ServerModel.findById(server._id);
-    const kept = now
-      ? await keepIfCurrent(now, containerId).catch((err) => {
-          console.warn(`[event-listener] Could not check the kept container of server ${server._id}:`, err);
-          return true;
-        })
-      : true;
+    let kept = true;
+    try {
+      if (now) kept = await keepIfCurrent(now, containerId);
+    } catch (err) {
+      console.warn(`[event-listener] Could not check the kept container of server ${server._id}:`, err);
+      // As after a soft stop whose check failed: the container stays as it
+      // is, maybe outdated, so the server is in error, which keeps it off its
+      // node's list of servers to start at a boot. A node that went away
+      // meanwhile leaves it stopping: the compare when the node is back
+      // settles it, and the pass over the kept containers then checks it.
+      if (nodeWentAway(server, err)) return;
+      const failed = await ServerModel.findOneAndUpdate(
+        { _id: server._id, status: "stopping" },
+        { $set: { status: "error", containerStatus: err instanceof Error && err.message ? err.message : "stop failed" } },
+      );
+      if (failed) {
+        notify(
+          server,
+          "SERVER_ERROR",
+          "Server was stopped from inside the server, but its container could not be checked. Start it again from the panel.",
+        );
+      }
+      return;
+    }
     const stopped = await ServerModel.findOneAndUpdate(
       { _id: server._id, status: "stopping" },
       kept

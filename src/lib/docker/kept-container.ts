@@ -1,6 +1,7 @@
 import "server-only";
 
 import { ServerModel, type IServer } from "@/lib/db/models/server";
+import type { ContainerInspection } from "@/host/types";
 import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { holdLifecycleOp, isLifecycleOpActive, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
@@ -24,12 +25,16 @@ import { HARDENED_LABEL } from "@/host/rules/hardening";
  * (autonomy). So it is kept only while it is current.
  */
 
-/** Containers whose env was read, by host and id: a container's env never changes. */
+/**
+ * Containers looked at, by host and id: whether each holds an env key the
+ * panel now drops. A container's env never changes. Only that is kept, never
+ * the env itself: it holds the server's secrets (CF_API_KEY and the like).
+ */
 const ENV_KEPT = 1000;
 /** How long a failure to read one counts, before it is asked again. */
 const ENV_FAILED_MS = 60_000;
 
-type Read = { env: string[] } | { failedAt: number };
+type Read = { dropsKeys: boolean } | { failedAt: number };
 
 declare global {
   var aetheraGivenEnv: Map<string, Read> | undefined;
@@ -37,37 +42,17 @@ declare global {
 
 const read = () => (globalThis.aetheraGivenEnv ??= new Map());
 
+/** Notes what was read of a container, the newest last; the oldest go past ENV_KEPT, failures too. */
+function remember(key: string, value: Read): void {
+  const known = read();
+  known.delete(key);
+  known.set(key, value);
+  while (known.size > ENV_KEPT) known.delete(known.keys().next().value!);
+}
+
 /** For tests, whose containers' ids come again: forgets every env read. */
 export function forgetGivenEnv(): void {
   read().clear();
-}
-
-/**
- * The env the server's container was given beyond its image's own (see
- * HostContainers.givenEnv). Null when it is gone; undefined when that cannot
- * be told: a runner from before the order, or a host that did not answer.
- */
-async function givenEnvOf(server: IServer, containerId: string): Promise<string[] | null | undefined> {
-  const key = `${server.host ?? LOCAL_HOST_ID}:${containerId}`;
-  const known = read().get(key);
-  if (known && "env" in known) return known.env;
-  if (known && Date.now() - known.failedAt < ENV_FAILED_MS) return undefined;
-
-  let env: string[] | null;
-  try {
-    env = await hostFor(server).containers.givenEnv(containerId);
-  } catch {
-    read().set(key, { failedAt: Date.now() });
-    return undefined;
-  }
-  if (env === null) {
-    read().delete(key);
-    return null;
-  }
-  read().delete(key);
-  read().set(key, { env });
-  while (read().size > ENV_KEPT) read().delete(read().keys().next().value!);
-  return env;
 }
 
 /** The keys of a container's env ("NAME=value" each) the panel now drops (see droppedEnvKeys). */
@@ -82,12 +67,31 @@ export function droppedKeysIn(env: readonly string[]): string[] {
 
 /**
  * Whether the server's container holds an env key the panel now drops: read
- * from the container, never from the record, which may have been saved anew
- * since. False when that cannot be told (see givenEnvOf).
+ * from the container (see HostContainers.givenEnv), never from the record,
+ * which may have been saved anew since. False when it is gone, or when that
+ * cannot be told: a runner from before the order, or a host that did not
+ * answer.
  */
 export async function containerHoldsDroppedEnv(server: IServer, containerId: string): Promise<boolean> {
-  const env = await givenEnvOf(server, containerId);
-  return !!env && droppedKeysIn(env).length > 0;
+  const key = `${server.host ?? LOCAL_HOST_ID}:${containerId}`;
+  const known = read().get(key);
+  if (known && "dropsKeys" in known) return known.dropsKeys;
+  if (known && Date.now() - known.failedAt < ENV_FAILED_MS) return false;
+
+  let env: string[] | null;
+  try {
+    env = await hostFor(server).containers.givenEnv(containerId);
+  } catch {
+    remember(key, { failedAt: Date.now() });
+    return false;
+  }
+  if (env === null) {
+    read().delete(key);
+    return false;
+  }
+  const dropsKeys = droppedKeysIn(env).length > 0;
+  remember(key, { dropsKeys });
+  return dropsKeys;
 }
 
 /**
@@ -127,15 +131,8 @@ export async function isCurrentContainer(server: IServer, containerId: string): 
   return !(await containerHoldsDroppedEnv(server, containerId));
 }
 
-/**
- * Keeps the server's (stopped) container only if it is current (see
- * isCurrentContainer); removes it otherwise, so the next start makes it anew.
- * Says whether it is kept: false when it was removed or is gone.
- */
-export async function keepIfCurrent(server: IServer, containerId: string): Promise<boolean> {
-  const current = await isCurrentContainer(server, containerId);
-  if (current === null) return false;
-  if (current) return true;
+/** Removes a container that is not to be kept. One that is gone counts as removed. */
+async function removeKept(server: IServer, containerId: string): Promise<void> {
   try {
     // Normally already stopped; if not, the server saves first.
     await hostFor(server).containers.remove(containerId, {
@@ -145,37 +142,105 @@ export async function keepIfCurrent(server: IServer, containerId: string): Promi
   } catch (err) {
     if (!isContainerNotFound(err)) throw err;
   }
+}
+
+/**
+ * Keeps the server's (stopped) container only if it is current (see
+ * isCurrentContainer); removes it otherwise, so the next start makes it anew.
+ * Says whether it is kept: false when it was removed or is gone.
+ */
+export async function keepIfCurrent(server: IServer, containerId: string): Promise<boolean> {
+  const current = await isCurrentContainer(server, containerId);
+  if (current === null) return false;
+  if (current) return true;
+  await removeKept(server, containerId);
   return false;
+}
+
+/** Docker runs it, or is about to run it again. */
+function isUp(seen: ContainerInspection): boolean {
+  return !!seen.state && (seen.state.running || seen.state.status === "restarting");
 }
 
 /**
  * The containers the stopped servers of a host kept, each removed unless it
- * is current (keepIfCurrent): those kept before the panel checked them at a
- * stop. Run when a node's runner connects, before its next boot could start
- * them. A server the panel is busy with is left to that.
+ * is current (see isCurrentContainer): those kept before the panel checked
+ * them at a stop. Run when a node's runner connects, before its next boot
+ * could start them. A server the panel is busy with is left to that.
  */
 export async function removeOutdatedKeptContainers(hostId: string): Promise<void> {
-  const servers = await ServerModel.find({
+  const listed = await ServerModel.find({
     status: "stopped",
     containerId: { $nin: [null, ""] },
     move: null,
     ...onHost(hostId),
-  });
-  for (const server of servers) {
-    const serverId = server._id.toString();
+  })
+    .select("_id containerId")
+    .lean<Pick<IServer, "_id" | "containerId">[]>();
+  for (const { _id, containerId } of listed) {
+    const serverId = _id.toString();
     if (isLifecycleOpActive(serverId)) continue;
     const release = holdLifecycleOp(serverId);
     try {
-      const containerId = server.containerId!;
-      if (await keepIfCurrent(server, containerId)) continue;
-      await ServerModel.updateOne(
-        { _id: server._id, status: "stopped", containerId },
-        { $unset: { containerId: 1, containerStatus: 1 } },
-      );
+      await removeIfOutdated(hostId, _id, containerId!);
     } catch (err) {
       console.warn(`[kept-container] Could not check the kept container of server ${serverId}:`, err);
     } finally {
       release();
     }
+  }
+}
+
+/**
+ * One server's kept container, for removeOutdatedKeptContainers. A held
+ * lifecycle op is a count, not a lock: a user's start of the server can run
+ * meanwhile, and so can the node's own start after its boot.
+ */
+async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId: string): Promise<void> {
+  // The server as it is now, still stopped with this container: the list
+  // was read before the loop, and the server's settings may have changed
+  // since, or changed back, or a start may have taken it.
+  const stillKept = { _id, status: "stopped", containerId, move: null, ...onHost(hostId) };
+  const server = await ServerModel.findOne(stillKept);
+  if (!server) return;
+
+  const current = await isCurrentContainer(server, containerId);
+  if (current) return;
+  if (current === null) {
+    // Gone: nothing to remove, only the id to drop.
+    await ServerModel.updateOne(stillKept, { $unset: { containerId: 1, containerStatus: 1 } });
+    return;
+  }
+
+  // Taken first, and only while it is still stopped with this container: a
+  // start that claimed the server in the meantime got it with the container,
+  // and judges it itself (it reuses one that is current by its own record).
+  // "stopping" keeps every later start off it until the container is gone, a
+  // user's and the node's boot start alike, and keeps the container on the
+  // record: a panel that ends meanwhile leaves it where the next compare and
+  // pass find it (the compare stores it stopped, with the container while
+  // that is still there).
+  const taken = await ServerModel.updateOne(stillKept, { $set: { status: "stopping" } });
+  if (taken.modifiedCount === 0) return;
+
+  let removed = false;
+  try {
+    // Started since the record said stopped, by the node's runner after its
+    // boot: not taken down under its players. The sync stores it running,
+    // and the server's page says what it holds. Looked at last, right before
+    // the removal: the runner may have started it while the pass judged it.
+    const seen = await hostFor(server).containers.inspect(containerId);
+    if (seen && isUp(seen)) return;
+    await removeKept(server, containerId);
+    removed = true;
+  } finally {
+    // Stopped again, without the container once it is gone. Still there (up,
+    // or the removal failed): kept on the record, for the next pass.
+    await ServerModel.updateOne(
+      { _id, status: "stopping", containerId, ...onHost(hostId) },
+      removed
+        ? { $set: { status: "stopped" }, $unset: { containerId: 1, containerStatus: 1 } }
+        : { $set: { status: "stopped" } },
+    );
   }
 }
