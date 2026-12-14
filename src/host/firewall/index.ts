@@ -148,13 +148,18 @@ export function createLocalFirewall(deps: LocalHostDeps, options: { docker?: Fir
   /** A server's container or the router came or went, started or stopped: one refresh, at most once a second. */
   function onEvent(e: { labels: Record<string, string> }): void {
     const type = e.labels["aethera.type"];
-    if ((type !== "minecraft" && type !== "router") || timer) return;
+    if (type === "minecraft" || type === "router") soon();
+  }
+
+  /** One refresh, at most once a second: for an event, or for the events missed while the stream was away. */
+  function soon(): void {
+    if (timer) return;
     timer = setTimeout(
       () => {
         timer = null;
         lastRefresh = Date.now();
         refresh().catch((err) =>
-          console.error(`[firewall] The list of ports could not be written after a container event: ${message(err)}`),
+          console.error(`[firewall] The list of ports could not be written after Docker's events: ${message(err)}`),
         );
       },
       Math.max(0, lastRefresh + REFRESH_GAP_MS - Date.now()),
@@ -165,7 +170,9 @@ export function createLocalFirewall(deps: LocalHostDeps, options: { docker?: Fir
   async function follow(): Promise<void> {
     const docker = await firewallDocker();
     if (!resync) return;
-    unsubscribe ??= docker.events(onEvent);
+    // A die missed while the stream was away would keep that port open over
+    // IPv6 until the next 5-minute refresh: one refresh once it is open again.
+    unsubscribe ??= docker.events(onEvent, soon);
     await refresh();
   }
 

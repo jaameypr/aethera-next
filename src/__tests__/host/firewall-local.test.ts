@@ -23,6 +23,7 @@ class FakeFirewallDocker implements FirewallDocker {
   containers: FirewallContainer[] = [];
   lists = 0;
   private listeners = new Set<(e: DockerEvent) => void>();
+  private reopeners = new Set<() => void>();
 
   async listAethera() {
     this.lists++;
@@ -30,15 +31,22 @@ class FakeFirewallDocker implements FirewallDocker {
     return structuredClone(this.containers);
   }
 
-  events(onEvent: (e: DockerEvent) => void) {
+  events(onEvent: (e: DockerEvent) => void, onReopen?: () => void) {
     this.listeners.add(onEvent);
+    if (onReopen) this.reopeners.add(onReopen);
     return () => {
       this.listeners.delete(onEvent);
+      if (onReopen) this.reopeners.delete(onReopen);
     };
   }
 
   emit(e: DockerEvent): void {
     for (const listener of this.listeners) listener(e);
+  }
+
+  /** The event stream open again after it was away: the events meanwhile are lost. */
+  reopen(): void {
+    for (const reopener of this.reopeners) reopener();
   }
 }
 
@@ -227,6 +235,19 @@ describe("the runner's list of ports for the node's firewall", () => {
     docker.containers[1].running = true;
     docker.emit({ action: "start", labels: serverLabels("bravo") });
     await vi.waitFor(async () => expect(await written()).toEqual({ ports: list, running: list.slice(1) }), { timeout: 2500 });
+  });
+
+  it("writes the list once the event stream is open again: a die missed while it was away does not wait 5 minutes", async () => {
+    const docker = new FakeFirewallDocker();
+    docker.containers = [server("alpha", 25570)];
+    await firewallOn(docker).start();
+    const list = [{ port: 25570, proto: "tcp" }];
+    expect(await written()).toEqual({ ports: list, running: list });
+
+    // Docker restarted with live-restore: the server died meanwhile, and no event says so.
+    docker.containers[0].running = false;
+    docker.reopen();
+    await vi.waitFor(async () => expect(await written()).toEqual({ ports: list, running: [] }), { timeout: 2500 });
   });
 
   it("refreshes at most once a second through a crash loop's starts and stops", async () => {
@@ -507,6 +528,42 @@ describe("the firewall's Docker adapter", () => {
       { action: "destroy", labels: {} },
     ]);
     stop();
+  });
+
+  it("tells of each time the event stream is open again, not of its first opening", async () => {
+    vi.useFakeTimers();
+    try {
+      const streams: PassThrough[] = [];
+      const getEvents = vi.fn(async () => {
+        const stream = new PassThrough();
+        streams.push(stream);
+        return stream;
+      });
+      const docker = createFirewallDocker({ getEvents } as unknown as DockerClient);
+      const reopened = vi.fn();
+      const stop = docker.events(() => undefined, reopened);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getEvents).toHaveBeenCalledTimes(1);
+      expect(reopened).not.toHaveBeenCalled();
+
+      streams[0].end();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getEvents).toHaveBeenCalledTimes(2);
+      expect(reopened).toHaveBeenCalledTimes(1);
+
+      // Not while it cannot be opened; once, when it is.
+      getEvents.mockRejectedValueOnce(new Error("daemon away"));
+      streams[1].destroy(new Error("connection reset"));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getEvents).toHaveBeenCalledTimes(3);
+      expect(reopened).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getEvents).toHaveBeenCalledTimes(4);
+      expect(reopened).toHaveBeenCalledTimes(2);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens the event stream again after it ended (a Docker restart), and not after it was stopped", async () => {

@@ -14,8 +14,13 @@ const EVENTS_AGAIN_MS = 5_000;
 export interface FirewallDocker {
   /** Each container with an `aethera.type` label, running or not, as its configuration publishes its ports. */
   listAethera(): Promise<FirewallContainer[]>;
-  /** Follows the containers' create, destroy, start and die events until the returned function is called. */
-  events(onEvent: (e: { action: FirewallEventAction; labels: Record<string, string> }) => void): () => void;
+  /**
+   * Follows the containers' create, destroy, start and die events until the
+   * returned function is called. onReopen, each time the stream is open
+   * again after it ended or could not be opened: what happened meanwhile
+   * came as no event.
+   */
+  events(onEvent: (e: { action: FirewallEventAction; labels: Record<string, string> }) => void, onReopen?: () => void): () => void;
 }
 
 function notFound(err: unknown): boolean {
@@ -70,8 +75,10 @@ export function createFirewallDocker(client: DockerClient): FirewallDocker {
       return found;
     },
 
-    events(onEvent) {
+    events(onEvent, onReopen) {
       let closed = false;
+      /** Whether the stream ended, or could not be opened, since the last open. */
+      let missed = false;
       let stream: NodeJS.ReadableStream | null = null;
       let pause: ReturnType<typeof setTimeout> | null = null;
       const destroy = (s: NodeJS.ReadableStream | null) => (s as unknown as { destroy?: () => void } | null)?.destroy?.();
@@ -79,6 +86,7 @@ export function createFirewallDocker(client: DockerClient): FirewallDocker {
       // The stream ends when Docker restarts: opened again after a pause, until stopped.
       const again = () => {
         if (closed || pause) return;
+        missed = true;
         stream = null;
         pause = setTimeout(() => {
           pause = null;
@@ -120,6 +128,10 @@ export function createFirewallDocker(client: DockerClient): FirewallDocker {
             s.on("error", lost);
             s.on("end", lost);
             s.on("close", lost);
+            if (missed) {
+              missed = false;
+              onReopen?.();
+            }
           })
           .catch(again);
       };
