@@ -6,11 +6,20 @@ import { amount, fail, finite, list, object, whole } from "./check";
  * CloudNet orders of messages.ts). Checked by the runner before it acts and
  * by the panel when it reads an answer: exact fields, types and ranges.
  *
- * The REST relay hands the panel CloudNet's own REST API on the node, which
- * listens on 127.0.0.1 only. It takes nothing but a path under /api/v3/, a
- * method, a query and a JSON body: no headers, and never a path that hands
- * out or changes credentials (CloudNet's auth and user endpoints, and the
- * REST module's own config). The runner holds the REST credentials alone.
+ * The REST relay hands the panel CloudNet's own REST API on the node, with
+ * the runner's REST user (global admin): a method and a path the relay
+ * allows (RELAY_ALLOWED), a query and a JSON body, never a header. What it
+ * grants is CloudNet admin, and CloudNet admin is code execution as the
+ * user `cloudnet` (its node config names the java every service starts, a
+ * module is a jar it loads). So the path list is no boundary against a
+ * panel that is taken over; the boundaries are elsewhere:
+ *   - the relay reaches http://127.0.0.1:<restPort> only (rest.ts), and
+ *     CloudNet's REST and node ports are never opened;
+ *   - CloudNet runs as its own user, `cloudnet`, which is neither root nor
+ *     the runner's;
+ *   - ufw changes only through the root helper and its port rules.
+ * The list keeps the relay to what the panel's pages use, so that a new
+ * endpoint of a later module-rest is refused until it is reviewed.
  *
  * Pure: it is bundled into the panel and into the CloudNet runner.
  */
@@ -59,7 +68,7 @@ export function isCloudnetVersion(value: unknown): value is string {
 
 export interface RestCall {
   method: RelayMethod;
-  /** Under /api/v3/, as relayPathProblem takes it. */
+  /** Under /api/v3/: a pair of RELAY_ALLOWED with the method (relayCallProblem). */
   path: string;
   query: Record<string, string>;
   /** Sent as JSON; none for a GET. */
@@ -69,24 +78,67 @@ export interface RestCall {
 const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
 
 /**
- * Why the relay does not take `path`, or null if it does. It takes a path
- * under /api/v3/ of plain segments (no `%`, no dot segment, no query or
- * fragment, no backslash) and of at most RELAY_PATH_MAX characters, and none
- * whose first segment after /api/v3/ starts with "auth" or "user", nor one
- * under /api/v3/module/cloudnet-rest…, in any spelling.
+ * The calls the relay makes, as (method, path) pairs: every other one is
+ * refused (PATH_REFUSED) before anything is sent. Checked against the
+ * routes of module-rest 0.5.1 (V3HttpHandlerNode). #57 adds its pairs one
+ * by one, each reviewed.
+ *
+ *   GET /api/v3/node         the node's info (Task 13's check that the relay works)
+ *   GET /api/v3/node/ping    a ping, with no body worth reading
+ *
+ * Never allowed, whatever a later feature wants (module-rest 0.5.1):
+ *   - auth*, user*, module/cloudnet-rest*: CloudNet's tokens and REST users;
+ *   - database*: the node's databases hold the REST users
+ *     (cloudnet_rest_users), their hashes, and let them be written or
+ *     cleared;
+ *   - module/* writes (load, unload, uninstall, config) and module/reload:
+ *     a module is a jar the node runs;
+ *   - PUT node/config: the java every service starts, the listeners, the
+ *     IP whitelist;
+ *   - cluster POST, PUT and DELETE: the node would connect out to another
+ *     host;
+ *   - serviceVersion/load and serviceVersion/install: the node fetches any
+ *     URL (SSRF from the node).
+ * When #57 admits the console (POST /api/v3/cluster/<node>/command), the
+ * runner refuses a command whose first word is `rest`, in any case: the
+ * REST module's console command creates and deletes REST users and their
+ * scopes, and the install's user stays the only one.
  */
-export function relayPathProblem(path: string): string | null {
+export type RelayPairs = ReadonlyArray<readonly [RelayMethod, RegExp]>;
+
+export const RELAY_ALLOWED: RelayPairs = [
+  ["GET", /^\/api\/v3\/node$/],
+  ["GET", /^\/api\/v3\/node\/ping$/],
+];
+
+/** For tests only: other pairs than RELAY_ALLOWED, to reach the rules for a body. */
+export interface RelayCheckOptions {
+  allowed?: RelayPairs;
+}
+
+/**
+ * Why the relay does not take `path` with any method, or null if some
+ * allowed pair names it. First the path's form: under /api/v3/, plain
+ * segments (no `%`, no dot segment, no query or fragment, no backslash), at
+ * most RELAY_PATH_MAX characters. Then RELAY_ALLOWED.
+ */
+export function relayPathProblem(path: string, o: RelayCheckOptions = {}): string | null {
+  const allowed = o.allowed ?? RELAY_ALLOWED;
   if (typeof path !== "string") return "The path is not a text";
   if (path.length > RELAY_PATH_MAX) return `The path is longer than ${RELAY_PATH_MAX} characters`;
   if (!RELAY_PATH.test(path)) return "The path is not one under /api/v3/ of plain segments";
-  const segments = path.split("/").slice(3).map((segment) => segment.toLowerCase());
+  const segments = path.split("/").slice(3);
   if (segments.some((segment) => segment === "." || segment === "..")) return "The path holds a dot segment";
-  const [first = "", second = ""] = segments;
-  if (first.startsWith("auth") || first.startsWith("user")) {
-    return "CloudNet's credentials are not relayed: the path is one of its auth or user endpoints";
-  }
-  if (first === "module" && second.startsWith("cloudnet-rest")) {
-    return "The REST module's own endpoints are not relayed";
+  if (!allowed.some(([, pattern]) => pattern.test(path))) return "The relay does not take this path";
+  return null;
+}
+
+/** Why the relay does not make the call `method` `path`, or null if RELAY_ALLOWED names the pair. */
+export function relayCallProblem(method: string, path: string, o: RelayCheckOptions = {}): string | null {
+  const problem = relayPathProblem(path, o);
+  if (problem) return problem;
+  if (!(o.allowed ?? RELAY_ALLOWED).some(([one, pattern]) => one === method && pattern.test(path))) {
+    return `The relay does not take ${String(method).slice(0, 16)} for this path`;
   }
   return null;
 }
@@ -115,21 +167,21 @@ export function relayBodyBytes(body: unknown): number {
  * HostError PATH_REFUSED for a path the relay does not take, and a HostError
  * TOO_LARGE for a body of RELAY_BODY_MAX bytes or more.
  */
-export function parseRestCall(v: unknown): RestCall {
-  const o = object(v, ["method", "path", "query"], ["body"]);
-  if (typeof o.method !== "string" || !(RELAY_METHODS as readonly string[]).includes(o.method)) {
+export function parseRestCall(v: unknown, o: RelayCheckOptions = {}): RestCall {
+  const c = object(v, ["method", "path", "query"], ["body"]);
+  if (typeof c.method !== "string" || !(RELAY_METHODS as readonly string[]).includes(c.method)) {
     fail("Not a method the relay takes");
   }
-  if (typeof o.path !== "string") fail("Not a path");
-  const problem = relayPathProblem(o.path);
+  if (typeof c.path !== "string") fail("Not a path");
+  const problem = relayCallProblem(c.method, c.path, o);
   if (problem) throw new HostError("PATH_REFUSED", problem);
-  const call: RestCall = { method: o.method as RelayMethod, path: o.path, query: query(o.query) };
-  if (o.body !== undefined) {
+  const call: RestCall = { method: c.method as RelayMethod, path: c.path, query: query(c.query) };
+  if (c.body !== undefined) {
     if (call.method === "GET") fail("A GET carries no body");
-    if (relayBodyBytes(o.body) >= RELAY_BODY_MAX) {
+    if (relayBodyBytes(c.body) >= RELAY_BODY_MAX) {
       throw new HostError("TOO_LARGE", `The body is larger than the relay takes (${RELAY_BODY_MAX} bytes)`);
     }
-    call.body = o.body;
+    call.body = c.body;
   }
   return call;
 }

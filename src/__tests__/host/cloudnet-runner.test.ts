@@ -300,9 +300,9 @@ describe("the CloudNet runner's orders", () => {
   });
 
   it("hand a REST call to the relay as the panel sent it, checked", async () => {
-    const answer = { status: 200, contentType: "application/json", body: '{"services":[]}' };
+    const answer = { status: 200, contentType: "application/json", body: '{"node":{}}' };
     const { h, call } = await handlers({ call: async () => answer });
-    const sent = { method: "POST", path: "/api/v3/service/lobby-1/start", query: { force: "true" }, body: { a: 1 } };
+    const sent = { method: "GET", path: "/api/v3/node", query: { x: "1" } };
     expect(await h["cloudnet.rest"]!(sent)).toEqual(answer);
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith(sent);
@@ -312,6 +312,14 @@ describe("the CloudNet runner's orders", () => {
     const { h, call } = await handlers();
     await expect(h["cloudnet.rest"]!({ method: "GET", path: "/api/v3/auth", query: {} })).rejects.toMatchObject({ code: "PATH_REFUSED" });
     await expect(h["cloudnet.rest"]!({ method: "GET", path: "/api/v3/user/x", query: {} })).rejects.toMatchObject({ code: "PATH_REFUSED" });
+    for (const [method, path] of [
+      ["POST", "/api/v3/database/cloudnet_rest_users/clear"],
+      ["POST", "/api/v3/cluster/Node-1/command"],
+      ["POST", "/api/v3/service/lobby-1/start"],
+      ["DELETE", "/api/v3/node"],
+    ]) {
+      await expect(h["cloudnet.rest"]!({ method, path, query: {} }), `${method} ${path}`).rejects.toMatchObject({ code: "PATH_REFUSED" });
+    }
     await expect(h["cloudnet.rest"]!({ method: "GET", path: "/api/v3/node", query: {}, headers: {} })).rejects.toMatchObject({ code: "REFUSED" });
     await expect(h["cloudnet.rest"]!({ method: "TRACE", path: "/api/v3/node", query: {} })).rejects.toMatchObject({ code: "REFUSED" });
     expect(call).not.toHaveBeenCalled();

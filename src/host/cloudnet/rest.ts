@@ -3,7 +3,9 @@ import {
   RELAY_BODY_MAX,
   RELAY_METHODS,
   relayBodyBytes,
-  relayPathProblem,
+  relayCallProblem,
+  type RelayCheckOptions,
+  type RelayPairs,
   type RestAnswer,
   type RestCall,
 } from "../protocol/cloudnet";
@@ -21,8 +23,9 @@ import {
  * - Every request: no redirect followed (a 3xx is answered as it is), 30 s
  *   at most, and no header but `authorization`, and `content-type:
  *   application/json` with a body. Nothing of the panel's reaches a header.
- * - The path is checked again here (relayPathProblem), and the URL made of
- *   it must name exactly that path at CloudNet's own address.
+ * - The method and path are checked again here (relayCallProblem: the
+ *   allowed pairs only), and the URL made of them must name exactly that
+ *   path at CloudNet's own address.
  * - An answer of more than RELAY_BODY_MAX bytes is not read: TOO_LARGE.
  *
  * Fails with a HostError: CLOUDNET_UNREACHABLE when CloudNet does not
@@ -99,6 +102,7 @@ export class RestRelay {
   private readonly fetcher: typeof fetch | undefined;
   private readonly now: () => number;
   private readonly timeoutMs: number;
+  private readonly allowed: RelayCheckOptions;
   private token: { value: string; until: number } | null = null;
   private asking: Promise<string> | null = null;
 
@@ -110,6 +114,8 @@ export class RestRelay {
     now?: () => number;
     /** For tests: the most a request may take. */
     timeoutMs?: number;
+    /** For tests: other pairs than RELAY_ALLOWED. */
+    allowed?: RelayPairs;
   }) {
     const url = new URL(o.baseUrl);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
@@ -120,11 +126,12 @@ export class RestRelay {
     this.fetcher = o.fetch;
     this.now = o.now ?? Date.now;
     this.timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
+    this.allowed = o.allowed ? { allowed: o.allowed } : {};
   }
 
   async call(c: RestCall): Promise<RestAnswer> {
     if (!(RELAY_METHODS as readonly string[]).includes(c.method)) throw new HostError("REFUSED", "Not a method the relay takes");
-    const problem = relayPathProblem(c.path);
+    const problem = relayCallProblem(c.method, c.path, this.allowed);
     if (problem) throw new HostError("PATH_REFUSED", problem);
     let body: string | undefined;
     if (c.body !== undefined) {

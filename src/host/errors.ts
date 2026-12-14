@@ -26,7 +26,7 @@ export type HostErrorCode =
   | "REFUSED"
   /** An order of the other role: a CloudNet runner takes no servers order, and the other way round. */
   | "WRONG_ROLE"
-  /** A CloudNet REST path the relay does not take (outside /api/v3/, or one about credentials). */
+  /** A CloudNet REST call the relay does not make: not one of its allowed (method, path) pairs. */
   | "PATH_REFUSED"
   /** A port no CloudNet node opens: SSH's, CloudNet's own, WireGuard's, or one below 1024. */
   | "RESERVED_PORT"

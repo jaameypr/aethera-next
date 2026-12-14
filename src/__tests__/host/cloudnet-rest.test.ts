@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { HostError } from "@/host/errors";
-import { RELAY_BODY_MAX, type RestCall } from "@/host/protocol/cloudnet";
+import { RELAY_BODY_MAX, type RelayMethod, type RelayPairs, type RestCall } from "@/host/protocol/cloudnet";
 import { RestRelay } from "@/host/cloudnet/rest";
 
 // The relay against a stand-in for CloudNet's REST API on 127.0.0.1: it
@@ -69,12 +69,28 @@ afterEach(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-function relay(options: { now?: () => number; timeoutMs?: number; credentials?: () => Promise<{ user: string; password: string }> } = {}) {
+/** For the rules of a body: pairs RELAY_ALLOWED does not have (#57 will). */
+const WITH_BODIES: RelayPairs = [
+  ["GET", /^\/api\/v3\/node$/],
+  ["POST", /^\/api\/v3\/node$/],
+  ["PUT", /^\/api\/v3\/service\/[^/]+$/],
+  ["DELETE", /^\/api\/v3\/service\/[^/]+$/],
+];
+
+function relay(
+  options: {
+    now?: () => number;
+    timeoutMs?: number;
+    credentials?: () => Promise<{ user: string; password: string }>;
+    allowed?: RelayPairs;
+  } = {},
+) {
   return new RestRelay({
     baseUrl: base,
     credentials: options.credentials ?? (async () => ({ user: USER, password: PASSWORD })),
     ...(options.now ? { now: options.now } : {}),
     ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.allowed ? { allowed: options.allowed } : {}),
   });
 }
 
@@ -209,7 +225,7 @@ describe("a relayed call", () => {
   });
 
   it("gives TOO_LARGE for a body of 1 MiB or more, and sends nothing of it", async () => {
-    const r = relay();
+    const r = relay({ allowed: WITH_BODIES });
     expect(await refusal(r.call({ method: "POST", path: "/api/v3/node", query: {}, body: "x".repeat(RELAY_BODY_MAX) }))).toBe(
       "TOO_LARGE",
     );
@@ -221,6 +237,28 @@ describe("a relayed call", () => {
       expect(await refusal(relay().call({ method: "GET", path: p, query: {} })), p).toBe("PATH_REFUSED");
     }
     expect(seen).toEqual([]);
+  });
+
+  it("makes no call but the pairs it allows, and asks nothing for another: not even a token", async () => {
+    const refused: [RelayMethod, string][] = [
+      ["GET", "/api/v3/database/cloudnet_rest_users/keys"],
+      ["POST", "/api/v3/database/cloudnet_rest_users/clear"],
+      ["POST", "/api/v3/cluster/Node-1/command"],
+      ["PUT", "/api/v3/node/config"],
+      ["POST", "/api/v3/module/evil/load"],
+      ["POST", "/api/v3/serviceVersion/load"],
+      ["DELETE", "/api/v3/cluster/Node-2"],
+      ["DELETE", "/api/v3/node"],
+      ["POST", "/api/v3/node/ping"],
+    ];
+    for (const [method, path] of refused) {
+      expect(await refusal(relay().call({ method, path, query: {} })), `${method} ${path}`).toBe("PATH_REFUSED");
+    }
+    expect(seen).toEqual([]);
+    const r = relay();
+    expect((await r.call(GET_NODE)).status).toBe(200);
+    expect((await r.call({ method: "GET", path: "/api/v3/node/ping", query: {} })).status).toBe(200);
+    expect(seen.map((one) => `${one.method} ${one.url}`)).toEqual(["POST /api/v3/auth", "GET /api/v3/node", "GET /api/v3/node/ping"]);
   });
 
   it("gives CLOUDNET_UNREACHABLE when nothing listens", async () => {
@@ -240,7 +278,7 @@ describe("a relayed call", () => {
   });
 
   it("carries no header but its authorization and a JSON content type, besides fetch's own", async () => {
-    const r = relay();
+    const r = relay({ allowed: WITH_BODIES });
     await r.call(GET_NODE);
     await r.call({ method: "PUT", path: "/api/v3/service/Lobby-1", query: {}, body: { a: 1 } });
     await r.call({ method: "DELETE", path: "/api/v3/service/Lobby-1", query: {} });
@@ -256,10 +294,8 @@ describe("a relayed call", () => {
   });
 
   it("encodes the query with URLSearchParams", async () => {
-    await relay().call({ method: "GET", path: "/api/v3/service/Lobby-1/logLines", query: { a: "x y", "b.c": "1&2=3", d: "ä/#?" } });
-    expect(seen[1].url).toBe(
-      `/api/v3/service/Lobby-1/logLines?${new URLSearchParams({ a: "x y", "b.c": "1&2=3", d: "ä/#?" }).toString()}`,
-    );
-    expect(seen[1].url).toBe("/api/v3/service/Lobby-1/logLines?a=x+y&b.c=1%262%3D3&d=%C3%A4%2F%23%3F");
+    await relay().call({ method: "GET", path: "/api/v3/node", query: { a: "x y", "b.c": "1&2=3", d: "ä/#?" } });
+    expect(seen[1].url).toBe(`/api/v3/node?${new URLSearchParams({ a: "x y", "b.c": "1&2=3", d: "ä/#?" }).toString()}`);
+    expect(seen[1].url).toBe("/api/v3/node?a=x+y&b.c=1%262%3D3&d=%C3%A4%2F%23%3F");
   });
 });

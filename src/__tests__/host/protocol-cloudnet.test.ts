@@ -18,12 +18,24 @@ import {
   parseRestAnswer,
   parseRestCall,
   parseRestartAnswer,
+  RELAY_ALLOWED,
+  relayCallProblem,
   relayPathProblem,
+  type RelayPairs,
 } from "@/host/protocol/cloudnet";
 
 // What the panel may ask of a CloudNet runner, and what it answers: checked
-// on both sides. The relay takes only CloudNet's REST paths, never the ones
-// that hand out or change credentials; ports are plain integers of tcp or udp.
+// on both sides. The relay makes only the (method, path) pairs it allows,
+// GET /api/v3/node and /node/ping for #56, and refuses every other call;
+// ports are plain integers of tcp or udp.
+
+/** For the rules of a body and of the path's form: pairs RELAY_ALLOWED does not have. */
+const WITH_BODIES: RelayPairs = [
+  ["GET", /^\/api\/v3\/node$/],
+  ["PUT", /^\/api\/v3\/node$/],
+  ["POST", /^\/api\/v3\/service\/[^/]+\/command$/],
+  ["GET", /^\/api\/v3\/a+$/],
+];
 
 function thrownBy(fn: () => unknown): unknown {
   try {
@@ -49,12 +61,57 @@ describe("the numbers both sides keep to", () => {
   });
 });
 
-describe("a path the relay takes", () => {
+describe("a call the relay makes", () => {
+  it("is one of exactly two pairs for #56: GET /api/v3/node and GET /api/v3/node/ping", () => {
+    expect(RELAY_ALLOWED.map(([method, pattern]) => [method, pattern.source])).toEqual([
+      ["GET", "^\\/api\\/v3\\/node$"],
+      ["GET", "^\\/api\\/v3\\/node\\/ping$"],
+    ]);
+    expect(relayCallProblem("GET", "/api/v3/node")).toBeNull();
+    expect(relayCallProblem("GET", "/api/v3/node/ping")).toBeNull();
+    expect(parseRestCall({ method: "GET", path: "/api/v3/node/ping", query: {} })).toEqual({
+      method: "GET",
+      path: "/api/v3/node/ping",
+      query: {},
+    });
+  });
+
+  // module-rest 0.5.1: each hands out or changes credentials, loads code, or reaches out.
   it.each([
-    "/api/v3/node", "/api/v3/service/Lobby-1/logLines", "/api/v3/template/local/Proxy/default",
-  ])("lets %s through", (p) => expect(relayPathProblem(p)).toBeNull());
+    ["GET", "/api/v3/auth"], ["POST", "/api/v3/auth"], ["POST", "/api/v3/auth/refresh"],
+    ["GET", "/api/v3/user"], ["GET", "/api/v3/user/abc"], ["POST", "/api/v3/user"], ["DELETE", "/api/v3/user/abc"],
+    ["GET", "/api/v3/module/cloudnet-rest/config"], ["POST", "/api/v3/module/CloudNet-Rest/unload"],
+    ["GET", "/api/v3/database"], ["GET", "/api/v3/database/cloudnet_rest_users/keys"],
+    ["GET", "/api/v3/database/cloudnet_rest_users/get"], ["POST", "/api/v3/database/cloudnet_rest_users"],
+    ["POST", "/api/v3/database/cloudnet_rest_users/clear"], ["DELETE", "/api/v3/database/cloudnet_rest_users"],
+    ["POST", "/api/v3/module/evil/load"], ["POST", "/api/v3/module/reload"], ["DELETE", "/api/v3/module/x/uninstall"],
+    ["PUT", "/api/v3/module/x/config"], ["PUT", "/api/v3/node/config"], ["GET", "/api/v3/node/config"],
+    ["POST", "/api/v3/node/reload"], ["POST", "/api/v3/cluster"], ["PUT", "/api/v3/cluster"],
+    ["DELETE", "/api/v3/cluster/Node-2"], ["POST", "/api/v3/cluster/Node-1/command"],
+    ["POST", "/api/v3/serviceVersion/load"], ["POST", "/api/v3/serviceVersion/install"],
+    ["GET", "/api/v3/service"], ["POST", "/api/v3/service/Lobby-1/start"], ["GET", "/api/v3/node/liveConsole"],
+    ["GET", "/api/v3/node/logLines"], ["GET", "/api/v3/Node"], ["GET", "/api/v3/node/ping/x"],
+  ])("refuses %s %s, PATH_REFUSED", (method, path) => {
+    expect(relayCallProblem(method, path)).not.toBeNull();
+    const thrown = thrownBy(() => parseRestCall({ method, path, query: {} }));
+    expect(thrown).toBeInstanceOf(HostError);
+    expect((thrown as HostError).code).toBe("PATH_REFUSED");
+  });
 
   it.each([
+    ["DELETE", "/api/v3/node"], ["POST", "/api/v3/node"], ["PUT", "/api/v3/node"], ["PATCH", "/api/v3/node/ping"],
+  ])("refuses an allowed path with another method: %s %s", (method, path) => {
+    expect(relayPathProblem(path)).toBeNull();
+    expect(relayCallProblem(method, path)).toMatch(new RegExp(method));
+    expect((thrownBy(() => parseRestCall({ method, path, query: {} })) as HostError).code).toBe("PATH_REFUSED");
+  });
+});
+
+describe("a path the relay takes", () => {
+  it.each(["/api/v3/node", "/api/v3/node/ping"])("lets %s through", (p) => expect(relayPathProblem(p)).toBeNull());
+
+  it.each([
+    "/api/v3/service/Lobby-1/logLines", "/api/v3/template/local/Proxy/default",
     "/api/v2/node", "/api/v3", "/api/v3/", "/api/v3//node", "/api/v3/../auth", "/api/v3/./node",
     "/api/v3/%2e%2e/auth", "/api/v3/a%2Fb", "/api/v3\\user", "/api/v3/node?x=1", "/api/v3/node#x",
     "/api/v3/auth", "/api/v3/auth/refresh", "/API/V3/Auth", "/api/v3/user", "/api/v3/User/abc",
@@ -72,8 +129,16 @@ describe("a path the relay takes", () => {
   it("takes a path of exactly the most characters, and refuses one longer", () => {
     const longest = "/api/v3/" + "a".repeat(RELAY_PATH_MAX - "/api/v3/".length);
     expect(longest).toHaveLength(RELAY_PATH_MAX);
-    expect(relayPathProblem(longest)).toBeNull();
-    expect(relayPathProblem(longest + "a")).not.toBeNull();
+    expect(relayPathProblem(longest, { allowed: WITH_BODIES })).toBeNull();
+    expect(relayPathProblem(longest + "a", { allowed: WITH_BODIES })).not.toBeNull();
+    expect(relayPathProblem(longest)).not.toBeNull();
+  });
+
+  it("checks the path's form before the pairs: no pair lets a dot segment or an escape through", () => {
+    const loose: RelayPairs = [["GET", /^\/api\/v3\/.*$/]];
+    for (const p of ["/api/v3/node/../auth", "/api/v3/%2e%2e/auth", "/api/v3/./node", "/api/v3/node?x=1", "/api/v3\\user"]) {
+      expect(relayCallProblem("GET", p, { allowed: loose }), p).not.toBeNull();
+    }
   });
 
   it("refuses what is not a text", () => {
@@ -89,20 +154,23 @@ describe("a call to relay", () => {
       query: {},
     });
     expect(
-      parseRestCall({ method: "POST", path: "/api/v3/service/Lobby-1/command", query: { a: "1" }, body: { line: "say hi" } }),
+      parseRestCall(
+        { method: "POST", path: "/api/v3/service/Lobby-1/command", query: { a: "1" }, body: { line: "say hi" } },
+        { allowed: WITH_BODIES },
+      ),
     ).toEqual({ method: "POST", path: "/api/v3/service/Lobby-1/command", query: { a: "1" }, body: { line: "say hi" } });
   });
 
   it("refuses headers, unknown fields and a body over 1 MiB", () => {
     expect(() => parseRestCall({ method: "GET", path: "/api/v3/node", query: {}, headers: {} })).toThrow();
-    expect(() => parseRestCall({ method: "POST", path: "/api/v3/node", query: {}, body: "x".repeat(RELAY_BODY_MAX) })).toThrow();
+    expect(() => parseRestCall({ method: "PUT", path: "/api/v3/node", query: {}, body: "x".repeat(RELAY_BODY_MAX) }, { allowed: WITH_BODIES })).toThrow();
     expect(() => parseRestCall({ method: "TRACE", path: "/api/v3/node", query: {} })).toThrow();
   });
 
   it("takes a body just under 1 MiB as JSON, and names a larger one TOO_LARGE", () => {
     const body = "x".repeat(RELAY_BODY_MAX - 3); // with its two quotes: one byte under
-    expect(parseRestCall({ method: "PUT", path: "/api/v3/node", query: {}, body }).body).toBe(body);
-    const thrown = thrownBy(() => parseRestCall({ method: "PUT", path: "/api/v3/node", query: {}, body: body + "x" }));
+    expect(parseRestCall({ method: "PUT", path: "/api/v3/node", query: {}, body }, { allowed: WITH_BODIES }).body).toBe(body);
+    const thrown = thrownBy(() => parseRestCall({ method: "PUT", path: "/api/v3/node", query: {}, body: body + "x" }, { allowed: WITH_BODIES }));
     expect(thrown).toBeInstanceOf(HostError);
     expect((thrown as HostError).code).toBe("TOO_LARGE");
   });
