@@ -216,6 +216,45 @@ describe.skipIf(!shell)("install.sh and server hardening", () => {
       expect(out).toMatch(/AETHERA_SERVER_HARDENING=aus .*not a word it knows.*taken as on/);
     });
 
+    // Compose reads a value in one pair of quotes without them, as the panel then gets it (#118).
+    it.each([`"false"`, `'false'`, `"off"`, `"true"`, `'1'`])(
+      "takes AETHERA_SERVER_HARDENING=%s as Compose does, without a warning, and keeps it as it is",
+      (value) => {
+        existing([`AETHERA_SERVER_HARDENING=${value}`]);
+        const { status, out } = run();
+        expect(status, out).toBe(0);
+        expect(setting()).toEqual([`AETHERA_SERVER_HARDENING=${value}`]);
+        expect(out).not.toMatch(/not a word it knows|taken as on/);
+      },
+    );
+
+    it("turns it on with --server-hardening over a quoted false, after checking the servers", () => {
+      existing([`AETHERA_SERVER_HARDENING="false"`]);
+      const { status, out } = run(["--server-hardening"], { STUB_SERVERS: "aethera-mc-proj-a\n" });
+      expect(status, out).toBe(0);
+      expect(setting()).toEqual(["AETHERA_SERVER_HARDENING=true"]);
+      expect(log()).toMatch(/docker ps/);
+    });
+
+    it("refuses to turn it on over a quoted false while a server's container has ENABLE_AUTOPAUSE", () => {
+      existing([`AETHERA_SERVER_HARDENING="false"`]);
+      const before = env();
+      const { status, out } = run(["--server-hardening"], {
+        STUB_SERVERS: "aethera-mc-proj-b\n",
+        STUB_AUTOPAUSE: "aethera-mc-proj-b",
+      });
+      expect(status).not.toBe(0);
+      expect(out).toMatch(/aethera-mc-proj-b/);
+      expect(env()).toBe(before);
+    });
+
+    it.each([`"aus"`, `"false`, `"false'`])("still warns of AETHERA_SERVER_HARDENING=%s: not a word it knows", (value) => {
+      existing([`AETHERA_SERVER_HARDENING=${value}`]);
+      const { status, out } = run();
+      expect(status, out).toBe(0);
+      expect(out).toMatch(/not a word it knows.*taken as on/);
+    });
+
     it("says that a start or restart from the panel hardens a server, not Docker's own restarts", () => {
       existing(["AETHERA_SERVER_HARDENING=false"]);
       const { status, out } = run(["--server-hardening"]);

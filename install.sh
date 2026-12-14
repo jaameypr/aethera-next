@@ -270,10 +270,15 @@ fi
 # ── Options ──────────────────────────────────
 
 # on, off or nothing (word): the way AETHERA_SERVER_HARDENING reads, "?" for a
-# word it does not know (the panel takes that as on).
+# word it does not know (the panel takes that as on). One pair of quotes around
+# it is dropped first, as Compose drops it when it reads .env for the panel.
 hardening_word() {
   local w
   w="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "$w" in
+    \"*\") w="${w#\"}"; w="${w%\"}" ;;
+    \'*\') w="${w#\'}"; w="${w%\'}" ;;
+  esac
   case "$w" in
     '') echo "" ;;
     true|1|on|yes|enabled|enable) echo on ;;
