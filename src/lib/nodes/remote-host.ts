@@ -3,7 +3,13 @@ import "server-only";
 import { posix } from "node:path";
 import { HostError, type HostErrorCode } from "@/host/errors";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
-import { orderTimeoutMs, ROUTING_PROTOCOL, TRANSFER_MAX_BYTES, type OrderType } from "@/host/protocol/messages";
+import {
+  FIREWALL_PROTOCOL,
+  orderTimeoutMs,
+  ROUTING_PROTOCOL,
+  TRANSFER_MAX_BYTES,
+  type OrderType,
+} from "@/host/protocol/messages";
 import type {
   AddonFile,
   BackupArchive,
@@ -15,6 +21,7 @@ import type {
   ContainerSummary,
   DeployedContainer,
   FileNode,
+  FirewallState,
   FolderListing,
   FoundTextFile,
   Host,
@@ -30,7 +37,7 @@ import type {
   TextFileWrite,
   TransferFor,
 } from "@/host/types";
-import { ROUTING_NEEDS_UPDATE_TEXT } from "@/lib/api/errors";
+import { FIREWALL_NEEDS_UPDATE_TEXT, ROUTING_NEEDS_UPDATE_TEXT } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { onNodeEvent } from "./node-events";
@@ -219,6 +226,9 @@ export function createRemoteHost(nodeId: string): Host {
     if (!knowsRouting()) throw new HostError("REFUSED", ROUTING_NEEDS_UPDATE_TEXT);
     return call<T>(type, args);
   }
+
+  /** Whether the node's runner takes firewall.status (protocol 4); a runner that has not said its protocol is taken as it is. */
+  const knowsFirewall = () => (runnerFactsOf(nodeId)?.protocol ?? FIREWALL_PROTOCOL) >= FIREWALL_PROTOCOL;
 
   const ref = (server: ServerRef) => ({ id: server.id, projectKey: server.projectKey, identifier: server.identifier });
 
@@ -535,6 +545,13 @@ export function createRemoteHost(nodeId: string): Host {
         }),
       status: () => routingCall<RoutingState>("routing.status"),
       restartRouter: () => routingCall<RoutingState>("routing.restartRouter"),
+    },
+
+    firewall: {
+      status: async () => {
+        if (!knowsFirewall()) throw new HostError("REFUSED", FIREWALL_NEEDS_UPDATE_TEXT);
+        return call<FirewallState>("firewall.status");
+      },
     },
 
     system: {

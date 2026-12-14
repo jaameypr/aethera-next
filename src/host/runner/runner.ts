@@ -228,6 +228,8 @@ export async function runRunner(options: {
   updater?: UpdaterApi;
   /** Hostname routing of this host: started once, before the first connection (a failure is logged, the runner goes on). */
   routing?: { start(): Promise<void> };
+  /** The list of ports for the node's firewall (ports.json): started once, right after the routing (a failure is logged, the runner goes on). */
+  firewall?: { start(): Promise<void> };
   /** Called once the panel took a session: the new runner of an update says it is up (self-update.ts). */
   onSession?: () => Promise<void>;
 }): Promise<void> {
@@ -257,6 +259,11 @@ export async function runRunner(options: {
     await options.routing?.start();
   } catch (err) {
     log(`Routing could not start: ${message(err)}`);
+  }
+  try {
+    await options.firewall?.start();
+  } catch (err) {
+    log(`Firewall ports could not start: ${message(err)}`);
   }
   const streams = new RunnerStreams();
   const reporter = new EventReporter({ host, autonomy, log });

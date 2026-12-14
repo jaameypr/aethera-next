@@ -38,6 +38,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { useLocale } from "@/context/locale-context";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
+import type { FirewallState } from "@/host/types";
 import { HostFigures } from "@/components/hosts/host-figures";
 import { NodeSettingsDialog, type ProjectOption } from "./node-settings-dialog";
 import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
@@ -45,6 +46,7 @@ import { EmptyHostRun } from "./empty-host-run";
 import { NodeRemoveDialog } from "./node-remove-dialog";
 import { RouterState } from "./router-state";
 import { useRouterView } from "./use-router-view";
+import { FirewallLine } from "./firewall-state";
 import {
   canUpdateFromHere,
   RunnerBadge,
@@ -107,6 +109,16 @@ function NodeRouter({ node }: { node: NodeView }) {
   const { view } = useRouterView<RouterViewData>(node.playersDomain ? `/api/nodes/${node.id}/router` : null, node.online);
   if (!view || !node.playersDomain) return null;
   return <RouterState hostId={node.id} hostName={node.name} view={view} />;
+}
+
+/** The node's firewall as its sync applied it last; nothing while the node cannot say (a runner before protocol 4). */
+function NodeFirewall({ node }: { node: NodeView }) {
+  const { view } = useRouterView<{ state: FirewallState | null }>(
+    node.state === "active" ? `/api/nodes/${node.id}/firewall` : null,
+    node.online,
+  );
+  if (!view?.state) return null;
+  return <FirewallLine state={view.state} />;
 }
 
 export type SetupView = { ready: true } | { ready: false; reason: "missing" | "not-https" | "no-runner-image" };
@@ -596,6 +608,7 @@ export function NodesPanel({
                   </p>
                 )}
                 {node.state === "active" && <NodeRouter node={node} />}
+                {node.state === "active" && <NodeFirewall node={node} />}
                 {node.state !== "pending" && (
                   <HostFigures capacity={node.capacity} serverCount={node.serverCount} className="mt-1" />
                 )}

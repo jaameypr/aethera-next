@@ -324,6 +324,10 @@ export function createHandlers(ctx: {
       args(a, []);
       return host.routing.restartRouter();
     },
+    "firewall.status": async (a) => {
+      args(a, []);
+      return host.firewall.status();
+    },
     "node.announce": async (a) => {
       const o = args(a, ["announcement"]);
       const store = ctx.store ?? refuse("This runner keeps no address of the panel");

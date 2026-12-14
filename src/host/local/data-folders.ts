@@ -1,13 +1,15 @@
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import { FIREWALL_DIR } from "../rules/firewall";
 import { sizeInside } from "./contained-file";
 import { getDataDir } from "./storage";
 
 /**
  * Where the panel keeps files on their way into a server (see panel-store),
- * and the router's folder of hostname routing: no server's.
+ * the router's folder of hostname routing, and the folder the runner shares
+ * with the node's firewall: no server's.
  */
-const PANEL_FOLDERS = new Set([".mrpack-uploads", ".uploads-in-pieces", ".aethera-router"]);
+const PANEL_FOLDERS = new Set([".mrpack-uploads", ".uploads-in-pieces", ".aethera-router", FIREWALL_DIR]);
 
 export interface DataFolder {
   name: string;

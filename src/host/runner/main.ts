@@ -98,6 +98,8 @@ export async function main(args: string[]): Promise<number> {
     if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
     const state = await loadState(stateDir());
     const local = createLocalHost(defaultLocalHostDeps, { hostId: state?.nodeId ?? "runner" });
+    // The firewall's list stops following Docker, and its timers end, with the runner.
+    stop.signal.addEventListener("abort", () => local.firewall.stop(), { once: true });
     const host = guardHost(local, { allowedImages });
     keepBackupFolderClean(host, { signal: stop.signal });
     void removeLeftoverProbes(local.ports);
@@ -108,6 +110,7 @@ export async function main(args: string[]): Promise<number> {
       host,
       signal: stop.signal,
       routing: { start: () => local.routing.start() },
+      firewall: { start: () => local.firewall.start() },
       updater: {
         selfImage: () => updater.selfImage(),
         update: (image) => updater.update(image),

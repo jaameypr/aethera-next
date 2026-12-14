@@ -8,13 +8,16 @@ import {
   openOrder,
   orderTimeoutMs,
   answerMaxBytes,
+  FIREWALL_PROTOCOL,
+  ORDER_TIMEOUT_MS,
   PROTOCOL,
   PROTOCOL_MIN,
+  ROUTING_PROTOCOL,
   parseEventBatch,
   parseStreamPush,
   signOrder,
 } from "@/host/protocol/messages";
-import { parseRoutingState } from "@/host/protocol/results";
+import { parseFirewallState, parseRoutingState } from "@/host/protocol/results";
 import { parseReport } from "@/host/protocol/reports";
 
 // What a runner answers to the orders of stage 3, and what it reports on its
@@ -271,14 +274,13 @@ describe("the routing orders", () => {
     networks: 2,
   };
 
-  it("are in the list, speak protocol 3 and keep serving protocol 2", () => {
+  it("are in the list and came with protocol 3", () => {
     for (const type of ["routing.apply", "routing.status", "routing.restartRouter"]) {
       expect(isOrderType(type), type).toBe(true);
       expect(typeof ORDER_RESULTS[type as keyof typeof ORDER_RESULTS]).toBe("function");
       expect(answerMaxBytes(type as never)).toBe(256 * 1024);
     }
-    expect(PROTOCOL).toBe(3);
-    expect(PROTOCOL_MIN).toBe(2);
+    expect(ROUTING_PROTOCOL).toBe(3);
   });
 
   it("give an apply and a restart ten minutes", () => {
@@ -303,5 +305,83 @@ describe("the routing orders", () => {
     const twice = [{ name: "a", live: false, reason: "name-twice" }];
     expect(parseRoutingState({ ...state, routes: twice }).routes).toEqual(twice);
     expect(() => parseRoutingState({ ...state, current: "yes" })).toThrow();
+  });
+});
+
+describe("the firewall's order", () => {
+  const state = {
+    on: true,
+    ports: [
+      { port: 25565, proto: "tcp" },
+      { port: 19132, proto: "udp" },
+    ],
+    sshPorts: [22, 2222],
+    appliedAt: "2026-12-13T10:00:00Z",
+    error: null,
+  };
+  const ports = (n: number) => Array.from({ length: n }, (_, i) => ({ port: 1 + i, proto: i % 2 ? "udp" : "tcp" }));
+  const sshPorts = (n: number) => Array.from({ length: n }, (_, i) => 22 + i);
+
+  it("has firewall.status in the list; speaks protocol 4, keeps serving protocol 2, and routing stays at 3", () => {
+    expect(isOrderType("firewall.status")).toBe(true);
+    expect(ORDER_RESULTS["firewall.status"]).toBe(parseFirewallState);
+    expect(answerMaxBytes("firewall.status")).toBe(64 * 1024);
+    expect(orderTimeoutMs("firewall.status", {})).toBe(ORDER_TIMEOUT_MS);
+    expect(PROTOCOL).toBe(4);
+    expect(FIREWALL_PROTOCOL).toBe(4);
+    expect(PROTOCOL_MIN).toBe(2);
+    expect(ROUTING_PROTOCOL).toBe(3);
+  });
+
+  it("answers a firewall state: exact fields, 512 ports, 16 SSH ports, a short error", () => {
+    expect(parseFirewallState(state)).toEqual(state);
+    const off = { on: false, ports: [], sshPorts: [], appliedAt: null, error: null };
+    expect(parseFirewallState(off)).toEqual(off);
+    expect(parseFirewallState({ ...state, ports: ports(512), sshPorts: sshPorts(16) })).toMatchObject({
+      ports: ports(512),
+      sshPorts: sshPorts(16),
+    });
+    expect(parseFirewallState({ ...state, error: "x".repeat(1024) }).error).toHaveLength(1024);
+    // Line breaks become spaces, other control characters a "?".
+    expect(parseFirewallState({ ...state, error: "a\nb" }).error).toBe("a b");
+    expect(parseFirewallState({ ...state, error: "a\r\nb\u001b[2J\tc\u202e" }).error).toBe("a  b?[2J?c?");
+
+    for (const bad of [
+      { ...state, ports: ports(513) },
+      { ...state, ports: [{ port: 25565, proto: "sctp" }] },
+      { ...state, ports: [{ port: 0, proto: "tcp" }] },
+      { ...state, ports: [{ port: 65536, proto: "tcp" }] },
+      { ...state, ports: [{ port: 25565.5, proto: "tcp" }] },
+      { ...state, ports: [{ port: "25565", proto: "tcp" }] },
+      { ...state, ports: [{ port: 25565, proto: "tcp", host: "0.0.0.0" }] },
+      { ...state, ports: [{ port: 25565 }] },
+      { ...state, sshPorts: sshPorts(17) },
+      { ...state, sshPorts: [0] },
+      { ...state, sshPorts: [true] },
+      { ...state, appliedAt: "yesterday" },
+      { ...state, appliedAt: "2026-12-13T10:00:00.000Z" },
+      { ...state, appliedAt: "2026-12-13T10:00:00+01:00" },
+      { ...state, appliedAt: 1 },
+      { ...state, error: "x".repeat(1025) },
+      { ...state, error: 5 },
+      { ...state, on: "yes" },
+      { ...state, extra: 1 },
+      { on: true, ports: [], sshPorts: [], appliedAt: null },
+      [],
+      null,
+      "on",
+    ]) {
+      expect(() => parseFirewallState(bad), JSON.stringify(bad)?.slice(0, 80)).toThrow("Not a firewall state");
+    }
+
+    // The largest state is a small answer.
+    const largest = {
+      on: true,
+      ports: Array.from({ length: 512 }, (_, i) => ({ port: 65535 - i, proto: "tcp" })),
+      sshPorts: Array.from({ length: 16 }, (_, i) => 65535 - i),
+      appliedAt: "2026-12-13T10:00:00Z",
+      error: "\u20ac".repeat(1024),
+    };
+    expect(Buffer.byteLength(JSON.stringify(parseFirewallState(largest)))).toBeLessThan(64 * 1024);
   });
 });

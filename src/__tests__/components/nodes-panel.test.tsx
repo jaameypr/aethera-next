@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent, cleanup, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, cleanup, within } from "@testing-library/react";
 import { NodesPanel } from "@/components/admin/nodes-panel";
 
 // Admin → Nodes: the panel's machine first, then the nodes; adding one shows
@@ -445,5 +445,38 @@ describe("a node's players' domain and its router", () => {
     expect(calls.filter((c) => c.includes("restart"))).toHaveLength(0);
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Restart router" }));
     await waitFor(() => expect(calls.filter((c) => c.includes("restart"))).toHaveLength(1));
+  });
+});
+
+describe("a node's firewall", () => {
+  const firewallRoute = (body: unknown) => ({ [`GET /api/nodes/${NODE.id}/firewall`]: () => ({ status: 200, body }) });
+  const ON = {
+    on: true,
+    ports: [{ port: 25565, proto: "tcp" }],
+    sshPorts: [22],
+    appliedAt: "2026-12-13T10:00:00Z",
+    error: "ufw said no",
+  };
+
+  it("shows the firewall line of an active node, and nothing while the answer is null", async () => {
+    routes = { ...routes, ...firewallRoute({ state: ON }) };
+    const { unmount } = render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);
+    await screen.findByText("Firewall: on — open: 22/tcp, 25565/tcp");
+    expect(screen.getByText("The firewall's last change failed: ufw said no")).toBeTruthy();
+    unmount();
+
+    routes = { ...routes, ...firewallRoute({ state: null }) };
+    calls.length = 0;
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);
+    await waitFor(() => expect(calls).toContain(`GET /api/nodes/${NODE.id}/firewall`));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.queryByText(/Firewall:/)).toBeNull();
+    cleanup();
+
+    // A node that is not active is not asked.
+    calls.length = 0;
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[{ ...NODE, state: "pending" as const }]} setup={{ ready: true }} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(calls).not.toContain(`GET /api/nodes/${NODE.id}/firewall`);
   });
 });

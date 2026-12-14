@@ -379,6 +379,12 @@ export const de = {
         restartConfirm: "Jeder Spieler auf {host} wird kurz getrennt und kann sich gleich danach wieder verbinden.",
         restarted: "Der Router wurde neu gestartet.",
       },
+      firewall: {
+        on: "Firewall: an — offen: {ports}",
+        onMore: "Firewall: an — offen: {ports} und {count} weitere",
+        off: "Firewall: aus",
+        failed: "Die letzte Änderung der Firewall ist fehlgeschlagen: {error}",
+      },
       title: "Nodes",
       subtitle: "Die Maschinen, auf denen dieses Panel Server laufen lässt.",
       add: "Node hinzufügen",
