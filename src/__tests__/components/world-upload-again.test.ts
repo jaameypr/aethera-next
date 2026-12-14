@@ -47,10 +47,18 @@ describe("a world upload whose restore failed", () => {
     const [said, options] = toast.error.mock.calls.at(-1)!;
     expect(said).toContain(t("servers.backups.restoreNoRoom").replace(/\.+$/, ""));
     expect(options.action.label).toBe("Noch einmal versuchen");
+    // It stays until it is answered: it does not go by itself, nor with the click.
+    expect(options.duration).toBe(Infinity);
 
     uploads.finishAgain.mockResolvedValue({ status: "done", result: { restoreJobId: "r2" } });
     restores.r2 = { status: "done" };
-    options.action.onClick();
+    const click = { preventDefault: vi.fn() };
+    options.action.onClick(click);
+    expect(click.preventDefault).toHaveBeenCalled();
+    // The same toast says the new try, with its own time and without the button.
+    const [, again] = toast.message.mock.calls.at(-1)!;
+    expect(again).toEqual({ id: options.id, duration: undefined, action: undefined });
+    expect("duration" in again && "action" in again).toBe(true);
 
     await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith(text.restored, expect.anything()));
     expect(uploads.finishAgain).toHaveBeenCalledWith("s1", UPLOAD, {}, expect.anything());
@@ -67,7 +75,7 @@ describe("a world upload whose restore failed", () => {
     const { UploadError } = await vi.importActual<typeof import("@/lib/utils/upload-chunked")>("@/lib/utils/upload-chunked");
     uploads.finishAgain.mockRejectedValue(new UploadError("refused", "No such upload", 404, undefined, { fromPanel: true }));
 
-    toast.error.mock.calls.at(-1)![1].action.onClick();
+    toast.error.mock.calls.at(-1)![1].action.onClick({ preventDefault() {} });
 
     await vi.waitFor(() => expect(toast.error).toHaveBeenLastCalledWith(`${text.uploadFailed}: No such upload`, expect.anything()));
   });

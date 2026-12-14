@@ -138,7 +138,8 @@ export interface ToastAction {
  * Follows a restore job with the toast `id`: how far it is, then that it is
  * restored, or why not. Says whether it is restored. With `retry`, failed asks
  * are waited out as it says. With `again`, a restore job that ended in an
- * error offers it on its toast.
+ * error offers it on its toast, which then stays until the user acts or
+ * closes it: the button would be gone with it.
  */
 export async function followInToast(
   jobId: string,
@@ -165,7 +166,22 @@ export async function followInToast(
           : ended.error === RESTORE_NO_ROOM_TEXT && text.noRoom
             ? text.noRoom
             : ended.error;
-      toast.error(failedText(text, reason ?? "", true), { id, ...(again ? { action: again } : {}) });
+      toast.error(failedText(text, reason ?? "", true), {
+        id,
+        ...(again
+          ? {
+              duration: Infinity,
+              action: {
+                label: again.label,
+                onClick: (event: { preventDefault(): void }) => {
+                  // The toast stays: what the button starts goes on in it.
+                  event.preventDefault();
+                  again.onClick();
+                },
+              },
+            }
+          : {}),
+      });
       return false;
     }
     toast.success(text.restored, { id });

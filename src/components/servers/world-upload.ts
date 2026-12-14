@@ -77,7 +77,8 @@ function followWorld(
 async function putInPlaceAgain(serverId: string, uploadId: string, text: WorldUploadText, id: string): Promise<boolean> {
   let restoreJobId: string;
   try {
-    toast.message(text.converting(0), { id });
+    // The toast that offered it goes on as any: no button, and gone in a while once it has ended.
+    toast.message(text.converting(0), { id, duration: undefined, action: undefined });
     restoreJobId = restoreJobOf(await finishAgain(serverId, uploadId, {}, { onFinishing: converting(text, id) }));
   } catch (err) {
     toast.error(`${text.uploadFailed}: ${text.errorText(err)}`, { id });
