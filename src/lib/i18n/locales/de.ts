@@ -987,6 +987,7 @@ export const de = {
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
         ROUTING_NEEDS_UPDATE: "Routing braucht einen neueren Runner auf diesem Host. Aktualisiere zuerst den Runner.",
         SERVER_MOVING: "Der Server wird gerade umgezogen. Versuche es noch einmal, wenn der Umzug fertig ist.",
+        SERVER_CHANGED: "Der Server wurde inzwischen geändert. Lade die Seite neu und versuche es noch einmal.",
         HOST_UNREACHABLE: "Dieser Host ist gerade nicht erreichbar.",
       },
     },    page: {
@@ -1417,6 +1418,7 @@ export const de = {
       cpuCoresMax: "Max: {max} vCPU (Blueprint-Limit)",
       portTaken: "Dieser Port ist bereits belegt. Wähle einen anderen Port.",
       portTakenShort: "Port bereits belegt",
+      portTakenWhich: "Port {port} ist auf diesem Host bereits belegt",
     },
     configuration: {
       cardTitle: "server.properties",
@@ -1781,6 +1783,7 @@ export const de = {
       versionPlaceholder: "latest",
       portTaken: "Dieser Port ist bereits belegt. Wähle einen anderen Port.",
       portTakenShort: "Port ist bereits belegt",
+      portTakenWhich: "Port {port} ist auf diesem Host bereits belegt",
       motdPlaceholder: "A Aethera Server",
       whitelistLabel: "Whitelist aktivieren",
       seedLabel: "Seed",

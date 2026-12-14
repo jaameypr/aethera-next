@@ -6,32 +6,45 @@ import { ServerModel } from "@/lib/db/models/server";
 import { HttpError, badRequest } from "@/lib/api/errors";
 import { hostFor, LOCAL_HOST_ID } from "@/lib/hosts";
 import { isHostError } from "@/host/errors";
+import { portKey, type PortProtocol, type PublishedPort } from "@/host/rules/ports";
 import { ROUTER_PORT } from "@/host/rules/routing";
 import { playersDomainOf } from "@/lib/routing/routes-sync";
+import { PORT_IN_USE } from "@/lib/services/port-reservations";
+
+export { PORT_IN_USE };
 
 /**
  * Is a port free for a server?
  *
- * A port is taken per host. Two things are asked, because neither answers
- * alone:
+ * A port is taken per host and per protocol. Three things are asked, because
+ * none answers alone:
  *
+ *   - the reservations: does another server hold the port (its `portKeys`,
+ *     see port-reservations)? This sees every server, stopped or not, also
+ *     one on its way to the host, and also the source a moving server left.
  *   - the database: does another server of the same host have the port in
  *     its settings, as its game port or its RCON port? This is what sees a
- *     server that is stopped right now.
+ *     server stored before reservations, whose keys are not written yet.
  *   - the host: does a container publish the port, or does something listen
- *     on it? This is what sees everything the panel knows nothing of.
+ *     on it? This is what sees everything the panel knows nothing of. Only
+ *     over TCP: a port over UDP is not asked of the host (its start says).
  *
  * A server reached by name (hostname routing) has no game port of its own:
  * its `port` is not counted, its RCON port is. On a host with a players'
- * domain the router holds port 25565.
+ * domain the router holds port 25565 over TCP.
  *
- * It is a check, not a reservation: between it and the start of the
- * container the port can still be taken.
+ * The check gives the reason; the reservation, written with the server's
+ * port (see port-reservations), is what keeps two that ask at once from both
+ * getting it. Between the check and the start of the container something of
+ * the host can still take the port: the start then says so.
  */
 
 export interface PortQuestion {
-  /** The ports a server is to have: its game port, and its RCON port if it has one. */
-  ports: readonly number[];
+  /**
+   * The ports a server is to have (see publishedPorts): its game port, and
+   * its RCON port if it has one. A number alone is a port over TCP.
+   */
+  ports: readonly (number | PublishedPort)[];
   /** The host the server is on. No value means the local host. */
   host?: string | null;
   /** The server that asks, when it has settings already: its own ports do not count. */
@@ -48,38 +61,89 @@ export interface PortQuestion {
 
 export interface PortUse {
   port: number;
+  protocol: PortProtocol;
   by: "server" | "container" | "listener" | "router";
 }
-
-export const PORT_IN_USE = "PORT_IN_USE";
 
 function isLocal(host: string | null | undefined): boolean {
   return !host || host === LOCAL_HOST_ID;
 }
 
-function assertPorts(ports: readonly unknown[]): asserts ports is readonly number[] {
-  for (const port of ports) {
-    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
-      throw badRequest("A port must be a whole number between 1 and 65535");
-    }
-  }
+/** Whether a value is a port number: a whole number from 1 to 65535. */
+export function isPortNumber(port: unknown): port is number {
+  return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+/** The ports asked about, each with its protocol; a refusal (400) for what is not one. */
+function portsAsked(ports: readonly unknown[]): PublishedPort[] {
+  return ports.map((entry) => {
+    const { port, protocol } =
+      typeof entry === "object" && entry !== null
+        ? (entry as { port?: unknown; protocol?: unknown })
+        : { port: entry, protocol: "tcp" };
+    if (!isPortNumber(port)) throw badRequest("A port must be a whole number between 1 and 65535");
+    if (protocol !== "tcp" && protocol !== "udp") throw badRequest('A port\'s protocol is "tcp" or "udp"');
+    return { port, protocol };
+  });
 }
 
 /** Who has one of the ports on the host, or null if all of them are free. */
 export async function findPortUse(question: PortQuestion): Promise<PortUse | null> {
-  const { ports, host, exceptServerId, ignoreContainerId, quick } = question;
-  assertPorts(ports);
-  if (ports.length === 0) return null;
+  const { host, exceptServerId, ignoreContainerId, quick } = question;
+  const asked = portsAsked(question.ports);
+  if (asked.length === 0) return null;
   await connectDB();
+  const hostId = isLocal(host) ? LOCAL_HOST_ID : host!;
+  const except = exceptServerId ? { _id: { $ne: new mongoose.Types.ObjectId(exceptServerId) } } : {};
 
   // On a host that routes by name, the router has the players' port.
-  if (ports.includes(ROUTER_PORT) && (await playersDomainOf(isLocal(host) ? LOCAL_HOST_ID : host!))) {
-    return { port: ROUTER_PORT, by: "router" };
+  if (asked.some((p) => p.port === ROUTER_PORT && p.protocol === "tcp") && (await playersDomainOf(hostId))) {
+    return { port: ROUTER_PORT, protocol: "tcp", by: "router" };
   }
+
+  // Another server reserves it.
+  const keys = asked.map((p) => portKey(hostId, p));
+  const holder = await ServerModel.findOne({ ...except, portKeys: { $in: keys } })
+    .select("portKeys")
+    .lean<{ portKeys?: string[] }>();
+  if (holder) {
+    const at = Math.max(0, keys.findIndex((key) => holder.portKeys?.includes(key)));
+    return { port: asked[at].port, protocol: asked[at].protocol, by: "server" };
+  }
+
+  // Another server has it in its settings (game and RCON ports are over TCP).
+  const ports = asked.filter((p) => p.protocol === "tcp").map((p) => p.port);
+  const other = ports.length > 0 ? await settingsHolder(ports, host, except) : null;
+  if (other) return { port: other, protocol: "tcp", by: "server" };
+
+  const onHost = hostFor({ host });
+  for (const { port } of asked.filter((p) => p.protocol === "tcp")) {
+    let answer;
+    try {
+      answer = await onHost.ports.check(port, { ignoreContainerId, quick });
+    } catch (err) {
+      // The page's check while the user types: a node that is away says
+      // nothing about the port, as "unknown" does. The create asks in full.
+      if (quick && isHostError(err) && err.code === "HOST_UNREACHABLE") return null;
+      throw err;
+    }
+    // "unknown": the host could not be asked. That says nothing about the
+    // port; the start of the container will.
+    if (answer.status === "taken") return { port, protocol: "tcp", by: answer.by };
+  }
+  return null;
+}
+
+/** Which of the TCP ports another server of the host has in its settings, or null. */
+async function settingsHolder(
+  ports: readonly number[],
+  host: string | null | undefined,
+  except: Record<string, unknown>,
+): Promise<number | null> {
   const notRouted = { "route.name": { $not: { $type: "string" as const } } };
 
   const other = await ServerModel.findOne({
-    ...(exceptServerId ? { _id: { $ne: new mongoose.Types.ObjectId(exceptServerId) } } : {}),
+    ...except,
     $or: [
       {
         // A server without a host is on the local one (null also matches "not set").
@@ -100,29 +164,10 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
   })
     .select("port rconPort move route")
     .lean();
-  if (other) {
-    const gamePort = other.route?.name ? null : other.port;
-    const movePort = other.move?.routeName ? null : other.move?.port;
-    const port = ports.find((p) => p === gamePort || p === other.rconPort || p === movePort) ?? ports[0];
-    return { port, by: "server" };
-  }
-
-  const onHost = hostFor({ host });
-  for (const port of ports) {
-    let answer;
-    try {
-      answer = await onHost.ports.check(port, { ignoreContainerId, quick });
-    } catch (err) {
-      // The page's check while the user types: a node that is away says
-      // nothing about the port, as "unknown" does. The create asks in full.
-      if (quick && isHostError(err) && err.code === "HOST_UNREACHABLE") return null;
-      throw err;
-    }
-    // "unknown": the host could not be asked. That says nothing about the
-    // port; the start of the container will.
-    if (answer.status === "taken") return { port, by: answer.by };
-  }
-  return null;
+  if (!other) return null;
+  const gamePort = other.route?.name ? null : other.port;
+  const movePort = other.move?.routeName ? null : other.move?.port;
+  return ports.find((p) => p === gamePort || p === other.rconPort || p === movePort) ?? ports[0];
 }
 
 /**

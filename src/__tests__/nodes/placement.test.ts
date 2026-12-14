@@ -425,8 +425,12 @@ describe("ports per host", () => {
     const closed = await node("paris", { allowedProjects: ["other"] });
     await servers.createServer("proj", input({ host: a, port: 25600 }), OWNER.toString());
     session.userId = OWNER.toString();
-    expect(await actions.checkPortAction({ projectKey: "proj", port: 25600, host: a })).toBe(false);
-    expect(await actions.checkPortAction({ projectKey: "proj", port: 25601, host: a })).toBe(true);
+    expect(await actions.checkPortAction({ projectKey: "proj", port: 25600, host: a })).toEqual({
+      free: false,
+      port: 25600,
+      protocol: "tcp",
+    });
+    expect(await actions.checkPortAction({ projectKey: "proj", port: 25601, host: a })).toEqual({ free: true });
     await expect(actions.checkPortAction({ projectKey: "proj", port: 25600, host: closed })).rejects.toThrow(
       /not open to the project/,
     );
