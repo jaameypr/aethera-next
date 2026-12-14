@@ -1,6 +1,16 @@
 import { CLOUDNET_NODE_PORT, CLOUDNET_REST_PORT, PORT_MIN, PROXY_PORT_DEFAULT, WIREGUARD_PORT } from "@/host/protocol/cloudnet";
 import { isVersion } from "@/host/protocol/messages";
-import { ADOPTIUM_REPOSITORY, CLOUDNET_FILES, CLOUDNET_FREE_GIB, CLOUDNET_VERSION } from "./cloudnet-pins";
+import { MANIFEST_NAME, SIGNATURE_NAME } from "@/host/protocol/release";
+import {
+  ADOPTIUM_KEY,
+  ADOPTIUM_REPOSITORY,
+  BASE_PACKAGES,
+  CLOUDNET_FILES,
+  CLOUDNET_FREE_GIB,
+  CLOUDNET_VERSION,
+  JAVA_PACKAGES,
+  NODE_JAVA_PACKAGE,
+} from "./cloudnet-pins";
 
 /**
  * The install script's CloudNet part (`--role cloudnet`): one command turns a
@@ -76,6 +86,26 @@ for (const f of CLOUDNET_FILES) {
 }
 if (CLOUDNET_FILES.filter((f) => f.to.startsWith("zip:")).length !== 1) throw new Error("CloudNet's launcher comes out of one zip");
 
+const FETCH_FILES = CLOUDNET_FILES.map((f) => `  cn_fetch '${f.url}' "$CN_TMP/${f.name}" 200M`).join("\n");
+const SUMS = CLOUDNET_FILES.map((f) => `${f.sha256}  ${f.name}`).join("\n");
+const PLACE_FILES = CLOUDNET_FILES.map((f) =>
+  f.to.startsWith("zip:")
+    ? `  unzip -p "$CN_TMP/${f.name}" '${f.to.slice(4)}' > "$CN_DIR/${f.to.slice(4)}" ||\n    fail "${f.to.slice(4)} could not be taken out of ${f.name}."`
+    : `  install -m 0644 -o root -g root "$CN_TMP/${f.name}" "$CN_DIR/${f.to}" || fail "$CN_FAILED"`,
+).join("\n");
+
+/** CloudNet's launcher settings: dev mode (its own jar, no updates), no setup, as the spike ran it. */
+export const LAUNCHER_CNL = `var cloudnet.dev true
+var cloudnet.debug.port -1
+var cloudnet.auto.update false
+var cloudnet.updateRepo CloudNetService/launchermeta
+var cloudnet.updateBranch beta
+var cloudnet.log.level INFO
+var cloudnet.node.memory 256
+var cloudnet.installation.skip true
+var cloudnet.net.leak-detection-enabled false
+`;
+
 export const CLOUDNET_FUNCTIONS = `# ── A CloudNet node (--role cloudnet) ───────────────────────────────────────
 
 # Every path of the system the CloudNet install touches is in one of these,
@@ -106,6 +136,14 @@ CN_NODE_PORT=${CLOUDNET_NODE_PORT}
 CN_REST_PORT=${CLOUDNET_REST_PORT}
 CN_WIREGUARD_PORT=${WIREGUARD_PORT}
 CN_REST_USER=aethera
+
+cn_step=
+CN_TMP=
+CN_USERS=
+CN_ENROLLED=
+CN_IPV6_SET=
+CN_IPV6_BEFORE=
+CN_FAILED="The CloudNet install did not finish (see above)."
 
 # The servers install refuses a CloudNet node: its runner is a service of
 # the machine's, not a container.
@@ -266,6 +304,418 @@ cn_eula() {
   CN_EULA_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 }
 
+# Downloads $1 (https only) to $2, at most $3 large.
+cn_fetch() {
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-filesize "$3" -o "$2" "$1" || fail "Could not download $1"
+}
+
+# Runs "$@" until it succeeds, at most about $1 seconds.
+cn_wait() {
+  cn_tries=$(($1 / CN_WAIT_SCALE))
+  [ "$cn_tries" -ge 1 ] || cn_tries=1
+  shift
+  until "$@"; do
+    cn_tries=$((cn_tries - 1))
+    [ "$cn_tries" -gt 0 ] || return 1
+    sleep 1
+  done
+}
+
+# Whether something listens on port $1 of 127.0.0.1 (Java's IPv4-mapped form too).
+cn_listening() {
+  ss -Hltn 2>/dev/null | awk '{ print $4 }' | grep -Eq "^(127\\.0\\.0\\.1|\\[::ffff:127\\.0\\.0\\.1\\]):$1\\$"
+}
+
+# A line typed into CloudNet's console, as CloudNet's own user: what it
+# opens is CloudNet's, not root's. The line comes on stdin, never in an argv.
+cn_type() {
+  printf '%s\\n' "$1" | runuser -u cloudnet -- timeout 10 sh -c 'cat >> "$0"' "$CN_CONSOLE"
+}
+
+# Whether CloudNet's REST API gives the install's user a token; it is in
+# $CN_TMP/auth.json then. The credentials go to curl on stdin.
+cn_auth() {
+  rm -f "$CN_TMP/auth.json"
+  cn_code=$(printf 'user = "%s:%s"\\n' "$CN_REST_USER" "$cn_password" |
+    curl -sS --max-time 10 -o "$CN_TMP/auth.json" -w '%{http_code}' -K - -X POST -H 'Content-Type: application/json' \\
+      --data '{"scopes":[]}' "http://127.0.0.1:$CN_REST_PORT/api/v3/auth" 2>/dev/null) || cn_code=
+  [ "$cn_code" = 200 ]
+}
+
+# Whether the install's user may read the node: an auth alone proves no scope.
+cn_rest_ok() {
+  cn_auth || return 1
+  cn_token=$(sed -n 's/.*"accessToken":{[^}]*"token":"\\([A-Za-z0-9._-]*\\)".*/\\1/p' "$CN_TMP/auth.json" | head -n 1)
+  [ -n "$cn_token" ] || return 1
+  cn_code=$(printf 'header = "Authorization: Bearer %s"\\n' "$cn_token" |
+    curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -K - "http://127.0.0.1:$CN_REST_PORT/api/v3/node" 2>/dev/null) || cn_code=
+  [ "$cn_code" = 200 ]
+}
+
+# Whether the runner has had a session with the panel: session-ok, a plain
+# file, holds its version.
+cn_session_ok() {
+  [ -f "$CN_STATE/session-ok" ] && [ ! -L "$CN_STATE/session-ok" ] &&
+    [ "$(head -c 100 "$CN_STATE/session-ok")" = "$CN_RUNNER_VERSION" ]
+}
+
+# CloudNet's REST user, typed into its console (it keeps users in its own
+# database): created, then given its scope, each its own command, since a
+# second command typed at once runs before the first has finished.
+cn_rest_user() {
+  cn_password=$(openssl rand -hex 24) || fail "$CN_FAILED"
+  case "$cn_password" in
+    "" | *[!0-9a-f]*) fail "openssl gave no password: $CN_FAILED" ;;
+  esac
+  cn_round=0
+  while :; do
+    cn_type "rest user create $CN_REST_USER $cn_password" || fail "Could not write to CloudNet's console. $CN_FAILED"
+    if cn_wait 10 cn_auth; then break; fi
+    cn_round=$((cn_round + 1))
+    [ "$cn_round" -le 2 ] || fail "CloudNet's REST API does not take the user the install created (journalctl -a -u cloudnet). $CN_FAILED"
+  done
+  cn_type "rest user $CN_REST_USER add scope global:admin" || fail "Could not write to CloudNet's console. $CN_FAILED"
+  cn_wait 30 cn_rest_ok || fail "CloudNet's REST API does not let the install's user read the node (journalctl -a -u cloudnet). $CN_FAILED"
+  (umask 077 && printf '{"user":"%s","password":"%s"}\\n' "$CN_REST_USER" "$cn_password" > "$CN_TMP/cloudnet-rest.json") || fail "$CN_FAILED"
+  install -m 0600 -o aethera-runner -g aethera-runner "$CN_TMP/cloudnet-rest.json" "$CN_STATE/cloudnet-rest.json" || fail "$CN_FAILED"
+  rm -f "$CN_TMP/cloudnet-rest.json" "$CN_TMP/auth.json"
+}
+
+# Fails when CloudNet's node or REST port listens anywhere but on 127.0.0.1.
+cn_loopback_only() {
+  cn_wide=$(ss -Hltn 2>/dev/null | awk '{ print $4 }' | grep -E ":($CN_NODE_PORT|$CN_REST_PORT)\\$" |
+    grep -Ev '^(127\\.0\\.0\\.1|\\[::ffff:127\\.0\\.0\\.1\\]):' | head -n 1)
+  [ -z "$cn_wide" ] || fail "CloudNet listens on $cn_wide, which other machines could reach: the install stops."
+}
+
+# A unit file ($1) from stdin, root's, 0644.
+cn_unit() {
+  cat > "$UNIT_DIR/$1" && chmod 0644 "$UNIT_DIR/$1" || fail "$CN_FAILED"
+}
+
+cn_install() {
+  umask 022
+
+  # 1: the machine is marked as a CloudNet node; from here on, a failure undoes.
+  cn_step=1
+  trap 'cn_undo' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  install -d -m 0755 -o root -g root "$CN_ETC" || fail "$CN_FAILED"
+  printf 'cloudnet\\n' > "$CN_ETC/role" && chmod 0644 "$CN_ETC/role" || fail "$CN_FAILED"
+  say "Installing ${BASE_PACKAGES.join(", ")}..."
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null || fail "apt-get update failed (see above). $CN_FAILED"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${BASE_PACKAGES.join(" ")} >/dev/null ||
+    fail "The system's packages could not be installed (see above). $CN_FAILED"
+
+  # 2: the runner, from the release this panel pins: its manifest signed with
+  # the release key, naming the pinned version and SHA-256s, and the file
+  # that SHA-256.
+  cn_step=2
+  CN_TMP=$(mktemp -d) || fail "$CN_FAILED"
+  say "Fetching the CloudNet runner $CN_RUNNER_VERSION ($CN_ARCH)..."
+  cn_fetch "$CN_RUNNER_BASE/aethera-runner-cloudnet-linux-$CN_ARCH" "$CN_TMP/runner" 400M
+  cn_fetch "$CN_RUNNER_BASE/${MANIFEST_NAME}" "$CN_TMP/manifest" 4K
+  cn_fetch "$CN_RUNNER_BASE/${SIGNATURE_NAME}" "$CN_TMP/manifest.sig" 1K
+  cat > "$CN_TMP/release.pem" <<'AETHERA_RELEASE_KEY'
+__CN_RELEASE_KEY__
+AETHERA_RELEASE_KEY
+  openssl pkeyutl -verify -pubin -inkey "$CN_TMP/release.pem" -rawin -in "$CN_TMP/manifest" -sigfile "$CN_TMP/manifest.sig" >/dev/null 2>&1 ||
+    fail "The runner's manifest is not signed with the release key: nothing of it is installed. $CN_FAILED"
+  cn_said=$(sed -n '2s/^version //p' "$CN_TMP/manifest")
+  [ "$cn_said" = "$CN_RUNNER_VERSION" ] ||
+    fail "The release's manifest names the runner \${cn_said:-of no version}, but this panel installs $CN_RUNNER_VERSION: nothing of it is installed. $CN_FAILED"
+  printf 'aethera-runner-cloudnet 1\\nversion %s\\nsha256 amd64 %s\\nsha256 arm64 %s\\n' \\
+    "$CN_RUNNER_VERSION" "$CN_RUNNER_SHA256_AMD64" "$CN_RUNNER_SHA256_ARM64" > "$CN_TMP/manifest.pinned"
+  cmp -s "$CN_TMP/manifest" "$CN_TMP/manifest.pinned" ||
+    fail "The release's manifest does not name the SHA-256s this panel pins: nothing of it is installed. $CN_FAILED"
+  cn_sha=$(sha256sum "$CN_TMP/runner" | cut -d' ' -f1)
+  [ "$cn_sha" = "$CN_RUNNER_SHA256" ] ||
+    fail "The runner downloaded is not the one its manifest names (its SHA-256 is $cn_sha): nothing of it is installed. $CN_FAILED"
+  install -m 0755 -o root -g root "$CN_TMP/runner" "$CN_BIN/aethera-runner" || fail "$CN_FAILED"
+  rm -f "$CN_TMP/runner"
+
+  # 3: the two users, each in no group but its own, and their folders.
+  cn_step=3
+  useradd --system --user-group --shell /usr/sbin/nologin --home-dir "$CN_STATE" --no-create-home aethera-runner || fail "$CN_FAILED"
+  CN_USERS=aethera-runner
+  useradd --system --user-group --shell /usr/sbin/nologin --home-dir "$CN_DIR" --no-create-home cloudnet || fail "$CN_FAILED"
+  CN_USERS="$CN_USERS cloudnet"
+  install -d -m 0700 -o aethera-runner -g aethera-runner "$CN_STATE" || fail "$CN_FAILED"
+  mkdir -p "\${CN_HELPER_STATE%/*}" && install -d -m 0755 -o root -g root "$CN_HELPER_STATE" || fail "$CN_FAILED"
+  install -d -m 0750 -o cloudnet -g cloudnet "$CN_DIR" || fail "$CN_FAILED"
+  if [ -n "$CA_CERT" ]; then
+    install -m 0644 -o root -g root "$CA_CERT" "$CN_ETC/panel-ca.pem" || fail "$CN_FAILED"
+  fi
+
+  # 4: enrolled as the runner's user, the token in its environment only.
+  cn_step=4
+  say "Enrolling with the panel at $PANEL_URL..."
+  AETHERA_INSTALL_TOKEN=$TOKEN
+  AETHERA_RUNNER_STATE=$CN_STATE
+  export AETHERA_INSTALL_TOKEN AETHERA_RUNNER_STATE
+  if [ -n "$CA_CERT" ]; then
+    NODE_EXTRA_CA_CERTS=$CN_ETC/panel-ca.pem
+    export NODE_EXTRA_CA_CERTS
+  fi
+  if ! cn_enrolled=$(runuser -u aethera-runner -w AETHERA_INSTALL_TOKEN,AETHERA_RUNNER_STATE,NODE_EXTRA_CA_CERTS -- \\
+    "$CN_BIN/aethera-runner" enroll --panel "$PANEL_URL" 2>&1); then
+    unset AETHERA_INSTALL_TOKEN
+    [ -z "$cn_enrolled" ] || printf '%s\\n' "$cn_enrolled" >&2
+    fail "The node could not enroll (see above). Make a new command in the panel and run it again."
+  fi
+  unset AETHERA_INSTALL_TOKEN
+  CN_ENROLLED=1
+  printf '%s\\n' "$cn_enrolled"
+
+  # 5: Java from Adoptium's repository, its key embedded.
+  cn_step=5
+  say "Installing Java (${JAVA_PACKAGES.join(", ")}), a few minutes..."
+  mkdir -p "$APT_KEYRINGS" "$APT_SOURCES" || fail "$CN_FAILED"
+  cat > "$APT_KEYRINGS/adoptium.asc" <<'AETHERA_ADOPTIUM_KEY' && chmod 0644 "$APT_KEYRINGS/adoptium.asc" || fail "$CN_FAILED"
+${ADOPTIUM_KEY}
+AETHERA_ADOPTIUM_KEY
+  cn_adoptium_line > "$APT_SOURCES/adoptium.list" && printf '\\n' >> "$APT_SOURCES/adoptium.list" &&
+    chmod 0644 "$APT_SOURCES/adoptium.list" || fail "$CN_FAILED"
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null || fail "apt-get update failed with Adoptium's repository (see above). $CN_FAILED"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${JAVA_PACKAGES.join(" ")} >/dev/null ||
+    fail "Java could not be installed (see above). $CN_FAILED"
+  JAVA25=$(dpkg -L ${NODE_JAVA_PACKAGE} 2>/dev/null | grep '/bin/java$' | head -n 1)
+  printf '%s' "$JAVA25" | grep -Eq '^/[A-Za-z0-9._/-]+$' && [ -x "$JAVA25" ] ||
+    fail "${NODE_JAVA_PACKAGE} is installed, but dpkg names no java of it. $CN_FAILED"
+
+  # 6: CloudNet's files, each the one its SHA-256 pins.
+  cn_step=6
+  say "Fetching CloudNet $CLOUDNET_VERSION..."
+${FETCH_FILES}
+  cat > "$CN_TMP/SHA256SUMS" <<'AETHERA_SHA256SUMS'
+${SUMS}
+AETHERA_SHA256SUMS
+  (cd "$CN_TMP" && sha256sum --quiet --strict -c SHA256SUMS) ||
+    fail "A CloudNet file is not the one this panel pins (see above): CloudNet is not installed. $CN_FAILED"
+  mkdir -p "$CN_DIR/modules" || fail "$CN_FAILED"
+${PLACE_FILES}
+  cat > "$CN_DIR/launcher.cnl" <<'AETHERA_LAUNCHER_CNL' || fail "$CN_FAILED"
+${LAUNCHER_CNL.replace(/\n$/, "")}
+AETHERA_LAUNCHER_CNL
+  chown -R cloudnet:cloudnet "$CN_DIR" || fail "$CN_FAILED"
+
+  # 7: the units. CloudNet first, until its REST API answers on 127.0.0.1;
+  # then its REST user, for the runner alone.
+  cn_step=7
+  cn_unit cloudnet.service <<AETHERA_UNIT
+[Unit]
+Description=CloudNet node (Aethera)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cloudnet
+Group=cloudnet
+WorkingDirectory=$CN_DIR
+RuntimeDirectory=cloudnet
+RuntimeDirectoryMode=0700
+Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%$CN_NODE_PORT CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=$JAVA25
+ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
+ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25
+Restart=on-failure
+RestartSec=10
+SuccessExitStatus=143
+TimeoutStopSec=90
+LimitNOFILE=65535
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$CN_DIR
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock -$CN_STATE
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_UNIT
+  cn_ca_line=
+  [ -z "$CA_CERT" ] || cn_ca_line="
+Environment=NODE_EXTRA_CA_CERTS=$CN_ETC/panel-ca.pem"
+  cn_unit aethera-runner.service <<AETHERA_UNIT
+[Unit]
+Description=Aethera runner (CloudNet node)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aethera-runner
+Group=aethera-runner
+Environment=AETHERA_RUNNER_STATE=$CN_STATE$cn_ca_line
+ExecStart=$CN_BIN/aethera-runner run
+Restart=always
+RestartSec=5
+UMask=0077
+MemoryMax=256M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$CN_STATE
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock -/run/containerd
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_UNIT
+  cn_unit aethera-cloudnet-helper.socket <<AETHERA_UNIT
+[Unit]
+Description=Aethera CloudNet helper socket
+
+[Socket]
+ListenStream=/run/aethera-cloudnet-helper.sock
+SocketUser=root
+SocketGroup=aethera-runner
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target
+AETHERA_UNIT
+  cn_unit aethera-cloudnet-helper@.service <<AETHERA_UNIT
+[Unit]
+Description=Aethera CloudNet helper
+
+[Service]
+Type=simple
+ExecStart=$CN_BIN/aethera-runner helper %i
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=90
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$CN_HELPER_STATE $UFW_DIR /run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+AETHERA_UNIT
+  systemctl daemon-reload || fail "$CN_FAILED"
+  systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket >/dev/null 2>&1 ||
+    fail "CloudNet did not start (journalctl -a -u cloudnet). $CN_FAILED"
+  say "CloudNet starts for the first time and fetches its libraries (up to 5 minutes)..."
+  if ! cn_wait 300 cn_listening "$CN_REST_PORT"; then
+    journalctl -a -u cloudnet -n 30 --no-pager >&2 || true
+    fail "CloudNet's REST API did not come up on 127.0.0.1:$CN_REST_PORT within 5 minutes (see above). $CN_FAILED"
+  fi
+  cn_rest_user
+  cn_loopback_only
+
+  # 8: the firewall: nothing comes in but SSH and the proxy.
+  cn_step=8
+  say "Turning the firewall on: only SSH ($SSH_PORTS) and the proxy ($PROXY_PORT/tcp) are open..."
+  if fw_ipv6_to_set; then
+    CN_IPV6_BEFORE=$(grep '^IPV6=' "$UFW_DEFAULTS" 2>/dev/null | tail -n 1)
+    CN_IPV6_SET=1
+    fw_put_ipv6 IPV6=yes || fail "$CN_FAILED"
+    fw_ipv6_yes || fail "ufw does not read IPV6=yes from $UFW_DEFAULTS, and without it the node would be open over IPv6. $CN_FAILED"
+  fi
+  ufw default deny incoming >/dev/null || fail "$CN_FAILED"
+  ufw default allow outgoing >/dev/null || fail "$CN_FAILED"
+  for cn_port in $SSH_PORTS; do
+    ufw allow "$cn_port/tcp" comment aethera-ssh >/dev/null || fail "$CN_FAILED"
+  done
+  ufw allow "$PROXY_PORT/tcp" comment aethera-proxy >/dev/null || fail "$CN_FAILED"
+  ufw --force enable >/dev/null || fail "$CN_FAILED"
+
+  # 9: cloudnet.json, last: the install is complete; then the runner, until
+  # it has had a session with the panel.
+  cn_step=9
+  cn_ssh_json=$(printf '%s' "$SSH_PORTS" | tr ' ' ',')
+  (umask 077 && printf '{"cloudnetDir":"%s","restUrl":"http://127.0.0.1:%s","cloudnetVersion":"%s","proxyPort":%s,"sshPorts":[%s],"nodePort":%s,"restPort":%s,"wireguardPort":%s,"eulaAcceptedAt":"%s"}\\n' \\
+    "$CN_DIR" "$CN_REST_PORT" "$CLOUDNET_VERSION" "$PROXY_PORT" "$cn_ssh_json" "$CN_NODE_PORT" "$CN_REST_PORT" "$CN_WIREGUARD_PORT" "$CN_EULA_AT" > "$CN_TMP/cloudnet.json") ||
+    fail "$CN_FAILED"
+  install -m 0644 -o root -g root "$CN_TMP/cloudnet.json" "$CN_ETC/cloudnet.json" || fail "$CN_FAILED"
+  systemctl enable --now aethera-runner.service >/dev/null 2>&1 || fail "The runner did not start (journalctl -u aethera-runner). $CN_FAILED"
+  if ! cn_wait 60 cn_session_ok; then
+    journalctl -u aethera-runner -n 20 --no-pager >&2 || true
+    fail "The runner did not reach the panel within a minute (see above). $CN_FAILED"
+  fi
+  trap - EXIT INT TERM HUP
+  rm -rf "$CN_TMP"
+  say "Done: this node shows as online in the panel."
+}
+
+# What a failed install made, taken away again: the units, the runner, its
+# and CloudNet's folders and users, and from step 8 on the firewall. What
+# apt installed stays, and Adoptium's source.
+cn_undo() {
+  set +e
+  trap - EXIT INT TERM HUP
+  [ -n "$cn_step" ] || return 0
+  say "The install stopped at step $cn_step of 9. Undoing what it did..."
+  for cn_unit_name in aethera-runner.service cloudnet.service aethera-cloudnet-helper.socket; do
+    systemctl disable --now "$cn_unit_name" >/dev/null 2>&1
+  done
+  systemctl stop 'aethera-cloudnet-helper@*.service' >/dev/null 2>&1
+  rm -f "$UNIT_DIR/aethera-runner.service" "$UNIT_DIR/cloudnet.service" \\
+    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"
+  systemctl daemon-reload >/dev/null 2>&1
+  if [ "$cn_step" -ge 8 ]; then
+    # ufw had no rule before (cn_check): off, and its rules as installed.
+    ufw --force disable >/dev/null 2>&1
+    ufw --force reset >/dev/null 2>&1
+    [ -z "$CN_IPV6_SET" ] || fw_put_ipv6 "$CN_IPV6_BEFORE"
+  fi
+  rm -f "$CN_BIN/aethera-runner"
+  rm -rf "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR"
+  rmdir "\${CN_HELPER_STATE%/*}" 2>/dev/null
+  for cn_user in $CN_USERS; do
+    userdel "$cn_user" >/dev/null 2>&1
+  done
+  [ -z "$CN_TMP" ] || rm -rf "$CN_TMP"
+  say "Undone. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  [ -z "$CN_ENROLLED" ] || say "The node was enrolled. Remove it in the panel, add it again, and run the new command."
+}
+
 # --role cloudnet: the options a CloudNet node takes, the checks, the EULA,
 # the install.
 cn_main() {
@@ -293,4 +743,5 @@ cn_main() {
   fi
   cn_check
   cn_eula
+  cn_install
 }`;
