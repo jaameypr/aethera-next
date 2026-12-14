@@ -7,6 +7,14 @@ import type { DockerClient } from "@/host/local/docker-client";
 // reads out of Docker's answers and which bodies it sends. The real daemon is
 // the node1 test's (routing-node1.docker.test.ts).
 
+// The orchestrator's pull, watched: the router's image goes the way every other image does.
+const orchestrator = vi.hoisted(() => ({ pullImage: null as unknown as ReturnType<typeof vi.fn> }));
+vi.mock("@pruefertit/docker-orchestrator", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@pruefertit/docker-orchestrator")>();
+  orchestrator.pullImage = vi.fn(real.pullImage);
+  return { ...real, pullImage: orchestrator.pullImage };
+});
+
 const notFound = () => Object.assign(new Error("no such object"), { statusCode: 404 });
 
 function frame(stream: 1 | 2, text: string): Buffer {
@@ -168,5 +176,71 @@ describe("the routing's Docker adapter", () => {
     streams.at(-1)!.end();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(getEvents).toHaveBeenCalledTimes(4);
+  });
+
+  it("says each time the event stream is open, the first time and after each Docker restart, not after a failed open (#92)", async () => {
+    vi.useFakeTimers();
+    const streams: PassThrough[] = [];
+    const getEvents = vi.fn(async () => {
+      const stream = new PassThrough();
+      streams.push(stream);
+      return stream;
+    });
+    const docker = createRoutingDocker({ getEvents } as unknown as DockerClient);
+    const opened = vi.fn();
+    const stop = docker.events(() => {}, opened);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    // Docker restarted: the stream ends and is opened again; what came meanwhile gave no event.
+    streams[0].end();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getEvents).toHaveBeenCalledTimes(2);
+    expect(opened).toHaveBeenCalledTimes(2);
+
+    // Not while Docker does not answer: only once a stream is open.
+    getEvents.mockRejectedValueOnce(new Error("daemon away"));
+    streams[1].destroy(new Error("connection reset"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getEvents).toHaveBeenCalledTimes(3);
+    expect(opened).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(opened).toHaveBeenCalledTimes(3);
+
+    // A follower whose own call fails does not make a second stream: it is logged.
+    stop();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failing = docker.events(
+        () => {},
+        () => {
+          throw new Error("the follower's own failure");
+        },
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(getEvents).toHaveBeenCalledTimes(5);
+      expect(errors).toHaveBeenCalledTimes(1);
+      failing();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("pulls the router's image through the orchestrator's pullImage, as every other image (#92)", async () => {
+    const progress = {};
+    const pull = vi.fn(async () => progress);
+    const followProgress = vi.fn((_stream: unknown, done: (err: unknown) => void) => done(null));
+    const client = { pull, modem: { followProgress } } as unknown as DockerClient;
+    await createRoutingDocker(client).pull("itzg/mc-router:1.57.3@sha256:" + "0".repeat(64));
+    expect(orchestrator.pullImage).toHaveBeenCalledWith(client, "itzg/mc-router:1.57.3@sha256:" + "0".repeat(64));
+    expect(pull).toHaveBeenCalledTimes(1);
+    expect(followProgress.mock.calls[0][0]).toBe(progress);
+
+    // A failed pull is the orchestrator's error, with the image's name.
+    pull.mockRejectedValueOnce(Object.assign(new Error("pull access denied"), { statusCode: 404 }));
+    await expect(createRoutingDocker(client).pull("itzg/mc-router:x")).rejects.toMatchObject({
+      code: "IMAGE_NOT_FOUND",
+      message: "Image not found: itzg/mc-router:x",
+    });
   });
 });

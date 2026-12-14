@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, rm, mkdir, writeFile, readFile, symlink, stat } from "node:fs/promises";
@@ -10,7 +10,18 @@ import {
   routerDir,
   ROUTES_FILE_MAX_BYTES,
 } from "@/host/routing/routes-file";
+import { writeWhole } from "@/host/local/write-whole";
 import type { RouteReason } from "@/host/types";
+
+// A link put in place after the host looked: lstat answers for these paths as
+// if it had looked before the swap (what it sees is the link's target).
+const swapped = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const lstat = (async (target: string, ...rest: unknown[]) =>
+    swapped.has(String(target)) ? real.stat(target) : (real.lstat as (...a: unknown[]) => unknown)(target, ...rest)) as typeof real.lstat;
+  return { ...real, lstat, default: { ...real, lstat } };
+});
 
 const DOMAIN = "node1.test";
 const srv = (project: string, identifier: string) => ({ id: `${project}-${identifier}`, projectKey: project, identifier });
@@ -138,6 +149,58 @@ describe("routes file: building", () => {
     const { file } = await buildRoutes(docker, { domain: DOMAIN, routes: [{ name: "a", server: srv("p1", "a") }] });
     expect(file.mappings["a.node1.test"]["proxy-protocol"]).toBe(false);
   });
+
+  it("routes a name the wish holds twice to neither server, never one over the other, and writes the others (#92)", async () => {
+    const docker = new FakeRoutingDocker();
+    goodServer(docker, "p1", "a");
+    goodServer(docker, "p1", "b");
+    goodServer(docker, "p2", "c");
+    for (const order of [
+      ["a", "b"],
+      ["b", "a"],
+    ]) {
+      const { file, routes } = await buildRoutes(docker, {
+        domain: DOMAIN,
+        routes: [
+          { name: "twice", server: srv("p1", order[0]) },
+          { name: "ok", server: srv("p2", "c") },
+          { name: "twice", server: srv("p1", order[1]) },
+        ],
+      });
+      expect(file.mappings).toEqual({ "ok.node1.test": { backend: "aethera-mc-p2-c:25565", "proxy-protocol": false } });
+      expect(routes).toEqual([
+        { name: "twice", live: false, reason: "name-twice" },
+        { name: "ok", live: true },
+        { name: "twice", live: false, reason: "name-twice" },
+      ]);
+    }
+  });
+
+  it("builds a file of 1000 routes at the longest name, domain and backend that passes its check: the size limit freezes no wish (#92)", async () => {
+    const docker = new FakeRoutingDocker();
+    // A 63-character name under a 189-character domain: a 253-character hostname.
+    const domain = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(61)}`;
+    expect(domain).toHaveLength(189);
+    const project = "p".repeat(64);
+    docker.addNetwork(ROUTE_NET(project));
+    const routes = Array.from({ length: 1000 }, (_, i) => {
+      const identifier = `s${String(i).padStart(4, "0")}`.padEnd(64, "x");
+      docker.addContainer({
+        name: `aethera-mc-${project}-${identifier}`,
+        labels: SERVER_LABELS(project, identifier),
+        env: ["SERVER_PORT=65535"],
+        networks: { [`aethera-route-${project}`]: { ip: "10.213.0.5" } },
+      });
+      return { name: `n${String(i).padStart(4, "0")}`.padEnd(63, "a"), server: srv(project, identifier) };
+    });
+    const { file, routes: states } = await buildRoutes(docker, { domain, routes });
+    expect(states.every((route) => route.live)).toBe(true);
+    const text = JSON.stringify(file);
+    // The limit is this file, to the byte: it follows from ROUTES_MAX and the longest route.
+    expect(Buffer.byteLength(text, "utf-8")).toBe(ROUTES_FILE_MAX_BYTES);
+    expect(checkRoutesFile(text, domain)).toBeNull();
+    expect(checkRoutesFile(`${text} `, domain)).toBe("The routes file is too large");
+  });
 });
 
 describe("routes file: checking", () => {
@@ -146,7 +209,7 @@ describe("routes file: checking", () => {
     expect(checkRoutesFile(JSON.stringify(good), DOMAIN)).toBeNull();
     expect(checkRoutesFile(JSON.stringify({ mappings: {} }), DOMAIN)).toBeNull();
   });
-  it("refuses a file with a key beside mappings, 1001 routes, a host outside the domain, or more than 256 KiB", () => {
+  it("refuses a file with a key beside mappings, 1001 routes, a host outside the domain, or more bytes than the limit", () => {
     expect(checkRoutesFile(JSON.stringify({ ...good, "default-server": "x:1" }), DOMAIN)).not.toBeNull();
     const many: Record<string, unknown> = {};
     for (let i = 0; i < 1001; i++) many[`n${i}.node1.test`] = { backend: "c:25565", "proxy-protocol": false };
@@ -245,5 +308,64 @@ describe("routes file: writing", () => {
   it("refuses a folder where the file belongs", async () => {
     await mkdir(target(), { recursive: true });
     await expect(writeRoutesFile(dir, "x\n")).rejects.toMatchObject({ code: "REFUSED", message: /is not a plain file/ });
+  });
+
+  // The router reads the file as user 65532: under a restrictive umask it must
+  // still be 0644, in a 0755 folder, or the only sign is a restarting router.
+  describe.skipIf(process.platform === "win32")("under umask 077 (#92)", () => {
+    let umaskBefore: number;
+    beforeEach(() => {
+      umaskBefore = process.umask(0o077);
+    });
+    afterEach(() => {
+      process.umask(umaskBefore);
+    });
+    const mode = async (p: string) => (await stat(p)).mode & 0o7777;
+
+    it("writeWhole gives a file exactly the mode asked for, whatever the umask", async () => {
+      await writeWhole(dir, "asked.json", "{}", { file: 0o644 });
+      expect(await mode(path.join(dir, "asked.json"))).toBe(0o644);
+      await writeWhole(dir, "private.json", "{}");
+      expect(await mode(path.join(dir, "private.json"))).toBe(0o600);
+      // Written again over a file of another mode: the new one has the mode asked for.
+      await writeWhole(dir, "asked.json", "[]", { file: 0o644 });
+      expect(await mode(path.join(dir, "asked.json"))).toBe(0o644);
+    });
+
+    it("writes routes.json as 0644 in a 0755 routes folder", async () => {
+      expect(await writeRoutesFile(dir, "one\n")).toBe(true);
+      expect(await mode(target())).toBe(0o644);
+      expect(await mode(path.dirname(target()))).toBe(0o755);
+    });
+
+    it("gives a routes folder and file an earlier write left unreadable to the router their modes, and has the router read it again", async () => {
+      await mkdir(path.dirname(target()), { recursive: true, mode: 0o700 });
+      await writeFile(target(), "one\n", { mode: 0o600 });
+      expect(await mode(target())).toBe(0o600);
+      // The same bytes: the modes alone are made right, and the router is to read the file again.
+      expect(await writeRoutesFile(dir, "one\n")).toBe(true);
+      expect(await mode(target())).toBe(0o644);
+      expect(await mode(path.dirname(target()))).toBe(0o755);
+      expect(await readFile(target(), "utf-8")).toBe("one\n");
+      // Nothing to make right any more.
+      expect(await writeRoutesFile(dir, "one\n")).toBe(false);
+    });
+
+    it("changes no mode through a link put in place after the look: refused, the link's target as it was", async () => {
+      const outside = await mkdtemp(path.join(os.tmpdir(), "routes-outside-"));
+      try {
+        await mkdir(path.join(outside, "inner"), { mode: 0o700 });
+        await writeFile(path.join(outside, "inner", "routes.json"), "keep\n", { mode: 0o600 });
+        await mkdir(routerDir(dir), { recursive: true });
+        await symlink(path.join(outside, "inner"), path.dirname(target()));
+        swapped.add(path.dirname(target()));
+        await expect(writeRoutesFile(dir, "keep\n")).rejects.toMatchObject({ code: "REFUSED", message: /is not a plain folder/ });
+        expect(await mode(path.join(outside, "inner"))).toBe(0o700);
+        expect(await mode(path.join(outside, "inner", "routes.json"))).toBe(0o600);
+      } finally {
+        swapped.clear();
+        await rm(outside, { recursive: true, force: true });
+      }
+    });
   });
 });

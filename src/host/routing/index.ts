@@ -36,8 +36,14 @@ import { buildRoutes, checkRoutesFile, hasRoutesFile, NO_ROUTES, routerDir, writ
  * routing goes on after a reboot without the panel.
  */
 export interface LocalRouting extends HostRouting {
-  /** Loads the kept wish; with a domain, makes the router if it is missing (never recreates it) and refreshes the file. Then follows Docker's events. */
+  /**
+   * Loads the kept wish; with a domain, follows Docker's events, makes the
+   * router if it is missing (never recreates it) and refreshes the file. A
+   * host without a domain opens no event stream: apply opens one when a
+   * domain is set, and closes it when the domain goes.
+   */
   start(): Promise<void>;
+  /** Stops following Docker's events in this process. */
   stop(): void;
   /** The domain of the kept wish. */
   domain(): Promise<string | null>;
@@ -58,6 +64,8 @@ export interface LocalRouting extends HostRouting {
 }
 
 export const ROUTING_OFF_TEXT = "Routing is off on this host";
+/** The guard's word for it too: a node's runner refuses such a wish before it comes here. */
+export const NAME_TWICE_TEXT = "A route name twice";
 
 const WISH_FILE = "wish.json";
 const REFRESH_GAP_MS = 1000;
@@ -75,17 +83,34 @@ interface Memory {
   detail: string | null;
   /** The router's last start failed because 25565 is taken. */
   waitingPort: boolean;
+  /**
+   * A running router may not have read the routes file as it is: after a
+   * write until the router was told (a failure in between leaves it owed),
+   * and at the start of a process, which cannot know what the one before it
+   * got done.
+   */
+  unread: boolean;
+}
+
+/** Docker's events, followed once per process while routing has a domain. */
+interface Following {
+  stop: () => void;
+  /** The one refresh to come; at most one a second. */
+  timer: ReturnType<typeof setTimeout> | null;
+  lastRefresh: number;
 }
 
 /**
- * One routing lock per process, and one memory per data folder. Next.js can
- * bundle the host code into several server chunks, each building a host of
- * its own: on globalThis they still share both, so no two of them write the
- * file or make a network at the same time, and none follows an older wish.
+ * One routing lock per process, one memory per data folder, and one stream
+ * of Docker's events. Next.js can bundle the host code into several server
+ * chunks, each building a host of its own: on globalThis they still share
+ * them, so no two of them write the file or make a network at the same time,
+ * none follows an older wish, and no event is followed twice.
  */
 const shared = globalThis as typeof globalThis & {
   __aetheraRoutingLock?: Promise<void>;
   __aetheraRoutingMemory?: Map<string, Memory>;
+  __aetheraRoutingEvents?: Following | null;
 };
 
 function locked<T>(work: () => Promise<T>): Promise<T> {
@@ -101,7 +126,7 @@ function memoryOf(dataDir: string): Memory {
   const memories = (shared.__aetheraRoutingMemory ??= new Map());
   let memory = memories.get(dataDir);
   if (!memory) {
-    memory = { loaded: false, wish: null, routes: [], detail: null, waitingPort: false };
+    memory = { loaded: false, wish: null, routes: [], detail: null, waitingPort: false, unread: true };
     memories.set(dataDir, memory);
   }
   return memory;
@@ -189,6 +214,15 @@ function offState(memory: Memory, networks: number): RoutingState {
   return { router: "off", current: true, startedAt: null, detail: memory.detail, routes: [], networks };
 }
 
+/** Refuses (REFUSED) a wish that names a route twice: the later one would take the earlier one's hostname. */
+function assertNamesOnce(wish: RoutingWish): void {
+  const names = new Set<string>();
+  for (const route of wish.routes) {
+    if (names.has(route.name)) throw new HostError("REFUSED", NAME_TWICE_TEXT);
+    names.add(route.name);
+  }
+}
+
 export function createLocalRouting(
   deps: LocalHostDeps,
   options: { hostId: string; docker?: RoutingDocker },
@@ -258,14 +292,20 @@ export function createLocalRouting(
       }
       if (failed === null) memory.routes = routes;
     }
+    if (changed) memory.unread = true;
     memory.detail = failed;
 
-    // A router that starts now reads the file then; one that ran before is told to read it again.
-    const ranBefore = (await docker.inspectContainer(ROUTER_NAME))?.running === true;
+    // A router that starts now (made, replaced or started) reads the file then; the one that ran before is told to read it again.
+    const before = await docker.inspectContainer(ROUTER_NAME);
     const run = await ensureRouter(docker, setup);
     memory.waitingPort = run.router === "waiting-port";
-    for (const network of await projectNetworks(docker)) await attachRouter(docker, network.name, network.router);
-    if (changed && ranBefore) await reloadRouter(docker);
+    for (const network of await projectNetworks(docker)) {
+      await attachRouter(docker, options.hostId, network.name, network.router);
+    }
+    if (memory.unread && before?.running && (await docker.inspectContainer(ROUTER_NAME))?.id === before.id) {
+      await reloadRouter(docker, options.hostId);
+    }
+    memory.unread = false;
     await cleanUpProjectNetworks(docker);
     return stateOf(memory, run, await countNetworks(docker));
   }
@@ -281,26 +321,51 @@ export function createLocalRouting(
     });
   }
 
-  let unsubscribe: (() => void) | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastRefresh = 0;
-
-  /** A server's container came or went: one refresh, at most once a second. */
-  function onEvent(e: { labels: Record<string, string> }): void {
-    if (e.labels["aethera.type"] !== "minecraft" || timer) return;
-    timer = setTimeout(
+  /** One refresh soon, at most once a second. */
+  function refreshSoon(following: Following): void {
+    if (following.timer) return;
+    following.timer = setTimeout(
       () => {
-        timer = null;
-        lastRefresh = Date.now();
-        refresh().catch((err) => console.error("[routing] Refresh after a container event failed:", err));
+        following.timer = null;
+        following.lastRefresh = Date.now();
+        refresh().catch((err) => console.error("[routing] Refresh after Docker's events failed:", err));
       },
-      Math.max(0, lastRefresh + REFRESH_GAP_MS - Date.now()),
+      Math.max(0, following.lastRefresh + REFRESH_GAP_MS - Date.now()),
     );
+  }
+
+  /**
+   * Follows Docker's events, unless this process does already: a server's
+   * container that came or went, and each time the stream is open (the first
+   * time, and again after a Docker restart, as what came meanwhile gave no
+   * event), bring one refresh.
+   */
+  function listen(docker: RoutingDocker): void {
+    if (shared.__aetheraRoutingEvents) return;
+    const following: Following = { stop: () => {}, timer: null, lastRefresh: 0 };
+    shared.__aetheraRoutingEvents = following;
+    following.stop = docker.events(
+      (e) => {
+        if (e.labels["aethera.type"] === "minecraft") refreshSoon(following);
+      },
+      () => refreshSoon(following),
+    );
+  }
+
+  function unlisten(): void {
+    const following = shared.__aetheraRoutingEvents;
+    if (!following) return;
+    shared.__aetheraRoutingEvents = null;
+    following.stop();
+    if (following.timer) clearTimeout(following.timer);
+    following.timer = null;
   }
 
   return {
     apply(wish) {
       return locked(async () => {
+        // A name twice: refused before Docker is asked.
+        assertNamesOnce(wish);
         const dataDir = deps.storage.getDataDir();
         const docker = await routingDocker();
         // Refused before anything changes: the kept wish stays the one before.
@@ -316,6 +381,9 @@ export function createLocalRouting(
         const memory = memoryOf(dataDir);
         memory.wish = wish;
         memory.loaded = true;
+        // Docker's events while there is a domain, and only then.
+        if (wish.domain !== null) listen(docker);
+        else unlisten();
         return follow(docker, dataDir, wish, problem);
       });
     },
@@ -345,14 +413,16 @@ export function createLocalRouting(
         const networks = await projectNetworks(docker);
         const run = await recreateRouter(docker, setup, networks);
         memory.waitingPort = run.router === "waiting-port";
+        // The new router reads the file when it starts.
+        memory.unread = false;
         return stateOf(memory, run, networks.length);
       });
     },
 
     async start() {
       try {
-        const docker = await routingDocker();
-        unsubscribe ??= docker.events(onEvent);
+        // A host without a domain asks nothing of Docker here, and follows no events.
+        if ((await keptWish(deps.storage.getDataDir()))?.domain) listen(await routingDocker());
         await refresh();
       } catch (err) {
         // The panel applies its wish when it reaches this host and says what failed then.
@@ -361,10 +431,7 @@ export function createLocalRouting(
     },
 
     stop() {
-      unsubscribe?.();
-      unsubscribe = null;
-      if (timer) clearTimeout(timer);
-      timer = null;
+      unlisten();
     },
 
     async domain() {
@@ -380,7 +447,7 @@ export function createLocalRouting(
         const range = routingRange();
         const docker = await routingDocker();
         const network = await ensureProjectNetwork(docker, server.projectKey, range);
-        await attachRouter(docker, network.name, network.router);
+        await attachRouter(docker, options.hostId, network.name, network.router);
         const serverDir = deps.storage.getServerDataPath(server.projectKey, server.identifier);
         if (setup.proxyOff) await turnProxyOff(serverDir, setup.proxyOff);
         if (setup.proxy !== "none") await writeProxySetup(serverDir, setup.proxy, network.router);

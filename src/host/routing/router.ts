@@ -75,8 +75,22 @@ export async function assertDockerForRouting(docker: RoutingDocker): Promise<voi
   if (!Number.isFinite(major) || major < 28) throw new HostError("REFUSED", DOCKER_TOO_OLD_TEXT);
 }
 
-function isOurs(c: RoutedContainer): boolean {
+/** Aethera's router: its label, whichever host made it (the uninstall removes it by that label as well). */
+function isAetheras(c: RoutedContainer): boolean {
   return c.labels["aethera.type"] === "router";
+}
+
+/**
+ * This host's router: Aethera's, made by this host (its `aethera.host`).
+ * Aethera's router of another host id is what an earlier enrolment or setup
+ * of this machine left behind, and it may read another data folder's routes:
+ * it is taken over on purpose. It is never told to reload nor put on a
+ * network; the next ensure replaces it with this host's own, a restart does
+ * too, and turning routing off removes it. A machine has one Docker, one port
+ * 25565 and one router name: its routing is its current host's.
+ */
+function isOurs(c: RoutedContainer, hostId: string): boolean {
+  return isAetheras(c) && c.labels["aethera.host"] === hostId;
 }
 
 function configOf(o: RouterSetup): string {
@@ -114,7 +128,8 @@ const NAME_TAKEN: RouterRun = { router: "name-taken", current: false, startedAt:
 export async function readRouter(docker: RoutingDocker, o: RouterSetup): Promise<RouterRun> {
   const c = await docker.inspectContainer(ROUTER_NAME);
   if (!c) return MISSING;
-  if (!isOurs(c)) return NAME_TAKEN;
+  // One another enrolment left is described as it is: not current, until the next ensure replaces it.
+  if (!isAetheras(c)) return NAME_TAKEN;
   return describe(c, docker, o);
 }
 
@@ -133,56 +148,69 @@ async function afterStart(docker: RoutingDocker, o: RouterSetup, outcome: "start
   return outcome === "waiting-port" ? { ...run, router: "waiting-port" } : run;
 }
 
-async function create(docker: RoutingDocker, o: RouterSetup): Promise<void> {
+/**
+ * What a new router needs, got before any router is removed: its network and
+ * its image. So a pull that fails leaves the router that was there.
+ */
+async function prepare(docker: RoutingDocker, o: RouterSetup): Promise<void> {
   await ensureRouterNetwork(docker);
   if (!(await docker.hasImage(o.image))) await docker.pull(o.image);
+}
+
+/** Prepares, removes the router that is there (if any), and makes this host's. */
+async function replace(docker: RoutingDocker, o: RouterSetup, there: RoutedContainer | null): Promise<void> {
+  await prepare(docker, o);
+  if (there) await docker.remove(ROUTER_NAME);
   await docker.createContainer(ROUTER_NAME, routerCreateBody(o));
 }
 
-/** Makes the router when it is missing and starts it when it is stopped; one that is there is never recreated. */
+/**
+ * Makes the router when it is missing and starts it when it is stopped; one
+ * of this host's that is there is never recreated. One another enrolment of
+ * this machine left is replaced (isOurs).
+ */
 export async function ensureRouter(docker: RoutingDocker, o: RouterSetup): Promise<RouterRun> {
   const c = await docker.inspectContainer(ROUTER_NAME);
-  if (c && !isOurs(c)) return NAME_TAKEN;
-  if (!c) {
-    await create(docker, o);
+  if (c && !isAetheras(c)) return NAME_TAKEN;
+  if (!c || !isOurs(c, o.hostId)) {
+    await replace(docker, o, c);
     return afterStart(docker, o, await startOrWait(docker));
   }
   if (c.running || c.status === "restarting") return describe(c, docker, o);
   return afterStart(docker, o, await startOrWait(docker));
 }
 
-/** Removes our router and makes it again from the pinned image, back on each project network at its address. */
+/** Removes Aethera's router and makes this host's from the pinned image, back on each project network at its address. */
 export async function recreateRouter(
   docker: RoutingDocker,
   o: RouterSetup,
   networks: { name: string; router: string }[],
 ): Promise<RouterRun> {
   const c = await docker.inspectContainer(ROUTER_NAME);
-  if (c && !isOurs(c)) return NAME_TAKEN;
-  if (c) await docker.remove(ROUTER_NAME);
-  await create(docker, o);
+  if (c && !isAetheras(c)) return NAME_TAKEN;
+  await replace(docker, o, c);
   for (const network of networks) await docker.connect(network.name, ROUTER_NAME, { ip: network.router });
   return afterStart(docker, o, await startOrWait(docker));
 }
 
-/** Removes the router when it is ours. */
+/** Removes Aethera's router: routing off on this machine leaves none, whichever host made it. */
 export async function removeRouter(docker: RoutingDocker): Promise<void> {
   const c = await docker.inspectContainer(ROUTER_NAME);
-  if (c && isOurs(c)) await docker.remove(ROUTER_NAME);
+  if (c && isAetheras(c)) await docker.remove(ROUTER_NAME);
 }
 
-/** Tells a running router of ours that reads a routes file to read it again. */
-export async function reloadRouter(docker: RoutingDocker): Promise<boolean> {
+/** Tells this host's running router that reads a routes file to read it again. */
+export async function reloadRouter(docker: RoutingDocker, hostId: string): Promise<boolean> {
   const c = await docker.inspectContainer(ROUTER_NAME);
-  if (!c || !isOurs(c) || !c.running) return false;
+  if (!c || !isOurs(c, hostId) || !c.running) return false;
   if (!c.env.some((line) => line.startsWith("ROUTES_CONFIG="))) return false;
   await docker.kill(ROUTER_NAME, "HUP");
   return true;
 }
 
-/** Puts our router on a project network at its address, unless it is there. */
-export async function attachRouter(docker: RoutingDocker, network: string, ip: string): Promise<void> {
+/** Puts this host's router on a project network at its address, unless it is there. */
+export async function attachRouter(docker: RoutingDocker, hostId: string, network: string, ip: string): Promise<void> {
   const c = await docker.inspectContainer(ROUTER_NAME);
-  if (!c || !isOurs(c) || network in c.networks) return;
+  if (!c || !isOurs(c, hostId) || network in c.networks) return;
   await docker.connect(network, ROUTER_NAME, { ip });
 }

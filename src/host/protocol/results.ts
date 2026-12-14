@@ -491,7 +491,14 @@ const ROUTER_WORDS: readonly RoutingState["router"][] = [
   "waiting-port",
   "name-taken",
 ];
-const ROUTE_REASONS: readonly RouteReason[] = ["no-container", "not-a-server", "other-server", "not-on-network", "no-port"];
+const ROUTE_REASONS: readonly RouteReason[] = [
+  "no-container",
+  "not-a-server",
+  "other-server",
+  "not-on-network",
+  "no-port",
+  "name-twice",
+];
 const ROUTING_DETAIL_MAX = 4096;
 
 /** What a runner answers to the routing orders: the state of its host's router and routes. */

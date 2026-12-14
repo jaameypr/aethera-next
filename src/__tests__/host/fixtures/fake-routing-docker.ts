@@ -8,6 +8,7 @@ export class FakeRoutingDocker implements RoutingDocker {
   dockerVersion = "28.0.0";
   calls: string[] = [];
   private listeners = new Set<(e: { action: "create" | "destroy"; labels: Record<string, string> }) => void>();
+  private opened = new Set<() => void>();
 
   addContainer(c: Partial<RoutedContainer> & { name: string }): RoutedContainer {
     const full: RoutedContainer = {
@@ -31,6 +32,16 @@ export class FakeRoutingDocker implements RoutingDocker {
 
   emit(e: { action: "create" | "destroy"; labels: Record<string, string> }): void {
     for (const l of this.listeners) l(e);
+  }
+
+  /** Docker's event stream is open again (after a Docker restart): what the adapter tells its follower. */
+  reopen(): void {
+    for (const o of this.opened) o();
+  }
+
+  /** How many follow Docker's events now. */
+  get following(): number {
+    return this.listeners.size;
   }
 
   async inspectContainer(name: string) {
@@ -62,6 +73,8 @@ export class FakeRoutingDocker implements RoutingDocker {
   async createContainer(name: string, body: Record<string, unknown>) {
     this.calls.push(`createContainer ${name}`);
     this.addContainer({
+      // Each container made has an id of its own, as with Docker.
+      id: `id-${name}-${this.calls.length}`,
       name,
       running: false,
       status: "created",
@@ -96,10 +109,12 @@ export class FakeRoutingDocker implements RoutingDocker {
   async logs() {
     return [];
   }
-  events(onEvent: (e: { action: "create" | "destroy"; labels: Record<string, string> }) => void) {
+  events(onEvent: (e: { action: "create" | "destroy"; labels: Record<string, string> }) => void, onOpen?: () => void) {
     this.listeners.add(onEvent);
+    if (onOpen) this.opened.add(onOpen);
     return () => {
       this.listeners.delete(onEvent);
+      if (onOpen) this.opened.delete(onOpen);
     };
   }
 }

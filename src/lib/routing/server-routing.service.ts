@@ -7,14 +7,14 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel } from "@/lib/db/models/server-move";
 import { HttpError, badRequest, notFound } from "@/lib/api/errors";
 import { LOCAL_HOST_ID, onHost } from "@/lib/hosts";
-import { CONTAINER_PREFIX_MC } from "@/host/container-spec";
-import { isRoutableServer, normaliseRouteName, ROUTER_PORT, ROUTES_MAX } from "@/host/rules/routing";
+import { normaliseRouteName, ROUTER_PORT, ROUTES_MAX } from "@/host/rules/routing";
 import { assertPortsFree } from "@/lib/services/port-check.service";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
 import { assertStillOn, withServerNamesLock } from "@/lib/services/server-folders.service";
 import { logAction } from "@/lib/services/project.service";
 import { hostRouting, playersDomainOf, syncRoutes } from "./routes-sync";
 import { serverAddress } from "./address";
+import { isRoutableContainer } from "./routable";
 
 /**
  * Servers reached by hostname (hostname routing): which names a host has
@@ -180,8 +180,7 @@ export function parseRouteName(value: unknown): string {
  * container's name is longer than a DNS label or ends in a dash.
  */
 export function assertRoutableContainer(server: { projectKey: string; identifier: string }): void {
-  const container = `${CONTAINER_PREFIX_MC}${server.projectKey}-${server.identifier}`;
-  if (container.length > 63 || container.endsWith("-") || !isRoutableServer(server)) {
+  if (!isRoutableContainer(server)) {
     throw new HttpError(
       409,
       "This server's project key and identifier are too long to be reached by name.",

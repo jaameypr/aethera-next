@@ -288,6 +288,9 @@ describe("the routing orders", () => {
     expect(() => parseRoutingState({ ...state, routes: [{ name: "a", live: true, backend: "x:1" }] })).toThrow();
     expect(() => parseRoutingState({ ...state, routes: [{ name: "A b", live: true }] })).toThrow();
     expect(() => parseRoutingState({ ...state, routes: [{ name: "a", live: true, reason: "other" }] })).toThrow();
+    // A name the wish held twice (#92).
+    const twice = [{ name: "a", live: false, reason: "name-twice" }];
+    expect(parseRoutingState({ ...state, routes: twice }).routes).toEqual(twice);
     expect(() => parseRoutingState({ ...state, current: "yes" })).toThrow();
   });
 });

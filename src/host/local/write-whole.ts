@@ -26,6 +26,8 @@ export async function syncFolder(dir: string): Promise<void> {
  * A file of a folder, written whole or not at all and on disk before it
  * replaces the file before it: after a power loss the file holds one or the
  * other, never a name without its data. Private by default (0700 / 0600).
+ * The file has exactly its mode, whatever the umask; a folder made here gets
+ * what the umask leaves of its mode.
  */
 export async function writeWhole(
   dir: string,
@@ -35,8 +37,11 @@ export async function writeWhole(
 ): Promise<void> {
   await mkdir(dir, { recursive: true, mode: modes.dir ?? 0o700 });
   const tmp = path.join(dir, `${name}.${process.pid}.tmp`);
-  const file = await open(tmp, "w", modes.file ?? 0o600);
+  const mode = modes.file ?? 0o600;
+  const file = await open(tmp, "w", mode);
   try {
+    // open's mode is cut by the umask (and is not used for a file that is there): set on the handle, before the rename.
+    await file.chmod(mode);
     await file.writeFile(text);
     await file.sync();
   } finally {

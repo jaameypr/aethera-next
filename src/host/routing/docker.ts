@@ -1,3 +1,4 @@
+import { pullImage } from "@pruefertit/docker-orchestrator";
 import type { DockerClient } from "../local/docker-client";
 
 /** A container as the routing code sees it. */
@@ -43,8 +44,16 @@ export interface RoutingDocker {
   pull(image: string): Promise<void>;
   version(): Promise<string>;
   logs(name: string, tail: number): Promise<string[]>;
-  /** Returns the unsubscribe function. */
-  events(onEvent: (e: { action: "create" | "destroy"; labels: Record<string, string> }) => void): () => void;
+  /**
+   * Follows the create and destroy events of containers; returns the
+   * unsubscribe function. `onOpen` is told each time the stream is open: the
+   * first time, and after each time it ended (a Docker restart) and was opened
+   * again, since what came while it was closed gave no event.
+   */
+  events(
+    onEvent: (e: { action: "create" | "destroy"; labels: Record<string, string> }) => void,
+    onOpen?: () => void,
+  ): () => void;
 }
 
 /** The pause before Docker's event stream is opened again after it ended or could not be opened. */
@@ -173,10 +182,8 @@ export function createRoutingDocker(client: DockerClient): RoutingDocker {
       }
     },
     async pull(image) {
-      const stream = await client.pull(image);
-      await new Promise<void>((resolve, reject) => {
-        client.modem.followProgress(stream, (err: unknown) => (err ? reject(err) : resolve()));
-      });
+      // The way every other image of the host is pulled (containers.pullImage): its errors name the image.
+      await pullImage(client, image);
     },
     async version() {
       const v = await client.version();
@@ -186,7 +193,7 @@ export function createRoutingDocker(client: DockerClient): RoutingDocker {
       const out = await client.getContainer(name).logs({ stdout: true, stderr: true, tail, follow: false });
       return logLines(Buffer.isBuffer(out) ? out : Buffer.from(out as unknown as string));
     },
-    events(onEvent) {
+    events(onEvent, onOpen) {
       let closed = false;
       let stream: NodeJS.ReadableStream | null = null;
       let pause: ReturnType<typeof setTimeout> | null = null;
@@ -237,6 +244,12 @@ export function createRoutingDocker(client: DockerClient): RoutingDocker {
             s.on("error", lost);
             s.on("end", lost);
             s.on("close", lost);
+            try {
+              onOpen?.();
+            } catch (err) {
+              // The follower's own failure: the stream stays open, and no second one is opened.
+              console.error("[routing] Following Docker's events:", err);
+            }
           })
           .catch(again);
       };
