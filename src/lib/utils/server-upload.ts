@@ -68,6 +68,14 @@ function asUploadError(caught: unknown, signal?: AbortSignal): UploadError {
 /** The text of the upload that stops when the page it runs in is left (the page drops it, see uploadToServer). */
 const DROPPED_TEXT = "The upload stopped when the page was left";
 
+/**
+ * Refusals the panel keeps the upload for (canRetry) that only the user can
+ * mend: another finish meanwhile is refused the same way. A world that the
+ * server has (what a failed restore of it left) waits until the user clears
+ * the folder.
+ */
+const MENDED_BY_THE_USER: ReadonlySet<string> = new Set(["SERVER_HAS_WORLD"]);
+
 /** Where a finish stands: whether its job runs, and whether the panel removed the staged file. */
 interface FinishState {
   jobRunning: boolean;
@@ -77,7 +85,9 @@ interface FinishState {
 /**
  * Has the panel hand the upload at `base`, all of it there, to its host and
  * follows that job: finished again while its job ends in an error another
- * finish may mend, FINISHES times in all. Resolves with the done job.
+ * finish may mend, FINISHES times in all. One only the user can mend
+ * (MENDED_BY_THE_USER) is said at once, the upload kept. Resolves with the
+ * done job.
  */
 async function finishAndFollow(
   base: string,
@@ -138,8 +148,11 @@ async function finishAndFollow(
       state.removed = true;
       throw new UploadError("refused", message, undefined, code, more);
     }
-    // The panel keeps the upload, whole, for a finish later.
-    if (attempt === FINISHES - 1) throw new UploadError("refused", message, undefined, code, { ...more, kept: true });
+    // The panel keeps the upload, whole, for a finish later: at once when
+    // only the user can mend what refused it, else once the finishes ran out.
+    if (attempt === FINISHES - 1 || (code !== undefined && MENDED_BY_THE_USER.has(code))) {
+      throw new UploadError("refused", message, undefined, code, { ...more, kept: true });
+    }
     await wait(waitToFinish(attempt), signal);
   }
 }

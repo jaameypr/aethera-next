@@ -486,6 +486,11 @@ describe("finishAgain", () => {
   });
 
   it("says the panel keeps the upload once its finishes ran out; an upload that let go of it does not", async () => {
+    jobs = [{ status: "error", error: "still busy", result: { canRetry: true, code: "HOST_UNREACHABLE" } }];
+    const ranOut = await finishAgain("s1", ID, {}, quick).catch((e) => e);
+    expect(ranOut).toMatchObject({ kind: "refused", code: "HOST_UNREACHABLE", kept: true });
+    expect(finishes()).toHaveLength(5);
+    calls = [];
     jobs = [{ status: "error", error: "The server already has a world", result: { canRetry: true, code: "SERVER_HAS_WORLD" } }];
     const kept = await finishAgain("s1", ID, {}, quick).catch((e) => e);
     expect(kept).toBeInstanceOf(UploadError);
@@ -499,6 +504,21 @@ describe("finishAgain", () => {
     jobs = [{ status: "error", error: "The server already has a world", result: { canRetry: false, code: "SERVER_HAS_WORLD" } }];
     expect(await finishAgain("s1", ID, {}, quick).catch((e) => e)).toMatchObject({ kind: "refused", kept: false });
   });
+
+  it("says at once, after one finish and no wait, a world the server has: only the user can clear it", async () => {
+    jobs = [{ status: "error", error: "The server already has a world", result: { canRetry: true, code: "SERVER_HAS_WORLD" } }];
+    // The waits as they are, watched.
+    const waits = vi.fn(finishWaitMs);
+    const started = Date.now();
+
+    const err = await finishAgain("s1", ID, {}, { finishWaitMs: waits }).catch((e) => e);
+
+    expect(err).toMatchObject({ kind: "refused", code: "SERVER_HAS_WORLD", kept: true });
+    expect(finishes()).toHaveLength(1);
+    expect(waits).not.toHaveBeenCalled();
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(deletes()).toHaveLength(0);
+  }, 10_000);
 
   it("throws the panel's refusal and leaves the upload to the panel: no DELETE", async () => {
     finishAnswer = { status: 404, body: { error: "No such upload" } };
