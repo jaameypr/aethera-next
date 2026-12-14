@@ -15,8 +15,11 @@ import { link, open, rename, unlink } from "node:fs/promises";
  * until it has reaped it, and a request queued behind it must not be
  * dropped. So two helpers may find one stale lock at once. Each moves it
  * aside under a name of its own (rename is atomic: one of them gets it) and
- * removes it only if it is the lock it judged stale. A taker that moved the
- * other's new lock instead puts it back (link: the same file, so its holder
+ * judges what it moved again: it removes it only if it is still stale (its
+ * holder gone, or older than a helper runs). Its ino alone would not tell:
+ * Linux gives a freed inode's number to the next file at once, so the
+ * other's new lock can bear the stale one's. A taker that moved a held lock
+ * (the other's new one) puts it back (link: the same file, so its holder
  * still lets it go) and waits for it. That holds for two takers, the most
  * the socket starts; a third (root by hand) could slip in while the lock is
  * moved aside, and then finds the put-back refused.
@@ -38,12 +41,6 @@ export interface LockOptions {
   beforeTakeover?: () => Promise<void>;
 }
 
-/** A lock file as it was judged: by its handle's stat, as on Windows a path's has no device. */
-interface Judged {
-  state: "gone" | "stale" | "held";
-  ino?: number;
-  dev?: number;
-}
 
 function alive(pid: number): boolean {
   try {
@@ -56,54 +53,36 @@ function alive(pid: number): boolean {
 }
 
 /** Whether the lock at `file` is gone, left behind, or held. */
-async function stateOf(file: string, staleMs: number): Promise<Judged> {
+async function stateOf(file: string, staleMs: number): Promise<"gone" | "stale" | "held"> {
   let handle;
   try {
     handle = await open(file, constants.O_RDONLY | NO_FOLLOW);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return { state: "gone" };
+    if (code === "ENOENT") return "gone";
     throw new Error(`The port book's lock cannot be read (${code ?? "error"})`);
   }
   try {
     const info = await handle.stat();
     if (!info.isFile()) throw new Error("The port book's lock is not a plain file");
-    const judged = (state: Judged["state"]): Judged => ({ state, ino: info.ino, dev: info.dev });
-    if (Date.now() - info.mtimeMs > staleMs) return judged("stale");
+    if (Date.now() - info.mtimeMs > staleMs) return "stale";
     const buffer = Buffer.alloc(LOCK_MAX_BYTES + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     const pid = PID.exec(buffer.subarray(0, bytesRead).toString("latin1"))?.[1];
     // Not written yet (its holder is between open and write): held, until it is old.
-    if (!pid) return judged("held");
-    return judged(alive(Number(pid)) ? "held" : "stale");
-  } finally {
-    await handle.close();
-  }
-}
-
-/** The ino and dev of the file at `file`, by a handle's stat (null when it is gone). */
-async function identity(file: string): Promise<{ ino: number; dev: number } | null> {
-  let handle;
-  try {
-    handle = await open(file, constants.O_RDONLY | NO_FOLLOW);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
-  try {
-    const info = await handle.stat();
-    return { ino: info.ino, dev: info.dev };
+    if (!pid) return "held";
+    return alive(Number(pid)) ? "held" : "stale";
   } finally {
     await handle.close();
   }
 }
 
 /**
- * Removes the lock at `file` if it is still the one `judged` stale. It is
- * moved aside first, so of two takers only one has it; a lock that turns
- * out to be another (a taker's new one) is put back as it was.
+ * Removes the lock at `file` if it is still stale. It is moved aside first,
+ * so of two takers only one has it; a lock that is held after all (a
+ * taker's new one) is put back as it was.
  */
-async function takeOver(file: string, judged: Judged): Promise<void> {
+async function takeOver(file: string, staleMs: number): Promise<void> {
   const aside = `${file}.${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
     await rename(file, aside);
@@ -112,9 +91,8 @@ async function takeOver(file: string, judged: Judged): Promise<void> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw new Error(`A left-behind lock of the port book cannot be moved aside (${(err as NodeJS.ErrnoException).code ?? "error"})`);
   }
-  const moved = await identity(aside);
-  if (moved && (moved.ino !== judged.ino || moved.dev !== judged.dev)) {
-    // Not the stale lock: another taker's, taken since. Back, as the same file.
+  if ((await stateOf(aside, staleMs)) === "held") {
+    // Not a stale lock: another taker's, taken since. Back, as the same file.
     try {
       await link(aside, file);
     } catch (err) {
@@ -134,13 +112,13 @@ export async function takeLock(file: string, o: LockOptions): Promise<() => Prom
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") throw new Error(`The port book's lock cannot be taken (${code ?? "error"})`);
-      const judged = await stateOf(file, o.staleMs);
-      if (judged.state === "stale") {
+      const state = await stateOf(file, o.staleMs);
+      if (state === "stale") {
         await o.beforeTakeover?.();
-        await takeOver(file, judged);
+        await takeOver(file, o.staleMs);
         continue;
       }
-      if (judged.state === "gone") continue;
+      if (state === "gone") continue;
       if (Date.now() >= until) {
         throw new Error("Another request to the CloudNet helper is changing its port book: try again in a minute");
       }
