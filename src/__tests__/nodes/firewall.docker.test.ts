@@ -16,7 +16,8 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 // with --firewall in one command, whose runner writes the list: a routed
 // stand-in server with RCON and a UDP port published, the router on 25565,
 // and a scan that finds only SSH, 25565 and the server's UDP port; the node
-// page's view of it; and --uninstall. Opt in: it takes minutes, downloads
+// page's view of it; over IPv6, a server's port reached through Docker's
+// proxy only while the server runs; and --uninstall. Opt in: it takes minutes, downloads
 // Docker, the router and node's image, and needs at least 2 GB of free
 // memory (one machine at a time, each removed after its cases).
 //
@@ -43,19 +44,32 @@ const STAND_IN_DIR = path.resolve(__dirname, "../host/fixtures/stand-in-server")
 /** The players' domain of the node the runner writes the list on, and its server. */
 const DOMAIN = "fw.test";
 const alpha: ServerRef = { id: new mongoose.Types.ObjectId().toString(), projectKey: "p1", identifier: "alpha" };
+/**
+ * An IPv6 network of node1's and the machine's own, for a scan over IPv6:
+ * the machines' network has none. The machine's address on it is its IPv4
+ * address's last number.
+ */
+const V6_NET = { name: "nodes-test-fw-v6", subnet: "fd00:a7e:f0::/64", node1: "fd00:a7e:f0::10" };
+const v6Of = (ip: string) => `fd00:a7e:f0::${ip.split(".").at(-1)}`;
+/** A second server, beta, published straight on a port of its own, for the IPv6 case. */
+const beta: ServerRef = { id: new mongoose.Types.ObjectId().toString(), projectKey: "p1", identifier: "beta" };
+const BETA_PORT = 25570;
 /** The server's RCON, published: never on the list. Its UDP port, published: on it. */
 const RCON = { container: 25575, host: 25575 };
 const UDP = { container: 19132, host: 19132, protocol: "udp" as const };
 
-/** alpha as a stand-in reached by name, publishing the ports given. */
-const standIn = (ports: ContainerSpec["ports"]): ContainerSpec => ({
+/**
+ * A stand-in server (alpha unless named), publishing the ports given; routed
+ * unless said otherwise. A routed server does not publish its game port.
+ */
+const standIn = (ports: ContainerSpec["ports"], name = "alpha", routed = true): ContainerSpec => ({
   preset: "minecraft",
   image: "nodes-test-mc",
   tag: "stable",
-  env: { SERVER_PORT: "25565", RCON_PORT: "25575", STAND_IN_NAME: "alpha" },
+  env: { SERVER_PORT: "25565", RCON_PORT: "25575", STAND_IN_NAME: name },
   ports,
   restartPolicy: "unless-stopped",
-  routing: { proxy: "none" },
+  ...(routed ? { routing: { proxy: "none" as const } } : {}),
 });
 
 let harness: Harness;
@@ -95,7 +109,7 @@ function portList(spec: string): number[] {
   });
 }
 
-const nmap = (kind: "-sT" | "-sU", ip: string, ports: string) => `nmap -Pn -n -T4 --max-retries 1 ${kind} -p${ports} ${ip} -oG -`;
+const nmap = (kind: "-sT" | "-sU", ip: string, ports: string) => `nmap ${ip.includes(":") ? "-6 " : ""}-Pn -n -T4 --max-retries 1 ${kind} -p${ports} ${ip} -oG -`;
 
 /** nmap's state of each port asked about; one it does not list is in its "Ignored State". */
 function scan(kind: "-sT" | "-sU", ip: string, ports: string): Map<number, string> {
@@ -196,6 +210,7 @@ done
 systemctl list-units --all --no-legend --plain 'aethera-firewall*' | sed 's/^/unit: /'
 for f in /etc/systemd/system/aethera-firewall.path /etc/systemd/system/aethera-firewall.service \\
   /etc/systemd/system/aethera-firewall-early.service /etc/systemd/system/aethera-firewall-pending.service \\
+  /etc/systemd/system/aethera-firewall-status.service /etc/systemd/system/aethera-firewall-status.timer \\
   /usr/local/lib/aethera/firewall-sync /usr/local/sbin/aethera-firewall /var/lib/aethera/firewall; do
   [ ! -e "$f" ] || echo "file: $f"
 done
@@ -203,11 +218,17 @@ true`;
 
 const firewallState = (name: string) => exec(name, STATE).out.trim();
 
+/** ports.json's text for a list whose containers all run. */
+const listText = (list: { port: number; proto: string }[]) => JSON.stringify({ ports: list, running: list });
+
 /** The list of ports, written as the runner writes it: a temp file renamed over it. */
 function writeList(name: string, list: { port: number; proto: string }[]): void {
   const file = `${SHARED}/${PORTS_FILE}`;
-  ok(exec(name, `mkdir -p ${SHARED} && cat > ${file}.test.tmp && mv -f ${file}.test.tmp ${file}`, { input: JSON.stringify(list) }), "write the list");
+  ok(exec(name, `mkdir -p ${SHARED} && cat > ${file}.test.tmp && mv -f ${file}.test.tmp ${file}`, { input: listText(list) }), "write the list");
 }
+
+/** The sync's status.json on the machine. */
+const statusOf = (name: string) => JSON.parse(ok(exec(name, `cat ${SHARED}/${STATUS_FILE}`), "status.json")) as Record<string, unknown>;
 
 /**
  * Listeners in the machine's Docker, from the runner image: published TCP and
@@ -354,6 +375,9 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(status).toContain("Docker's published ports: filtered");
       expect(status).toMatch(/Waiting for your confirmation: .*\nWithout it, the firewall is turned off again in about \d+ s\./);
       expect(jumpFirst(m.name)).toBe(true);
+      // The node page's status says on: the sync's first apply ran while ufw was not on yet.
+      expect(statusOf(m.name)).toMatchObject({ on: true, ports: LIST, error: null });
+      expect(exec(m.name, "systemctl is-active aethera-firewall-status.timer").out.trim()).toBe("active");
       // Pending until confirmed: a restart before then turns the firewall off again.
       expect(exec(m.name, "test -f /var/lib/aethera/firewall/pending").status).toBe(0);
     }, 1_200_000);
@@ -376,6 +400,28 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(udpScan(m.ip, "19132,19133")).toEqual(new Map([[19132, "open"], [19133, "open|filtered"]]));
     }, 1_200_000);
 
+    it("tells the node page the firewall is off at the status's next run after ufw disable, and on again", ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      // The timer runs the status's service every 2 minutes: here by hand,
+      // the timer stopped meanwhile.
+      ok(exec(m.name, "systemctl stop aethera-firewall-status.timer"), "the status's timer stopped");
+      const recheck = () => ok(exec(m.name, "systemctl start aethera-firewall-status.service", { timeoutMs: 60_000 }), "the status's service");
+      const appliedAt = statusOf(m.name).appliedAt;
+      ok(exec(m.name, "ufw disable"), "ufw disable");
+      // No list changed: until the status's service runs, nothing says so.
+      expect(statusOf(m.name)).toMatchObject({ on: true });
+      recheck();
+      expect(statusOf(m.name)).toMatchObject({ on: false, ports: LIST, appliedAt, error: null });
+      expect(exec(m.name, "aethera-firewall status").out).toContain("Aethera's firewall: off (ufw is inactive)");
+
+      ok(exec(m.name, "ufw --force enable"), "ufw enable");
+      recheck();
+      expect(statusOf(m.name)).toMatchObject({ on: true, ports: LIST, appliedAt, error: null });
+      expect(jumpFirst(m.name)).toBe(true);
+      expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080]);
+      ok(exec(m.name, "systemctl start aethera-firewall-status.timer"), "the status's timer again");
+    }, 300_000);
+
     it("follows the list: a port added opens, a port taken out closes, within 15 s", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
       expect(listening(m.name)).toEqual(["fw-host", "fw-tcp", "fw-udp"]);
@@ -390,7 +436,7 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
     it("follows a burst of 10 changes in 5 s to the last list, and goes on following", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
       const file = `${SHARED}/${PORTS_FILE}`;
-      const lists = Array.from({ length: 10 }, (_, i) => JSON.stringify(i % 2 ? [...LIST, { port: 8081, proto: "tcp" }] : LIST));
+      const lists = Array.from({ length: 10 }, (_, i) => listText(i % 2 ? [...LIST, { port: 8081, proto: "tcp" }] : LIST));
       ok(
         exec(m.name, lists.map((list) => `printf '%s' ${quote(list)} > ${file}.test.tmp && mv -f ${file}.test.tmp ${file} && sleep 0.5`).join("\n"), {
           timeoutMs: 60_000,
@@ -464,6 +510,9 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
 
     it("--firewall-off leaves the machine as before", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
+      // The status's runs since --firewall, by the timer and by hand, all went through.
+      const journal = () => exec(m.name, "journalctl -u aethera-firewall-status.service --no-pager -n 40").out;
+      expect(exec(m.name, "systemctl is-failed --quiet aethera-firewall-status.service").status, journal()).not.toBe(0);
       const off = await execAsync(m.name, setup.scriptCommand(harness.panelUrl, "--firewall-off"), { timeoutMs: 300_000 });
       expect(off.out).toContain("Aethera's firewall is off. The machine's firewall is as it was before.");
       expect(off.status).toBe(0);
@@ -540,6 +589,60 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(opened(tcpScan(m.ip, "22,8080,8081,9000"))).toEqual([22, 8080, 8081, 9000]);
     }, 1_200_000);
 
+    it("keeps an owner's ufw with IPV6=no: after off, ip6tables is as before, Docker's IPv6 chains in it", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      // The owner's ufw lets everything in, with IPV6=no: it drops all of
+      // IPv6. No SSH rule of the owner's, which --firewall would refuse to
+      // keep for IPv4 alone.
+      ok(
+        exec(
+          m.name,
+          [
+            "set -e",
+            "ufw --force delete allow 22/tcp",
+            "ufw default allow incoming",
+            "sed -i 's/^IPV6=.*/IPV6=no/' /etc/default/ufw",
+            "ufw reload",
+            // As at boot: ufw first, then Docker, which makes its IPv6 chains again.
+            "systemctl restart docker",
+          ].join("\n"),
+          { timeoutMs: 180_000 },
+        ),
+        "the owner's ufw with IPV6=no",
+      );
+      expect(await within(60_000, () => listening(m.name).join() === LISTENERS.join()), "the listeners again").toBe(true);
+      const v6Before = ok(exec(m.name, "ip6tables -S"), "ip6tables -S");
+      expect(v6Before).toMatch(/^-P INPUT DROP$/m);
+      // Docker's IPv6 chains, which ufw's reload with IPV6=no empties, are what off must put back.
+      if (!/^-N DOCKER/m.test(v6Before)) console.warn(`${m.name}: Docker keeps no IPv6 chains here: only ufw's and Aethera's are compared`);
+      const owned = firewallState(m.name);
+
+      try {
+        const on = await execAsync(m.name, setup.scriptCommand(harness.panelUrl, "--firewall"), { timeoutMs: 600_000 });
+        expect(on.out).toContain("The firewall is on.");
+        expect(on.status, on.out).toBe(0);
+        expect(overSsh(m.ip, "aethera-firewall confirm").out).toContain("Confirmed: the firewall stays on.");
+        expect(exec(m.name, "ip6tables -S").out).toMatch(/^-N ufw6-user-input$/m);
+        expect(jumpFirst(m.name)).toBe(true);
+
+        const off = await execAsync(m.name, setup.scriptCommand(harness.panelUrl, "--firewall-off"), { timeoutMs: 300_000 });
+        expect(off.out).toContain("Aethera's firewall is off. The machine's firewall is as it was before.");
+        expect(off.status, off.out).toBe(0);
+        expect(exec(m.name, "ip6tables -S").out).toBe(v6Before);
+        expect(firewallState(m.name)).toBe(owned);
+      } finally {
+        // The owner's ufw of the cases before, again; after a failure, Aethera's firewall off first.
+        exec(m.name, "test ! -x /usr/local/sbin/aethera-firewall || aethera-firewall off", { timeoutMs: 300_000 });
+        ok(
+          exec(
+            m.name,
+            ["set -e", "sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw", "ufw reload", "ufw allow 22/tcp", "ufw default deny incoming"].join("\n"),
+          ),
+          "the owner's ufw as before",
+        );
+      }
+    }, 1_200_000);
+
     it("--uninstall removes the firewall with the runner", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
       // The owner's ufw stays, on, with the owner's rules.
@@ -603,7 +706,7 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(confirm.status).toBe(0);
       expect(await within(90_000, async () => (await nodes.nodeState(nodeId))?.online === true), "the node online").toBe(true);
       // The runner wrote the list: nothing of Aethera's publishes a port yet.
-      expect(JSON.parse(ok(exec(m.name, `cat ${SHARED}/${PORTS_FILE}`), "ports.json"))).toEqual([]);
+      expect(JSON.parse(ok(exec(m.name, `cat ${SHARED}/${PORTS_FILE}`), "ports.json"))).toEqual({ ports: [], running: [] });
       expect(opened(await tcpScanAsync(m.ip, "22,25565,25575"))).toEqual([22]);
     }, 1_200_000);
 
@@ -619,7 +722,7 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       expect(await host().routing.apply(wish)).toMatchObject({ router: "running", routes: [{ name: "alpha", live: true }] });
       const list = [{ port: 25565, proto: "tcp" }, { port: 19132, proto: "udp" }];
       expect(
-        await within(15_000, () => exec(m.name, `cat ${SHARED}/${PORTS_FILE}`).out === JSON.stringify(list)),
+        await within(15_000, () => exec(m.name, `cat ${SHARED}/${PORTS_FILE}`).out === listText(list)),
         "the runner's list",
       ).toBe(true);
       // Applied by the sync before the scan: a ufw reload in the middle of it
@@ -663,10 +766,54 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
       await host().containers.remove(alphaId, { mode: "force" });
       alphaId = (await host().containers.deploy(alpha, standIn([RCON]))).containerId;
       expect(await within(15_000, async () => (await udpScanAsync(m.ip, "19132")).get(19132) === "open|filtered"), "19132 shut").toBe(true);
-      expect(JSON.parse(ok(exec(m.name, `cat ${SHARED}/${PORTS_FILE}`), "ports.json"))).toEqual([{ port: 25565, proto: "tcp" }]);
-      expect((await firewall.firewallView(nodeId)).state).toMatchObject({ on: true, ports: [{ port: 25565, proto: "tcp" }], error: null });
+      const list = [{ port: 25565, proto: "tcp" }];
+      expect(JSON.parse(ok(exec(m.name, `cat ${SHARED}/${PORTS_FILE}`), "ports.json"))).toEqual({ ports: list, running: list });
+      // With the container gone, nothing of Docker's is behind 19132 any more:
+      // the scan can say shut before the sync has applied the list.
+      const applied = async () => JSON.stringify((await firewall.firewallView(nodeId)).state?.ports) === JSON.stringify(list);
+      expect(await within(15_000, applied), "the sync applied the list").toBe(true);
+      expect((await firewall.firewallView(nodeId)).state).toMatchObject({ on: true, ports: list, error: null });
       expect(opened(await tcpScanAsync(m.ip, "22,25565,25575"))).toEqual([22, 25565]);
     }, 300_000);
+
+    it("lets an IPv6 client reach a server's port through Docker's proxy while the server runs, and not once it stops", async ({ skip }) => {
+      skip(missing !== null, `${m.name}: ${missing}`);
+      const v6 = v6Of(m.ip);
+      const list = () => JSON.parse(ok(exec(m.name, `cat ${SHARED}/${PORTS_FILE}`), "ports.json")) as { ports: unknown[]; running: unknown[] };
+      const betaPort = { port: BETA_PORT, proto: "tcp" };
+      const has = (ports: unknown[]) => ports.some((entry) => JSON.stringify(entry) === JSON.stringify(betaPort));
+      if (docker(["network", "inspect", V6_NET.name]).status !== 0) {
+        const made = docker(["network", "create", "--ipv6", "--subnet", V6_NET.subnet, V6_NET.name]);
+        expect(made.status, made.out).toBe(0);
+      }
+      let betaId = "";
+      try {
+        for (const [container, ip] of [[NODE1.name, V6_NET.node1], [m.name, v6]]) {
+          const joined = docker(["network", "connect", "--ip6", ip, V6_NET.name, container]);
+          expect(joined.status, joined.out).toBe(0);
+        }
+        expect(await within(30_000, () => exec(NODE1.name, `ping -6 -c 1 -W 2 ${v6}`).status === 0), "node1 reaches the machine over IPv6").toBe(true);
+
+        betaId = (await host().containers.deploy(beta, standIn([{ container: 25565, host: BETA_PORT }], "beta", false))).containerId;
+        expect(await within(15_000, () => has(list().running)), "beta's port in the list's running").toBe(true);
+        // Over IPv6, Docker's proxy holds it on [::]: through INPUT, which lets it in.
+        expect(await within(30_000, async () => (await tcpScanAsync(v6, String(BETA_PORT))).get(BETA_PORT) === "open"), "open over IPv6").toBe(true);
+        expect((await tcpScanAsync(m.ip, String(BETA_PORT))).get(BETA_PORT)).toBe("open");
+
+        await host().containers.stop(betaId, 10);
+        expect(await within(15_000, () => !has(list().running) && has(list().ports)), "beta's port out of running, still on the list").toBe(true);
+        // Not reached: dropped, as ufw drops what nothing lets in. "closed"
+        // would be the kernel's answer through a line that stayed.
+        expect(await within(30_000, async () => (await tcpScanAsync(v6, String(BETA_PORT))).get(BETA_PORT) === "filtered"), "shut over IPv6").toBe(true);
+        expect((await tcpScanAsync(m.ip, String(BETA_PORT))).get(BETA_PORT)).toBe("filtered");
+        // The rest stays as it was.
+        expect(opened(await tcpScanAsync(m.ip, "22,25565,25575"))).toEqual([22, 25565]);
+      } finally {
+        if (betaId) await host().containers.remove(betaId, { mode: "force" });
+        for (const container of [NODE1.name, m.name]) docker(["network", "disconnect", "--force", V6_NET.name, container]);
+        docker(["network", "rm", V6_NET.name]);
+      }
+    }, 600_000);
 
     it("--uninstall removes everything", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
