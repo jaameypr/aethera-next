@@ -141,6 +141,10 @@ export class ImportLimitError extends HttpError {
 /** How the panel says that a node's runner is too old to route by name, wherever it says it. */
 export const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 
+/** How the panel says that a node's runner is too old to tell the firewall's status. */
+export const FIREWALL_NEEDS_UPDATE_TEXT =
+  "The runner on this node is too old for the firewall's status: update it (Admin → Nodes)";
+
 /** 409 ROUTING_NEEDS_UPDATE: the node has a players' domain, but its runner cannot route yet. */
 export function routingNeedsUpdate(): HttpError {
   return new HttpError(409, ROUTING_NEEDS_UPDATE_TEXT, "ROUTING_NEEDS_UPDATE");
@@ -148,6 +152,22 @@ export function routingNeedsUpdate(): HttpError {
 
 export const INTERNAL_ERROR = "INTERNAL_ERROR";
 export const INTERNAL_ERROR_TEXT = "Internal error";
+
+/**
+ * The host's refusals that are about the state of the node, not the request
+ * (409): an order of the other role, and the CloudNet node's own refusals.
+ * PATH_REFUSED and RESERVED_PORT are about the request (400).
+ */
+const CONFLICT_CODES = new Set<string>([
+  "WRONG_ROLE",
+  "FIXED_PORT",
+  "NOT_OPENED",
+  "TOO_MANY_PORTS",
+  "OPEN_OUTSIDE_PANEL",
+  "HELPER_UNREACHABLE",
+  "CLOUDNET_UNREACHABLE",
+  "REST_AUTH_FAILED",
+]);
 
 /**
  * What a client is told about an error: a status, a text, and maybe a code
@@ -182,7 +202,9 @@ function classify(error: unknown): PublicError {
           ? 413
           : error.code === "NOT_FOUND" || error.code === "CONTAINER_NOT_FOUND"
             ? 404
-            : 400;
+            : CONFLICT_CODES.has(error.code)
+              ? 409
+              : 400;
     // A refusal named more closely than by its code (NO_DISK_ROOM for a REFUSED) is told by that name.
     const told: PublicError = { status, text: withoutHostPaths(error.message), code: error.reason ?? error.code };
     if (error.limit !== undefined) told.limit = error.limit;

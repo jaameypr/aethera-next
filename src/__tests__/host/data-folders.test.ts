@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, mkdir, rm, writeFile, symlink } from "node:fs/promises";
 import { listDataFolders } from "@/host/local";
+import { FIREWALL_DIR, PORTS_FILE } from "@/host/rules/firewall";
 
 // What a move of the panel shows of the data folder: every folder no server
 // claims (a deleted server's, one moved aside), with its size.
@@ -43,6 +44,14 @@ describe("the folders of the data folder", () => {
   it("leaves the router's folder out: it is no server's", async () => {
     await mkdir(path.join(dir, ".aethera-router", "routes"), { recursive: true });
     await writeFile(path.join(dir, ".aethera-router", "routes", "routes.json"), '{"mappings":{}}');
+    await mkdir(path.join(dir, "beta-gone"));
+
+    expect((await listDataFolders(new Set())).map((f) => f.name)).toEqual(["beta-gone"]);
+  });
+
+  it("leaves the firewall's folder out: it is the runner's and the sync's", async () => {
+    await mkdir(path.join(dir, FIREWALL_DIR));
+    await writeFile(path.join(dir, FIREWALL_DIR, PORTS_FILE), "[]");
     await mkdir(path.join(dir, "beta-gone"));
 
     expect((await listDataFolders(new Set())).map((f) => f.name)).toEqual(["beta-gone"]);

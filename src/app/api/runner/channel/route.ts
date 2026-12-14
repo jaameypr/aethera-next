@@ -25,7 +25,7 @@ const ORDER_BACKLOG_BYTES = 4 * (ORDER_MAX_CHARS + 64 * 1024);
  * it again with its next session.
  */
 export const POST = runnerRoute(async (req) => {
-  const { nodeId, session } = await authenticateRunner(req);
+  const { nodeId, session, role } = await authenticateRunner(req);
   await readJson(req, 1024);
   // Revoked while the body came: nothing is handed to it.
   if (!isOpen(session)) throw new GatewayError(401, "No session");
@@ -44,6 +44,6 @@ export const POST = runnerRoute(async (req) => {
       release();
       clearTimeout(expiry);
     });
-    connected(nodeId);
+    connected(nodeId, role);
   }, { backlogBytes: ORDER_BACKLOG_BYTES });
 });

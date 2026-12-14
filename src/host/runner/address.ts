@@ -8,7 +8,7 @@ import {
   printable,
   type Announcement,
 } from "../protocol/messages";
-import { OTHER_URLS_MAX, writeWhole, type RunnerState } from "./state";
+import { loadState, OTHER_URLS_MAX, writeWhole, type RunnerState } from "./state";
 
 /**
  * Which address of the panel a runner talks to (moving the panel, design
@@ -159,4 +159,29 @@ export async function removePoint(dir: string): Promise<void> {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
+}
+
+/**
+ * `aethera-runner point <url>`, for a runner of either role: run beside
+ * `run`, it writes the address into the state folder `dir`, which the
+ * running runner reads at its next connection attempt and removes once it
+ * took it. What to print; throws for an address it does not take, or a
+ * runner that is not enrolled.
+ */
+export async function pointRunner(dir: string, args: string[]): Promise<string> {
+  if (args.length !== 1) throw new Error("point needs the panel's address, and nothing more: point <url>");
+  const url = withoutTrailingSlashes(args[0]);
+  if (!isRunnerPanelUrl(url)) {
+    throw new Error(
+      `Not an address the runner talks to: give the panel's https address (or ${INTERNAL_PANEL_URL} on the panel's own machine)`,
+    );
+  }
+  const state = await loadState(dir);
+  if (!state) throw new Error("This runner is not enrolled: there is no panel to point it to.");
+  if (url === state.panelUrl) {
+    await removePoint(dir);
+    return `[aethera] The runner talks to ${url} already.`;
+  }
+  await writePoint(dir, url);
+  return `[aethera] The runner tries ${url} at its next connection attempt: when the panel at ${state.panelUrl} stops answering, within a minute.`;
 }

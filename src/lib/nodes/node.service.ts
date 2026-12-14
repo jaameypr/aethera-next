@@ -21,8 +21,11 @@ import { ServerModel } from "@/lib/db/models/server";
 import { BackupModel } from "@/lib/db/models/backup";
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
-import { parseEnrollRequest, statement } from "@/host/protocol/messages";
+import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
+import { NetworkModel } from "@/lib/db/models/network";
+import { createNetwork, isNetworkKey, networkName } from "@/lib/networks/network.service";
 import { forgetActiveNodeIds } from "./gateway";
+import { roleFilter, roleOf } from "./roles";
 import { getPanelIdentity } from "./identity";
 import { GatewayError } from "./limits";
 import { endSessions } from "./sessions";
@@ -63,32 +66,130 @@ export interface AddedNode {
   expiresAt: Date;
 }
 
+/** What a CloudNet node is added as: in a network the panel has, or in a new one made with it. */
+export interface CloudnetKind {
+  role: "cloudnet";
+  network: { id: string } | { name: string; key: string };
+}
+
 export function isNodeName(name: unknown): name is string {
   return typeof name === "string" && NODE_NAME_PATTERN.test(name) && !RESERVED_NODE_NAMES.includes(name);
+}
+
+export { roleFilter, roleOf };
+
+/**
+ * Why a node cannot be added, as a code the "Add node" dialog says in the
+ * user's language (the English text is for the API).
+ */
+const ADD_REFUSED = {
+  NODE_ENROLLED: "A node of this name is enrolled already",
+  NODE_BEING_ADDED: "A node of this name is being added already",
+  NETWORK_HAS_NODE: "This network has a node; more come with clusters",
+  WAITING_OTHER_NETWORK: "A node of this name waits for its install in another network: remove it first",
+} as const;
+
+function addRefused(code: keyof typeof ADD_REFUSED): HttpError {
+  return new HttpError(409, ADD_REFUSED[code], code);
+}
+
+/**
+ * The network a CloudNet node goes into: one the panel has, checked free,
+ * or made now (`made`: then a failed add takes it away again).
+ */
+async function networkFor(
+  network: CloudnetKind["network"],
+  actorId: string,
+  waiting: { _id: mongoose.Types.ObjectId; network?: mongoose.Types.ObjectId } | null,
+): Promise<{ id: mongoose.Types.ObjectId; made: boolean }> {
+  if ("id" in network) {
+    if (!mongoose.Types.ObjectId.isValid(network.id)) throw badRequest("Not a network");
+    const found = await NetworkModel.findById(network.id).select("_id").lean();
+    if (!found) throw notFound("Network not found");
+    if (waiting && waiting.network?.toString() !== found._id.toString()) throw addRefused("WAITING_OTHER_NETWORK");
+    const other = await NodeModel.exists({
+      network: found._id,
+      state: { $in: ["pending", "active"] },
+      ...(waiting ? { _id: { $ne: waiting._id } } : {}),
+    });
+    if (other) throw addRefused("NETWORK_HAS_NODE");
+    return { id: found._id, made: false };
+  }
+  // A new network: a waiting node is in one already.
+  if (waiting) throw addRefused("WAITING_OTHER_NETWORK");
+  const made = await createNetwork(network.name, network.key, actorId);
+  return { id: new mongoose.Types.ObjectId(made.id), made: true };
+}
+
+/** Checks what a CloudNet node is added as, before anything is made. */
+function checkKind(kind: CloudnetKind): void {
+  if (!kind || kind.role !== "cloudnet") throw badRequest("Not a role");
+  const n = kind.network as Record<string, unknown> | null;
+  if (!n || typeof n !== "object" || Array.isArray(n)) throw badRequest("A CloudNet node needs a network");
+  const keys = Object.keys(n).sort().join(",");
+  if (keys === "id") {
+    if (typeof n.id !== "string" || !mongoose.Types.ObjectId.isValid(n.id)) throw badRequest("Not a network");
+    return;
+  }
+  if (keys !== "key,name") throw badRequest("A network is named by its id, or made with a name and a key");
+  if (!networkName(n.name)) throw badRequest("A network's name has 1 to 40 characters");
+  if (!isNetworkKey(n.key)) {
+    throw badRequest("A network's key has 2 to 32 lower-case letters and digits, in groups joined by single dashes");
+  }
 }
 
 /**
  * Adds a node by name (or takes the pending one of that name) and makes an
  * install token for it, good for 15 minutes and once. Earlier tokens of the
  * node that were not used end now.
+ *
+ * Without `kind` the node is a servers node. With it, a CloudNet node in a
+ * network: one the panel has, which no pending or active node is in, or a
+ * new one made here. Node and token are bound to the role (and the network),
+ * and a pending node of the name with the other role is refused.
  */
-export async function addNode(name: string, actorId: string): Promise<AddedNode> {
+export async function addNode(
+  name: string,
+  actorId: string,
+  kind?: CloudnetKind,
+): Promise<AddedNode & { role: NodeRole; networkId: string | null }> {
   if (!isNodeName(name)) {
     throw badRequest(
       "A node name has 1 to 40 lower-case letters, digits and dashes, and does not start or end with a dash",
     );
   }
+  if (kind !== undefined) checkKind(kind);
+  const role: NodeRole = kind ? "cloudnet" : "servers";
   await connectDB();
   // The panel's key is made now, not by the first runner that asks.
   await getPanelIdentity();
 
   let node = await NodeModel.findOne({ name, state: { $in: ["pending", "active"] } });
-  if (node?.state === "active") throw conflict("A node of this name is enrolled already");
+  if (node?.state === "active") throw addRefused("NODE_ENROLLED");
+  if (node && roleOf(node) !== role) {
+    throw new HttpError(
+      409,
+      `A node of this name waits for its install as a ${roleOf(node)} node: remove it first`,
+      "WAITING_OTHER_ROLE",
+    );
+  }
+  const chosen = kind ? await networkFor(kind.network, actorId, node) : null;
+  const network = chosen?.id ?? null;
   if (!node) {
     try {
-      node = await NodeModel.create({ name, createdBy: actorId });
+      node = await NodeModel.create({ name, createdBy: actorId, ...(network ? { role, network } : {}) });
     } catch (err) {
-      if ((err as { code?: number }).code === 11000) throw conflict("A node of this name is being added already");
+      // A network made for this node goes again with it (its NETWORK_CREATED entry stays: the log is only added to).
+      if (chosen?.made) {
+        await NetworkModel.deleteOne({ _id: chosen.id }).catch((cleanup: unknown) =>
+          console.warn(`[nodes] The network made for node ${name} could not be taken away again:`, cleanup),
+        );
+      }
+      if ((err as { code?: number }).code === 11000) {
+        const index = (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {};
+        if ("network" in index) throw addRefused("NETWORK_HAS_NODE");
+        throw addRefused("NODE_BEING_ADDED");
+      }
       throw err;
     }
   }
@@ -106,8 +207,16 @@ export async function addNode(name: string, actorId: string): Promise<AddedNode>
     nodeName: node.name,
     createdBy: actorId,
     expiresAt,
+    ...(network ? { role, network } : {}),
   });
-  return { nodeId: node._id.toString(), nodeName: node.name, token, expiresAt };
+  return {
+    nodeId: node._id.toString(),
+    nodeName: node.name,
+    token,
+    expiresAt,
+    role,
+    networkId: network ? network.toString() : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -127,20 +236,25 @@ export interface Enrollment {
   issuedAt: number;
   /** The panel's signature over statement("enrolled", node id, runner key, generation, issuedAt). */
   signature: string;
+  /** What the node is for: the role its token was made for. */
+  role: NodeRole;
 }
 
 /**
  * Why an enrollment was refused: the token was used or ran out, the runner
- * could not prove it holds its key, the key is another node's, or the node
- * is no longer waiting (revoked, or enrolled already).
+ * could not prove it holds its key, the key is another node's, the node is
+ * no longer waiting (revoked, or enrolled already), or the token is for a
+ * node of the other role.
  */
-type Refusal = "used" | "expired" | "proof" | "key" | "node";
+type Refusal = "used" | "expired" | "proof" | "key" | "node" | "role";
 
 /**
  * Notes a refused enrollment: in the audit log when the token is one the
- * panel made (its maker is the actor), in the server log always.
+ * panel made (its maker is the actor), in the server log always. A runner
+ * of the wrong role is told so (the admin ran the other installer); every
+ * other refusal says nothing more.
  */
-async function refuseEnrollment(tokenHash: string, fallback: Refusal): Promise<never> {
+async function refuseEnrollment(tokenHash: string, fallback: Refusal, runnerRole?: NodeRole): Promise<never> {
   const token = await InstallTokenModel.findOne({ tokenHash }).lean();
   if (!token) {
     console.warn("[nodes] Enrollment refused: a token the panel does not know");
@@ -154,7 +268,9 @@ async function refuseEnrollment(tokenHash: string, fallback: Refusal): Promise<n
     nodeName: token.nodeName,
     reason,
     by: "runner",
+    ...(reason === "role" && runnerRole ? { runnerRole } : {}),
   });
+  if (reason === "role") throw new GatewayError(403, `This token is for a ${roleOf(token)} node`);
   throw new GatewayError(403, "Enrollment refused");
 }
 
@@ -174,19 +290,25 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
   }
 
   const now = new Date();
+  const good = { tokenHash, usedAt: { $exists: false }, expiresAt: { $gt: now } };
+  // Only a token for the runner's own role is taken; one for the other role stays unused.
   const taken = await InstallTokenModel.findOneAndUpdate(
-    { tokenHash, usedAt: { $exists: false }, expiresAt: { $gt: now } },
+    { ...good, ...roleFilter(request.role) },
     { $set: { usedAt: now } },
     { new: true },
   ).lean();
-  if (!taken) return refuseEnrollment(tokenHash, "used");
+  if (!taken) {
+    const otherRole = await InstallTokenModel.exists(good);
+    return refuseEnrollment(tokenHash, otherRole ? "role" : "used", request.role);
+  }
 
   const panel = await getPanelIdentity();
   const keyFingerprint = fingerprint(request.publicKey);
   let node: INode | null;
   try {
     node = await NodeModel.findOneAndUpdate(
-      { _id: taken.node, state: "pending" },
+      // The node is of the token's role too (both are set when it is added).
+      { _id: taken.node, state: "pending", ...roleFilter(request.role) },
       {
         $set: {
           state: "active",
@@ -214,6 +336,7 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     keyFingerprint,
     runnerVersion: request.runnerVersion,
     ...(request.hostname ? { hostname: request.hostname } : {}),
+    ...(request.role === "cloudnet" ? { nodeRole: "cloudnet", networkId: String(taken.network ?? "") } : {}),
   });
   const issuedAt = Date.now();
   return {
@@ -227,6 +350,7 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
       panel.privateKey,
       statement("enrolled", nodeId, request.publicKey, panel.generation, issuedAt),
     ),
+    role: request.role,
   };
 }
 
@@ -304,7 +428,9 @@ export async function removeNode(
   options: { leaveData: boolean },
 ): Promise<NodeRemoval> {
   const left = await leftOnNode(nodeId);
-  const node = await NodeModel.findById(nodeId).select("name state").lean<Pick<INode, "name" | "state">>();
+  const node = await NodeModel.findById(nodeId)
+    .select("name state role")
+    .lean<Pick<INode, "name" | "state" | "role">>();
   if (!node || node.state === "removed") throw notFound("Node not found");
   if ((left.servers > 0 || left.backups > 0) && !options.leaveData) {
     throw new HttpError(
@@ -327,7 +453,8 @@ export async function removeNode(
     backups: left.backups,
   });
   const url = panelUrl();
-  const command = (flags: string) => (url.ok ? scriptCommand(url.url, flags) : null);
+  // The servers install's --uninstall is not for a CloudNet node (its own comes with #65).
+  const command = (flags: string) => (url.ok && roleOf(node) === "servers" ? scriptCommand(url.url, flags) : null);
   return { ...left, uninstall: command("--uninstall"), purge: command("--uninstall --purge") };
 }
 
@@ -365,6 +492,12 @@ export interface NodeRow {
   updatesItself: boolean;
   /** An update the panel ordered, until the runner is back with it, or that failed. */
   update: { state: "running" | "failed"; at: string; error: string | null } | null;
+  /** What the node is for; a node from before roles is a servers node. */
+  role: NodeRole;
+  /** A CloudNet node's network; null for a servers node (or a network that is gone). */
+  network: { id: string; name: string; key: string } | null;
+  /** The CloudNet version a CloudNet node's runner said; null until it said one. */
+  cloudnetVersion: string | null;
   /** Whether it hardens its servers' containers, as its runner said last; null when it did not say (too old). */
   serverHardening: boolean | null;
 }
@@ -377,6 +510,13 @@ export async function listNodes(): Promise<NodeRow[]> {
     NodeModel.find().sort({ state: 1, name: 1 }).lean<INode[]>(),
     serverCountsByHost(),
   ]);
+  const networkIds = [...new Set(docs.flatMap((n) => (n.network ? [n.network.toString()] : [])))];
+  const networks = new Map(
+    (networkIds.length ? await NetworkModel.find({ _id: { $in: networkIds } }).lean() : []).map((net) => [
+      net._id.toString(),
+      { id: net._id.toString(), name: net.name, key: net.key },
+    ]),
+  );
   const order: Record<NodeState, number> = { active: 0, pending: 1, revoked: 2, removed: 3 };
   return docs
     .map((n) => {
@@ -405,6 +545,9 @@ export async function listNodes(): Promise<NodeRow[]> {
         update: n.update
           ? { state: n.update.state, at: new Date(n.update.at).toISOString(), error: n.update.error ?? null }
           : null,
+        role: roleOf(n),
+        network: n.network ? (networks.get(n.network.toString()) ?? null) : null,
+        cloudnetVersion: n.cloudnetVersion ?? null,
         serverHardening: typeof n.serverHardening === "boolean" ? n.serverHardening : null,
       };
     })
@@ -447,11 +590,22 @@ export async function nodeState(nodeId: string): Promise<{ state: NodeState; onl
   return { state: n.state, online: n.state === "active" && isOnline(nodeId, n.lastSeenAt) };
 }
 
-/** The active nodes the panel hears from now. */
+/** The active servers nodes the panel hears from now (servers work goes to these). */
 export async function listNodeIdsOnline(): Promise<string[]> {
   await connectDB();
-  const nodes = await NodeModel.find({ state: "active" }).select("_id").lean();
+  const nodes = await NodeModel.find({ state: "active", ...roleFilter("servers") }).select("_id").lean();
   return nodes.map((n) => n._id.toString()).filter((id) => isOnline(id));
+}
+
+/**
+ * Whether a node is a servers node: its role says so, or it has none (a
+ * record from before roles). A CloudNet node is not, nor is a node of a
+ * role the panel does not know, nor an id it does not know.
+ */
+export async function isServersNode(nodeId: string): Promise<boolean> {
+  if (!mongoose.Types.ObjectId.isValid(nodeId)) return false;
+  await connectDB();
+  return !!(await NodeModel.exists({ _id: nodeId, ...roleFilter("servers") }));
 }
 
 // ---------------------------------------------------------------------------
@@ -483,13 +637,15 @@ export interface HostChoice {
   routing: "on" | "off" | "needs-update";
 }
 
-/** The panel's own machine and every active node open to the project. */
+/** The panel's own machine and every active servers node open to the project. */
 export async function hostsOpenTo(projectKey: string): Promise<HostChoice[]> {
   await connectDB();
   const local = await getLocalHost()
     .system.capacity()
     .catch(() => null);
-  const docs = await NodeModel.find({ state: "active" }).sort({ name: 1 }).lean<INode[]>();
+  const docs = await NodeModel.find({ state: "active", ...roleFilter("servers") })
+    .sort({ name: 1 })
+    .lean<INode[]>();
   const localDomain = localHostOff() ? null : (await getSystemSettings()).playersDomain;
   return [
     // Not when a runner on this machine is its host (see localHostOff).
@@ -530,9 +686,9 @@ export const LOCAL_HOST_OFF = "LOCAL_HOST_OFF";
 
 /**
  * The host a new server of the project goes to: the local one (no value),
- * or an active node open to the project. Refused for a node that is not
- * one (400), not open to the project (403), or not there now (503: the new
- * server's folder is made on it).
+ * or an active servers node open to the project. Refused for a node that is
+ * not one, or a CloudNet node (400), not open to the project (403), or not
+ * there now (503: the new server's folder is made on it).
  */
 export async function placementFor(
   projectKey: string,
@@ -547,7 +703,9 @@ export async function placementFor(
   }
   if (typeof host !== "string" || !/^[a-f0-9]{24}$/.test(host)) throw badRequest("Not a host");
   await connectDB();
-  const node = await NodeModel.findOne({ _id: host, state: "active" }).select("allowedProjects").lean<INode>();
+  const node = await NodeModel.findOne({ _id: host, state: "active", ...roleFilter("servers") })
+    .select("allowedProjects")
+    .lean<INode>();
   if (!node) throw badRequest("No such node");
   if (!isOpenTo(node, projectKey)) {
     throw new HttpError(403, "This node is not open to the project", NODE_NOT_OPEN);
@@ -574,8 +732,9 @@ export function isPlayersAddress(value: string): boolean {
  * Sets what players connect to (`address`, "" to clear it), which
  * projects may place servers on the node (`allowedProjects`, null for all)
  * and the domain of its players' hostnames (`playersDomain`, "" to clear it).
- * Only for an active or pending node; a project must exist. With
- * `playersDomain`, says how many servers got a new address by it.
+ * Only for an active or pending servers node (a CloudNet node has none of
+ * these: 409); a project must exist. With `playersDomain`, says how many
+ * servers got a new address by it.
  */
 export async function updateNode(
   nodeId: string,
@@ -583,6 +742,12 @@ export async function updateNode(
   actorId: string,
 ): Promise<{ changedAddresses?: number }> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
+  await connectDB();
+  // Before anything is checked or saved: the players' domain is saved first, below.
+  if (!(await isServersNode(nodeId))) {
+    if (!(await NodeModel.exists({ _id: nodeId }))) throw notFound("Node not found");
+    throw new HttpError(409, "Only a servers node has these settings", "WRONG_ROLE");
+  }
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw badRequest("Not a change");
   const p = patch as Record<string, unknown>;
   for (const key of Object.keys(p)) {

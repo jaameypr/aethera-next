@@ -189,5 +189,5 @@ export function watchNodeBackups(): void {
   const s = state();
   if (s.watching) return;
   s.watching = true;
-  onNodeConnected((nodeId) => settleBackupsOf(nodeId).then(() => {}));
+  onNodeConnected((nodeId) => settleBackupsOf(nodeId).then(() => {}), { roles: ["servers"] });
 }

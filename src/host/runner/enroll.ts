@@ -1,6 +1,6 @@
 import { sha256Hex } from "../protocol/codec";
 import { generateKeyPair, isPublicKey, publicKeyOf, signBytes, verifyBytes } from "../protocol/keys";
-import { isHostname, isNodeId, isPanelUrl, RUNNER_ROUTES, statement } from "../protocol/messages";
+import { isHostname, isNodeId, isPanelUrl, RUNNER_ROUTES, statement, type NodeRole } from "../protocol/messages";
 import { PanelClient } from "./client";
 import { loadKey, loadState, saveState, storeKey, type RunnerState } from "./state";
 import { RUNNER_VERSION } from "./version";
@@ -8,7 +8,9 @@ import { RUNNER_VERSION } from "./version";
 /**
  * Enrolls this machine as the node an install token was made for: makes the
  * runner's key pair (the private key stays here), proves it holds it, and
- * pins the key the panel answers with.
+ * pins the key the panel answers with. A CloudNet runner names its role, so
+ * the panel takes it only with a token made for a CloudNet node; a servers
+ * runner names none, and sends what every runner before roles sent.
  */
 export async function enroll(options: {
   panelUrl: string;
@@ -16,6 +18,8 @@ export async function enroll(options: {
   stateDir: string;
   fetch?: typeof fetch;
   hostname?: string;
+  /** What this runner is for; "servers" when none is named. */
+  role?: NodeRole;
 }): Promise<RunnerState> {
   const panelUrl = options.panelUrl.replace(/\/+$/, "");
   if (!isPanelUrl(panelUrl)) throw new Error("The panel's address must be https (and nothing but an address)");
@@ -46,6 +50,7 @@ export async function enroll(options: {
       runnerVersion: RUNNER_VERSION,
       // A name the panel would refuse is left out rather than fail the enrollment.
       ...(isHostname(options.hostname) ? { hostname: options.hostname } : {}),
+      ...(options.role === "cloudnet" ? { role: "cloudnet" } : {}),
     },
     { auth: false },
   )) as Record<string, unknown>;

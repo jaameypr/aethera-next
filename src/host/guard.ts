@@ -836,6 +836,13 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
       },
     },
 
+    firewall: {
+      status: async (...extra) => {
+        noArguments(extra, "Firewall status");
+        return host.firewall.status();
+      },
+    },
+
     system: host.system,
   };
 }

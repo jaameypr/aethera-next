@@ -136,7 +136,11 @@ export function restoreCommand(): string {
   return `curl -fsSL ${REPO_RAW}/${ref}/install.sh -o install.sh && sudo AETHERA_REF=${ref} bash install.sh --restore <bundle-file>`;
 }
 
-/** The one command for a node that missed the new address. */
+/**
+ * The one command for a node that missed the new address. It is a servers
+ * node's (its runner runs in Docker); a CloudNet node's own `point` command
+ * comes with its install (#65).
+ */
 export function pointCommand(url: string): string {
   return `docker exec aethera-runner node /opt/aethera-runner/runner.cjs point ${url}`;
 }
@@ -688,21 +692,25 @@ declare global {
  */
 export function startPanelMoveAnnouncer(): void {
   if (globalThis.aetheraPanelMoveAnnouncer) return;
-  globalThis.aetheraPanelMoveAnnouncer = onNodeConnected(async (nodeId) => {
-    try {
-      const doc = await readDoc();
-      const p = moveToAnnounce(doc);
-      if (!p?.announcement || (p.announcedTo ?? []).includes(nodeId)) return;
-      if (await announceTo(nodeId, p.announcement)) {
-        await PanelMoveModel.updateOne(
-          { key: KEY, "prepared.at": p.at },
-          { $addToSet: { "prepared.announcedTo": nodeId } },
-        );
+  // Every node takes the new address, a CloudNet node too (node.announce is a shared order).
+  globalThis.aetheraPanelMoveAnnouncer = onNodeConnected(
+    async (nodeId) => {
+      try {
+        const doc = await readDoc();
+        const p = moveToAnnounce(doc);
+        if (!p?.announcement || (p.announcedTo ?? []).includes(nodeId)) return;
+        if (await announceTo(nodeId, p.announcement)) {
+          await PanelMoveModel.updateOne(
+            { key: KEY, "prepared.at": p.at },
+            { $addToSet: { "prepared.announcedTo": nodeId } },
+          );
+        }
+      } catch (err) {
+        console.warn("[panel-move] Announcing the new address to a node that came back failed:", err);
       }
-    } catch (err) {
-      console.warn("[panel-move] Announcing the new address to a node that came back failed:", err);
-    }
-  });
+    },
+    { roles: ["servers", "cloudnet"] },
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -416,3 +416,25 @@ describe("the routing orders", () => {
     expect(answer).toMatchObject({ ok: false, error: { code: "REFUSED" } });
   });
 });
+
+describe("the firewall's order", () => {
+  const STATE = { on: true, ports: [{ port: 25565, proto: "tcp" as const }], sshPorts: [22], appliedAt: "2026-12-13T10:00:00Z", error: null };
+
+  it("takes firewall.status without arguments, and answers it again when it comes again", async () => {
+    const { host, local } = setup();
+    const status = vi.spyOn(local.firewall, "status").mockResolvedValue(STATE);
+    const h = await handler(host);
+    expect(await h.handle(order("firewall.status", { x: 1 }))).toMatchObject({
+      ok: false,
+      error: { code: "REFUSED", message: 'This order does not take "x"' },
+    });
+    expect(status).not.toHaveBeenCalled();
+
+    const same = order("firewall.status", {}, 600);
+    const first = await h.handle(same);
+    expect(first).toMatchObject({ ok: true, result: STATE });
+    // A read: answered again, with the answer kept the first time.
+    expect(await h.handle(same)).toEqual(first);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+});

@@ -67,6 +67,29 @@ export interface HostRouting {
   restartRouter(): Promise<RoutingState>;
 }
 
+// ---------------------------------------------------------------------------
+// The node's firewall
+// ---------------------------------------------------------------------------
+
+/**
+ * What the node's firewall sync applied last (its status.json): whether
+ * Aethera's block is in force, the ports it lets in, the SSH ports the
+ * firewall keeps open, when it applied the list (UTC) and why it last refused
+ * or failed.
+ */
+export interface FirewallState {
+  on: boolean;
+  ports: { port: number; proto: "tcp" | "udp" }[];
+  sshPorts: number[];
+  appliedAt: string | null;
+  error: string | null;
+}
+
+export interface HostFirewall {
+  /** What the sync applied last; off where it never ran. It changes nothing. */
+  status(): Promise<FirewallState>;
+}
+
 /** Something that keeps delivering until it is stopped. */
 export interface StreamHandle {
   stop(): void;
@@ -734,6 +757,7 @@ export interface Host {
   system: HostSystem;
   transfer: HostTransfer;
   routing: HostRouting;
+  firewall: HostFirewall;
 }
 
 // ---------------------------------------------------------------------------
