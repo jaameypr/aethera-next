@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -15,12 +15,14 @@ import path from "node:path";
  *   test panel's certificate, the runner image's build and its pinned name.
  * - machine(): plain Debian or Ubuntu containers, to try the install script
  *   on a machine without Docker.
+ * - cloudnetRunnerBinary(): the CloudNet runner as a single executable,
+ *   built from this checkout as a release builds it.
  *
  * The test panel itself runs in the test process (test-panel.ts), on this
  * machine, at an https address the stand-ins reach (Docker Desktop: through
  * host.docker.internal; elsewhere: the network's gateway).
  *
- * By hand: npx tsx src/__tests__/nodes/harness/cli.ts up|image|reset|status|down
+ * By hand: npx tsx src/__tests__/nodes/harness/cli.ts up|image|cloudnet-runner|reset|status|down
  */
 
 export const NETWORK = "nodes-test-net";
@@ -192,8 +194,44 @@ function tls(ip: string, log: (line: string) => void): void {
   );
 }
 
-function version(): string {
+export function version(): string {
   return (JSON.parse(readFileSync(path.join(REPO, "package.json"), "utf-8")) as { version: string }).version;
+}
+
+/** Where cloudnetRunnerBinary builds, in the checkout (sea-config.json names it relative to it). */
+const CLOUDNET_OUT = "dist/cloudnet-test";
+
+/**
+ * The CloudNet runner of this checkout as a release builds it
+ * (release.yml's cloudnet-runner job): the bundle with `version`, then a
+ * single executable made by the Node that Dockerfile.runner pins, in a
+ * container of the harness. Returns the executable's path on this machine
+ * (linux, this machine's architecture).
+ */
+export function cloudnetRunnerBinary(runnerVersion: string, log: (line: string) => void = console.log): string {
+  if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(runnerVersion)) throw new Error(`Not a version: ${runnerVersion}`);
+  const out = path.join(REPO, CLOUDNET_OUT);
+  rmSync(out, { recursive: true, force: true });
+  log(`Bundling the CloudNet runner ${runnerVersion}...`);
+  const bundle = spawnSync(process.execPath, ["scripts/build-cloudnet-runner.mjs", "--out", CLOUDNET_OUT, "--version", runnerVersion], {
+    cwd: REPO,
+    encoding: "utf-8",
+  });
+  if (bundle.status !== 0) throw new Error(`The CloudNet runner's bundle failed: ${bundle.stdout}${bundle.stderr}`);
+  const nodeImage = /^FROM (node:\S+)/m.exec(readFileSync(path.join(REPO, "Dockerfile.runner"), "utf-8"))?.[1];
+  if (!nodeImage) throw new Error("Dockerfile.runner pins no Node image");
+  log(`Making it a single executable with ${nodeImage}...`);
+  docker(["rm", "-f", "nodes-test-cn-sea"]);
+  must(
+    docker(
+      ["run", "--rm", "--name", "nodes-test-cn-sea", "-v", `${REPO}:/w`, "-w", "/w", nodeImage, "node", "--build-sea", `${CLOUDNET_OUT}/sea-config.json`],
+      { timeoutMs: 600_000 },
+    ),
+    "the single executable",
+  );
+  const binary = path.join(out, "aethera-runner");
+  if (!existsSync(binary)) throw new Error(`No single executable at ${binary}`);
+  return binary;
 }
 
 /** Builds the runner image from this checkout in node1 and pushes it to the registry. */
@@ -356,7 +394,8 @@ export function reachableListeners(container: string): string[] {
     .map((line) => line.trim().split(/\s+/))
     .filter((cols) => /^tcp/.test(cols[0] ?? "") || cols[0] === "LISTEN")
     .map((cols) => cols[3] ?? "")
-    .filter((address) => address && !/^(127\.|\[?::1\]?:|::1:)/.test(address))
+    // Java binds 127.0.0.1 as IPv4-mapped IPv6 ([::ffff:127.0.0.1]): loopback too.
+    .filter((address) => address && !/^(127\.|\[?::1\]?:|::1:|\[?::ffff:127\.)/.test(address))
     .sort();
 }
 
@@ -381,6 +420,12 @@ export function down(log: (line: string) => void = console.log): void {
     "nodes-test-vm-new",
     "nodes-test-fw-debian",
     "nodes-test-fw-ubuntu",
+    // The CloudNet install's test, its spike and the runner's build.
+    "nodes-test-cn-debian",
+    "nodes-test-cn-ubuntu",
+    "nodes-test-cn-spike",
+    "nodes-test-cn-spike-jammy",
+    "nodes-test-cn-sea",
   ]) {
     if (exists("container", name)) {
       log(`Removing ${name}`);

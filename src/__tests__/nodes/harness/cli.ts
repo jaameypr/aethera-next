@@ -1,8 +1,10 @@
-import { buildRunnerImage, down, resetNode1, status, up } from "./harness";
+import { buildRunnerImage, cloudnetRunnerBinary, down, resetNode1, status, up, version } from "./harness";
 
 // The node harness by hand:
 //   npx tsx src/__tests__/nodes/harness/cli.ts up      bring up what is missing
 //   npx tsx src/__tests__/nodes/harness/cli.ts image   build the runner image from this checkout again
+//   npx tsx src/__tests__/nodes/harness/cli.ts cloudnet-runner
+//                                                      build the CloudNet runner's single executable
 //   npx tsx src/__tests__/nodes/harness/cli.ts reset   nodes-test-node1 as a fresh machine
 //   npx tsx src/__tests__/nodes/harness/cli.ts status
 //   npx tsx src/__tests__/nodes/harness/cli.ts down    remove everything named nodes-test-* it made
@@ -17,6 +19,9 @@ switch (command) {
   case "image":
     buildRunnerImage();
     break;
+  case "cloudnet-runner":
+    console.log(`CloudNet runner: ${cloudnetRunnerBinary(version())}`);
+    break;
   case "reset":
     resetNode1();
     break;
@@ -27,6 +32,6 @@ switch (command) {
     down();
     break;
   default:
-    console.error("Usage: cli.ts up|image|reset|status|down");
+    console.error("Usage: cli.ts up|image|cloudnet-runner|reset|status|down");
     process.exit(2);
 }
