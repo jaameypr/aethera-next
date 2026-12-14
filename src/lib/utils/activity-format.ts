@@ -11,6 +11,9 @@ const MOVE_RESULTS: Record<string, string> = {
   givenUp: "SERVER_MOVED_GIVEN_UP",
 };
 
+/** Actions logged with `result: "unknown"` when the node did not say whether it was done. */
+const UNKNOWN_OUTCOME = new Set(["NODE_PORT_OPENED", "NODE_PORT_CLOSED", "CLOUDNET_RESTARTED"]);
+
 /** A host as logged: a node's name, or "local" for the panel's own machine. */
 function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
@@ -59,6 +62,8 @@ export function formatActivityLabel(
     if (!vars.from) vars.from = "?";
   }
   if (action === "ROUTER_RESTARTED" && details.result === "failed") key = "ROUTER_RESTARTED_FAILED";
+  // A port change or a CloudNet restart whose outcome the node did not say.
+  if (UNKNOWN_OUTCOME.has(action) && details.result === "unknown") key = `${action}_UNKNOWN`;
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";

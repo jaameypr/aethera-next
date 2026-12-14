@@ -2068,6 +2068,12 @@ export const en = {
       NODE_PORT_OPENED: "{actor} opened port {port}/{proto} on node {node}",
       NODE_PORT_CLOSED: "{actor} closed port {port}/{proto} on node {node}",
       CLOUDNET_RESTARTED: "{actor} restarted CloudNet on node {node}",
+      NODE_PORT_OPENED_UNKNOWN:
+        "{actor} tried to open port {port}/{proto} on node {node}: the node did not say whether it was opened",
+      NODE_PORT_CLOSED_UNKNOWN:
+        "{actor} tried to close port {port}/{proto} on node {node}: the node did not say whether it was closed",
+      CLOUDNET_RESTARTED_UNKNOWN:
+        "{actor} tried to restart CloudNet on node {node}: the node did not say whether it restarts",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "size not known",

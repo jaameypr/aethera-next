@@ -208,3 +208,23 @@ describe("formatActivityLabel for CloudNet", () => {
     );
   });
 });
+
+describe("formatActivityLabel for a CloudNet change whose outcome is not known", () => {
+  const tde = buildT(de);
+  const port = { nodeId: "n1", nodeName: "lobby", port: 25570, proto: "udp", result: "unknown", error: "TIMEOUT" };
+
+  it("says so, in English and in German", () => {
+    expect(formatActivityLabel(t, "NODE_PORT_OPENED", "alice", port)).toBe(
+      "alice tried to open port 25570/udp on node lobby: the node did not say whether it was opened",
+    );
+    expect(formatActivityLabel(t, "NODE_PORT_CLOSED", "alice", port)).toBe(
+      "alice tried to close port 25570/udp on node lobby: the node did not say whether it was closed",
+    );
+    expect(formatActivityLabel(tde, "NODE_PORT_OPENED", "alice", port)).toBe(
+      "alice wollte den Port 25570/udp auf dem Node lobby öffnen: Der Node hat nicht gesagt, ob er geöffnet wurde",
+    );
+    expect(
+      formatActivityLabel(tde, "CLOUDNET_RESTARTED", "alice", { nodeName: "lobby", result: "unknown", error: "TIMEOUT" }),
+    ).toBe("alice wollte CloudNet auf dem Node lobby neu starten: Der Node hat nicht gesagt, ob es neu startet");
+  });
+});
