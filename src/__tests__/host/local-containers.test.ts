@@ -522,11 +522,13 @@ describe("starting, stopping and removing a container", () => {
       const proc = processOf(container, { takesSignalAt: NOW + 3_000 });
 
       const stopped = host.containers.stop("c-1", 70);
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(7_000);
       await stopped;
 
+      // Less often each time (2, 4, 8 s): an image that takes a second signal
+      // as "quit now" gets few of them.
       expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM", "SIGTERM", "SIGTERM"]);
-      expect(proc.sent.map((s) => s.at)).toEqual([0, 2_000, 4_000]);
+      expect(proc.sent.map((s) => s.at)).toEqual([0, 2_000, 6_000]);
       expect(proc.running).toBe(false);
     }));
 
@@ -542,8 +544,28 @@ describe("starting, stopping and removing a container", () => {
       await stopped;
 
       expect(proc.sent.at(-1)).toEqual({ signal: "SIGKILL", at: 70_000 });
-      expect(proc.sent.filter((s) => s.signal === "SIGTERM")).toHaveLength(35);
+      expect(proc.sent.filter((s) => s.signal === "SIGTERM").map((s) => s.at)).toEqual([
+        0, 2_000, 6_000, 14_000, 22_000, 30_000, 38_000, 46_000, 54_000, 62_000,
+      ]);
       expect(proc.running).toBe(false);
+    }));
+
+  it("never sends the kill later than the timeout, however far apart the signals have grown", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      const proc = processOf(container, { takesSignalAt: Infinity });
+
+      const stopped = host.containers.stop("c-1", 20);
+      await vi.advanceTimersByTimeAsync(21_000);
+      await stopped;
+
+      expect(proc.sent).toEqual([
+        { signal: "SIGTERM", at: 0 },
+        { signal: "SIGTERM", at: 2_000 },
+        { signal: "SIGTERM", at: 6_000 },
+        { signal: "SIGTERM", at: 14_000 },
+        { signal: "SIGKILL", at: 20_000 },
+      ]);
     }));
 
   it("rides out a look at the container that Docker fails once", () =>

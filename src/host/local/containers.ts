@@ -53,10 +53,12 @@ const DATA_MOUNT = "/data";
  * starts as a chain of shell scripts, for seconds, before its server runner
  * takes over (#121). One `docker stop` then ends only with its kill at the
  * timeout, while the server loads. So the container's stop signal (SIGTERM
- * unless its image says otherwise) is sent again every RESEND_MS while the
- * container runs, and the kill comes once the timeout has passed since the
- * first. Docker takes a kill with the container's stop signal as a stop
- * that was asked for: unless-stopped leaves the container down.
+ * unless its image says otherwise) is sent again while the container runs,
+ * less often each time (RESEND_MS, doubled up to RESEND_MAX_MS: an image that
+ * takes a second signal as "quit now" gets few), and the kill comes once the
+ * timeout has passed since the first, never later. Docker takes a kill with
+ * the container's stop signal as a stop that was asked for: unless-stopped
+ * leaves the container down.
  *
  * Docker failing a look or a signal once (a 500 while containerd is busy, a
  * connection that breaks) is ridden out: the stop goes on to its timeout.
@@ -73,6 +75,7 @@ const RESTART_WAIT_MS = 15_000;
 const RESTART_POLL_MS = 100;
 const RESTARTED_GRACE_MS = 1_000;
 const RESEND_MS = 2_000;
+const RESEND_MAX_MS = 8_000;
 /** How often the stop looks whether the container still runs. */
 const STOP_POLL_MS = 250;
 /** After the kill: how long Docker may take to say that the container ended. */
@@ -201,9 +204,12 @@ async function stopGently(
   const signal = seen.Config?.StopSignal || "SIGTERM";
   const deadline = Date.now() + Math.max(0, timeoutSeconds) * 1000;
   run.deadline = deadline;
+  let gap = RESEND_MS;
   for (;;) {
     if (!(await send(client, containerId, signal))) return;
-    const next = Math.min(Date.now() + RESEND_MS, deadline);
+    // Never past the deadline, however far apart the signals have grown.
+    const next = Math.min(Date.now() + gap, deadline);
+    gap = Math.min(gap * 2, RESEND_MAX_MS);
     for (;;) {
       if (!(await stillRuns(client, containerId))) return;
       const left = next - Date.now();
