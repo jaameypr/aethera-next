@@ -36,6 +36,7 @@ export async function observeContainer(
       oomKilled: found.state.oomKilled,
       state: found.state.status,
       startedAt: found.state.startedAt,
+      labels: found.labels ?? {},
     };
   } catch (err) {
     return isContainerNotFound(err) ? { kind: "missing" } : { kind: "unavailable" };

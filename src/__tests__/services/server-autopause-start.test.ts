@@ -27,6 +27,8 @@ interface FakeContainer {
 const containers = new Map<string, FakeContainer>();
 const IMAGE_ENV = ["PATH=/usr/local/bin:/usr/bin", "UID=1000", "GID=1000", "TYPE=VANILLA"];
 const mockRemove = vi.fn();
+/** Each look Docker is asked for at a container, by its id. */
+const inspected = vi.fn();
 
 function notFound(): Error {
   return Object.assign(new Error("no such container"), { statusCode: 404 });
@@ -35,6 +37,7 @@ function notFound(): Error {
 const fakeDocker = {
   getContainer: (id: string) => ({
     inspect: async () => {
+      inspected(id);
       const c = containers.get(id);
       if (!c) throw notFound();
       return {
@@ -349,6 +352,29 @@ describe("a container made before its host hardened, as the server's page sees i
     process.env.AETHERA_SERVER_HARDENING = "true";
     const server = await storedServer({ MOTD: "Hi" });
     expect((await serverService.getServerStatus(String(server._id))).hardeningPending).toBe(false);
+  });
+
+  it.each([
+    [{}, true],
+    [{ [HARDENED_LABEL]: "true" }, false],
+  ])("is told from the one look a poll takes at the container (labels %j)", async (labels, pending) => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const id = await running(labels);
+    // The first poll reads the container's env too, which is kept from then on.
+    await serverService.getServerStatus(id);
+    inspected.mockClear();
+
+    expect((await serverService.getServerStatus(id)).hardeningPending).toBe(pending);
+    expect(inspected).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not pointed out for a stopped server's kept container: the panel's next start makes it anew", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const server = await storedServer({ MOTD: "Hi" }, { containerId: "kept-9", containerStatus: "exited" });
+    containers.set("kept-9", { running: false, labels: { "aethera.config": stampOf(server) } });
+    const status = await serverService.getServerStatus(String(server._id));
+    expect(status.status).toBe("stopped");
+    expect(status.hardeningPending).toBe(false);
   });
 });
 
