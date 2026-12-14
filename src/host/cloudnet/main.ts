@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { writeWhole } from "../local/write-whole";
 import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { PROTOCOL } from "../protocol/messages";
@@ -51,6 +52,24 @@ function refuseRoot(command: string): void {
         `as in runuser -u aethera-runner -- aethera-runner ${command} …`,
     );
   }
+}
+
+/**
+ * The root helper's options for one connection, named by systemd after its
+ * peer (`helper %i`): its peer is checked against the owner of the runner's
+ * state folder before a byte is read, and a missing name is refused. Its
+ * paths are fixed: nothing the runner can set moves them.
+ */
+export function helperOptions(instance: string | undefined, io: { input: Readable; output: Writable }): Parameters<typeof runHelper>[0] {
+  return {
+    input: io.input,
+    output: io.output,
+    admit: () => peerProblem(instance, DEFAULT_STATE_DIR),
+    config: () => loadCloudnetConfig(CLOUDNET_CONFIG_PATH),
+    book: path.join(HELPER_STATE_DIR, PORTS_FILE),
+    system: realSystem(),
+    log: (line) => console.error(`[aethera-helper] ${line}`),
+  };
 }
 
 function option(args: string[], name: string): string | undefined {
@@ -147,18 +166,8 @@ export async function main(args: string[]): Promise<number> {
     return 0;
   }
   if (command === "helper" && rest.length <= 1) {
-    // As root, for one connection to the helper's socket (stdin and stdout),
-    // named by systemd after its peer (`helper %i`). Its paths are fixed:
-    // nothing the runner can set moves them. A missing name is refused.
-    await runHelper({
-      input: process.stdin,
-      output: process.stdout,
-      admit: () => peerProblem(rest[0], DEFAULT_STATE_DIR),
-      config: () => loadCloudnetConfig(CLOUDNET_CONFIG_PATH),
-      book: path.join(HELPER_STATE_DIR, PORTS_FILE),
-      system: realSystem(),
-      log: (line) => console.error(`[aethera-helper] ${line}`),
-    });
+    // As root, for one connection to the helper's socket (stdin and stdout).
+    await runHelper(helperOptions(rest[0], { input: process.stdin, output: process.stdout }));
     return 0;
   }
   console.error(USAGE);

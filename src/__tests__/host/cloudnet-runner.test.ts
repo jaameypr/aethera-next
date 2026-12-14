@@ -22,11 +22,28 @@ import { HELPER_RUNTIME_MAX_MS } from "@/host/cloudnet/helper/request";
 import { createCloudnetHandlers } from "@/host/cloudnet/handlers";
 import { HOST_METRICS_MAX_MS } from "@/host/cloudnet/metrics";
 import { RELAY_CALL_MAX_MS } from "@/host/cloudnet/rest";
-import { main, runCloudnet, SESSION_OK_FILE } from "@/host/cloudnet/main";
+import { helperOptions, main, runCloudnet, SESSION_OK_FILE } from "@/host/cloudnet/main";
+import { runHelper } from "@/host/cloudnet/helper/main";
+import { DEFAULT_STATE_DIR } from "@/host/runner/state";
+import { PassThrough } from "node:stream";
 import { answerError } from "@/host/runner/answer-error";
 import { readPoint } from "@/host/runner/address";
 import { saveState, StateStore, storeKey, type RunnerState } from "@/host/runner/state";
 import { RUNNER_VERSION } from "@/host/runner/version";
+
+// The helper's peer check, as the program wires it, against a test folder
+// in place of /var/lib/aethera-runner (which it is called with).
+const peer = vi.hoisted(() => ({ folder: "", asked: [] as [string | undefined, string][] }));
+vi.mock("@/host/cloudnet/helper/peer", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/host/cloudnet/helper/peer")>();
+  return {
+    ...real,
+    peerProblem: vi.fn(async (instance: string | undefined, folder: string) => {
+      peer.asked.push([instance, folder]);
+      return real.peerProblem(instance, peer.folder);
+    }),
+  };
+});
 
 // The CloudNet runner: its orders (the shared node ones and CloudNet's), and
 // its program (version, enroll, run, point, helper). Its port orders check
@@ -447,6 +464,44 @@ describe("the CloudNet runner's program", () => {
       "The CloudNet runner does not run as root: run it as the user aethera-runner, as in runuser -u aethera-runner -- aethera-runner run …",
     );
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("serves a helper connection only from the runner's user, as systemd names it, before it reads a byte", async () => {
+    peer.folder = dir;
+    peer.asked = [];
+    const owner = (await stat(dir)).uid;
+    const line = '{"verb":"ports"}\n';
+    const serve = async (instance: string | undefined) => {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const chunks: Buffer[] = [];
+      output.on("data", (chunk: Buffer) => chunks.push(chunk));
+      const ended = new Promise<void>((resolve) => output.on("end", resolve));
+      input.write(line);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await runHelper(helperOptions(instance, { input, output }));
+      await ended;
+      return { answer: JSON.parse(Buffer.concat(chunks).toString("utf-8")) as Record<string, unknown>, unread: input.readableLength };
+    };
+    // Another uid, and no name at all: refused, the request unread.
+    expect(await serve(`0-8614-${owner + 1}`)).toEqual({
+      answer: { ok: false, code: "REFUSED", message: "The helper takes requests from the runner's user only" },
+      unread: line.length,
+    });
+    expect(await serve(undefined)).toEqual({
+      answer: { ok: false, code: "REFUSED", message: "The helper was started without its connection's name (helper %i)" },
+      unread: line.length,
+    });
+    // The runner's user: the request is read (what follows is the helper's, not the peer check's).
+    const served = await serve(`0-8614-${owner}`);
+    expect(served.unread).toBe(0);
+    expect(served.answer.message ?? "").not.toMatch(/runner's user only|connection's name/);
+    // Always against the runner's own state folder, with the name systemd gave.
+    expect(peer.asked).toEqual([
+      [`0-8614-${owner + 1}`, DEFAULT_STATE_DIR],
+      [undefined, DEFAULT_STATE_DIR],
+      [`0-8614-${owner}`, DEFAULT_STATE_DIR],
+    ]);
   });
 
   it("does not enroll as root, and makes no file: the runner could not read what root wrote", async () => {
