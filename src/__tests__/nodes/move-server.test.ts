@@ -4404,7 +4404,9 @@ describe("the follow-ups of a move (#69)", () => {
         return now?.copy && now.copy.bytes > 0 ? now : null;
       });
       expect(view.copy!.total).toBe(total);
-      expect(view.copy!.bytes).toBeLessThan(move.listing!.bytes);
+      // The panel may have read ahead of the target, never past the folder: its backups come after it.
+      expect(view.copy!.bytes).toBeLessThanOrEqual(move.listing!.bytes);
+      expect(view.copy!.bytes).toBeLessThan(total);
     } finally {
       onPiece = null;
       hold();

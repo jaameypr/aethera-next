@@ -321,7 +321,8 @@ describe("removing a node", () => {
   it("counts a backup kept on it, or a copy there", async () => {
     const nodeId = await activeNode();
     await BackupModel.collection.insertOne({ host: "local", copies: [{ host: nodeId, path: "x" }] });
-    expect(await nodes.leftOnNode(nodeId)).toEqual({ servers: 0, backups: 1 });
+    // No restore put a copy on it (#69).
+    expect(await nodes.leftOnNode(nodeId)).toEqual({ servers: 0, backups: 1, restoreCopies: [] });
   });
 
   it("revokes its key first, logs both, and shows the commands that uninstall the runner", async () => {

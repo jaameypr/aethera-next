@@ -494,7 +494,7 @@ export const en = {
         leaveData:
           "Leave their data on that machine. The servers and backups stay in the panel, marked as on a removed node, and can only be deleted here.",
         restoreCopies:
-          "Also in its backup folder, under restores/, there may be {count} copies of backups that restores put there and the panel did not see removed. They are not backups of their own: the runner removes them after a day while it runs. On a machine whose runner no longer runs, remove them by hand if they are still there:",
+          "Also in its backup folder, under restores/, there may still be copies of backups ({count}) that restores put there and the panel did not see removed. They are not backups of their own: the runner removes them after a day while it runs. On a machine whose runner no longer runs, remove them by hand if they are still there:",
         restoreCopyFor: "restored into {server}",
         removedToast: "Node {name} removed",
         removedTitle: "Node {name} was removed",

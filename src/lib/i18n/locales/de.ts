@@ -498,7 +498,7 @@ export const de = {
         leaveData:
           "Ihre Daten auf jener Maschine lassen. Server und Backups bleiben im Panel, als auf einem entfernten Node markiert, und lassen sich hier nur noch löschen.",
         restoreCopies:
-          "In seinem Backup-Ordner liegen unter restores/ vielleicht auch noch {count} Kopien von Backups, die Wiederherstellungen dorthin gelegt haben und deren Entfernen das Panel nicht gesehen hat. Es sind keine eigenen Backups: Der Runner entfernt sie nach einem Tag, solange er läuft. Auf einer Maschine, deren Runner nicht mehr läuft, entfernst du sie von Hand, falls sie noch da sind:",
+          "In seinem Backup-Ordner liegen unter restores/ vielleicht auch noch Kopien von Backups ({count}), die Wiederherstellungen dorthin gelegt haben und deren Entfernen das Panel nicht gesehen hat. Es sind keine eigenen Backups: Der Runner entfernt sie nach einem Tag, solange er läuft. Auf einer Maschine, deren Runner nicht mehr läuft, entfernst du sie von Hand, falls sie noch da sind:",
         restoreCopyFor: "wiederhergestellt in {server}",
         removedToast: "Node {name} entfernt",
         removedTitle: "Node {name} wurde entfernt",

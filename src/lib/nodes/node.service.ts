@@ -271,7 +271,6 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
 // Removing
 // ---------------------------------------------------------------------------
 
-/** What is left on a node: its servers, and backups kept there. */
 /** A copy a restore put on the node that the panel did not see removed (RestoreCopy). */
 export interface LeftRestoreCopy {
   location: string;
@@ -280,6 +279,7 @@ export interface LeftRestoreCopy {
   createdAt: string;
 }
 
+/** What is left on a node: its servers, backups kept there, and copies restores left there. */
 export async function leftOnNode(
   nodeId: string,
 ): Promise<{ servers: number; backups: number; restoreCopies: LeftRestoreCopy[] }> {

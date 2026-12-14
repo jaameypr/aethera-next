@@ -28,6 +28,7 @@ vi.mock("@/components/ui/dialog", () => ({
 
 import { NodesPanel } from "@/components/admin/nodes-panel";
 import { EmptyHostRun } from "@/components/admin/empty-host-run";
+import { NodeRemoveDialog } from "@/components/admin/node-remove-dialog";
 
 const GB = 2 ** 30;
 const LOCAL = {
@@ -509,5 +510,35 @@ describe("a server the run skipped for its port (#69)", () => {
     render(<EmptyHostRun hostId={BERLIN} pollMs={20} />);
     await waitFor(() => expect(screen.getByText("Lobby")).toBeTruthy());
     expect(screen.queryByRole("button", { name: "Move with this port" })).toBeNull();
+  });
+});
+
+describe("a node's removal (#69)", () => {
+  it("lists the copies restores left on it that the panel did not see removed, and removes none of them", async () => {
+    routes[`GET /api/nodes/${KIEL}/remove`] = () => ({
+      status: 200,
+      body: {
+        servers: 0,
+        backups: 0,
+        restoreCopies: [
+          { location: "restores/1b2c.tar.gz", size: 3 * GB, serverName: "Lobby", createdAt: new Date().toISOString() },
+          { location: "restores/9f8e.tar.gz", size: GB, serverName: null, createdAt: new Date().toISOString() },
+        ],
+      },
+    });
+    render(<NodeRemoveDialog node={{ id: KIEL, name: "kiel" }} onClose={vi.fn()} />);
+    const list = await screen.findByTestId("node-restore-copies");
+    expect(within(list).getByText(/there may still be copies of backups \(2\)/)).toBeTruthy();
+    expect(within(list).getByText("restores/1b2c.tar.gz")).toBeTruthy();
+    expect(within(list).getByText(/restored into Lobby/)).toBeTruthy();
+    expect(within(list).getByText("restores/9f8e.tar.gz")).toBeTruthy();
+    expect(posts()).toEqual([]);
+  });
+
+  it("says nothing of restore copies when none are left", async () => {
+    routes[`GET /api/nodes/${KIEL}/remove`] = () => ({ status: 200, body: { servers: 0, backups: 0, restoreCopies: [] } });
+    render(<NodeRemoveDialog node={{ id: KIEL, name: "kiel" }} onClose={vi.fn()} />);
+    await waitFor(() => expect(sent.some((s) => s.key === `GET /api/nodes/${KIEL}/remove`)).toBe(true));
+    expect(screen.queryByTestId("node-restore-copies")).toBeNull();
   });
 });
