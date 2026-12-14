@@ -571,6 +571,26 @@ describe("a server whose move's mark goes", () => {
     expect(await keysOf(id)).toEqual(["node-1:25600/tcp", "node-1:25610/tcp"]);
   });
 
+  it("gives the keys of the host it left free once where it stays is decided, and keeps the mark", async () => {
+    const moveId = new mongoose.Types.ObjectId();
+    const id = await stored({
+      port: 25600,
+      host: "node-0",
+      portKeys: ["node-0:25600/tcp", "node-1:25600/tcp"],
+      move: { id: moveId, to: "node-1", since: new Date() },
+    });
+
+    // Another move's settling changes nothing.
+    await (await reservations()).settleKeys(id, new mongoose.Types.ObjectId());
+    expect(await keysOf(id)).toEqual(["node-0:25600/tcp", "node-1:25600/tcp"]);
+
+    await (await reservations()).settleKeys(id, moveId);
+    expect(await keysOf(id)).toEqual(["node-0:25600/tcp"]);
+    expect((await ServerModel.findById(id).lean())?.move).toBeTruthy();
+    // The port it left is another server's to have.
+    await expect(stored({ host: "node-1", port: 25600, portKeys: ["node-1:25600/tcp"] })).resolves.toBeTruthy();
+  });
+
   it("on the panel's own machine keeps the keys there", async () => {
     const moveId = new mongoose.Types.ObjectId();
     const id = await stored({

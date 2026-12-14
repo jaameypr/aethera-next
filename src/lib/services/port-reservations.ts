@@ -26,9 +26,11 @@ import { portKey, publishedPorts, type PublishedPort } from "@/host/rules/ports"
  *     protocol). A server reached by name reserves no game port: port 25565
  *     of a host that routes is the router's, and never a server's.
  *   - while it moves (its mark), also the ports it gets on the target. Its
- *     keys only grow while the mark is on, and are worked out anew when the
- *     mark goes (rekeyServer): a server that returns to its source after the
- *     switch finds its ports there still its own.
+ *     keys only grow while the move goes on: a server that returns to its
+ *     source after the switch finds its ports there still its own. Once
+ *     where it stays is decided, right before the move writes its end, the
+ *     keys on the other host go (settleKeys), and with the mark again
+ *     (unmark).
  *
  * Every write that works its keys out from what it read pins what it read
  * (keyedAs), so a change made meanwhile is not overwritten with keys that do
@@ -216,38 +218,60 @@ export async function rekeyServer(serverId: string | mongoose.Types.ObjectId): P
 }
 
 /**
+ * The update stage that keeps of a server's keys those on the host it is on
+ * (its host, or the local one for none). It only takes keys away, so another
+ * server's key never refuses it.
+ */
+function keysWhereItIs(): Record<string, unknown> {
+  const hostNow = { $cond: [{ $in: [{ $ifNull: ["$host", ""] }, ["", LOCAL_HOST_ID]] }, LOCAL_HOST_ID, "$host"] };
+  return {
+    $set: {
+      portKeys: {
+        $filter: {
+          input: { $ifNull: ["$portKeys", []] },
+          cond: { $eq: [{ $arrayElemAt: [{ $split: ["$$this", ":"] }, 0] }, hostNow] },
+        },
+      },
+    },
+  };
+}
+
+/**
+ * Gives free the ports a moving server holds on the host it is not on, once
+ * where it stays is decided: called by the move right before it writes its
+ * end (moved, failed, reverted, given up), while the mark is still on. So a
+ * move never reads as ended while its server still holds the port of the
+ * host it left. Every switch of the record is behind it: a move resumed after
+ * a restart goes on from its last step, never to the other host again. A
+ * failure is logged; the mark's end (unmark) does the same again.
+ */
+export async function settleKeys(
+  serverId: string | mongoose.Types.ObjectId,
+  moveId: string | mongoose.Types.ObjectId,
+): Promise<void> {
+  try {
+    await connectDB();
+    await ServerModel.updateOne({ _id: serverId, "move.id": moveId }, [keysWhereItIs()], { updatePipeline: true });
+  } catch (err) {
+    console.error(`[ports] The ports server ${String(serverId)} left could not be given free yet:`, err);
+  }
+}
+
+/**
  * Takes a move's mark off a server, and in the same write every key it holds
  * on a host it is not on: the moment the mark is gone, its keys are those of
- * where it is. (Two writes, the mark first and the keys after it, left a
- * moment in which a server no longer moving still held the port of the host
- * it left, and another server there was refused it.)
- *
- * The write only takes keys away, so another server's key never refuses it.
- * The rekey after it adds a key the server lacks (a record from before keys
- * existed) and is tried again when it fails (rekeyServer).
+ * where it is, also when settleKeys did not run or failed. The rekey after it
+ * adds a key the server lacks (a record from before keys existed) and is
+ * tried again when it fails (rekeyServer).
  */
 export async function unmark(
   serverId: string | mongoose.Types.ObjectId,
   moveId: string | mongoose.Types.ObjectId,
 ): Promise<void> {
   await connectDB();
-  // Where the record is: its host, or the local one for none.
-  const hostNow = { $cond: [{ $in: [{ $ifNull: ["$host", ""] }, ["", LOCAL_HOST_ID]] }, LOCAL_HOST_ID, "$host"] };
   await ServerModel.updateOne(
     { _id: serverId, "move.id": moveId },
-    [
-      {
-        $set: {
-          portKeys: {
-            $filter: {
-              input: { $ifNull: ["$portKeys", []] },
-              cond: { $eq: [{ $arrayElemAt: [{ $split: ["$$this", ":"] }, 0] }, hostNow] },
-            },
-          },
-        },
-      },
-      { $unset: "move" },
-    ],
+    [keysWhereItIs(), { $unset: "move" }],
     { updatePipeline: true },
   );
   await rekeyServer(serverId);

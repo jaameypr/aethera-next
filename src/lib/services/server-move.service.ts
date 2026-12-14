@@ -40,6 +40,7 @@ import {
   keyedAs,
   markKeys,
   portTakenRefusal,
+  settleKeys,
   unmark,
 } from "@/lib/services/port-reservations";
 import {
@@ -825,7 +826,11 @@ export function driveMove(moveId: string): Promise<void> {
 function drive(moveId: string): Promise<void> {
   const s = moves();
   const running = s.driving.get(moveId);
-  if (running) return running;
+  // Asked for while a drive runs (a confirmation, a going back): one more
+  // pass once it has stopped. The running one may be past its last look at
+  // the move (ending it, it reads it no more) and would leave what was asked
+  // for the minute's settling.
+  if (running) return running.then(() => drive(moveId));
   // Who drives: a process that took the move over (a restart) has another id.
   const me = s.driver;
   const work = (async () => {
@@ -1418,6 +1423,9 @@ async function stepSetAside(move: IServerMove): Promise<void> {
       console.warn(`[move] ${move._id}: the source's folder could not be set aside yet:`, messageOf(err));
     }
   }
+  // Where it stays is decided: the ports it held on the source are free
+  // before the move reads as ended (see port-reservations).
+  await settleKeys(move.serverId, move._id);
   const archives = move.backups.filter((b) => b.copied).reduce((sum, b) => sum + (b.size ?? 0), 0);
   await save(move, {
     state: "moved",
@@ -1543,6 +1551,7 @@ async function failBeforeSwitch(move: IServerMove, err: unknown): Promise<void> 
       error += ` (it could not be started again: ${restarted.error})`;
     }
   }
+  await settleKeys(move.serverId, move._id);
   await save(
     move,
     { state: "failed", ...failureFields(failure), error, notRestarted, pending: [...pending], finishedAt: new Date() },
@@ -1675,6 +1684,7 @@ async function finishReturn(move: IServerMove): Promise<void> {
     pending.add("restoreAsideOnSource");
   }
 
+  await settleKeys(move.serverId, move._id);
   await save(move, {
     state: "failed",
     error,
@@ -1874,6 +1884,7 @@ async function revertStep(move: IServerMove): Promise<void> {
           error = `Back on the source, but it could not be started there: ${messageOf(err)}`;
         }
       }
+      await settleKeys(move.serverId, move._id);
       await save(
         move,
         {
@@ -2058,6 +2069,7 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
   const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
   /** Writes the move's end while this give-up holds it (another give-up that took it over ends it). */
   const endAs = async (set: Record<string, unknown>, unset?: Record<string, 1>) => {
+    await settleKeys(taken.serverId, taken._id);
     const ended = await ServerMoveModel.updateOne(
       { _id: taken._id, driver: token },
       { $set: { ...end, ...set }, ...(unset ? { $unset: unset } : {}) },
