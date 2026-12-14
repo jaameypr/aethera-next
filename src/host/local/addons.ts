@@ -1,9 +1,13 @@
+import { Readable } from "node:stream";
 import type { LocalHostDeps } from "./deps";
 import {
   listDetailedInside,
+  lookInside,
+  missingError,
   moveInside,
   openForReplaceInside,
   removeInside,
+  replaceFileInside,
   serverOwner,
 } from "./contained-file";
 import { HostError } from "../errors";
@@ -139,6 +143,30 @@ export function createLocalAddons(deps: LocalHostDeps): HostAddons {
         };
       } finally {
         await handle.close();
+      }
+    },
+
+    async uploadStream(server, kind, filename, data) {
+      const source = Readable.fromWeb(data as unknown as Parameters<typeof Readable.fromWeb>[0]);
+      try {
+        const dir = addonDir(server, kind);
+        const name = addonName(filename);
+        const segments = [...dir.active, name];
+        // Into a new file beside it, which takes the name once all of it is
+        // there: the add-on before stays whole when the stream fails.
+        await replaceFileInside(dir.root, segments, source, { owner: await serverOwner(dir.root) });
+        const seen = await lookInside(dir.root, segments);
+        if (seen?.kind !== "file") throw missingError(segments);
+        return {
+          name: name.replace(/\.[^.]+$/, ""),
+          filename: name,
+          size: seen.stats.size,
+          modifiedAt: seen.stats.mtime.getTime(),
+          enabled: true,
+        };
+      } finally {
+        // Read to its end, or let go of where it stopped.
+        source.destroy();
       }
     },
 

@@ -19,6 +19,7 @@ import { createGunzip, createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import { createLocalHost } from "@/host/local";
+import { promisedBy, promisedOn } from "@/host/local/disk-room";
 import type { BackupProgress, Host, ServerRef } from "@/host/types";
 
 // The local host's backups on throwaway data and backup directories: an
@@ -402,10 +403,56 @@ describe("an archive that is uploaded", () => {
     ["an owner that is no user", { owner: "../x", id: "0f8fad5b-d9cb-469f-a165-70867728950e", size: 1 }],
     ["an id in capitals", { owner: OWNER, id: "0F8FAD5B-D9CB-469F-A165-70867728950E", size: 1 }],
     ["an id that is no UUID", { owner: OWNER, id: "../../x", size: 1 }],
-  ])("from a download is refused for %s", async (_what, by) => {
-    await expect(host.backups.stageStream(new Blob([new Uint8Array(1)]).stream(), by)).rejects.toBeTruthy();
+  ])("from a download is refused for %s, and the download is let go of", async (_what, by) => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    await expect(host.backups.stageStream(stream, by)).rejects.toBeTruthy();
+    expect(cancelled).toBe(true);
     expect(await exists(path.join(backupDir, "imports", `download-${by.owner}-${by.id}`))).toBe(false);
     expect(await host.backups.stagedDownloads(OWNER)).toEqual([]);
+  });
+
+  it("from a download promises the rest of its size on its disk while it arrives, and nothing once it is there", async () => {
+    const id = randomUUID();
+    const imports = path.join(backupDir, "imports");
+    let more = () => {};
+    const waiting = new Promise<void>((resolve) => (more = resolve));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        sent++;
+        if (sent === 1) return controller.enqueue(new Uint8Array(4));
+        await waiting;
+        controller.enqueue(new Uint8Array(6));
+        controller.close();
+      },
+    });
+    const before = await promisedOn(imports);
+    const ownersBefore = await promisedBy(OWNER);
+
+    const staging = host.backups.stageStream(stream, { owner: OWNER, id, size: 1000 });
+    // What it said, less what has arrived.
+    await vi.waitFor(async () => expect((await promisedOn(imports)) - before).toBe(996));
+    // Among what its user has promised, beside the rests of their uploads.
+    expect((await promisedBy(OWNER)) - ownersBefore).toBe(996);
+    // Another folder of the same disk counts it too; the download's own claim, in a file every process reads, does not.
+    expect((await promisedOn(dataDir)) - before).toBe(996);
+    const claims = path.join(dataDir, ".room-claims");
+    const [claim] = await readdir(claims);
+    expect(claim).toMatch(/^claim-[a-f0-9-]{36}\.json$/);
+    expect(await promisedOn(imports, path.join(claims, claim))).toBe(before);
+    more();
+    await staging;
+    expect(await promisedOn(imports)).toBe(before);
+    expect(await readdir(claims)).toEqual([]);
+    await host.backups.removeStaged(`imports/download-${OWNER}-${id}`);
   });
 
   it("of a user is listed only for a user", async () => {

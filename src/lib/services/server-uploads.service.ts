@@ -1,7 +1,7 @@
 import "server-only";
 
 import { isHostError, JobInputError } from "@/host/errors";
-import { FILE_TREE_MAX_ENTRIES, receiveMargin, uploadMaxBytes } from "@/host/limits";
+import { FILE_TREE_MAX_ENTRIES, receiveMargin, UPLOAD_IDLE_MS, uploadMaxBytes } from "@/host/limits";
 import { restoreCopyLocation } from "@/host/paths";
 import type { BackupJobResult, BackupProgress, FileNode, OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicError } from "@/lib/api/errors";
@@ -15,7 +15,7 @@ import {
   addonTooLarge,
   NOT_STOPPED_TEXT,
   ServerNotStoppedError,
-  uploadAddonBytes,
+  uploadAddonStream,
   type AddonEntry,
 } from "@/lib/services/addon.service";
 import { restoreArchiveViaWorker } from "@/lib/services/backup-strategy.service";
@@ -45,7 +45,7 @@ const FILENAME_MAX_BYTES = 255;
 /** Uploads one user may have open at once. */
 export const OPEN_UPLOADS_PER_USER = 3;
 /** An upload is open while a piece of it arrived within this time, or while its hand-over runs. */
-export const UPLOAD_IDLE_MS = 30 * 60 * 1000;
+export { UPLOAD_IDLE_MS };
 /** A hand-over writes its progress to its job at most this often. */
 const PROGRESS_EVERY_MS = 1000;
 /** The longest path a file is put under. */
@@ -112,7 +112,11 @@ function unfitCode(kind: AddonKind): string {
   return kind === "mods" ? "MODS_UNSUPPORTED" : "PLUGINS_UNSUPPORTED";
 }
 
-/** Add-on hand-overs that hold a file whole in memory, at once: the panel's memory is small. */
+/**
+ * Add-on hand-overs at once on one server. An add-on goes to the host as a
+ * stream, never held whole, so servers do not wait for each other; on one
+ * server they go one after the other, each checked again after its wait.
+ */
 export const ADDON_HANDOVERS_AT_ONCE = 1;
 const WAITING_FOR_ADDON = "Waiting for another add-on to be put in place";
 
@@ -170,14 +174,14 @@ interface Gate {
 const shared = globalThis as typeof globalThis & {
   __aetheraUploadHandOvers?: Map<string, HandOver>;
   __aetheraUploadTurns?: Map<string, Promise<void>>;
-  __aetheraAddonGate?: Gate;
+  __aetheraAddonGates?: Map<string, Gate>;
   __aetheraWorldGate?: Gate;
 };
 /** The hand-overs running now, by "<owner>:<uploadId>". */
 const handOvers = (shared.__aetheraUploadHandOvers ??= new Map());
 const turns = (shared.__aetheraUploadTurns ??= new Map());
-/** The add-on hand-overs that hold a file in memory now, and those waiting for their turn. */
-const addonGate = (shared.__aetheraAddonGate ??= { running: 0, waiting: [] });
+/** By server: the add-on hand-overs running now, and those waiting for their turn. Only servers with one. */
+const addonGates = (shared.__aetheraAddonGates ??= new Map());
 /** The world conversions running now, and those waiting for their turn. */
 const worldGate = (shared.__aetheraWorldGate ??= { running: 0, waiting: [] });
 
@@ -207,9 +211,28 @@ async function takeGate(gate: Gate, atOnce: number, onWait: () => Promise<void>)
   return release;
 }
 
-/** Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons are held in memory (see takeGate). */
-export function takeAddonGate(onWait: () => Promise<void>): Promise<() => void> {
-  return takeGate(addonGate, ADDON_HANDOVERS_AT_ONCE, onWait);
+/**
+ * The gate an add-on of `server` waits at: on this machine the server's own
+ * (the add-on goes to the disk as a stream); on a node the node's, whose
+ * runner still collects an add-on whole before it writes it: one add-on at
+ * a time in a runner's memory, as before add-ons of servers went at once.
+ */
+export function addonGateKey(server: { _id: unknown; host?: string | null }): string {
+  return isLocalHost(server) ? `server:${String(server._id)}` : `node:${server.host}`;
+}
+
+/** Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons go through the gate `key` (addonGateKey; see takeGate). */
+export async function takeAddonGate(key: string, onWait: () => Promise<void>): Promise<() => void> {
+  let gate = addonGates.get(key);
+  if (!gate) addonGates.set(key, (gate = { running: 0, waiting: [] }));
+  const release = await takeGate(gate, ADDON_HANDOVERS_AT_ONCE, onWait);
+  return () => {
+    release();
+    // A gate is kept only while it holds or queues one.
+    if (gate.running === 0 && gate.waiting.length === 0 && addonGates.get(key) === gate) {
+      addonGates.delete(key);
+    }
+  };
 }
 
 /** Waits until fewer than WORLD_CONVERSIONS_AT_ONCE worlds are converted (see takeGate). */
@@ -496,6 +519,13 @@ interface HandOverRun {
   uploadId: string;
   size: number;
   target: HandOverTarget;
+  /** A world's restore job runs, or is being started: the upload is held until it has ended. */
+  restoring?: boolean;
+}
+
+/** The hand-over of `run` is no longer under way: a finish after this starts anew. */
+function letGo(run: HandOverRun): void {
+  if (handOvers.get(run.key)?.jobId === run.jobId) handOvers.delete(run.key);
 }
 
 type HandOverTarget = { path: string } | { kind: AddonKind; filename: string } | { world: true };
@@ -538,7 +568,8 @@ async function removeStaged(run: HandOverRun): Promise<void> {
 /**
  * The job's work: hands the file over, removes the staged upload when it has
  * arrived or can never arrive, and ends the job as done or as an error that
- * says whether another finish may succeed.
+ * says whether another finish may succeed. A world's upload is held, and
+ * kept, until the restore that puts it in place has ended (worldRestoreEnded).
  */
 async function runHandOver(run: HandOverRun): Promise<void> {
   let progress: JobProgress | null = null;
@@ -549,7 +580,7 @@ async function runHandOver(run: HandOverRun): Promise<void> {
     try {
       progress = jobProgress(run.jobId, run.size);
       const result = await handOver(run, progress);
-      await removeStaged(run);
+      if (!("restoreJobId" in result)) await removeStaged(run);
       ending = { status: "done", progress: 100, message: "Done", result };
     } catch (err) {
       const final = isFinal(err);
@@ -565,7 +596,8 @@ async function runHandOver(run: HandOverRun): Promise<void> {
     }
   } finally {
     // Let go before the job says it has ended: a finish after that starts anew.
-    handOvers.delete(run.key);
+    // A world whose restore runs is let go of when the restore has ended.
+    if (!run.restoring) letGo(run);
   }
   await progress?.settled();
   await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, ending).catch((err) =>
@@ -602,7 +634,9 @@ function checkAddonServer(server: IServer, kind: AddonKind): void {
 /**
  * Puts an add-on in place: the server must be stopped (a refusal no finish
  * mends) and not moving (one that may pass). The file, at most ADDON_MAX_BYTES
- * (checked before it is read), is held whole for the host's call.
+ * (checked before it is read), goes to the host as a stream: never held whole
+ * by the panel. One add-on of a server at a time, and of a node's servers one
+ * at a time (addonGateKey); another server's of this machine goes at once.
  */
 async function handOverAddon(
   run: HandOverRun,
@@ -613,8 +647,8 @@ async function handOverAddon(
   checkAddonServer(server, target.kind);
   if (run.size > ADDON_MAX_BYTES) throw new UploadRefused(addonTooLarge().message, TOO_LARGE_CODE);
 
-  // One file is held whole at a time; the job waits for its turn.
-  const release = await takeAddonGate(async () => {
+  // One add-on of the server at a time (of the node, on a node); the job waits for its turn.
+  const release = await takeAddonGate(addonGateKey(server), async () => {
     await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: WAITING_FOR_ADDON }).catch(() => {});
   });
   try {
@@ -623,13 +657,15 @@ async function handOverAddon(
     const now = await ServerModel.findById(run.serverId);
     if (!now) throw serverGone();
     checkAddonServer(now, target.kind);
-    const data = await readStaged(run, sent);
+    const staged = await stagedStream(run, sent, run.size);
     try {
-      return await uploadAddonBytes(run.serverId, target.kind, target.filename, data, run.owner);
+      return await uploadAddonStream(run.serverId, target.kind, target.filename, staged.stream, run.size, run.owner);
     } catch (err) {
       // The server was started while this waited: as final as when it was seen at the start.
       if (err instanceof ServerNotStoppedError) throw new UploadRefused(NOT_STOPPED_TEXT, NOT_STOPPED);
       throw err;
+    } finally {
+      await staged.close();
     }
   } finally {
     release();
@@ -665,7 +701,8 @@ async function checkRoomForWorld(server: IServer, unpacked: number, archive: num
  * restore job unpacks the copy into its world folders. The existing world is
  * never written to: a server with one is refused. The copy is removed once it
  * is not read any more: after it was copied to a node, when the restore has
- * ended, and whenever this fails.
+ * ended, and whenever this fails. The upload is held until the restore has
+ * ended: removed when the world is in place, kept for another finish when not.
  */
 async function handOverWorld(run: HandOverRun, server: IServer, progress: JobProgress): Promise<string> {
   await checkWorldServer(server, refusedForGood);
@@ -697,16 +734,35 @@ async function handOverWorld(run: HandOverRun, server: IServer, progress: JobPro
     // The restore unpacks the world on the server's host, which must have room for it.
     await checkRoomForWorld(now, result.unpacked, result.size);
 
+    // Held from here: the restore may end before this has its job.
+    run.restoring = true;
     const job = await restoreArchiveViaWorker({ location }, run.serverId, ["world"], run.owner, {
       payload: { uploadId: run.uploadId },
       afterCopy: () => void removeCopy(),
+      ended: (done) => worldRestoreEnded(run, done),
     });
     return job._id.toString();
   } catch (err) {
+    // No restore was started.
+    run.restoring = false;
     await removeCopy();
     // The zip itself is at fault: another finish with it ends the same way.
     if (err instanceof JobInputError) throw new UploadRefused(err.message, err.code, err.limit);
     throw err;
+  }
+}
+
+/**
+ * The end of the restore that puts a world upload in place: the upload is
+ * removed when the world is in place, and kept when not, for a finish that
+ * converts and restores it again; either way it is let go of.
+ */
+async function worldRestoreEnded(run: HandOverRun, done: boolean): Promise<void> {
+  try {
+    if (done) await removeStaged(run);
+  } finally {
+    run.restoring = false;
+    letGo(run);
   }
 }
 
@@ -740,40 +796,33 @@ async function convertWorld(run: HandOverRun, location: string, progress: JobPro
   }
 }
 
-/** The staged upload, all of it, in one buffer of its declared size. */
-async function readStaged(run: HandOverRun, sent: (bytes: number) => void): Promise<Uint8Array> {
+/**
+ * The staged upload as a stream, read a piece at a time as it is pulled,
+ * with the bytes read so far told to `sent`. With `size`, a file that holds
+ * other than that many bytes fails the stream. `close` lets go of the staged
+ * file however its reader ended, read or not.
+ */
+async function stagedStream(
+  run: HandOverRun,
+  sent: (bytes: number) => void,
+  size?: number,
+): Promise<{ stream: ReadableStream<Uint8Array>; close: () => Promise<void> }> {
   const reader = (await panelStore().pieceUploads.open(run.owner, run.uploadId)).getReader();
-  const data = new Uint8Array(run.size);
-  let at = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (at + value.byteLength > data.byteLength) throw new UploadRefused("The staged upload is larger than it said");
-      data.set(value, at);
-      at += value.byteLength;
-      sent(at);
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  if (at !== data.byteLength) throw new Error("The staged upload is shorter than it said");
-  return data;
-}
-
-async function handOverFile(run: HandOverRun, path: string, sent: (bytes: number) => void): Promise<void> {
-  const source = await panelStore().pieceUploads.open(run.owner, run.uploadId);
-  const reader = source.getReader();
   let count = 0;
-  const counted = new ReadableStream<Uint8Array>(
+  const stream = new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
         const { done, value } = await reader.read();
         if (done) {
-          controller.close();
+          if (size !== undefined && count !== size) controller.error(new Error("The staged upload is shorter than it said"));
+          else controller.close();
           return;
         }
         count += value.byteLength;
+        if (size !== undefined && count > size) {
+          controller.error(new UploadRefused("The staged upload is larger than it said"));
+          return;
+        }
         sent(count);
         controller.enqueue(value);
       },
@@ -781,10 +830,15 @@ async function handOverFile(run: HandOverRun, path: string, sent: (bytes: number
     },
     { highWaterMark: 0 },
   );
+  return { stream, close: () => reader.cancel().catch(() => {}) };
+}
+
+async function handOverFile(run: HandOverRun, path: string, sent: (bytes: number) => void): Promise<void> {
+  const staged = await stagedStream(run, sent);
   try {
-    await uploadFileStream(run.serverId, path, counted, run.owner);
+    await uploadFileStream(run.serverId, path, staged.stream, run.owner);
   } finally {
     // The staged file is closed however the host's call ended, read or not.
-    await reader.cancel().catch(() => {});
+    await staged.close();
   }
 }

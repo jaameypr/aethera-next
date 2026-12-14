@@ -1633,6 +1633,8 @@ export const de = {
       nodeRemoved: "Node {name} wurde entfernt. Sein Archiv bleibt auf jener Maschine; hier lässt sich nur der Eintrag löschen.",
       archiveChanged: "Das Backup-Archiv ist nicht das, das erstellt wurde: seine Prüfsumme weicht ab",
       notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
+      restoreNoRoom:
+        "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup wiederherzustellen. Es wurde nichts wiederhergestellt. Mach etwas Platz frei und versuch es noch einmal.",
     },
     files: {
       loading: "Lade Dateien…",
@@ -1943,6 +1945,7 @@ export const de = {
       worldUploadRestored: "Die Welt ist da!",
       worldUploadRestoreFailed: "Die Welt konnte nicht eingesetzt werden",
       worldRestoreClearHint: "Der Welt-Ordner des Servers muss vor einem neuen Upload eventuell geleert werden.",
+      worldTryAgain: "Noch einmal versuchen",
       createFailed: "Fehler beim Erstellen",
       autoStartLabel: "Server sofort starten",
       next: "Weiter",
@@ -2350,7 +2353,9 @@ export const de = {
     worldUnknown: "Der Ordner des Servers hat zu viele Einträge, um zu erkennen, ob er schon eine Welt hat.",
     roomUnknown: "Der freie Platz auf der Platte des Servers konnte nicht ermittelt werden. Versuche es später erneut.",
     noDiskRoom: "Auf der Platte des Panels ist nicht genug Platz für diesen Upload.",
+    promised: "Deine laufenden Uploads sind zusammen schon so groß, wie ein Upload sein darf. Warte, bis einer fertig ist.",
     zipEntries: "Die Zip enthält mehr als 200.000 Einträge.",
+    zipNames: "Die Namen der Dateien in der Zip sind zusammen zu lang.",
     zipTooLarge: "Die Zip ist entpackt größer als {size}, mehr darf ein Upload nicht sein.",
     zipUnreadable: "Die Zip konnte nicht als Welt gelesen werden. Ist es eine gültige Zip-Datei?",
     zipSizeMismatch: "Die Zip enthält mehr, als ihr eigenes Inhaltsverzeichnis angibt; sie wird abgelehnt.",

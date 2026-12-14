@@ -418,6 +418,19 @@ export interface AddonFile {
 export interface HostAddons {
   list(server: ServerRef, kind: AddonKind): Promise<AddonFile[]>;
   upload(server: ServerRef, kind: AddonKind, filename: string, data: Uint8Array, by?: TransferFor): Promise<AddonFile>;
+  /**
+   * The same, from a stream that is read one piece after the other and never
+   * held whole: at most ADDON_MAX_BYTES. The add-on takes its name once all
+   * of it is written; one that fails leaves the one before as it was. The
+   * stream is let go of however the call ends.
+   */
+  uploadStream(
+    server: ServerRef,
+    kind: AddonKind,
+    filename: string,
+    data: ReadableStream<Uint8Array>,
+    by?: TransferFor,
+  ): Promise<AddonFile>;
   remove(server: ServerRef, kind: AddonKind, filename: string): Promise<void>;
   setEnabled(server: ServerRef, kind: AddonKind, filename: string, enabled: boolean): Promise<void>;
 }
@@ -744,6 +757,17 @@ export interface OpenUploadLimits {
   maxOpen: number;
   idleMs: number;
   alsoOpen: () => readonly string[];
+  /**
+   * Finished files kept for the user until they are taken: each takes one of
+   * the user's places. When a new upload (or a finish of an idle one) finds
+   * the places taken only because of them, the oldest are let go of to make
+   * room for it; open uploads are never. Asked in the owner's turn.
+   */
+  kept?: {
+    /** Their ids, oldest first. */
+    ids(): Promise<readonly string[]>;
+    letGo(id: string): Promise<void>;
+  };
 }
 
 /**
@@ -836,6 +860,8 @@ export interface PanelStore {
     stagedIndex(uploadId: string, owner: string): Promise<string | null>;
     /** Keeps a file that has arrived until a server takes it. */
     keep(uploadId: string, owner: string): Promise<void>;
+    /** The ids of the files kept for `owner`, the oldest first. */
+    kept(owner: string): Promise<string[]>;
     /** A kept file as a stream, or null if there is none. */
     open(uploadId: string, owner: string): Promise<ReadableStream<Uint8Array> | null>;
     /** Removing what is gone is fine. */

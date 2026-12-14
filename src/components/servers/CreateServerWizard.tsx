@@ -49,7 +49,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { finishRefusal, uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { useKeptPack } from "@/lib/utils/kept-pack";
 import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
 import {
   resolvePackAction,
@@ -590,12 +591,8 @@ function Step0({
                         {},
                         (p) => dispatch({ type: "SET_UPLOAD_PROGRESS", progress: p }),
                       );
-                      if (status < 200 || status >= 300) {
-                        let msg = t("servers.create.uploadFailed");
-                        try { msg = (JSON.parse(body) as { error?: string }).error ?? msg; } catch { /* noop */ }
-                        dispatch({ type: "SET_ERRORS", errors: { pack: msg } });
-                        return;
-                      }
+                      // Said as a refusal of a piece is: UPLOADS_OPEN in the user's words.
+                      if (status < 200 || status >= 300) throw finishRefusal(status, body);
                       const result = JSON.parse(body) as { ok: boolean; uploadId?: string; data?: ResolvedPackInfo; error?: string };
                       if (!result.ok || !result.data) {
                         dispatch({ type: "SET_ERRORS", errors: { pack: result.error ?? t("servers.create.unknownError") } });
@@ -1356,6 +1353,8 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
     memory: Math.min(initialState.memory, maxRam ?? 32768),
   });
   const [isPending, startTransition] = useTransition();
+  // A pack this wizard uploaded and replaced, cleared or left is let go of.
+  const packTaken = useKeptPack(state.packReference.mrpackUploadId);
 
   // Where the server may run: only who creates servers chooses (a blueprint names its host).
   const hosts = useProjectHosts(projectKey, !blueprintId);
@@ -1500,6 +1499,8 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
           toast.error(routingCodeText(t, result.refusal, result) ?? t("servers.create.createFailed"));
           return;
         }
+        // The server took the pack.
+        packTaken();
 
         // Restore main backup
         // A restore is a job: followed until it has ended.
@@ -1511,6 +1512,7 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             unknown: t("servers.create.unknownError"),
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
+            noRoom: t("servers.backups.restoreNoRoom"),
           });
         }
 
@@ -1528,6 +1530,7 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             unknown: t("servers.create.unknownError"),
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
+            noRoom: t("servers.backups.restoreNoRoom"),
           });
         }
 

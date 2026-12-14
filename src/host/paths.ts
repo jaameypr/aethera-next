@@ -150,6 +150,20 @@ export const IMPORT_FOLDER = "imports";
 export const PIECE_UPLOAD_FOLDER = ".uploads-in-pieces";
 export const PIECE_UPLOAD_FILE = /^upload-[a-z0-9]{1,64}-[a-f0-9-]{36}\.tmp$/;
 
+/**
+ * The folder in the panel's data directory where modpack files arrive in
+ * pieces and wait for their server (local/panel-store), under the same names.
+ */
+export const PACK_UPLOAD_FOLDER = ".mrpack-uploads";
+
+/**
+ * The folder in a host's data directory where room is promised that no
+ * upload's record says: what a restore unpacks, a converted world, a
+ * download (local/room-claims). Every check of room on that host counts it,
+ * in the panel's process and in the backup worker's.
+ */
+export const ROOM_CLAIMS_FOLDER = ".room-claims";
+
 // ---------------------------------------------------------------------------
 // A server's folder on its way from one host to another (a move)
 // ---------------------------------------------------------------------------

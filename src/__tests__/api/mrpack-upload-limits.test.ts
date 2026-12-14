@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vites
 import { NextRequest } from "next/server";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 
 // A modpack upload (.mrpack, for a new server) is an upload in pieces like
 // any other: a user has at most 3 open, the first piece declares the size
@@ -26,6 +26,7 @@ let packDir: string;
 type Handler = (req: NextRequest, params: never) => Promise<Response>;
 let chunkRoute: { POST: Handler };
 let processRoute: { POST: Handler };
+let keptRoute: { DELETE: (req: NextRequest, params: { uploadId: string }) => Promise<Response> };
 let packs: typeof import("@/lib/services/pack-uploads.service");
 
 beforeAll(async () => {
@@ -35,6 +36,7 @@ beforeAll(async () => {
   packDir = path.join(root, "run", ".mrpack-uploads");
   chunkRoute = (await import("@/app/api/servers/mrpack/chunk/route")) as never;
   processRoute = (await import("@/app/api/servers/mrpack/process/route")) as never;
+  keptRoute = (await import("@/app/api/servers/mrpack/[uploadId]/route")) as never;
   packs = await import("@/lib/services/pack-uploads.service");
 });
 
@@ -60,6 +62,25 @@ async function piece(user: string, uploadId: string, offset: number, declared: n
     {} as never,
   );
 }
+
+async function discard(user: string, uploadId: string) {
+  currentUser = user;
+  return keptRoute.DELETE(
+    new NextRequest(`http://localhost/api/servers/mrpack/${uploadId}`, { method: "DELETE" }),
+    { uploadId },
+  );
+}
+
+/** Keeps a pack for `user` under `n`, kept `ago` ms ago. */
+async function kept(user: string, n: number, ago: number) {
+  const pack = await mrpack({ "modrinth.index.json": INDEX });
+  expect((await piece(user, id(n), 0, pack.byteLength, pack)).status).toBe(200);
+  expect((await finish(user, id(n))).status).toBe(200);
+  const at = new Date(Date.now() - ago);
+  await utimes(path.join(packDir, `pack-${user}-${id(n)}.mrpack`), at, at);
+}
+
+const keptNow = async () => (await readdir(packDir)).filter((name) => name.startsWith("pack-")).sort();
 
 async function finish(user: string, uploadId: string) {
   currentUser = user;
@@ -133,7 +154,7 @@ describe("a modpack upload", () => {
     }
   });
 
-  it("is read only once all of it has arrived, then kept for its server; its place is free again", async () => {
+  it("is read only once all of it has arrived, then kept for its server, and holds its place until it is taken", async () => {
     const pack = await mrpack({ "modrinth.index.json": INDEX });
     const half = Math.floor(pack.byteLength / 2);
     expect((await piece(ALICE, id(1), 0, pack.byteLength, pack.subarray(0, half))).status).toBe(200);
@@ -149,7 +170,84 @@ describe("a modpack upload", () => {
     expect(await answer.json()).toMatchObject({ ok: true, uploadId: id(1) });
     expect(await readdir(packDir)).toEqual([`pack-${ALICE}-${id(1)}.mrpack`]);
 
-    // Kept, it is no open upload: three more can start.
+    // Kept, it still takes one of the user's places: with two more open, it
+    // is what stands in the way of a third, and gives way to it.
+    for (const n of [2, 3]) expect((await piece(ALICE, id(n), 0, 10, new Uint8Array(1))).status).toBe(200);
+    expect((await piece(ALICE, id(4), 0, 10, new Uint8Array(1))).status).toBe(200);
+    expect(await keptNow()).toEqual([]);
+    // Three open uploads are the most: no kept pack makes room for a fourth.
+    const fifth = await piece(ALICE, id(5), 0, 10, new Uint8Array(1));
+    expect(fifth.status).toBe(429);
+    expect((await fifth.json()).code).toBe("UPLOADS_OPEN");
+    // Another user's place is their own.
+    expect((await piece(BOB, id(4), 0, 10, new Uint8Array(1))).status).toBe(200);
+  });
+
+  it("that is kept gives way, the oldest first, to a new upload that finds the places taken only by kept packs", async () => {
+    await kept(ALICE, 1, 3000);
+    await kept(ALICE, 2, 1000);
+    await kept(ALICE, 3, 2000);
+    await kept(BOB, 9, 5000);
+
+    expect((await piece(ALICE, id(4), 0, 10, new Uint8Array(1))).status).toBe(200);
+
+    expect(await keptNow()).toEqual([`pack-${ALICE}-${id(2)}.mrpack`, `pack-${ALICE}-${id(3)}.mrpack`, `pack-${BOB}-${id(9)}.mrpack`]);
+    // Two kept and one open: the next goes, the oldest kept (3) gives way again.
+    expect((await piece(ALICE, id(5), 0, 10, new Uint8Array(1))).status).toBe(200);
+    expect(await keptNow()).toEqual([`pack-${ALICE}-${id(2)}.mrpack`, `pack-${BOB}-${id(9)}.mrpack`]);
+  });
+
+  it("that is kept is let go of by its user, and by no one else", async () => {
+    await kept(ALICE, 1, 0);
+
+    const other = await discard(BOB, id(1));
+    expect(other.status).toBe(404);
+    expect(await keptNow()).toEqual([`pack-${ALICE}-${id(1)}.mrpack`]);
+    expect((await discard(ALICE, "../x")).status).toBe(400);
+
+    expect((await discard(ALICE, id(1))).status).toBe(200);
+    expect(await keptNow()).toEqual([]);
+    expect((await discard(ALICE, id(1))).status).toBe(404);
+  });
+
+  it("that is kept gives way to the finish of an upload that was idle, where only packs stand in the way; three open uploads do not", async () => {
+    await kept(ALICE, 1, 2000);
+    const pack = await mrpack({ "modrinth.index.json": INDEX });
+    expect((await piece(ALICE, id(3), 0, pack.byteLength, pack)).status).toBe(200);
+    // Idle for long, the third is no open upload any more, and two more start.
+    const long = new Date(Date.now() - 2 * 3600_000);
+    await utimes(path.join(packDir, `upload-${ALICE}-${id(3)}.tmp`), long, long);
+    for (const n of [4, 5]) expect((await piece(ALICE, id(n), 0, 10, new Uint8Array(1))).status).toBe(200);
+
+    // Two open uploads and a pack: the pack gives way to the third coming back.
+    expect((await finish(ALICE, id(3))).status).toBe(200);
+    expect(await keptNow()).toEqual([`pack-${ALICE}-${id(3)}.mrpack`]);
+
+    // A third open upload: the pack gives way again.
+    expect((await piece(ALICE, id(6), 0, pack.byteLength, pack)).status).toBe(200);
+    expect(await keptNow()).toEqual([]);
+    // Three open uploads leave one that was idle no place to come back to.
+    await utimes(path.join(packDir, `upload-${ALICE}-${id(6)}.tmp`), long, long);
+    expect((await piece(ALICE, id(7), 0, 10, new Uint8Array(1))).status).toBe(200);
+    const answer = await finish(ALICE, id(6));
+    expect(answer.status).toBe(429);
+    expect((await answer.json()).code).toBe("UPLOADS_OPEN");
+    expect((await readdir(packDir)).some((name) => name.includes(id(6)))).toBe(true);
+  });
+
+  it.each([
+    ["an index that is no JSON", "{"],
+    ["an index without a Minecraft version", JSON.stringify({ name: "Pack", dependencies: {} })],
+  ])("with %s is refused when it is read, and removed at once", async (_what, index) => {
+    const pack = await mrpack({ "modrinth.index.json": index });
+    expect((await piece(ALICE, id(1), 0, pack.byteLength, pack)).status).toBe(200);
+
+    const answer = await finish(ALICE, id(1));
+
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ ok: false, error: expect.stringMatching(/modrinth\.index\.json/) });
+    expect(await readdir(packDir)).toEqual([]);
+    // Nothing of it holds a place.
     for (const n of [2, 3, 4]) expect((await piece(ALICE, id(n), 0, 10, new Uint8Array(1))).status).toBe(200);
   });
 

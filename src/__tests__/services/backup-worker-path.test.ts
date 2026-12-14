@@ -8,6 +8,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createGunzip, createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
+import { RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
 
 // The backup path that needs no module: the panel hands the work to the
 // worker process and writes down what the worker reports. Everything is the
@@ -312,9 +313,76 @@ describe("a backup created through the worker", () => {
       expect(backup?.saveOffIssued).toBe(false);
       expect(saves.issueMinecraftSaveOn).toHaveBeenCalledWith(server.id);
       expect(await exists(started.path)).toBe(false);
+      // The project's log says it failed, and why; never that it was made.
+      expect(logged("BACKUP_FAILED")).toEqual([
+        [
+          "proj",
+          "BACKUP_FAILED",
+          ACTOR,
+          {
+            backupId: String(started._id),
+            serverId: server.id,
+            components: ["world"],
+            error: backup?.errorMessage,
+          },
+        ],
+      ]);
+      expect(logged("BACKUP_CREATED")).toEqual([]);
     } finally {
       if (before === undefined) delete process.env.NODE_OPTIONS;
       else process.env.NODE_OPTIONS = before;
+    }
+  });
+
+  it("is logged with no more of why it failed than the log keeps", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+    // A worker that fails at once, with a long tale.
+    const worker = path.join(root, "long-failure-worker.js");
+    const tale = `The disk gave up: ${"x".repeat(1000)}`;
+    await writeFile(worker, `process.stdout.write(JSON.stringify({ t: "error", message: ${JSON.stringify(tale)} }) + "\\n");\n`);
+    process.env.AETHERA_WORKER_SCRIPT = worker;
+    try {
+      const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+      expect((await jobEnded(started.jobId!)).status).toBe("error");
+      await notified();
+
+      const [[, , , logged1]] = logged("BACKUP_FAILED") as [[string, string, string, { error: string }]];
+      expect(logged1.error).toBe(tale.slice(0, 400));
+    } finally {
+      process.env.AETHERA_WORKER_SCRIPT = SCRIPT;
+    }
+  });
+
+  it("is logged without the paths of the host its failure names", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+    const { getLocalHost } = await import("@/lib/hosts");
+    // As a host may fail (a node's runner, the panel's own code): with the path it failed on.
+    const runJob = vi
+      .spyOn(getLocalHost().backups, "runJob")
+      .mockRejectedValueOnce(new Error("ENOSPC: no space left on device, write '/srv/aethera/backups/proj/x.tar.gz'"));
+    try {
+      const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR);
+      expect((await jobEnded(started.jobId!)).status).toBe("error");
+      await notified();
+
+      const [[, , , entry]] = logged("BACKUP_FAILED") as [[string, string, string, { error: string }]];
+      expect(entry.error).toBe("ENOSPC: no space left on device, write '<path>'");
+    } finally {
+      runJob.mockRestore();
+    }
+  });
+
+  it("that failed before an update is left to the update to log, once", async () => {
+    const server = await seedServer({ "world/level.dat": "level" });
+    process.env.AETHERA_WORKER_SCRIPT = path.join(root, "no-such-worker.js");
+    try {
+      const started = await strategy.createBackupWithStrategy(server.id, ["world"], ACTOR, { reason: "pre-update" });
+      expect((await jobEnded(started.jobId!)).status).toBe("error");
+      await notified();
+
+      expect(logged("BACKUP_FAILED")).toEqual([]);
+    } finally {
+      process.env.AETHERA_WORKER_SCRIPT = SCRIPT;
     }
   });
 
@@ -488,6 +556,42 @@ describe("a backup restored through the worker", () => {
     expect(logged("BACKUP_RESTORED")).toHaveLength(1);
     expect(await AsyncJobModel.findById(job._id).lean()).toMatchObject({ status: "done", progress: 100, message: "Done" });
     expect(await server.content("world/level.dat")).toBe("level");
+  });
+
+  it("of an imported backup is refused with a clear text when the server's disk has no room for it; nothing is restored", async () => {
+    const MiB = 1024 * 1024;
+    const server = await seedServer({ "world/level.dat": "mine" });
+    // A small archive that unpacks to far more than itself.
+    const staged = "imports/upload-1f8fad5b-d9cb-469f-a165-70867728950e.tmp";
+    await writeTarGz(path.join(backupDir, staged), {
+      "world/level.dat": "theirs",
+      "world/region/r.0.0.mca": "x".repeat(2 * MiB),
+    });
+    const imported = await jobEnded(String((await strategy.importBackupViaWorker(staged, "Big.tar.gz", ACTOR))._id));
+    const backupId = (imported.result as { backupId: string }).backupId;
+    expect((await BackupModel.findById(backupId).lean())?.strategy).toBe("import");
+
+    const before = { options: process.env.NODE_OPTIONS, free: process.env.AETHERA_TEST_FREE_BYTES };
+    // Every disk the worker asks says it has the margin and one MiB free.
+    process.env.NODE_OPTIONS = `--require ${path.resolve(__dirname, "../host/fixtures/little-room.cjs")}`;
+    process.env.AETHERA_TEST_FREE_BYTES = String(256 * MiB + MiB);
+    try {
+      const job = await strategy.restoreBackupViaWorker(backupId, server.id, ["world"], RESTORER);
+      const ended = await restoreEnded(String(job._id), server.id);
+
+      expect(ended).toMatchObject({ status: "error", error: RESTORE_NO_ROOM_TEXT });
+      expect(await server.content("world/level.dat")).toBe("mine");
+      expect(await server.exists("world/region/r.0.0.mca")).toBe(false);
+      expect(logged("BACKUP_RESTORED")).toEqual([]);
+    } finally {
+      for (const [key, value] of [
+        ["NODE_OPTIONS", before.options],
+        ["AETHERA_TEST_FREE_BYTES", before.free],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it("is refused for a backup whose record points outside the backup directory", async () => {

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { ImportLimitCard, ImportTotalLine } from "@/components/admin/import-limit-card";
 import { ImportBackupDialog } from "@/components/backups/import-backup-dialog";
+import { uploadChunked } from "@/lib/utils/upload-chunked";
 
 // The import limit as admins and users see it: the setting and each user's
 // total on Admin → Users, and in the import dialog what the user has, a file
@@ -17,6 +18,11 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.
 vi.mock("sonner", () => ({ toast }));
 const actions = vi.hoisted(() => ({ setImportLimitAction: vi.fn(async (bytes: number) => bytes) }));
 vi.mock("@/app/(app)/actions/admin", () => actions);
+// The pieces are sent as they are; a test may answer the finish in their place.
+vi.mock("@/lib/utils/upload-chunked", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/utils/upload-chunked")>();
+  return { ...actual, uploadChunked: vi.fn(actual.uploadChunked) };
+});
 
 const GiB = 1024 * 1024 * 1024;
 
@@ -64,12 +70,20 @@ describe("the import limit on Admin → Users", () => {
 });
 
 describe("the import dialog", () => {
-  function panel(usage: { stored: number; inProgress: number; limit: number }, refuseUrl = false) {
+  const TOO_MANY = { status: 429, body: { ok: false, error: "You have 3 uploads open already; wait until one has finished", code: "UPLOADS_OPEN" } };
+
+  function panel(
+    usage: { stored: number; inProgress: number; limit: number },
+    refuseUrl: boolean | { status: number; body: unknown } = false,
+  ) {
     const calls: string[] = [];
     globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? "GET"} ${url}`);
       if (url === "/api/backups/import" && (init?.method ?? "GET") === "GET") {
         return { ok: true, status: 200, json: async () => usage } as Response;
+      }
+      if (url === "/api/backups/import" && init?.method === "POST" && typeof refuseUrl === "object") {
+        return { ok: false, status: refuseUrl.status, json: async () => refuseUrl.body } as Response;
       }
       if (url === "/api/backups/import" && init?.method === "POST" && refuseUrl) {
         return {
@@ -119,6 +133,36 @@ describe("the import dialog", () => {
       expect(toast.error).toHaveBeenCalledWith(
         "This import would take you past your import limit (100 B of 100 B used). Delete imported backups you no longer need, or ask an admin for a higher limit.",
       ),
+    );
+  });
+
+  it("says a download refused for too many open uploads in the user's words", async () => {
+    panel({ stored: 0, inProgress: 0, limit: 100 }, TOO_MANY);
+    render(<ImportBackupDialog open onOpenChange={vi.fn()} />);
+    await screen.findByText("Your imports: 0 B of 100 B");
+
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Paperview Link/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /Paperview Link/ }));
+    fireEvent.change(await screen.findByLabelText("Paperview Share URL"), { target: { value: "https://pv/shares/abc" } });
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("You already have 3 uploads open. Wait until one has finished."),
+    );
+  });
+
+  it("says an upload whose finish is refused for too many open uploads in the user's words", async () => {
+    panel({ stored: 0, inProgress: 0, limit: 100 });
+    vi.mocked(uploadChunked).mockResolvedValueOnce({ status: 429, body: JSON.stringify(TOO_MANY.body) });
+    const { baseElement } = render(<ImportBackupDialog open onOpenChange={vi.fn()} />);
+    await screen.findByText("Your imports: 0 B of 100 B");
+
+    const input = baseElement.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File([new Uint8Array(4)], "small.tar.gz")] } });
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("You already have 3 uploads open. Wait until one has finished."),
     );
   });
 });
