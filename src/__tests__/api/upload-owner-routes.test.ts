@@ -6,7 +6,8 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 
 // An upload in pieces belongs to the user who sends its first piece. Another
 // user who sends a piece under the same id is answered as for an upload that
-// was never started, and changes nothing of the first one.
+// was never started, and changes nothing of the first one. (A backup import's
+// upload: see backup-import-limit.test.ts.)
 
 let currentUser = "";
 vi.mock("@/lib/auth/guards", () => ({
@@ -36,11 +37,10 @@ afterAll(async () => {
 
 async function chunk(route: string, user: string, offset: number | null, bytes: number[] | Uint8Array, id = ID) {
   currentUser = user;
-  const mod =
-    route === "backup"
-      ? await import("@/app/api/backups/import/chunk/route")
-      : await import("@/app/api/servers/mrpack/chunk/route");
-  const headers: Record<string, string> = { "x-upload-id": id };
+  void route;
+  const mod = await import("@/app/api/servers/mrpack/chunk/route");
+  // Each upload of these tests is 3 bytes in all.
+  const headers: Record<string, string> = { "x-upload-id": id, "x-upload-size": "3" };
   if (offset !== null) headers["x-upload-offset"] = String(offset);
   return mod.POST(
     new NextRequest("http://localhost/chunk", {
@@ -52,7 +52,7 @@ async function chunk(route: string, user: string, offset: number | null, bytes: 
   );
 }
 
-describe.each(["backup", "mrpack"])("a %s upload in pieces", (route) => {
+describe.each(["mrpack"])("a %s upload in pieces", (route) => {
   it("takes no piece from another user, who is answered as for an unknown upload", async () => {
     expect((await chunk(route, ALICE, 0, [1, 2])).status).toBe(200);
 
@@ -61,10 +61,9 @@ describe.each(["backup", "mrpack"])("a %s upload in pieces", (route) => {
 
     expect(answer.status).toBe(404);
     expect(answer.status).toBe(unknown.status);
-    const dir = route === "backup" ? path.join(root, "backup", "imports") : path.join(root, "run", ".mrpack-uploads");
-    const files = await readdir(dir);
-    expect(files).toEqual([`upload-${ALICE}-${ID}.tmp`]);
-    expect([...(await readFile(path.join(dir, files[0])))]).toEqual([1, 2]);
+    const dir = path.join(root, "run", ".mrpack-uploads");
+    expect((await readdir(dir)).sort()).toEqual([`upload-${ALICE}-${ID}.json`, `upload-${ALICE}-${ID}.tmp`]);
+    expect([...(await readFile(path.join(dir, `upload-${ALICE}-${ID}.tmp`)))]).toEqual([1, 2]);
   });
 
   it("refuses a piece without an offset, and answers a repeated piece with the size it has", async () => {
@@ -88,6 +87,8 @@ describe.each(["backup", "mrpack"])("a %s upload in pieces", (route) => {
     const over = new Uint8Array(8 * 1024 * 1024 + 1);
     const answer = await chunk(route, ALICE, 0, over);
     expect(answer.status).toBe(413);
+    // A size to read, and a code of its own: the page cut the piece, the file may well fit.
+    expect(await answer.json()).toEqual({ error: "A piece may be at most 8 MiB", code: "PIECE_TOO_LARGE" });
   });
 
   it("refuses a streamed piece above 8 MiB without a content-length (413)", async () => {

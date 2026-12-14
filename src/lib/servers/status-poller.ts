@@ -42,6 +42,11 @@ export interface StatusSnapshot {
   };
   /** Settings were changed since the server started; its next restart applies them. */
   restartPending?: boolean;
+  /** Its container may still run with env keys the panel no longer allows; its next restart or start makes it anew. */
+  envOutdated?: boolean;
+  /** Its host hardens and its env turns the image's autopause on: it does not start until that key is removed. */
+  autopauseRefused?: boolean;
+  hardeningPending?: boolean;
   /** A restart that is planned for later. */
   scheduledRestart?: {
     /** ISO time of the restart */

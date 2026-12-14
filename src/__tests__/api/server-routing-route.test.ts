@@ -97,6 +97,27 @@ describe("PUT /api/servers/[id]/routing", () => {
     expect(mockSetServerRouting).toHaveBeenCalledWith(serverId, { mode: "routed", name: "x" }, expect.any(String));
   });
 
+  it("answers the quota with its limit and a held name with until when (409, #94)", async () => {
+    const { serverId, owner } = await seed();
+    const { RouteQuotaError, RouteNameHeldError } = await import("@/lib/api/errors");
+    mockSetServerRouting.mockRejectedValueOnce(new RouteQuotaError(20));
+    const quota = await put(serverId, owner, { mode: "routed", name: "x" });
+    expect(quota.status).toBe(409);
+    expect(await quota.json()).toMatchObject({ code: "ROUTE_QUOTA", limit: 20 });
+    // A rename at the quota says so, with how many held names count (#94 B-M1).
+    mockSetServerRouting.mockRejectedValueOnce(new RouteQuotaError(20, 3, true));
+    expect(await (await put(serverId, owner, { mode: "routed", name: "x" })).json()).toMatchObject({
+      code: "ROUTE_QUOTA",
+      limit: 20,
+      held: 3,
+      rename: true,
+    });
+    mockSetServerRouting.mockRejectedValueOnce(new RouteNameHeldError(new Date("2026-12-15T12:00:00Z")));
+    const held = await put(serverId, owner, { mode: "routed", name: "x" });
+    expect(held.status).toBe(409);
+    expect(await held.json()).toMatchObject({ code: "ROUTE_NAME_HELD", until: "2026-12-15T12:00:00.000Z" });
+  });
+
   it("answers 404 for a server that is not there", async () => {
     const { owner } = await seed();
     expect((await put(new mongoose.Types.ObjectId().toString(), owner, {})).status).toBe(404);

@@ -31,6 +31,7 @@ describe("the orders a panel may give a node", () => {
     for (const type of [
       "containers.deploy",
       "containers.inspect",
+      "containers.givenEnv",
       "containers.start",
       "containers.stop",
       "containers.remove",
@@ -115,6 +116,16 @@ describe("a runner's answers", () => {
         labels: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`aethera.l${i}`, "x"])),
       }),
     ).toThrow();
+  });
+
+  it("take a container's env as a list of variables, or none for a container that is not there", () => {
+    expect(parse("containers.givenEnv", null)).toBeNull();
+    expect(parse("containers.givenEnv", ["EULA=TRUE", "LD_PRELOAD=/data/x.so"])).toEqual(["EULA=TRUE", "LD_PRELOAD=/data/x.so"]);
+    expect(parse("containers.givenEnv", [])).toEqual([]);
+    expect(() => parse("containers.givenEnv", "EULA=TRUE")).toThrow();
+    expect(() => parse("containers.givenEnv", [1])).toThrow();
+    expect(() => parse("containers.givenEnv", ["A=" + "x".repeat(34 * 1024)])).toThrow();
+    expect(() => parse("containers.givenEnv", Array.from({ length: 1025 }, (_, i) => `A${i}=1`))).toThrow();
   });
 
   it("take nothing for an order that answers nothing", () => {
@@ -290,6 +301,9 @@ describe("the routing orders", () => {
     expect(() => parseRoutingState({ ...state, routes: [{ name: "a", live: true, backend: "x:1" }] })).toThrow();
     expect(() => parseRoutingState({ ...state, routes: [{ name: "A b", live: true }] })).toThrow();
     expect(() => parseRoutingState({ ...state, routes: [{ name: "a", live: true, reason: "other" }] })).toThrow();
+    // A name the wish held twice (#92).
+    const twice = [{ name: "a", live: false, reason: "name-twice" }];
+    expect(parseRoutingState({ ...state, routes: twice }).routes).toEqual(twice);
     expect(() => parseRoutingState({ ...state, current: "yes" })).toThrow();
   });
 });

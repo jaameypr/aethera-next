@@ -4,23 +4,37 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { ServerMoveModel } from "@/lib/db/models/server-move";
-import { HttpError, badRequest, notFound } from "@/lib/api/errors";
+import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
+import { RouteHoldModel } from "@/lib/db/models/route-hold";
+import { HttpError, RouteNameHeldError, RouteQuotaError, badRequest, notFound } from "@/lib/api/errors";
 import { LOCAL_HOST_ID, onHost } from "@/lib/hosts";
-import { CONTAINER_PREFIX_MC } from "@/host/container-spec";
-import { isRoutableServer, normaliseRouteName, ROUTER_PORT, ROUTES_MAX } from "@/host/rules/routing";
+import { normaliseRouteName, ROUTER_PORT, ROUTES_MAX } from "@/host/rules/routing";
 import { assertPortsFree } from "@/lib/services/port-check.service";
+import {
+  isPortKeyTaken,
+  keyedAs,
+  keysOn,
+  ownPorts,
+  portTakenRefusal,
+  serverChanged,
+} from "@/lib/services/port-reservations";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
 import { assertStillOn, withServerNamesLock } from "@/lib/services/server-folders.service";
 import { logAction } from "@/lib/services/project.service";
 import { hostRouting, playersDomainOf, syncRoutes } from "./routes-sync";
 import { serverAddress } from "./address";
+import { isRoutableContainer } from "./routable";
+import { getRouteLimits } from "./route-limits";
 
 /**
  * Servers reached by hostname (hostname routing): which names a host has
  * taken, how many routes it takes, and the switch of a server between its own
  * port and a name. Every change of a host's names runs under the host's
  * server-names lock, and ends with the host being sent its routes.
+ *
+ * Per project (issue #94, route-limits): a project has at most the quota of
+ * names on a host, and a name it gives up stays held for it for the hold
+ * time (RouteHold): another project cannot take it meanwhile.
  */
 
 export const ROUTE_NAME_TAKEN = "ROUTE_NAME_TAKEN";
@@ -29,6 +43,10 @@ export const ROUTING_OFF = "ROUTING_OFF";
 export const ROUTE_NAME_INVALID = "ROUTE_NAME_INVALID";
 export const ROUTE_CONTAINER_NAME = "ROUTE_CONTAINER_NAME";
 export const SERVER_RUNNING = "SERVER_RUNNING";
+export const ROUTE_NAME_HELD = "ROUTE_NAME_HELD";
+export const ROUTE_QUOTA = "ROUTE_QUOTA";
+
+const HOUR_MS = 3600_000;
 
 /** `<host>:<name>`: what the database keeps one of per route name and host. */
 export function routeKeyOf(host: string | null | undefined, name: string): string {
@@ -60,9 +78,23 @@ function mayBringBack(key: string, name?: string) {
  * Whether no other server of the host has the name, and none on its way to the
  * host takes it. It sees every server the host's wish takes (routes-sync
  * wishFor: on the host, by its name), whatever its routeKey says, and the
- * names moves under way keep for their servers (mayBringBack).
+ * names moves under way keep for their servers (mayBringBack). Nor is it held
+ * for another project than `projectKey` (routeNameHold); with no project
+ * given, any hold counts.
  */
 export async function isRouteNameFree(
+  host: string | null | undefined,
+  name: string,
+  exceptServerId?: string,
+  projectKey?: string,
+): Promise<boolean> {
+  if (!(await isRouteNameUnused(host, name, exceptServerId))) return false;
+  const hold = await routeNameHold(host, name);
+  return !hold || (projectKey !== undefined && hold.projectKey === projectKey);
+}
+
+/** isRouteNameFree without the holds: no server has the name, nor a move keeps it. */
+async function isRouteNameUnused(
   host: string | null | undefined,
   name: string,
   exceptServerId?: string,
@@ -144,15 +176,144 @@ export async function routerPortHeld(host: string | null | undefined): Promise<b
   return !!back;
 }
 
-/** Refuses (409, ROUTE_NAME_TAKEN) a name another server of the host has. */
+/**
+ * Refuses (409, ROUTE_NAME_TAKEN) a name another server of the host has, and
+ * (409, ROUTE_NAME_HELD, until when) one held for another project than
+ * `projectKey` (any, with none given).
+ */
 export async function assertRouteNameFree(
   host: string | null | undefined,
   name: string,
   exceptServerId?: string,
+  projectKey?: string,
 ): Promise<void> {
-  if (!(await isRouteNameFree(host, name, exceptServerId))) {
+  if (!(await isRouteNameUnused(host, name, exceptServerId))) {
     throw new HttpError(409, "Another server of this host has that name", ROUTE_NAME_TAKEN);
   }
+  const hold = await routeNameHold(host, name);
+  if (hold && (projectKey === undefined || hold.projectKey !== projectKey)) throw new RouteNameHeldError(hold.until);
+}
+
+// ---------------------------------------------------------------------------
+// Names held for the project that gave them up, and the quota per project
+// ---------------------------------------------------------------------------
+
+/** The hold of a name on a host while it lasts, or null (an expired one counts for nothing). */
+export async function routeNameHold(
+  host: string | null | undefined,
+  name: string,
+): Promise<{ projectKey: string; until: Date } | null> {
+  await connectDB();
+  return RouteHoldModel.findOne({ host: hostKey(host), name, until: { $gt: new Date() } })
+    .select("projectKey until")
+    .lean<{ projectKey: string; until: Date }>();
+}
+
+/**
+ * Holds a name the project gives up on a host for it, for the hold time set
+ * (route-limits; nothing with 0), from now. Written before the name is given
+ * up, so at no moment is it free for another project. Another project's hold
+ * that still lasts is never taken over.
+ */
+export async function holdRouteName(host: string | null | undefined, name: string, projectKey: string): Promise<void> {
+  const { holdHours } = await getRouteLimits();
+  if (holdHours === 0) return;
+  const now = new Date();
+  try {
+    await RouteHoldModel.updateOne(
+      { host: hostKey(host), name, $or: [{ projectKey }, { until: { $lte: now } }] },
+      { $set: { projectKey, until: new Date(now.getTime() + holdHours * HOUR_MS) } },
+      { upsert: true },
+    );
+  } catch (err) {
+    // Held for another project still: that hold stays.
+    if ((err as { code?: number }).code !== 11000) throw err;
+  }
+}
+
+/**
+ * The names a project has on a host, as the quota counts them: its servers
+ * reached by name there, its servers on their way there with a name (by their
+ * mark), names its moves under way keep there (mayBringBack, and a move's
+ * name on its target), and names held for it there (`held`, also in `names`).
+ */
+async function projectRouteUse(
+  host: string | null | undefined,
+  projectKey: string,
+): Promise<{ names: Set<string>; held: Set<string> }> {
+  await connectDB();
+  const key = hostKey(host);
+  const [servers, moves, holds] = await Promise.all([
+    ServerModel.find({
+      projectKey,
+      $or: [
+        { ...onHost(key), "route.name": { $type: "string" } },
+        { "move.to": key, "move.routeName": { $type: "string" } },
+        { "move.to": key, "move.routeName": null, "move.port": null, "route.name": { $type: "string" } },
+      ],
+    })
+      .select("host route move")
+      .lean<Pick<IServer, "host" | "route" | "move">[]>(),
+    ServerMoveModel.find({
+      projectKey,
+      $or: [
+        { from: key, state: "moving", "previousRoute.name": { $type: "string" } },
+        { to: key, state: { $in: ["moving", "reverting"] } },
+      ],
+    })
+      .select("from to state route previousRoute targetRoute")
+      .lean<Pick<IServerMove, "from" | "to" | "state" | "route" | "previousRoute" | "targetRoute">[]>(),
+    RouteHoldModel.find({ projectKey, host: key, until: { $gt: new Date() } })
+      .select("name")
+      .lean<{ name: string }[]>(),
+  ]);
+  const names = new Set<string>();
+  for (const server of servers) {
+    if (hostKey(server.host) === key && server.route?.name) names.add(server.route.name);
+    if (server.move?.to === key) {
+      const there = server.move.routeName ?? (server.move.port == null ? server.route?.name : undefined);
+      if (there) names.add(there);
+    }
+  }
+  for (const move of moves) {
+    if (move.from === key && move.state === "moving" && move.previousRoute?.name) names.add(move.previousRoute.name);
+    if (move.to === key && move.state === "moving" && move.route?.name) names.add(move.route.name);
+    if (move.to === key && move.state === "reverting" && move.targetRoute?.name) names.add(move.targetRoute.name);
+  }
+  const held = new Set(holds.map((hold) => hold.name));
+  for (const name of held) names.add(name);
+  return { names, held };
+}
+
+/** The names a project has on a host, as the quota counts them (projectRouteUse). */
+export async function projectRouteNames(host: string | null | undefined, projectKey: string): Promise<Set<string>> {
+  return (await projectRouteUse(host, projectKey)).names;
+}
+
+/**
+ * Refuses (409 ROUTE_QUOTA, with the limit) a new name of the project on the
+ * host when it has as many as one project may (projectRouteUse). A name it
+ * has there already, or one held for it, is no new name: a project may always
+ * take its own held names back. `freeing`: the name a rename gives up; with
+ * no hold kept (a hold time of 0) it no longer counts, unless a hold of
+ * before still holds it (#94 S-M2). Checked under the host's server-names
+ * lock, as every change of its names, so two changes at once cannot both
+ * take the last place.
+ */
+export async function assertRouteQuota(
+  host: string | null | undefined,
+  projectKey: string,
+  name: string,
+  options: { freeing?: string | null } = {},
+): Promise<void> {
+  const [{ quota, holdHours }, { names, held }] = await Promise.all([
+    getRouteLimits(),
+    projectRouteUse(host, projectKey),
+  ]);
+  if (names.has(name)) return;
+  const freeing = options.freeing ?? null;
+  if (freeing && holdHours === 0 && !held.has(freeing)) names.delete(freeing);
+  if (names.size >= quota) throw new RouteQuotaError(quota, held.size, freeing !== null && holdHours > 0);
 }
 
 /** Refuses (409, ROUTES_FULL) one more routed server on a host that holds ROUTES_MAX (routesHeld). */
@@ -180,8 +341,7 @@ export function parseRouteName(value: unknown): string {
  * container's name is longer than a DNS label or ends in a dash.
  */
 export function assertRoutableContainer(server: { projectKey: string; identifier: string }): void {
-  const container = `${CONTAINER_PREFIX_MC}${server.projectKey}-${server.identifier}`;
-  if (container.length > 63 || container.endsWith("-") || !isRoutableServer(server)) {
+  if (!isRoutableContainer(server)) {
     throw new HttpError(
       409,
       "This server's project key and identifier are too long to be reached by name.",
@@ -299,7 +459,10 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       if (server.route?.name) {
         // A rename: the container keeps what it was built from.
         if (server.route.name === name) return null;
-        await assertRouteNameFree(host, name, serverId);
+        await assertRouteNameFree(host, name, serverId, server.projectKey);
+        await assertRouteQuota(host, server.projectKey, name, { freeing: server.route.name });
+        // The old name stays the project's for the hold time.
+        await holdRouteName(host, server.route.name, server.projectKey);
         const done = await updateOne(serverId, { move: null, "route.name": server.route.name, ...onHost(host) }, {
           $set: { "route.name": name, routeKey: routeKeyOf(host, name) },
         });
@@ -308,13 +471,16 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       }
       if (!["stopped", "error"].includes(server.status) || server.restoringSince) throw busy();
       assertRoutableContainer(server);
-      await assertRouteNameFree(host, name, serverId);
+      await assertRouteNameFree(host, name, serverId, server.projectKey);
       await assertRouteRoom(host);
-      const done = await updateOne(serverId, { ...SWITCHABLE, ...onHost(host) }, {
-        $set: { route: { name }, routeKey: routeKeyOf(host, name), port: ROUTER_PORT },
+      await assertRouteQuota(host, server.projectKey, name);
+      // Its game port is no longer its own: only its other ports stay reserved.
+      const reserved = keysOn(host, ownPorts({ ...server, port: ROUTER_PORT, route: { name } }));
+      const done = await updateOne(serverId, { ...SWITCHABLE, ...keyedAs(server), ...onHost(host) }, {
+        $set: { route: { name }, routeKey: routeKeyOf(host, name), port: ROUTER_PORT, portKeys: reserved },
         $inc: { configRevision: 1 },
       });
-      if (!done) throw busy();
+      if (!done) throw await notSwitched(serverId);
       return { change: "routed", from: String(server.port), to: name };
     });
   } else {
@@ -330,12 +496,17 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       if (!["stopped", "error"].includes(server.status) || server.restoringSince) throw busy();
       if (port === server.rconPort) throw badRequest("The game port and the RCON port must differ");
       await assertPortsFree({ ports: [port], host, exceptServerId: serverId, ignoreContainerId: server.containerId ?? undefined });
-      const done = await updateOne(serverId, { ...SWITCHABLE, ...onHost(host) }, {
-        $set: { port },
+      // Its name stays the project's for the hold time.
+      await holdRouteName(host, server.route.name, server.projectKey);
+      // The game port is reserved in the same write that gives it: another
+      // process that gave it to another server meanwhile has it.
+      const reserved = keysOn(host, ownPorts({ ...server, port, route: null }));
+      const done = await updateOne(serverId, { ...SWITCHABLE, ...keyedAs(server), ...onHost(host) }, {
+        $set: { port, portKeys: reserved },
         $unset: { route: 1, routeKey: 1 },
         $inc: { configRevision: 1 },
       });
-      if (!done) throw busy();
+      if (!done) throw await notSwitched(serverId);
       return { change: "port", from: server.route.name, to: String(port) };
     });
   }
@@ -352,6 +523,12 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
   return resultOf(serverId);
 }
 
+/** Why a switch found no record as it was read: not stopped (or moving), or changed meanwhile. */
+async function notSwitched(serverId: string): Promise<HttpError> {
+  const now = await ServerModel.findOne({ _id: serverId, ...SWITCHABLE }).select("_id").lean();
+  return now ? serverChanged() : busy();
+}
+
 async function updateOne(
   serverId: string,
   guard: Record<string, unknown>,
@@ -361,6 +538,8 @@ async function updateOne(
     const result = await ServerModel.updateOne({ _id: serverId, ...guard }, update);
     return result.matchedCount > 0;
   } catch (err) {
+    // Another server holds the port (given to it by another panel process).
+    if (isPortKeyTaken(err)) throw portTakenRefusal(err);
     if ((err as { code?: number }).code === 11000) {
       throw new HttpError(409, "Another server of this host has that name", ROUTE_NAME_TAKEN);
     }

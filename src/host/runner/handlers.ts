@@ -18,6 +18,7 @@ import type {
 import { keepAnnouncement } from "./address";
 import type { StateStore } from "./state";
 import { RUNNER_VERSION } from "./version";
+import { serverHardening } from "../rules/hardening";
 
 /**
  * What the runner does for each order of the fixed list: it calls the same
@@ -305,6 +306,10 @@ export function createHandlers(ctx: {
       args(a, []);
       return { uptimeSeconds: await host.system.uptimeSeconds() };
     },
+    "node.hardening": async (a) => {
+      args(a, []);
+      return { on: serverHardening() };
+    },
     "node.autonomy": async (a) => {
       const o = args(a, ["list"]);
       if (!ctx.autonomy) refuse("This runner does not act alone");
@@ -352,6 +357,7 @@ export function createHandlers(ctx: {
       const found = await c.inspect(args(a, ["containerId"]).containerId as string);
       return found && { ...found, labels: ownLabels(found.labels) };
     },
+    "containers.givenEnv": async (a) => c.givenEnv(args(a, ["containerId"]).containerId as string),
     "containers.start": async (a) => {
       await c.start(args(a, ["containerId"]).containerId as string);
     },

@@ -1,19 +1,21 @@
 import path from "node:path";
-import { mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import yauzl from "yauzl";
 import { HostError } from "../errors";
-import { assertPlainName } from "../paths";
-import { uploadMaxBytes } from "../limits";
+import { assertPlainName, IMPORT_FOLDER, PACK_UPLOAD_FOLDER } from "../paths";
 import type { PanelStore } from "../types";
 import type { LocalHostDeps } from "./deps";
 import { nodeStreamToWeb } from "./files";
-import { appendAt, assertUploadOwner, sweepOld } from "./staging";
+import { assertUploadOwner, sweepOld } from "./staging";
+import { claimRoom } from "./disk-room";
+import { claimsFolder, roomClaims } from "./room-claims";
 import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
 
 /**
  * The panel's own store on this machine: user uploads in the upload
  * directory, modpack files on their way into a server in a folder of the data
- * directory.
+ * directory, backup archives on their way into an import in the import
+ * folder of the backup directory.
  *
  * Nothing here takes a path. An upload is named by one plain file name, a
  * modpack file by the id of its upload; both are checked before a path is
@@ -21,11 +23,12 @@ import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
  */
 
 const UPLOAD_ID = /^[a-f0-9-]{36}$/;
-const PACK_FOLDER = ".mrpack-uploads";
 const PACK_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|pack-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.mrpack)$/i;
+/** A kept file of a user's: "pack-<owner>-<id>.mrpack". */
+const KEPT_FILE = /^pack-[a-z0-9]{1,64}-[a-f0-9-]{36}\.mrpack$/;
 
 export interface PanelStoreDeps {
-  storage: Pick<LocalHostDeps["storage"], "getUploadDir" | "getDataDir">;
+  storage: Pick<LocalHostDeps["storage"], "getUploadDir" | "getDataDir" | "getBackupDir">;
 }
 
 function isMissing(err: unknown): boolean {
@@ -99,7 +102,7 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
   }
 
   function packDir(): string {
-    return path.join(path.resolve(deps.storage.getDataDir()), PACK_FOLDER);
+    return path.join(path.resolve(deps.storage.getDataDir()), PACK_UPLOAD_FOLDER);
   }
 
   function packId(uploadId: string): string {
@@ -109,7 +112,7 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
     return uploadId;
   }
 
-  /** A file that is still arriving. */
+  /** A file that is still arriving (packUploads writes it). */
   // The user an upload belongs to is part of each name: another user who
   // sends a piece under the same id adds to a file of their own.
   function stagedFile(uploadId: string, owner: string): string {
@@ -120,6 +123,10 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
   function keptFile(uploadId: string, owner: string): string {
     return path.join(packDir(), `pack-${assertUploadOwner(owner)}-${packId(uploadId)}.mrpack`);
   }
+
+  // The uploads count what a restore, a converted world or a download
+  // promised on their disk (room-claims), in this process or the worker's.
+  claimRoom(roomClaims(() => claimsFolder(deps.storage.getDataDir())));
 
   return {
     uploads: {
@@ -150,13 +157,13 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
 
     pieceUploads: createPieceUploads(() => path.join(path.resolve(deps.storage.getDataDir()), PIECE_UPLOAD_FOLDER)),
 
-    packs: {
-      async stageChunk(uploadId, offset, data, owner) {
-        const file = stagedFile(uploadId, owner);
-        await mkdir(packDir(), { recursive: true });
-        return appendAt(file, offset, data, uploadMaxBytes());
-      },
+    // Next to the archives they become: the import renames one into place.
+    importUploads: createPieceUploads(() => path.join(path.resolve(deps.storage.getBackupDir()), IMPORT_FOLDER)),
 
+    // Under the names `packs` reads: upload-<owner>-<id>.tmp.
+    packUploads: createPieceUploads(packDir),
+
+    packs: {
       async sweepStaged(maxAgeMs) {
         // Files that never finished arriving, and files no server took.
         return sweepOld(packDir(), (name) => PACK_FILE.test(name), maxAgeMs);
@@ -170,6 +177,24 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
 
       async keep(uploadId, owner) {
         await rename(stagedFile(uploadId, owner), keptFile(uploadId, owner));
+      },
+
+      async kept(owner) {
+        const prefix = `pack-${assertUploadOwner(owner)}-`;
+        let names: string[];
+        try {
+          names = await readdir(packDir());
+        } catch (err) {
+          if (isMissing(err)) return [];
+          throw err;
+        }
+        const kept: Array<{ id: string; at: number }> = [];
+        for (const name of names) {
+          if (!name.startsWith(prefix) || !KEPT_FILE.test(name)) continue;
+          const seen = await stat(path.join(packDir(), name)).catch(() => null);
+          if (seen) kept.push({ id: name.slice(prefix.length, -".mrpack".length), at: seen.mtimeMs });
+        }
+        return kept.sort((a, b) => a.at - b.at).map((pack) => pack.id);
       },
 
       async open(uploadId, owner) {

@@ -42,6 +42,7 @@ import { ThemeSwitcher } from "@/components/ui/theme-switcher";
 import { useLocale } from "@/context/locale-context";
 import { useIsApplePlatform, useStoredFlag } from "@/lib/hooks/use-client-store";
 import type { CurrentUserResponse } from "@/lib/api/types";
+import type { AdminAccess } from "@/lib/permissions";
 
 export interface ModuleSidebarItem {
   moduleId: string;
@@ -56,11 +57,8 @@ interface AppShellProps {
   currentUser: CurrentUserResponse;
   projects?: Array<{ _id: string; key: string; name: string }>;
   moduleItems?: ModuleSidebarItem[];
-  isAdmin?: boolean;
-  /** System-admin (`admin.system`) — gates the cross-project audit log tab. */
-  canViewAuditLog?: boolean;
-  /** `nodes.manage` — the node list. */
-  canManageNodes?: boolean;
+  /** The admin pages this user may open: the sidebar links to these only. */
+  admin?: AdminAccess;
 }
 
 interface NavItem {
@@ -79,6 +77,15 @@ interface NavGroup {
 const COLLAPSE_KEY = "aethera.sidebar.collapsed";
 const NO_PROJECTS: NonNullable<AppShellProps["projects"]> = [];
 const NO_MODULES: ModuleSidebarItem[] = [];
+const NO_ADMIN: AdminAccess = {
+  area: false,
+  system: false,
+  users: false,
+  roles: false,
+  modules: false,
+  nodes: false,
+  auditLog: false,
+};
 
 export function AppShell(props: AppShellProps) {
   return (
@@ -93,9 +100,7 @@ function Shell({
   currentUser,
   projects = NO_PROJECTS,
   moduleItems = NO_MODULES,
-  isAdmin,
-  canViewAuditLog,
-  canManageNodes,
+  admin = NO_ADMIN,
 }: AppShellProps) {
   const pathname = usePathname();
   const { t } = useLocale();
@@ -129,8 +134,17 @@ function Shell({
     mainRef.current?.scrollTo({ top: 0 });
   }, [pathname]);
 
-  const navGroups: NavGroup[] = useMemo(
-    () => [
+  const navGroups: NavGroup[] = useMemo(() => {
+    // Each admin link only for whoever its page lets in: a link must not end on /unauthorized.
+    const adminItems: NavItem[] = [
+      ...(admin.system ? [{ label: t("nav.system"), href: "/admin", icon: Activity, exact: true }] : []),
+      ...(admin.users ? [{ label: t("nav.users"), href: "/admin/users", icon: Users }] : []),
+      ...(admin.roles ? [{ label: t("nav.roles"), href: "/admin/roles", icon: ShieldCheck }] : []),
+      ...(admin.modules ? [{ label: t("nav.modules"), href: "/admin/modules", icon: Puzzle }] : []),
+      ...(admin.nodes ? [{ label: t("nav.nodes"), href: "/admin/nodes", icon: ServerCog }] : []),
+      ...(admin.auditLog ? [{ label: t("nav.auditLog"), href: "/admin/audit-log", icon: ScrollText }] : []),
+    ];
+    return [
       {
         title: t("nav.workspace"),
         items: [
@@ -146,28 +160,9 @@ function Shell({
           { label: t("nav.files"), href: "/verzeichnis/dateien", icon: Files },
         ],
       },
-      ...(isAdmin
-        ? [
-            {
-              title: t("nav.admin"),
-              items: [
-                { label: t("nav.system"), href: "/admin", icon: Activity, exact: true },
-                { label: t("nav.users"), href: "/admin/users", icon: Users },
-                { label: t("nav.roles"), href: "/admin/roles", icon: ShieldCheck },
-                { label: t("nav.modules"), href: "/admin/modules", icon: Puzzle },
-                ...(canManageNodes
-                  ? [{ label: t("nav.nodes"), href: "/admin/nodes", icon: ServerCog }]
-                  : []),
-                ...(canViewAuditLog
-                  ? [{ label: t("nav.auditLog"), href: "/admin/audit-log", icon: ScrollText }]
-                  : []),
-              ],
-            },
-          ]
-        : []),
-    ],
-    [t, isAdmin, canViewAuditLog, canManageNodes],
-  );
+      ...(adminItems.length > 0 ? [{ title: t("nav.admin"), items: adminItems }] : []),
+    ];
+  }, [t, admin]);
 
   const projectLinks = useMemo(
     () => projects.map((p) => ({ ...p, href: `/projects/${p.key}` })),
@@ -394,7 +389,7 @@ function Shell({
               <Menu />
             </Button>
 
-            <Breadcrumbs projects={projects} />
+            <Breadcrumbs projects={projects} adminHome={admin.system} />
 
             <div className="ml-auto flex shrink-0 items-center gap-1">
               <button
@@ -562,8 +557,11 @@ function NavLink({
 /** "Where am I" — derived from the URL, with names supplied by pages. */
 function Breadcrumbs({
   projects,
+  adminHome,
 }: {
   projects: Array<{ key: string; name: string }>;
+  /** Whether "Admin" may link to Admin → System: not everyone in the admin area may open it. */
+  adminHome: boolean;
 }) {
   const pathname = usePathname();
   const { t } = useLocale();
@@ -596,7 +594,7 @@ function Breadcrumbs({
       };
       if (a) out.push({ label: sub[a] ?? a });
     } else if (root === "admin") {
-      out.push({ label: t("nav.admin"), href: "/admin" });
+      out.push({ label: t("nav.admin"), href: adminHome ? "/admin" : undefined });
       const sub: Record<string, string> = {
         users: t("nav.users"),
         roles: t("nav.roles"),
@@ -614,7 +612,7 @@ function Breadcrumbs({
     // The last crumb is the current page: never a link.
     if (out.length) delete out[out.length - 1].href;
     return out;
-  }, [pathname, projects, labels, t]);
+  }, [pathname, projects, labels, t, adminHome]);
 
   if (crumbs.length === 0) return <div className="flex-1" />;
 

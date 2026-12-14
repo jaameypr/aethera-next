@@ -23,6 +23,17 @@ import { saysPortInUse } from "../rules/ports";
 /** What the name of a probe's container starts with. */
 export const PROBE_NAME_PREFIX = "aethera-port-probe-";
 
+/** The label every probe's container carries (its value: the port it probes). */
+export const PROBE_LABEL = "aethera.port-probe";
+
+/**
+ * The names of the probes this process made whose check has not ended: a
+ * sweep for left-over probes leaves them alone. On globalThis, so copies of
+ * this module in several bundles of one process share it.
+ */
+const probing = ((globalThis as typeof globalThis & { __aetheraProbing?: Set<string> }).__aetheraProbing ??=
+  new Set<string>());
+
 /** Ends at once, in any image that has this program's runtime. */
 const DEFAULT_COMMAND: readonly string[] = ["node", "-e", "0"];
 
@@ -101,6 +112,7 @@ export async function publishProbe(
     await within(container.remove({ force: true }), DOCKER_CALL_MS, "Docker").catch(() => {});
   };
 
+  probing.add(name);
   const work = (async (): Promise<ProbeAnswer> => {
     try {
       container = await docker.createContainer({
@@ -111,7 +123,7 @@ export async function publishProbe(
         Cmd: [],
         // Nothing of this program's settings.
         Env: [],
-        Labels: { "aethera.port-probe": String(port) },
+        Labels: { [PROBE_LABEL]: String(port) },
         ExposedPorts: { [key]: {} },
         HostConfig: {
           // The same as a server's container: the host's port of this number.
@@ -150,6 +162,12 @@ export async function publishProbe(
     }
     return answer;
   })();
+  // Its container is this check's until the work has ended, also past the
+  // time limit: only then may a sweep take it for left over.
+  void work.then(
+    () => probing.delete(name),
+    () => probing.delete(name),
+  );
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const tooLate = new Promise<"late">((resolve) => {
@@ -167,6 +185,38 @@ export async function publishProbe(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Removes the probes' containers a check left on this host, and returns how
+ * many. A probe is removed by Docker once it ends; one is left when the
+ * program stopped between making its container and starting it (a crash, a
+ * restart), and the name stays taken by it. Only a container with the
+ * probe's label and a name of `namePrefix` is removed, never one of a check
+ * of this process that has not ended. Run when the panel and a runner start.
+ */
+export async function removeLeftoverProbes(
+  docker: DockerClient,
+  namePrefix: string = PROBE_NAME_PREFIX,
+): Promise<number> {
+  type Listed = { Id: string; Names?: string[]; Labels?: Record<string, string> };
+  const listing: Promise<Listed[]> = docker.listContainers({ all: true, filters: { label: [PROBE_LABEL] } });
+  const listed = await within(listing, DOCKER_CALL_MS, "Docker");
+  let removed = 0;
+  for (const found of listed) {
+    const name = (found.Names ?? []).map((n) => n.replace(/^\//, "")).find((n) => n.startsWith(namePrefix));
+    // Docker filtered by the label already; asked again, in case it did not.
+    if (!name || probing.has(name) || !Object.hasOwn(found.Labels ?? {}, PROBE_LABEL)) continue;
+    try {
+      await within(docker.getContainer(found.Id).remove({ force: true }), DOCKER_CALL_MS, "Docker");
+      removed++;
+    } catch (err) {
+      // Gone meanwhile (Docker removed it, as it does once one ends).
+      if (isContainerNotFound(err)) continue;
+      console.warn(`[ports] The left-over port probe ${name} could not be removed: ${errorText(err)}`);
+    }
+  }
+  return removed;
 }
 
 /** What tells a program which container it runs in. */

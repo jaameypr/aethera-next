@@ -15,6 +15,14 @@ export type ConnectionMode = "name" | "port";
 /** What the user chose, or null for the default: by name wherever the host can route it. */
 export type ConnectionChoiceState = ConnectionMode | null;
 
+/**
+ * A port the create page names as taken: its number, with "/UDP" for one
+ * over UDP (the same number over TCP is another port).
+ */
+export function portLabel(port: number, protocol: "tcp" | "udp"): string {
+  return protocol === "udp" ? `${port}/UDP` : String(port);
+}
+
 /** Whether a server made here may be reached by name: not a blueprint's, on a host that routes. */
 export function canRouteByName(host: HostChoice | undefined, blueprint: boolean): boolean {
   return !blueprint && host?.routing === "on" && !!host.playersDomain;
@@ -40,12 +48,15 @@ export type NameStatus = "idle" | "checking" | "free" | "taken" | "invalid";
 /**
  * The name in a routed server's address, checked on the host 500 ms after the
  * last key (as the port is), with the address players will use. `current` is
- * the name the server has now: it is not "taken" by itself.
+ * the name the server has now: it is not "taken" by itself. With `serverId`
+ * (a server's settings) the panel checks the server's own host, for whoever
+ * may change its settings; without it, `hostId` (the wizard, the move dialog).
  */
 export function RouteNameField({
   id,
   projectKey,
   hostId,
+  serverId,
   name,
   onNameChange,
   address,
@@ -56,6 +67,8 @@ export function RouteNameField({
   id: string;
   projectKey: string;
   hostId: string | undefined;
+  /** The server whose name this is (its settings): the check is asked for it, not for a host. */
+  serverId?: string;
   name: string;
   onNameChange: (name: string) => void;
   address: string | null;
@@ -67,37 +80,39 @@ export function RouteNameField({
   const { t } = useLocale();
   const [status, setStatus] = useState<NameStatus>("idle");
 
-  // A ref, not state: the wizard reads it when Next is pressed, and a render of the wizard from here is not needed.
   useEffect(() => {
-    if (statusRef) statusRef.current = status;
-  }, [status, statusRef]);
-
-  useEffect(() => {
+    // `statusRef` is a ref, not state: the wizard reads it when Next is pressed, and a render of the wizard from
+    // here is not needed. It is written together with the state, not after the render: in between, Next went on
+    // past a name the page already showed as taken.
+    const show = (next: NameStatus) => {
+      if (statusRef) statusRef.current = next;
+      setStatus(next);
+    };
     if (!hostId) {
-      setStatus("idle");
+      show("idle");
       return;
     }
     const label = normaliseRouteName(name);
     if (label === null) {
-      setStatus("invalid");
+      show("invalid");
       return;
     }
     if (label === current) {
-      setStatus("idle");
+      show("idle");
       return;
     }
     let live = true;
-    setStatus("checking");
+    show("checking");
     const timer = setTimeout(() => {
-      checkRouteNameAction({ projectKey, name, host: hostId })
-        .then((free) => live && setStatus(free ? "free" : "taken"))
-        .catch(() => live && setStatus("idle"));
+      checkRouteNameAction(serverId ? { projectKey, name, serverId } : { projectKey, name, host: hostId })
+        .then((free) => live && show(free ? "free" : "taken"))
+        .catch(() => live && show("idle"));
     }, 500);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [hostId, name, projectKey, current]);
+  }, [hostId, serverId, name, projectKey, current, statusRef]);
 
   return (
     <div className="space-y-1.5">

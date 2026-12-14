@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
 import { BACKUP_NOT_COMPLETED } from "@/lib/utils/backup-status";
 
@@ -67,7 +68,8 @@ export async function followJob(
     if (!res || !res.ok) {
       failures++;
       if (retry ? failures >= retry.giveUpAfter : failures > jobPolling.failuresAllowed) {
-        throw new Error("The restore's progress could not be followed");
+        // With the status of the last answer, where one came: a page may say a proxy's 5xx in its words.
+        throw Object.assign(new Error("The restore's progress could not be followed"), res ? { status: res.status } : {});
       }
       continue;
     }
@@ -111,6 +113,8 @@ export interface RestoreToastText {
   archiveChanged?: string;
   /** Said when the restore of a backup that was not completed is refused (the panel says it in English). */
   notCompleted?: string;
+  /** Said when the server's disk has not room for what the backup unpacks to (the job says it in English). */
+  noRoom?: string;
   /** Said after the reason when the restore failed. */
   failedHint?: string;
 }
@@ -124,16 +128,25 @@ function failedText(text: RestoreToastText, reason: string, jobFailed = false): 
   return `${text.failed}: ${(reason || text.unknown).replace(/\.+$/, "")}. ${text.failedHint}`;
 }
 
+/** A button on a toast: what it says, and what it does. */
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 /**
  * Follows a restore job with the toast `id`: how far it is, then that it is
  * restored, or why not. Says whether it is restored. With `retry`, failed asks
- * are waited out as it says.
+ * are waited out as it says. With `again`, a restore job that ended in an
+ * error offers it on its toast, which then stays until the user acts or
+ * closes it: the button would be gone with it.
  */
 export async function followInToast(
   jobId: string,
   text: RestoreToastText,
   id = `job-${jobId}`,
   retry?: FollowRetry,
+  again?: ToastAction,
 ): Promise<boolean> {
   try {
     const ended = await followJob(
@@ -147,8 +160,28 @@ export async function followInToast(
       retry,
     );
     if (ended.status === "error") {
-      const reason = ended.error === ARCHIVE_CHANGED && text.archiveChanged ? text.archiveChanged : ended.error;
-      toast.error(failedText(text, reason ?? "", true), { id });
+      const reason =
+        ended.error === ARCHIVE_CHANGED && text.archiveChanged
+          ? text.archiveChanged
+          : ended.error === RESTORE_NO_ROOM_TEXT && text.noRoom
+            ? text.noRoom
+            : ended.error;
+      toast.error(failedText(text, reason ?? "", true), {
+        id,
+        ...(again
+          ? {
+              duration: Infinity,
+              action: {
+                label: again.label,
+                onClick: (event: { preventDefault(): void }) => {
+                  // The toast stays: what the button starts goes on in it.
+                  event.preventDefault();
+                  again.onClick();
+                },
+              },
+            }
+          : {}),
+      });
       return false;
     }
     toast.success(text.restored, { id });

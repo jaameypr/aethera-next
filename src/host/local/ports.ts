@@ -5,9 +5,19 @@ import {
   DOCKER_CALL_MS,
   PROBE_NAME_PREFIX,
   publishProbe,
+  removeLeftoverProbes,
   within,
 } from "./port-probe";
 import type { HostPorts, PortCheck } from "../types";
+
+/** The ports of this machine: the check, and the cleanup of the probes a check left. */
+export interface LocalPorts extends HostPorts {
+  /**
+   * Removes the probes' containers a check left on this machine (see
+   * removeLeftoverProbes) and says how many. For the program's start.
+   */
+  removeLeftovers(): Promise<number>;
+}
 
 /**
  * Is a port free on this host?
@@ -33,7 +43,11 @@ import type { HostPorts, PortCheck } from "../types";
  * answer is "unknown" too.
  *
  * Between any check and the start of the container the port can still be
- * taken: this is a check, not a reservation.
+ * taken by something of the host: this is a check, not a reservation. (Among
+ * its own servers the panel reserves each port; the host does not.)
+ *
+ * A probe whose program stopped before Docker removed it is left over; the
+ * program's start removes such probes (removeLeftovers).
  */
 const MAX_PROBES_WAITING = 8;
 
@@ -51,7 +65,7 @@ const probeQueue: ProbeQueue = (shared.__aetheraPortProbeQueue ??= {
   tail: Promise.resolve(),
   waiting: 0,
 });
-export function createLocalPorts(deps: LocalHostDeps): HostPorts {
+export function createLocalPorts(deps: LocalHostDeps): LocalPorts {
   const ownImageProbe = createOwnImageProbe();
   const probe = () => deps.portProbe ?? ownImageProbe;
 
@@ -64,6 +78,11 @@ export function createLocalPorts(deps: LocalHostDeps): HostPorts {
   }
 
   return {
+    async removeLeftovers() {
+      const client = await within(deps.docker.getDockerClient(), DOCKER_CALL_MS, "Docker");
+      return removeLeftoverProbes(client, probe().namePrefix ?? PROBE_NAME_PREFIX);
+    },
+
     async check(port, options): Promise<PortCheck> {
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error("Not a port number");

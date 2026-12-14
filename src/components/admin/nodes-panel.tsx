@@ -33,6 +33,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { HardeningBadge } from "./hardening-badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useLocale } from "@/context/locale-context";
 import { cn, copyToClipboard } from "@/lib/utils";
@@ -69,6 +70,8 @@ export interface LocalHostView {
   version: string;
   capacity: NodeCapacityView | null;
   serverCount?: number;
+  /** Whether this machine hardens its servers' containers. */
+  serverHardening?: boolean;
 }
 
 export interface NodeView {
@@ -95,6 +98,8 @@ export interface NodeView {
   /** The panel can order its update (else it is done by hand on the node). */
   updatesItself?: boolean;
   update?: { state: "running" | "failed"; at: string; error: string | null } | null;
+  /** Whether it hardens its servers' containers, as its runner said last; null: its runner did not say. */
+  serverHardening?: boolean | null;
 }
 
 type RouterViewData = ComponentProps<typeof RouterState>["view"];
@@ -520,6 +525,7 @@ export function NodesPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-medium">{t("admin.nodes.localName")}</p>
                 <StatusBadge variant="running">{t("admin.nodes.online")}</StatusBadge>
+                {local.serverHardening !== undefined && <HardeningBadge hardens={local.serverHardening} />}
                 <span className="text-xs text-muted-foreground">{t("admin.nodes.localHint")}</span>
               </div>
               <p className="text-sm text-muted-foreground">{t("admin.nodes.panelVersion", { version: local.version })}</p>
@@ -577,6 +583,7 @@ export function NodesPanel({
                   <p className="font-medium">{node.name}</p>
                   {stateBadge(node, t)}
                   <RunnerBadge node={node} t={t} />
+                  {node.state === "active" && <HardeningBadge hardens={node.serverHardening} />}
                   {node.hostname && <span className="font-mono text-xs text-muted-foreground">{node.hostname}</span>}
                 </div>
                 {node.runnerVersion && (

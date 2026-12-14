@@ -59,8 +59,10 @@ function setup(more: { olderFolderRival?: (server: typeof SERVER) => Promise<{ p
     remove: vi.fn().mockResolvedValue(undefined),
     logs: vi.fn(),
   };
+  const image = { inspect: vi.fn() };
   const docker = {
     getContainer: vi.fn((_id: string) => container),
+    getImage: vi.fn((_id: string) => image),
     listContainers: vi.fn(),
     ping: vi.fn().mockResolvedValue("OK"),
   };
@@ -98,7 +100,7 @@ function setup(more: { olderFolderRival?: (server: typeof SERVER) => Promise<{ p
   };
   const host = createLocalHost(deps);
   if (more.routing) host.containers = createLocalContainers(deps, more.routing);
-  return { host, docker, container, orchestrator, storage };
+  return { host, docker, container, image, orchestrator, storage };
 }
 
 beforeEach(() => {
@@ -399,6 +401,44 @@ describe("looking at a container", () => {
     container.inspect.mockResolvedValue({ Config: { Labels: {} } });
 
     expect(await host.containers.inspect("c-1")).toEqual({ state: null, labels: {} });
+  });
+});
+
+describe("the env a container was given", () => {
+  it("is what it holds beyond its image's own", async () => {
+    const { host, docker, container, image } = setup();
+    container.inspect.mockResolvedValue({
+      Image: "sha256:abc",
+      Config: { Env: ["PATH=/data:/usr/bin", "UID=1000", "EULA=TRUE", "LD_PRELOAD=/data/x.so"] },
+    });
+    image.inspect.mockResolvedValue({ Config: { Env: ["PATH=/usr/local/bin:/usr/bin", "UID=1000"] } });
+
+    // Its own PATH is not the image's; its UID is.
+    expect(await host.containers.givenEnv("c-1")).toEqual(["PATH=/data:/usr/bin", "EULA=TRUE", "LD_PRELOAD=/data/x.so"]);
+    expect(docker.getImage).toHaveBeenCalledWith("sha256:abc");
+  });
+
+  it("is nothing for a container without env, and the image is not asked", async () => {
+    const { host, container, image } = setup();
+    container.inspect.mockResolvedValue({ Image: "sha256:abc", Config: {} });
+
+    expect(await host.containers.givenEnv("c-1")).toEqual([]);
+    expect(image.inspect).not.toHaveBeenCalled();
+  });
+
+  it("is null for a container that does not exist", async () => {
+    const { host, container } = setup();
+    container.inspect.mockRejectedValue(notFound());
+
+    expect(await host.containers.givenEnv("gone")).toBeNull();
+  });
+
+  it("fails when the image cannot be looked at: without it, what is the container's own cannot be told", async () => {
+    const { host, container, image } = setup();
+    container.inspect.mockResolvedValue({ Image: "sha256:abc", Config: { Env: ["EULA=TRUE"] } });
+    image.inspect.mockRejectedValue(new Error("connect ECONNREFUSED"));
+
+    await expect(host.containers.givenEnv("c-1")).rejects.toThrow("ECONNREFUSED");
   });
 });
 

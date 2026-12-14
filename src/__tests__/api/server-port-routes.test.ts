@@ -302,13 +302,30 @@ describe("the port check of the create page", () => {
     containers = [publishing(25580)];
     listening = [25590];
 
-    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25565 })).toBe(false);
-    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25575 })).toBe(false);
-    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25580 })).toBe(false);
+    const taken = (port: number) => ({ free: false, port, protocol: "tcp" });
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25565 })).toEqual(taken(25565));
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25575 })).toEqual(taken(25575));
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25580 })).toEqual(taken(25580));
     // A program of the host is seen by the create, not while typing.
-    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25590 })).toBe(true);
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25590 })).toEqual({ free: true });
     expect((await create({ port: 25590 })).status).toBe(409);
-    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25600 })).toBe(true);
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25600 })).toEqual({ free: true });
+  });
+
+  it("checks every port the server would publish: its RCON port too, and no game port when it is reached by name", async () => {
+    const { checkPortAction } = await import("@/app/(app)/actions/servers");
+    await existing({ port: 25565, rconPort: 25575 });
+    containers = [publishing(25610)];
+    const taken = (port: number) => ({ free: false, port, protocol: "tcp" });
+
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25600, rconPort: 25575 })).toEqual(taken(25575));
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25600, rconPort: 25610 })).toEqual(taken(25610));
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25600, rconPort: 25620 })).toEqual({ free: true });
+    // Reached by name, it publishes no game port: 25565 is not its to have.
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25565, routed: true })).toEqual({ free: true });
+    expect(await checkPortAction({ projectKey: PROJECT_KEY, port: 25565, rconPort: 25575, routed: true })).toEqual(
+      taken(25575),
+    );
   });
 
   it("answers only someone who may create a server in the project", async () => {

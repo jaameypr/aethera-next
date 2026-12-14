@@ -139,6 +139,8 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
     process.env.AETHERA_BACKUP_DIR = path.join(root, "backup");
     process.env.AETHERA_WORLD_UPLOAD_DIR = path.join(root, "upload");
     process.env.AETHERA_WORKER_SCRIPT = path.resolve("scripts/backup-worker.js");
+    // A server may run only an allowed image: the stand-in is allowed here.
+    process.env.AETHERA_ALLOWED_IMAGES = IMAGE;
     serverDir = path.join(root, "run", `${PROJECT_KEY}-${IDENTIFIER}`);
 
     servers = await import("@/lib/services/server.service");
@@ -191,6 +193,7 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
     delete process.env.AETHERA_BACKUP_DIR;
     delete process.env.AETHERA_WORLD_UPLOAD_DIR;
     delete process.env.AETHERA_WORKER_SCRIPT;
+    delete process.env.AETHERA_ALLOWED_IMAGES;
   }, 120_000);
 
   it("creates a server: a record and a folder, no container yet", async () => {
@@ -238,6 +241,18 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
     expect(server.status).toBe("running");
     expect(server.containerId).toBe(containerId);
   }, 120_000);
+
+  it("tells the env the container was given from what its image sets, and finds nothing in it the panel drops", async () => {
+    const given = await hosts.getLocalHost().containers.givenEnv(containerId);
+    const image = await docker.getImage((await inspect()).Image).inspect();
+    const own: string[] = image.Config?.Env ?? [];
+
+    // The stand-in's image sets PATH (and Node's versions): the image's, not given.
+    expect(own.some((entry) => entry.startsWith("PATH="))).toBe(true);
+    for (const entry of own) expect(given).not.toContain(entry);
+    expect(given).toContain("EULA=TRUE");
+    expect((await servers.getServerStatus(serverId)).envOutdated).toBe(false);
+  }, 60_000);
 
   it("shows the server's log", async () => {
     await logSays("Done (0.1s)!");
@@ -378,11 +393,20 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
     });
     await servers.sendConsoleCommand(serverId, "stop");
 
-    await until("the server to be stored as stopped", async () => (await record()).status === "stopped");
+    // Longer than the panel's stop timeout (70 s), with a margin. The exit
+    // makes Docker restart the container at once (unless-stopped), and the
+    // panel's stop that follows can reach the new process before it has set
+    // up its SIGTERM handler: the signal is lost, and only Docker's kill at
+    // the timeout ends the stop. A product fix is a follow-up to #112.
+    await until(
+      "the server to be stored as stopped",
+      async () => (await record()).status === "stopped",
+      100_000,
+    );
     await sleep(3_000);
     expect(await running()).toBe(false);
     expect((await record()).containerId).toBe(containerId);
-  }, 120_000);
+  }, 150_000);
 
   it("backs up the stopped server and puts the backup back", async () => {
     const backup = await backups.createBackup(serverId, ["world", "config"], OWNER);

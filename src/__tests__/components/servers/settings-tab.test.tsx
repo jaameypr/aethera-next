@@ -132,6 +132,42 @@ describe("saving a server's settings", () => {
   });
 });
 
+describe("a save the panel refuses", () => {
+  it.each([
+    ["SERVER_CHANGED", "The server was changed in the meantime. Reload the page and try again."],
+    ["SERVER_MOVING", "The server is being moved. Try again when that is done."],
+  ])("says %s in the user's words, not the panel's English", async (code, text) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body)));
+        return Response.json({ error: "raw server text", code }, { status: 409 });
+      }),
+    );
+    renderTab("stopped");
+
+    await saveWithRam("8192");
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("shows the panel's text for a refusal without words of its own", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body)));
+        return Response.json({ error: "Port 25600 is already used by another server", code: "PORT_IN_USE" }, { status: 409 });
+      }),
+    );
+    renderTab("stopped");
+
+    await saveWithRam("8192");
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Port 25600 is already used by another server"));
+  });
+});
+
 describe("the settings of a routed server", () => {
   const HOST = {
     id: "65f0000000000000000000a1",

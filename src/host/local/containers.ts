@@ -20,6 +20,7 @@ import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
 import { HostError, isContainerNotFound } from "../errors";
 import { ROUTE_PROXY_LABEL } from "../rules/routing";
+import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL } from "../rules/hardening";
 import { ROUTING_OFF_TEXT, type LocalRouting } from "../routing";
 import { turnProxyOff } from "../routing/proxy-setup";
 import { assertServerRef } from "../paths";
@@ -81,7 +82,8 @@ export function serverContainerName(server: ServerRef): string {
  * only mount and the labels that say whose container it is. A spec cannot
  * ask for another mount, for privileges or for the host's network: those
  * fields are not taken over. Hardened (AETHERA_SERVER_HARDENING, see
- * hardening.ts), the host also drops capabilities and new privileges.
+ * hardening.ts), the host also drops capabilities and new privileges, and
+ * labels the container so (HARDENED_LABEL, which no spec can set).
  */
 export function containerConfig(
   server: ServerRef,
@@ -93,9 +95,9 @@ export function containerConfig(
   // Never the orchestrator's: the host acts on both itself.
   delete config.routing;
   delete config.proxyOff;
-  // The host's own labels: a caller cannot ask for a route.
+  // The host's own labels: a caller cannot ask for a route, nor say the container is hardened.
   const labels = Object.fromEntries(
-    Object.entries(spec.labels ?? {}).filter(([key]) => !key.startsWith("aethera.route.")),
+    Object.entries(spec.labels ?? {}).filter(([key]) => !key.startsWith("aethera.route.") && key !== HARDENED_LABEL),
   );
 
   config.name = serverContainerName(server);
@@ -106,6 +108,8 @@ export function containerConfig(
     "aethera.identifier": server.identifier,
     "aethera.project": server.projectKey,
     ...(options.network && spec.routing ? { [ROUTE_PROXY_LABEL]: spec.routing.proxy } : {}),
+    // How the panel tells a container made hardened from one made before (kept-container).
+    ...(options.hardened ? { [HARDENED_LABEL]: "true" } : {}),
   };
   if (options.network) {
     // The project's network only. The ports stay as given (RCON, UDP add-ons).
@@ -113,6 +117,43 @@ export function containerConfig(
   }
   if (options.hardened) config.security = hardenedSecurity();
   return config as unknown as ContainerConfig;
+}
+
+/**
+ * The image a container of `spec` is made from, as the orchestrator names it
+ * (its buildContainerConfig, with the minecraft preset's image and tag where
+ * the spec has none): the one it pulls when it is not there.
+ */
+function imageRefOf(spec: ContainerSpec): string {
+  const image = spec.image || process.env.AETHERA_MINECRAFT_IMAGE || "itzg/minecraft-server";
+  const base = image.includes(":") ? image.split(":")[0] : image;
+  return `${base}:${spec.tag || "stable"}`;
+}
+
+/**
+ * A hardened host makes no container that turns the image's autopause on
+ * (ENABLE_AUTOPAUSE): its knockd cannot start without new privileges, and the
+ * server would never pause. A server's own env is no way out of hardening, so
+ * the container is refused, not made without it. The key may come from the
+ * server's env or from the image's own (one a node allows besides itzg's); the
+ * server's own value wins, as it does in the container. An image that is not
+ * there yet is pulled first, as the deploy would.
+ */
+async function refuseAutopause(client: DockerClient, spec: ContainerSpec): Promise<void> {
+  const env = spec.env ?? {};
+  if (enablesAutopause(env)) throw new HostError("REFUSED", AUTOPAUSE_HARDENED_TEXT);
+  if (Object.hasOwn(env, AUTOPAUSE_KEY)) return;
+  const ref = imageRefOf(spec);
+  const imageEnv = async () => ((await client.getImage(ref).inspect())?.Config?.Env ?? []) as string[];
+  let own: string[];
+  try {
+    own = await imageEnv();
+  } catch (err) {
+    if ((err as { statusCode?: number })?.statusCode !== 404) throw err;
+    await pullImage(client, ref);
+    own = await imageEnv();
+  }
+  if (enablesAutopause(own)) throw new HostError("REFUSED", AUTOPAUSE_HARDENED_TEXT);
 }
 
 function toMetrics(metrics: LibraryMetrics): ContainerMetrics {
@@ -208,6 +249,9 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
       if (game !== null) {
         throw new HostError("REFUSED", `A routed server does not publish its game port (${game}/tcp): players reach it through the router`);
       }
+      // Read once: the container is made as the check found it.
+      const hardened = serverHardening();
+      if (hardened) await refuseAutopause(await docker(), spec);
       // Before anything makes the server's folder.
       await refuseNewServerFolder(deps, server);
 
@@ -223,14 +267,14 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
           server,
           { proxy: spec.routing.proxy, proxyOff: spec.proxyOff },
           (network) =>
-            deployConfig(containerConfig(server, spec, serverDir, { hardened: serverHardening(), network })),
+            deployConfig(containerConfig(server, spec, serverDir, { hardened, network })),
         );
         await refreshRoutes();
         return result;
       }
 
       if (spec.proxyOff) await turnProxyOff(serverDir, spec.proxyOff);
-      const result = await deployConfig(containerConfig(server, spec, serverDir, { hardened: serverHardening() }));
+      const result = await deployConfig(containerConfig(server, spec, serverDir, { hardened }));
       await refreshRoutes();
       return result;
     },
@@ -258,6 +302,25 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
           : null,
         labels: { ...(data.Config?.Labels ?? {}) },
       };
+    },
+
+    async givenEnv(containerId) {
+      const client = await docker();
+      let data;
+      try {
+        data = await client.getContainer(containerId).inspect();
+      } catch (err) {
+        if (isContainerNotFound(err)) return null;
+        throw err;
+      }
+      const env: string[] = data.Config?.Env ?? [];
+      if (env.length === 0) return [];
+      // What the image sets is the image's (its PATH, its UID): the
+      // container's own is the rest. The image a container was made from is
+      // there as long as the container is.
+      const image = await client.getImage(data.Image).inspect();
+      const own = new Set<string>(image.Config?.Env ?? []);
+      return env.filter((entry) => !own.has(entry));
     },
 
     async start(containerId) {

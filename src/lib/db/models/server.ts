@@ -251,6 +251,18 @@ export interface IServer extends Document {
   /** `<host>:<route name>`, unique: no two servers of a host have one name. */
   routeKey?: string;
   /**
+   * The ports the server reserves, each as `<host>:<port>/<protocol>`
+   * ("local" for the panel's machine), unique: no two servers have one. They
+   * are the ports its container publishes on its host, written in the same
+   * write as what they come from (create, a port's change, a switch to a
+   * name or back), so of two that ask for a port at once only one can have
+   * it, whatever process asks. While the server moves, those it gets on the
+   * target are added with its mark, and none goes until the mark does: a
+   * return to the source finds its ports there still its own. Filled in when
+   * the panel starts (see port-reservations).
+   */
+  portKeys?: string[];
+  /**
    * The PROXY kind the host may have set up in the server's folder, to be
    * turned off when the server leaves it (sent as the deploy's `proxyOff`).
    * Written before the deploy that sets it up, so a start that fails or is
@@ -425,6 +437,7 @@ const ServerSchema = new Schema<IServer>(
       default: undefined,
     },
     routeKey: { type: String },
+    portKeys: { type: [String], default: undefined },
     proxySetUp: { type: String, enum: ["paper", "fabric", "neoforge"] },
     access: [ServerAccessSchema],
   },
@@ -444,6 +457,13 @@ ServerSchema.index(
 ServerSchema.index(
   { routeKey: 1 },
   { unique: true, partialFilterExpression: { routeKey: { $exists: true } } },
+);
+
+// One server per port of a host: each key in any server's list is that
+// server's alone. Only records with a key are in it (an empty list is none).
+ServerSchema.index(
+  { portKeys: 1 },
+  { unique: true, partialFilterExpression: { portKeys: { $type: "string" } } },
 );
 
 export const ServerModel: Model<IServer> =
