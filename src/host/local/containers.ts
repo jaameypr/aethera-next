@@ -1,9 +1,10 @@
 import {
+  ContainerAlreadyStoppedError,
+  ContainerNotFoundError,
   getMetrics,
   listContainers,
   pullImage,
   startContainer,
-  stopContainer,
   streamMetrics,
   subscribeEvents,
   tailLogs,
@@ -36,60 +37,141 @@ import type {
 const DATA_MOUNT = "/data";
 
 /*
+ * A stop that reaches the server once it can take it (stopGently), for a
+ * stop and for the stop before a removal alike.
+ *
  * Docker drops the stop signal for a container it is about to restart (its
  * process has just ended and the restart policy brings it back): the restart
- * still happens, nobody tells the new process to stop, and the stop ends after
- * its whole timeout by killing a server that is starting up. So a stop waits
- * until Docker has the process running again, for at most RESTART_WAIT_MS,
- * and then gives the new process a moment to set up its handling of the stop
- * signal (as the container's first process it would otherwise ignore it).
+ * still happens, and nobody tells the new process to stop. So the stop first
+ * waits until Docker has the process running again, for at most
+ * RESTART_WAIT_MS, and gives a process that has just started a moment
+ * (RESTARTED_GRACE_MS, counted from State.StartedAt, never longer whatever
+ * Docker's clock says) to set up its handling of the stop signal.
  *
- * The moment counts from when the process started (State.StartedAt), not
- * from when the stop saw the restart: Docker restarts about 100 ms after the
- * exit, often before the stop looks (#121). Never longer than the moment
- * itself, whatever Docker's clock says.
+ * A moment is not always enough. As the container's first process, a
+ * process without a handler for the signal drops it, and the real image
+ * starts as a chain of shell scripts, for seconds, before its server runner
+ * takes over (#121). One `docker stop` then ends only with its kill at the
+ * timeout, while the server loads. So the container's stop signal (SIGTERM
+ * unless its image says otherwise) is sent again every RESEND_MS while the
+ * container runs, and the kill comes once the timeout has passed since the
+ * first. Docker takes a kill with the container's stop signal as a stop
+ * that was asked for: unless-stopped leaves the container down.
+ *
+ * At most RESTART_WAIT_MS + RESTARTED_GRACE_MS + the timeout +
+ * KILLED_WAIT_MS, within the timeout + 60 s a node's order allows.
  */
 const RESTART_WAIT_MS = 15_000;
 const RESTART_POLL_MS = 100;
 const RESTARTED_GRACE_MS = 1_000;
+const RESEND_MS = 2_000;
+/** How often the stop looks whether the container still runs. */
+const STOP_POLL_MS = 250;
+/** After the kill: how long Docker may take to say that the container ended. */
+const KILLED_WAIT_MS = 10_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-interface RestartState {
-  Restarting?: boolean;
-  Running?: boolean;
-  StartedAt?: string;
+/** What a stop reads of a container. */
+interface StopView {
+  State?: { Restarting?: boolean; Running?: boolean; StartedAt?: string };
+  Config?: { StopSignal?: string };
 }
 
-async function stateOf(client: DockerClient, containerId: string): Promise<RestartState | null> {
+async function look(client: DockerClient, containerId: string): Promise<StopView | null> {
   try {
-    const data = await client.getContainer(containerId).inspect();
-    return (data?.State as RestartState | undefined) ?? null;
+    return ((await client.getContainer(containerId).inspect()) as StopView | undefined) ?? null;
   } catch {
-    // The stop itself says what is wrong.
+    // The stop asks again, and says what is wrong.
     return null;
   }
 }
 
-async function untilRestarted(client: DockerClient, containerId: string): Promise<void> {
+/** The container once Docker has it running again (see above); null when it could not be looked at. */
+async function untilRestarted(client: DockerClient, containerId: string): Promise<StopView | null> {
   const end = Date.now() + RESTART_WAIT_MS;
-  let state = await stateOf(client, containerId);
+  let seen = await look(client, containerId);
   let waited = false;
-  while (state?.Restarting === true) {
+  while (seen?.State?.Restarting === true) {
     waited = true;
-    if (Date.now() >= end) return;
+    if (Date.now() >= end) return seen;
     await sleep(RESTART_POLL_MS);
-    state = await stateOf(client, containerId);
+    seen = await look(client, containerId);
   }
   if (waited) {
     await sleep(RESTARTED_GRACE_MS);
-    return;
+    return seen;
   }
-  if (!state?.Running) return;
-  const started = Date.parse(state.StartedAt ?? "");
-  if (!Number.isFinite(started)) return;
+  if (!seen?.State?.Running) return seen;
+  const started = Date.parse(seen.State.StartedAt ?? "");
+  if (!Number.isFinite(started)) return seen;
   const left = Math.min(RESTARTED_GRACE_MS, started + RESTARTED_GRACE_MS - Date.now());
   if (left > 0) await sleep(left);
+  return seen;
+}
+
+/** Whether the container still runs. One that is gone does not. */
+async function stillRuns(client: DockerClient, containerId: string): Promise<boolean> {
+  try {
+    const seen = (await client.getContainer(containerId).inspect()) as StopView | undefined;
+    return seen?.State?.Running === true;
+  } catch (err) {
+    if (isContainerNotFound(err)) return false;
+    throw err;
+  }
+}
+
+/** Sends the container `signal`: false when it does not run (any more) to take it. */
+async function send(client: DockerClient, containerId: string, signal: string): Promise<boolean> {
+  try {
+    await client.getContainer(containerId).kill({ signal });
+    return true;
+  } catch (err) {
+    const status = (err as { statusCode?: number } | null)?.statusCode;
+    if (status === 404) return false;
+    // "Not running", or a refusal for another reason (a paused container):
+    // only the first ends the stop.
+    if (status === 409 && !(await stillRuns(client, containerId))) return false;
+    throw err;
+  }
+}
+
+/**
+ * Stops a container (see above). Says, as Docker's own stop did, that it is
+ * gone (ContainerNotFoundError) or not running (ContainerAlreadyStoppedError).
+ */
+async function stopGently(client: DockerClient, containerId: string, timeoutSeconds: number): Promise<void> {
+  let seen = await untilRestarted(client, containerId);
+  if (!seen) {
+    try {
+      seen = ((await client.getContainer(containerId).inspect()) as StopView | undefined) ?? {};
+    } catch (err) {
+      if (isContainerNotFound(err)) throw new ContainerNotFoundError(containerId, err instanceof Error ? err : undefined);
+      throw err;
+    }
+  }
+  if (!seen.State?.Running) throw new ContainerAlreadyStoppedError(containerId);
+
+  const signal = seen.Config?.StopSignal || "SIGTERM";
+  const deadline = Date.now() + Math.max(0, timeoutSeconds) * 1000;
+  for (;;) {
+    if (!(await send(client, containerId, signal))) return;
+    const next = Math.min(Date.now() + RESEND_MS, deadline);
+    for (;;) {
+      if (!(await stillRuns(client, containerId))) return;
+      const left = next - Date.now();
+      if (left <= 0) break;
+      await sleep(Math.min(STOP_POLL_MS, left));
+    }
+    if (Date.now() >= deadline) break;
+  }
+
+  if (!(await send(client, containerId, "SIGKILL"))) return;
+  const end = Date.now() + KILLED_WAIT_MS;
+  while (await stillRuns(client, containerId)) {
+    if (Date.now() >= end) throw new Error(`The container ${containerId} did not stop, not even when killed`);
+    await sleep(STOP_POLL_MS);
+  }
 }
 
 /** The name of a server's container. */
@@ -362,15 +444,20 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
     },
 
     async stop(containerId, timeoutSeconds) {
-      const client = await docker();
-      await untilRestarted(client, containerId);
-      await stopContainer(client, containerId, timeoutSeconds);
+      await stopGently(await docker(), containerId, timeoutSeconds);
     },
 
     async remove(containerId, how) {
       if (how.mode === "graceful") {
+        // The server saves first: the stop reaches it (or it has stopped
+        // already, or is gone, which the removal then says). Once a stop
+        // did not end it, it had its time: the removal's own stop only kills.
+        const stopped = await stopGently(await docker(), containerId, how.stopTimeoutSeconds).then(
+          () => true,
+          () => false,
+        );
         const orch = await orchestrator();
-        await orch.destroy(containerId, { timeout: how.stopTimeoutSeconds });
+        await orch.destroy(containerId, { timeout: stopped ? how.stopTimeoutSeconds : 0 });
         await refreshRoutes();
         return;
       }
@@ -381,10 +468,10 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
         return;
       }
 
-      const container = (await docker()).getContainer(containerId);
-      // Normally already stopped; if not, let the server save first.
-      await container.stop({ t: how.stopTimeoutSeconds }).catch(() => {});
-      await container.remove({ force: true });
+      const client = await docker();
+      // Normally already stopped; if not, the stop reaches the server, which saves first.
+      await stopGently(client, containerId, how.stopTimeoutSeconds).catch(() => {});
+      await client.getContainer(containerId).remove({ force: true });
       await refreshRoutes();
     },
 

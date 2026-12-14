@@ -20,7 +20,15 @@ const pkg = vi.hoisted(() => ({
   checkPortAvailable: vi.fn(),
 }));
 
-vi.mock("@pruefertit/docker-orchestrator", () => pkg);
+// The library's errors are its own: a stop says them as Docker's stop did.
+vi.mock("@pruefertit/docker-orchestrator", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@pruefertit/docker-orchestrator")>();
+  return {
+    ...pkg,
+    ContainerAlreadyStoppedError: real.ContainerAlreadyStoppedError,
+    ContainerNotFoundError: real.ContainerNotFoundError,
+  };
+});
 vi.mock("@/lib/docker/orchestrator", () => ({ CONTAINER_PREFIX_MC: "aethera-mc-" }));
 
 import { createLocalHost } from "@/host/local";
@@ -29,6 +37,7 @@ import { createLocalRouting } from "@/host/routing";
 import { FakeRoutingDocker } from "./fixtures/fake-routing-docker";
 import type { LocalRouting } from "@/host/routing";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
+import { isContainerNotFound } from "@/host/errors";
 
 const SERVER = { id: "65f000000000000000000001", projectKey: "proj", identifier: "mc" };
 
@@ -56,6 +65,7 @@ function setup(more: { olderFolderRival?: (server: typeof SERVER) => Promise<{ p
   const container = {
     inspect: vi.fn(),
     stop: vi.fn().mockResolvedValue(undefined),
+    kill: vi.fn().mockResolvedValue(undefined),
     remove: vi.fn().mockResolvedValue(undefined),
     logs: vi.fn(),
   };
@@ -443,119 +453,193 @@ describe("the env a container was given", () => {
 });
 
 describe("starting, stopping and removing a container", () => {
-  it("starts and stops through the library, with the time the server gets to save", async () => {
-    const { host, docker } = setup();
+  const NOW = Date.parse("2026-12-14T12:00:00.000Z");
+
+  /**
+   * The process of the stand-in container, as a stop meets it: running,
+   * restarting until `restartingUntil`, taking its stop signal only from
+   * `takesSignalAt` on (a shell first, as itzg's start scripts), dead on
+   * SIGKILL unless `unkillable`. What it was sent is in `sent`.
+   */
+  function processOf(
+    container: ReturnType<typeof setup>["container"],
+    p: {
+      startedAt?: number;
+      takesSignalAt?: number;
+      stopSignal?: string;
+      restartingUntil?: number;
+      unkillable?: boolean;
+    } = {},
+  ) {
+    const state = { running: true, sent: [] as { signal: string; at: number }[] };
+    const restarting = () => Date.now() < (p.restartingUntil ?? 0);
+    container.inspect.mockImplementation(async () => ({
+      State: {
+        Status: !state.running ? "exited" : restarting() ? "restarting" : "running",
+        Running: state.running,
+        Restarting: state.running && restarting(),
+        StartedAt: new Date(p.startedAt ?? NOW - 3_600_000).toISOString(),
+      },
+      Config: p.stopSignal ? { StopSignal: p.stopSignal } : {},
+    }));
+    container.kill.mockImplementation(async ({ signal }: { signal: string }) => {
+      if (!state.running) throw Object.assign(new Error("container is not running"), { statusCode: 409 });
+      state.sent.push({ signal, at: Date.now() - NOW });
+      // Docker takes a kill of a restarting container as "do not restart it".
+      if (restarting()) state.running = false;
+      else if (signal === "SIGKILL" && !p.unkillable) state.running = false;
+      else if (signal === (p.stopSignal ?? "SIGTERM") && Date.now() >= (p.takesSignalAt ?? 0)) state.running = false;
+    });
+    return state;
+  }
+
+  async function withClock(run: () => Promise<void>): Promise<void> {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(NOW);
+      await run();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("starts through the library, and stops with the container's stop signal", async () => {
+    const { host, docker, container } = setup();
+    const proc = processOf(container);
 
     await host.containers.start("c-1");
     await host.containers.stop("c-1", 70);
 
     expect(pkg.startContainer).toHaveBeenCalledWith(docker, "c-1");
-    expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
+    expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM"]);
+    expect(proc.running).toBe(false);
   });
 
-  it("waits while Docker restarts the container, so the stop reaches the process that runs", async () => {
-    // Docker drops the stop signal for a container it is about to restart: the
-    // restart still happens, and the stop then kills the new process after its
-    // whole timeout. Seen against Docker 29.6.1 and 20.10.
-    vi.useFakeTimers();
-    try {
-      const { host, docker, container } = setup();
-      const restarting = { State: { Status: "restarting", Running: true, Restarting: true } };
-      const running = { State: { Status: "running", Running: true, Restarting: false } };
-      container.inspect
-        .mockResolvedValueOnce(restarting)
-        .mockResolvedValueOnce(restarting)
-        .mockResolvedValue(running);
+  it("sends the stop signal again while the process does not take it yet, as itzg's start scripts (#121)", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      // A shell as the first process drops the signal until the server takes over.
+      const proc = processOf(container, { takesSignalAt: NOW + 3_000 });
 
       const stopped = host.containers.stop("c-1", 70);
-      await vi.advanceTimersByTimeAsync(150);
-      expect(pkg.stopContainer).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(150);
-      // Running again: the new process gets a moment to listen for the signal.
-      expect(container.inspect).toHaveBeenCalledTimes(3);
-      expect(pkg.stopContainer).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(5_000);
       await stopped;
 
-      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM", "SIGTERM", "SIGTERM"]);
+      expect(proc.sent.map((s) => s.at)).toEqual([0, 2_000, 4_000]);
+      expect(proc.running).toBe(false);
+    }));
 
-  it("gives a process Docker restarted before the stop looked its moment too (#121)", async () => {
-    // After an in-game /stop, Docker restarts the container about 100 ms
-    // after the exit: by the time the panel's stop looks, the new process
-    // already runs, but may not listen for the signal yet.
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
-      const { host, docker, container } = setup();
-      container.inspect.mockResolvedValue({
-        State: { Status: "running", Running: true, Restarting: false, StartedAt: "2026-12-14T11:59:59.800Z" },
-      });
+  it("kills it once the timeout has passed since the first signal", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      const proc = processOf(container, { takesSignalAt: Infinity });
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(69_000);
+      expect(proc.sent.some((s) => s.signal === "SIGKILL")).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await stopped;
+
+      expect(proc.sent.at(-1)).toEqual({ signal: "SIGKILL", at: 70_000 });
+      expect(proc.sent.filter((s) => s.signal === "SIGTERM")).toHaveLength(35);
+      expect(proc.running).toBe(false);
+    }));
+
+  it("gives up within a node order's time when even the kill does not end it", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      processOf(container, { takesSignalAt: Infinity, unkillable: true });
+
+      const stopped = host.containers.stop("c-1", 70);
+      const failed = expect(stopped).rejects.toThrow("did not stop");
+      // A node's order for it waits the stop's timeout and 60 s more.
+      await vi.advanceTimersByTimeAsync(129_000);
+      await failed;
+    }));
+
+  it("sends the container's own stop signal", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      const proc = processOf(container, { stopSignal: "SIGINT" });
+
+      await host.containers.stop("c-1", 70);
+
+      expect(proc.sent.map((s) => s.signal)).toEqual(["SIGINT"]);
+    }));
+
+  it("waits while Docker restarts the container, so the stop reaches the process that runs", () =>
+    withClock(async () => {
+      // Docker drops the stop signal for a container it is about to restart: the
+      // restart still happens, and the stop then kills the new process after its
+      // whole timeout. Seen against Docker 29.6.1 and 20.10.
+      const { host, container } = setup();
+      const proc = processOf(container, { restartingUntil: NOW + 250, startedAt: NOW + 250 });
+
+      const stopped = host.containers.stop("c-1", 70);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(proc.sent).toEqual([]);
+      // Running again: the new process gets a moment to listen for the signal.
+      await vi.advanceTimersByTimeAsync(500);
+      await stopped;
+
+      expect(proc.sent).toHaveLength(1);
+      expect(proc.sent[0].at).toBeGreaterThanOrEqual(1_250);
+    }));
+
+  it("gives a process Docker restarted before the stop looked its moment too (#121)", () =>
+    withClock(async () => {
+      // After an in-game /stop, Docker restarts the container about 100 ms
+      // after the exit: by the time the panel's stop looks, the new process
+      // already runs, but may not listen for the signal yet.
+      const { host, container } = setup();
+      const proc = processOf(container, { startedAt: NOW - 200 });
 
       const stopped = host.containers.stop("c-1", 70);
       await vi.advanceTimersByTimeAsync(700);
-      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      expect(proc.sent).toEqual([]);
       await vi.advanceTimersByTimeAsync(200);
       await stopped;
 
-      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      expect(proc.sent).toEqual([{ signal: "SIGTERM", at: 800 }]);
+    }));
 
-  it("waits no longer than that moment when Docker's clock is ahead of the panel's", async () => {
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
-      const { host, docker, container } = setup();
-      container.inspect.mockResolvedValue({
-        State: { Status: "running", Running: true, Restarting: false, StartedAt: "2026-12-14T13:00:00.000Z" },
-      });
+  it("waits no longer than that moment when Docker's clock is ahead of the panel's", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      const proc = processOf(container, { startedAt: NOW + 3_600_000 });
 
       const stopped = host.containers.stop("c-1", 70);
       await vi.advanceTimersByTimeAsync(1_000);
       await stopped;
 
-      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      expect(proc.sent).toEqual([{ signal: "SIGTERM", at: 1_000 }]);
+    }));
 
-  it("stops a container Docker keeps restarting after a while, as before", async () => {
-    vi.useFakeTimers();
-    try {
-      const { host, docker, container } = setup();
-      container.inspect.mockResolvedValue({ State: { Status: "restarting", Running: true, Restarting: true } });
+  it("stops a container Docker keeps restarting after a while, as before", () =>
+    withClock(async () => {
+      const { host, container } = setup();
+      const proc = processOf(container, { restartingUntil: Infinity });
 
       const stopped = host.containers.stop("c-1", 70);
       await vi.advanceTimersByTimeAsync(14_000);
-      expect(pkg.stopContainer).not.toHaveBeenCalled();
+      expect(proc.sent).toEqual([]);
       await vi.advanceTimersByTimeAsync(3_000);
       await stopped;
 
-      expect(pkg.stopContainer).toHaveBeenCalledWith(docker, "c-1", 70);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      expect(proc.sent).toHaveLength(1);
+      expect(proc.running).toBe(false);
+    }));
 
-  it("stops at once a container that is not being restarted, or that Docker cannot tell about", async () => {
-    const { host, docker, container } = setup();
-    container.inspect.mockResolvedValueOnce({
-      State: { Status: "running", Running: true, Restarting: false, StartedAt: "2020-01-01T00:00:00.000Z" },
-    });
-    container.inspect.mockRejectedValueOnce(notFound());
+  it("says that a container is stopped already, or gone, as Docker's own stop did", async () => {
+    const { host, container } = setup();
+    container.inspect.mockResolvedValueOnce({ State: { Status: "exited", Running: false, Restarting: false } });
+    container.inspect.mockRejectedValue(notFound());
 
-    await host.containers.stop("c-1", 70);
-    await host.containers.stop("c-2", 70);
-
-    expect(pkg.stopContainer).toHaveBeenNthCalledWith(1, docker, "c-1", 70);
-    expect(pkg.stopContainer).toHaveBeenNthCalledWith(2, docker, "c-2", 70);
+    await expect(host.containers.stop("c-1", 70)).rejects.toMatchObject({ code: "CONTAINER_ALREADY_STOPPED" });
+    const gone = await host.containers.stop("c-2", 70).catch((err: unknown) => err);
+    expect(isContainerNotFound(gone)).toBe(true);
+    expect(container.kill).not.toHaveBeenCalled();
   });
 
   it("lets Docker's own errors through, so the caller can tell them apart", async () => {
@@ -566,13 +650,21 @@ describe("starting, stopping and removing a container", () => {
     await expect(host.containers.start("c-1")).rejects.toBe(already);
   });
 
-  it("removes gracefully: the server saves first", async () => {
-    const { host, orchestrator } = setup();
+  it("removes gracefully: the stop reaches the server, which saves, then the container goes", () =>
+    withClock(async () => {
+      const { host, container, orchestrator } = setup();
+      const proc = processOf(container, { takesSignalAt: NOW + 3_000 });
 
-    await host.containers.remove("c-1", { mode: "graceful", stopTimeoutSeconds: 70 });
+      const removed = host.containers.remove("c-1", { mode: "graceful", stopTimeoutSeconds: 70 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await removed;
 
-    expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { timeout: 70 });
-  });
+      expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM", "SIGTERM", "SIGTERM"]);
+      expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { timeout: 70 });
+      expect(container.kill.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        orchestrator.destroy.mock.invocationCallOrder[0],
+      );
+    }));
 
   it("removes by force, keeping named volumes", async () => {
     const { host, orchestrator } = setup();
@@ -582,16 +674,22 @@ describe("starting, stopping and removing a container", () => {
     expect(orchestrator.destroy).toHaveBeenCalledWith("c-1", { force: true, removeVolumes: false });
   });
 
-  it("replaces: asks the container to stop, ignores that it already has, removes it", async () => {
-    const { host, container, orchestrator } = setup();
-    container.stop.mockRejectedValue(Object.assign(new Error("already stopped"), { statusCode: 304 }));
+  it("replaces: the stop reaches a server that runs, one already stopped is just removed", () =>
+    withClock(async () => {
+      const { host, container, orchestrator } = setup();
+      const proc = processOf(container, { takesSignalAt: NOW + 3_000 });
 
-    await host.containers.remove("c-1", { mode: "replace", stopTimeoutSeconds: 70 });
+      const replaced = host.containers.remove("c-1", { mode: "replace", stopTimeoutSeconds: 70 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await replaced;
+      expect(proc.sent.map((s) => s.signal)).toEqual(["SIGTERM", "SIGTERM", "SIGTERM"]);
+      expect(container.remove).toHaveBeenCalledWith({ force: true });
 
-    expect(container.stop).toHaveBeenCalledWith({ t: 70 });
-    expect(container.remove).toHaveBeenCalledWith({ force: true });
-    expect(orchestrator.destroy).not.toHaveBeenCalled();
-  });
+      await host.containers.remove("c-1", { mode: "replace", stopTimeoutSeconds: 70 });
+      expect(proc.sent).toHaveLength(3);
+      expect(container.remove).toHaveBeenCalledTimes(2);
+      expect(orchestrator.destroy).not.toHaveBeenCalled();
+    }));
 });
 
 describe("listing containers", () => {

@@ -69,6 +69,13 @@ const fakeDocker = {
       if (!c) throw notFound();
       c.running = false;
     },
+    // The host's stop sends the container its stop signal: it ends on it.
+    kill: async ({ signal }: { signal: string }) => {
+      const c = containers.get(id);
+      if (!c) throw notFound();
+      if (!c.running) throw Object.assign(new Error("container is not running"), { statusCode: 409 });
+      await mockStopSignal(fakeDocker, id, signal);
+    },
     remove: async () => {
       mockRemove(id);
       if (!containers.delete(id)) throw notFound();
@@ -83,7 +90,8 @@ const mockStartContainer = vi.fn(async (_docker: unknown, id: string) => {
   if (!c) throw Object.assign(new Error("not found"), { code: "CONTAINER_NOT_FOUND" });
   c.running = true;
 });
-const mockStopContainer = vi.fn(async (_docker: unknown, id: string, _timeout?: number) => {
+/** The stop signal reaching a container (a kill with it, as the host's stop sends it). */
+const mockStopSignal = vi.fn(async (_docker: unknown, id: string, _signal?: string) => {
   const c = containers.get(id);
   if (!c) throw Object.assign(new Error("not found"), { code: "CONTAINER_NOT_FOUND" });
   c.running = false;
@@ -96,17 +104,21 @@ vi.mock("@/lib/docker/orchestrator", () => ({
   CONTAINER_PREFIX_HYT: "aethera-hyt-",
 }));
 
-vi.mock("@pruefertit/docker-orchestrator", () => ({
-  startContainer: (docker: unknown, id: string) => mockStartContainer(docker, id),
-  stopContainer: (docker: unknown, id: string, timeout?: number) =>
-    mockStopContainer(docker, id, timeout),
-  listContainers: vi.fn().mockResolvedValue([]),
-  tailLogs: vi.fn().mockResolvedValue([]),
-  checkPortAvailable: vi.fn().mockResolvedValue(true),
-  createClient: vi.fn(),
-  createOrchestrator: vi.fn(),
-  definePreset: vi.fn(),
-}));
+vi.mock("@pruefertit/docker-orchestrator", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@pruefertit/docker-orchestrator")>();
+  return {
+    startContainer: (docker: unknown, id: string) => mockStartContainer(docker, id),
+    listContainers: vi.fn().mockResolvedValue([]),
+    tailLogs: vi.fn().mockResolvedValue([]),
+    checkPortAvailable: vi.fn().mockResolvedValue(true),
+    createClient: vi.fn(),
+    createOrchestrator: vi.fn(),
+    definePreset: vi.fn(),
+    // The library's errors are its own: a stop says them as Docker's stop did.
+    ContainerAlreadyStoppedError: real.ContainerAlreadyStoppedError,
+    ContainerNotFoundError: real.ContainerNotFoundError,
+  };
+});
 
 // What the server's settings currently hash to. Change it to simulate the
 // user editing memory, version, mods, ...
@@ -220,7 +232,7 @@ beforeEach(async () => {
     }
   });
   mockStartContainer.mockClear();
-  mockStopContainer.mockClear();
+  mockStopSignal.mockClear();
   mockRemove.mockClear();
   (await import("@/lib/docker/kept-container")).forgetGivenEnv();
   mockApplyProperties.mockClear();
@@ -444,9 +456,15 @@ describe("stopping a server", () => {
     const serverId = String(server._id);
     await serverService.startServer(serverId, ACTOR_ID);
 
+    const { getLocalHost } = await import("@/lib/hosts");
+    const stop = vi.spyOn(getLocalHost().containers, "stop");
+
     await serverService.softStopServer(serverId, ACTOR_ID);
 
-    expect(mockStopContainer).toHaveBeenCalledWith(expect.anything(), "container-123", 70);
+    // With the stop's patience, and its signal: the world is saved first.
+    expect(stop).toHaveBeenCalledWith("container-123", 70);
+    stop.mockRestore();
+    expect(mockStopSignal).toHaveBeenCalledWith(expect.anything(), "container-123", "SIGTERM");
     expect(mockDestroy).not.toHaveBeenCalled();
     const updated = await serverService.getServer(serverId);
     expect(updated!.status).toBe("stopped");
@@ -577,12 +595,16 @@ describe("restarting a server", () => {
 
   it("a normal restart stops the server and starts the same container again", async () => {
     const serverId = await running();
+    const { getLocalHost } = await import("@/lib/hosts");
+    const stop = vi.spyOn(getLocalHost().containers, "stop");
 
     await serverService.beginRestartServer(serverId, ACTOR_ID);
     await waitForStatus(serverId, "running");
 
     // Stopped with the same patience as a stop: the world is saved first.
-    expect(mockStopContainer).toHaveBeenCalledWith(expect.anything(), "container-123", 70);
+    expect(stop).toHaveBeenCalledWith("container-123", 70);
+    stop.mockRestore();
+    expect(mockStopSignal).toHaveBeenCalledWith(expect.anything(), "container-123", "SIGTERM");
     expect(mockStartContainer).toHaveBeenCalledTimes(1);
     expect(mockDestroy).not.toHaveBeenCalled();
     expect(mockDeploy).not.toHaveBeenCalled();
@@ -623,7 +645,7 @@ describe("restarting a server", () => {
   it("accepts one restart and rejects a second click while it runs", async () => {
     const serverId = await running();
     let finishStop!: () => void;
-    mockStopContainer.mockImplementationOnce(
+    mockStopSignal.mockImplementationOnce(
       (_docker: unknown, id: string) =>
         new Promise<void>((resolve) => {
           finishStop = () => {
@@ -645,7 +667,7 @@ describe("restarting a server", () => {
 
   it("ends as an error, with the reason, when the server cannot be stopped", async () => {
     const serverId = await running();
-    mockStopContainer.mockRejectedValueOnce(new Error("docker did not answer"));
+    mockStopSignal.mockRejectedValueOnce(new Error("docker did not answer"));
 
     await serverService.beginRestartServer(serverId, ACTOR_ID);
     await waitForStatus(serverId, "error");
@@ -668,7 +690,7 @@ describe("restarting a server", () => {
   it("stays down when a backup started while the server was shutting down", async () => {
     const { BackupModel } = await import("@/lib/db/models/backup");
     const serverId = await running();
-    mockStopContainer.mockImplementationOnce(async (_docker: unknown, id: string) => {
+    mockStopSignal.mockImplementationOnce(async (_docker: unknown, id: string) => {
       containers.get(id)!.running = false;
       await BackupModel.create({
         serverId, name: "nightly", filename: "f.tar.gz", path: "/p/f.tar.gz",
@@ -690,7 +712,7 @@ describe("restarting a server", () => {
     const { BackupModel } = await import("@/lib/db/models/backup");
     const serverId = await running();
     containers.get("container-123")!.env = ["LD_PRELOAD=/data/x.so"];
-    mockStopContainer.mockImplementationOnce(async (_docker: unknown, id: string) => {
+    mockStopSignal.mockImplementationOnce(async (_docker: unknown, id: string) => {
       containers.get(id)!.running = false;
       await BackupModel.create({
         serverId, name: "nightly", filename: "f.tar.gz", path: "/p/f.tar.gz",
@@ -1335,8 +1357,8 @@ describe("the pass over the kept containers, while a server is started", () => {
   it("refuses a start while the pass removes the server's container, and starts it anew after", async () => {
     const { serverId, containerId } = await keptServer(1);
     await setMemory(serverId, 4096);
-    // The removal's own stop, which would let a running server save first.
-    const removal = holdNext("stop");
+    // The removal, under way. (A stopped container gets no stop signal first.)
+    const removal = holdNext("remove");
 
     const passing = kept.removeOutdatedKeptContainers(localHost);
     expect(await removal.reached).toBe(containerId);
@@ -1395,7 +1417,7 @@ describe("the pass over the kept containers, while a server is started", () => {
     await ServerModel.updateOne({ _id: serverId }, { $set: { startOnBoot: true } });
     await setMemory(serverId, 4096);
     mockDeploy.mockClear();
-    const removal = holdNext("stop");
+    const removal = holdNext("remove");
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     undo.push(() => info.mockRestore());
 
@@ -1529,7 +1551,7 @@ describe("server.properties and the start of a server", () => {
     await waitForStatus(serverId, "running");
 
     expect(mockApplyProperties).toHaveBeenCalledTimes(1);
-    expect(order(mockStopContainer)).toBeLessThan(order(mockApplyProperties));
+    expect(order(mockStopSignal)).toBeLessThan(order(mockApplyProperties));
     expect(order(mockApplyProperties)).toBeLessThan(order(mockStartContainer));
   });
 

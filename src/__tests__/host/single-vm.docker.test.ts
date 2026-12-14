@@ -391,6 +391,9 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
       await servers.sendConsoleCommand(serverId, "say ready").catch(() => {});
       return (await log()).includes("[Server] ready");
     });
+    // Its next start, as the real image's: a shell first, for 3 s, which
+    // drops the stop signal (see the stand-in's start.sh).
+    await files.writeFile(serverId, "slow-start", "3");
     await servers.sendConsoleCommand(serverId, "stop");
 
     // Well below the panel's stop timeout (70 s). The exit makes Docker
@@ -403,8 +406,26 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
       30_000,
     );
     await sleep(3_000);
+    // Down for good: Docker's restart policy leaves it so.
     expect(await running()).toBe(false);
     expect((await record()).containerId).toBe(containerId);
+  }, 120_000);
+
+  it("stops a server right after its start, while a shell is still its first process", async () => {
+    // slow-start is still there: the shell stays first for 3 s after the start.
+    await servers.startServer(serverId, OWNER);
+    const asked = Date.now();
+    await servers.softStopServer(serverId, OWNER);
+
+    // Well below the stop timeout: the stop reached the server once it
+    // listened for it, and it saved; it did not end with Docker's kill (#121).
+    expect(Date.now() - asked).toBeLessThan(30_000);
+    expect((await log()).trimEnd().split("\n").at(-1)).toContain("Saving the world and stopping");
+    expect((await record()).status).toBe("stopped");
+    await sleep(3_000);
+    expect(await running()).toBe(false);
+    expect((await record()).containerId).toBe(containerId);
+    await files.deleteFile(serverId, "slow-start");
   }, 120_000);
 
   it("backs up the stopped server and puts the backup back", async () => {
