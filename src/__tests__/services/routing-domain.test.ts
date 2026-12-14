@@ -469,19 +469,24 @@ describe("the router of a host", () => {
 
 describe("the DNS check", () => {
   it("tells ok, elsewhere, unresolved and failed apart", async () => {
-    dns.answers = { a: ["203.0.113.5"], aaaa: [] };
-    const ok = await dnsCheck.checkDns("mc.example.com", "203.0.113.5");
-    expect(ok).toMatchObject({ result: "ok", ips: ["203.0.113.5"] });
+    // Public addresses (a documentation range is not public: see routing-dns-check.test.ts).
+    dns.answers = { a: ["8.8.8.8"], aaaa: [] };
+    const ok = await dnsCheck.checkDns("mc.example.com", "8.8.8.8");
+    expect(ok).toMatchObject({ result: "ok", ips: ["8.8.8.8"] });
     expect(ok.name).toMatch(/^aethera-check-[0-9a-f]{8}\.mc\.example\.com$/);
     expect(dns.asked.some((q) => q.startsWith("AAAA aethera-check-"))).toBe(true);
 
-    expect((await dnsCheck.checkDns("mc.example.com", "198.51.100.1")).result).toBe("elsewhere");
+    expect((await dnsCheck.checkDns("mc.example.com", "1.1.1.1")).result).toBe("elsewhere");
     expect((await dnsCheck.checkDns("mc.example.com", null)).result).toBe("ok");
 
+    // A domain's answer is kept for a minute: each answer below is asked anew.
+    dnsCheck.forgetDnsChecks();
     dns.answers = { any: { code: "ENOTFOUND" } };
-    expect(await dnsCheck.checkDns("mc.example.com", "203.0.113.5")).toMatchObject({ result: "unresolved", ips: [] });
+    expect(await dnsCheck.checkDns("mc.example.com", "8.8.8.8")).toMatchObject({ result: "unresolved", ips: [] });
+    dnsCheck.forgetDnsChecks();
     dns.answers = { any: { code: "ENODATA" } };
     expect((await dnsCheck.checkDns("mc.example.com", null)).result).toBe("unresolved");
+    dnsCheck.forgetDnsChecks();
     dns.answers = { any: { code: "ESERVFAIL" } };
     expect((await dnsCheck.checkDns("mc.example.com", null)).result).toBe("failed");
   });

@@ -182,6 +182,15 @@ describe("createServerAction", () => {
     },
   );
 
+  it("passes the quota and a held name on with the limit and the time they name (#94)", async () => {
+    currentUser = OWNER;
+    const { RouteQuotaError, RouteNameHeldError } = await import("@/lib/api/errors");
+    mockCreateServer.mockRejectedValue(new RouteQuotaError(20));
+    await expect(callAction()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 20 });
+    mockCreateServer.mockRejectedValue(new RouteNameHeldError(new Date("2026-12-15T12:00:00Z")));
+    await expect(callAction()).resolves.toEqual({ refusal: "ROUTE_NAME_HELD", until: "2026-12-15T12:00:00.000Z" });
+  });
+
   it("still throws for any other error", async () => {
     currentUser = OWNER;
     mockCreateServer.mockRejectedValue(new Error("Something broke"));
@@ -216,6 +225,14 @@ describe("initializeBlueprintAction", () => {
       await expect(claim()).resolves.toEqual({ refusal: code });
     },
   );
+
+  it("passes the quota and a held name on with the limit and the time they name (#94)", async () => {
+    const { RouteQuotaError, RouteNameHeldError } = await import("@/lib/api/errors");
+    mockInitializeBlueprint.mockRejectedValue(new RouteQuotaError(0));
+    await expect(claim()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 0 });
+    mockInitializeBlueprint.mockRejectedValue(new RouteNameHeldError(new Date("2026-12-15T12:00:00Z")));
+    await expect(claim()).resolves.toEqual({ refusal: "ROUTE_NAME_HELD", until: "2026-12-15T12:00:00.000Z" });
+  });
 
   it("still throws for any other error", async () => {
     mockInitializeBlueprint.mockRejectedValue(new Error("Blueprint already claimed"));

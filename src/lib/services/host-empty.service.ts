@@ -15,7 +15,7 @@ import { NodeModel, type INode } from "@/lib/db/models/node";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
-import { HttpError, badRequest, publicErrorMessage } from "@/lib/api/errors";
+import { HttpError, RouteNameHeldError, RouteQuotaError, badRequest, publicErrorMessage } from "@/lib/api/errors";
 import { isHostError } from "@/host/errors";
 import type { Host, TransferFor } from "@/host/types";
 import { hostFor, isLocalHost, LOCAL_HOST_ID, onHost, placeLocation, recordPath } from "@/lib/hosts";
@@ -35,7 +35,13 @@ import {
   settleMoves,
 } from "@/lib/services/server-move.service";
 import { hostRouting } from "@/lib/routing/routes-sync";
-import { isRouteNameFree, ROUTE_NAME_TAKEN, ROUTES_FULL } from "@/lib/routing/server-routing.service";
+import {
+  assertRouteNameFree,
+  ROUTE_NAME_HELD,
+  ROUTE_NAME_TAKEN,
+  ROUTE_QUOTA,
+  ROUTES_FULL,
+} from "@/lib/routing/server-routing.service";
 import { archiveToCopy, passArchive, sameArchive } from "@/lib/moves/pass-through";
 import type { EmptyItemStateView, EmptyRunItemView, EmptyRunView, MoveHostView } from "@/lib/moves/types";
 
@@ -134,6 +140,11 @@ function outcome(
   reasonParams?: Record<string, string | number> | null,
 ): Outcome {
   return { state, reasonCode, reason, ...(reasonParams ? { reasonParams } : {}) };
+}
+
+/** A time as a run's reason names it: in UTC, to the minute ("2026-12-15 12:00 UTC"). */
+function utcText(at: Date): string {
+  return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 /** Whether something a run moved still waits for its confirmation. */
@@ -296,6 +307,8 @@ const SKIPPING = new Set([
   "SERVER_BUSY",
   "BACKUP_RUNNING",
   ROUTE_NAME_TAKEN,
+  ROUTE_NAME_HELD,
+  ROUTE_QUOTA,
   ROUTES_FULL,
   PORT_NEEDED,
   "ROUTING_NEEDS_UPDATE",
@@ -326,8 +339,19 @@ async function moveServerItem(
   if (name && (await hostRouting(run.to)) !== "on") {
     return outcome("skipped", PORT_NEEDED, "The target does not reach servers by name: it needs a port there");
   }
-  if (name && !(await isRouteNameFree(run.to, name, server._id.toString()))) {
-    return outcome("skipped", ROUTE_NAME_TAKEN, `The name ${name} is another server's on the target`, { name });
+  if (name) {
+    try {
+      await assertRouteNameFree(run.to, name, server._id.toString(), server.projectKey);
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === ROUTE_NAME_TAKEN) {
+        return outcome("skipped", ROUTE_NAME_TAKEN, `The name ${name} is another server's on the target`, { name });
+      }
+      if (err instanceof RouteNameHeldError) {
+        return outcome("skipped", ROUTE_NAME_HELD, publicErrorMessage(err), { name, until: utcText(err.until) });
+      }
+      throw err;
+    }
   }
   if (!reachable(run.to)) return outcome("failed", "TARGET_UNREACHABLE", "The target cannot be reached");
   if (!reachable(run.from)) return outcome("failed", "SOURCE_UNREACHABLE", "This host cannot be reached");
@@ -348,7 +372,13 @@ async function moveServerItem(
       code && SKIPPING.has(code) ? "skipped" : "failed",
       code && REFUSALS.has(code) ? code : "MOVE_FAILED",
       publicErrorMessage(err, "The move failed"),
-      code === ROUTE_NAME_TAKEN && name ? { name } : null,
+      code === ROUTE_NAME_TAKEN && name
+        ? { name }
+        : err instanceof RouteNameHeldError && name
+          ? { name, until: utcText(err.until) }
+          : err instanceof RouteQuotaError
+            ? { limit: err.limit }
+            : null,
     );
   }
   await started(begun.move._id);
