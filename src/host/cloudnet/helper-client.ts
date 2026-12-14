@@ -1,5 +1,11 @@
 import net from "node:net";
-import { HELPER_ANSWER_MAX, parseHelperAnswer, type HelperAnswer, type HelperRequest } from "./helper/request";
+import {
+  HELPER_ANSWER_MAX,
+  HELPER_RUNTIME_MAX_MS,
+  parseHelperAnswer,
+  type HelperAnswer,
+  type HelperRequest,
+} from "./helper/request";
 
 /**
  * How the CloudNet runner reaches the root helper: one request per
@@ -11,15 +17,26 @@ import { HELPER_ANSWER_MAX, parseHelperAnswer, type HelperAnswer, type HelperReq
  * up) is tried twice more, a second apart: nothing was sent then. Once the
  * request is sent it is never sent again. Whatever goes wrong comes back as
  * an answer with the code HELPER_UNREACHABLE.
+ *
+ * A helper the runner stopped waiting for may still be at work (it finishes
+ * what it began). So the connection is kept until the helper closes it, at
+ * most HELPER_RUNTIME_MAX_MS (systemd ends the helper by then), and
+ * `closed` says when: the runner sends no other request before.
  */
 
 export const HELPER_SOCKET = "/run/aethera-cloudnet-helper.sock";
 /** One attempt: the helper takes up to 5 s to read, 30 s for ufw. */
 const TIMEOUT_MS = 35_000;
-/** All attempts together: the panel waits 60 s for the order. */
-const TOTAL_MAX_MS = 40_000;
+/** All attempts together, the most a request takes the runner: the panel waits 60 s for the order. */
+export const HELPER_ASK_MAX_MS = 40_000;
 const RETRIES = 2;
 const RETRY_PAUSE_MS = 1000;
+
+/** The helper's answer, and when its connection was closed: at once after an answer, later after a timeout. */
+export interface HelperCall {
+  answer: HelperAnswer;
+  closed: Promise<void>;
+}
 
 type Attempt =
   | { kind: "answer"; answer: HelperAnswer }
@@ -32,18 +49,32 @@ function lineOf(r: HelperRequest): string {
   return `${JSON.stringify(sent)}\n`;
 }
 
-function attempt(socketPath: string, line: string, timeoutMs: number): Promise<Attempt> {
-  return new Promise((resolve) => {
+function attempt(socketPath: string, line: string, timeoutMs: number, holdMaxMs: number): { result: Promise<Attempt>; closed: Promise<void> } {
+  let closedNow!: () => void;
+  const closed = new Promise<void>((resolve) => (closedNow = resolve));
+  const result = new Promise<Attempt>((resolve) => {
     const parts: Buffer[] = [];
     let bytes = 0;
     let connected = false;
     let settled = false;
+    let hold: NodeJS.Timeout | undefined;
     const socket = net.createConnection(socketPath);
-    const done = (result: Attempt) => {
+    socket.on("close", () => {
+      clearTimeout(hold);
+      closedNow();
+    });
+    const done = (result: Attempt, keep = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      socket.destroy();
+      if (keep) {
+        // The helper may still be at work: its end closes the connection (or systemd's, at RuntimeMaxSec).
+        socket.removeAllListeners("data");
+        socket.resume();
+        hold = setTimeout(() => socket.destroy(), holdMaxMs);
+      } else {
+        socket.destroy();
+      }
       resolve(result);
     };
     const read = (text: string) => {
@@ -54,7 +85,7 @@ function attempt(socketPath: string, line: string, timeoutMs: number): Promise<A
       }
     };
     const timer = setTimeout(
-      () => done({ kind: "failed", message: `The CloudNet helper did not answer within ${Math.round(timeoutMs / 1000)} s` }),
+      () => done({ kind: "failed", message: `The CloudNet helper did not answer within ${Math.round(timeoutMs / 1000)} s` }, connected),
       timeoutMs,
     );
     socket.on("connect", () => {
@@ -84,23 +115,30 @@ function attempt(socketPath: string, line: string, timeoutMs: number): Promise<A
       done({ kind: "failed", message: `The CloudNet helper could not be asked (${code})` });
     });
   });
+  return { result, closed };
 }
 
+/**
+ * One request to the root helper: its answer within `totalMs` (by default
+ * HELPER_ASK_MAX_MS), and when its connection was closed.
+ */
 export async function askHelper(
   r: HelperRequest,
-  o: { socketPath?: string; timeoutMs?: number } = {},
-): Promise<HelperAnswer> {
+  o: { socketPath?: string; timeoutMs?: number; totalMs?: number; holdMaxMs?: number } = {},
+): Promise<HelperCall> {
   const socketPath = o.socketPath ?? (process.env.AETHERA_CLOUDNET_HELPER_SOCKET || HELPER_SOCKET);
   const timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
-  const deadline = Date.now() + TOTAL_MAX_MS;
+  const holdMaxMs = o.holdMaxMs ?? HELPER_RUNTIME_MAX_MS;
+  const deadline = Date.now() + Math.min(o.totalMs ?? HELPER_ASK_MAX_MS, HELPER_ASK_MAX_MS);
   const line = lineOf(r);
   for (let tries = 0; ; tries++) {
-    const result = await attempt(socketPath, line, Math.max(1, Math.min(timeoutMs, deadline - Date.now())));
-    if (result.kind === "answer") return result.answer;
-    if (result.kind === "notThere" && tries < RETRIES && deadline - Date.now() > RETRY_PAUSE_MS) {
+    const { result, closed } = attempt(socketPath, line, Math.max(1, Math.min(timeoutMs, deadline - Date.now())), holdMaxMs);
+    const outcome = await result;
+    if (outcome.kind === "answer") return { answer: outcome.answer, closed };
+    if (outcome.kind === "notThere" && tries < RETRIES && deadline - Date.now() > RETRY_PAUSE_MS) {
       await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSE_MS));
       continue;
     }
-    return { ok: false, code: "HELPER_UNREACHABLE", message: result.message };
+    return { answer: { ok: false, code: "HELPER_UNREACHABLE", message: outcome.message }, closed };
   }
 }

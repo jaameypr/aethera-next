@@ -11,10 +11,10 @@ import { loadKey, stateDir } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
 import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials } from "./config";
 import { createCloudnetHandlers } from "./handlers";
-import { askHelper } from "./helper-client";
+import { askHelper, type HelperCall } from "./helper-client";
 import { runHelper } from "./helper/main";
-import { HELPER_STATE_DIR, PortBook, PORTS_FILE } from "./helper/ports";
-import type { HelperAnswer, HelperRequest } from "./helper/request";
+import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
+import type { HelperRequest } from "./helper/request";
 import { realSystem } from "./helper/system";
 import { RestRelay } from "./rest";
 
@@ -58,7 +58,7 @@ export async function runCloudnet(options: {
   /** The CloudNet config: AETHERA_CLOUDNET_CONFIG or CLOUDNET_CONFIG_PATH when none is given. */
   configPath?: string;
   /** For tests: the root helper. */
-  helper?: (r: HelperRequest) => Promise<HelperAnswer>;
+  helper?: (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
 }): Promise<void> {
   const dir = options.stateDir;
   await runChannel({
@@ -77,7 +77,7 @@ export async function runCloudnet(options: {
       const handlers = createCloudnetHandlers({
         config,
         relay,
-        helper: options.helper ?? ((r) => askHelper(r)),
+        helper: options.helper ?? ((r, o) => askHelper(r, o)),
         store: setup.store,
         log: setup.log,
       });
@@ -137,7 +137,7 @@ export async function main(args: string[]): Promise<number> {
       input: process.stdin,
       output: process.stdout,
       config: () => loadCloudnetConfig(CLOUDNET_CONFIG_PATH),
-      book: () => PortBook.load(path.join(HELPER_STATE_DIR, PORTS_FILE)),
+      book: path.join(HELPER_STATE_DIR, PORTS_FILE),
       system: realSystem(),
       log: (line) => console.error(`[aethera-helper] ${line}`),
     });

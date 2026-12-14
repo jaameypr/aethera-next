@@ -1,0 +1,111 @@
+import { constants } from "node:fs";
+import { lstat, open, unlink } from "node:fs/promises";
+
+/**
+ * An exclusive lock for the root helper's port book: a file made with
+ * O_CREAT|O_EXCL (mode 0600, in root's folder), holding its holder's pid.
+ * Node has no flock(2); this is its equivalent for processes of one user
+ * on one machine. A lock whose holder is gone, or that is older than the
+ * most systemd lets a helper run (its holder was killed before it could
+ * take it away), is taken over.
+ *
+ * Taking over a stale lock is not atomic against a third helper starting at
+ * that moment; the helper's socket (MaxConnections=1) lets no second one
+ * run at all, so the lock is the second guard, not the only one.
+ */
+
+const NO_FOLLOW = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
+const PID = /^(\d{1,10})\n$/;
+/** What a lock file holds at most: a pid and a line break. */
+const LOCK_MAX_BYTES = 16;
+const POLL_MS = 100;
+
+export interface LockOptions {
+  /** How long to wait for another holder; then it throws. */
+  waitMs: number;
+  /** A lock older than this is left behind: its holder ran past the most it may. */
+  staleMs: number;
+  pollMs?: number;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // Not allowed to signal it: there, under another user.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Whether the lock at `file` is gone, left behind, or held. */
+async function stateOf(file: string, staleMs: number): Promise<"gone" | "stale" | "held"> {
+  let handle;
+  try {
+    handle = await open(file, constants.O_RDONLY | NO_FOLLOW);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return "gone";
+    throw new Error(`The port book's lock cannot be read (${code ?? "error"})`);
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error("The port book's lock is not a plain file");
+    if (Date.now() - info.mtimeMs > staleMs) return "stale";
+    const buffer = Buffer.alloc(LOCK_MAX_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const pid = PID.exec(buffer.subarray(0, bytesRead).toString("latin1"))?.[1];
+    // Not written yet (its holder is between open and write): held, until it is old.
+    if (!pid) return "held";
+    return alive(Number(pid)) ? "held" : "stale";
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Takes the lock at `file`, waiting for another holder up to `waitMs`. Resolves to what lets it go. */
+export async function takeLock(file: string, o: LockOptions): Promise<() => Promise<void>> {
+  const until = Date.now() + o.waitMs;
+  for (;;) {
+    let handle;
+    try {
+      handle = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW, 0o600);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") throw new Error(`The port book's lock cannot be taken (${code ?? "error"})`);
+      const state = await stateOf(file, o.staleMs);
+      if (state === "stale") {
+        await unlink(file).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== "ENOENT") throw new Error(`A left-behind lock of the port book cannot be removed (${e.code ?? "error"})`);
+        });
+        continue;
+      }
+      if (state === "gone") continue;
+      if (Date.now() >= until) {
+        throw new Error("Another request to the CloudNet helper is changing its port book: try again in a minute");
+      }
+      await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? POLL_MS));
+      continue;
+    }
+    let mine: { ino: number; dev: number };
+    try {
+      await handle.writeFile(`${process.pid}\n`);
+      const info = await handle.stat();
+      mine = { ino: info.ino, dev: info.dev };
+    } catch (err) {
+      await handle.close();
+      await unlink(file).catch(() => {});
+      throw new Error(`The port book's lock cannot be written (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+    }
+    await handle.close();
+    return async () => {
+      // Only its own: a holder that ran too long may have lost it to another.
+      try {
+        const info = await lstat(file);
+        if (info.ino === mine.ino && info.dev === mine.dev) await unlink(file);
+      } catch {
+        // gone already
+      }
+    };
+  }
+}

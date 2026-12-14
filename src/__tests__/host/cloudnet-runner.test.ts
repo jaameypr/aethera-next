@@ -16,6 +16,8 @@ import {
 import { parseHostMetrics, type PortList, type RestCall } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
 import type { HelperAnswer, HelperRequest } from "@/host/cloudnet/helper/request";
+import { HELPER_ASK_MAX_MS, type HelperCall } from "@/host/cloudnet/helper-client";
+import { HELPER_RUNTIME_MAX_MS } from "@/host/cloudnet/helper/request";
 import { createCloudnetHandlers } from "@/host/cloudnet/handlers";
 import { main, runCloudnet, SESSION_OK_FILE } from "@/host/cloudnet/main";
 import { answerError } from "@/host/runner/answer-error";
@@ -70,6 +72,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const key of ["AETHERA_RUNNER_STATE", "AETHERA_CLOUDNET_CONFIG", "AETHERA_INSTALL_TOKEN"]) {
@@ -87,16 +90,18 @@ async function store(): Promise<StateStore> {
 /** A helper that answers `answers` in turn (the last one again), and notes what it was asked. */
 function fakeHelper(...answers: HelperAnswer[]) {
   const asked: HelperRequest[] = [];
-  const helper = vi.fn(async (r: HelperRequest) => {
+  const helper = vi.fn(async (r: HelperRequest): Promise<HelperCall> => {
     asked.push(r);
-    return answers[Math.min(asked.length - 1, answers.length - 1)];
+    return { answer: answers[Math.min(asked.length - 1, answers.length - 1)], closed: Promise.resolve() };
   });
   return { helper, asked };
 }
 
+type Helper = (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
+
 const LIST: PortList = { opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED };
 
-async function handlers(options: { helper?: (r: HelperRequest) => Promise<HelperAnswer>; call?: (c: RestCall) => Promise<unknown> } = {}) {
+async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Promise<unknown> } = {}) {
   const call = vi.fn(options.call ?? (async () => ({ status: 200, contentType: "application/json", body: "{}" })));
   const h = createCloudnetHandlers({
     config,
@@ -217,11 +222,11 @@ describe("the CloudNet runner's orders", () => {
   it("ask the helper one request at a time", async () => {
     let now = 0;
     let most = 0;
-    const helper = async (): Promise<HelperAnswer> => {
+    const helper = async (): Promise<HelperCall> => {
       most = Math.max(most, ++now);
       await new Promise((resolve) => setTimeout(resolve, 20));
       now--;
-      return { ok: true, ports: LIST };
+      return { answer: { ok: true, ports: LIST }, closed: Promise.resolve() };
     };
     const { h } = await handlers({ helper });
     await Promise.all([
@@ -235,13 +240,63 @@ describe("the CloudNet runner's orders", () => {
 
   it("go on asking the helper after one request failed", async () => {
     let calls = 0;
-    const helper = async (): Promise<HelperAnswer> => {
+    const helper = async (): Promise<HelperCall> => {
       if (++calls === 1) throw new Error("lost");
-      return { ok: true, ports: LIST };
+      return { answer: { ok: true, ports: LIST }, closed: Promise.resolve() };
     };
     const { h } = await handlers({ helper });
     await expect(h["cloudnet.ports"]!({})).rejects.toThrow("lost");
     expect(await h["cloudnet.ports"]!({})).toEqual(LIST);
+  });
+
+  it("hold the next request back until the helper's connection before is closed", async () => {
+    let close!: () => void;
+    const closed = new Promise<void>((resolve) => (close = resolve));
+    const asked: HelperRequest[] = [];
+    const helper: Helper = async (r) => {
+      asked.push(r);
+      return asked.length === 1
+        ? { answer: { ok: false, code: "HELPER_UNREACHABLE", message: "The CloudNet helper did not answer within 35 s" }, closed }
+        : { answer: { ok: true, ports: LIST }, closed: Promise.resolve() };
+    };
+    const { h } = await handlers({ helper });
+    await expect(h["cloudnet.openPort"]!({ port: 25570, proto: "tcp" })).rejects.toMatchObject({ code: "HELPER_UNREACHABLE" });
+    const next = h["cloudnet.ports"]!({});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // The helper may still be at work on the first: the second is not sent.
+    expect(asked).toHaveLength(1);
+    close();
+    expect(await next).toEqual(LIST);
+    expect(asked).toHaveLength(2);
+  });
+
+  it("hold it no longer than a helper runs, and answer each order within its own budget", async () => {
+    const asked: { r: HelperRequest; totalMs: number }[] = [];
+    const helper: Helper = async (r, o) => {
+      asked.push({ r, totalMs: o.totalMs });
+      return asked.length === 1
+        ? { answer: { ok: false, code: "HELPER_UNREACHABLE", message: "The CloudNet helper did not answer within 35 s" }, closed: new Promise<void>(() => {}) }
+        : { answer: { ok: true, ports: LIST }, closed: Promise.resolve() };
+    };
+    const { h } = await handlers({ helper });
+    vi.useFakeTimers();
+    expect(HELPER_ASK_MAX_MS).toBe(40_000);
+    expect(HELPER_RUNTIME_MAX_MS).toBe(90_000);
+    await expect(h["cloudnet.openPort"]!({ port: 25570, proto: "tcp" })).rejects.toMatchObject({ code: "HELPER_UNREACHABLE" });
+    // Its connection never closes. The next order waits its 40 s, and is not sent.
+    const second = h["cloudnet.ports"]!({}).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS);
+    expect(await second).toMatchObject({ code: "HELPER_UNREACHABLE", message: expect.stringMatching(/still at work/) });
+    expect(asked).toHaveLength(1);
+    // One at 60 s goes at 90 s, when the hold ends, with what is left of its 40 s.
+    await vi.advanceTimersByTimeAsync(20_000);
+    const third = h["cloudnet.ports"]!({});
+    await vi.advanceTimersByTimeAsync(HELPER_RUNTIME_MAX_MS - 60_000 - 1);
+    expect(asked).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await third).toEqual(LIST);
+    expect(asked).toHaveLength(2);
+    expect(asked[1].totalMs).toBe(HELPER_ASK_MAX_MS - (HELPER_RUNTIME_MAX_MS - 60_000));
   });
 
   it("hand a REST call to the relay as the panel sent it, checked", async () => {

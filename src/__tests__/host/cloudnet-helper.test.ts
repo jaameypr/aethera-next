@@ -3,9 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import { PassThrough } from "node:stream";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import type { PortSpec } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
+import type { HelperSystem } from "@/host/cloudnet/helper/system";
 
 // The root helper of a CloudNet node: the one piece that runs as root. It
 // reads one request line from the runner over a socket, checks the port
@@ -27,9 +29,9 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-const { parseHelperRequest, parseHelperAnswer, HELPER_LINE_MAX } = await import("@/host/cloudnet/helper/request");
-const { PortBook, HELPER_STATE_DIR, PORTS_FILE } = await import("@/host/cloudnet/helper/ports");
-const { realSystem } = await import("@/host/cloudnet/helper/system");
+const { parseHelperRequest, parseHelperAnswer, HELPER_LINE_MAX, HELPER_RUNTIME_MAX_MS } = await import("@/host/cloudnet/helper/request");
+const { PortBook, HELPER_STATE_DIR, PORTS_FILE, LOCK_SUFFIX, BOOK_LOCK_WAIT_MS } = await import("@/host/cloudnet/helper/ports");
+const { realSystem, PROGRAM_TIMEOUT_MS } = await import("@/host/cloudnet/helper/system");
 const { runHelper, HELPER_READ_TIMEOUT_MS } = await import("@/host/cloudnet/helper/main");
 const { askHelper, HELPER_SOCKET } = await import("@/host/cloudnet/helper-client");
 
@@ -83,7 +85,7 @@ function recordingSystem(fails: { allow?: boolean; delete?: boolean; restart?: b
 /** The helper over a pair of streams: what it answered, as lines. */
 async function ask(
   sent: string | null,
-  options: { system?: ReturnType<typeof recordingSystem>["system"]; config?: CloudnetConfig; end?: boolean } = {},
+  options: { system?: HelperSystem; config?: CloudnetConfig; end?: boolean; lockWaitMs?: number } = {},
 ) {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -95,7 +97,8 @@ async function ask(
     input,
     output,
     config: async () => options.config ?? CONFIG,
-    book: () => PortBook.load(bookFile),
+    book: bookFile,
+    lockWaitMs: options.lockWaitMs,
     system: options.system ?? recordingSystem().system,
     log: (line) => logs.push(line),
   });
@@ -329,7 +332,7 @@ describe("the helper", () => {
       input,
       output,
       config: async () => CONFIG,
-      book: () => PortBook.load(bookFile),
+      book: bookFile,
       system,
       log: () => {},
     }).then(() => {
@@ -427,7 +430,7 @@ describe("the helper", () => {
       config: async () => {
         throw new Error("/etc/aethera-runner/cloudnet.json cannot be read (ENOENT)");
       },
-      book: () => PortBook.load(bookFile),
+      book: bookFile,
       system,
       log: () => {},
     });
@@ -455,7 +458,7 @@ describe("the helper", () => {
       restartCloudnet: async () => {},
     };
     const logs: string[] = [];
-    const done = runHelper({ input, output, config: async () => CONFIG, book: () => PortBook.load(bookFile), system, log: (l) => logs.push(l) });
+    const done = runHelper({ input, output, config: async () => CONFIG, book: bookFile, system, log: (l) => logs.push(l) });
     input.write('{"verb":"openPort","port":25570,"proto":"tcp"}\n');
     await done;
     expect(calls).toEqual(["allow 25570/tcp"]);
@@ -466,6 +469,140 @@ describe("the helper", () => {
   it("keeps its book in root's folder for it", () => {
     expect(HELPER_STATE_DIR).toBe("/var/lib/aethera/cloudnet-helper");
     expect(PORTS_FILE).toBe("ports.json");
+  });
+});
+
+describe("the helper's port book, when helpers overlap", () => {
+  const lockFile = () => `${bookFile}${LOCK_SUFFIX}`;
+  const OPEN_25570 = '{"verb":"openPort","port":25570,"proto":"tcp"}\n';
+
+  /** A HelperSystem over a stand-in of ufw's rules, that notes every call. */
+  function ufwStandIn(allow: (s: PortSpec) => Promise<void> = async () => {}) {
+    const rules = new Set<string>();
+    const calls: string[] = [];
+    const system = {
+      ufwAllow: async (s: PortSpec) => {
+        calls.push(`allow ${s.port}/${s.proto}`);
+        await allow(s);
+        rules.add(`${s.port}/${s.proto}`);
+      },
+      ufwDelete: async (s: PortSpec) => {
+        calls.push(`delete ${s.port}/${s.proto}`);
+        rules.delete(`${s.port}/${s.proto}`);
+      },
+      restartCloudnet: async () => {},
+    };
+    return { system, rules, calls };
+  }
+
+  async function booked(): Promise<string[]> {
+    const text = await bookText();
+    return text === null ? [] : (JSON.parse(text) as { opened: PortSpec[] }).opened.map((one) => `${one.port}/${one.proto}`);
+  }
+
+  it("lets one helper at a time change it: a second waits for the first, and the book and ufw agree after", async () => {
+    let letGo!: () => void;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    let began!: () => void;
+    const beginning = new Promise<void>((resolve) => (began = resolve));
+    const { system, rules, calls } = ufwStandIn(async (s) => {
+      if (s.port !== 25570) return;
+      // ufw hangs on the xtables lock, then fails: the first helper undoes its open.
+      began();
+      await held;
+      throw new Error("ERROR: problem running iptables: Another app is currently holding the xtables lock");
+    });
+    const first = ask(OPEN_25570, { system });
+    await beginning;
+    const second = ask('{"verb":"openPort","port":25571,"proto":"tcp"}\n', { system });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // The second has not touched ufw, nor the book.
+    expect(calls).toEqual(["allow 25570/tcp"]);
+    expect(await booked()).toEqual(["25570/tcp"]);
+    letGo();
+    expect((await first).answer).toMatchObject({ ok: false, code: "HOST_MESSAGE" });
+    expect((await second).answer).toMatchObject({ ok: true });
+    expect(calls).toEqual(["allow 25570/tcp", "delete 25570/tcp", "allow 25571/tcp"]);
+    expect(await booked()).toEqual([...rules]);
+    expect(await booked()).toEqual(["25571/tcp"]);
+  });
+
+  it("drops only its own port when it undoes an open: a port booked meanwhile stays", async () => {
+    const { system } = ufwStandIn(async () => {
+      // Another writer, in the moment ufw runs.
+      await writeBook({ opened: [{ port: 25570, proto: "tcp" }, { port: 25571, proto: "tcp" }] });
+      throw new Error("ERROR: Could not load logging rules");
+    });
+    expect((await ask(OPEN_25570, { system })).answer).toMatchObject({ ok: false, code: "HOST_MESSAGE" });
+    expect(await booked()).toEqual(["25571/tcp"]);
+  });
+
+  it("drops only its own port when it closes one: a port booked meanwhile stays", async () => {
+    await ask(OPEN_25570);
+    const { system } = ufwStandIn();
+    system.ufwDelete = async () => {
+      await writeBook({ opened: [{ port: 25570, proto: "tcp" }, { port: 25572, proto: "udp" }] });
+    };
+    const { answer } = await ask('{"verb":"closePort","port":25570,"proto":"tcp"}\n', { system });
+    expect(answer).toEqual({ ok: true, ports: { opened: [{ port: 25572, proto: "udp" }], fixed: FIXED } });
+    expect(await booked()).toEqual(["25572/udp"]);
+  });
+
+  it("changes nothing, and leaves the holder's lock, when another helper holds it past the wait", async () => {
+    await mkdir(path.dirname(bookFile), { recursive: true });
+    // This process is alive: a holder at work.
+    await writeFile(lockFile(), `${process.pid}\n`, { mode: 0o600 });
+    const { system, calls } = recordingSystem();
+    const started = Date.now();
+    const { answer } = await ask(OPEN_25570, { system, lockWaitMs: 300 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+    expect(answer).toMatchObject({ ok: false, code: "HOST_MESSAGE", message: expect.stringMatching(/try again/) });
+    expect(calls).toEqual([]);
+    expect(await bookText()).toBeNull();
+    expect(await readFile(lockFile(), "utf-8")).toBe(`${process.pid}\n`);
+  });
+
+  it("takes over a lock its holder left behind: one of a process that is gone, or one older than a helper runs", async () => {
+    await mkdir(path.dirname(bookFile), { recursive: true });
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(lockFile(), `${gone}\n`, { mode: 0o600 });
+    expect((await ask(OPEN_25570)).answer).toMatchObject({ ok: true });
+
+    await writeFile(lockFile(), `${process.pid}\n`, { mode: 0o600 });
+    const old = (Date.now() - HELPER_RUNTIME_MAX_MS - 5000) / 1000;
+    await utimes(lockFile(), old, old);
+    expect((await ask('{"verb":"openPort","port":25571,"proto":"tcp"}\n', { lockWaitMs: 300 })).answer).toMatchObject({ ok: true });
+    expect(await booked()).toEqual(["25570/tcp", "25571/tcp"]);
+    await expect(stat(lockFile())).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("holds its lock (0600, its pid) while it changes the book, and lets go after, also after a failure", async () => {
+    const seen: { text: string; mode: number }[] = [];
+    const { system } = ufwStandIn(async () => {
+      seen.push({ text: await readFile(lockFile(), "utf-8"), mode: (await stat(lockFile())).mode & 0o777 });
+    });
+    expect((await ask(OPEN_25570, { system })).answer).toMatchObject({ ok: true });
+    await expect(stat(lockFile())).rejects.toMatchObject({ code: "ENOENT" });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].text).toBe(`${process.pid}\n`);
+    if (linux) expect(seen[0].mode).toBe(0o600);
+
+    const failing = recordingSystem({ allow: true });
+    expect((await ask('{"verb":"openPort","port":25571,"proto":"tcp"}\n', { system: failing.system })).answer).toMatchObject({ ok: false });
+    await expect(stat(lockFile())).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("is changed under its lock only", async () => {
+    const book = await PortBook.load(bookFile);
+    await expect(book.open({ port: 25570, proto: "tcp" }, CONFIG, recordingSystem().system)).rejects.toThrow(/lock/);
+    await expect(book.close({ port: 25570, proto: "tcp" }, CONFIG, recordingSystem().system)).rejects.toThrow(/lock/);
+  });
+
+  it(`runs at most ${90} s, its unit's RuntimeMaxSec: the read, the lock's wait and two ufw runs fit, with time to spare`, () => {
+    expect(HELPER_RUNTIME_MAX_MS).toBe(90_000);
+    expect(BOOK_LOCK_WAIT_MS).toBe(10_000);
+    expect(PROGRAM_TIMEOUT_MS).toBe(30_000);
+    expect(HELPER_READ_TIMEOUT_MS + BOOK_LOCK_WAIT_MS + 2 * PROGRAM_TIMEOUT_MS + 10_000).toBeLessThanOrEqual(HELPER_RUNTIME_MAX_MS);
   });
 });
 
@@ -534,18 +671,18 @@ describe("the helper client", () => {
         input: socket,
         output: socket,
         config: async () => CONFIG,
-        book: () => PortBook.load(bookFile),
+        book: bookFile,
         system,
         log: () => {},
       });
     });
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
     try {
-      expect(await askHelper({ verb: "openPort", port: 25570, proto: "tcp" }, { socketPath })).toEqual({
+      expect((await askHelper({ verb: "openPort", port: 25570, proto: "tcp" }, { socketPath })).answer).toEqual({
         ok: true,
         ports: { opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED },
       });
-      expect(await askHelper({ verb: "openPort", port: 2222, proto: "tcp" }, { socketPath })).toMatchObject({
+      expect((await askHelper({ verb: "openPort", port: 2222, proto: "tcp" }, { socketPath })).answer).toMatchObject({
         ok: false,
         code: "RESERVED_PORT",
       });
@@ -558,7 +695,7 @@ describe("the helper client", () => {
   it.runIf(linux)("tries again twice, a second apart, when nothing listens, then gives HELPER_UNREACHABLE", async () => {
     const socketPath = path.join(dir, "missing.sock");
     const started = Date.now();
-    const answer = await askHelper({ verb: "ports" }, { socketPath });
+    const { answer } = await askHelper({ verb: "ports" }, { socketPath });
     const took = Date.now() - started;
     expect(answer).toMatchObject({ ok: false, code: "HELPER_UNREACHABLE" });
     expect(took).toBeGreaterThanOrEqual(1900);
@@ -592,14 +729,14 @@ describe("the helper client", () => {
         input: socket,
         output: socket,
         config: async () => CONFIG,
-        book: () => PortBook.load(bookFile),
+        book: bookFile,
         system: recordingSystem().system,
         log: () => {},
       });
     });
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
     try {
-      expect(await asked).toEqual({ ok: true, ports: { opened: [], fixed: FIXED } });
+      expect((await asked).answer).toEqual({ ok: true, ports: { opened: [], fixed: FIXED } });
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -613,9 +750,65 @@ describe("the helper client", () => {
     });
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
     try {
-      const answer = await askHelper({ verb: "ports" }, { socketPath, timeoutMs: 300 });
+      const { answer, closed } = await askHelper({ verb: "ports" }, { socketPath, timeoutMs: 300, holdMaxMs: 100 });
       expect(answer).toMatchObject({ ok: false, code: "HELPER_UNREACHABLE" });
       expect(connections).toBe(1);
+      await closed;
+    } finally {
+      server.close();
+    }
+  });
+
+  it.runIf(linux)("keeps the connection after it stopped waiting, until the helper closes it", async () => {
+    const socketPath = path.join(dir, "slow.sock");
+    let peer: net.Socket | undefined;
+    const server = net.createServer((socket) => {
+      peer = socket;
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const call = await askHelper({ verb: "ports" }, { socketPath, timeoutMs: 200 });
+      expect(call.answer).toMatchObject({ ok: false, code: "HELPER_UNREACHABLE" });
+      let closed = false;
+      void call.closed.then(() => (closed = true));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // The helper is still at work, on its connection.
+      expect(closed).toBe(false);
+      expect(peer?.destroyed).toBe(false);
+      peer!.end();
+      await call.closed;
+    } finally {
+      server.close();
+    }
+  });
+
+  it.runIf(linux)("lets go of a connection the helper keeps, after holdMaxMs at the latest", async () => {
+    const socketPath = path.join(dir, "stuck.sock");
+    let gone!: () => void;
+    const peerClosed = new Promise<void>((resolve) => (gone = resolve));
+    const server = net.createServer((socket) => socket.on("close", () => gone()));
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const call = await askHelper({ verb: "ports" }, { socketPath, timeoutMs: 200, holdMaxMs: 400 });
+      const after = Date.now();
+      await call.closed;
+      expect(Date.now() - after).toBeGreaterThanOrEqual(350);
+      await peerClosed;
+    } finally {
+      server.close();
+    }
+  });
+
+  it.runIf(linux)("is done with the connection as soon as the helper answered", async () => {
+    const socketPath = path.join(dir, "quick.sock");
+    const server = net.createServer((socket) => socket.write('{"ok":true,"state":"restarting"}\n'));
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const call = await askHelper({ verb: "restart" }, { socketPath });
+      expect(call.answer).toEqual({ ok: true, state: "restarting" });
+      const after = Date.now();
+      await call.closed;
+      expect(Date.now() - after).toBeLessThan(200);
     } finally {
       server.close();
     }
@@ -626,7 +819,7 @@ describe("the helper client", () => {
     const server = net.createServer((socket) => socket.end('{"ok":true,"shell":"/bin/sh"}\n'));
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
     try {
-      expect(await askHelper({ verb: "ports" }, { socketPath })).toMatchObject({ ok: false, code: "HELPER_UNREACHABLE" });
+      expect((await askHelper({ verb: "ports" }, { socketPath })).answer).toMatchObject({ ok: false, code: "HELPER_UNREACHABLE" });
     } finally {
       server.close();
     }
@@ -638,7 +831,7 @@ describe("the helper client", () => {
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
     process.env.AETHERA_CLOUDNET_HELPER_SOCKET = socketPath;
     try {
-      expect(await askHelper({ verb: "restart" })).toEqual({ ok: true, state: "restarting" });
+      expect((await askHelper({ verb: "restart" })).answer).toEqual({ ok: true, state: "restarting" });
     } finally {
       delete process.env.AETHERA_CLOUDNET_HELPER_SOCKET;
       server.close();

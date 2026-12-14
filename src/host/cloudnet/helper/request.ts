@@ -33,6 +33,14 @@ export const HELPER_LINE_MAX = 4096;
 export const HELPER_ANSWER_MAX = 64 * 1024;
 /** An error message in an answer: at most this many characters. */
 export const ANSWER_MESSAGE_MAX = 1000;
+/**
+ * The most one helper instance runs: its unit's RuntimeMaxSec (90, Task 16).
+ * Reading the request (5 s), waiting for the port book's lock (10 s), `ufw
+ * allow` and, when that fails, `ufw delete` (30 s each), and 15 s to spare.
+ * The runner holds its next request back until the connection of the one
+ * before is closed, and never longer than this.
+ */
+export const HELPER_RUNTIME_MAX_MS = 90_000;
 const CODE = /^[A-Z][A-Z_]{0,63}$/;
 
 function json(line: string, max: number): unknown {

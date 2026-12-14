@@ -3,7 +3,7 @@ import { isHostError } from "../../errors";
 import { ProtocolError } from "../../protocol/check";
 import type { CloudnetConfig } from "../config";
 import { portList } from "../port-rules";
-import type { PortBook } from "./ports";
+import { PortBook } from "./ports";
 import {
   ANSWER_MESSAGE_MAX,
   HELPER_LINE_MAX,
@@ -97,8 +97,10 @@ export async function runHelper(o: {
   output: Writable;
   /** The CloudNet config root wrote (its reserved ports). */
   config: () => Promise<CloudnetConfig>;
-  /** The helper's book of the ports it opened. */
-  book: () => Promise<PortBook>;
+  /** The file of the helper's book of the ports it opened (ports.ts). */
+  book: string;
+  /** For tests: how long a change waits for the book's lock. */
+  lockWaitMs?: number;
   system: HelperSystem;
   log: (line: string) => void;
 }): Promise<void> {
@@ -124,23 +126,26 @@ export async function runHelper(o: {
 
 async function carryOut(
   r: HelperRequest,
-  o: { config: () => Promise<CloudnetConfig>; book: () => Promise<PortBook>; system: HelperSystem },
+  o: { config: () => Promise<CloudnetConfig>; book: string; lockWaitMs?: number; system: HelperSystem },
 ): Promise<HelperAnswer> {
   switch (r.verb) {
     case "restart":
       await o.system.restartCloudnet();
       return { ok: true, state: "restarting" };
     case "ports": {
-      const [c, book] = await Promise.all([o.config(), o.book()]);
+      const [c, book] = await Promise.all([o.config(), PortBook.load(o.book)]);
       return { ok: true, ports: portList(c, book.opened) };
     }
-    case "openPort": {
-      const [c, book] = await Promise.all([o.config(), o.book()]);
-      return { ok: true, ports: await book.open({ port: r.port, proto: r.proto }, c, o.system) };
-    }
+    case "openPort":
     case "closePort": {
-      const [c, book] = await Promise.all([o.config(), o.book()]);
-      return { ok: true, ports: await book.close({ port: r.port, proto: r.proto }, c, o.system) };
+      const c = await o.config();
+      const spec = { port: r.port, proto: r.proto };
+      const ports = await PortBook.change(
+        o.book,
+        (book) => (r.verb === "openPort" ? book.open(spec, c, o.system) : book.close(spec, c, o.system)),
+        { waitMs: o.lockWaitMs },
+      );
+      return { ok: true, ports };
     }
   }
 }

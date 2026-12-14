@@ -21,7 +21,8 @@ export const UFW = "/usr/sbin/ufw";
 export const SYSTEMCTL = "/usr/bin/systemctl";
 /** Marks the rules the helper adds (`ufw status` shows it). */
 const RULE_COMMENT = "aethera-port";
-const TIMEOUT_MS = 30_000;
+/** The most one run of ufw or systemctl takes before it is killed. */
+export const PROGRAM_TIMEOUT_MS = 30_000;
 const ENV: Record<string, string> = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" };
 /** ufw and systemctl print a few lines; more is cut, not kept. */
 const OUTPUT_MAX_BYTES = 64 * 1024;
@@ -50,7 +51,7 @@ function run(file: string, args: string[]): Promise<void> {
       file,
       args,
       {
-        timeout: TIMEOUT_MS,
+        timeout: PROGRAM_TIMEOUT_MS,
         // Nothing of the helper's own environment: the panel's typings name variables a node never has.
         env: ENV as NodeJS.ProcessEnv,
         encoding: "utf8",
@@ -63,7 +64,7 @@ function run(file: string, args: string[]): Promise<void> {
         const e = err as Error & { code?: unknown; killed?: boolean; signal?: string | null };
         const words = said(stderr, stdout);
         const why = e.killed
-          ? `it did not end within ${TIMEOUT_MS / 1000} s`
+          ? `it did not end within ${PROGRAM_TIMEOUT_MS / 1000} s`
           : typeof e.code === "number"
             ? `it exited with ${e.code}`
             : e.signal

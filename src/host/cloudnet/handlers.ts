@@ -14,7 +14,8 @@ import type { OrderFn } from "../runner/order-handler";
 import type { StateStore } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
 import type { CloudnetConfig } from "./config";
-import type { HelperAnswer, HelperRequest } from "./helper/request";
+import { HELPER_ASK_MAX_MS, type HelperCall } from "./helper-client";
+import { HELPER_RUNTIME_MAX_MS, type HelperAnswer, type HelperRequest } from "./helper/request";
 import { capacity, hostMetrics } from "./metrics";
 import { isFixed, isReserved, problemMessage } from "./port-rules";
 import type { RestRelay } from "./rest";
@@ -63,6 +64,23 @@ function checked<T>(parse: () => T): T {
   }
 }
 
+/** Whether `p` settled within `ms`. */
+function within(p: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), Math.max(0, ms));
+    p.then(
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+    );
+  });
+}
+
 function fromHelper(answer: { code: string; message: string }): Error {
   if (HELPER_CODES.has(answer.code as HostErrorCode)) return new HostError(answer.code as HostErrorCode, answer.message);
   // A plain error: the panel is told its message (HOST_MESSAGE).
@@ -72,23 +90,41 @@ function fromHelper(answer: { code: string; message: string }): Error {
 export function createCloudnetHandlers(d: {
   config: CloudnetConfig;
   relay: Pick<RestRelay, "call">;
-  /** One request to the root helper (helper-client.ts). */
-  helper: (r: HelperRequest) => Promise<HelperAnswer>;
+  /** One request to the root helper within `totalMs` (helper-client.ts askHelper). */
+  helper: (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
   /** The runner's state: where an address the panel announces is kept. */
   store: StateStore;
   log?: (line: string) => void;
 }): Record<CloudnetRunnerOrder, OrderFn> {
   const { config } = d;
 
-  // One request to the helper at a time: it reads and writes its port book
-  // whole, and two at once could each miss the other's port.
-  let queue: Promise<unknown> = Promise.resolve();
+  // One request to the helper at a time, and the next only once the
+  // connection of the one before is closed: a helper the runner stopped
+  // waiting for still finishes its work (and its port book) first. That
+  // hold ends after HELPER_RUNTIME_MAX_MS at the latest, when systemd has
+  // ended the helper. A request waits for its turn within its own
+  // HELPER_ASK_MAX_MS, so the panel (60 s) always hears back first.
+  let free: Promise<void> = Promise.resolve();
   async function ask(r: HelperRequest): Promise<HelperAnswer & { ok: true }> {
-    const answered = queue.then(() => d.helper(r));
-    queue = answered.catch(() => {});
-    const answer = await answered;
-    if (!answer.ok) throw fromHelper(answer);
-    return answer;
+    const until = Date.now() + HELPER_ASK_MAX_MS;
+    const before = free;
+    let done!: () => void;
+    free = new Promise<void>((resolve) => (done = resolve));
+    if (!(await within(before, until - Date.now()))) {
+      // Not sent: the one after waits for the one before, as this one did.
+      void before.then(done);
+      throw new HostError("HELPER_UNREACHABLE", "The CloudNet helper is still at work on an earlier request: try again in a minute");
+    }
+    let call: HelperCall;
+    try {
+      call = await d.helper(r, { totalMs: Math.max(1, until - Date.now()) });
+    } catch (err) {
+      done();
+      throw err;
+    }
+    void within(call.closed, HELPER_RUNTIME_MAX_MS).then(done);
+    if (!call.answer.ok) throw fromHelper(call.answer);
+    return call.answer;
   }
 
   async function ports(r: HelperRequest): Promise<PortList> {
