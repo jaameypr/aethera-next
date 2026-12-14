@@ -513,27 +513,28 @@ export interface HostBackups {
   ): Promise<BackupArchive>;
   /**
    * Takes an uploaded archive (`staged`, relative to the backup directory)
-   * into the import folder. A .zip is converted to .tar.gz.
+   * into the import folder. A .zip is converted to .tar.gz. An archive
+   * uploaded in pieces waits there in the panel's store
+   * (PanelStore.importUploads); a download is staged by stageStream.
    */
   importArchive(staged: string, filename: string): Promise<ImportedArchive>;
   /**
-   * One piece of an archive that is uploaded in pieces, at `offset`. Offset 0
-   * starts the file anew, any other offset must be the size the file has
-   * (UploadOffsetError otherwise). Says the size after the piece. `uploadId`
-   * is a UUID. TOO_LARGE beyond the size an upload may have
-   * (AETHERA_MAX_UPLOAD_BYTES).
+   * Stores a whole archive that arrives as one stream: a download of
+   * `owner`'s, under `id` (a UUID the caller chose), in the import folder.
+   * Refused (REFUSED) when the disk has not room for `size` bytes and the
+   * margin a disk keeps; TOO_LARGE past what an upload may hold.
    */
-  stageChunk(
-    uploadId: string,
-    offset: number,
-    data: Uint8Array,
-    /** The user it belongs to: another user's piece under the same id is an upload of their own. */
-    owner: string,
-  ): Promise<{ staged: string; size: number }>;
-  /** The user's upload as far as it has arrived, or null if there is none. */
-  stagedUpload(uploadId: string, owner: string): Promise<{ staged: string; size: number } | null>;
-  /** Stores a whole archive that arrives as one stream, under a name of the host's choosing. */
-  stageStream(stream: ReadableStream<Uint8Array>): Promise<{ staged: string }>;
+  stageStream(
+    stream: ReadableStream<Uint8Array>,
+    by: { owner: string; id: string; size: number },
+  ): Promise<{ staged: string }>;
+  /**
+   * The downloads of `owner` in the import folder that are not imported (yet),
+   * whole or arriving: their ids and sizes.
+   */
+  stagedDownloads(owner: string): Promise<Array<{ id: string; size: number }>>;
+  /** Removes an upload or download in the import folder (`imports/…`). Removing what is gone is fine. */
+  removeStaged(staged: string): Promise<void>;
   /**
    * Removes uploads and downloads in the import folder that were not imported
    * within `maxAgeMs`, and copies on their way into a restore that are older.
@@ -777,6 +778,12 @@ export interface PieceUploads {
   admit<T>(owner: string, uploadId: string, limits: OpenUploadLimits, start: () => Promise<T>): Promise<T>;
   /** The record and what has arrived; null if there is no such upload. */
   get(owner: string, uploadId: string): Promise<(PieceUploadRecord & { arrived: number }) | null>;
+  /**
+   * Every upload the user has here, open or not, until it is removed or
+   * swept: its declared size, or for one without a record that can be read,
+   * what has arrived of it.
+   */
+  list(owner: string): Promise<Array<{ uploadId: string; size: number }>>;
   /** The staged file as a stream. NOT_FOUND if there is none. */
   open(owner: string, uploadId: string): Promise<ReadableStream<Uint8Array>>;
   /** The staged file's plain name in its folder (for the backup worker). */
@@ -806,15 +813,19 @@ export interface PanelStore {
   };
   /** Uploads that arrive in pieces, for any target; see PieceUploads. */
   pieceUploads: PieceUploads;
-  /** Modpack files, each under the id of its upload (a UUID). */
+  /**
+   * Backup archives uploaded in pieces to be imported, in the import folder
+   * of the backup directory (`imports/<fileName>`), where the import takes
+   * them from without a copy; see PieceUploads.
+   */
+  importUploads: PieceUploads;
+  /**
+   * Modpack files uploaded in pieces, in the modpack folder of the data
+   * directory, where `packs` reads and keeps them; see PieceUploads.
+   */
+  packUploads: PieceUploads;
+  /** Modpack files, each under the id of its upload (a UUID), as packUploads stages them. */
   packs: {
-    /**
-     * One piece of a file, at `offset`. Offset 0 starts the file anew, any
-     * other offset must be the size the file has (UploadOffsetError
-     * otherwise). Says the size after the piece. TOO_LARGE beyond the size an
-     * upload may have.
-     */
-    stageChunk(uploadId: string, offset: number, data: Uint8Array, owner: string): Promise<number>;
     /** Removes files older than `maxAgeMs`, finished or not. Says how many. */
     sweepStaged(maxAgeMs: number): Promise<number>;
     /**

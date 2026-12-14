@@ -248,6 +248,7 @@ const CODE_TEXTS: ReadonlyMap<string, string> = new Map([
   ["MODS_UNSUPPORTED", "uploads.modsUnsupported"],
   ["PLUGINS_UNSUPPORTED", "uploads.pluginsUnsupported"],
   ["ADDON_NAME", "uploads.addonName"],
+  ["IMPORT_LIMIT", "uploads.importLimit"],
 ]);
 
 /**
@@ -308,6 +309,10 @@ export function uploadErrorText(
  * Uploads a file in pieces to the given chunk endpoint, then calls the
  * finalize endpoint.  Returns the finalize response as { status, body }.
  *
+ * With `cancelUrl`, an upload that is not finished lets go of what the panel
+ * staged of it: a DELETE there (with X-Upload-Id) when its pieces or its
+ * finalize fail, and when the tab goes away before it is finished.
+ *
  * @param file          The File (or Blob) to upload
  * @param chunkUrl      POST endpoint that receives each piece
  * @param finalizeUrl   POST endpoint called after all pieces are uploaded
@@ -320,17 +325,41 @@ export async function uploadChunked(
   finalizeUrl: string,
   finalizeBody: Record<string, unknown>,
   onProgress: (p: UploadProgress) => void,
+  options: { cancelUrl?: string } = {},
 ): Promise<{ status: number; body: string }> {
   const uploadId = crypto.randomUUID();
+  const { cancelUrl } = options;
+  const cancel = () => {
+    if (cancelUrl) {
+      fetch(cancelUrl, { method: "DELETE", headers: { "X-Upload-Id": uploadId }, keepalive: true }).catch(() => {});
+    }
+  };
+  if (cancelUrl) window.addEventListener("pagehide", cancel);
 
-  await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, { onProgress });
-  onProgress({ loaded: file.size, total: file.size, percent: 100 });
+  try {
+    try {
+      await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, { onProgress });
+    } catch (err) {
+      cancel();
+      throw err;
+    }
+    onProgress({ loaded: file.size, total: file.size, percent: 100 });
 
-  const res = await fetch(finalizeUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ uploadId, filename: file.name, ...finalizeBody }),
-  });
-
-  return { status: res.status, body: await res.text() };
+    let res: Response;
+    try {
+      res = await fetch(finalizeUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadId, filename: file.name, ...finalizeBody }),
+      });
+    } catch (err) {
+      // The import may have started: then the panel refuses the DELETE.
+      cancel();
+      throw err;
+    }
+    if (!res.ok) cancel();
+    return { status: res.status, body: await res.text() };
+  } finally {
+    if (cancelUrl) window.removeEventListener("pagehide", cancel);
+  }
 }

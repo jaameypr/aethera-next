@@ -185,6 +185,19 @@ export const de = {
       usernamePlaceholder: "benutzername",
       emailPlaceholder: "benutzer@example.com",
       searchPlaceholder: "Benutzer suchen…",
+      imports: {
+        title: "Backup-Importe",
+        off: "Backup-Importe sind ausgeschaltet: Bei einem Limit von 0 kann niemand importieren.",
+        limitText:
+          "Jeder Benutzer darf insgesamt Backups bis zu {limit} importieren. Laufende Uploads und Downloads zählen mit.",
+        label: "Limit pro Benutzer (GiB)",
+        save: "Speichern",
+        hint: "0 schaltet Importe aus. Ein niedrigeres Limit lehnt neue Importe von Benutzern darüber ab; laufende Importe gehen weiter.",
+        saved: "Import-Limit gespeichert",
+        saveFailed: "Das Import-Limit konnte nicht gespeichert werden",
+        total: "Importe: {used} von {limit}",
+        inProgress: "{size} laufend",
+      },
     },
     roles: {
       title: "Rollen",
@@ -1996,6 +2009,11 @@ export const de = {
       unsupportedFile: "Nur .tar.gz und .zip Dateien werden unterstützt",
       urlRequired: "Bitte eine URL eingeben",
       fileRequired: "Bitte eine Datei auswählen",
+      usage: "Deine Importe: {used} von {limit}",
+      importsOff: "Backup-Importe sind ausgeschaltet.",
+      limitReached:
+        "Dieser Import würde dein Import-Limit überschreiten ({used} von {limit} belegt). Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
+      fileTooLarge: "Diese Datei ist größer als das, was von deinem Import-Limit übrig ist ({size}).",
     },
     restore: {
       title: "Backup wiederherstellen",
@@ -2293,5 +2311,7 @@ export const de = {
     proxyBadGateway: "Das Panel ist nicht erreichbar (502). Versuche es später erneut.",
     proxyUnavailable: "Das Panel ist gerade nicht verfügbar (503). Versuche es später erneut.",
     proxyTimeout: "Das Panel hat nicht rechtzeitig geantwortet (504). Versuche es später erneut.",
+    importLimit:
+      "Dieser Import würde dein Import-Limit überschreiten. Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
   },
 } satisfies TranslationDict;

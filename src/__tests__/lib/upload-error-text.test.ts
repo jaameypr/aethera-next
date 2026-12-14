@@ -30,6 +30,10 @@ describe("uploadErrorText for add-ons", () => {
     expect(code("NO_ROOM")).toBe("t:uploads.noRoom");
   });
 
+  it("says a refusal because of the import limit in the user's words", () => {
+    expect(uploadErrorText(new UploadError("refused", "x", 413, "IMPORT_LIMIT"), t, "f")).toBe("t:uploads.importLimit");
+  });
+
   it("keeps the panel's text for other refusals", () => {
     expect(uploadErrorText(new UploadError("refused", "Disk full", 400), t, "f")).toBe("Disk full");
   });

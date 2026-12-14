@@ -182,6 +182,19 @@ export const en = {
       usernamePlaceholder: "username",
       emailPlaceholder: "user@example.com",
       searchPlaceholder: "Search users…",
+      imports: {
+        title: "Backup imports",
+        off: "Backup imports are switched off: with a limit of 0, no user can import.",
+        limitText:
+          "Each user may import backups of up to {limit} in all. Uploads and downloads under way count as well.",
+        label: "Limit per user (GiB)",
+        save: "Save",
+        hint: "0 switches imports off. A lower limit refuses new imports of users above it; imports under way go on.",
+        saved: "Import limit saved",
+        saveFailed: "The import limit could not be saved",
+        total: "Imports: {used} of {limit}",
+        inProgress: "{size} under way",
+      },
     },
     roles: {
       title: "Roles",
@@ -1986,6 +1999,11 @@ export const en = {
       unsupportedFile: "Only .tar.gz and .zip files are supported",
       urlRequired: "Please enter a URL",
       fileRequired: "Please select a file",
+      usage: "Your imports: {used} of {limit}",
+      importsOff: "Backup imports are switched off.",
+      limitReached:
+        "This import would take you past your import limit ({used} of {limit} used). Delete imported backups you no longer need, or ask an admin for a higher limit.",
+      fileTooLarge: "This file is larger than what is left of your import limit ({size}).",
     },
     restore: {
       title: "Restore Backup",
@@ -2282,6 +2300,8 @@ export const en = {
     proxyBadGateway: "The panel could not be reached (502). Try again later.",
     proxyUnavailable: "The panel is unavailable right now (503). Try again later.",
     proxyTimeout: "The panel did not answer in time (504). Try again later.",
+    importLimit:
+      "This import would take you past your import limit. Delete imported backups you no longer need, or ask an admin for a higher limit.",
   },
 } as const;
 

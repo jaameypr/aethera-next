@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { toast } from "sonner";
 import { useLocale } from "@/context/locale-context";
 import { uploadChunked, uploadErrorText, UploadError, type UploadProgress } from "@/lib/utils/upload-chunked";
@@ -38,6 +38,21 @@ interface ImportResult {
   components: string[];
 }
 
+/** What the user has imported and has under way, and the most they may import in all. */
+interface ImportUsage {
+  stored: number;
+  inProgress: number;
+  limit: number;
+}
+
+/** A refusal of the panel's because of the import limit. */
+class ImportLimitReached extends Error {
+  constructor() {
+    super("IMPORT_LIMIT");
+    this.name = "ImportLimitReached";
+  }
+}
+
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -73,7 +88,44 @@ export function ImportBackupDialog({
   const [file, setFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [usage, setUsage] = useState<ImportUsage | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  /** Asks the panel what the user has against the import limit; says it, or null. */
+  const loadUsage = useCallback(async (): Promise<ImportUsage | null> => {
+    try {
+      const res = await fetch("/api/backups/import", { cache: "no-store" });
+      if (!res.ok) return null;
+      const body = (await res.json()) as Partial<ImportUsage>;
+      if (typeof body.stored !== "number" || typeof body.inProgress !== "number" || typeof body.limit !== "number") {
+        return null;
+      }
+      const seen = { stored: body.stored, inProgress: body.inProgress, limit: body.limit };
+      setUsage(seen);
+      return seen;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open) void loadUsage();
+  }, [open, loadUsage]);
+
+  const used = usage ? usage.stored + usage.inProgress : 0;
+  /** The file would take the user past the limit: it is not sent (the panel would refuse it). */
+  const fileTooLarge = usage !== null && file !== null && (used >= usage.limit || file.size > usage.limit - used);
+
+  /** The words for a refusal because of the limit, with what the user has now. */
+  async function limitText(): Promise<string> {
+    const now = (await loadUsage()) ?? usage;
+    if (!now) return t("uploads.importLimit");
+    if (now.limit === 0) return t("backupDialogs.import.importsOff");
+    return t("backupDialogs.import.limitReached", {
+      used: formatSize(now.stored + now.inProgress),
+      limit: formatSize(now.limit),
+    });
+  }
 
   function reset() {
     setTab("upload");
@@ -144,6 +196,7 @@ export function ImportBackupDialog({
 
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
+          if (data.code === "IMPORT_LIMIT") throw new ImportLimitReached();
           throw new Error(data.error || t("backupDialogs.import.importFailed"));
         }
 
@@ -154,18 +207,27 @@ export function ImportBackupDialog({
           return;
         }
 
+        if (fileTooLarge) throw new ImportLimitReached();
+
         const { status, body } = await uploadChunked(
           file,
           "/api/backups/import/chunk",
           "/api/backups/import",
           {},
           (p) => setProgress(p),
+          { cancelUrl: "/api/backups/import/chunk" },
         );
         setProgress(null);
 
         if (status < 200 || status >= 300) {
           let errMsg = t("backupDialogs.import.importFailed");
-          try { errMsg = JSON.parse(body).error || errMsg; } catch {}
+          let code: unknown;
+          try {
+            const data = JSON.parse(body);
+            errMsg = data.error || errMsg;
+            code = data.code;
+          } catch {}
+          if (code === "IMPORT_LIMIT") throw new ImportLimitReached();
           throw new Error(errMsg);
         }
 
@@ -177,12 +239,17 @@ export function ImportBackupDialog({
       toast.success(t("backupDialogs.import.success"));
       onImported?.(backup);
     } catch (err) {
+      if (err instanceof ImportLimitReached || (err instanceof UploadError && err.code === "IMPORT_LIMIT")) {
+        toast.error(await limitText());
+        return;
+      }
       toast.error(
         err instanceof UploadError
           ? uploadErrorText(err, t, t("backupDialogs.import.importFailed"))
           : err instanceof Error ? err.message : t("backupDialogs.import.importFailed"),
       );
     } finally {
+      void loadUsage();
       setLoading(false);
       setProgress(null);
     }
@@ -360,6 +427,20 @@ export function ImportBackupDialog({
           </TabsContent>
         </Tabs>
 
+        {usage && (
+          <p className="text-xs text-muted-foreground" data-testid="import-usage">
+            {usage.limit === 0
+              ? t("backupDialogs.import.importsOff")
+              : t("backupDialogs.import.usage", { used: formatSize(used), limit: formatSize(usage.limit) })}
+          </p>
+        )}
+        {tab === "upload" && fileTooLarge && usage && usage.limit > 0 && (
+          <p className="flex items-center gap-1.5 text-xs text-warning" role="alert">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            {t("backupDialogs.import.fileTooLarge", { size: formatSize(Math.max(0, usage.limit - used)) })}
+          </p>
+        )}
+
         {progress && (
           <div className="space-y-1.5">
             <div className="h-2 rounded-full bg-secondary overflow-hidden">
@@ -384,7 +465,7 @@ export function ImportBackupDialog({
           </Button>
           <Button
             onClick={handleImport}
-            disabled={loading || (tab === "upload" ? !file : !url.trim())}
+            disabled={loading || (tab === "upload" ? !file || fileTooLarge : !url.trim())}
           >
             {loading && progress ? (
               <>

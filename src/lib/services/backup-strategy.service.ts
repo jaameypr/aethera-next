@@ -751,6 +751,13 @@ export async function importBackupViaWorker(
   staged: string,
   filename: string,
   actorId: string,
+  options: {
+    /**
+     * Called once the job has ended, done or failed, after its backup was
+     * written down; also when it could not be started.
+     */
+    ended?: () => void | Promise<void>;
+  } = {},
 ): Promise<IAsyncJob> {
   await connectDB();
 
@@ -762,11 +769,20 @@ export async function importBackupViaWorker(
     payload: { actorId },
   });
 
-  dispatchBackupJob(job._id.toString(), "backup:import", {
-    staged,
-    filename,
-  }).catch((err) => {
+  dispatchBackupJob(
+    job._id.toString(),
+    "backup:import",
+    {
+      staged,
+      filename,
+    },
+    { ended: options.ended },
+  ).catch(async (err) => {
     console.error(`[backup-strategy] Failed to dispatch backup:import job ${job._id}:`, err);
+    // Not started, so it will not end: what waits for its end is let go now.
+    await Promise.resolve()
+      .then(options.ended)
+      .catch((e) => console.warn(`[backup-strategy] What follows the end of job ${job._id} failed:`, e));
   });
 
   return job.toObject() as IAsyncJob;
