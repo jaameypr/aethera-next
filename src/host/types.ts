@@ -38,8 +38,8 @@ export interface ServerRef {
 
 export type ProxyKind = "paper" | "fabric" | "neoforge";
 
-/** Why a route is left out of the routes file. */
-export type RouteReason = "no-container" | "not-a-server" | "other-server" | "not-on-network" | "no-port";
+/** Why a route is left out of the routes file. name-twice: the wish names it for two servers, so neither has it. */
+export type RouteReason = "no-container" | "not-a-server" | "other-server" | "not-on-network" | "no-port" | "name-twice";
 
 export interface RoutingWish {
   /** The host's players' domain; null: routing off here (then `routes` is empty). */
