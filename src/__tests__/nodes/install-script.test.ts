@@ -190,7 +190,7 @@ describe.skipIf(!shell)("the install script, run", () => {
         'echo "docker $* TOKEN_ENV=${AETHERA_INSTALL_TOKEN:+set}" >> "$STUB_DIR/docker.log"',
         'case "$1" in',
         '  info) exit 0 ;;',
-        '  ps) case "$*" in *--filter*) printf "%b" "${STUB_SERVERS:-}" ;; *) printf "%b" "${STUB_PS:-}" ;; esac ;;',
+        '  ps) case "$*" in *--filter*) [ -z "${STUB_PS_FAIL:-}" ] || exit 1; printf "%b" "${STUB_SERVERS:-}" ;; *) printf "%b" "${STUB_PS:-}" ;; esac ;;',
         '  volume) [ -n "${STUB_VOLUME:-}" ] ;;',
         // The runner's container, when a test has one: its image, its settings, a helper under way.
         '  inspect) case "$*" in',
@@ -198,7 +198,9 @@ describe.skipIf(!shell)("the install script, run", () => {
         '    *Config.Labels*) [ -n "${STUB_ROUTER+x}" ] && echo "found ${STUB_ROUTER}" ;;',
         '    *State.Running*) [ -n "${STUB_HELPER:-}" ] && echo true ;;',
         '    *Config.Image*) [ -n "${STUB_RUNNER:-}" ] && echo "${STUB_RUNNER_IMAGE:-ghcr.io/jaameypr/aethera-runner@sha256:0000}" ;;',
-        '    *Config.Env*) [ -n "${STUB_RUNNER:-}" ] && printf "PATH=/bin\\nAETHERA_DATA_DIR=%s\\nAETHERA_BACKUP_DIR=%s\\n" "${STUB_DATA:-}" "${STUB_BACKUP:-}" ;;',
+        '    *Config.Env*" aethera-runner") [ -n "${STUB_RUNNER:-}" ] && printf "PATH=/bin\\nAETHERA_DATA_DIR=%s\\nAETHERA_BACKUP_DIR=%s\\n${STUB_RUNNER_HARDENING:+AETHERA_SERVER_HARDENING=$STUB_RUNNER_HARDENING\\n}" "${STUB_DATA:-}" "${STUB_BACKUP:-}" ;;',
+        // A server's container: its env turns autopause on when the test names it in STUB_AUTOPAUSE.
+        '    *Config.Env*) eval "last=\\${$#}"; case " ${STUB_AUTOPAUSE:-} " in *" $last "*) printf "PATH=/bin\\nENABLE_AUTOPAUSE=${STUB_AUTOPAUSE_VALUE:-TRUE}\\n" ;; *) printf "PATH=/bin\\nTYPE=PAPER\\n" ;; esac ;;',
         '    *-f*) echo "running 0" ;;',
         '    *) [ -n "${STUB_RUNNER:-}" ] ;;',
         '  esac ;;',
@@ -556,11 +558,101 @@ describe.skipIf(!shell)("the install script, run", () => {
     }
   });
 
-  it("hardens the servers' containers only when asked (AETHERA_SERVER_HARDENING)", () => {
+  it("hardens the servers' containers unless told not to (AETHERA_SERVER_HARDENING)", () => {
+    const startOf = () => log().split("\n").find((l) => l.startsWith("docker run -d"))!;
     expect(run(good()).status).toBe(0);
-    expect(log().split("\n").find((l) => l.startsWith("docker run -d"))).not.toContain("AETHERA_SERVER_HARDENING");
+    expect(startOf()).toContain("-e AETHERA_SERVER_HARDENING=true");
     expect(run([...good(), "--server-hardening"]).status).toBe(0);
-    const start = log().split("\n").reverse().find((l) => l.startsWith("docker run -d"))!;
-    expect(start).toContain("-e AETHERA_SERVER_HARDENING=true");
+    expect(startOf()).toContain("-e AETHERA_SERVER_HARDENING=true");
+    expect(run([...good(), "--no-server-hardening"]).status).toBe(0);
+    expect(startOf()).toContain("-e AETHERA_SERVER_HARDENING=false");
+    expect(startOf()).not.toContain("AETHERA_SERVER_HARDENING=true");
+  });
+
+  it("refuses both --server-hardening and --no-server-hardening, and either with --uninstall", () => {
+    for (const args of [
+      [...good(), "--server-hardening", "--no-server-hardening"],
+      ["--uninstall", "--server-hardening"],
+      ["--firewall-off", "--no-server-hardening"],
+    ]) {
+      const { status } = run(args, { STUB_RUNNER: "1" });
+      expect(status, args.join(" ")).not.toBe(0);
+      expect(log()).not.toMatch(/docker (pull|run|rm)/);
+    }
+  });
+
+  describe("server hardening turned on or off with --update", () => {
+    const SAME = { STUB_RUNNER: "1", STUB_RUNNER_IMAGE: `ghcr.io/jaameypr/aethera-runner@${IMAGE.split("@")[1]}` };
+    const helper = () => log().split("\n").find((l) => l.includes(" update-helper ")) ?? "";
+
+    it("replaces the runner with the setting, on the image it runs already", () => {
+      expect(run(["--update", "--server-hardening"], { ...SAME, STUB_SERVERS: "aethera-mc-proj-a\n" }).status).toBe(0);
+      expect(helper()).toMatch(/update-helper --container aethera-runner --image \S+ --server-hardening on/);
+
+      expect(run(["--update", "--no-server-hardening"], SAME).status).toBe(0);
+      expect(helper()).toMatch(/update-helper --container aethera-runner --image \S+ --server-hardening off/);
+    });
+
+    it("leaves the setting to the runner without either", () => {
+      expect(run(["--update"], { STUB_RUNNER: "1" }).status).toBe(0);
+      expect(helper()).not.toContain("--server-hardening");
+    });
+
+    it.each(["TRUE", "true", "on", "Yes", "1"])(
+      "refuses to turn it on while a server's container has ENABLE_AUTOPAUSE=%s, naming it and the fix",
+      (value) => {
+        const { status, out } = run(["--update", "--server-hardening"], {
+          ...SAME,
+          STUB_SERVERS: "aethera-mc-proj-a\naethera-mc-proj-b\n",
+          STUB_AUTOPAUSE: "aethera-mc-proj-b",
+          STUB_AUTOPAUSE_VALUE: value,
+        });
+        expect(status).not.toBe(0);
+        expect(out).toMatch(/aethera-mc-proj-b/);
+        expect(out).not.toMatch(/aethera-mc-proj-a\b/);
+        expect(out).toMatch(/remove ENABLE_AUTOPAUSE/i);
+        expect(log()).not.toMatch(/docker (pull|run)/);
+      },
+    );
+
+    it.each(["true", "on", "aus"])(
+      "says it is on already and changes nothing when the runner hardens already (AETHERA_SERVER_HARDENING=%s)",
+      (value) => {
+        const { status, out } = run(["--update", "--server-hardening"], {
+          ...SAME,
+          STUB_RUNNER_HARDENING: value,
+          STUB_SERVERS: "aethera-mc-proj-b\n",
+          STUB_AUTOPAUSE: "aethera-mc-proj-b",
+        });
+        expect(status, out).toBe(0);
+        expect(out).toMatch(/already, with server hardening on/);
+        expect(out).not.toMatch(/is not turned on/);
+        expect(log()).not.toMatch(/docker (pull|run)/);
+      },
+    );
+
+    it("refuses to turn it on when Docker cannot list the servers' containers, and changes nothing", () => {
+      const { status, out } = run(["--update", "--server-hardening"], { ...SAME, STUB_PS_FAIL: "1" });
+      expect(status).not.toBe(0);
+      expect(out).toMatch(/could not be read/);
+      expect(log()).not.toMatch(/docker (pull|run)/);
+    });
+
+    it("says that a start or restart from the panel hardens a server, not Docker's own restarts", () => {
+      const { status, out } = run(["--update", "--server-hardening"], SAME);
+      expect(status, out).toBe(0);
+      expect(out).toMatch(/next start or restart from the panel/);
+      expect(out).toMatch(/Docker's own restarts/);
+    });
+
+    it("turns it off whatever the servers have", () => {
+      const { status } = run(["--update", "--no-server-hardening"], {
+        ...SAME,
+        STUB_SERVERS: "aethera-mc-proj-b\n",
+        STUB_AUTOPAUSE: "aethera-mc-proj-b",
+      });
+      expect(status).toBe(0);
+      expect(helper()).toContain("--server-hardening off");
+    });
   });
 });

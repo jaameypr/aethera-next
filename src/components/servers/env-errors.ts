@@ -1,7 +1,11 @@
 import type { TFunction } from "@/lib/i18n";
 
-/** The codes with which a server's env is refused (reserved-env), each with a text of its own (`servers.env.errors.*`). */
-const CODES = new Set(["ENV_KEY_INVALID", "ENV_KEY_RESERVED"]);
+/**
+ * The codes with which a server's env is refused, each with a text of its own
+ * (`servers.env.errors.*`): by the panel (reserved-env), or by its host's
+ * hardening (AUTOPAUSE_HARDENED, lib/servers/hardening).
+ */
+const CODES = new Set(["ENV_KEY_INVALID", "ENV_KEY_RESERVED", "AUTOPAUSE_HARDENED"]);
 
 /**
  * The user's words for a refusal of a server's env, naming the keys the panel

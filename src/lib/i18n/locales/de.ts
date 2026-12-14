@@ -108,6 +108,7 @@ export const de = {
       dockerDaemon: "Docker Daemon",
       activeStreams: "Aktive Streams",
       pendingOps: "ausstehend",
+      serverHardening: "Server-Härtung auf diesem Rechner",
       dockerStatus: "Docker-Status",
       daemon: "Daemon",
       circuitBreaker: "Circuit Breaker",
@@ -309,6 +310,30 @@ export const de = {
       title: "Routing auf dieser Maschine",
       desc: "Spieler erreichen Server auf dieser Maschine über ihren Namen auf Port 25565.",
       localHostOff: "Die Server dieser Maschine laufen auf ihrem Node. Setze die Spieler-Domain dort.",
+      limits: {
+        title: "Namen pro Projekt",
+        desc: "Wie viele Servernamen ein Projekt auf einem Host haben darf, und wie lange ein Name, den ein Projekt freigibt, für es reserviert bleibt. So landen Spieler, die noch die alte Adresse eingeben, nie auf dem Server eines anderen Projekts.",
+        quotaLabel: "Namen pro Projekt und Host",
+        quotaHint: "0 bis {max}. Mit 0 kann kein Projekt Server über einen Namen erreichbar machen. Namen, die schon genutzt werden, bleiben.",
+        holdLabel: "Freigegebenen Namen reservieren (Stunden)",
+        holdHint: "0 bis {max}. In dieser Zeit kann nur das Projekt, das den Namen freigegeben hat, ihn wieder nehmen. Mit 0 ist er sofort frei.",
+        invalid: "Gib ganze Zahlen innerhalb der angezeigten Grenzen ein.",
+        save: "Speichern",
+        saved: "Grenzen gespeichert",
+        saveFailed: "Die Grenzen konnten nicht gespeichert werden.",
+        holdsTitle: "Reservierte Namen",
+        holdsDesc: "Namen, die ein Projekt freigegeben hat, bleiben bis zur angezeigten Zeit für es reserviert. Gib einen frei, damit ihn sofort jedes Projekt nehmen kann.",
+        holdsEmpty: "Keine Namen sind reserviert.",
+        holdsName: "Name",
+        holdsHost: "Host",
+        holdsProject: "Projekt",
+        holdsUntil: "Reserviert bis",
+        thisMachine: "Diese Maschine",
+        deletedProject: "Ein gelöschtes Projekt",
+        release: "Freigeben",
+        released: "{name} freigegeben",
+        releaseFailed: "Der Name konnte nicht freigegeben werden.",
+      },
     },
     nodes: {
       routing: {
@@ -325,6 +350,10 @@ export const de = {
         dnsElsewhere: "{name} zeigt auf {ips}, nicht auf diesen Node ({address}). Spieler erreichen seine Server so vielleicht nicht.",
         dnsUnresolved: "{name} lässt sich noch nicht auflösen. Neue Einträge brauchen manchmal etwas Zeit.",
         dnsFailed: "Die DNS-Abfrage ist fehlgeschlagen; speichern geht trotzdem.",
+        dnsPrivate: "{name} zeigt auf eine nicht öffentliche Adresse.",
+        dnsInternal: "Das Panel schlägt keine IP-Adressen, keine Namen eines privaten Netzes und nicht seine eigenen Namen nach.",
+        dnsAddressInternal: "Die Adresse ist ein Name eines privaten Netzes oder einer des Panels. Das Panel schlägt sie nicht nach.",
+        dnsLimit: "Zu viele DNS-Prüfungen. Versuch es in einer Minute noch einmal.",
         needsUpdate: "Routing braucht einen neueren Runner auf diesem Node. Aktualisiere zuerst den Runner.",
         taken: "Ein anderer Host nutzt diese Domain oder eine darin oder darüber.",
         serversRouted: "{count} Server auf diesem Node werden über ihren Namen erreicht. Stelle sie auf einen eigenen Port um, bevor du die Domain entfernst.",
@@ -363,6 +392,14 @@ export const de = {
       runnerVersion: "Runner {version}",
       key: "Schlüssel {fingerprint}",
       panelVersion: "Panel {version}",
+      hardening: {
+        on: "Gehärtet",
+        off: "Nicht gehärtet",
+        unknown: "Härtung unbekannt (Runner braucht ein Update)",
+        onTitle: "Die Container seiner Server bekommen no-new-privileges und nur die Capabilities, die das Image braucht (AETHERA_SERVER_HARDENING).",
+        offTitle: "Die Container seiner Server werden gemacht, wie Docker es standardmäßig tut (AETHERA_SERVER_HARDENING aus oder nicht gesetzt).",
+        unknownTitle: "Sein Runner sagt nicht, ob er die Container seiner Server härtet: Aktualisiere ihn.",
+      },
       memory: "Arbeitsspeicher",
       disk: "Speicher",
       free: "{free} frei von {total}",
@@ -561,6 +598,8 @@ export const de = {
           BACKUP_CHANGED: "Das Backup hat sich beim Kopieren geändert.",
           ROUTE_NAME_TAKEN: "Der Name {name} gehört auf dem Ziel einem anderen Server.",
           ROUTES_FULL: "Das Ziel leitet schon 1000 Server über ihren Namen.",
+          ROUTE_NAME_HELD: "Der Name {name} ist auf dem Ziel bis {until} für ein anderes Projekt reserviert.",
+          ROUTE_QUOTA: "Sein Projekt hat auf dem Ziel schon {limit} Namen, mehr darf ein Projekt dort nicht haben.",
           PORT_NEEDED: "Der Server wird über seinen Namen erreicht, was das Ziel nicht kann: Ziehe ihn von Hand um und gib ihm dort einen Port.",
           ROUTING_NEEDS_UPDATE: "Der Runner des Ziels muss erst aktualisiert werden.",
         },
@@ -974,6 +1013,8 @@ export const de = {
         ENV_KEY_INVALID:
           "Das sind keine Namen von Umgebungsvariablen: {keys}. Ein Name besteht aus Buchstaben, Ziffern und Unterstrichen und beginnt nicht mit einer Ziffer.",
         ENV_KEY_RESERVED: "Diese Umgebungsvariablen setzt das Panel selbst, ein Server kann sie nicht setzen: {keys}.",
+        AUTOPAUSE_HARDENED:
+          "Auf dem Host dieses Servers ist die Server-Härtung an, und die Autopause des Images funktioniert damit nicht: Entferne {keys} aus den Umgebungsvariablen des Servers.",
       },
     },
     routing: {
@@ -983,6 +1024,11 @@ export const de = {
         ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen. Er beginnt und endet nicht mit einem Bindestrich, und sein drittes und viertes Zeichen sind nicht beide Bindestriche.",
         ROUTE_NAME_TAKEN: "Ein anderer Server dieses Hosts hat diesen Namen.",
         ROUTES_FULL: "Dieser Host leitet schon 1000 Server über ihren Namen; mehr nimmt er nicht.",
+        ROUTE_QUOTA:
+          "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Namen, die es kürzlich freigegeben hat, bleiben ihm reserviert und zählen mit: Nimm einen davon zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
+        ROUTE_QUOTA_RENAME:
+          "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Nimm einen seiner reservierten Namen zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
+        ROUTE_NAME_HELD: "Ein anderes Projekt hat diesen Namen kürzlich freigegeben. Er bleibt bis {until} für das andere Projekt reserviert.",
         ROUTE_CONTAINER_NAME: "Der Projektschlüssel und der Bezeichner dieses Servers sind zu lang, um über einen Namen erreicht zu werden.",
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
         ROUTING_NEEDS_UPDATE: "Routing braucht einen neueren Runner auf diesem Host. Aktualisiere zuerst den Runner.",
@@ -1185,9 +1231,13 @@ export const de = {
         PORT_NEEDED: "Dieser Server braucht auf diesem Host einen eigenen Port.",
         ROUTE_NAME_TAKEN: "Dieser Name ist auf dem Ziel-Host vergeben. Wähle einen anderen.",
         ROUTES_FULL: "Der Ziel-Host leitet schon 1000 Server über ihren Namen.",
+        ROUTE_QUOTA: "Dieses Projekt hat auf dem Ziel-Host schon so viele Namen, wie ein Projekt dort haben darf ({limit}).",
+        ROUTE_NAME_HELD: "Ein anderes Projekt hat diesen Namen auf dem Ziel-Host kürzlich freigegeben. Er bleibt bis {until} für das andere Projekt reserviert.",
         ROUTING_NEEDS_UPDATE: "Der Runner dieses Hosts muss erst aktualisiert werden, bevor der Server dorthin ziehen kann.",
         ROUTING_OFF: "Dieser Host hat keine Spieler-Domain, oder sein Runner braucht ein Update.",
         ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen und beginnt und endet nicht mit einem Bindestrich.",
+        AUTOPAUSE_HARDENED:
+          "Der Ziel-Host härtet die Container seiner Server, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne zuerst ENABLE_AUTOPAUSE aus den Umgebungsvariablen des Servers.",
       },
     },
     tabs: {
@@ -1244,9 +1294,16 @@ export const de = {
         "Fährt den Server herunter und startet ihn mit den geänderten Einstellungen wieder.",
       restartNormalEnvDesc:
         "Fährt den Server herunter und baut seinen Container neu, ohne die Umgebungsvariablen, die das Panel nicht mehr erlaubt.",
+      restartNormalHardenDesc: "Fährt den Server herunter und baut seinen Container neu, gehärtet.",
       restartPending: "Einstellungen wurden geändert. Sie gelten ab dem nächsten Neustart.",
       envOutdated:
         "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
+      autopauseHardened:
+        "Dieser Server startet nicht: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE aus seinen Umgebungsvariablen und starte ihn dann.",
+      autopauseHardenedRunning:
+        "Dieser Server läuft, startet aber erst wieder, wenn ENABLE_AUTOPAUSE entfernt ist: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE vor seinem nächsten Start aus seinen Umgebungsvariablen.",
+      hardeningPending:
+        "Der Container dieses Servers wurde gemacht, bevor die Server-Härtung für seinen Host eingeschaltet wurde, und läuft deshalb ohne sie. Ein Start oder Neustart aus dem Panel macht ihn neu, gehärtet; Dockers eigene Neustarts (nach einem Absturz oder Neustart des Rechners) starten ihn, wie er ist.",
       restartNow: "Jetzt neu starten",
       restartHard: "Hard Restart",
       restartHardDesc:
@@ -2115,6 +2172,8 @@ export const de = {
       ROUTING_CHANGED: "{actor} hat die Spieler-Domain der Maschine des Panels geändert",
       ROUTER_RESTARTED: "{actor} hat den Router von {host} neu gestartet",
       ROUTER_RESTARTED_FAILED: "{actor} wollte den Router von {host} neu starten: Der Neustart ist fehlgeschlagen",
+      ROUTE_LIMITS_CHANGED: "{actor} hat die Namen pro Projekt und Host auf {quota} und die Reservierung freigegebener Namen auf {hours} Stunden gesetzt",
+      ROUTE_HOLD_RELEASED: "{actor} hat den reservierten Namen {name} auf {host} freigegeben",
       SERVER_ROUTING_CHANGED: "{actor} hat Server {server} über den Namen {to} erreichbar gemacht",
       SERVER_ROUTING_CHANGED_RENAMED: "{actor} hat die Adresse von Server {server} von {from} in {to} umbenannt",
       SERVER_ROUTING_CHANGED_PORT: "{actor} hat Server {server} wieder auf seinen eigenen Port {to} umgestellt",
@@ -2211,6 +2270,8 @@ export const de = {
         HOST_EMPTIED: "Host geleert",
         ROUTING_CHANGED: "Spieler-Domain geändert",
         ROUTER_RESTARTED: "Router neu gestartet",
+        ROUTE_LIMITS_CHANGED: "Routing-Grenzen geändert",
+        ROUTE_HOLD_RELEASED: "Reservierten Namen freigegeben",
         SERVER_ROUTING_CHANGED: "Adresse geändert",
       },
       nodesLog: "Nodes",

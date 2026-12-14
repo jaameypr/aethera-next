@@ -105,6 +105,7 @@ export const en = {
       dockerDaemon: "Docker Daemon",
       activeStreams: "Active Streams",
       pendingOps: "pending",
+      serverHardening: "Server hardening on this machine",
       dockerStatus: "Docker Status",
       daemon: "Daemon",
       circuitBreaker: "Circuit Breaker",
@@ -306,6 +307,30 @@ export const en = {
       title: "Routing on this machine",
       desc: "Players reach servers on this machine by name on port 25565.",
       localHostOff: "This machine's servers run on its node. Set the players' domain there.",
+      limits: {
+        title: "Names per project",
+        desc: "How many server names one project may have on one host, and how long a name a project gives up stays held for it. Players who still type the old address then never reach another project's server.",
+        quotaLabel: "Names per project and host",
+        quotaHint: "0 to {max}. With 0 no project can reach servers by name. Names already in use stay.",
+        holdLabel: "Hold a name given up (hours)",
+        holdHint: "0 to {max}. Only the project that gave the name up can take it meanwhile. With 0 it is free at once.",
+        invalid: "Enter whole numbers within the limits shown.",
+        save: "Save",
+        saved: "Limits saved",
+        saveFailed: "Could not save the limits.",
+        holdsTitle: "Held names",
+        holdsDesc: "Names a project gave up, held for it until the time shown. Release one to make it free for every project at once.",
+        holdsEmpty: "No names are held.",
+        holdsName: "Name",
+        holdsHost: "Host",
+        holdsProject: "Project",
+        holdsUntil: "Held until",
+        thisMachine: "This machine",
+        deletedProject: "A deleted project",
+        release: "Release",
+        released: "{name} released",
+        releaseFailed: "Could not release the name.",
+      },
     },
     nodes: {
       routing: {
@@ -322,6 +347,10 @@ export const en = {
         dnsElsewhere: "{name} points to {ips}, not to this node ({address}). Players may not reach its servers.",
         dnsUnresolved: "{name} does not resolve yet. New records can take a while.",
         dnsFailed: "The DNS lookup failed; saving works anyway.",
+        dnsPrivate: "{name} resolves to a non-public address.",
+        dnsInternal: "The panel does not look up IP addresses, names of a private network or its own names.",
+        dnsAddressInternal: "The address is a name of a private network or one of the panel's own. The panel does not look it up.",
+        dnsLimit: "Too many DNS checks. Try again in a minute.",
         needsUpdate: "Routing needs a newer runner on this node. Update the runner first.",
         taken: "Another host uses this domain, or one inside or around it.",
         serversRouted: "{count} servers on this node are reached by name. Switch them to their own port before you remove the domain.",
@@ -360,6 +389,14 @@ export const en = {
       runnerVersion: "Runner {version}",
       key: "Key {fingerprint}",
       panelVersion: "Panel {version}",
+      hardening: {
+        on: "Hardened",
+        off: "Not hardened",
+        unknown: "Hardening unknown (runner needs an update)",
+        onTitle: "Its servers' containers are made with no-new-privileges and only the capabilities the image needs (AETHERA_SERVER_HARDENING).",
+        offTitle: "Its servers' containers are made as Docker does by default (AETHERA_SERVER_HARDENING off or unset).",
+        unknownTitle: "Its runner does not say whether it hardens its servers' containers: update it.",
+      },
       memory: "Memory",
       disk: "Disk",
       free: "{free} free of {total}",
@@ -557,6 +594,8 @@ export const en = {
           BACKUP_CHANGED: "The backup changed while it was copied.",
           ROUTE_NAME_TAKEN: "The name {name} is another server's on the target.",
           ROUTES_FULL: "The target already routes 1000 servers by name.",
+          ROUTE_NAME_HELD: "The name {name} is held on the target for another project until {until}.",
+          ROUTE_QUOTA: "Its project already has {limit} names on the target, the most one project may have there.",
           PORT_NEEDED: "The server is reached by name, which the target does not do: move it by hand and give it a port there.",
           ROUTING_NEEDS_UPDATE: "The target's runner must be updated first.",
         },
@@ -966,6 +1005,8 @@ export const en = {
         ENV_KEY_INVALID:
           "These are not names of environment variables: {keys}. A name is letters, digits and underscores, and does not start with a digit.",
         ENV_KEY_RESERVED: "The panel sets these environment variables itself; a server cannot set them: {keys}.",
+        AUTOPAUSE_HARDENED:
+          "Server hardening is on for this server's host, and the image's autopause does not work with it: remove {keys} from the server's environment variables.",
       },
     },
     routing: {
@@ -975,6 +1016,11 @@ export const en = {
         ROUTE_NAME_INVALID: "A name is 1 to 63 letters, digits or dashes. It does not start or end with a dash, and its third and fourth characters are not both dashes.",
         ROUTE_NAME_TAKEN: "Another server of this host has that name.",
         ROUTES_FULL: "This host already routes 1000 servers by name; it takes no more.",
+        ROUTE_QUOTA:
+          "A project may have at most {limit} names on this host, and this project has reached that. Names it gave up lately stay held for it and count too: take one of them back, wait until a hold ends, or ask an admin to release one.",
+        ROUTE_QUOTA_RENAME:
+          "This project already has {limit} names on this host, the most one project may have. A rename keeps the old name held for the project for a while, and held names count too, so it would have one more. Take back one of its held names, wait until a hold ends, or ask an admin to release one.",
+        ROUTE_NAME_HELD: "Another project gave this name up lately. It is held for that project until {until}.",
         ROUTE_CONTAINER_NAME: "This server's project key and identifier are too long to be reached by name.",
         SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",
         ROUTING_NEEDS_UPDATE: "Routing needs a newer runner on this host. Update the runner first.",
@@ -1177,9 +1223,13 @@ export const en = {
         PORT_NEEDED: "This server needs a port of its own on that host.",
         ROUTE_NAME_TAKEN: "That name is taken on the target host. Choose another.",
         ROUTES_FULL: "The target host already routes 1000 servers by name.",
+        ROUTE_QUOTA: "This project already has as many names on the target host as one project may have there ({limit}).",
+        ROUTE_NAME_HELD: "Another project gave this name up on the target host lately. It is held for that project until {until}.",
         ROUTING_NEEDS_UPDATE: "The runner of that host must be updated before this server can move there.",
         ROUTING_OFF: "That host has no players' domain, or its runner needs an update.",
         ROUTE_NAME_INVALID: "A name has 1 to 63 letters, digits or hyphens, and no hyphen at its start or end.",
+        AUTOPAUSE_HARDENED:
+          "The target host hardens its servers' containers, and the image's autopause (ENABLE_AUTOPAUSE) does not work with that. Remove ENABLE_AUTOPAUSE from the server's environment variables first.",
       },
     },
     tabs: {
@@ -1236,9 +1286,16 @@ export const en = {
         "Shuts the server down and starts it again with the changed settings.",
       restartNormalEnvDesc:
         "Shuts the server down and builds its container anew, without the environment variables the panel no longer allows.",
+      restartNormalHardenDesc: "Shuts the server down and builds its container anew, hardened.",
       restartPending: "Settings were changed. They apply with the next restart.",
       envOutdated:
         "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
+      autopauseHardened:
+        "This server does not start: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables, then start it.",
+      autopauseHardenedRunning:
+        "This server runs, but it does not start again until ENABLE_AUTOPAUSE is removed: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables before its next start.",
+      hardeningPending:
+        "This server's container was made before server hardening was turned on for its host, so it runs without it. A start or restart from the panel makes it anew, hardened; Docker's own restarts (after a crash or a reboot) start it as it is.",
       restartNow: "Restart now",
       restartHard: "Hard restart",
       restartHardDesc:
@@ -2104,6 +2161,8 @@ export const en = {
       ROUTING_CHANGED: "{actor} changed the players' domain of the panel's machine",
       ROUTER_RESTARTED: "{actor} restarted the router of {host}",
       ROUTER_RESTARTED_FAILED: "{actor} tried to restart the router of {host}: the restart failed",
+      ROUTE_LIMITS_CHANGED: "{actor} set the names per project and host to {quota} and the hold of a name given up to {hours} hours",
+      ROUTE_HOLD_RELEASED: "{actor} released the held name {name} on {host}",
       SERVER_ROUTING_CHANGED: "{actor} made server {server} reachable by the name {to}",
       SERVER_ROUTING_CHANGED_RENAMED: "{actor} renamed the address of server {server} from {from} to {to}",
       SERVER_ROUTING_CHANGED_PORT: "{actor} switched server {server} back to its own port {to}",
@@ -2200,6 +2259,8 @@ export const en = {
         HOST_EMPTIED: "Host emptied",
         ROUTING_CHANGED: "Players' domain changed",
         ROUTER_RESTARTED: "Router restarted",
+        ROUTE_LIMITS_CHANGED: "Routing limits changed",
+        ROUTE_HOLD_RELEASED: "Held name released",
         SERVER_ROUTING_CHANGED: "Address changed",
       },
       nodesLog: "Nodes",

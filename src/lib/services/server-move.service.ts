@@ -55,13 +55,16 @@ import { logAction } from "@/lib/services/project.service";
 import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
 import { syncServerStatus } from "@/lib/docker/status-sync";
+import { assertNoAutopauseWhenHardened } from "@/lib/servers/hardening";
 import { archiveToCopy, passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
 import type { MoveAddressView, MoveHostView, MovePreview, MoveView } from "@/lib/moves/types";
 import { serverAddress } from "@/lib/routing/address";
 import { hostRouting, playersDomainOf, speaksRouting } from "@/lib/routing/routes-sync";
 import {
   assertHostRoutes,
+  assertRouteQuota,
   assertRouteRoom,
+  holdRouteName,
   hostAddressOf,
   isRouteNameFree,
   parseRouteName,
@@ -455,8 +458,38 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // The record
 // ---------------------------------------------------------------------------
 
+/** The states a move ends in after moving or going back. */
+const ENDS = new Set(["moved", "failed", "reverted"]);
+
+/**
+ * Holds the names a move's server gave up for its project (issue #94), as
+ * the move ends, its record already where it stays: its name on the source,
+ * its name on the target once its record was switched there (a move), or the
+ * name it had there (a going back). Written while the move still keeps them
+ * (mayBringBack, its mark), so none is free for another project in between.
+ * A name a server has there as it ends was not given up: the server's own
+ * (a move that failed or went back, #94 B-M3) or, after a hold that ended,
+ * another server's; it is not held.
+ */
+async function holdMoveNames(move: IServerMove): Promise<void> {
+  const names: [string, string][] = [];
+  if (move.previousRoute?.name) names.push([move.from, move.previousRoute.name]);
+  // A move that failed while switching never had its record there ("switching" ends a move only before the switch).
+  if (move.state === "moving" && !PRE_SWITCH.includes(move.step) && move.step !== "switching" && move.route?.name) {
+    names.push([move.to, move.route.name]);
+  }
+  if (move.state === "reverting" && move.targetRoute?.name) names.push([move.to, move.targetRoute.name]);
+  for (const [host, name] of names) {
+    if (await ServerModel.exists({ ...onHost(host), "route.name": name })) continue;
+    await holdRouteName(host, name, move.projectKey);
+  }
+}
+
 /** Writes to the move, as long as the driver it was read under still drives it. */
 async function save(move: IServerMove, set: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<void> {
+  if (typeof set.state === "string" && ENDS.has(set.state) && (move.state === "moving" || move.state === "reverting")) {
+    await holdMoveNames(move);
+  }
   const result = await ServerMoveModel.updateOne(
     { _id: move._id, driver: move.driver ?? moves().driver },
     { $set: set, ...extra },
@@ -649,6 +682,8 @@ export async function beginMove(
   // A PROXY switch the source may have set in its folder is turned off by the
   // first deploy on the target (proxyOff), which a runner too old for routing refuses.
   if (server.proxySetUp && !(await speaksRouting(target))) throw routingNeedsUpdate();
+  // It would be started on the target: not with the image's autopause where the target hardens.
+  await assertNoAutopauseWhenHardened(server, target);
   if (await openMoveOf(server._id)) {
     throw new HttpError(
       409,
@@ -668,7 +703,11 @@ export async function beginMove(
     const plan = await planMove(server, target, options.port, asked?.name);
     await assertPortsFree({ ports: plan.ports, host: target, exceptServerId: serverId });
     await assertMoveNamesFree(server, target, plan.route?.name);
-    if (plan.route) await assertRouteRoom(target);
+    if (plan.route) {
+      await assertRouteRoom(target);
+      // A name of the project's there: within its quota on the target, as a new server's.
+      await assertRouteQuota(target, server.projectKey, plan.route.name);
+    }
 
     const created = await ServerMoveModel.create({
       serverId: server._id,
@@ -813,7 +852,7 @@ export async function movePreview(
   const before: Reach = routed ? { port: server.port, route: { name: routed } } : { port: server.port };
   return {
     address: await addressesOf(from, target, before, after),
-    target: { routing, nameTaken: there ? !(await isRouteNameFree(target, there, serverId)) : false },
+    target: { routing, nameTaken: there ? !(await isRouteNameFree(target, there, serverId, server.projectKey)) : false },
   };
 }
 
@@ -1770,7 +1809,10 @@ export async function revertMove(serverId: string, userId: string, body: unknown
       exceptServerId: serverId,
     });
     await assertMoveNamesFree(server, move.from, name);
-    if (name) await assertRouteRoom(move.from);
+    if (name) {
+      await assertRouteRoom(move.from);
+      await assertRouteQuota(move.from, move.projectKey, name);
+    }
     // The move first: a confirmation at the same moment finds it taken (and
     // a revert finds a confirmation's claim), so no mark is ever left behind.
     // It keeps what the server has on the target, for an admin giving up.
@@ -2104,6 +2146,8 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
       set: there.set,
       unset: { ...there.unset, nodeReports: 1 },
     });
+    // Back on the target: the name it was to have on the source is held for its project.
+    await holdMoveNames(taken);
     await switchBackups(taken, "forward");
     // The move stands: why going back failed is no reason shown for it (the
     // audit keeps it). Ended before the routes are sent, which may be slow.
@@ -2112,6 +2156,8 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
   } else {
     // On its source again: it stays there; what the target has is left where it is.
     const aside = taken.asideOnTarget;
+    // The name it had on the target is held for its project.
+    await holdMoveNames(taken);
     await endAs({
       state: "reverted",
       step: "done",
@@ -2496,7 +2542,9 @@ async function reachOf(move: IServerMove): Promise<Pick<MoveView, "address" | "t
   const [address, routing, nameTaken] = await Promise.all([
     addressesOf(move.from, move.to, before, after),
     hostRouting(move.to),
-    move.route ? isRouteNameFree(move.to, move.route.name, move.serverId.toString()).then((free) => !free) : false,
+    move.route
+      ? isRouteNameFree(move.to, move.route.name, move.serverId.toString(), move.projectKey).then((free) => !free)
+      : false,
   ]);
   return { address, target: { routing, nameTaken } };
 }

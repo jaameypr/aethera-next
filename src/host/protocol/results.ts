@@ -242,6 +242,12 @@ export function parseUptime(value: unknown): { uptimeSeconds: number } {
   return { uptimeSeconds: amount(o.uptimeSeconds, "an uptime") };
 }
 
+/** Whether the runner makes its servers' containers hardened (AETHERA_SERVER_HARDENING). */
+export function parseHardening(value: unknown): { on: boolean } {
+  const o = object(value, ["on"]);
+  return { on: bool(o.on, "whether it hardens") };
+}
+
 // ---------------------------------------------------------------------------
 // Files and add-ons of a server on a node
 // ---------------------------------------------------------------------------
@@ -501,7 +507,14 @@ const ROUTER_WORDS: readonly RoutingState["router"][] = [
   "waiting-port",
   "name-taken",
 ];
-const ROUTE_REASONS: readonly RouteReason[] = ["no-container", "not-a-server", "other-server", "not-on-network", "no-port"];
+const ROUTE_REASONS: readonly RouteReason[] = [
+  "no-container",
+  "not-a-server",
+  "other-server",
+  "not-on-network",
+  "no-port",
+  "name-twice",
+];
 const ROUTING_DETAIL_MAX = 4096;
 
 /** What a runner answers to the routing orders: the state of its host's router and routes. */

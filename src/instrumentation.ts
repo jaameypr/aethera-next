@@ -1,6 +1,17 @@
 export async function register() {
   // Only seed on the Node.js runtime (not edge)
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    // Server hardening as this panel applies it to the servers' containers of
+    // its own machine: in effect, and the value it was read from.
+    try {
+      const { HARDENING_ENV, hardeningStartLog } = await import("@/host/rules/hardening");
+      const hardening = hardeningStartLog(process.env[HARDENING_ENV]);
+      console.log(`[aethera] ${hardening.line}`);
+      if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
+    } catch (error) {
+      console.error("[instrumentation] server hardening log failed:", error);
+    }
+
     try {
       const { seed } = await import("@/lib/db/seed");
       await seed();

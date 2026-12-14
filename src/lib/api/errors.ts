@@ -61,6 +61,40 @@ export class RoutedServersError extends HttpError {
   }
 }
 
+/** 409 ROUTE_QUOTA: the project has as many route names on the host as one project may (`limit`). */
+export class RouteQuotaError extends HttpError {
+  /**
+   * `held`: how many of the names counted are held for the project (given up
+   * lately). `rename`: refused for a rename, whose old name would be held too.
+   */
+  constructor(
+    public readonly limit: number,
+    public readonly held = 0,
+    public readonly rename = false,
+  ) {
+    super(
+      409,
+      rename
+        ? `A project may have at most ${limit} names on this host, names held for it included; a rename keeps the old name held for it, so it would have one more`
+        : `A project may have at most ${limit} names on this host, names it gave up and that are held for it included`,
+      "ROUTE_QUOTA",
+    );
+    this.name = "RouteQuotaError";
+  }
+}
+
+/** 409 ROUTE_NAME_HELD: another project gave the name up on this host, and it is held for that one `until`. */
+export class RouteNameHeldError extends HttpError {
+  constructor(public readonly until: Date) {
+    super(
+      409,
+      `Another project gave this name up on this host; it is held for that project until ${until.toISOString()}`,
+      "ROUTE_NAME_HELD",
+    );
+    this.name = "RouteNameHeldError";
+  }
+}
+
 /**
  * A server's env refused (400 ENV_KEY_INVALID or ENV_KEY_RESERVED, see
  * reserved-env): the keys it refused, for the page to name them in the
@@ -71,8 +105,10 @@ export class EnvKeysError extends HttpError {
     message: string,
     code: string,
     public readonly keys: string[],
+    /** 400 for a key the panel refuses; 409 for one its host's settings refuse (AUTOPAUSE_HARDENED). */
+    status = 400,
   ) {
-    super(400, message, code);
+    super(status, message, code);
     this.name = "EnvKeysError";
   }
 }
@@ -202,6 +238,12 @@ export function errorResponse(error: unknown) {
     body.latest = error.latest;
   }
   if (error instanceof RoutedServersError) body.count = error.count;
+  if (error instanceof RouteQuotaError) {
+    body.limit = error.limit;
+    body.held = error.held;
+    if (error.rename) body.rename = true;
+  }
+  if (error instanceof RouteNameHeldError) body.until = error.until.toISOString();
   if (error instanceof EnvKeysError) body.keys = error.keys;
   if (error instanceof ImportLimitError) {
     body.limit = error.limit;
