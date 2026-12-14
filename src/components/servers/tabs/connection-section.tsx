@@ -115,7 +115,13 @@ export function ConnectionSection({
 
   const stopped = server.status === "stopped" || server.status === "error";
   const nameAddress = (label: string) => (host.playersDomain ? routeHostname(label, host.playersDomain) : label);
-  const portAddress = (value: number) => `${host.address ?? ""}:${value}`;
+  // A host without an address (the panel's machine, or a node none was set for): its port, in words.
+  const portAddress = (value: number) =>
+    host.address
+      ? `${host.address}:${value}`
+      : host.id === "local" || !host.name
+        ? t("servers.settings.routing.portHere", { port: String(value) })
+        : t("servers.settings.routing.portOn", { port: String(value), host: host.name });
 
   const label = normaliseRouteName(name);
   const typedAddress = label ? nameAddress(label) : null;
@@ -136,8 +142,8 @@ export function ConnectionSection({
         body: JSON.stringify(body),
       });
       if (!res.ok) {
-        const failure = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
-        throw new Error(routingCodeText(t, failure.code) ?? failure.error ?? t("servers.settings.saveFailed"));
+        const failure = (await res.json().catch(() => ({}))) as { error?: string; code?: string; limit?: number; until?: string; rename?: boolean };
+        throw new Error(routingCodeText(t, failure.code, failure) ?? failure.error ?? t("servers.settings.saveFailed"));
       }
       toast.success(t("servers.settings.routing.saved"));
       setPort(DEFAULT_OWN_PORT);
@@ -167,6 +173,7 @@ export function ConnectionSection({
             id="s-route-name"
             projectKey={projectKey}
             hostId={host.id}
+            serverId={server.id}
             name={name}
             onNameChange={setName}
             address={typedAddress}

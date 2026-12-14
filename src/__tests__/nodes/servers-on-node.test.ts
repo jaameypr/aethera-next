@@ -222,6 +222,7 @@ describe("a node as a host", () => {
     expect(node.fake.containers.get(deployed.containerId)?.spec.env).toEqual({ EULA: "TRUE", CF_API_KEY: "key-for-modpacks" });
 
     expect((await host.containers.inspect(deployed.containerId))?.state?.running).toBe(true);
+    expect(await host.containers.givenEnv(deployed.containerId)).toEqual(["EULA=TRUE", "CF_API_KEY=key-for-modpacks"]);
     await host.containers.sendLine(deployed.containerId, "say hello");
     const tail = await host.containers.tailLogs(deployed.containerId, 10);
     expect(tail.map((l) => l.message)).toContain("> say hello");
@@ -237,6 +238,7 @@ describe("a node as a host", () => {
     });
     await host.containers.remove(deployed.containerId, { mode: "force" });
     expect(await host.containers.inspect(deployed.containerId)).toBeNull();
+    expect(await host.containers.givenEnv(deployed.containerId)).toBeNull();
     await expect(host.containers.start(deployed.containerId)).rejects.toMatchObject({ code: "CONTAINER_NOT_FOUND" });
   });
 

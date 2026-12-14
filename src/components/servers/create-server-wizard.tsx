@@ -81,6 +81,7 @@ import {
   connectionMode,
   routedAddress,
   nameRefused,
+  portLabel,
   type ConnectionChoiceState,
   type NameStatus,
 } from "@/components/servers/connection-choice";
@@ -145,6 +146,8 @@ interface WizardState {
   /** The name in the address; null until typed (the identifier, made a label). */
   routeName: string | null;
   portStatus: "idle" | "checking" | "available" | "taken";
+  /** The port the check found in use, as the page names it (any port the server would publish). */
+  takenPort: string | null;
   maxRam: number;
   maxCpus: number | null;
   // Step 4 — Einstellungen
@@ -171,7 +174,7 @@ type WizardAction =
   | { type: "NEXT" }
   | { type: "PREV" }
   | { type: "SET_ERRORS"; errors: Record<string, string> }
-  | { type: "SET_PORT_STATUS"; status: WizardState["portStatus"] }
+  | { type: "SET_PORT_STATUS"; status: WizardState["portStatus"]; taken?: string | null }
   | { type: "SET_MAX_RAM"; value: number }
   | { type: "SET_MAX_CPUS"; value: number | null }
   | { type: "SET_JVM_PRESET"; preset: JvmPreset }
@@ -210,6 +213,7 @@ const INITIAL_STATE: WizardState = {
   routeMode: null,
   routeName: null,
   portStatus: "idle",
+  takenPort: null,
   maxRam: 8192,
   maxCpus: null,
   whitelist: true,
@@ -272,7 +276,7 @@ function reducer(state: WizardState, action: WizardAction): WizardState {
     case "SET_ERRORS":
       return { ...state, errors: action.errors };
     case "SET_PORT_STATUS":
-      return { ...state, portStatus: action.status };
+      return { ...state, portStatus: action.status, takenPort: action.taken ?? null };
     case "SET_MAX_RAM":
       return {
         ...state,
@@ -879,7 +883,9 @@ function StepResources({
         </div>
         {state.portStatus === "taken" && (
           <p className="text-xs text-destructive animate-shake">
-            {t("servers.wizard.portTakenShort")}
+            {state.takenPort
+              ? t("servers.wizard.portTakenWhich", { port: state.takenPort })
+              : t("servers.wizard.portTakenShort")}
           </p>
         )}
         {state.errors.port && (
@@ -1262,16 +1268,18 @@ export function CreateServerWizard({
       if (port < 1024 || port > 65535) return;
       dispatch({ type: "SET_PORT_STATUS", status: "checking" });
       try {
-        const available = await checkPortAction({
+        // Every port the server would publish is checked; the answer names the first in use.
+        const answer = await checkPortAction({
           projectKey,
           port,
           blueprintId,
           host: blueprintId ? undefined : host,
         });
-        dispatch({
-          type: "SET_PORT_STATUS",
-          status: available ? "available" : "taken",
-        });
+        dispatch(
+          answer.free
+            ? { type: "SET_PORT_STATUS", status: "available" }
+            : { type: "SET_PORT_STATUS", status: "taken", taken: portLabel(answer.port, answer.protocol) },
+        );
       } catch {
         dispatch({ type: "SET_PORT_STATUS", status: "idle" });
       }
@@ -1402,7 +1410,7 @@ export function CreateServerWizard({
             });
         if ("refusal" in result) {
           // How players connect was refused: said in the user's words.
-          toast.error(routingCodeText(t, result.refusal) ?? t("servers.create.createFailed"));
+          toast.error(routingCodeText(t, result.refusal, result) ?? t("servers.create.createFailed"));
           return;
         }
 

@@ -68,10 +68,10 @@ export type TransferPurpose =
 
 const PANEL_WORK: TransferPurpose = { kind: "panel" };
 
-/** No slot is free for it now; one may be in a moment. */
+/** No slot is free for it now; one may be in a moment. A page says it as NODE_BUSY. */
 class NoRoom extends HostError {
   constructor() {
-    super("REFUSED", "The node has too many transfers at once; try again shortly");
+    super("REFUSED", "The node has too many transfers at once; try again shortly", { reason: "NODE_BUSY" });
   }
 }
 

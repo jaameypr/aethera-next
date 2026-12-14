@@ -1,6 +1,7 @@
 import path from "node:path";
 import { appendFile, lstat, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { HostError, UploadOffsetError } from "../errors";
+import { sizeText } from "../rules/sizes";
 
 /**
  * Files that arrive in pieces (chunked uploads), in a folder of the host's
@@ -74,10 +75,9 @@ export function assertUploadOwner(owner: unknown): string {
   return owner;
 }
 
+/** The refusal of an upload above `max` bytes, which names the limit as a size. */
 export function tooLarge(max: number): HostError {
-  const gib = max / 1024 / 1024 / 1024;
-  const limit = gib >= 1 ? `${Math.round(gib * 10) / 10} GiB` : `${max} bytes`;
-  return new HostError("TOO_LARGE", `An upload may be at most ${limit}`);
+  return new HostError("TOO_LARGE", `An upload may be at most ${sizeText(max)}`, { limit: max });
 }
 
 /**

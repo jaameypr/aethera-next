@@ -182,6 +182,8 @@ describe("a server's env", () => {
     expect(await refused.json()).toEqual({
       error: "These environment variables are the panel's and cannot be set for a server: LD_PRELOAD",
       code: "ENV_KEY_RESERVED",
+      // For the page to say it in the user's language (envCodeText).
+      keys: ["LD_PRELOAD"],
     });
     expect(await storedEnv(id)).toEqual({ MOTD: "Hi" });
   });
@@ -215,6 +217,7 @@ describe("a server's env", () => {
       error:
         'These are not names of environment variables: "PATH=/data:". A name is letters, digits and underscores, and does not start with a digit',
       code: "ENV_KEY_INVALID",
+      keys: ["PATH=/data:"],
     });
     expect(await storedEnv(id)).toEqual({ MOTD: "Hi" });
   });
@@ -230,12 +233,14 @@ describe("a server's env", () => {
     expect(((await created.json()) as { code: string }).code).toBe("ENV_KEY_INVALID");
   });
 
-  it("names every reserved key it refuses", async () => {
+  it("names every reserved key it refuses, in its text and as keys", async () => {
     const res = await create({ PATH: "/data", MOTD: "x", LD_AUDIT: "/data/a.so" });
     expect(res.status).toBe(400);
-    expect(((await res.json()) as { error: string }).error).toBe(
+    const body = (await res.json()) as { error: string; keys: string[] };
+    expect(body.error).toBe(
       "These environment variables are the panel's and cannot be set for a server: PATH, LD_AUDIT",
     );
+    expect(body.keys).toEqual(["PATH", "LD_AUDIT"]);
   });
 
   it("takes the keys that are allowed, on create and on save", async () => {

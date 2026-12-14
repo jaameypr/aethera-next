@@ -97,7 +97,7 @@ export async function claimRestore(serverId: string): Promise<IServer> {
     const current = await ServerModel.findById(serverId).select("status restoringSince move").lean();
     if (!current) throw new Error("Server not found");
     assertNotMoving(current);
-    if (current.restoringSince) throw new HttpError(409, `${RESTORE_IN_PROGRESS} already`);
+    if (current.restoringSince) throw new HttpError(409, `${RESTORE_IN_PROGRESS} already`, "RESTORE_IN_PROGRESS");
     throw badRequest("Server must be stopped to restore a backup");
   }
   driven().add(serverId);

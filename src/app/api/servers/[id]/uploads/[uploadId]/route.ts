@@ -1,10 +1,7 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
-import { badRequest, errorResponse, notFound } from "@/lib/api/errors";
-import { pieceError, pieceOffset, readPiece } from "@/lib/api/upload-pieces";
-import { HostError } from "@/host/errors";
-import { uploadMaxBytes } from "@/host/limits";
-import { formatBytes } from "@/lib/formatters";
+import { errorResponse, notFound } from "@/lib/api/errors";
+import { declaredSize, pieceError, pieceOffset, readPiece } from "@/lib/api/upload-pieces";
 import { getServer } from "@/lib/services/server.service";
 import { assertServerPermission } from "@/lib/services/server-access";
 import {
@@ -28,16 +25,6 @@ async function serverFor(params: Params, userId: string) {
   if (!server) throw notFound("Server not found");
   await assertServerPermission(server, userId, "server.files");
   return server;
-}
-
-/** The X-Upload-Size header: the whole upload's size, from 0 to what an upload may hold. */
-function declaredSize(req: Request): number {
-  const raw = req.headers.get("x-upload-size");
-  const size = raw !== null && /^\d{1,16}$/.test(raw) ? Number(raw) : NaN;
-  if (!Number.isSafeInteger(size)) throw badRequest("Valid X-Upload-Size header required");
-  const max = uploadMaxBytes();
-  if (size > max) throw new HostError("TOO_LARGE", `A file may be at most ${formatBytes(max)}`);
-  return size;
 }
 
 export const PUT = withAuth<Params>(async (req: NextRequest, { session, params }) => {

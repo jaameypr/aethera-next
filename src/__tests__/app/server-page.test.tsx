@@ -50,11 +50,15 @@ vi.mock("@/components/servers/move/server-move-context", () => ({ ServerMoveProv
 vi.mock("@/components/servers/server-address", () => ({ ServerAddress: () => null }));
 vi.mock("@/components/layout/page-header", () => ({ PageHeader: () => null }));
 vi.mock("@/components/layout/crumbs", () => ({ CrumbLabel: () => null }));
+vi.mock("@/lib/hooks/use-server-status", () => ({
+  ServerStatusProvider: ({ children }: { children: ReactNode }) => children,
+}));
 
 import ServerDetailPage from "@/app/(app)/projects/[key]/servers/[id]/page";
 import { ServerDetailTabs } from "@/components/servers/ServerDetailTabs";
 import { ServerAddress } from "@/components/servers/server-address";
 import { PageHeader } from "@/components/layout/page-header";
+import { ServerStatusProvider } from "@/lib/hooks/use-server-status";
 
 /** Every element of a tree (props and children, `description` too) of the given component. */
 function find(node: unknown, type: unknown, out: ReactElement[] = []): ReactElement[] {
@@ -73,7 +77,10 @@ async function render() {
   const tabs = find(tree, ServerDetailTabs)[0]?.props as { server: Record<string, unknown> };
   const address = find(tree, ServerAddress)[0]?.props as Record<string, unknown>;
   expect(find(tree, PageHeader)).toHaveLength(1);
-  return { tabs, address };
+  const providers = find(tree, ServerStatusProvider);
+  expect(providers).toHaveLength(1);
+  const status = providers[0].props as { serverId: string; initial: Record<string, unknown> };
+  return { tabs, address, status };
 }
 
 beforeEach(() => {
@@ -114,9 +121,20 @@ describe("the server page's routing data", () => {
 
   it("marks a running routed server whose host's router is down as not reachable", async () => {
     routerIsDown.mockReturnValue(true);
-    const { address } = await render();
+    const { address, status } = await render();
     expect(routerIsDown).toHaveBeenCalledWith(NODE_ID);
     expect(address.notReachable).toBe(true);
+    // The page's one status poll starts from the same: the badge follows its answers.
+    expect(status).toEqual({
+      serverId: "65f0000000000000000000b1",
+      initial: { status: "running", containerStatus: undefined, hostReachable: true, reachable: false },
+      children: expect.anything(),
+    });
+  });
+
+  it("starts the page's status poll as reachable while the router runs", async () => {
+    const { status } = await render();
+    expect(status.initial).not.toHaveProperty("reachable");
   });
 
   it("does not mark a stopped server, whatever the router does", async () => {

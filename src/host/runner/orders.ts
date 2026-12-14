@@ -40,6 +40,7 @@ const READS = new Set<OrderType>([
   "node.capacity",
   "node.uptime",
   "containers.inspect",
+  "containers.givenEnv",
   "containers.list",
   "containers.listRunningServers",
   "containers.tailLogs",

@@ -72,7 +72,7 @@ async function check(user: string, data: { projectKey: string; port: number; blu
 
 describe("the port check on a blueprint's page", () => {
   it("answers a member who may claim the blueprint", async () => {
-    expect(await check(MANAGER, { projectKey: "proj", port: 25565, blueprintId })).toBe(true);
+    expect(await check(MANAGER, { projectKey: "proj", port: 25565, blueprintId })).toEqual({ free: true });
   });
 
   it("does not answer that member without the blueprint", async () => {
