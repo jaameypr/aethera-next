@@ -71,7 +71,12 @@ beforeEach(async () => {
   answer = async () => ({ state: "updating" });
 });
 
-async function activeNode(over: Record<string, unknown> = {}) {
+/**
+ * An active node of the record. `seen`: its runner is connected now. A node
+ * that is away is never seen: the panel also reads a recent lastSeenAt as
+ * connected, and a seen node's lastSeenAt is written in the background.
+ */
+async function activeNode(over: Record<string, unknown> = {}, { seen = true } = {}) {
   const node = await NodeModel.create({
     name: `node-${Math.random().toString(36).slice(2, 8)}`,
     state: "active",
@@ -83,7 +88,7 @@ async function activeNode(over: Record<string, unknown> = {}) {
     ...over,
   });
   const nodeId = node._id.toString();
-  presence.touch(nodeId);
+  if (seen) presence.touch(nodeId);
   return nodeId;
 }
 
@@ -182,8 +187,7 @@ describe("updating a node's runner", () => {
   });
 
   it("refuses a node that is away, revoked or unknown, and a panel without a pinned runner image", async () => {
-    const away = await activeNode();
-    presence.forget(away);
+    const away = await activeNode({}, { seen: false });
     await expect(updates.startRunnerUpdate(away, admin.toString())).rejects.toMatchObject({ code: "NODE_UNREACHABLE" });
     const revoked = await activeNode({ state: "revoked" });
     await expect(updates.startRunnerUpdate(revoked, admin.toString())).rejects.toMatchObject({ statusCode: 404 });

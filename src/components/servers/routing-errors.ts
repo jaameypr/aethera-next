@@ -7,6 +7,8 @@ const CODES = new Set([
   "ROUTING_NEEDS_UPDATE",
   "ROUTE_NAME_INVALID",
   "ROUTE_NAME_TAKEN",
+  "ROUTE_NAME_HELD",
+  "ROUTE_QUOTA",
   "ROUTES_FULL",
   "ROUTE_CONTAINER_NAME",
   "SERVER_RUNNING",
@@ -16,11 +18,46 @@ const CODES = new Set([
 ]);
 
 /**
+ * What a refusal names besides its code: the quota (ROUTE_QUOTA; `rename`
+ * when a rename was refused, whose old name would be held too), the end of a
+ * hold (ROUTE_NAME_HELD, ISO time).
+ */
+export interface RoutingRefusalFacts {
+  limit?: unknown;
+  until?: unknown;
+  rename?: unknown;
+}
+
+/** A time as the user reads it, in their browser's time zone; the text as it came for one that is no time. */
+export function untilText(value: unknown): string {
+  if (typeof value !== "string") return "?";
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return value;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(at);
+}
+
+/** The values a refusal's words name, from what the panel sent along. */
+export function routingRefusalParams(facts: RoutingRefusalFacts | null | undefined): Record<string, string> {
+  return {
+    limit: typeof facts?.limit === "number" ? String(facts.limit) : "?",
+    until: untilText(facts?.until),
+  };
+}
+
+/**
  * The user's words for an error code of the routing pages, or null for a code
  * with none (the page then shows the server's text). One place for the
  * Connection section, the settings, both wizards, the add-ons tab and the
  * router buttons.
+ * `facts`: what the refusal sent along (its limit, until when a name is held).
  */
-export function routingCodeText(t: TFunction, code: string | undefined): string | null {
-  return code && CODES.has(code) ? t(`servers.routing.errors.${code}`) : null;
+export function routingCodeText(
+  t: TFunction,
+  code: string | undefined,
+  facts?: RoutingRefusalFacts | null,
+): string | null {
+  if (!code || !CODES.has(code)) return null;
+  // A rename at the quota: why a rename, which keeps the number of names in use, is refused.
+  const key = code === "ROUTE_QUOTA" && facts?.rename === true ? "ROUTE_QUOTA_RENAME" : code;
+  return t(`servers.routing.errors.${key}`, routingRefusalParams(facts));
 }

@@ -1410,7 +1410,7 @@ export function CreateServerWizard({
             });
         if ("refusal" in result) {
           // How players connect was refused: said in the user's words.
-          toast.error(routingCodeText(t, result.refusal) ?? t("servers.create.createFailed"));
+          toast.error(routingCodeText(t, result.refusal, result) ?? t("servers.create.createFailed"));
           return;
         }
 

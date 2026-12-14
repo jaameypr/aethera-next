@@ -12,12 +12,20 @@ import { routingCodeText } from "@/components/servers/routing-errors";
 import { normaliseDomain } from "@/host/rules/routing";
 
 interface DnsView {
-  result: "ok" | "elsewhere" | "unresolved" | "failed";
+  /** "private": the name resolves to an address that is not public, which the panel does not show. */
+  result: "ok" | "elsewhere" | "unresolved" | "failed" | "private";
   name: string;
   ips: string[];
   /** Whether the lookup was compared with an address; without one it only says where the name points. */
   compared: boolean;
 }
+
+/** Why the panel did not look: too many checks this minute, or a name it does not look up. */
+const DNS_REFUSALS: Record<string, string> = {
+  DNS_CHECK_LIMIT: "admin.nodes.routing.dnsLimit",
+  DOMAIN_INTERNAL: "admin.nodes.routing.dnsInternal",
+  ADDRESS_INTERNAL: "admin.nodes.routing.dnsAddressInternal",
+};
 
 /** A host name or an IP address players can type (the same rule as the panel's own check). */
 const ADDRESS = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$|^[0-9a-f:]{2,45}$/i;
@@ -80,6 +88,8 @@ export function RoutingFields({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dns, setDns] = useState<DnsView | null>(null);
+  // The words of a check the panel refused (DNS_REFUSALS), shown instead of an answer.
+  const [dnsRefused, setDnsRefused] = useState<string | null>(null);
   // How many servers got a new address by the last save: a line that stays, as a toast would not.
   const [changedCount, setChangedCount] = useState(0);
   // Asked before the save: the domain typed and how many servers it gives a new address. The admin confirms.
@@ -104,9 +114,20 @@ export function RoutingFields({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ domain: name, address: against }),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const failure = (await res.json().catch(() => ({}))) as { code?: string };
+        const key = failure.code ? DNS_REFUSALS[failure.code] : undefined;
+        if (mounted.current && key) {
+          setDns(null);
+          setDnsRefused(t(key));
+        }
+        return;
+      }
       const body = (await res.json()) as Omit<DnsView, "compared">;
-      if (mounted.current) setDns({ ...body, compared: against !== null });
+      if (mounted.current) {
+        setDnsRefused(null);
+        setDns({ ...body, compared: against !== null });
+      }
     } catch {
       // A hint only.
     }
@@ -163,6 +184,7 @@ export function RoutingFields({
       if (!mounted.current) return;
       setSaved(next || null);
       setDns(null);
+      setDnsRefused(null);
       setChangedCount(count);
       if (count > 0) toast.message(t("admin.nodes.routing.addressesChange", { count: String(count) }));
       onSaved(next || null, count);
@@ -213,18 +235,27 @@ export function RoutingFields({
     else await store(next);
   };
 
-  const hint = dns
-    ? dns.result === "ok"
-      ? t(dns.compared ? "admin.nodes.routing.dnsOk" : "admin.nodes.routing.dnsPoints", {
+  const dnsHint = (): string | null => {
+    if (dnsRefused) return dnsRefused;
+    if (!dns) return null;
+    switch (dns.result) {
+      case "private":
+        // Where it points is not shown: an address of a private network stays unsaid.
+        return t("admin.nodes.routing.dnsPrivate", { name: dns.name });
+      case "ok":
+        return t(dns.compared ? "admin.nodes.routing.dnsOk" : "admin.nodes.routing.dnsPoints", {
           name: dns.name,
           ips: dns.ips.join(", "),
-        })
-      : dns.result === "elsewhere"
-        ? t("admin.nodes.routing.dnsElsewhere", { name: dns.name, ips: dns.ips.join(", "), address: compareWith ?? "" })
-        : dns.result === "unresolved"
-          ? t("admin.nodes.routing.dnsUnresolved", { name: dns.name })
-          : t("admin.nodes.routing.dnsFailed")
-    : null;
+        });
+      case "elsewhere":
+        return t("admin.nodes.routing.dnsElsewhere", { name: dns.name, ips: dns.ips.join(", "), address: compareWith ?? "" });
+      case "unresolved":
+        return t("admin.nodes.routing.dnsUnresolved", { name: dns.name });
+      default:
+        return t("admin.nodes.routing.dnsFailed");
+    }
+  };
+  const hint = dnsHint();
   const inputId = `players-domain-${hostId}`;
 
   return (
