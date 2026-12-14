@@ -33,8 +33,10 @@ set -euo pipefail
 # Server hardening (AETHERA_SERVER_HARDENING in .env): servers' containers get
 # no new privileges and only the capabilities a Minecraft server needs. On for
 # a new installation; one from before keeps what it had (off when its .env
-# does not name it). The image's autopause (ENABLE_AUTOPAUSE) does not work
-# with it: a server that turns it on is refused while it is on.
+# does not name it). An existing server gets it at its next start or restart
+# from the panel; Docker's own restarts (after a crash or a reboot) keep its
+# old container until then. The image's autopause (ENABLE_AUTOPAUSE) does not
+# work with it: a server that turns it on is refused while it is on.
 #
 #   bash install.sh --no-server-hardening   a new installation without it, or
 #                                           turn it off
@@ -310,10 +312,12 @@ esac
 
 # The servers' containers on this machine whose env turns the image's
 # autopause on (ENABLE_AUTOPAUSE, any value the image takes as true), by name.
+# Fails when Docker cannot list or read them: no answer is no "none".
 autopause_servers() {
-  local name env_out
-  for name in $(docker ps -a --filter label=aethera.type=minecraft --format '{{.Names}}' 2>/dev/null || true); do
-    env_out="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null || true)"
+  local names name env_out
+  names="$(docker ps -a --filter label=aethera.type=minecraft --format '{{.Names}}')" || return 1
+  for name in $names; do
+    env_out="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name")" || return 1
     if [ "$(printf '%s\n' "$env_out" | grep -Eic '^ENABLE_AUTOPAUSE=[[:space:]]*(true|yes|on|1)[[:space:]]*$' || true)" -gt 0 ]; then
       printf '%s ' "$name"
     fi
@@ -332,7 +336,14 @@ info "Installing into $(pwd)"
 HAS_HARDENING=""
 [ -f .env ] && HAS_HARDENING="$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")"
 if [ -f .env ] && [ "$WANT_HARDENING" = on ] && { [ -z "$HAS_HARDENING" ] || [ "$HAS_HARDENING" = off ]; }; then
-  PAUSED="$(autopause_servers)"
+  if ! docker info >/dev/null 2>&1; then
+    err "❌  Docker does not answer (is it running, and may this user use it?): the servers' containers cannot be checked for ENABLE_AUTOPAUSE, so server hardening is not turned on. Nothing was changed."
+    exit 1
+  fi
+  if ! PAUSED="$(autopause_servers)"; then
+    err "❌  The servers' containers could not be read from Docker, so server hardening is not turned on. Nothing was changed."
+    exit 1
+  fi
   if [ -n "$PAUSED" ]; then
     err "❌  Server hardening is not turned on: the image's autopause (ENABLE_AUTOPAUSE) does not work with it, and these servers' containers turn it on: ${PAUSED}"
     err "   Remove ENABLE_AUTOPAUSE from each one's environment variables in the panel and start or restart it once (its container is made anew without it), then run this again. Nothing was changed."
@@ -383,7 +394,10 @@ if [ "$NEW_ENV" = 1 ]; then
 elif [ "$WANT_HARDENING" = on ]; then
   case "$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")" in
     on|"?") ;;
-    *) set_env AETHERA_SERVER_HARDENING true; info "Server hardening turned on (AETHERA_SERVER_HARDENING=true)." ;;
+    *)
+      set_env AETHERA_SERVER_HARDENING true
+      info "Server hardening turned on (AETHERA_SERVER_HARDENING=true). An existing server gets it at its next start or restart from the panel; Docker's own restarts (after a crash or a reboot) keep its old container until then."
+      ;;
   esac
 elif [ "$WANT_HARDENING" = off ]; then
   case "$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")" in
@@ -394,6 +408,12 @@ elif ! grep -q "^AETHERA_SERVER_HARDENING=" .env; then
   set_env AETHERA_SERVER_HARDENING false
   HARDENING_NOTE="Server hardening stays off on this installation, as before (AETHERA_SERVER_HARDENING=false). To turn it on, run this installer again with --server-hardening (it refuses while a server's container has ENABLE_AUTOPAUSE), or set AETHERA_SERVER_HARDENING=true in .env and run: docker compose -f ${COMPOSE_FILE} up -d"
   warn "$HARDENING_NOTE"
+fi
+
+# A word the panel does not know: it takes it as on. Said, so it is not a surprise.
+HAS_WORD="$(read_env AETHERA_SERVER_HARDENING)"
+if [ "$(hardening_word "$HAS_WORD")" = "?" ]; then
+  warn "AETHERA_SERVER_HARDENING=${HAS_WORD} in .env is not a word it knows: taken as on. Set it to true or false."
 fi
 
 # ── Migrate: pull any new keys from .env.example into the existing .env ──

@@ -200,8 +200,14 @@ update_runner() {
   if [ "$(docker inspect -f '{{.State.Running}}' "$HELPER_NAME" 2>/dev/null || true)" = true ]; then
     fail "An update of the runner is under way. Wait a few minutes, then look again (docker ps)."
   fi
-  if [ "$SERVER_HARDENING" = on ]; then
-    paused=$(autopause_servers)
+  # On already: nothing to turn on, nothing to check (the panel and the
+  # runner refuse autopause at a server's start).
+  hardened_already=
+  if [ "$SERVER_HARDENING" = on ] && [ "$(runner_hardening)" = on ]; then
+    hardened_already=1
+  elif [ "$SERVER_HARDENING" = on ]; then
+    paused=$(autopause_servers) ||
+      fail "The servers' containers could not be read from Docker, so server hardening is not turned on. Nothing was changed."
     if [ -n "$paused" ]; then
       fail "Server hardening is not turned on: the image's autopause (ENABLE_AUTOPAUSE) does not work with it, and these servers' containers turn it on: $paused. Remove ENABLE_AUTOPAUSE from each one's environment variables in the panel and start or restart it once (its container is made anew without it), then run this again."
     fi
@@ -211,6 +217,10 @@ update_runner() {
     *"@\${RUNNER_IMAGE##*@}")
       if [ -z "$SERVER_HARDENING" ]; then
         say "The runner runs $RUNNER_IMAGE already."
+        return 0
+      fi
+      if [ -n "$hardened_already" ]; then
+        say "The runner runs $RUNNER_IMAGE already, with server hardening on."
         return 0
       fi
       ;;
@@ -226,20 +236,31 @@ update_runner() {
     fail "The runner could not be updated (see above). The runner from before runs again."
   say "The runner runs $RUNNER_IMAGE. The panel shows the node's new version within a minute."
   case "$SERVER_HARDENING" in
-    on) say "Server hardening is on: servers' containers made from now on have fewer rights. A running server gets it at its next restart." ;;
+    on) say "Server hardening is on: servers' containers made from now on have fewer rights. An existing server gets it at its next start or restart from the panel; Docker's own restarts (after a crash or a reboot) keep its old container until then." ;;
     off) say "Server hardening is off: servers' containers made from now on are made as Docker does by default." ;;
   esac
 }
 
 # The servers' containers whose env turns the image's autopause on
-# (ENABLE_AUTOPAUSE, any value the image takes as true), by name.
+# (ENABLE_AUTOPAUSE, any value the image takes as true), by name. Fails when
+# Docker cannot list or read them: no answer is no "none".
 autopause_servers() {
-  for name in $(docker ps -a --filter label=aethera.type=minecraft --format '{{.Names}}'); do
-    if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null |
-      grep -Eiq '^ENABLE_AUTOPAUSE=[[:space:]]*(true|yes|on|1)[[:space:]]*$'; then
+  names=$(docker ps -a --filter label=aethera.type=minecraft --format '{{.Names}}') || return 1
+  for name in $names; do
+    env_out=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name") || return 1
+    if printf '%s\n' "$env_out" | grep -Eiq '^ENABLE_AUTOPAUSE=[[:space:]]*(true|yes|on|1)[[:space:]]*$'; then
       printf '%s ' "$name"
     fi
   done
+}
+
+# Whether the runner hardens its servers' containers now, as it reads its
+# AETHERA_SERVER_HARDENING: unset is off, a word it does not know is on.
+runner_hardening() {
+  case "$(runner_env AETHERA_SERVER_HARDENING | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    ''|false|0|off|no|disabled|disable) echo off ;;
+    *) echo on ;;
+  esac
 }
 
 # ── Removing the runner ─────────────────────────────────────────────────────

@@ -190,7 +190,7 @@ describe.skipIf(!shell)("the install script, run", () => {
         'echo "docker $* TOKEN_ENV=${AETHERA_INSTALL_TOKEN:+set}" >> "$STUB_DIR/docker.log"',
         'case "$1" in',
         '  info) exit 0 ;;',
-        '  ps) case "$*" in *--filter*) printf "%b" "${STUB_SERVERS:-}" ;; *) printf "%b" "${STUB_PS:-}" ;; esac ;;',
+        '  ps) case "$*" in *--filter*) [ -z "${STUB_PS_FAIL:-}" ] || exit 1; printf "%b" "${STUB_SERVERS:-}" ;; *) printf "%b" "${STUB_PS:-}" ;; esac ;;',
         '  volume) [ -n "${STUB_VOLUME:-}" ] ;;',
         // The runner's container, when a test has one: its image, its settings, a helper under way.
         '  inspect) case "$*" in',
@@ -198,7 +198,7 @@ describe.skipIf(!shell)("the install script, run", () => {
         '    *Config.Labels*) [ -n "${STUB_ROUTER+x}" ] && echo "found ${STUB_ROUTER}" ;;',
         '    *State.Running*) [ -n "${STUB_HELPER:-}" ] && echo true ;;',
         '    *Config.Image*) [ -n "${STUB_RUNNER:-}" ] && echo "${STUB_RUNNER_IMAGE:-ghcr.io/jaameypr/aethera-runner@sha256:0000}" ;;',
-        '    *Config.Env*" aethera-runner") [ -n "${STUB_RUNNER:-}" ] && printf "PATH=/bin\\nAETHERA_DATA_DIR=%s\\nAETHERA_BACKUP_DIR=%s\\n" "${STUB_DATA:-}" "${STUB_BACKUP:-}" ;;',
+        '    *Config.Env*" aethera-runner") [ -n "${STUB_RUNNER:-}" ] && printf "PATH=/bin\\nAETHERA_DATA_DIR=%s\\nAETHERA_BACKUP_DIR=%s\\n${STUB_RUNNER_HARDENING:+AETHERA_SERVER_HARDENING=$STUB_RUNNER_HARDENING\\n}" "${STUB_DATA:-}" "${STUB_BACKUP:-}" ;;',
         // A server's container: its env turns autopause on when the test names it in STUB_AUTOPAUSE.
         '    *Config.Env*) eval "last=\\${$#}"; case " ${STUB_AUTOPAUSE:-} " in *" $last "*) printf "PATH=/bin\\nENABLE_AUTOPAUSE=${STUB_AUTOPAUSE_VALUE:-TRUE}\\n" ;; *) printf "PATH=/bin\\nTYPE=PAPER\\n" ;; esac ;;',
         '    *-f*) echo "running 0" ;;',
@@ -614,6 +614,36 @@ describe.skipIf(!shell)("the install script, run", () => {
         expect(log()).not.toMatch(/docker (pull|run)/);
       },
     );
+
+    it.each(["true", "on", "aus"])(
+      "says it is on already and changes nothing when the runner hardens already (AETHERA_SERVER_HARDENING=%s)",
+      (value) => {
+        const { status, out } = run(["--update", "--server-hardening"], {
+          ...SAME,
+          STUB_RUNNER_HARDENING: value,
+          STUB_SERVERS: "aethera-mc-proj-b\n",
+          STUB_AUTOPAUSE: "aethera-mc-proj-b",
+        });
+        expect(status, out).toBe(0);
+        expect(out).toMatch(/already, with server hardening on/);
+        expect(out).not.toMatch(/is not turned on/);
+        expect(log()).not.toMatch(/docker (pull|run)/);
+      },
+    );
+
+    it("refuses to turn it on when Docker cannot list the servers' containers, and changes nothing", () => {
+      const { status, out } = run(["--update", "--server-hardening"], { ...SAME, STUB_PS_FAIL: "1" });
+      expect(status).not.toBe(0);
+      expect(out).toMatch(/could not be read/);
+      expect(log()).not.toMatch(/docker (pull|run)/);
+    });
+
+    it("says that a start or restart from the panel hardens a server, not Docker's own restarts", () => {
+      const { status, out } = run(["--update", "--server-hardening"], SAME);
+      expect(status, out).toBe(0);
+      expect(out).toMatch(/next start or restart from the panel/);
+      expect(out).toMatch(/Docker's own restarts/);
+    });
 
     it("turns it off whatever the servers have", () => {
       const { status } = run(["--update", "--no-server-hardening"], {

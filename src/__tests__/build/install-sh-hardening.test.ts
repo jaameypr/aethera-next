@@ -56,7 +56,8 @@ describe.skipIf(!shell)("install.sh and server hardening", () => {
         'echo "docker $*" >> "$STUB_DIR/calls.log"',
         'eval "last=\\${$#}"',
         'case "$1" in',
-        '  ps) printf "%b" "${STUB_SERVERS:-}" ;;',
+        '  info) [ -z "${STUB_INFO_FAIL:-}" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; } ;;',
+        '  ps) [ -z "${STUB_PS_FAIL:-}" ] || { echo "permission denied" >&2; exit 1; }; printf "%b" "${STUB_SERVERS:-}" ;;',
         '  inspect) case " ${STUB_AUTOPAUSE:-} " in',
         '    *" $last "*) printf "PATH=/usr/bin\\nENABLE_AUTOPAUSE=${STUB_AUTOPAUSE_VALUE:-TRUE}\\nTYPE=PAPER\\n" ;;',
         '    *) printf "PATH=/usr/bin\\nTYPE=PAPER\\n" ;;',
@@ -190,12 +191,65 @@ describe.skipIf(!shell)("install.sh and server hardening", () => {
       },
     );
 
+    it.each([
+      ["Docker does not answer", { STUB_INFO_FAIL: "1" }, /Docker does not answer/],
+      ["Docker cannot list the servers' containers", { STUB_PS_FAIL: "1" }, /could not be read/],
+    ] as [string, Record<string, string>, RegExp][])(
+      "refuses to turn it on when %s, and changes nothing",
+      (_why, extra, message) => {
+        existing(["AETHERA_SERVER_HARDENING=false"]);
+        const before = env();
+        const { status, out } = run(["--server-hardening"], { STUB_SERVERS: "aethera-mc-proj-a\n", ...extra });
+        expect(status).not.toBe(0);
+        expect(out).toMatch(message);
+        expect(out).toMatch(/Nothing was changed/);
+        expect(env()).toBe(before);
+        expect(log()).not.toMatch(/curl|docker compose .*(pull|up)/);
+      },
+    );
+
+    it("warns of a value in its .env it does not know: the panel takes it as on", () => {
+      existing(["AETHERA_SERVER_HARDENING=aus"]);
+      const { status, out } = run();
+      expect(status, out).toBe(0);
+      expect(setting()).toEqual(["AETHERA_SERVER_HARDENING=aus"]);
+      expect(out).toMatch(/AETHERA_SERVER_HARDENING=aus .*not a word it knows.*taken as on/);
+    });
+
+    it("says that a start or restart from the panel hardens a server, not Docker's own restarts", () => {
+      existing(["AETHERA_SERVER_HARDENING=false"]);
+      const { status, out } = run(["--server-hardening"]);
+      expect(status, out).toBe(0);
+      expect(out).toMatch(/next start or restart from the panel/);
+      expect(out).toMatch(/Docker's own restarts/);
+    });
+
     it("does not look at the servers when it is on already", () => {
       existing(["AETHERA_SERVER_HARDENING=true"]);
       const { status } = run(["--server-hardening"], { STUB_SERVERS: "aethera-mc-proj-b\n", STUB_AUTOPAUSE: "aethera-mc-proj-b" });
       expect(status).toBe(0);
       expect(setting()).toEqual(["AETHERA_SERVER_HARDENING=true"]);
     });
+  });
+
+  it("finds the setting only commented out in .env.example: no installer from before copies it into an .env", () => {
+    const example = readFileSync(path.join(REPO, ".env.example"), "utf-8").split("\n");
+    expect(example.filter((line) => /^\s*AETHERA_SERVER_HARDENING\s*=/.test(line))).toEqual([]);
+    expect(example).toContain("# AETHERA_SERVER_HARDENING=true");
+  });
+
+  it("run.sh makes a new .env with server hardening on", () => {
+    const work = path.join(dir, `run-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(work);
+    writeFileSync(path.join(work, ".env.example"), readFileSync(path.join(REPO, ".env.example")));
+    const res = spawnSync("bash", [path.join(REPO, "run.sh"), "up"], {
+      cwd: work,
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, STUB_DIR: dir } as unknown as NodeJS.ProcessEnv,
+      timeout: 60_000,
+    });
+    expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+    const made = readFileSync(path.join(work, ".env"), "utf-8").split("\n");
+    expect(made.filter((line) => line.startsWith("AETHERA_SERVER_HARDENING="))).toEqual(["AETHERA_SERVER_HARDENING=true"]);
   });
 
   it.each([
