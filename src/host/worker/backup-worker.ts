@@ -12,12 +12,12 @@ import {
   type ArchiveProgress,
   type RestoreGrowth,
 } from "../local/backup-archives";
-import { claimRoom, NO_DISK_ROOM, promisedOn } from "../local/disk-room";
-import { claimRoomFor, claimsFolder, watchClaims } from "../local/room-claims";
+import { claimRoom, inodeMargin, inodesPromisedOn, NO_DISK_ROOM, promisedOn } from "../local/disk-room";
+import { claimRoomFor, claimsFolder, watchClaims, type RoomClaim } from "../local/room-claims";
 import { uploadRests } from "../local/upload-rests";
 import { HostError, isHostError, JobInputError } from "../errors";
 import { receiveMargin } from "../limits";
-import { RESTORE_NO_ROOM_TEXT } from "../rules/restore-room";
+import { RESTORE_NO_ROOM_COW_TEXT, RESTORE_NO_ROOM_TEXT } from "../rules/restore-room";
 import {
   assertServerRef,
   isInsideDir,
@@ -85,12 +85,17 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *                                        room on the disk): `code` names it
  *
  * A restore reads its archive once before it unpacks anything, for what the
- * archive adds to the server's disk (restoreGrowth: bytes and inodes), and is
- * refused with RESTORE_NO_ROOM_TEXT (NO_DISK_ROOM) when that and the margin a
- * disk keeps do not fit into what is free there, less what is promised on it:
- * the rests of the panel's uploads in pieces (their records) and the claims
- * of other restores, conversions and downloads (room-claims). What it adds is
- * claimed on the disk while it unpacks; a world conversion claims its copy.
+ * archive adds to the server's disk (restoreGrowth: bytes and inodes), and
+ * says how much of it it has read meanwhile ("Checking the free space… (40
+ * %)"). It is refused with RESTORE_NO_ROOM_TEXT (NO_DISK_ROOM) when that and
+ * the margin a disk keeps do not fit into what is free there, less what is
+ * promised on it: the rests of the panel's uploads in pieces (their records)
+ * and the claims of other restores, conversions and downloads (room-claims),
+ * their inodes too. On a disk that copies on write, where it would fit were
+ * what the files it writes over take freed, it is refused with
+ * RESTORE_NO_ROOM_COW_TEXT instead. What it adds is claimed on the disk while
+ * it unpacks, and the claim shrinks as entries are written; a world
+ * conversion claims its copy.
  *
  * A create's result says the SHA-256 of the archive as it was written
  * (`sha256`), which the panel keeps with the backup. A world:convert's says
@@ -224,21 +229,29 @@ async function runRestore(dirs: Dirs, job: Extract<BackupJob, { type: "backup:re
   // Nothing is unpacked that the disk has not room for: the archive itself
   // is read for what it adds, never what anyone said of it. What it adds is
   // promised on the disk until it is unpacked.
-  setProgress(3, "Checking the free space…");
-  const takeBack = await claimRoomForRestore(dirs, archive, into, job.components);
+  setProgress(3, CHECKING);
+  const room = await claimRoomForRestore(dirs, archive, into, job.components);
+  const shrink = shrinking(room);
   try {
     setProgress(5, "Extracting backup…");
     const progress = counting(200, (count) =>
       setProgress(Math.min(85, 5 + Math.floor(count / 50)), `Extracting… (${count} files)`),
     );
+    let begun = 0;
     await unpackArchive(archive, into, job.components, {
       ...progress,
+      onFile() {
+        progress.onFile?.();
+        // The entries before this one are written whole: what they add is on the disk.
+        shrink.written(begun++);
+      },
       onPhase: (phase) => {
         if (phase === "ownership") setProgress(92, "Fixing file ownership…");
       },
     });
   } finally {
-    await takeBack();
+    await shrink.settled();
+    await room.claim();
   }
   return { type: "backup:restore" as const };
 }
@@ -255,27 +268,56 @@ const MIB = 1024 * 1024;
  */
 const COPY_ON_WRITE = new Set([0x9123683e, 0x58465342, 0x2fc12fc1, 0xca451a4e]);
 
-/** Inodes left free besides what a restore makes: 1024, and 5 % of a large number. */
-const inodeMargin = (inodes: number) => Math.max(1024, Math.ceil(inodes * 0.05));
-
 const noRoom = () => new HostError("REFUSED", RESTORE_NO_ROOM_TEXT, { reason: NO_DISK_ROOM });
+const noRoomCow = () => new HostError("REFUSED", RESTORE_NO_ROOM_COW_TEXT, { reason: NO_DISK_ROOM });
+
+const CHECKING = "Checking the free space…";
+
+/** A restore's promise of room (a claim), and what it adds after each entry it unpacks, in their order. */
+interface RestoreRoom {
+  claim: RoomClaim;
+  total: RestoreGrowth;
+  bytesAfter: number[];
+  inodesAfter: number[];
+}
+
+/**
+ * Says how much of the archive (`size` bytes) is read while it is checked:
+ * at each tenth of it, and at each percent once a second has passed since
+ * the last line.
+ */
+function scanProgress(size: number): (count: number) => void {
+  let read = 0;
+  let said = 0;
+  return (count) => {
+    read += count;
+    const percent = size > 0 ? Math.min(100, Math.floor((read * 100) / size)) : 100;
+    if (percent > said && (Math.floor(percent / 10) > Math.floor(said / 10) || Date.now() - lastProgressAt >= 1000)) {
+      said = percent;
+      setProgress(3, `${CHECKING} (${percent} %)`);
+    }
+    sawBytes(count);
+  };
+}
 
 /**
  * Refuses a restore of `archive` into `into` when what it adds to the disk
  * (restoreGrowth: bytes, and inodes for its files and folders) and the margin
  * a disk keeps do not fit into what is free there, less what uploads, other
  * restores and downloads promised on that disk. The archive is read only as
- * far as it fits. Then promises what it adds on the disk (a claim) and checks
- * again with every promise made meanwhile: says the call that takes the
- * promise back. How much the disk holds is not told to whoever asked: the
- * numbers go to the log.
+ * far as it fits. Then promises what it adds on the disk, bytes and inodes
+ * (a claim), and checks again with every promise made meanwhile. On a disk
+ * that copies on write, an archive that would fit only were what the files it
+ * writes over take freed is read to its end, and refused with a hint
+ * (RESTORE_NO_ROOM_COW_TEXT) if all of it would. How much the disk holds is
+ * not told to whoever asked: the numbers go to the log.
  */
 async function claimRoomForRestore(
   dirs: Dirs,
   archive: string,
   into: string,
   components: Extract<BackupJob, { type: "backup:restore" }>["components"],
-): Promise<() => Promise<void>> {
+): Promise<RestoreRoom> {
   // The server's folder, or the data directory it goes into while it is not there.
   const on = (await isThere(into, "folder")) ? into : dirs.data;
   const fs = await statfs(on);
@@ -283,41 +325,108 @@ async function claimRoomForRestore(
   const promised = await promisedOn(on);
   // A file system that does not count inodes (files 0) has no end of them.
   const inodesFree = Number(fs.files) > 0 ? Number(fs.ffree) : Infinity;
+  const inodesPromised = await inodesPromisedOn(on);
   const disk = { block: Number(fs.bsize), gross: COPY_ON_WRITE.has(Number(fs.type)) };
+  const fitsIn = (bytes: number, inodes: number) =>
+    bytes + receiveMargin(bytes) <= free - promised && inodes + inodeMargin(inodes) <= inodesFree - inodesPromised;
   let seen: RestoreGrowth = { bytes: 0, inodes: 0 };
+  let onlyIfFreed = false;
+  const bytesAfter: number[] = [];
+  const inodesAfter: number[] = [];
+  const size = (await stat(archive).catch(() => null))?.size ?? 0;
+  const tellNoRoom = (what: string, bytes: number) => {
+    const inodes = Number.isFinite(inodesFree) ? `${inodesFree} inodes free` : "inodes not counted";
+    console.warn(
+      `[disk] ${what}: more than ${Math.floor((bytes + receiveMargin(bytes)) / MIB)} MiB needed ` +
+        `and ${seen.inodes + inodeMargin(seen.inodes)} inodes (with room to spare), ${Math.floor(free / MIB)} MiB ` +
+        `free (${Math.ceil(promised / MIB)} MiB of it promised), ${inodes}` +
+        (inodesPromised > 0 ? ` (${inodesPromised} of them promised)` : ""),
+    );
+  };
   const growth = await restoreGrowth(
     archive,
     into,
     components,
     disk,
-    (sofar) => {
-      seen = sofar;
-      return (
-        sofar.bytes + receiveMargin(sofar.bytes) <= free - promised && sofar.inodes + inodeMargin(sofar.inodes) <= inodesFree
-      );
+    (sofar, writtenOver) => {
+      seen = { ...sofar };
+      bytesAfter.push(sofar.bytes);
+      inodesAfter.push(sofar.inodes);
+      if (fitsIn(sofar.bytes, sofar.inodes)) return true;
+      // Read on, to tell whether all of it would fit were what is written over freed.
+      if (disk.gross && fitsIn(sofar.bytes - writtenOver, sofar.inodes)) {
+        onlyIfFreed = true;
+        return true;
+      }
+      return false;
     },
     () => {
-      const inodes = Number.isFinite(inodesFree) ? `${inodesFree} inodes free` : "inodes not counted";
-      console.warn(
-        `[disk] ${RESTORE_NO_ROOM_TEXT}: more than ${Math.floor((seen.bytes + receiveMargin(seen.bytes)) / MIB)} MiB needed ` +
-          `and ${seen.inodes + inodeMargin(seen.inodes)} inodes (with room to spare), ${Math.floor(free / MIB)} MiB ` +
-          `free (${Math.ceil(promised / MIB)} MiB of it promised), ${inodes}`,
-      );
+      tellNoRoom(RESTORE_NO_ROOM_TEXT, seen.bytes);
       return noRoom();
     },
-    { onBytes: sawBytes },
+    { onBytes: scanProgress(size) },
   );
+  if (onlyIfFreed) {
+    tellNoRoom(RESTORE_NO_ROOM_COW_TEXT, growth.bytes);
+    throw noRoomCow();
+  }
   try {
-    return await claimRoomFor({
+    const claim = await claimRoomFor({
       claims: claimsFolder(dirs.data),
       dir: on,
       bytes: growth.bytes,
+      inodes: growth.inodes,
       what: "on the server's disk to restore this backup",
     });
+    return { claim, total: { ...growth }, bytesAfter, inodesAfter };
   } catch (err) {
     if (isHostError(err) && err.reason === NO_DISK_ROOM) throw noRoom();
     throw err;
   }
+}
+
+/** At most one smaller claim a second, unless an eighth of it or more is written since the last. */
+const SHRINK_EVERY_MS = 1000;
+
+/**
+ * Shrinks a restore's claim as it unpacks: to what the entries not written
+ * whole yet add. Called with the entries written whole; says when the last
+ * shrink is written.
+ */
+function shrinking(room: RestoreRoom): { written(entries: number): void; settled(): Promise<void> } {
+  let pending: Promise<void> = Promise.resolve();
+  let busy = false;
+  let lastAt = Date.now();
+  let claimed = { ...room.total };
+  return {
+    written(entries) {
+      if (busy || entries <= 0 || entries > room.bytesAfter.length) return;
+      const next = {
+        bytes: Math.max(0, room.total.bytes - room.bytesAfter[entries - 1]),
+        inodes: Math.max(0, room.total.inodes - room.inodesAfter[entries - 1]),
+      };
+      const much = (before: number, after: number, all: number) => all > 0 && (before - after) * 8 >= all;
+      const due =
+        Date.now() - lastAt >= SHRINK_EVERY_MS ||
+        much(claimed.bytes, next.bytes, room.total.bytes) ||
+        much(claimed.inodes, next.inodes, room.total.inodes);
+      if (!due || (next.bytes >= claimed.bytes && next.inodes >= claimed.inodes)) return;
+      busy = true;
+      lastAt = Date.now();
+      pending = room.claim
+        .resize(next.bytes, next.inodes)
+        .then(
+          () => {
+            claimed = next;
+          },
+          (err) => console.warn("[disk] Could not shrink the room a restore promised:", err),
+        )
+        .finally(() => {
+          busy = false;
+        });
+    },
+    settled: () => pending,
+  };
 }
 
 async function runImport(dirs: Dirs, job: Extract<BackupJob, { type: "backup:import" }>) {

@@ -640,7 +640,8 @@ describe("the worker restoring a backup", () => {
     // Written over, a file frees what it took; on btrfs it may not.
     await writeTarGz(path.join(backupDir, s.server.id, "over.tar.gz"), { "world/region/r.0.0.mca": "x".repeat(2 * MiB) });
     const btrfs = String(0x9123683e);
-    expect((await restoreWith(MARGIN + MiB, s, "over.tar.gz", ["world"], { AETHERA_TEST_FS_TYPE: btrfs })).code).toBe(1);
+    const cow = await restoreWith(MARGIN + MiB, s, "over.tar.gz", ["world"], { AETHERA_TEST_FS_TYPE: btrfs });
+    expect(cow.code).toBe(1);
     expect(await s.content("world/region/r.0.0.mca")).toBe("y".repeat(2 * MiB));
     // What the file takes, as the system says (Windows does not: its size).
     const blocks = (await stat(path.join(s.dir, "world/region/r.0.0.mca"))).blocks;
@@ -648,6 +649,95 @@ describe("the worker restoring a backup", () => {
     expect((await restoreWith(MARGIN + MiB + Math.max(0, 2 * MiB - taken), s, "over.tar.gz")).code).toBe(0);
     expect(await s.content("world/region/r.0.0.mca")).toBe("x".repeat(2 * MiB));
   });
+
+  it("says on a disk that copies on write when the restore would fit were what it writes over freed, and not otherwise", async () => {
+    const s = await seedServer({ "world/level.dat": "mine", "world/region/r.0.0.mca": "y".repeat(2 * MiB) });
+    const btrfs = { AETHERA_TEST_FS_TYPE: String(0x9123683e) };
+    await writeTarGz(path.join(backupDir, s.server.id, "over.tar.gz"), { "world/region/r.0.0.mca": "x".repeat(2 * MiB) });
+    // Written over, the file would free what it takes; counted whole, it does not fit.
+    const over = await restoreWith(MARGIN + MiB, s, "over.tar.gz", ["world"], btrfs);
+    expect(over.code).toBe(1);
+    expect(over.error).toBe(
+      "Not enough free space on the server's disk to restore this backup over the files that are there: " +
+        "its file system may keep what they take while they are written over",
+    );
+    expect(over.lines.at(-1)).toMatchObject({ t: "error", code: "NO_DISK_ROOM" });
+    expect(await s.content("world/region/r.0.0.mca")).toBe("y".repeat(2 * MiB));
+
+    // One that would not fit either way is refused as any other.
+    await writeTarGz(path.join(backupDir, s.server.id, "more.tar.gz"), {
+      "world/region/r.0.0.mca": "x".repeat(2 * MiB),
+      "world/region/r.1.0.mca": "z".repeat(2 * MiB),
+    });
+    const more = await restoreWith(MARGIN + MiB, s, "more.tar.gz", ["world"], btrfs);
+    expect(more.code).toBe(1);
+    expect(more.error).toBe("Not enough free space on the server's disk to restore this backup");
+    // Nor on a disk that frees what is written over.
+    expect((await restoreWith(MARGIN + MiB, s, "more.tar.gz")).error).toBe(
+      "Not enough free space on the server's disk to restore this backup",
+    );
+  });
+
+  it("says how much of the archive it has read while it checks the free space", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    await writeTarGz(path.join(backupDir, s.server.id, "read.tar.gz"), { "world/level.dat": "theirs" });
+
+    const run = await restoreWith(MARGIN + 4 * MiB, s, "read.tar.gz");
+
+    expect(run.code).toBe(0);
+    const said = run.lines.filter((line) => line.t === "progress").map((line) => line.message);
+    const checked = said.indexOf("Checking the free space… (100 %)");
+    expect(checked).toBeGreaterThan(said.indexOf("Checking the free space…"));
+    expect(checked).toBeLessThan(said.indexOf("Extracting backup…"));
+  });
+
+  it("shrinks its claim as it unpacks: what is written is on the disk, not promised as well", async () => {
+    const s = await seedServer({ "world/level.dat": "mine" });
+    const files = Object.fromEntries(["a", "b", "c", "d"].map((name) => [`world/${name}.dat`, name.repeat(MiB)]));
+    await writeTarGz(path.join(backupDir, s.server.id, "four.tar.gz"), files);
+    const log = path.join(root, `claims-${++counter}.log`);
+
+    const run = await restoreWith(MARGIN + 8 * MiB, s, "four.tar.gz", ["world"], { AETHERA_TEST_CLAIM_LOG: log });
+
+    expect(run.code).toBe(0);
+    const claims = (await readFile(log, "utf-8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { bytes: number; inodes?: number });
+    // All of it at first: four files of a MiB, four inodes.
+    expect(claims[0]).toMatchObject({ bytes: 4 * MiB, inodes: 4 });
+    // Then less, never more, as the files are written.
+    expect(claims.length).toBeGreaterThan(1);
+    for (let n = 1; n < claims.length; n++) {
+      expect(claims[n].bytes).toBeLessThan(claims[n - 1].bytes);
+      expect(claims[n].inodes ?? 0).toBeLessThanOrEqual(claims[n - 1].inodes ?? 0);
+    }
+    expect(await readdir(path.join(dataDir, ".room-claims"))).toEqual([]);
+  });
+
+  it("claims the inodes it makes: a second restore on the disk counts them", async () => {
+    const first = await seedServer({ "world/level.dat": "one" });
+    const second = await seedServer({ "world/level.dat": "two" });
+    const files = Object.fromEntries(Array.from({ length: 20 }, (_, n) => [`world/data/f${n}.dat`, ""]));
+    for (const s of [first, second]) await writeTarGz(path.join(backupDir, s.server.id, "many.tar.gz"), files);
+    const hold = await mkdtemp(path.join(root, "hold-"));
+    // Each makes 21 inodes: room for one with the margin of 1024, not for both.
+    const inodes = { AETHERA_TEST_FREE_INODES: String(21 + 1024 + 20) };
+
+    const one = restoreWith(MARGIN + 4 * MiB, first, "many.tar.gz", ["world"], { ...inodes, AETHERA_TEST_HOLD_DIR: hold });
+    await vi.waitFor(() => expect(exists(path.join(hold, "claimed"))).resolves.toBe(true), { timeout: 30_000, interval: 50 });
+
+    const two = await restoreWith(MARGIN + 4 * MiB, second, "many.tar.gz", ["world"], inodes);
+    expect(two.code).toBe(1);
+    expect(two.error).toBe("Not enough free space on the server's disk to restore this backup");
+    expect(await second.exists("world/data/f0.dat")).toBe(false);
+
+    await writeFile(path.join(hold, "go"), "");
+    expect((await one).code).toBe(0);
+    expect(await first.exists("world/data/f19.dat")).toBe(true);
+    // Its inodes are free again.
+    expect((await restoreWith(MARGIN + 4 * MiB, second, "many.tar.gz", ["world"], inodes)).code).toBe(0);
+  }, 60_000);
 
   it.each(["../outside.tar.gz", "a/../../outside.tar.gz", "ABSOLUTE"])(
     "refuses an archive named as %j, which is not in the backup directory",
