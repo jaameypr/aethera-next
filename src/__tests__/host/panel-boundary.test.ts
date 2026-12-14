@@ -68,6 +68,10 @@ const EXCEPTIONS: Record<string, { imports: string[]; why: string }> = {
     imports: ["@/lib/docker/orchestrator", "@pruefertit/docker-orchestrator"],
     why: "the panel updates its own container, on its own machine",
   },
+  "scripts/build-cloudnet-runner.mjs": {
+    imports: ["fs/promises"],
+    why: "a build step the panel never loads: it writes the single executable's config next to the CloudNet runner's bundle",
+  },
 };
 
 function relative(file: string): string {
