@@ -5,6 +5,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { isContainerNotFound } from "@/host/errors";
 import { getLocalHost, hostFor, LOCAL_HOST_ID, onHost, type Host } from "@/lib/hosts";
 import { isLifecycleOpActive } from "@/lib/docker/lifecycle-ops";
+import { leaveNodeListSoon } from "@/lib/nodes/leave-list";
 import { isHostReachable } from "@/lib/nodes/server-guards";
 import {
   reconcileStatus,
@@ -44,7 +45,8 @@ export async function observeContainer(
 
 /**
  * Stores a patch only if the server still looks the way it did when it was
- * read. A start or stop that claimed the server in the meantime wins.
+ * read. A start or stop that claimed the server in the meantime wins. A
+ * server it puts in error is off its node's start list at once (#121).
  */
 async function applyPatch(server: IServer, patch: StatusPatch): Promise<void> {
   const $set: Record<string, unknown> = {};
@@ -60,7 +62,7 @@ async function applyPatch(server: IServer, patch: StatusPatch): Promise<void> {
   if (Object.keys($unset).length) update.$unset = $unset;
   if (!Object.keys(update).length) return;
 
-  await ServerModel.updateOne(
+  const stored = await ServerModel.updateOne(
     {
       _id: server._id,
       status: server.status,
@@ -68,6 +70,7 @@ async function applyPatch(server: IServer, patch: StatusPatch): Promise<void> {
     },
     update,
   );
+  if (patch.status === "error" && stored.modifiedCount) leaveNodeListSoon(server);
 }
 
 async function reconcileServer(server: IServer): Promise<ContainerObservation> {

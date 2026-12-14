@@ -94,6 +94,22 @@ async function keptOutdated(node: { id: string; fake: ReturnType<typeof fakeHost
   return { serverId: made._id.toString(), containerId };
 }
 
+/** A stopped server of the node that kept its container, made from its settings as they are. */
+async function keptCurrent(node: { id: string; fake: ReturnType<typeof fakeHost> }, fields: Record<string, unknown> = {}) {
+  const { deployConfigFromDoc } = await import("@/lib/docker/helpers");
+  const { fingerprintDataDir, serverRef } = await import("@/lib/hosts");
+  const { toContainerSpec } = await import("@/host/container-spec");
+  const made = await makeServer(node.id, fields);
+  const server = made.toObject();
+  const { containerId } = await node.fake.host.containers.deploy(
+    serverRef(server),
+    toContainerSpec(deployConfigFromDoc(server, fingerprintDataDir(server))),
+  );
+  await node.fake.host.containers.stop(containerId, 10);
+  await ServerModel.updateOne({ _id: made._id }, { $set: { status: "stopped", containerId, containerStatus: "exited" } });
+  return { serverId: made._id.toString(), identifier: made.identifier, containerId };
+}
+
 /** Holds the node's next container removal until `release`. */
 function holdRemoval(fake: ReturnType<typeof fakeHost>) {
   const remove = fake.host.containers.remove;
@@ -286,6 +302,67 @@ describe("a server of a node that goes to error with its container kept", () => 
     const after = await ServerModel.findById(serverId).lean();
     expect(after?.status).toBe("error");
     expect(after?.crash?.halted).toBe(true);
+    expect(sentList(node.id)).toEqual([]);
+  });
+
+  it("leaves it at once when its node reports that it stopped the server's crash loop", async () => {
+    const { node, serverId, identifier, containerId } = await runningOnNode();
+    // The runner stopped the loop while the panel was away; the stop ended cleanly.
+    const container = node.fake.containers.get(containerId)!;
+    Object.assign(container, { running: false, exitCode: 0 });
+    const now = Date.now();
+
+    await alone.takeReport(
+      node.id,
+      [
+        {
+          id: `${"C".repeat(21)}1`,
+          type: "crash-stopped",
+          at: now,
+          server: { projectKey: PROJECT, identifier },
+          containerId,
+          count: 3,
+          exitCode: 1,
+          oom: false,
+          firstAt: now - 3_000,
+        },
+      ],
+      { compare: listener.compareNode, bootStart: async () => {} },
+      "session-1",
+    );
+    await leaveList.nodeListsSent();
+
+    expect((await ServerModel.findById(serverId).lean())?.crash?.halted).toBe(true);
+    expect(sentList(node.id)).toEqual([]);
+  });
+
+  it("leaves it at once when the start of its kept container fails, which keeps the container", async () => {
+    const node = await makeNode();
+    const { serverId, identifier, containerId } = await keptCurrent(node, { startOnBoot: true });
+    await alone.syncAutonomy(node.id);
+    expect(sentList(node.id)).toEqual([identifier]);
+    node.fake.host.containers.start = async () => {
+      throw new Error("docker did not answer");
+    };
+
+    await expect(servers.startServer(serverId, OWNER.toString())).rejects.toThrow("docker did not answer");
+    await leaveList.nodeListsSent();
+
+    const after = await ServerModel.findById(serverId).lean();
+    expect(after?.status).toBe("error");
+    expect(after?.containerId).toBe(containerId);
+    expect(sentList(node.id)).toEqual([]);
+  });
+
+  it("leaves it at once when a sync finds that its container ended with an error", async () => {
+    const { node, serverId, containerId } = await runningOnNode();
+    Object.assign(node.fake.containers.get(containerId)!, { running: false, exitCode: 1 });
+    const { syncServerStatus } = await import("@/lib/docker/status-sync");
+
+    await syncServerStatus(serverId);
+    await leaveList.nodeListsSent();
+
+    expect((await ServerModel.findById(serverId).lean())?.status).toBe("error");
     expect(sentList(node.id)).toEqual([]);
   });
 

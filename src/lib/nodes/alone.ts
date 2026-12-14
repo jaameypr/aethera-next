@@ -10,6 +10,7 @@ import { describeExit } from "@/lib/docker/server-state";
 import { isLifecycleOpActive } from "@/lib/docker/lifecycle-ops";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { logAction } from "@/lib/services/project.service";
+import { leaveNodeListSoon } from "./leave-list";
 import { sendOrder } from "./outbox";
 import { isOnline } from "./presence";
 
@@ -150,6 +151,9 @@ async function crashStopped(
     },
   );
   if (!changed) return;
+  // The report's compare may have sent the node a list that still held the
+  // server (stored stopped then): one without it now (#121).
+  leaveNodeListSoon({ host: nodeId });
 
   const what = item.oom ? "ran out of memory" : "crashed";
   void sendServerEventToDiscordModule(

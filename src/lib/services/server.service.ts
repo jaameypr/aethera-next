@@ -955,7 +955,7 @@ async function _executeStartServer(
     // Docker could not publish the port: something took it since the server
     // was given it. Said as the page says it, not in Docker's words.
     const portInUse = saysPortInUse(errorText(err, ""));
-    await ServerModel.updateOne(
+    const failed = await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
       {
         $set: {
@@ -964,6 +964,9 @@ async function _executeStartServer(
         },
       },
     );
+    // A kept container whose start failed is kept, with its id: off its
+    // node's start list, so a boot does not start it (#121).
+    if (failed.modifiedCount) leaveNodeListSoon(server);
     if (portInUse) {
       throw new HttpError(409, `Port ${server.port} is already in use on the host`, PORT_IN_USE);
     }
@@ -1254,11 +1257,14 @@ async function _executeVersionUpdateAndStart(
 ): Promise<void> {
   const from = claimed.resolvedMinecraftVersion ?? null;
 
-  const fail = (reason: string) =>
-    ServerModel.updateOne(
+  // As a start's failure: off the node's start list too.
+  const fail = async (reason: string) => {
+    const failed = await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
       { $set: { status: "error", containerStatus: reason } },
     );
+    if (failed.modifiedCount) leaveNodeListSoon(claimed);
+  };
 
   let result: Awaited<ReturnType<typeof deployContainer>>;
   let fresh: IServer | null;
