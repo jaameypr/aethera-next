@@ -70,7 +70,7 @@ import {
   BackupSelector,
   type BackupSelection,
 } from "@/components/backups/backup-selector";
-import { uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { finishRefusal, uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
 import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
@@ -503,12 +503,8 @@ function StepTyp({
                         {},
                         (p) => dispatch({ type: "SET_UPLOAD_PROGRESS", progress: p }),
                       );
-                      if (status < 200 || status >= 300) {
-                        let msg = t("servers.create.uploadFailed");
-                        try { msg = (JSON.parse(body) as { error?: string }).error ?? msg; } catch { /* noop */ }
-                        dispatch({ type: "SET_ERRORS", errors: { pack: msg } });
-                        return;
-                      }
+                      // Said as a refusal of a piece is: UPLOADS_OPEN in the user's words.
+                      if (status < 200 || status >= 300) throw finishRefusal(status, body);
                       const result = JSON.parse(body) as { ok: boolean; uploadId?: string; data?: ResolvedPackInfo; error?: string };
                       if (!result.ok || !result.data) {
                         dispatch({ type: "SET_ERRORS", errors: { pack: result.error ?? t("servers.create.unknownError") } });

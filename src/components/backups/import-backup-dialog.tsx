@@ -3,7 +3,14 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { toast } from "sonner";
 import { useLocale } from "@/context/locale-context";
-import { uploadChunked, uploadErrorText, UploadError, type UploadProgress } from "@/lib/utils/upload-chunked";
+import {
+  finishRefusal,
+  refusal,
+  uploadChunked,
+  uploadErrorText,
+  UploadError,
+  type UploadProgress,
+} from "@/lib/utils/upload-chunked";
 import {
   Upload,
   Link2,
@@ -197,7 +204,8 @@ export function ImportBackupDialog({
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           if (data.code === "IMPORT_LIMIT") throw new ImportLimitReached();
-          throw new Error(data.error || t("backupDialogs.import.importFailed"));
+          // Said as a refusal of a piece is: UPLOADS_OPEN in the user's words.
+          throw refusal(res.status, data);
         }
 
         ({ jobId } = await res.json());
@@ -220,15 +228,9 @@ export function ImportBackupDialog({
         setProgress(null);
 
         if (status < 200 || status >= 300) {
-          let errMsg = t("backupDialogs.import.importFailed");
-          let code: unknown;
-          try {
-            const data = JSON.parse(body);
-            errMsg = data.error || errMsg;
-            code = data.code;
-          } catch {}
-          if (code === "IMPORT_LIMIT") throw new ImportLimitReached();
-          throw new Error(errMsg);
+          const refused = finishRefusal(status, body);
+          if (refused.code === "IMPORT_LIMIT") throw new ImportLimitReached();
+          throw refused;
         }
 
         ({ jobId } = JSON.parse(body));

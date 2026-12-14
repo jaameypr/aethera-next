@@ -413,6 +413,35 @@ describe("what was left open (A15)", () => {
     expect(inner.backups.runJob).not.toHaveBeenCalled();
   });
 
+  it("lets go of a download it refuses, unread", async () => {
+    const good = { owner: "65f00000000000000000a0a0", id: "0f8fad5b-d9cb-469f-a165-70867728950e", size: 1 };
+    for (const by of [
+      null,
+      { ...good, owner: "../x" },
+      { ...good, id: "../../x" },
+      { ...good, size: -1 },
+      { ...good, size: 1.5 },
+    ]) {
+      let cancelled = false;
+      let pulled = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled++;
+          controller.enqueue(new Uint8Array(1));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      await expect(guardHost(inner).backups.stageStream(stream, by as never), JSON.stringify(by)).rejects.toMatchObject({
+        code: "REFUSED",
+      });
+      expect(cancelled, JSON.stringify(by)).toBe(true);
+      expect(pulled).toBeLessThanOrEqual(1);
+    }
+    expect(inner.backups.stageStream).not.toHaveBeenCalled();
+  });
+
   it("stops a streamed upload at the most an upload may hold, counted as it arrives", async () => {
     const previous = process.env.AETHERA_MAX_UPLOAD_BYTES;
     process.env.AETHERA_MAX_UPLOAD_BYTES = "10";

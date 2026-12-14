@@ -10,6 +10,7 @@ import {
   TooManyUploadsError,
 } from "@/host/local/upload-staging";
 import { tooLarge, UploadOffsetError } from "@/host/local/staging";
+import { openRoomTurns } from "@/host/local/disk-room";
 import type { PieceUploadRecord, PieceUploads } from "@/host/types";
 
 // Uploads that arrive in pieces: one record and one file per upload, a cap on
@@ -219,6 +220,86 @@ describe("piece uploads", () => {
     expect((await roomy.get(A, ID))!.arrived).toBe(20);
     free = 80 + margin;
     expect(await roomy.append(A, ID, 20, bytes(10), rec, limits)).toBe(30);
+  });
+
+  it("counts the rest of every open upload on the disk, every user's, before it lets another in", async () => {
+    const margin = 256 * 1024 * 1024;
+    // Room for one upload of 100 and 50 bytes more.
+    const roomy = createPieceUploads(() => dir, { freeBytes: async () => 100 + margin + 50 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await roomy.append(A, id(1), 0, bytes(10), rec, limits)).toBe(10);
+      // A's upload has 90 to come: another of 100 (B's, or A's own) does not fit beside it.
+      await expect(roomy.append(B, id(2), 0, bytes(10), rec, limits)).rejects.toMatchObject({
+        code: "REFUSED",
+        reason: "NO_DISK_ROOM",
+      });
+      await expect(roomy.append(A, id(3), 0, bytes(10), rec, limits)).rejects.toMatchObject({ reason: "NO_DISK_ROOM" });
+      expect(await roomy.get(B, id(2))).toBeNull();
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/1 MiB of it promised to uploads under way/));
+
+      // Its own rest is not counted twice: it goes on, and once 50 of it
+      // have arrived, 40 are left to come and the other fits.
+      expect(await roomy.append(A, id(1), 10, bytes(40), rec, limits)).toBe(50);
+      expect(await roomy.append(B, id(2), 0, bytes(10), rec, limits)).toBe(10);
+      // Now both have their rests promised: 50 and 90; 10 bytes are left above the margin.
+      expect(await roomy.append(B, id(4), 0, bytes(1), { ...rec, size: 10 }, limits)).toBe(1);
+      await roomy.remove(B, id(4));
+      await expect(roomy.append(B, id(4), 0, bytes(1), { ...rec, size: 11 }, limits)).rejects.toMatchObject({
+        reason: "NO_DISK_ROOM",
+      });
+
+      // One idle for longer than an upload stays open promises nothing; when
+      // it comes back it is asked again, against the others' rests.
+      const long = new Date(Date.now() - 31 * 60_000);
+      await utimes(tmpOf(A, id(1)), long, long);
+      await utimes(jsonOf(A, id(1)), long, long);
+      expect(await roomy.append(A, id(5), 0, bytes(1), { ...rec, size: 60 }, limits)).toBe(1);
+      await expect(roomy.append(A, id(1), 50, bytes(10), rec, limits)).rejects.toMatchObject({ reason: "NO_DISK_ROOM" });
+      expect((await roomy.get(A, id(1)))!.arrived).toBe(50);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("counts the uploads of another folder on the same disk, and of no folder on another", async () => {
+    const margin = 256 * 1024 * 1024;
+    const other = path.join(dir, "packs");
+    const free = async () => 100 + margin + 50;
+    const uploads = createPieceUploads(() => dir, { freeBytes: free });
+    const packs = createPieceUploads(() => other, { freeBytes: free });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await packs.append(A, id(1), 0, bytes(10), rec, limits)).toBe(10);
+      await expect(uploads.append(B, id(2), 0, bytes(10), rec, limits)).rejects.toMatchObject({
+        reason: "NO_DISK_ROOM",
+      });
+      // Gone, it promises nothing.
+      await packs.remove(A, id(1));
+      expect(await uploads.append(B, id(2), 0, bytes(10), rec, limits)).toBe(10);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("lets two first pieces at once in on the same free space only once", async () => {
+    const margin = 256 * 1024 * 1024;
+    const roomy = createPieceUploads(() => dir, { freeBytes: async () => 100 + margin + 50 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const results = await Promise.allSettled([
+        roomy.append(A, id(1), 0, bytes(10), rec, limits),
+        roomy.append(B, id(2), 0, bytes(10), rec, limits),
+      ]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const failed = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+      expect(failed.reason).toMatchObject({ reason: "NO_DISK_ROOM" });
+      await idle();
+      expect(openUploadChains()).toBe(0);
+      expect(openRoomTurns()).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("names the most an upload may hold as a size, with the limit for the page", () => {

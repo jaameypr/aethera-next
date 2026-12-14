@@ -15,7 +15,7 @@ import {
   walkArchive,
 } from "./backup-archives";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
-import { assertRoomFor } from "./disk-room";
+import { assertRoomFor, claimRoom, inRoomTurn } from "./disk-room";
 import { nodeStreamToWeb } from "./files";
 import { assertUploadOwner, sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
@@ -299,7 +299,13 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
     async stageStream(stream, by) {
       // The owner is part of the name: what a user has staged is counted
       // from the folder, also after the panel was restarted.
-      const owner = assertUploadOwner(by?.owner);
+      let owner: string;
+      try {
+        owner = assertUploadOwner(by?.owner);
+      } catch (err) {
+        await stream.cancel().catch(() => {});
+        throw err;
+      }
       if (typeof by.id !== "string" || !DOWNLOAD_ID.test(by.id)) {
         await stream.cancel().catch(() => {});
         throw new HostError("INVALID_NAME", "Not a download id");
@@ -309,19 +315,28 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         await stream.cancel().catch(() => {});
         throw new HostError("INVALID_NAME", "Not a size");
       }
-      await mkdir(importDir(), { recursive: true });
+      const file = path.join(importDir(), `download-${owner}-${by.id}`);
+      let received = 0;
+      // What the download has still to bring is promised on its disk while it
+      // runs: other uploads and downloads count it as taken.
+      let unclaim = () => {};
       try {
+        await mkdir(importDir(), { recursive: true });
         // The folder is on the disk servers and backups are written to.
-        await assertRoomFor(importDir(), size, "for this download");
+        await inRoomTurn(async () => {
+          await assertRoomFor(importDir(), size, "for this download", undefined, file);
+          unclaim = claimRoom({
+            dir: importDir,
+            claims: () => new Map([[file, Math.max(0, size - received)]]),
+          });
+        });
       } catch (err) {
         await stream.cancel().catch(() => {});
         throw err;
       }
-      const file = path.join(importDir(), `download-${owner}-${by.id}`);
       const nodeStream = Readable.fromWeb(stream as unknown as Parameters<typeof Readable.fromWeb>[0]);
       // As much as an upload may hold, and not a byte more.
       const max = uploadMaxBytes();
-      let received = 0;
       const limit = new Transform({
         transform(chunk: Buffer, _encoding, done) {
           received += chunk.length;
@@ -339,6 +354,8 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         if (created) await rm(file, { force: true });
         await stream.cancel().catch(() => {});
         throw err;
+      } finally {
+        unclaim();
       }
       return { staged: locationOf(file) };
     },

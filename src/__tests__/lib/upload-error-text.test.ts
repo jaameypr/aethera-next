@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { refusal, UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
+import { finishRefusal, refusal, UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 import { buildT, de, en } from "@/lib/i18n";
 import { ZIP_MAX_ENTRIES } from "@/host/local/backup-archives";
 
@@ -36,6 +36,19 @@ describe("uploadErrorText for add-ons", () => {
 
   it("keeps the panel's text for other refusals", () => {
     expect(uploadErrorText(new UploadError("refused", "Disk full", 400), t, "f")).toBe("Disk full");
+  });
+
+  it("says a finish refused for too many open uploads in the user's words, as a piece's", () => {
+    const body = JSON.stringify({ ok: false, error: "You have 3 uploads open already", code: "UPLOADS_OPEN" });
+    expect(uploadErrorText(finishRefusal(429, body), t, "f")).toBe("t:uploads.tooMany");
+    expect(uploadErrorText(finishRefusal(429, body), buildT(de), "f")).toBe(
+      "Du hast schon 3 Uploads offen. Warte, bis einer fertig ist.",
+    );
+    // A body that is no JSON is said by its status.
+    expect(uploadErrorText(finishRefusal(429, "<html>"), t, "f")).toBe("t:uploads.proxyTooMany");
+    expect(uploadErrorText(finishRefusal(400, JSON.stringify({ error: "Upload-Datei nicht gefunden" })), t, "f")).toBe(
+      "Upload-Datei nicht gefunden",
+    );
   });
 });
 

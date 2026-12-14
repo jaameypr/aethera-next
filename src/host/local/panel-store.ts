@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import yauzl from "yauzl";
 import { HostError } from "../errors";
 import { assertPlainName, IMPORT_FOLDER } from "../paths";
@@ -23,6 +23,8 @@ import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
 const UPLOAD_ID = /^[a-f0-9-]{36}$/;
 const PACK_FOLDER = ".mrpack-uploads";
 const PACK_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|pack-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.mrpack)$/i;
+/** A kept file of a user's: "pack-<owner>-<id>.mrpack". */
+const KEPT_FILE = /^pack-[a-z0-9]{1,64}-[a-f0-9-]{36}\.mrpack$/;
 
 export interface PanelStoreDeps {
   storage: Pick<LocalHostDeps["storage"], "getUploadDir" | "getDataDir" | "getBackupDir">;
@@ -170,6 +172,20 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
 
       async keep(uploadId, owner) {
         await rename(stagedFile(uploadId, owner), keptFile(uploadId, owner));
+      },
+
+      async kept(owner) {
+        const prefix = `pack-${assertUploadOwner(owner)}-`;
+        let names: string[];
+        try {
+          names = await readdir(packDir());
+        } catch (err) {
+          if (isMissing(err)) return [];
+          throw err;
+        }
+        return names
+          .filter((name) => name.startsWith(prefix) && KEPT_FILE.test(name))
+          .map((name) => name.slice(prefix.length, -".mrpack".length));
       },
 
       async open(uploadId, owner) {

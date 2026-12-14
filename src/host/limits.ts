@@ -65,5 +65,12 @@ export function receiveMargin(size: number): number {
   return Math.max(256 * 1024 * 1024, Math.ceil(size * 0.05));
 }
 
+/**
+ * An upload in pieces is open while a piece of it arrived within this time
+ * (or while its hand-over runs): it counts among its user's open uploads, and
+ * the rest of it as promised on its disk.
+ */
+export const UPLOAD_IDLE_MS = 30 * 60 * 1000;
+
 /** How long an upload that is not finished, or a file waiting for its server, is kept. */
 export const STAGED_MAX_AGE_MS = 24 * 60 * 60 * 1000;

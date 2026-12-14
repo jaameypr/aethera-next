@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vites
 import { NextRequest } from "next/server";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 
 // A modpack upload (.mrpack, for a new server) is an upload in pieces like
 // any other: a user has at most 3 open, the first piece declares the size
@@ -133,7 +133,7 @@ describe("a modpack upload", () => {
     }
   });
 
-  it("is read only once all of it has arrived, then kept for its server; its place is free again", async () => {
+  it("is read only once all of it has arrived, then kept for its server, and holds its place until it is taken", async () => {
     const pack = await mrpack({ "modrinth.index.json": INDEX });
     const half = Math.floor(pack.byteLength / 2);
     expect((await piece(ALICE, id(1), 0, pack.byteLength, pack.subarray(0, half))).status).toBe(200);
@@ -149,7 +149,52 @@ describe("a modpack upload", () => {
     expect(await answer.json()).toMatchObject({ ok: true, uploadId: id(1) });
     expect(await readdir(packDir)).toEqual([`pack-${ALICE}-${id(1)}.mrpack`]);
 
-    // Kept, it is no open upload: three more can start.
+    // Kept, it still takes one of the user's places: two more can start, not three.
+    for (const n of [2, 3]) expect((await piece(ALICE, id(n), 0, 10, new Uint8Array(1))).status).toBe(200);
+    const fourth = await piece(ALICE, id(4), 0, 10, new Uint8Array(1));
+    expect(fourth.status).toBe(429);
+    expect((await fourth.json()).code).toBe("UPLOADS_OPEN");
+    // Another user's place is their own.
+    expect((await piece(BOB, id(4), 0, 10, new Uint8Array(1))).status).toBe(200);
+
+    // Taken by its server (or swept), its place is free again.
+    const { panelStore } = await import("@/lib/hosts");
+    await panelStore().packs.remove(id(1), ALICE);
+    expect((await piece(ALICE, id(4), 0, 10, new Uint8Array(1))).status).toBe(200);
+  });
+
+  it("that is kept holds its place against the finish of an upload that was idle", async () => {
+    const pack = await mrpack({ "modrinth.index.json": INDEX });
+    for (const n of [1, 2]) {
+      expect((await piece(ALICE, id(n), 0, pack.byteLength, pack)).status).toBe(200);
+      expect((await finish(ALICE, id(n))).status).toBe(200);
+    }
+    expect((await piece(ALICE, id(3), 0, pack.byteLength, pack)).status).toBe(200);
+    // Idle for long, the third is no open upload any more, and a fourth starts.
+    const long = new Date(Date.now() - 2 * 3600_000);
+    await utimes(path.join(packDir, `upload-${ALICE}-${id(3)}.tmp`), long, long);
+    expect((await piece(ALICE, id(4), 0, 10, new Uint8Array(1))).status).toBe(200);
+
+    // Two packs and one open upload leave the third no place to come back to.
+    const answer = await finish(ALICE, id(3));
+    expect(answer.status).toBe(429);
+    expect((await answer.json()).code).toBe("UPLOADS_OPEN");
+    expect((await readdir(packDir)).filter((name) => name.startsWith("pack-"))).toHaveLength(2);
+  });
+
+  it.each([
+    ["an index that is no JSON", "{"],
+    ["an index without a Minecraft version", JSON.stringify({ name: "Pack", dependencies: {} })],
+  ])("with %s is refused when it is read, and removed at once", async (_what, index) => {
+    const pack = await mrpack({ "modrinth.index.json": index });
+    expect((await piece(ALICE, id(1), 0, pack.byteLength, pack)).status).toBe(200);
+
+    const answer = await finish(ALICE, id(1));
+
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ ok: false, error: expect.stringMatching(/modrinth\.index\.json/) });
+    expect(await readdir(packDir)).toEqual([]);
+    // Nothing of it holds a place.
     for (const n of [2, 3, 4]) expect((await piece(ALICE, id(n), 0, 10, new Uint8Array(1))).status).toBe(200);
   });
 

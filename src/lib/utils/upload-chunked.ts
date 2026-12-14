@@ -60,6 +60,15 @@ export function refusal(status: number, body: { error?: unknown; code?: unknown;
   });
 }
 
+/**
+ * The refusal of a finish uploadChunked was answered with, from its status
+ * and the text of its body: said by uploadErrorText as a piece's refusal is
+ * (UPLOADS_OPEN in the user's language).
+ */
+export function finishRefusal(status: number, body: string): UploadError {
+  return refusal(status, parseBody(body));
+}
+
 export interface UploadTarget {
   url: string;
   method: "PUT" | "POST";

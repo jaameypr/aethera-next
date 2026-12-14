@@ -1,7 +1,7 @@
 import "server-only";
 
 import { isHostError, JobInputError } from "@/host/errors";
-import { FILE_TREE_MAX_ENTRIES, receiveMargin, uploadMaxBytes } from "@/host/limits";
+import { FILE_TREE_MAX_ENTRIES, receiveMargin, UPLOAD_IDLE_MS, uploadMaxBytes } from "@/host/limits";
 import { restoreCopyLocation } from "@/host/paths";
 import type { BackupJobResult, BackupProgress, FileNode, OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicError } from "@/lib/api/errors";
@@ -45,7 +45,7 @@ const FILENAME_MAX_BYTES = 255;
 /** Uploads one user may have open at once. */
 export const OPEN_UPLOADS_PER_USER = 3;
 /** An upload is open while a piece of it arrived within this time, or while its hand-over runs. */
-export const UPLOAD_IDLE_MS = 30 * 60 * 1000;
+export { UPLOAD_IDLE_MS };
 /** A hand-over writes its progress to its job at most this often. */
 const PROGRESS_EVERY_MS = 1000;
 /** The longest path a file is put under. */

@@ -749,11 +749,19 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         return host.backups.importArchive(staged, filename);
       },
       stageStream: async (stream, by) => {
-        const b = plainObject(by, "The download");
-        if (typeof b.owner !== "string" || !OWNER.test(b.owner)) refuse("Not a user a download can belong to");
-        if (typeof b.id !== "string" || !DOWNLOAD_ID.test(b.id)) refuse("Not a download id");
-        const size = whole(b.size, 0, Number.MAX_SAFE_INTEGER, "A size");
-        return host.backups.stageStream(capped(stream), { owner: b.owner, id: b.id, size });
+        if (!(stream instanceof ReadableStream)) refuse("Not a stream");
+        // A download that is refused is let go of unread.
+        let download: { owner: string; id: string; size: number };
+        try {
+          const b = plainObject(by, "The download");
+          if (typeof b.owner !== "string" || !OWNER.test(b.owner)) refuse("Not a user a download can belong to");
+          if (typeof b.id !== "string" || !DOWNLOAD_ID.test(b.id)) refuse("Not a download id");
+          download = { owner: b.owner, id: b.id, size: whole(b.size, 0, Number.MAX_SAFE_INTEGER, "A size") };
+        } catch (err) {
+          await stream.cancel().catch(() => {});
+          throw err;
+        }
+        return host.backups.stageStream(capped(stream), download);
       },
       stagedDownloads: async (owner) => {
         if (typeof owner !== "string" || !OWNER.test(owner)) refuse("Not a user a download can belong to");
