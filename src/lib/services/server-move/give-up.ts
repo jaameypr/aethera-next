@@ -13,7 +13,7 @@ import { givingUp, moves, moveTiming, sleep } from "./state";
 import { messageOf, NO_REASON } from "./failures";
 import { archiveReferenced, hostName, hostOf, reachable, targetFolder, serverToHost, syncLater, switchBackups } from "./hosts";
 import { againOnTarget, portsAfter, syncHosts } from "./routing";
-import { holdMoveNames, clearMark, audit, latestMove, leftOn, markedOn, waitGivable } from "./record";
+import { holdMoveNames, clearMark, audit, awaitsConfirmation, latestMove, leftOn, markedOn, waitGivable } from "./record";
 import { leftArchives, leftOnTarget } from "./cleanup";
 import { viewOf } from "./view";
 
@@ -229,20 +229,29 @@ async function leftBy(
       // What the target received for the move, in the move's own folder there.
       return { host: move.to, folder: `.aethera-move-${id}`, archives: [] };
     case "setAsideOnTarget":
-      return { host: move.to, folder: targetFolder(move), archives: [] };
+      // A going back that failed waits for no confirmation, which would remove
+      // the copies of its backups there with the folder: they are left too.
+      return {
+        host: move.to,
+        folder: targetFolder(move),
+        archives: awaitsConfirmation(move) ? [] : await copiesOnTarget(move),
+      };
     case "setAside":
       return { host: move.from, folder: move.sourceFolder ?? targetFolder(move), archives: [] };
-    default: {
-      // The copies of its backups on the target that no record refers to.
-      const archives: string[] = [];
-      for (const backup of move.backups) {
-        if (!backup.copied && !backup.sha256) continue;
-        if (await archiveReferenced(backup.toHost, backup.toPath)) continue;
-        archives.push(backup.toPath);
-      }
-      return { host: move.to, folder: null, archives };
-    }
+    default:
+      return { host: move.to, folder: null, archives: await copiesOnTarget(move) };
   }
+}
+
+/** The copies of a move's backups on its target that no record refers to. */
+async function copiesOnTarget(move: IServerMove): Promise<string[]> {
+  const archives: string[] = [];
+  for (const backup of move.backups) {
+    if (!backup.copied && !backup.sha256) continue;
+    if (await archiveReferenced(backup.toHost, backup.toPath)) continue;
+    archives.push(backup.toPath);
+  }
+  return archives;
 }
 
 /**

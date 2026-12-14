@@ -4560,4 +4560,44 @@ describe("the follow-ups of a move (#69)", () => {
     expect(await exists(leftDir(a, move._id.toString()))).toBe(false);
     expect((await moveOf(id))!.pending).toEqual([]);
   }, 90_000);
+
+  it("lists with the folder the copies of its backups a failed move left on a target it stopped waiting for", async () => {
+    const setAside = flaky("setAside");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", setAside.tamper);
+    b.comesUp = false;
+    const { id, server, archives } = await serverOn(a, { running: true, backups: 1 });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    // It went back to its source; the target's folder could not be set aside there.
+    expect(move).toMatchObject({ state: "failed", pending: ["setAsideOnTarget"] });
+    expect(move.asideOnTarget).toBeFalsy();
+    const folder = path.join(serversDir(b), `proj-${server.identifier}`);
+    const copy = path.join(backupsDir(b), archives[0].location);
+    expect(await exists(folder)).toBe(true);
+    expect(await exists(copy)).toBe(true);
+
+    await away(b);
+    const admin = await nodesAdmin();
+    const view = await moves.giveUpWait(id, admin);
+    // No confirmation follows a failed move: what it left there is all listed.
+    expect(view.waitGivenUp).toEqual([
+      expect.objectContaining({
+        cleanup: "setAsideOnTarget",
+        host: expect.objectContaining({ id: b.nodeId }),
+        folder: `proj-${server.identifier}`,
+        archives: [move.backups[0].toPath],
+      }),
+    ]);
+    expect(view).toMatchObject({ state: "failed", pending: [], canConfirm: false });
+
+    // Back: nothing of it is removed or set aside there.
+    setAside.state.failing = false;
+    await back(b);
+    await moves.settleMoves();
+    expect(await exists(folder)).toBe(true);
+    expect(await exists(copy)).toBe(true);
+    expect(await noMoveFolders(b)).toEqual([]);
+    expect((await moveOf(id))!.pending).toEqual([]);
+  }, 90_000);
 });
