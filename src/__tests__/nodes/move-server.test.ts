@@ -3566,6 +3566,8 @@ describe("a server reached by name", () => {
     }
     await until(async () => (await moveOf(id))?.state === "moved");
     await moves.movesDriven(given.moveId);
+    // Its audit entry is written after the end: once the give-up let go of the move.
+    await until(async () => (await moves.moveView(id, admin))?.givingUp === false);
     await endedOnTarget(given);
   }, 60_000);
 
@@ -3601,6 +3603,7 @@ describe("a server reached by name", () => {
     await moves.giveUpMove(id, admin);
     await until(async () => (await moveOf(id))?.state === "moved");
     await moves.movesDriven(given.moveId);
+    await until(async () => (await moves.moveView(id, admin))?.givingUp === false);
     await endedOnTarget(given);
   }, 60_000);
 
