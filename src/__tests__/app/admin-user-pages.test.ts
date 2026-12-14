@@ -8,6 +8,7 @@ const granted = vi.hoisted(() => ({ names: new Set<string>() }));
 const asked = vi.hoisted(() => [] as string[]);
 const listAllUsers = vi.hoisted(() => vi.fn(async () => []));
 const listAllRoles = vi.hoisted(() => vi.fn(async () => []));
+const importTotals = vi.hoisted(() => vi.fn(async () => ({})));
 
 vi.mock("@/lib/auth/guards", () => ({
   requirePermission: async (name: string) => {
@@ -18,6 +19,13 @@ vi.mock("@/lib/auth/guards", () => ({
 }));
 vi.mock("@/lib/services/user.service", () => ({ listAllUsers }));
 vi.mock("@/lib/services/role.service", () => ({ listAllRoles }));
+// The users page also shows what each user imported, and whether the viewer may change the limit.
+vi.mock("@/lib/services/backup-imports.service", () => ({ getImportLimit: async () => 0, importTotals }));
+vi.mock("@/lib/db/connection", () => ({ connectDB: async () => undefined }));
+vi.mock("@/lib/db/models/user", () => ({
+  UserModel: { findById: () => ({ select: () => ({ lean: async () => null }) }) },
+}));
+vi.mock("@/lib/db/models/role", () => ({ RoleModel: { find: () => ({ lean: async () => [] }) } }));
 vi.mock("@/components/admin/users-panel", () => ({ AdminUsersPanel: () => null }));
 vi.mock("@/components/admin/roles-panel", () => ({ AdminRolesPanel: () => null }));
 
@@ -38,6 +46,7 @@ describe("Admin → Users", () => {
       await expect(AdminUsersPage()).rejects.toThrow("redirect /unauthorized");
       expect(asked).toEqual(["admin.users"]);
       expect(listAllUsers).not.toHaveBeenCalled();
+      expect(importTotals).not.toHaveBeenCalled();
     },
   );
 
@@ -45,6 +54,7 @@ describe("Admin → Users", () => {
     granted.names.add("admin.users");
     await AdminUsersPage();
     expect(listAllUsers).toHaveBeenCalledTimes(1);
+    expect(importTotals).toHaveBeenCalledTimes(1);
   });
 });
 

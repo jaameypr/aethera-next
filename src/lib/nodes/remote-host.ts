@@ -461,12 +461,12 @@ export function createRemoteHost(nodeId: string): Host {
         );
       },
       importArchive: async () => refused(IMPORTS_HERE),
-      stageChunk: async () => refused(IMPORTS_HERE),
-      stagedUpload: async () => refused(IMPORTS_HERE),
       stageStream: async (stream) => {
         await stream.cancel().catch(() => {});
         return refused(IMPORTS_HERE);
       },
+      stagedDownloads: async () => [],
+      removeStaged: async () => refused(IMPORTS_HERE),
       // The runner clears its own backup folder (runner/sweep.ts).
       sweepStaged: async () => 0,
       runJob: async (job, sink) => {

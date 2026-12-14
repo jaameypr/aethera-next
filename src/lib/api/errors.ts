@@ -1,5 +1,6 @@
 import { isHostError } from "@/host/errors";
 import { withoutHostPaths } from "@/host/paths";
+import { formatBytes } from "@/lib/formatters";
 
 export class HttpError extends Error {
   public code?: string;
@@ -97,6 +98,28 @@ export class EnvKeysError extends HttpError {
   ) {
     super(400, message, code);
     this.name = "EnvKeysError";
+  }
+}
+
+/**
+ * 413 IMPORT_LIMIT: a backup import would take its user past the most a user
+ * may import (`limit`), with `used` taken already by imports and uploads in
+ * progress. A limit of 0: imports are switched off.
+ */
+export class ImportLimitError extends HttpError {
+  constructor(
+    public readonly limit: number,
+    public readonly used: number,
+  ) {
+    super(
+      413,
+      limit === 0
+        ? "Backup imports are switched off"
+        : `This import would take you past your import limit of ${formatBytes(limit)} (${formatBytes(used)} taken): ` +
+            "delete imported backups you no longer need, or ask an admin for a higher limit",
+      "IMPORT_LIMIT",
+    );
+    this.name = "ImportLimitError";
   }
 }
 
@@ -206,6 +229,10 @@ export function errorResponse(error: unknown) {
   if (error instanceof RouteQuotaError) body.limit = error.limit;
   if (error instanceof RouteNameHeldError) body.until = error.until.toISOString();
   if (error instanceof EnvKeysError) body.keys = error.keys;
+  if (error instanceof ImportLimitError) {
+    body.limit = error.limit;
+    body.used = error.used;
+  }
   return Response.json(body, { status });
 }
 

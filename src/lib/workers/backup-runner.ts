@@ -97,6 +97,11 @@ export interface JobOptions {
   /** Called once a restore's copy has ended (copied or not), or the job without one. */
   copyDone?: () => void;
   /**
+   * Called once the job has ended, after what came of it was written down:
+   * done or failed. A failure of its own is only logged.
+   */
+  ended?: () => void | Promise<void>;
+  /**
    * For a restore: the checksum the backup's record keeps. The archive is
    * checked against it before anything is unpacked (a copy as it is made).
    * None for a record of before: nothing is checked.
@@ -114,6 +119,11 @@ async function runJob(
     await runJobOnce(jobId, type, workerPayload, options);
   } finally {
     options.copyDone?.();
+    if (options.ended) {
+      await Promise.resolve()
+        .then(options.ended)
+        .catch((err) => console.warn(`[backup-runner] What follows the end of job ${jobId} failed:`, err));
+    }
   }
 }
 

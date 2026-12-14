@@ -4,8 +4,9 @@ import { connectDB } from "@/lib/db/connection";
 /**
  * Settings of the panel's own machine that are not a server's or a node's:
  * one record, key "system". The players' domain of the machine the panel
- * runs on lives here (a node keeps its own on its record), and the limits of
- * hostname routing per project (see routing/route-limits).
+ * runs on lives here (a node keeps its own on its record), the limits of
+ * hostname routing per project (see routing/route-limits), and the most
+ * each user may import (see backup-imports.service).
  */
 export interface ISystemSettings {
   key: "system";
@@ -17,6 +18,8 @@ export interface ISystemSettings {
   routeQuota?: number;
   /** Hours a name given up stays held for its project; none: the default. 0: not held. */
   routeHoldHours?: number;
+  /** Bytes of backup imports each user may have in all; none: the default. 0: no imports. */
+  importLimitBytes?: number;
 }
 
 const SystemSettingsSchema = new Schema<ISystemSettings>({
@@ -25,6 +28,11 @@ const SystemSettingsSchema = new Schema<ISystemSettings>({
   routingOffPending: { type: Boolean },
   routeQuota: { type: Number, min: 0, validate: { validator: Number.isSafeInteger, message: "A quota is a whole number" } },
   routeHoldHours: { type: Number, min: 0, validate: { validator: Number.isSafeInteger, message: "Hours are a whole number" } },
+  importLimitBytes: {
+    type: Number,
+    min: 0,
+    validate: { validator: Number.isSafeInteger, message: "A limit is a whole number of bytes" },
+  },
 });
 
 export const SystemSettingsModel: Model<ISystemSettings> =
