@@ -34,6 +34,29 @@ export function serverHardening(env: Record<string, string | undefined> = proces
   return readHardening(env[HARDENING_ENV]).on;
 }
 
+/**
+ * What the panel and a runner say of the setting when they start: one line
+ * with the setting in effect and the value it was read from, and a warning
+ * when that value is not there (off) or not a word it knows (taken as on), so
+ * that the admin sees which one is in effect and why.
+ */
+export function hardeningStartLog(value: string | undefined): { line: string; warning: string | null } {
+  const read = readHardening(value);
+  const state = read.on ? "on" : "off";
+  if ((value ?? "").trim() === "") {
+    return {
+      line: `Server hardening: ${state} (${HARDENING_ENV} unset)`,
+      warning: `${HARDENING_ENV} is unset: off. Set it to true to make the servers' containers hardened, or to false to say off.`,
+    };
+  }
+  return {
+    line: `Server hardening: ${state} (${HARDENING_ENV}=${value})`,
+    warning: read.known
+      ? null
+      : `${HARDENING_ENV}=${value} is not a word it knows: taken as on. Use true or false.`,
+  };
+}
+
 /** The image's switch for its autopause. Its knockd cannot start in a hardened container. */
 export const AUTOPAUSE_KEY = "ENABLE_AUTOPAUSE";
 

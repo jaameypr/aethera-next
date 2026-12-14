@@ -2,6 +2,7 @@ import os from "node:os";
 import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { guardHost } from "../guard";
 import { parseAllowedImages } from "../rules/images";
+import { HARDENING_ENV, hardeningStartLog } from "../rules/hardening";
 import { createLocalHost } from "../local";
 import { defaultLocalHostDeps } from "../local/deps";
 import { getDockerClient } from "../local/docker-client";
@@ -91,6 +92,10 @@ export async function main(args: string[]): Promise<number> {
     // list, so no order can make it run another (see guard.ts).
     const allowedImages = parseAllowedImages(process.env.AETHERA_ALLOWED_IMAGES);
     if (allowedImages.length) console.log(`[aethera] Images allowed besides itzg/minecraft-server: ${allowedImages.join(", ")}`);
+    // Server hardening as this runner applies it to its servers' containers.
+    const hardening = hardeningStartLog(process.env[HARDENING_ENV]);
+    console.log(`[aethera] ${hardening.line}`);
+    if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
     const state = await loadState(stateDir());
     const local = createLocalHost(defaultLocalHostDeps, { hostId: state?.nodeId ?? "runner" });
     const host = guardHost(local, { allowedImages });
