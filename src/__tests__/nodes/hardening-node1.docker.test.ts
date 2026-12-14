@@ -57,8 +57,9 @@ function rightsOf(containerId: string) {
     Config: { Labels: Record<string, string> };
   };
   return {
-    capDrop: info.HostConfig.CapDrop ?? [],
-    capAdd: info.HostConfig.CapAdd ?? [],
+    // Docker may give them back as CAP_…
+    capDrop: (info.HostConfig.CapDrop ?? []).map((c) => c.replace(/^CAP_/, "")),
+    capAdd: (info.HostConfig.CapAdd ?? []).map((c) => c.replace(/^CAP_/, "")),
     securityOpt: info.HostConfig.SecurityOpt ?? [],
     hardenedLabel: info.Config.Labels["aethera.hardened"],
   };
@@ -199,12 +200,13 @@ describe.skipIf(!ENABLED)("server hardening on a node, with the real Minecraft i
     const container = (await record(oldId)).containerId!;
     expect(rightsOf(container)).toMatchObject({ capDrop: [], securityOpt: [] });
     expect(rightsOf(container).hardenedLabel).toBeUndefined();
-    regionsBefore = inNode1("ls /home/.aethera/run/proj-old/world/region");
-    expect(regionsBefore).toMatch(/\.mca/);
-    inNode1("echo before > /home/.aethera/run/proj-old/world/aethera-marker");
     // A normal stop keeps the container, as a server stopped before the update had it.
     await servers.softStopServer(oldId, OWNER);
     expect((await record(oldId)).containerId).toBe(container);
+    // The world it made, saved by the stop.
+    regionsBefore = inNode1("ls /home/.aethera/run/proj-old/world/region");
+    expect(regionsBefore).toMatch(/\.mca/);
+    inNode1("echo before > /home/.aethera/run/proj-old/world/aethera-marker");
     // Files of a server from before 1.3.0 may be root's.
     inNode1("chown -R 0:0 /home/.aethera/run/proj-old");
     expect(inNode1("stat -c %u /home/.aethera/run/proj-old/world/level.dat")).toBe("0");

@@ -78,8 +78,9 @@ describe.skipIf(!ENABLED)("server hardening on the panel's machine, with the rea
   async function rightsOf(containerId: string) {
     const info = await docker.getContainer(containerId).inspect();
     return {
-      capDrop: info.HostConfig.CapDrop ?? [],
-      capAdd: info.HostConfig.CapAdd ?? [],
+      // Docker may give them back as CAP_…
+      capDrop: (info.HostConfig.CapDrop ?? []).map((c) => c.replace(/^CAP_/, "")),
+      capAdd: (info.HostConfig.CapAdd ?? []).map((c) => c.replace(/^CAP_/, "")),
       securityOpt: info.HostConfig.SecurityOpt ?? [],
       hardenedLabel: info.Config.Labels?.["aethera.hardened"],
     };
@@ -170,11 +171,12 @@ describe.skipIf(!ENABLED)("server hardening on the panel's machine, with the rea
     note(`unhardened start: ${started.split("\n").find((l) => l.includes("Done (")) ?? ""}`);
     const container = (await record(oldId)).containerId!;
     expect(await rightsOf(container)).toEqual({ capDrop: [], capAdd: [], securityOpt: [], hardenedLabel: undefined });
+    await servers.softStopServer(oldId, OWNER);
+    expect((await record(oldId)).containerId).toBe(container);
+    // The world it made, saved by the stop.
     regionsBefore = await readdir(path.join(folder("old"), "world", "region"));
     expect(regionsBefore.some((f) => f.endsWith(".mca"))).toBe(true);
     await writeFile(path.join(folder("old"), "world", "aethera-marker"), "before");
-    await servers.softStopServer(oldId, OWNER);
-    expect((await record(oldId)).containerId).toBe(container);
     // Files of a server from before 1.3.0 may be root's.
     execFileSync("chown", ["-R", "0:0", folder("old")]);
     expect((await stat(path.join(folder("old"), "world", "level.dat"))).uid).toBe(0);
