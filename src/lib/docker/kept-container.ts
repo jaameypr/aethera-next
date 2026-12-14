@@ -187,32 +187,41 @@ async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId
 
   const current = await isCurrentContainer(server, containerId);
   if (current) return;
-  if (current !== null) {
+  if (current === null) {
+    // Gone: nothing to remove, only the id to drop.
+    await ServerModel.updateOne(stillKept, { $unset: { containerId: 1, containerStatus: 1 } });
+    return;
+  }
+
+  // Taken first, and only while it is still stopped with this container: a
+  // start that claimed the server in the meantime got it with the container,
+  // and judges it itself (it reuses one that is current by its own record).
+  // "stopping" keeps every later start off it until the container is gone, a
+  // user's and the node's boot start alike, and keeps the container on the
+  // record: a panel that ends meanwhile leaves it where the next compare and
+  // pass find it (the compare stores it stopped, with the container while
+  // that is still there).
+  const taken = await ServerModel.updateOne(stillKept, { $set: { status: "stopping" } });
+  if (taken.modifiedCount === 0) return;
+
+  let removed = false;
+  try {
     // Started since the record said stopped, by the node's runner after its
     // boot: not taken down under its players. The sync stores it running,
     // and the server's page says what it holds. Looked at last, right before
     // the removal: the runner may have started it while the pass judged it.
     const seen = await hostFor(server).containers.inspect(containerId);
     if (seen && isUp(seen)) return;
-  }
-
-  // Taken off the record first, and only while it is still stopped with this
-  // container: a start that claimed the server in the meantime got it with
-  // the container, and judges it itself (it reuses one that is current by
-  // its own record). One that claims it after this gets none, and makes one.
-  const taken = await ServerModel.updateOne(stillKept, { $unset: { containerId: 1, containerStatus: 1 } });
-  if (taken.modifiedCount === 0 || current === null) return;
-
-  try {
     await removeKept(server, containerId);
-  } catch (err) {
-    // Still there: back on the record, so that the next pass tries again.
-    // Unless the server has moved on: a start's new container replaces this
-    // one by its name.
+    removed = true;
+  } finally {
+    // Stopped again, without the container once it is gone. Still there (up,
+    // or the removal failed): kept on the record, for the next pass.
     await ServerModel.updateOne(
-      { _id, status: "stopped", containerId: null, move: null, ...onHost(hostId) },
-      { $set: { containerId, ...(server.containerStatus ? { containerStatus: server.containerStatus } : {}) } },
+      { _id, status: "stopping", containerId, ...onHost(hostId) },
+      removed
+        ? { $set: { status: "stopped" }, $unset: { containerId: 1, containerStatus: 1 } }
+        : { $set: { status: "stopped" } },
     );
-    throw err;
   }
 }
