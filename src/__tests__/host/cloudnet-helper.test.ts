@@ -987,7 +987,8 @@ describe("the helper client", () => {
     const socketPath = path.join(dir, "stuck.sock");
     let gone!: () => void;
     const peerClosed = new Promise<void>((resolve) => (gone = resolve));
-    const server = net.createServer((socket) => socket.on("close", () => gone()));
+    // Reads what it is sent (as the helper does), so it sees the runner hang up.
+    const server = net.createServer((socket) => socket.resume().on("close", () => gone()));
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
     try {
       const call = await askHelper({ verb: "ports" }, { socketPath, timeoutMs: 200, holdMaxMs: 400 });
