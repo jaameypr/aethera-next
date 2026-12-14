@@ -635,21 +635,21 @@ describe("a download the disk has not room for", () => {
 });
 
 describe("a download that says no size", () => {
-  it("asks the disk for all the room it may fill, and is refused before a byte of it is stored", async () => {
+  it("asks the disk for its bytes as they arrive, not for all the room it may fill", async () => {
     await limitIs(Number.MAX_SAFE_INTEGER);
     process.env.AETHERA_MAX_UPLOAD_BYTES = String(2 ** 52);
     try {
-      // It brings 10 bytes, but nothing said so: it may bring 4 PiB.
-      const source = download([bytes(10)]);
+      // It may bring 4 PiB, which no disk here has room for; it brings 10 bytes.
+      download([bytes(10)]);
 
       const answer = await post(ALICE, { url: "http://pv/shares/abc" });
 
-      expect(answer.status).toBeGreaterThanOrEqual(400);
-      expect(await answer.json()).toMatchObject({ code: "NO_DISK_ROOM", error: expect.stringMatching(/^Not enough free space/) });
-      expect(source.cancelled()).toBe(true);
-      expect(await filesIn(importDir)).toEqual([]);
-      await vi.waitFor(() => expect(imports.openImports()).toBe(0));
-      expect((await usage(ALICE)).inProgress).toBe(0);
+      expect(answer.status).toBe(202);
+      // Its import runs and ends (10 bytes are no archive): nothing of it stays promised or staged.
+      await jobEnded((await answer.json()).jobId);
+      await vi.waitFor(async () => expect(await filesIn(importDir)).toEqual([]));
+      expect(await filesIn(path.join(root, "run", ".room-claims"))).toEqual([]);
+      await vi.waitFor(async () => expect((await usage(ALICE)).inProgress).toBe(0));
     } finally {
       delete process.env.AETHERA_MAX_UPLOAD_BYTES;
     }

@@ -15,7 +15,7 @@ import {
   walkArchive,
 } from "./backup-archives";
 import { olderFolderCheck, type LocalHostDeps } from "./deps";
-import { claimRoomFor, claimsFolder } from "./room-claims";
+import { claimRoomFor, claimsFolder, type RoomClaim } from "./room-claims";
 import { nodeStreamToWeb } from "./files";
 import { assertUploadOwner, sweepOld, tooLarge } from "./staging";
 import { ANALYSE_MAX_NAMES, uploadMaxBytes } from "../limits";
@@ -29,6 +29,14 @@ import {
   RESTORE_COPY_FOLDER,
 } from "../paths";
 import type { BackupComponent, BackupContents, HostBackups, ImportedArchive, ServerRef } from "../types";
+
+/**
+ * What a download that said no size promises on the disk at a time, as it
+ * arrives: a sixteenth of what an upload may hold, at most 256 MiB.
+ */
+export function downloadClaimStep(): number {
+  return Math.max(1, Math.min(256 * 1024 * 1024, Math.ceil(uploadMaxBytes() / 16)));
+}
 
 export { entryName } from "./backup-archives";
 
@@ -325,20 +333,25 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         await stream.cancel().catch(() => {});
         throw new HostError("INVALID_NAME", "Not a size");
       }
+      const grows = by.grows === true;
       const file = path.join(importDir(), `download-${owner}-${by.id}`);
       let received = 0;
       // What the download has still to bring is promised on its disk while it
       // runs (a claim, less what of its file is written): other uploads,
       // downloads and jobs count it as taken, the backup worker's too; and
-      // among what its user has promised, as their uploads' rests.
-      let unclaim = async () => {};
+      // among what its user has promised, as their uploads' rests (refused
+      // past what one upload may hold). One that said no size promises a
+      // step at a time as it arrives, up to `size`.
+      const step = downloadClaimStep();
+      let claimed = grows ? Math.min(size, step) : size;
+      let claim: RoomClaim;
       try {
         await mkdir(importDir(), { recursive: true });
         // The folder is on the disk servers and backups are written to.
-        unclaim = await claimRoomFor({
+        claim = await claimRoomFor({
           claims: claimsFolder(deps.storage.getDataDir()),
           dir: importDir(),
-          bytes: size,
+          bytes: claimed,
           what: "for this download",
           owner,
           file,
@@ -353,8 +366,16 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
       const limit = new Transform({
         transform(chunk: Buffer, _encoding, done) {
           received += chunk.length;
-          if (received > max) done(tooLarge(max));
-          else done(null, chunk);
+          if (received > max) return done(tooLarge(max));
+          if (received <= claimed) return done(null, chunk);
+          // Not a byte is written that is not promised: past `size`, none is.
+          const more = Math.min(size, received + step);
+          if (!grows) return done(new HostError("TOO_LARGE", "The download is larger than it said it would be"));
+          if (more < received) return done(tooLarge(size));
+          claim.resize(more).then(() => {
+            claimed = more;
+            done(null, chunk);
+          }, done);
         },
       });
       let created = false;
@@ -368,7 +389,7 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
         await stream.cancel().catch(() => {});
         throw err;
       } finally {
-        await unclaim();
+        await claim();
       }
       return { staged: locationOf(file) };
     },
