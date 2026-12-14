@@ -36,6 +36,7 @@ let alone: typeof import("@/lib/nodes/alone");
 let bootStart: typeof import("@/lib/docker/boot-start");
 let servers: typeof import("@/lib/services/server.service");
 let outbox: typeof import("@/lib/nodes/outbox");
+let leaveList: typeof import("@/lib/nodes/leave-list");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
 let ProjectModel: typeof import("@/lib/db/models/project").ProjectModel;
@@ -127,6 +128,7 @@ beforeAll(async () => {
   bootStart = await import("@/lib/docker/boot-start");
   servers = await import("@/lib/services/server.service");
   outbox = await import("@/lib/nodes/outbox");
+  leaveList = await import("@/lib/nodes/leave-list");
   await ServerModel.syncIndexes();
   await ProjectModel.create({ name: "Proj", key: PROJECT, owner: OWNER, members: [] });
 });
@@ -250,6 +252,7 @@ describe("a server of a node that goes to error with its container kept", () => 
     };
 
     await expect(servers.softStopServer(serverId, OWNER.toString())).rejects.toThrow("docker did not answer");
+    await leaveList.nodeListsSent();
 
     expect((await ServerModel.findById(serverId).lean())?.status).toBe("error");
     expect(sentList(node.id)).toEqual([]);
@@ -264,6 +267,7 @@ describe("a server of a node that goes to error with its container kept", () => 
     };
 
     await listener.handleContainerEvent(died(containerId, container.labels, 0, Date.now()), node.id);
+    await leaveList.nodeListsSent();
 
     expect((await ServerModel.findById(serverId).lean())?.status).toBe("error");
     expect(sentList(node.id)).toEqual([]);
@@ -277,10 +281,40 @@ describe("a server of a node that goes to error with its container kept", () => 
     for (let n = 0; n < 3; n++) {
       await listener.handleContainerEvent(died(containerId, container.labels, 1, now - 3_000 + n * 1_000), node.id);
     }
+    await leaveList.nodeListsSent();
 
     const after = await ServerModel.findById(serverId).lean();
     expect(after?.status).toBe("error");
     expect(after?.crash?.halted).toBe(true);
+    expect(sentList(node.id)).toEqual([]);
+  });
+
+  it("holds neither the stop's error nor the server while its node is slow to take the list", async () => {
+    const { isLifecycleOpActive } = await import("@/lib/docker/lifecycle-ops");
+    const { node, serverId } = await runningOnNode();
+    node.fake.host.containers.stop = async () => {
+      throw new Error("docker did not answer");
+    };
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    vi.mocked(outbox.sendOrder).mockImplementation(async (_id, type) => {
+      if (type === "node.autonomy") await answered;
+      return {};
+    });
+    try {
+      const stop = servers.softStopServer(serverId, OWNER.toString()).then(
+        () => "stopped",
+        (err: Error) => err.message,
+      );
+      const outcome = await Promise.race([stop, new Promise((resolve) => setTimeout(() => resolve("waiting"), 2_000))]);
+
+      expect(outcome).toBe("docker did not answer");
+      expect(isLifecycleOpActive(serverId)).toBe(false);
+    } finally {
+      answer();
+      vi.mocked(outbox.sendOrder).mockImplementation(async () => ({}));
+      await leaveList.nodeListsSent();
+    }
     expect(sentList(node.id)).toEqual([]);
   });
 });

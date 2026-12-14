@@ -78,7 +78,8 @@ export async function syncAutonomy(nodeId: string, force = false): Promise<void>
  * gets its list without it now, not at the next list sync up to a minute
  * later, so a boot in between does not start that container (#121). Nothing
  * for a server of this machine, nor of a node that is away: that one gets its
- * list when it connects. Never throws.
+ * list when it connects. Never throws. Asked for through leave-list's
+ * leaveNodeListSoon, never waited for.
  */
 export async function leaveNodeList(server: { host?: string | null }): Promise<void> {
   const nodeId = server.host;

@@ -56,6 +56,7 @@ import {
   parseAllowedImages,
 } from "@/host/rules/images";
 import { assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
+import { leaveNodeListSoon } from "@/lib/nodes/leave-list";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { prepareRoute } from "@/lib/routing/proxy";
 import { hostRouting, lastRoutingState } from "@/lib/routing/routes-sync";
@@ -743,7 +744,9 @@ function nodeWentAway(server: { host?: string | null }, err: unknown): boolean {
 
 /**
  * A stop that failed: an error, unless the node went away meanwhile (see
- * nodeWentAway). In error, the server is off its node's start list at once.
+ * nodeWentAway). In error, the server is off its node's start list at once,
+ * without waiting for the node (leave-list): the caller throws the stop's
+ * own error next, and still holds the server.
  */
 async function storeStopFailure(serverId: string, server: IServer, err: unknown): Promise<void> {
   if (nodeWentAway(server, err)) {
@@ -754,10 +757,7 @@ async function storeStopFailure(serverId: string, server: IServer, err: unknown)
     { _id: serverId, status: "stopping" },
     { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
   );
-  if (failed.modifiedCount) {
-    const { leaveNodeList } = await import("@/lib/nodes/alone");
-    await leaveNodeList(server);
-  }
+  if (failed.modifiedCount) leaveNodeListSoon(server);
 }
 
 function notifyDiscord(
