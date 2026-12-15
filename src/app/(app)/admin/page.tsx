@@ -91,6 +91,7 @@ export default async function AdminDashboardPage() {
           id: l.id,
           name: null,
           online: true,
+          switchedOff: l.switchedOff,
           capacity: l.capacity,
           serverCount: l.serverCount,
         })),

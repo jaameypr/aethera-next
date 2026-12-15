@@ -282,6 +282,23 @@ describe("Admin → System", () => {
     expect(within(berlin).getByText("Servers: 1")).toBeTruthy();
   });
 
+  it("says this machine is switched off, not online, when it takes no servers", () => {
+    globalThis.fetch = vi.fn(async () => new Response(null, { status: 500 })) as unknown as typeof fetch;
+    render(
+      <AdminDashboardClient
+        data={DATA}
+        hosts={[
+          { id: "local", name: null, online: true, switchedOff: true, capacity: CAP(8, 16, 8), serverCount: 0 },
+          { id: "n1", name: "berlin", online: true, capacity: CAP(2, 4, 2), serverCount: 1 },
+        ]}
+      />,
+    );
+    const [local, berlin] = screen.getAllByTestId("host-row");
+    expect(within(local).getByText("Switched off")).toBeTruthy();
+    expect(within(local).queryByText("Online")).toBeNull();
+    expect(within(berlin).getByText("Online")).toBeTruthy();
+  });
+
   it("is as before without nodes", () => {
     globalThis.fetch = vi.fn(async () => new Response(null, { status: 500 })) as unknown as typeof fetch;
     render(<AdminDashboardClient data={DATA} />);

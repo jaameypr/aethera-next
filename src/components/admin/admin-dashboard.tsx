@@ -263,6 +263,8 @@ export interface HostRowView {
   id: string;
   name: string | null;
   online: boolean;
+  /** This machine with AETHERA_LOCAL_HOST=off: it runs the panel, and takes no servers. */
+  switchedOff?: boolean;
   capacity: HostCapacityView | null;
   serverCount: number;
 }
@@ -280,9 +282,13 @@ function HostsCard({ hosts }: { hosts: HostRowView[] }) {
           <div key={host.id} data-testid="host-row" className="space-y-1 py-2.5 first:pt-0 last:pb-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-medium">{host.name ?? t("servers.hosts.local")}</span>
-              <StatusBadge variant={host.online ? "running" : "disabled"}>
-                {host.online ? t("servers.hosts.online") : t("servers.hosts.offline")}
-              </StatusBadge>
+              {host.switchedOff ? (
+                <StatusBadge variant="disabled">{t("admin.nodes.switchedOff")}</StatusBadge>
+              ) : (
+                <StatusBadge variant={host.online ? "running" : "disabled"}>
+                  {host.online ? t("servers.hosts.online") : t("servers.hosts.offline")}
+                </StatusBadge>
+              )}
             </div>
             <HostFigures capacity={host.capacity} serverCount={host.serverCount} />
           </div>

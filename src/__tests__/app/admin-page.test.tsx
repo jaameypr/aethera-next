@@ -16,7 +16,7 @@ const host = vi.hoisted(() => ({
 }));
 const nodes = vi.hoisted(() => ({
   listNodes: vi.fn(async () => [{ id: "n1", name: "berlin", state: "active", online: true, capacity: null, serverCount: 1 }]),
-  localHostRow: vi.fn(async () => ({ id: "local", capacity: null, serverCount: 2 })),
+  localHostRow: vi.fn(async () => ({ id: "local", capacity: null, serverCount: 2, switchedOff: false })),
 }));
 const sharedFolderNames = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
 const serversWithoutFolderKey = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
@@ -178,6 +178,15 @@ describe("Admin → System", () => {
     const props = await dashboardProps();
 
     expect(props).toMatchObject({ canViewSystem: true, canManageNodes: true, canMovePanel: true });
+  });
+
+  it("says in its hosts that this machine is switched off (AETHERA_LOCAL_HOST=off)", async () => {
+    user.permissions = allow("admin.system");
+    nodes.localHostRow.mockResolvedValueOnce({ id: "local", capacity: null, serverCount: 0, switchedOff: true });
+
+    const props = await dashboardProps();
+
+    expect((props.hosts as { id: string; switchedOff?: boolean }[])[0]).toMatchObject({ id: "local", switchedOff: true });
   });
 });
 
