@@ -29,7 +29,7 @@ import { GatewayError } from "./limits";
 import { endSessions } from "./sessions";
 import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
-import { forgetNode, isConnected, isOnline } from "./presence";
+import { forgetNode, isConnected, isOnline, lastSeen } from "./presence";
 import { getLocalHost, LOCAL_HOST_ID, localHostOff } from "@/lib/hosts";
 import { panelUrl, scriptCommand } from "./setup";
 import { recordedSupport, settleRunnerUpdates, updatesItself } from "./node-update.service";
@@ -295,17 +295,19 @@ export async function leftOnNode(
 
 /**
  * The restore copies that may still be on the node: what its runner has not
- * removed by itself yet (it does after a day while it runs), and on a node
- * that was revoked or removed, all it may have had when it stopped. Only
- * listed: the panel removes none of them.
+ * removed by itself yet (it does after a day while it runs). Its runner
+ * sweeps only while it runs: on a node that is away, revoked or removed, all
+ * it may have had when it was last seen (also days before). Only listed: the
+ * panel removes none of them.
  */
 async function restoreCopiesLeft(nodeId: string): Promise<LeftRestoreCopy[]> {
-  const node = await NodeModel.findById(nodeId).select("state revokedAt removedAt").lean<Pick<INode, "state" | "revokedAt" | "removedAt">>();
-  const gone = node?.state === "revoked" || node?.state === "removed";
-  const until = gone ? (node?.revokedAt ?? node?.removedAt ?? new Date()) : new Date();
+  const node = await NodeModel.findById(nodeId).select("state lastSeenAt").lean<Pick<INode, "state" | "lastSeenAt">>();
+  const runs = node?.state === "active" && isConnected(nodeId, node.lastSeenAt);
+  const seen = runs ? Date.now() : lastSeen(nodeId, node?.lastSeenAt);
   const copies = await RestoreCopyModel.find({
     host: nodeId,
-    createdAt: { $gt: new Date(until.getTime() - RESTORE_COPY_SWEPT_MS) },
+    // Never seen: none of them was swept.
+    ...(seen === null ? {} : { createdAt: { $gt: new Date(seen - RESTORE_COPY_SWEPT_MS) } }),
   })
     .sort({ createdAt: 1 })
     .lean<IRestoreCopy[]>();

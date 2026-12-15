@@ -79,6 +79,7 @@ function view(over: Partial<MoveView>): MoveView {
     givenUp: null,
     copy: null,
     canGiveUpWait: false,
+    giveUpWaitHosts: [],
     waitGivenUp: [],
     targetBackups: null,
     runId: null,
@@ -1219,14 +1220,21 @@ describe("the follow-ups of a move (#69)", () => {
   });
 
   it("offers an admin to stop waiting for a cleanup, saying nothing is deleted, and lists what it left where", async () => {
-    let move = view({ state: "confirmed", step: "done", pending: ["removeCopies"], canGiveUpWait: true });
+    let move = view({ state: "confirmed", step: "done", pending: ["removeCopies"], canGiveUpWait: true, giveUpWaitHosts: [ON_BERLIN] });
     routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
     routes["POST /api/servers/s1/move/give-up-wait"] = () => {
       move = view({
         state: "confirmed",
         step: "done",
         waitGivenUp: [
-          { cleanup: "removeCopies", host: ON_BERLIN, folder: null, archives: ["s1/backup-0.tar.gz"], at: "2026-12-06T11:00:00.000Z" },
+          {
+            cleanup: "removeCopies",
+            host: ON_BERLIN,
+            folder: null,
+            archives: ["s1/backup-0.tar.gz"],
+            archiveCount: 1,
+            at: "2026-12-06T11:00:00.000Z",
+          },
         ],
       });
       return { status: 200, body: { move } };
@@ -1258,6 +1266,7 @@ describe("the follow-ups of a move (#69)", () => {
   it("lists the backups made on the target after going back, and moves them back or keeps them", async () => {
     const backups = {
       items: [{ id: "b1", name: "survival-2026-12-07.tar.gz", size: GB, createdAt: "2026-12-07T10:00:00.000Z" }],
+      count: 1,
       moving: false,
       canMoveBack: true,
       canKeep: true,
@@ -1295,6 +1304,7 @@ describe("the follow-ups of a move (#69)", () => {
       step: "done",
       targetBackups: {
         items: [{ id: "b1", name: "survival-2026-12-07.tar.gz", size: null, createdAt: "2026-12-07T10:00:00.000Z" }],
+        count: 1,
         moving: false,
         canMoveBack: false,
         canKeep: true,
@@ -1323,13 +1333,123 @@ describe("the follow-ups of a move (#69)", () => {
     render(
       <RestoreOnNode
         node="berlin"
-        restore={{ since: "2026-12-06T10:00:00.000Z", percent: 63, message: "Extracting world", at: "2026-12-06T10:05:00.000Z" }}
+        restore={{ since: "2026-12-06T10:00:00.000Z", percent: 63, message: "Extracting world", at: "2026-12-06T10:05:00.000Z", detailed: true }}
       />,
     );
     expect(screen.getByText(/A backup is being restored into this server on berlin/)).toBeTruthy();
     expect(screen.getByText(/Last seen: 63% Extracting world/)).toBeTruthy();
     cleanup();
-    render(<RestoreOnNode node="berlin" restore={{ since: "2026-12-06T10:00:00.000Z", percent: null, message: null, at: null }} />);
+    render(<RestoreOnNode node="berlin" restore={{ since: "2026-12-06T10:00:00.000Z", percent: null, message: null, at: null, detailed: true }} />);
     expect(screen.getByText("The panel saw no progress of it. It shows none until the restore has ended.")).toBeTruthy();
+  });
+});
+
+describe("the follow-ups of a move, round 1 of their review (#69)", () => {
+  it("says how much of its copy passed without a total while a backup's size is not known yet (beh 5)", async () => {
+    await showMove(
+      view({ state: "moving", step: "copying", copy: { bytes: 3 * GB, total: null } }),
+      "Moving from This machine to berlin",
+    );
+    expect(screen.getByText("3 GB copied so far")).toBeTruthy();
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBeNull();
+  });
+
+  it("names in its question only the hosts whose cleanups it stops waiting for (beh 8)", async () => {
+    routes["GET /api/servers/s1/move"] = () => ({
+      status: 200,
+      body: {
+        move: view({
+          state: "moved",
+          step: "done",
+          pending: ["removeCopies", "restartOnSource"],
+          canGiveUpWait: true,
+          giveUpWaitHosts: [ON_BERLIN],
+        }),
+      },
+    });
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop waiting" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/The cleanup that waits for berlin is given up\./)).toBeTruthy();
+    expect(within(dialog).queryByText(/This machine/)).toBeNull();
+  });
+
+  it("says only how many backups were made on the target, or left by a cleanup, to one who may not see them (sec 5)", async () => {
+    await showMove(
+      view({
+        state: "reverted",
+        step: "done",
+        targetBackups: { items: [], count: 2, moving: false, canMoveBack: false, canKeep: false, failed: [] },
+        waitGivenUp: [
+          { cleanup: "removeCopies", host: ON_BERLIN, folder: null, archives: [], archiveCount: 3, at: "2026-12-06T11:00:00.000Z" },
+        ],
+      }),
+      "Backups were made on berlin while the server was there. They stay there unless you move them back.",
+    );
+    expect(screen.getByText("2 backups")).toBeTruthy();
+    expect(screen.getByText("3 backups")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Keep on|Dismiss/ })).toBeNull();
+  });
+
+  it("offers to dismiss what moving the backups back could not do once none are left to keep (beh 8)", async () => {
+    let move = view({
+      state: "reverted",
+      step: "done",
+      targetBackups: {
+        items: [],
+        count: 0,
+        moving: false,
+        canMoveBack: false,
+        canKeep: true,
+        failed: [{ name: "survival-2026-12-06.tar.gz", error: "Moved back; its old copy on the target could not be removed" }],
+      },
+    });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/target-backups"] = () => {
+      move = view({ state: "reverted", step: "done" });
+      return { status: 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Keep on berlin" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/target-backups", body: { action: "keep" } }]),
+    );
+    expect(toast.success).toHaveBeenCalledWith("Dismissed");
+  });
+
+  it("looks again while a restore on a node is shown, so it goes once the node says it ended (beh 2)", async () => {
+    const { RestoreOnNode } = await import("@/components/servers/restore-on-node");
+    vi.useFakeTimers();
+    try {
+      const shown = render(
+        <RestoreOnNode
+          node="berlin"
+          restore={{ since: "2026-12-06T10:00:00.000Z", percent: 63, message: "Extracting world", at: "2026-12-06T10:05:00.000Z", detailed: true }}
+        />,
+      );
+      expect(router.refresh).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+      shown.unmount();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says a restore's progress only to who may see the server's backups (sec 5)", async () => {
+    const { RestoreOnNode } = await import("@/components/servers/restore-on-node");
+    render(
+      <RestoreOnNode node="berlin" restore={{ since: "2026-12-06T10:00:00.000Z", percent: null, message: null, at: null, detailed: false }} />,
+    );
+    expect(screen.getByText(/A backup is being restored into this server on berlin/)).toBeTruthy();
+    expect(screen.queryByText(/Last seen/)).toBeNull();
+    expect(screen.queryByText(/The panel saw no progress of it/)).toBeNull();
   });
 });

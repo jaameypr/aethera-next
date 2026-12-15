@@ -1208,6 +1208,7 @@ export const en = {
       givenUpArchive: "Backup",
       copyProgress: "{done} of {total} copied ({percent}%)",
       copyProgressLabel: "Copy progress",
+      copyProgressNoTotal: "{done} copied so far",
       giveUpWait: "Stop waiting",
       giveUpWaitTitle: "Stop waiting for the cleanup?",
       giveUpWaitDesc:
@@ -1221,10 +1222,12 @@ export const en = {
       targetBackupsMoving: "Moving the backups made on {from} back to {to}…",
       targetBackupsBack: "Move back to {host}",
       targetBackupsKeep: "Keep on {host}",
+      targetBackupsDismiss: "Dismiss",
       targetBackupsFailed: "Some backups could not be moved back, or their old copy stayed on the target:",
       targetBackupsFailedToast: "Could not decide on the backups",
       targetBackupsBackToast: "The backups are being moved back to {host}",
       targetBackupsKeptToast: "The backups stay on {host}",
+      targetBackupsDismissedToast: "Dismissed",
       reasons: {
         PANEL_RESTARTED: "The panel restarted during the move.",
         SERVER_GONE: "The server was deleted.",
@@ -1262,6 +1265,7 @@ export const en = {
         IDENTIFIER_TAKEN: "A server with the same folder name is on the target host.",
         NOT_ENOUGH_DISK: "The target host does not have enough free disk.",
         MOVE_SAME_HOST: "The server is on that host already.",
+        NOT_ON_HOST: "The server is not on this host any more.",
         BACKUP_RUNNING: "A backup of the server is being made. Try again when it has ended.",
         SERVER_BUSY: "The server is starting, stopping or being restored right now.",
         EMPTY_RUNNING: "This host is being emptied already.",
@@ -2210,12 +2214,16 @@ export const en = {
       SERVER_MOVED_REVERTED: "{actor} took server {server} back from {from} to {to}, to the state before its move",
       SERVER_MOVED_GIVEN_UP: "{actor} gave up the move of server {server} from {from} to {to}",
       SERVER_MOVE_SOURCE_DELETED: "{actor} deleted what a move left on {host} ({size})",
+      SERVER_MOVE_SOURCE_DELETED_STAYED:
+        "{actor} deleted what a move left on {host}; what an admin stopped waiting for stayed there: {stayed}",
       SERVER_MOVE_MARKED_AGAIN:
         "{actor} marked the folder of server {server} on {host} for its move again, and going back went on",
       SERVER_MOVE_WAIT_GIVEN_UP:
         "{actor} stopped waiting for {host} to clean up after the move of server {server}; what was left there stays",
       SERVER_MOVE_BACKUPS_BACK: "{actor} moved {count} backups of server {server} made on {from} back to {to}",
+      SERVER_MOVE_BACKUPS_BACK_ONE: "{actor} moved 1 backup of server {server} made on {from} back to {to}",
       SERVER_MOVE_BACKUPS_KEPT: "{actor} kept {count} backups of server {server} made on {host} there",
+      SERVER_MOVE_BACKUPS_KEPT_ONE: "{actor} kept 1 backup of server {server} made on {host} there",
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
       ROUTING_CHANGED: "{actor} changed the players' domain of the panel's machine",
       ROUTER_RESTARTED: "{actor} restarted the router of {host}",

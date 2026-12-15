@@ -196,6 +196,7 @@ async function endGivenUp(moveId: IServerMove["_id"], token: string, userId: str
     await endAs({
       state: "reverted",
       step: "done",
+      backOnSourceAt: new Date(),
       asideOnTarget: true,
       ...(leftBytes !== undefined ? { leftBytes } : {}),
       error: "An admin gave the move up before going back ended",

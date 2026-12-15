@@ -140,7 +140,9 @@ export function MoveStatus() {
                 : action === "backupsBack"
                   ? t("servers.move.targetBackupsBackToast", { host: from })
                   : action === "backupsKeep"
-                    ? t("servers.move.targetBackupsKeptToast", { host: to })
+                    ? move.targetBackups?.count === 0
+                      ? t("servers.move.targetBackupsDismissedToast")
+                      : t("servers.move.targetBackupsKeptToast", { host: to })
                     : answer?.move?.givingUp
                       ? t("servers.move.givingUpToast")
                       : t("servers.move.givenUpToast"),
@@ -192,13 +194,16 @@ export function MoveStatus() {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("servers.move.giveUpWaitTitle")}</DialogTitle>
-          <DialogDescription>{t("servers.move.giveUpWaitDesc", { hosts: waitsFor.join(", ") })}</DialogDescription>
+          <DialogDescription>
+            {t("servers.move.giveUpWaitDesc", { hosts: move.giveUpWaitHosts.map((host) => hostName(host, t)).join(", ") })}
+          </DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" onClick={close} disabled={busy !== null}>
             {t("servers.move.cancel")}
           </Button>
-          <Button variant="destructive" onClick={() => void act("giveUpWait")} disabled={busy !== null}>
+          {/* Nothing is removed: what it leaves is listed. */}
+          <Button onClick={() => void act("giveUpWait")} disabled={busy !== null}>
             {busy === "giveUpWait" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Ban className="mr-1 h-4 w-4" />}
             {t("servers.move.giveUpWait")}
           </Button>
@@ -531,7 +536,9 @@ function GivenUp({ givenUp }: { givenUp: NonNullable<MoveView["givenUp"]> }) {
 /** How much of the move's copy (its folder's files, then its backups) passed so far. */
 function CopyProgress({ copy }: { copy: NonNullable<MoveView["copy"]> }) {
   const { t } = useLocale();
-  const percent = copy.total > 0 ? Math.min(100, Math.floor((copy.bytes / copy.total) * 100)) : 0;
+  // No total while a backup's size is not known yet: how much passed, and a bar without a value.
+  const total = copy.total;
+  const percent = total === null ? null : total > 0 ? Math.min(100, Math.floor((copy.bytes / total) * 100)) : 0;
   return (
     <div className="space-y-1" data-testid="move-copy">
       <div
@@ -539,17 +546,19 @@ function CopyProgress({ copy }: { copy: NonNullable<MoveView["copy"]> }) {
         role="progressbar"
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuenow={percent}
+        aria-valuenow={percent ?? undefined}
         aria-label={t("servers.move.copyProgressLabel")}
       >
-        <div className="h-full bg-info transition-[width]" style={{ width: `${percent}%` }} />
+        {percent !== null && <div className="h-full bg-info transition-[width]" style={{ width: `${percent}%` }} />}
       </div>
       <p className="text-xs text-muted-foreground">
-        {t("servers.move.copyProgress", {
-          done: formatBytes(copy.bytes, 1),
-          total: formatBytes(copy.total, 1),
-          percent,
-        })}
+        {total === null
+          ? t("servers.move.copyProgressNoTotal", { done: formatBytes(copy.bytes, 1) })
+          : t("servers.move.copyProgress", {
+              done: formatBytes(copy.bytes, 1),
+              total: formatBytes(total, 1),
+              percent: percent ?? 0,
+            })}
       </p>
     </div>
   );
@@ -564,7 +573,7 @@ function WaitGivenUp({ entries }: { entries: MoveView["waitGivenUp"] }) {
       {entries.map((entry, i) => (
         <div key={`${entry.cleanup}-${i}`} className="space-y-1">
           <p className="text-foreground/90">
-            {entry.folder != null || entry.archives.length > 0
+            {entry.folder != null || entry.archiveCount > 0
               ? t("servers.move.waitGivenUpLeft", { host: hostName(entry.host, t) })
               : t("servers.move.waitGivenUpNothing", { host: hostName(entry.host, t) })}
           </p>
@@ -581,6 +590,13 @@ function WaitGivenUp({ entries }: { entries: MoveView["waitGivenUp"] }) {
                 <code className="break-all font-mono text-foreground">{name}</code>
               </li>
             ))}
+            {/* Their names only for who may see the server's backups. */}
+            {entry.archives.length === 0 && entry.archiveCount > 0 && (
+              <li className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-muted-foreground">{t("servers.move.givenUpArchive")}</span>
+                <span className="text-foreground">{backupCount(entry.archiveCount, t)}</span>
+              </li>
+            )}
           </ul>
         </div>
       ))}
@@ -605,9 +621,17 @@ function TargetBackups({
   const { t } = useLocale();
   return (
     <Banner tone="info" icon={<DatabaseBackup className="h-4 w-4" aria-hidden />} live={backups.moving}>
-      <p className="font-medium text-foreground">
-        {backups.moving ? t("servers.move.targetBackupsMoving", { from: to, to: from }) : t("servers.move.targetBackupsTitle", { host: to })}
-      </p>
+      {(backups.moving || backups.count > 0) && (
+        <p className="font-medium text-foreground">
+          {backups.moving
+            ? t("servers.move.targetBackupsMoving", { from: to, to: from })
+            : t("servers.move.targetBackupsTitle", { host: to })}
+        </p>
+      )}
+      {/* Their names only for who may see the server's backups: others, how many. */}
+      {backups.items.length === 0 && backups.count > 0 && (
+        <p className="text-xs text-muted-foreground">{backupCount(backups.count, t)}</p>
+      )}
       {backups.items.length > 0 && (
         <ul className="space-y-1 text-xs" data-testid="move-target-backups">
           {backups.items.map((b) => (
@@ -644,7 +668,8 @@ function TargetBackups({
           {backups.canKeep && (
             <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => onAction("backupsKeep")}>
               {busy === "backupsKeep" ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Check className="mr-1 h-4 w-4" />}
-              {t("servers.move.targetBackupsKeep", { host: to })}
+              {/* None left to keep: what moving them back could not do is only dismissed. */}
+              {backups.count > 0 ? t("servers.move.targetBackupsKeep", { host: to }) : t("servers.move.targetBackupsDismiss")}
             </Button>
           )}
         </div>

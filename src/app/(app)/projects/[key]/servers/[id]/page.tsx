@@ -81,8 +81,9 @@ export default async function ServerDetailPage({ params }: Props) {
     { address: node?.address ?? null, playersDomain },
   );
 
-  // A restore the node may still run, which the panel lost sight of.
-  const restoreOnNode = await restoreLeftToNode(server);
+  // A restore the node may still run, which the panel lost sight of: its
+  // progress only for who may see the server's backups.
+  const restoreOnNode = await restoreLeftToNode(server, canMove || isOwner || userPermissions.includes("server.backups"));
 
   // Sanitized DTO — never serialize env or properties (may contain secrets).
   const plain = {

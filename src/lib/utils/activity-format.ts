@@ -54,6 +54,8 @@ export function formatActivityLabel(
     hours: String(details.holdHours ?? ""),
     // A route name (ROUTE_HOLD_RELEASED).
     name: String(details.name ?? ""),
+    // What a confirmation left where it was (SERVER_MOVE_SOURCE_DELETED).
+    stayed: Array.isArray(details.stayed) ? details.stayed.map(String).join(", ") : "",
   };
   // A move that failed, went back to the state before it, or was given up says so.
   let key =
@@ -67,6 +69,12 @@ export function formatActivityLabel(
     if (!vars.from) vars.from = "?";
   }
   if (action === "ROUTER_RESTARTED" && details.result === "failed") key = "ROUTER_RESTARTED_FAILED";
+  // One backup, said as one.
+  if ((action === "SERVER_MOVE_BACKUPS_BACK" || action === "SERVER_MOVE_BACKUPS_KEPT") && details.count === 1) {
+    key = `${action}_ONE`;
+  }
+  // A confirmation that left what an admin stopped waiting for says so, and no size.
+  if (action === "SERVER_MOVE_SOURCE_DELETED" && vars.stayed) key = "SERVER_MOVE_SOURCE_DELETED_STAYED";
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";

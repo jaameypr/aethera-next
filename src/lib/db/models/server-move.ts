@@ -216,10 +216,30 @@ export interface IServerMove extends Document {
     at: Date;
     by: mongoose.Types.ObjectId;
   }[];
+  /**
+   * When the server ended on its source again, to stay there: going back
+   * ended (also given up past its switch), or a failure past the switch
+   * returned it. What the target got meanwhile (#69) is from before it.
+   */
+  backOnSourceAt?: Date;
   /** After going back: the backups made on the target meanwhile stay there, as the user decided. */
   targetBackupsKept?: boolean;
-  /** Backups made on the target that moving them back could not move, and why. */
-  targetBackupsFailed?: { backupId: mongoose.Types.ObjectId; name: string; error: string }[];
+  /**
+   * Backups made on the target that moving them back could not move, and
+   * why. `left`: where a copy of one may be left (on the source or the
+   * target), said until the user dismisses it.
+   */
+  targetBackupsFailed?: { backupId: mongoose.Types.ObjectId; name: string; error: string; left?: string }[];
+  /**
+   * The claim of the panel process that moves them back now (its driver
+   * token), and the archive it is at: what a process that stopped in the
+   * middle of one may have left (settleMoves lists it).
+   */
+  targetBackupsMoving?: {
+    by: string;
+    at: Date;
+    current?: { backupId: mongoose.Types.ObjectId; name: string; from: string; to: string };
+  };
   givenUpBy?: mongoose.Types.ObjectId;
   /** The last lines of a start that failed on the target. */
   logLines?: string[];
@@ -325,6 +345,7 @@ const ServerMoveSchema = new Schema<IServerMove>(
       ],
       default: undefined,
     },
+    backOnSourceAt: { type: Date },
     targetBackupsKept: { type: Boolean },
     targetBackupsFailed: {
       type: [
@@ -333,10 +354,33 @@ const ServerMoveSchema = new Schema<IServerMove>(
             backupId: { type: Schema.Types.ObjectId, required: true },
             name: { type: String, required: true },
             error: { type: String, required: true },
+            left: { type: String },
           },
           { _id: false },
         ),
       ],
+      default: undefined,
+    },
+    targetBackupsMoving: {
+      type: new Schema(
+        {
+          by: { type: String, required: true },
+          at: { type: Date, required: true },
+          current: {
+            type: new Schema(
+              {
+                backupId: { type: Schema.Types.ObjectId, required: true },
+                name: { type: String, required: true },
+                from: { type: String, required: true },
+                to: { type: String, required: true },
+              },
+              { _id: false },
+            ),
+            default: undefined,
+          },
+        },
+        { _id: false },
+      ),
       default: undefined,
     },
     logLines: { type: [String], default: undefined },

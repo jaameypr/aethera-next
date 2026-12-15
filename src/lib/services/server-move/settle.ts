@@ -20,6 +20,7 @@ import {
 } from "./cleanup";
 import { unmarkLive } from "./confirmation";
 import { beingGivenUp } from "./give-up";
+import { settleInterruptedMoveBack } from "./target-backups";
 
 /** After a restart, and when a host is back: every move is brought to a known state. */
 
@@ -192,6 +193,11 @@ async function settleAll(): Promise<boolean> {
       await unmarkLive(move);
     }
   }
+
+  // Backups being moved back by a panel that stopped: what it may have left is listed.
+  await settleInterruptedMoveBack(s.driver).catch((err) =>
+    console.error("[move] Settling an interrupted moving back of backups failed:", err),
+  );
 
   // A mark whose move is over (a panel that stopped between the two writes).
   const marked = await ServerModel.find({ move: { $ne: null } }).select("move").lean<IServer[]>();

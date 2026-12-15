@@ -399,12 +399,29 @@ async function moveServerItem(
 
 /** How many ports above its own are tried for a free one to offer. */
 const FREE_PORT_TRIES = 40;
+/** How long the run looks for one, per server: it waits meanwhile, and the admin may pick one anyway. */
+const FREE_PORT_MS = 2_000;
+
+/** What `ask` answers, or TIMED_OUT once `until` (a time) has passed. */
+const TIMED_OUT = Symbol("timed out");
+async function by<T>(ask: Promise<T>, until: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), Math.max(0, until - Date.now()));
+  });
+  try {
+    return await Promise.race([ask, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * For a server skipped as a port of it is taken on the target: whether
  * another game port helps (it is its game port, and its RCON port is free
  * there), and a free one to offer, the first above its own (asked as the
- * page asks: the move checks it in full).
+ * page asks: the move checks it in full). Asked for a short while only; what
+ * could not be asked offers none, and leaves the admin to pick one.
  */
 async function portOffer(
   server: IServer,
@@ -412,17 +429,51 @@ async function portOffer(
   taken: number,
 ): Promise<{ kind: "game"; free?: number } | { kind: "rcon" }> {
   if (taken !== server.port) return { kind: "rcon" };
+  const until = Date.now() + FREE_PORT_MS;
   const except = server._id.toString();
   if (typeof server.rconPort === "number") {
-    const rcon = await findPortUse({ ports: [server.rconPort], host: to, exceptServerId: except, quick: true });
+    const rcon = await by(
+      findPortUse({ ports: [server.rconPort], host: to, exceptServerId: except, quick: true }).catch(() => TIMED_OUT),
+      until,
+    );
+    // Not known whether its RCON port is free: another game port may help, the move checks it.
+    if (rcon === TIMED_OUT) return { kind: "game" };
     if (rcon) return { kind: "rcon" };
   }
   for (let port = server.port + 1, tried = 0; port <= 65535 && tried < FREE_PORT_TRIES; port++, tried++) {
     if (port === server.rconPort) continue;
-    const use = await findPortUse({ ports: [port], host: to, exceptServerId: except, quick: true }).catch(() => ({}));
+    const use = await by(findPortUse({ ports: [port], host: to, exceptServerId: except, quick: true }).catch(() => ({})), until);
+    if (use === TIMED_OUT) break;
     if (!use) return { kind: "game", free: port };
   }
   return { kind: "game" };
+}
+
+/**
+ * Why a server a run skipped for its port cannot be moved with one the admin
+ * picks now, as the run checks its servers (moveServerItem); null when it can.
+ */
+function pickRefused(
+  run: Pick<IHostEmptyRun, "from" | "to">,
+  server: Pick<IServer, "host" | "projectKey" | "route"> | null,
+  target: Pick<INode, "allowedProjects"> | null,
+): HttpError | null {
+  if (!server) return new HttpError(409, "The server was deleted", "EMPTY_NO_PORT_ITEM");
+  if (hostIdOf(server) !== run.from) return new HttpError(409, "The server is not on this host any more", "NOT_ON_HOST");
+  if (run.to !== LOCAL_HOST_ID && (!target || !isOpenTo(target, server.projectKey))) {
+    return new HttpError(403, "Its project may not use the target", "NODE_NOT_OPEN");
+  }
+  // Reached by name since: a port of its own is not what it needs.
+  if (server.route?.name) {
+    return new HttpError(409, "The server is reached by name now; it needs no port of its own", "EMPTY_NO_PORT_ITEM");
+  }
+  return null;
+}
+
+/** The run's target as pickRefused asks for it: a node's record, or none for the panel's machine. */
+async function pickTarget(run: Pick<IHostEmptyRun, "to">): Promise<Pick<INode, "allowedProjects"> | null> {
+  if (run.to === LOCAL_HOST_ID) return null;
+  return NodeModel.findById(run.to).select("allowedProjects").lean<INode>();
 }
 
 /**
@@ -457,6 +508,10 @@ export async function moveSkippedWithPort(
   if (index < 0) {
     throw new HttpError(409, "The run skipped no server for its game port with this id", "EMPTY_NO_PORT_ITEM");
   }
+  // As the run checked it: still on the host, a target open to its project, a port its way in.
+  const server = await ServerModel.findById(serverId).select("host projectKey route").lean<IServer>();
+  const refused = pickRefused(run, server, await pickTarget(run));
+  if (refused) throw refused;
   const at = `items.${index}`;
   const refId = run.items[index].refId;
   const write = (set: Record<string, unknown>, unset: Record<string, 1> = {}) =>
@@ -790,6 +845,18 @@ export async function emptyRunView(from: unknown): Promise<EmptyRunView | null> 
   const run = await HostEmptyRunModel.findOne({ from: source }).sort({ createdAt: -1, _id: -1 }).lean<IHostEmptyRun>();
   if (!run) return null;
   const [fromView, toView, states] = await Promise.all([hostView(run.from), hostView(run.to), itemStates(run)]);
+  // Servers it skipped for their game port: whether one may be picked for them now (pickRefused).
+  const portSkips = run.items.filter(
+    (item) => item.kind === "server" && item.reasonCode === "PORT_IN_USE" && item.reasonParams?.kind === "game",
+  );
+  const pickable = new Set<string>();
+  if (portSkips.length && (ENDED as readonly string[]).includes(run.state)) {
+    const target = await pickTarget(run);
+    const servers = await ServerModel.find({ _id: { $in: portSkips.map((item) => item.refId) } })
+      .select("host projectKey route")
+      .lean<IServer[]>();
+    for (const server of servers) if (!pickRefused(run, server, target)) pickable.add(server._id.toString());
+  }
   const moveIds = run.items.filter((i) => i.moveId).map((i) => i.moveId!);
   const moves = new Map(
     (
@@ -828,7 +895,8 @@ export async function emptyRunView(from: unknown): Promise<EmptyRunView | null> 
         item.kind === "server" &&
         states[i] === "skipped" &&
         item.reasonCode === "PORT_IN_USE" &&
-        item.reasonParams?.kind === "game",
+        item.reasonParams?.kind === "game" &&
+        pickable.has(item.refId.toString()),
     })),
     startedAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt?.toISOString() ?? null,

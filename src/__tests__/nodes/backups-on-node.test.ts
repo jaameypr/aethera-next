@@ -1396,6 +1396,14 @@ describe("a node that goes away while a job runs on it", () => {
       message: "Extracting world",
     });
     expect(Date.parse(left!.at!)).toBeGreaterThanOrEqual(seen.updatedAt.getTime());
+    // Who may not see the server's backups hears only that it runs (sec 5).
+    expect(await restores.restoreLeftToNode(await server(), false)).toEqual({
+      since: left!.since,
+      percent: null,
+      message: null,
+      at: null,
+      detailed: false,
+    });
 
     open();
     await until(async () => !(await server()).restoringSince, 15_000);

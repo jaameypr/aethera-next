@@ -1217,6 +1217,7 @@ export const de = {
       givenUpArchive: "Backup",
       copyProgress: "{done} von {total} kopiert ({percent} %)",
       copyProgressLabel: "Fortschritt der Kopie",
+      copyProgressNoTotal: "{done} bisher kopiert",
       giveUpWait: "Nicht mehr warten",
       giveUpWaitTitle: "Nicht mehr auf das Aufräumen warten?",
       giveUpWaitDesc:
@@ -1230,10 +1231,12 @@ export const de = {
       targetBackupsMoving: "Die auf {from} gemachten Backups werden zurück nach {to} verschoben …",
       targetBackupsBack: "Zurück nach {host} verschieben",
       targetBackupsKeep: "Auf {host} lassen",
+      targetBackupsDismiss: "Ausblenden",
       targetBackupsFailed: "Einige Backups konnten nicht zurückverschoben werden, oder ihre alte Kopie blieb auf dem Ziel:",
       targetBackupsFailedToast: "Die Entscheidung über die Backups ist fehlgeschlagen",
       targetBackupsBackToast: "Die Backups werden zurück nach {host} verschoben",
       targetBackupsKeptToast: "Die Backups bleiben auf {host}",
+      targetBackupsDismissedToast: "Ausgeblendet",
       reasons: {
         PANEL_RESTARTED: "Das Panel wurde während des Umzugs neu gestartet.",
         SERVER_GONE: "Der Server wurde gelöscht.",
@@ -1271,6 +1274,7 @@ export const de = {
         IDENTIFIER_TAKEN: "Auf dem Ziel-Host gibt es schon einen Server mit demselben Ordnernamen.",
         NOT_ENOUGH_DISK: "Auf dem Ziel-Host ist nicht genug Speicherplatz frei.",
         MOVE_SAME_HOST: "Der Server ist bereits auf diesem Host.",
+        NOT_ON_HOST: "Der Server ist nicht mehr auf diesem Host.",
         BACKUP_RUNNING: "Gerade wird ein Backup des Servers erstellt. Versuche es erneut, wenn es fertig ist.",
         SERVER_BUSY: "Der Server startet, stoppt oder wird gerade wiederhergestellt.",
         EMPTY_RUNNING: "Dieser Host wird bereits geleert.",
@@ -2222,12 +2226,16 @@ export const de = {
       SERVER_MOVED_REVERTED: "{actor} hat Server {server} von {from} zurück nach {to} geholt, auf den Stand vor seinem Umzug",
       SERVER_MOVED_GIVEN_UP: "{actor} hat den Umzug des Servers {server} von {from} nach {to} aufgegeben",
       SERVER_MOVE_SOURCE_DELETED: "{actor} hat gelöscht, was ein Umzug auf {host} gelassen hat ({size})",
+      SERVER_MOVE_SOURCE_DELETED_STAYED:
+        "{actor} hat gelöscht, was ein Umzug auf {host} gelassen hat; was ein Admin nicht mehr abgewartet hat, blieb dort: {stayed}",
       SERVER_MOVE_MARKED_AGAIN:
         "{actor} hat den Ordner des Servers {server} auf {host} wieder für seinen Umzug markiert, die Rückkehr ging weiter",
       SERVER_MOVE_WAIT_GIVEN_UP:
         "{actor} wartet nicht mehr darauf, dass {host} nach dem Umzug des Servers {server} aufräumt; was dort liegt, bleibt dort",
       SERVER_MOVE_BACKUPS_BACK: "{actor} hat {count} Backups des Servers {server} von {from} zurück nach {to} verschoben",
+      SERVER_MOVE_BACKUPS_BACK_ONE: "{actor} hat 1 Backup des Servers {server} von {from} zurück nach {to} verschoben",
       SERVER_MOVE_BACKUPS_KEPT: "{actor} hat {count} Backups des Servers {server} auf {host} gelassen",
+      SERVER_MOVE_BACKUPS_KEPT_ONE: "{actor} hat 1 Backup des Servers {server} auf {host} gelassen",
       HOST_EMPTIED: "{actor} hat {from} nach {to} geleert: umgezogen {moved}, fehlgeschlagen {failed}, übersprungen {skipped}",
       ROUTING_CHANGED: "{actor} hat die Spieler-Domain der Maschine des Panels geändert",
       ROUTER_RESTARTED: "{actor} hat den Router von {host} neu gestartet",

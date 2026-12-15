@@ -3,7 +3,8 @@ import "server-only";
 import path from "node:path";
 import { connectDB } from "@/lib/db/connection";
 import { BackupModel } from "@/lib/db/models/backup";
-import { ServerModel } from "@/lib/db/models/server";
+import { ServerModel, type IServer } from "@/lib/db/models/server";
+import { AsyncJobModel } from "@/lib/db/models/async-job";
 import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
 import { HttpError } from "@/lib/api/errors";
 import type { TransferFor } from "@/host/types";
@@ -11,11 +12,11 @@ import { onHost, placeLocation, recordPath } from "@/lib/hosts";
 import { archiveToCopy, passArchive, sameArchive } from "@/lib/moves/pass-through";
 import { logAction } from "@/lib/services/project.service";
 import type { MoveView } from "@/lib/moves/types";
-import { movingBack } from "./state";
+import { moves } from "./state";
 import { messageOf } from "./failures";
-import { archiveReferenced, hostName, hostOf, reachable, toHost } from "./hosts";
+import { archiveReferenced, hostIdOf, hostName, hostOf, reachable, toHost } from "./hosts";
 import { latestMove, mayDecide } from "./record";
-import { madeOnTarget, viewOf, wentBack } from "./view";
+import { madeOnTarget, onItsSource, viewOf, wentBack } from "./view";
 
 /**
  * Backups made on a move's target while the server was there, once the move
@@ -23,45 +24,61 @@ import { madeOnTarget, viewOf, wentBack } from "./view";
  * where they are. Either way nothing is lost: an archive is copied, checked
  * on both sides against the checksum written down when it was made, and its
  * record switched before the target's archive is removed; one that fails
- * stays where it was, listed with why.
+ * stays where it was, listed with why. One process moves them back at a
+ * time, under a claim on the move (targetBackupsMoving): a keep waits for its
+ * end, and a process that stopped in the middle is settled at the next start
+ * (settleInterruptedMoveBack), what it may have left listed.
  */
 
 export const NO_TARGET_BACKUPS = "NO_TARGET_BACKUPS";
 
 const PANEL_WORK: TransferFor = { panelWork: true };
 
+const NONE_WAIT = "No backups made on the target wait for a decision";
+
 /** The move whose target backups the user decides on now, if they may. */
 async function deciding(serverId: string, userId: string): Promise<IServerMove> {
   await connectDB();
   const move = await latestMove(serverId);
-  if (!move) throw new HttpError(409, "No backups made on the target wait for a decision", NO_TARGET_BACKUPS);
-  // Who may not decide hears no more of the move than that.
-  if (!(await mayDecide(move, userId))) throw new HttpError(403, "Forbidden");
-  if (!wentBack(move) || move.targetBackupsKept) {
-    throw new HttpError(409, "No backups made on the target wait for a decision", NO_TARGET_BACKUPS);
+  // Who may not decide hears no more than that: not whether there is a move.
+  const server = await ServerModel.findById(serverId).select("projectKey host").lean<IServer>();
+  const of = move ?? (server ? { projectKey: server.projectKey, runId: undefined } : null);
+  if (!of || !(await mayDecide(of, userId))) throw new HttpError(403, "Forbidden");
+  // Only once its server is back on the source, where it stays: what was made
+  // on the target is not the backups of where it lives now.
+  if (!move || !wentBack(move) || move.targetBackupsKept || !(await onItsSource(move, server))) {
+    throw new HttpError(409, NONE_WAIT, NO_TARGET_BACKUPS);
   }
-  if (movingBack().has(move._id.toString())) {
-    throw new HttpError(409, "The backups are being moved back now", NO_TARGET_BACKUPS);
-  }
+  if (move.targetBackupsMoving) throw new HttpError(409, "The backups are being moved back now", NO_TARGET_BACKUPS);
   return move;
 }
 
-/** The user keeps them on the target: listed no more, and nothing moves. */
+/** Not decided on, and not being moved back: the claim a decision is written under. */
+const OPEN = { targetBackupsKept: { $ne: true }, targetBackupsMoving: { $exists: false } };
+
+/**
+ * The user keeps them on the target: listed no more, and nothing moves. Also
+ * dismisses what moving them back could not do (said, with where a copy may
+ * be left, until then).
+ */
 export async function keepTargetBackups(serverId: string, userId: string): Promise<MoveView> {
   const move = await deciding(serverId, userId);
   const items = await madeOnTarget(move);
-  // Also what moving them back could not move: kept, it is said no more.
-  if (!items.length && !move.targetBackupsFailed?.length) {
-    throw new HttpError(409, "No backups made on the target wait for a decision", NO_TARGET_BACKUPS);
+  if (!items.length && !move.targetBackupsFailed?.length) throw new HttpError(409, NONE_WAIT, NO_TARGET_BACKUPS);
+  const kept = await ServerMoveModel.updateOne(
+    { _id: move._id, ...OPEN },
+    { $set: { targetBackupsKept: true }, $unset: { targetBackupsFailed: 1 } },
+  );
+  if (kept.modifiedCount === 0) throw new HttpError(409, "The backups are being moved back now", NO_TARGET_BACKUPS);
+  if (items.length) {
+    await logAction(move.projectKey, "SERVER_MOVE_BACKUPS_KEPT", userId, {
+      serverId: move.serverId.toString(),
+      name: move.serverName,
+      moveId: move._id.toString(),
+      host: await hostName(move.to),
+      count: items.length,
+    }).catch((err) => console.error("[move] Could not write the audit log:", err));
   }
-  await ServerMoveModel.updateOne({ _id: move._id }, { $set: { targetBackupsKept: true }, $unset: { targetBackupsFailed: 1 } });
-  await logAction(move.projectKey, "SERVER_MOVE_BACKUPS_KEPT", userId, {
-    serverId: move.serverId.toString(),
-    name: move.serverName,
-    moveId: move._id.toString(),
-    host: await hostName(move.to),
-    count: items.length,
-  }).catch((err) => console.error("[move] Could not write the audit log:", err));
   return (await viewOf(move._id, userId))!;
 }
 
@@ -75,24 +92,40 @@ export async function moveTargetBackups(serverId: string, userId: string): Promi
   if (!reachable(move.from) || !reachable(move.to)) {
     throw new HttpError(503, "Both hosts must be reachable to move the backups back", "HOST_UNREACHABLE");
   }
-  const server = await ServerModel.findById(move.serverId).select("restoringSince").lean<{ restoringSince?: Date }>();
-  if (server?.restoringSince) {
+  if (await restoring(move)) {
     throw new HttpError(409, "A backup is being restored into the server; try again once it has ended", NO_TARGET_BACKUPS);
   }
   const items = await madeOnTarget(move);
-  if (!items.length) throw new HttpError(409, "No backups made on the target wait for a decision", NO_TARGET_BACKUPS);
+  if (!items.length) throw new HttpError(409, NONE_WAIT, NO_TARGET_BACKUPS);
+  // One at a time, and not once kept: two that ask at once, or a keep, find it taken.
+  const by = moves().driver;
+  const claimed = await ServerMoveModel.updateOne(
+    { _id: move._id, ...OPEN },
+    { $set: { targetBackupsMoving: { by, at: new Date() } } },
+  );
+  if (claimed.modifiedCount === 0) throw new HttpError(409, "The backups are being moved back now", NO_TARGET_BACKUPS);
   const id = move._id.toString();
-  movingBack().add(id);
-  void moveBack(move, items, userId)
+  void moveBack(move, items, userId, by)
     .catch((err: unknown) => console.error(`[move] ${id}: moving the target's backups back failed:`, messageOf(err)))
-    .finally(() => movingBack().delete(id));
+    .finally(() =>
+      ServerMoveModel.updateOne({ _id: move._id, "targetBackupsMoving.by": by }, { $unset: { targetBackupsMoving: 1 } }).catch(
+        (err: unknown) => console.error(`[move] ${id}: the claim on moving the backups back stayed:`, messageOf(err)),
+      ),
+    );
   return (await viewOf(move._id, userId))!;
 }
 
-type Made = Awaited<ReturnType<typeof madeOnTarget>>[number];
+async function restoring(move: IServerMove): Promise<boolean> {
+  const server = await ServerModel.findById(move.serverId).select("restoringSince").lean<{ restoringSince?: Date }>();
+  return !!server?.restoringSince;
+}
 
-async function moveBack(move: IServerMove, items: Made[], userId: string): Promise<void> {
-  const failed: { backupId: Made["_id"]; name: string; error: string }[] = [];
+type Made = Awaited<ReturnType<typeof madeOnTarget>>[number];
+type Failure = NonNullable<IServerMove["targetBackupsFailed"]>[number];
+
+async function moveBack(move: IServerMove, items: Made[], userId: string, by: string): Promise<void> {
+  const failed: Failure[] = [];
+  const tried = new Set<string>();
   // Names its backups have on the source already: a copy never takes one.
   const there = await BackupModel.find({ serverId: move.serverId, ...onHost(move.from) })
     .select("path")
@@ -100,18 +133,29 @@ async function moveBack(move: IServerMove, items: Made[], userId: string): Promi
   const taken = new Set(there.map((b) => path.posix.basename(b.path)));
   let moved = 0;
   for (const backup of items) {
+    // Decided otherwise meanwhile (kept, by another panel's word), or the
+    // server is no longer where they go: the rest stay where they are.
+    const now = await ServerMoveModel.findById(move._id).select("targetBackupsKept targetBackupsMoving").lean<IServerMove>();
+    if (!now || now.targetBackupsKept || now.targetBackupsMoving?.by !== by || !(await onItsSource(move))) break;
+    tried.add(backup._id.toString());
     const name = backup.filename ?? path.posix.basename(backup.path);
     try {
-      await moveOne(move, backup, taken);
+      await moveOne(move, backup, taken, by);
       moved++;
     } catch (err) {
       if (err instanceof KeptOnTarget) moved++;
-      failed.push({ backupId: backup._id, name, error: messageOf(err) });
+      failed.push({ backupId: backup._id, name, error: messageOf(err), ...(err instanceof KeptOnTarget ? { left: err.left } : {}) });
+    } finally {
+      await ServerMoveModel.updateOne({ _id: move._id, "targetBackupsMoving.by": by }, { $unset: { "targetBackupsMoving.current": 1 } });
     }
   }
+  // What earlier tries said stays unless this one tried that backup again,
+  // and where a copy may be left is said until the user dismisses it.
+  const before = (await ServerMoveModel.findById(move._id).select("targetBackupsFailed").lean<IServerMove>())?.targetBackupsFailed ?? [];
+  const all = [...before.filter((f) => !!f.left || !tried.has(f.backupId.toString())), ...failed];
   await ServerMoveModel.updateOne(
     { _id: move._id },
-    failed.length ? { $set: { targetBackupsFailed: failed } } : { $unset: { targetBackupsFailed: 1 } },
+    all.length ? { $set: { targetBackupsFailed: all } } : { $unset: { targetBackupsFailed: 1 } },
   );
   if (moved) {
     await logAction(move.projectKey, "SERVER_MOVE_BACKUPS_BACK", userId, {
@@ -125,8 +169,15 @@ async function moveBack(move: IServerMove, items: Made[], userId: string): Promi
   }
 }
 
-/** Moved back, its record on the source; only its old copy stayed on the target (said why). */
-class KeptOnTarget extends Error {}
+/** Moved back, its record on the source; only its old copy stayed on the target (said why, and where). */
+class KeptOnTarget extends Error {
+  constructor(
+    message: string,
+    readonly left: string,
+  ) {
+    super(message);
+  }
+}
 
 function uniqueName(name: string, taken: Set<string>): string {
   let candidate = name;
@@ -139,15 +190,24 @@ function uniqueName(name: string, taken: Set<string>): string {
 }
 
 /** One archive: copied, checked on both sides, its record switched, then the target's removed. */
-async function moveOne(move: IServerMove, backup: Made, taken: Set<string>): Promise<void> {
+async function moveOne(move: IServerMove, backup: Made, taken: Set<string>, by: string): Promise<void> {
   const source = hostOf(move.from);
   const target = hostOf(move.to);
   const from = placeLocation(move.to, backup.path);
   const name = path.posix.basename(from);
   const sum = archiveToCopy(await target.transfer.checksumArchive(from), backup.sha256);
   if (!sum) throw new Error(`The backup ${name} on the target is not the one that was made: its checksum differs`);
-  const toPath = recordPath(move.from, `${move.serverId.toString()}/${uniqueName(name, taken)}`);
+  // Nor over an archive there that no record names (one an interrupted try left): another name.
+  let toPath = recordPath(move.from, `${move.serverId.toString()}/${uniqueName(name, taken)}`);
+  while ((await source.backups.size(placeLocation(move.from, toPath))) !== null) {
+    toPath = recordPath(move.from, `${move.serverId.toString()}/${uniqueName(name, taken)}`);
+  }
   const to = placeLocation(move.from, toPath);
+  // Written before the copy: a panel that stops in the middle of it is known by it at the next start.
+  await ServerMoveModel.updateOne(
+    { _id: move._id, "targetBackupsMoving.by": by },
+    { $set: { "targetBackupsMoving.current": { backupId: backup._id, name, from: backup.path, to: toPath } } },
+  );
   const opened = await target.backups.open(from, PANEL_WORK);
   // Hashed as it passes: the source's checksum alone is not taken on its word.
   const passing = passArchive(opened.stream);
@@ -171,16 +231,65 @@ async function moveOne(move: IServerMove, backup: Made, taken: Set<string>): Pro
     if (!(await archiveReferenced(move.from, toPath))) await source.backups.remove(to).catch(() => {});
     throw new Error(`The backup ${name} changed meanwhile`);
   }
-  // A restore that began before the switch may still read it there: then it stays, listed.
-  const server = await ServerModel.findById(move.serverId).select("restoringSince").lean<{ restoringSince?: Date }>();
-  if (server?.restoringSince) {
-    throw new KeptOnTarget(`Moved back; its old copy on the target was kept, as a restore ran meanwhile (${from})`);
+  // A restore that began before the switch may still read it there: then it
+  // stays, listed. Into its server, or this very backup into any server.
+  if ((await restoring(move)) || (await restoreReads(backup))) {
+    throw new KeptOnTarget(`Moved back; its old copy on the target was kept, as a restore ran meanwhile (${from})`, from);
   }
   if (!(await archiveReferenced(move.to, backup.path))) {
     try {
       await target.backups.remove(from);
     } catch (err) {
-      throw new KeptOnTarget(`Moved back; its old copy on the target could not be removed (${from}): ${messageOf(err)}`);
+      throw new KeptOnTarget(`Moved back; its old copy on the target could not be removed (${from}): ${messageOf(err)}`, from);
     }
+  }
+}
+
+/** Whether a restore of the backup (into any server) has not ended: it may read the archive where it was. */
+async function restoreReads(backup: Made): Promise<boolean> {
+  return !!(await AsyncJobModel.exists({
+    type: "backup:restore",
+    status: { $in: ["pending", "running"] },
+    "payload.backupId": backup._id.toString(),
+  }));
+}
+
+/**
+ * At a start (settleMoves): a claim on moving backups back that a process
+ * which is gone held. The archive it was at may have left a copy without a
+ * record on the source (copied, not switched), or its old copy on the target
+ * (switched, not removed): listed, with where, until the user dismisses it.
+ * Nothing is removed.
+ */
+export async function settleInterruptedMoveBack(driver: string): Promise<void> {
+  const stale = await ServerMoveModel.find({ "targetBackupsMoving.by": { $exists: true, $ne: driver } })
+    .select("targetBackupsMoving from to")
+    .lean<IServerMove[]>();
+  for (const move of stale) {
+    const claim = move.targetBackupsMoving!;
+    const at = claim.current;
+    let entry: Failure | undefined;
+    if (at) {
+      const record = await BackupModel.findById(at.backupId).select("host path").lean<{ host?: string; path: string }>();
+      const switched = !!record && hostIdOf(record) === move.from && record.path === at.to;
+      entry = switched
+        ? {
+            backupId: at.backupId,
+            name: at.name,
+            error: `Moved back, but the panel stopped before its old copy on the target was removed: it may still be there (${at.from})`,
+            left: at.from,
+          }
+        : {
+            backupId: at.backupId,
+            name: at.name,
+            error: `Not moved back: the panel stopped in the middle of it, and a copy without a record may be left on the source (${at.to})`,
+            left: at.to,
+          };
+      console.warn(`[move] ${move._id}: moving a backup back was interrupted: ${entry.error}`);
+    }
+    await ServerMoveModel.updateOne(
+      { _id: move._id, "targetBackupsMoving.by": claim.by },
+      { $unset: { targetBackupsMoving: 1 }, ...(entry ? { $push: { targetBackupsFailed: entry } } : {}) },
+    );
   }
 }

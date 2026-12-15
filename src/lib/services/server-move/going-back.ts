@@ -171,6 +171,8 @@ export async function finishReturn(move: IServerMove): Promise<void> {
   await settleKeys(move.serverId, move._id, pending.has("removeTargetContainer") ? [move.to] : []);
   await save(move, {
     state: "failed",
+    // On its source again, to stay there (#69: what the target got meanwhile is from before it).
+    backOnSourceAt: new Date(),
     error,
     notRestarted,
     ...(notRestartedCode ? { notRestartedCode } : {}),
@@ -375,6 +377,7 @@ export async function revertStep(move: IServerMove): Promise<void> {
           state: "reverted",
           step: "done",
           finishedAt: new Date(),
+          backOnSourceAt: new Date(),
           ...(error ? { error, errorCode: "REVERT_NOT_STARTED", errorParams: null } : {}),
           ...(portTaken ? { notRestarted: true, notRestartedCode: PORT_TAKEN } : {}),
         },

@@ -325,6 +325,35 @@ describe("removing a node", () => {
     expect(await nodes.leftOnNode(nodeId)).toEqual({ servers: 0, backups: 1, restoreCopies: [] });
   });
 
+  it("lists the restore copies left on it by when its runner was last seen, also days after (beh 1)", async () => {
+    const { RestoreCopyModel } = await import("@/lib/db/models/restore-copy");
+    const hour = 60 * 60_000;
+    const lastSeenAt = new Date(Date.now() - 72 * hour);
+    const nodeId = await activeNode({ lastSeenAt }, { seen: false });
+    const copy = (location: string, createdAt: Date) =>
+      RestoreCopyModel.collection.insertOne({ host: nodeId, location, size: 7, createdAt, updatedAt: createdAt });
+    // Put there an hour before its runner was last seen: it did not run since to remove it.
+    await copy("restores/left.tar.gz", new Date(lastSeenAt.getTime() - hour));
+    // Two days older than that: its runner removed it while it ran.
+    await copy("restores/swept.tar.gz", new Date(lastSeenAt.getTime() - 48 * hour));
+    const listed = async () => (await nodes.leftOnNode(nodeId)).restoreCopies.map((c) => c.location);
+    expect(await listed()).toEqual(["restores/left.tar.gz"]);
+    // Revoked days after it went away: still there.
+    await NodeModel.updateOne({ _id: nodeId }, { $set: { state: "revoked", revokedAt: new Date() } });
+    expect(await listed()).toEqual(["restores/left.tar.gz"]);
+  });
+
+  it("lists on a connected node only the restore copies its runner has not removed yet (beh 1)", async () => {
+    const { RestoreCopyModel } = await import("@/lib/db/models/restore-copy");
+    const hour = 60 * 60_000;
+    const nodeId = await activeNode({ lastSeenAt: new Date() });
+    for (const [location, age] of [["restores/new.tar.gz", hour], ["restores/old.tar.gz", 48 * hour]] as const) {
+      const createdAt = new Date(Date.now() - age);
+      await RestoreCopyModel.collection.insertOne({ host: nodeId, location, size: 7, createdAt, updatedAt: createdAt });
+    }
+    expect((await nodes.leftOnNode(nodeId)).restoreCopies.map((c) => c.location)).toEqual(["restores/new.tar.gz"]);
+  });
+
   it("revokes its key first, logs both, and shows the commands that uninstall the runner", async () => {
     const nodeId = await activeNode();
     const removed = await nodes.removeNode(nodeId, admin.toString(), { leaveData: false });

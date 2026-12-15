@@ -51,20 +51,27 @@ export interface MoveWaitGivenUpView {
   host: MoveHostView;
   /** A folder it left there (in the host's folder of servers); null: none. */
   folder: string | null;
-  /** Backup archives it left there (as a backup's path names them). */
+  /**
+   * Backup archives it left there (as a backup's path names them); empty for
+   * who may not see the server's backups, who sees `archiveCount` only.
+   */
   archives: string[];
+  archiveCount: number;
   at: string;
 }
 
 /** Backups made on the target while the server was there, after it went back (MoveView.targetBackups). */
 export interface MoveTargetBackupsView {
+  /** Empty for who may not see the server's backups: they see `count` only. */
   items: { id: string; name: string; size: number | null; createdAt: string }[];
+  /** How many there are. */
+  count: number;
   /** They are being moved back now. */
   moving: boolean;
   /** The user may move them back or keep them there now (both hosts reachable for moving back). */
   canMoveBack: boolean;
   canKeep: boolean;
-  /** Those an earlier moving back could not move, and why (English). */
+  /** Those an earlier moving back could not move, and why (English); empty for who sees only `count`. */
   failed: { name: string; error: string }[];
 }
 
@@ -107,9 +114,10 @@ export interface MoveView {
   waitingFor: MoveHostView | null;
   /**
    * While its copy goes on (steps "copying" and "backups"): bytes of the
-   * server's files and backup archives that passed so far, of all of them.
+   * server's files and backup archives that passed so far, of all of them;
+   * no total while the size of a backup it copies is not known yet.
    */
-  copy: { bytes: number; total: number } | null;
+  copy: { bytes: number; total: number | null } | null;
   /** The last log lines of a start that failed on the target. */
   logLines: string[];
   /**
@@ -149,6 +157,8 @@ export interface MoveView {
    * left where it is, and listed (`waitGivenUp`).
    */
   canGiveUpWait: boolean;
+  /** The hosts whose cleanups stopping to wait gives up (only with canGiveUpWait). */
+  giveUpWaitHosts: MoveHostView[];
   /** Cleanups an admin stopped waiting for: what each left where, for an admin to look at there. */
   waitGivenUp: MoveWaitGivenUpView[];
   /**

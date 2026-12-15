@@ -111,6 +111,12 @@ const WAITS_FOR: Partial<Record<MoveCleanup, "from" | "to">> = {
   setAside: "from",
 };
 
+/** The host a cleanup that may be given up waits for (its id); none for one that is never given up. */
+export function waitedFor(move: Pick<IServerMove, "from" | "to">, cleanup: MoveCleanup): string | undefined {
+  const side = WAITS_FOR[cleanup];
+  return side === undefined ? undefined : move[side];
+}
+
 /** The cleanups of a move that is over which wait for a host that cannot be reached, and may be given up. */
 export function waitGivable(move: Pick<IServerMove, "state" | "pending" | "from" | "to">): MoveCleanup[] {
   if ((ACTIVE as readonly string[]).includes(move.state)) return [];

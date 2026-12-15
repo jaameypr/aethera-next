@@ -522,9 +522,15 @@ describe("the follow-ups of a move (#69)", () => {
       targetBackups().then((r) =>
         r.POST(req(`/api/servers/${serverId}/move/target-backups`, "POST", who?.headers, body), ctx({ id: serverId })),
       );
+    // Without any move: who may not decide hears 403, not whether it has one (sec 3).
+    expect((await post(stranger, { action: "keep" })).status).toBe(403);
+    expect((await post(manager, { action: "back" })).status).toBe(403);
+    expect((await post(owner, { action: "keep" })).status).toBe(409);
     // Gone back from the panel's machine (its target) to the node.
     const record = await movedRecord(owner.id);
     await ServerMoveModel.updateOne({ _id: record._id }, { $set: { state: "reverted" } });
+    // Where going back put it.
+    await ServerModel.updateOne({ _id: serverId }, { $set: { host: nodeId } });
     const BackupModel = (await import("@/lib/db/models/backup")).BackupModel;
     await BackupModel.deleteMany({});
     expect((await post(undefined, { action: "keep" })).status).toBe(401);
@@ -585,8 +591,13 @@ describe("the follow-ups of a move (#69)", () => {
     expect((await post(manage, { serverId })).status).toBe(400);
     expect((await post(manage, { serverId, port: 70000 })).status).toBe(400);
     expect((await post(manage, { serverId: new mongoose.Types.ObjectId().toString(), port: 25566 })).status).toBe(409);
+    // Not a server that is not on the run's host (any more): as the run checks it (sec 2).
+    const notThere = await post(manage, { serverId, port: 25566 });
+    expect(notThere.status).toBe(409);
+    expect((await notThere.json()).code).toBe("NOT_ON_HOST");
     expect(moves.beginMove).not.toHaveBeenCalled();
 
+    await ServerModel.updateOne({ _id: serverId }, { $set: { host: nodeId } });
     const res = await post(manage, { serverId, port: 25566 });
     expect(res.status).toBe(202);
     const [asked] = vi.mocked(moves.beginMove).mock.calls;
