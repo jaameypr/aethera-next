@@ -393,6 +393,7 @@ export const en = {
         noAnswer: "Router state unknown.",
         details: "Details",
         updateReady: "A router update is ready.",
+        otherHost: "Another Aethera host that shares this machine's Docker has the router. Servers of this host are not reached by name.",
         restart: "Restart router",
         restartConfirm: "Every player on {host} is disconnected for a moment and can join again right after.",
         restarted: "The router was restarted.",

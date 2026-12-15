@@ -397,6 +397,7 @@ export const de = {
         noAnswer: "Router-Zustand unbekannt.",
         details: "Einzelheiten",
         updateReady: "Ein Router-Update ist bereit.",
+        otherHost: "Ein anderer Aethera-Host am selben Docker dieser Maschine hat den Router. Server dieses Hosts sind nicht über ihren Namen erreichbar.",
         restart: "Router neu starten",
         restartConfirm: "Jeder Spieler auf {host} wird kurz getrennt und kann sich gleich danach wieder verbinden.",
         restarted: "Der Router wurde neu gestartet.",
