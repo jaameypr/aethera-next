@@ -11,6 +11,7 @@ import {
   type RestAnswer,
   type RestCall,
 } from "../protocol/cloudnet";
+import type { CloudnetFilesOrderType } from "../protocol/cloudnet-files";
 import { PROTOCOL, type CloudnetOrderType, type SHARED_ORDERS, type UpdateFailed } from "../protocol/messages";
 import { parseReleasePin, type ReleaseManifest } from "../protocol/release";
 import { compareVersions } from "../protocol/semver";
@@ -110,6 +111,10 @@ export function createCloudnetHandlers(d: {
   update: (pin: ReleaseManifest, install: () => Promise<void>) => Promise<void>;
   /** How the helper says the last update ended (helper/update.ts, readLastUpdate). */
   lastUpdate: () => Promise<LastUpdate | null>;
+  /** What is done with the files and backups of static services (files/handlers.ts, backups/handlers.ts). */
+  disk: Record<CloudnetFilesOrderType, OrderFn>;
+  /** A backup is made or restored now: an update, which ends this process, waits for another time. */
+  diskBusy: () => boolean;
   log?: (line: string) => void;
 }): Record<CloudnetRunnerOrder, OrderFn> {
   const { config } = d;
@@ -165,6 +170,9 @@ export function createCloudnetHandlers(d: {
   let updating = false;
   async function update(pin: ReleaseManifest): Promise<{ state: "updating" }> {
     if (updating) throw new HostError("UPDATE_REFUSED", "An update of this runner is under way");
+    if (d.diskBusy()) {
+      throw new HostError("UPDATE_REFUSED", "A backup is being made or restored on this node: update the runner once that is done");
+    }
     updating = true;
     try {
       await d.update(pin, async () => {
@@ -266,5 +274,6 @@ export function createCloudnetHandlers(d: {
       return list;
     },
     "cloudnet.update": async (a) => update(checked(() => parseReleasePin(a))),
+    ...d.disk,
   };
 }

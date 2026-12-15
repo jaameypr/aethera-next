@@ -49,7 +49,7 @@ describe("the CloudNet runner's bundle", () => {
   // runner/transfer.ts is not one of them: it moves checked pieces between a node and the panel, whatever
   // they are, as the channel moves orders. The files of templates go through it (cloudnet/bulk.ts).
   it("has no servers code", () => {
-    const banned = [/src\/host\/local\/(?!write-whole\.ts$)/, /src\/host\/routing\//, /src\/host\/worker\//,
+    const banned = [/src\/host\/local\/(?!(write-whole|contained-file)\.ts$)/, /src\/host\/routing\//, /src\/host\/worker\//,
       /src\/host\/guard\.ts$/, /src\/host\/runner\/(handlers|runner|autonomy|events|streams|jobs|self-update)\.ts$/];
     expect(inputs().filter((p) => banned.some((b) => b.test(p)))).toEqual([]);
   });

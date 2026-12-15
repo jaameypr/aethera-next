@@ -69,6 +69,19 @@ describe("the roles of a node", () => {
       "cloudnet.openPort",
       "cloudnet.closePort",
       "cloudnet.update",
+      "cloudnet.files.list",
+      "cloudnet.files.read",
+      "cloudnet.files.write",
+      "cloudnet.files.mkdir",
+      "cloudnet.files.rename",
+      "cloudnet.files.remove",
+      "cloudnet.files.upload",
+      "cloudnet.files.download",
+      "cloudnet.backups.create",
+      "cloudnet.backups.list",
+      "cloudnet.backups.restore",
+      "cloudnet.backups.remove",
+      "cloudnet.backups.download",
     ]);
     for (const t of [...SHARED_ORDERS, ...CLOUDNET_ORDERS]) expect(ORDER_TYPES).toContain(t);
     expect(new Set(ORDER_TYPES).size).toBe(ORDER_TYPES.length);
@@ -141,9 +154,15 @@ describe("the CloudNet orders' answers and timeouts", () => {
     expect(ORDER_RESULTS["cloudnet.update"]).toBe(parseUpdatingAnswer);
   });
 
-  it("lets a relayed answer be large enough for 1 MiB escaped, every other one small", () => {
-    expect(answerMaxBytes("cloudnet.rest")).toBe(ANSWER_MAX_BYTES);
-    for (const t of CLOUDNET_ORDERS.filter((t) => t !== "cloudnet.rest")) expect(answerMaxBytes(t), t).toBe(64 * 1024);
+  it("lets a relayed answer, a folder, a text and the backups be as large as they may be, every other one small", () => {
+    const MIB = 1024 * 1024;
+    const large: Record<string, number> = {
+      "cloudnet.rest": ANSWER_MAX_BYTES,
+      "cloudnet.files.list": 4 * MIB,
+      "cloudnet.files.read": 8 * MIB,
+      "cloudnet.backups.list": MIB,
+    };
+    for (const t of CLOUDNET_ORDERS) expect(answerMaxBytes(t), t).toBe(large[t] ?? 64 * 1024);
   });
 
   it("waits longer than the runner's own budget for the slow ones", () => {

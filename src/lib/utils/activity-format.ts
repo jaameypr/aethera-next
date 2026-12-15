@@ -56,6 +56,9 @@ const TEMPLATE_CHANGE = /^NETWORK_TEMPLATE_/;
 /** The entries that hold a command somebody typed. */
 const COMMANDS = new Set(["NETWORK_CONSOLE_COMMAND", "NETWORK_SERVICE_COMMAND"]);
 
+/** A change to a static service's files or backups, by its node: `result` says when it failed, or nobody knows whether it was done. */
+const SERVICE_DISK_CHANGE = /^NETWORK_(FILE|FOLDER|BACKUP)_/;
+
 /** SERVER_RESTART_DROPPED's `reason`: the label that says why. */
 const DROP_REASONS: Record<string, string> = { maintenance: "MAINTENANCE", panelStopped: "PANEL_STOPPED" };
 
@@ -103,7 +106,7 @@ export function activityLabelParts(
     member: String(details.memberUsername ?? details.member ?? ""),
     role: String(details.role ?? ""),
     from: move ? hostOf(t, details.from) : String(details.from ?? ""),
-    to: move ? hostOf(t, details.to) : String(details.to ?? ""),
+    to: move ? hostOf(t, details.to) : visibleText(String(details.to ?? "")),
     node: String(details.nodeName ?? ""),
     count: String(details.count ?? ""),
     host: hostOf(t, details.host),
@@ -120,7 +123,7 @@ export function activityLabelParts(
     proto: String(details.proto ?? ""),
     // A template of a CloudNet network, and a file or folder in it.
     template: String(details.template ?? ""),
-    path: String(details.path ?? ""),
+    path: visibleText(String(details.path ?? "")),
     quota: String(details.quota ?? ""),
     hours: String(details.holdHours ?? ""),
     // A route name (ROUTE_HOLD_RELEASED).
@@ -181,6 +184,12 @@ export function activityLabelParts(
     if (action === "NETWORK_TEMPLATE_FILE_DELETED" && details.folder === true) key = "NETWORK_TEMPLATE_FILE_DELETED_FOLDER";
     const label = t(`activity.actions.${key}`, vars);
     return [{ text: details.result === "failed" ? `${label} ${t("networkTemplates.changeFailed")}` : label }];
+  }
+  if (SERVICE_DISK_CHANGE.test(action)) {
+    if (action === "NETWORK_BACKUP_DELETED" && details.byRule === true) key = "NETWORK_BACKUP_DELETED_BY_RULE";
+    const label = t(`activity.actions.${key}`, vars);
+    const outcome = details.result === "failed" || details.result === "unknown" ? details.result : null;
+    return [{ text: outcome ? `${label} ${t(`activity.nodeOutcome.${outcome}`)}` : label }];
   }
   const label = t(`activity.actions.${key}`, vars);
   return [{ text: NETWORK_CHANGES.has(action) && details.result === "unknown" ? `${label} ${t("activity.outcomeUnknown")}` : label }];

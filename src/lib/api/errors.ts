@@ -207,6 +207,13 @@ const CONFLICT_CODES = new Set<string>([
   "UPDATE_REFUSED",
   "NO_DISK_ROOM",
   "FILE_CUT_OFF",
+  // The files and backups of a CloudNet node's static services.
+  "LINK_REFUSED",
+  "FILE_EXISTS",
+  "FILE_CHANGED",
+  "NOT_TEXT",
+  "BACKUP_BUSY",
+  "FILES_HELPER_MISSING",
 ]);
 
 /**

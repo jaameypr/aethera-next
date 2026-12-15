@@ -1,0 +1,335 @@
+import { createHash } from "node:crypto";
+import { readdir, stat, statfs } from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { HostError } from "../../errors";
+import {
+  ensureFolderInside,
+  holdFolderInside,
+  listDetailedInside,
+  lookInside,
+  moveInside,
+  NotAPlainFileError,
+  openInside,
+  removeInside,
+  replaceFileInside,
+  type HeldFolder,
+} from "../../local/contained-file";
+import {
+  BACKUP_BYTES_MAX,
+  BACKUP_ENTRIES_MAX,
+  FILE_DEPTH_MAX,
+  FOLDER_LIST_MAX,
+  isFileName,
+  isLeftOutOfBackup,
+  isOwnName,
+  KEPT_AT_RESTORE,
+  NO_FILE_VERSION,
+  type FolderList,
+} from "../../protocol/cloudnet-files";
+import { READ_TEXT_MAX } from "./request";
+import { packFolder, unpackInto, type Packed, type TarLimits } from "./tar";
+
+/**
+ * The file work of the files helper: on the folder of one static service,
+ * <CloudNet's folder>/local/services/<name>, and the two folders of a
+ * restore next to it.
+ *
+ * All of it runs as `cloudnet`, the user of CloudNet and its plugins. So
+ * whatever a plugin tricks it into, it could do by itself: this is what
+ * makes the work safe for the rest of the node. What is guarded here is who
+ * asks: someone who may see one service's files is not to be shown another
+ * file through a link a plugin (or they themselves) put there. So the walk
+ * goes from CloudNet's folder (its path is root's) down one folder at a
+ * time, never through a link, `local` and `services` included
+ * (contained-file.ts).
+ */
+
+const SERVICES = ["local", "services"];
+const LINK_TEXT = "This is a link, or lies behind one, or is no plain file: the panel does not follow it";
+
+/** The folders of a restore of `backup`, next to the services: no service's name starts with a dot. */
+export const restoreFolder = (backup: string) => `.aethera-restore-${backup}`;
+export const oldFolder = (backup: string) => `.aethera-old-${backup}`;
+
+export interface Measured {
+  entries: number;
+  bytes: number;
+  /** On the disk the service's folder is on. */
+  free: number;
+}
+
+/** A file system error as one for the user: what it is, without a path of the node. */
+export function plainError(err: unknown): unknown {
+  if (err instanceof NotAPlainFileError) return new HostError("LINK_REFUSED", LINK_TEXT);
+  switch ((err as NodeJS.ErrnoException | null)?.code) {
+    case "ENOENT":
+      return new HostError("NOT_FOUND", "There is no such file or folder");
+    case "ENOTDIR":
+      return new HostError("NOT_FOUND", "There is no such folder");
+    case "EEXIST":
+    case "ENOTEMPTY":
+      return new HostError("FILE_EXISTS", "Something has this name already");
+    case "ENOSPC":
+    case "EDQUOT":
+      return new HostError("NO_DISK_ROOM", "The node's disk is full");
+    case "EACCES":
+    case "EPERM":
+      return new Error("CloudNet's user may not do this on the node: the file belongs to somebody else");
+    default:
+      return err;
+  }
+}
+
+export class ServiceFiles {
+  constructor(
+    /** CloudNet's folder: /opt/cloudnet. Only root can put another one in its place. */
+    private readonly root: string,
+  ) {}
+
+  private at(service: string, parts: string[] = []): string[] {
+    return [...SERVICES, service, ...parts];
+  }
+
+  /** Nothing is made for a service without a folder: it is none of this node's, or not static. */
+  private async need(service: string): Promise<void> {
+    const seen = await lookInside(this.root, this.at(service));
+    if (seen?.kind !== "folder") throw new HostError("NOT_FOUND", "This service keeps no files on this node");
+  }
+
+  private async hold(segments: string[]): Promise<HeldFolder> {
+    const folder = await holdFolderInside(this.root, segments);
+    if (!folder) throw new HostError("NOT_FOUND", "There is no such folder");
+    return folder;
+  }
+
+  async list(service: string, parts: string[]): Promise<FolderList> {
+    await this.need(service);
+    const wanted = ({ name }: { name: string }) => isFileName(name) && !isOwnName(name, parts.length);
+    const entries = await listDetailedInside(this.root, this.at(service, parts), wanted, FOLDER_LIST_MAX + 1);
+    if (!entries) throw new HostError("NOT_FOUND", "There is no such folder");
+    return {
+      entries: entries
+        .slice(0, FOLDER_LIST_MAX)
+        .map(({ name, kind, size, modifiedAt }) => ({ name, kind, size, modifiedAt: Math.max(0, Math.floor(modifiedAt)) })),
+      truncated: entries.length > FOLDER_LIST_MAX,
+    };
+  }
+
+  /** The file's size, and its bytes: never more than that, whatever it grows to. */
+  async read(service: string, parts: string[], text: boolean): Promise<{ size: number; bytes: AsyncGenerator<Buffer> }> {
+    await this.need(service);
+    const opened = await openInside(this.root, this.at(service, parts), "read");
+    if (!opened) throw new HostError("NOT_FOUND", "There is no such file");
+    const { handle, size } = opened;
+    if (text && size > READ_TEXT_MAX) {
+      await handle.close();
+      throw new HostError("TOO_LARGE", `The file is larger than ${READ_TEXT_MAX / 1024 / 1024} MB and cannot be opened in the editor`);
+    }
+    return {
+      size,
+      bytes: (async function* () {
+        try {
+          for (let at = 0; at < size; ) {
+            const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, size - at));
+            const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, at);
+            if (bytesRead === 0) throw new Error("The file was cut short while it was read; try again");
+            at += bytesRead;
+            yield buffer.subarray(0, bytesRead);
+          }
+        } finally {
+          await handle.close();
+        }
+      })(),
+    };
+  }
+
+  /** The version of a text file, NO_FILE_VERSION where there is none; null for one no editor has read. */
+  private async version(service: string, parts: string[]): Promise<string | null> {
+    if (!(await lookInside(this.root, this.at(service, parts)))) return NO_FILE_VERSION;
+    const { size, bytes } = await this.read(service, parts, false);
+    const hash = createHash("sha256");
+    if (size > READ_TEXT_MAX) {
+      await bytes.return(undefined);
+      return null;
+    }
+    for await (const part of bytes) hash.update(part);
+    return hash.digest("hex");
+  }
+
+  /**
+   * The whole file, in one step: the one before stays until all of `data` is
+   * there. With `seen`, only over the version of that name. The plugin that
+   * owns the file may still write it between the look and the step: this
+   * keeps two users apart, not the panel and the server.
+   */
+  async write(service: string, parts: string[], data: AsyncIterable<Buffer>, seen?: string): Promise<void> {
+    await this.need(service);
+    if (seen !== undefined && (await this.version(service, parts)) !== seen) {
+      throw new HostError("FILE_CHANGED", "The file was changed since it was opened");
+    }
+    await replaceFileInside(this.root, this.at(service, parts), Readable.from(data));
+  }
+
+  async mkdir(service: string, parts: string[]): Promise<void> {
+    await this.need(service);
+    if (await lookInside(this.root, this.at(service, parts))) {
+      throw new HostError("FILE_EXISTS", "Something has this name already");
+    }
+    await ensureFolderInside(this.root, this.at(service, parts));
+  }
+
+  async rename(service: string, from: string[], to: string[]): Promise<void> {
+    await this.need(service);
+    if (!(await lookInside(this.root, this.at(service, from)))) throw new HostError("NOT_FOUND", "There is no such file or folder");
+    // rename() replaces a file without a word.
+    if (await lookInside(this.root, this.at(service, to))) throw new HostError("FILE_EXISTS", "Something has this name already");
+    await moveInside(this.root, this.at(service, from), this.at(service, to));
+  }
+
+  async remove(service: string, parts: string[]): Promise<void> {
+    await this.need(service);
+    if (!(await removeInside(this.root, this.at(service, parts)))) throw new HostError("NOT_FOUND", "There is no such file or folder");
+  }
+
+  /** What a backup of the service would hold, and what its disk has free. */
+  async measure(service: string): Promise<Measured> {
+    await this.need(service);
+    const sum = { entries: 0, bytes: 0 };
+    const count = async (folder: HeldFolder, depth: number): Promise<void> => {
+      for (const { name } of await folder.names()) {
+        if (isLeftOutOfBackup(name, depth)) continue;
+        const stats = await folder.look(name);
+        if (stats?.isFile()) {
+          sum.entries++;
+          sum.bytes += stats.size;
+        } else if (stats?.isDirectory()) {
+          sum.entries++;
+          if (depth >= FILE_DEPTH_MAX) throw new HostError("TOO_LARGE", "The folder is nested too deeply");
+          const child = await folder.enter(name).catch((err: unknown) => {
+            if (err instanceof NotAPlainFileError) return null;
+            throw err;
+          });
+          try {
+            if (child) await count(child, depth + 1);
+          } finally {
+            await child?.close();
+          }
+        }
+      }
+    };
+    const folder = await this.hold(this.at(service));
+    try {
+      await count(folder, 0);
+    } finally {
+      await folder.close();
+    }
+    const fs = await statfs(path.join(this.root, ...SERVICES));
+    return { ...sum, free: Number(fs.bavail) * Number(fs.bsize) };
+  }
+
+  /**
+   * How many of CloudNet's processes have the service's folder as the one
+   * they work in: its server, until it is really gone. CloudNet says that a
+   * service is stopped when it told it to; a server still writing its world
+   * would write into what a restore puts in its place. Compared by what the
+   * folder is, not by its name.
+   */
+  async working(service: string): Promise<number> {
+    await this.need(service);
+    const own = await stat(path.join(this.root, ...this.at(service)), { bigint: true });
+    let pids: string[];
+    try {
+      pids = (await readdir("/proc")).filter((name) => /^\d+$/.test(name));
+    } catch {
+      return 0; // no Linux: a development machine
+    }
+    let count = 0;
+    for (const pid of pids) {
+      // Only the processes of this user say so: the service runs as it, too.
+      const cwd = await stat(`/proc/${pid}/cwd`, { bigint: true }).catch(() => null);
+      if (cwd && cwd.ino === own.ino && cwd.dev === own.dev) count++;
+    }
+    return count;
+  }
+
+  async pack(service: string, parts: string[], backup: boolean): Promise<AsyncGenerator<Buffer, Packed>> {
+    await this.need(service);
+    const folder = await this.hold(this.at(service, parts));
+    return (async function* () {
+      try {
+        const limits = { entries: BACKUP_ENTRIES_MAX, bytes: BACKUP_BYTES_MAX };
+        return yield* packFolder(folder, limits, (name, depth) =>
+          backup ? isLeftOutOfBackup(name, depth) : isOwnName(name, parts.length + depth),
+        );
+      } finally {
+        await folder.close();
+      }
+    })();
+  }
+
+  /** Unpacks next to the service's folder, which keeps running on its own until the swap. */
+  async unpack(service: string, backup: string, data: AsyncIterable<Buffer>, limits: TarLimits): Promise<TarLimits> {
+    await this.need(service);
+    const beside = [...SERVICES, restoreFolder(backup)];
+    await removeInside(this.root, beside);
+    await ensureFolderInside(this.root, beside);
+    const folder = await this.hold(beside);
+    try {
+      return await unpackInto(folder, data, limits);
+    } finally {
+      await folder.close();
+    }
+  }
+
+  /** The unpacked folder takes the service's place; the one before stays next to it until settle. */
+  async swap(service: string, backup: string): Promise<void> {
+    await this.need(service);
+    const now = this.at(service);
+    const old = [...SERVICES, oldFolder(backup)];
+    const restored = [...SERVICES, restoreFolder(backup)];
+    if ((await lookInside(this.root, restored))?.kind !== "folder") throw new HostError("NOT_FOUND", "Nothing was unpacked to restore");
+    if (await lookInside(this.root, old)) throw new HostError("FILE_EXISTS", "A restore of this backup was not cleaned up yet");
+    if (await this.working(service)) throw new HostError("BACKUP_BUSY", "The service still runs in its folder");
+    await moveInside(this.root, now, old);
+    try {
+      await moveInside(this.root, restored, now);
+    } catch (err) {
+      await moveInside(this.root, old, now);
+      throw err;
+    }
+    await this.takeOver(old, now);
+  }
+
+  /** What no backup holds goes along from the folder before, where there is nothing of its name. */
+  private async takeOver(from: string[], to: string[]): Promise<void> {
+    for (const name of KEPT_AT_RESTORE) await moveInside(this.root, [...from, name], [...to, name]).catch(() => {});
+  }
+
+  /** The folder from before the swap takes its place again. Nothing to do where there is none. */
+  async swapBack(service: string, backup: string): Promise<void> {
+    const now = this.at(service);
+    const old = [...SERVICES, oldFolder(backup)];
+    if ((await lookInside(this.root, old))?.kind !== "folder") return;
+    const restored = [...SERVICES, restoreFolder(backup)];
+    if (await lookInside(this.root, now)) {
+      await this.takeOver(now, old);
+      await removeInside(this.root, restored);
+      await moveInside(this.root, now, restored);
+    }
+    await moveInside(this.root, old, now);
+  }
+
+  /**
+   * Removes the two folders of a restore. Should the service's own folder be
+   * missing (the node went down in the middle of a swap), the old one is put
+   * back first: it is never removed while there is no other.
+   */
+  async settle(service: string, backup: string): Promise<void> {
+    if (!(await lookInside(this.root, this.at(service)))) await this.swapBack(service, backup);
+    await removeInside(this.root, [...SERVICES, restoreFolder(backup)]);
+    if ((await lookInside(this.root, this.at(service)))?.kind === "folder") {
+      await removeInside(this.root, [...SERVICES, oldFolder(backup)]);
+    }
+  }
+}

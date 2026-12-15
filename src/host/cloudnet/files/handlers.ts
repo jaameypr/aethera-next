@@ -1,0 +1,175 @@
+import { createHash } from "node:crypto";
+import { statfs } from "node:fs/promises";
+import { createGzip } from "node:zlib";
+import { pipeline, Readable } from "node:stream";
+import { HostError } from "../../errors";
+import { receiveMargin, uploadMaxBytes } from "../../limits";
+import { ProtocolError } from "../../protocol/check";
+import {
+  parseFileAt,
+  parseFileDownload,
+  parseFileRename,
+  parseFileUpload,
+  parseFileWrite,
+  parseFolderAt,
+  type CloudnetFilesOrderType,
+} from "../../protocol/cloudnet-files";
+import { TRANSFER_MAX_BYTES } from "../../protocol/messages";
+import type { OrderFn } from "../../runner/order-handler";
+import type { RunnerTransfers } from "../../runner/transfer";
+import type { FilesClient } from "./client";
+
+/**
+ * The orders for the files of a static service: the runner checks what the
+ * panel named, hands the work to the files helper, and moves the bytes
+ * between it and the panel. It never opens a file of a service itself.
+ */
+
+export type CloudnetFileOrder = Extract<CloudnetFilesOrderType, `cloudnet.files.${string}`>;
+
+/** What `parse` makes of the panel's arguments; malformed ones are refused. */
+export function checked<T>(parse: (value: unknown) => T, value: unknown): T {
+  try {
+    return parse(value);
+  } catch (err) {
+    if (err instanceof ProtocolError) throw new HostError("REFUSED", err.message);
+    throw err;
+  }
+}
+
+/** What an iteration gives, as the stream a transfer takes; ending it ends the iteration. */
+export function webStream(source: AsyncIterable<Uint8Array>): ReadableStream<Uint8Array> {
+  const pieces = source[Symbol.asyncIterator]();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await pieces.next();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+      async cancel() {
+        await pieces.return?.();
+      },
+    },
+    new CountQueuingStrategy({ highWaterMark: 0 }),
+  );
+}
+
+/** A stream of the web as an iteration; ended early, it lets go of the stream. */
+export async function* iterate(stream: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const reader = stream.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+/** `source` gzipped. An error of the source is the result's. */
+export function gzipped(source: AsyncIterable<Uint8Array>): AsyncIterable<Uint8Array> {
+  // World files are compressed already: more effort makes them no smaller.
+  return pipeline(Readable.from(source), createGzip({ level: 3 }), () => {});
+}
+
+/** Refuses what would not fit on the disk `dir` is on with room to spare. */
+export async function assertRoom(dir: string, size: number, what: string, free?: number): Promise<void> {
+  let left = free;
+  if (left === undefined) {
+    const fs = await statfs(dir);
+    left = Number(fs.bavail) * Number(fs.bsize);
+  }
+  if (size + receiveMargin(size) > left) throw new HostError("NO_DISK_ROOM", `The node's disk has not enough free space ${what}`);
+}
+
+export function createFilesHandlers(d: {
+  files: FilesClient;
+  transfers: RunnerTransfers;
+  cloudnetDir: string;
+  /** Fails while the service's folder is being replaced: what is written then would be lost. */
+  assertKept: (service: string) => void;
+}): Record<CloudnetFileOrder, OrderFn> {
+  const { files, transfers, assertKept } = d;
+  return {
+    "cloudnet.files.list": async (a) => {
+      const { service, path } = checked(parseFolderAt, a);
+      return files.list(service, path);
+    },
+    "cloudnet.files.read": async (a) => {
+      const { service, path } = checked(parseFileAt, a);
+      const bytes = await files.readText(service, path);
+      let content: string;
+      try {
+        // Not the usual decoding, which replaces what is no text: saved, the file would be another one.
+        content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      } catch {
+        throw new HostError("NOT_TEXT", "This file is no text");
+      }
+      if (content.includes("\0")) throw new HostError("NOT_TEXT", "This file is no text");
+      return { content, version: createHash("sha256").update(bytes).digest("hex") };
+    },
+    "cloudnet.files.write": async (a) => {
+      const { service, path, content, seen } = checked(parseFileWrite, a);
+      assertKept(service);
+      const bytes = Buffer.from(content);
+      await files.write(
+        service,
+        path,
+        (async function* () {
+          yield bytes;
+        })(),
+        seen,
+      );
+      return { version: createHash("sha256").update(bytes).digest("hex") };
+    },
+    "cloudnet.files.mkdir": async (a) => {
+      const { service, path } = checked(parseFileAt, a);
+      assertKept(service);
+      await files.mkdir(service, path);
+    },
+    "cloudnet.files.rename": async (a) => {
+      const { service, from, to } = checked(parseFileRename, a);
+      assertKept(service);
+      await files.rename(service, from, to);
+    },
+    "cloudnet.files.remove": async (a) => {
+      const { service, path } = checked(parseFileAt, a);
+      assertKept(service);
+      await files.remove(service, path);
+    },
+    "cloudnet.files.upload": async (a) => {
+      const { service, path, transfer, size } = checked(parseFileUpload, a);
+      assertKept(service);
+      const maxBytes = uploadMaxBytes();
+      if (size !== undefined) {
+        if (size > maxBytes) throw new HostError("TOO_LARGE", "The file is larger than an upload may be");
+        await assertRoom(d.cloudnetDir, size, "for this file");
+      }
+      const { stream, done, abort } = transfers.receive(transfer, { maxBytes, ...(size !== undefined ? { size } : {}) });
+      try {
+        await files.write(service, path, iterate(stream));
+        await done;
+      } finally {
+        abort();
+      }
+    },
+    "cloudnet.files.download": async (a) => {
+      const { service, path, transfer } = checked(parseFileDownload, a);
+      if (path.length) {
+        try {
+          const { size, bytes } = await files.read(service, path);
+          await transfers.send(transfer, webStream(bytes), { maxBytes: TRANSFER_MAX_BYTES, size });
+          return;
+        } catch (err) {
+          // A folder is no plain file either: whether it is one is the next question's to say.
+          if (!(err instanceof HostError && err.code === "LINK_REFUSED")) throw err;
+        }
+      }
+      const { bytes } = await files.pack(service, path, false);
+      await transfers.send(transfer, webStream(gzipped(bytes)), { maxBytes: TRANSFER_MAX_BYTES });
+    },
+  };
+}

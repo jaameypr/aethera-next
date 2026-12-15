@@ -39,6 +39,8 @@ export interface FileSourceAbilities {
   removeFolder: boolean;
   /** A folder as one zip: `download`. */
   downloadFolder: boolean;
+  /** The words for that, where it is no zip. */
+  downloadFolderAs?: string;
   upload: boolean;
   /**
    * `list` gives one folder's own entries, and a folder is read when it is

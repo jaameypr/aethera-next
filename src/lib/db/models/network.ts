@@ -1,5 +1,6 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
 import { NETWORK_KEY, NETWORK_KEY_MAX, NETWORK_KEY_MIN, networkKeyProblem } from "@/lib/networks/keys";
+import { BACKUP_DAYS_MAX, BACKUP_KEEP_MAX, type BackupRule } from "@/lib/networks/network-backup-types";
 import { NETWORK_ROLES, type NetworkMemberRole } from "@/lib/networks/permissions";
 
 /**
@@ -44,6 +45,8 @@ export interface INetwork extends Document {
   clusterId: string | null;
   /** The CloudNet version pinned when the network was made; null on a record from before #57. */
   cloudnetVersion: string | null;
+  /** What is kept of each static service's backups. Missing on a record from before #61: no limit. */
+  backupRule?: BackupRule;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -75,6 +78,16 @@ const NetworkSchema = new Schema<INetwork>(
     // before #57 reads as missing, not as a new id made up on each read.
     clusterId: { type: String, default: null, select: false, immutable: true },
     cloudnetVersion: { type: String, default: null },
+    backupRule: {
+      type: new Schema<BackupRule>(
+        {
+          keep: { type: Number, default: null, min: 1, max: BACKUP_KEEP_MAX },
+          days: { type: Number, default: null, min: 1, max: BACKUP_DAYS_MAX },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
   },
   { timestamps: true },
 );

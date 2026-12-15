@@ -1,4 +1,5 @@
 import { HostError } from "../errors";
+import { followLines, type Following } from "./live-log";
 import {
   leftOutOf,
   RELAY_BODY_MAX,
@@ -143,11 +144,11 @@ export class RestRelay {
     credentials: () => Promise<RestCredentials>;
     fetch?: typeof fetch;
     now?: () => number;
-    /** For tests: the most a request may take. */
+    /** The most a request may take: longer for the runner's own calls, one of which waits for a server to stop. */
     timeoutMs?: number;
-    /** For tests: the most a call may take, all its requests together. */
+    /** The most a call may take, all its requests together. */
     callMaxMs?: number;
-    /** For tests: other pairs than RELAY_ALLOWED. */
+    /** Other pairs than RELAY_ALLOWED: the runner's own calls (backups/control.ts), never the panel's. */
     allowed?: RelayPairs;
   }) {
     const url = new URL(o.baseUrl);
@@ -184,6 +185,18 @@ export class RestRelay {
       }
       throw unreachable(err);
     }
+  }
+
+  /**
+   * Every line CloudNet writes to the WebSocket at `path` from now on: a
+   * service's console. null where it opens none; what was opened may end at
+   * any time (`Following.ended`).
+   */
+  async follow(path: string, onLine: (line: string) => void): Promise<Following | null> {
+    const problem = relayCallProblem("GET", path, this.allowed);
+    if (problem) throw new HostError("PATH_REFUSED", problem);
+    const token = await this.untilDeadline(this.bearer(), AbortSignal.timeout(this.timeoutMs));
+    return followLines(`${this.origin}${path}`, `Bearer ${token}`, onLine);
   }
 
   /**
