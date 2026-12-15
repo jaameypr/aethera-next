@@ -3,10 +3,12 @@ import "server-only";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NetworkModel, type INetwork } from "@/lib/db/models/network";
+import { UserModel } from "@/lib/db/models/user";
 import { HttpError } from "@/lib/api/errors";
 import { objectIdOf } from "./ids";
 import { isNetworkKey } from "./network.service";
 import {
+  NETWORK_PERMISSIONS,
   isNetworkMemberRole,
   networkPermissionsOf,
   type NetworkPermission,
@@ -108,4 +110,42 @@ export async function hasAnyNetwork(userId: string): Promise<boolean> {
   if (!uid) return false;
   await connectDB();
   return !!(await NetworkModel.exists(openTo(uid)));
+}
+
+/** A network as its page shows it: the record, the user's role and permissions, and its owner. */
+export interface NetworkView {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  cloudnetVersion: string | null;
+  createdAt: string;
+  role: NetworkRole;
+  permissions: NetworkPermission[];
+  owner: { userId: string; username: string };
+}
+
+/**
+ * The network for a user with access to it, read again now. Built field by
+ * field: the cluster id is never selected and never in it.
+ */
+export async function networkView(access: NetworkAccess): Promise<NetworkView> {
+  await connectDB();
+  const doc = await NetworkModel.findById(access.id)
+    .select("_id key name description cloudnetVersion createdAt owner")
+    .lean<Pick<INetwork, "_id" | "key" | "name" | "description" | "cloudnetVersion" | "createdAt" | "owner">>();
+  if (!doc) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
+  const ownerId = doc.owner.toString();
+  const owner = await UserModel.findById(ownerId).select("username").lean<{ username: string }>();
+  return {
+    id: doc._id.toString(),
+    key: doc.key,
+    name: doc.name,
+    description: doc.description ?? "",
+    cloudnetVersion: doc.cloudnetVersion ?? null,
+    createdAt: new Date(doc.createdAt).toISOString(),
+    role: access.role,
+    permissions: NETWORK_PERMISSIONS.filter((p) => access.permissions.has(p)),
+    owner: { userId: ownerId, username: owner?.username ?? ownerId },
+  };
 }
