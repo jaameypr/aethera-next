@@ -3,6 +3,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { HttpError } from "@/lib/api/errors";
 import { CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
+import { nodeMaker } from "./maker";
 
 // A network is the record a CloudNet node belongs to (#56, #57): a name, a
 // key like a project's, and who made it. Until clusters, a network has one
@@ -27,6 +28,8 @@ beforeAll(async () => {
   ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
   await NetworkModel.syncIndexes();
   await NodeModel.syncIndexes();
+  // Only an open account makes a network.
+  await nodeMaker(owner.toString());
 });
 
 afterAll(async () => {

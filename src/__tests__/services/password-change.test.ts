@@ -134,6 +134,7 @@ describe("changing one's password", () => {
 
   it("by an admin for their own account sends no mail: the answer shows it, and nothing holds the answer up", async () => {
     const mail = vi.spyOn(await import("@/lib/services/smtp-module.service"), "sendPasswordResetMail").mockResolvedValue({ sent: true } as never);
+    mail.mockClear();
     const own = await service.resetPassword(id, undefined, id.toUpperCase());
     expect(own.emailSent).toBe(false);
     expect(await opens(own.tempPassword)).toBe(true);
