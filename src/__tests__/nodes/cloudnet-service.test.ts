@@ -452,19 +452,44 @@ describe("a port change whose outcome is not known (S-M3)", () => {
     });
   });
 
-  it("passes on the runner's word that a change was not sent, and still logs it as unknown", async () => {
-    // The runner's helper line was full: HELPER_UNREACHABLE, as for a helper that did not answer.
+  const NOT_SENT =
+    "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute";
+
+  it.each([
+    ["a runner that names it", "HELPER_BUSY"],
+    ["an older runner, which said it with HELPER_UNREACHABLE and these words", "HELPER_UNREACHABLE"],
+  ])("puts a change the runner did not send (%s) with the refusals: nothing changed, logged as refused, no read of the ports", async (_who, code) => {
     const id = await cloudnetNode();
-    const notSent =
-      "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute";
-    sent.fn = async (_node, type) => {
-      if (type === "cloudnet.ports") return LIST;
-      throw new OrderError("failed", "HELPER_UNREACHABLE", notSent);
+    sent.fn = async () => {
+      throw new OrderError("failed", code, NOT_SENT);
     };
     const err = await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin));
-    expect(err).toMatchObject({ name: "OutcomeUnknown", code: "HELPER_UNREACHABLE", ports: LIST });
-    expect(String(err.message)).toContain(`on node lobby: ${notSent}`);
-    expect((await audits()).map((a) => (a.details as { result?: string }).result)).toEqual(["requested", "unknown"]);
+    expect(err).toMatchObject({ name: "HostError", code: "HELPER_BUSY", message: NOT_SENT });
+    expect((await audits()).map((a) => (a.details as { result?: string }).result)).toEqual(["requested", "refused"]);
+    expect(types()).toEqual(["cloudnet.openPort"]);
+  });
+
+  it("keeps HELPER_UNREACHABLE with any other words as an unknown outcome", async () => {
+    const id = await cloudnetNode();
+    sent.fn = async (_node, type) => {
+      if (type === "cloudnet.ports") return LIST;
+      throw new OrderError("failed", "HELPER_UNREACHABLE", "The CloudNet helper did not answer within 35 s");
+    };
+    expect(await caught(service.openNodePort(id, { port: 25570, proto: "tcp" }, admin))).toMatchObject({
+      name: "OutcomeUnknown",
+      code: "HELPER_UNREACHABLE",
+    });
+  });
+
+  it("answers a restart the runner did not send as a refusal (409 HELPER_BUSY), not as an unknown outcome", async () => {
+    const id = await cloudnetNode();
+    sent.fn = async () => {
+      throw new OrderError("failed", "HELPER_BUSY", NOT_SENT);
+    };
+    const { POST } = await import("@/app/api/nodes/[id]/cloudnet/restart/route");
+    const res = await POST(req(`/api/nodes/${id}/cloudnet/restart`, "POST", await headersFor(MANAGER), {}), ctx({ id }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "HELPER_BUSY" });
   });
 });
 

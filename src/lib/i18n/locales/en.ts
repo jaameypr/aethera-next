@@ -551,6 +551,7 @@ export const en = {
         closeFirst: "Close them first",
         closed: "The ports opened from the panel are closed.",
         closeFailed: "Port {port} was not closed: {reason}",
+        closeUnknown: "It is not known whether port {port} was closed: the node did not answer in time.",
         loadFailed: "The node's ports could not be read.",
       },
       role: {
@@ -565,6 +566,7 @@ export const en = {
         restartTitle: "Restart CloudNet on {name}?",
         restartConfirm: "CloudNet stops all its services and starts again. Players on them are disconnected.",
         restarting: "CloudNet on {name} restarts",
+        restartBusy: "Changes for this node are still under way. Try again in a moment.",
         restartUnknown:
           "It is not known whether CloudNet restarts: the node did not answer in time. Look at the node, or try again.",
       },
@@ -599,7 +601,8 @@ export const en = {
           WRONG_ROLE: "This is not a CloudNet node.",
           OPEN_OUTSIDE_PANEL:
             "This port is already open outside the panel: someone opened it in ufw by hand. The panel leaves it as it is; close it in ufw if you want to manage it here.",
-          BUSY: "Port changes for this node are still under way. Try again in a moment.",
+          HELPER_BUSY: "The node's firewall helper is still at work on an earlier request, so nothing was changed. Try again in a minute.",
+          BUSY: "Changes for this node are still under way. Try again in a moment.",
         },
         retry: "Try again",
       },

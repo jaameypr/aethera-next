@@ -325,7 +325,7 @@ describe("the order cloudnet.update", () => {
     await h["cloudnet.update"](PIN);
     const next = h["cloudnet.ports"]({}).catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS);
-    expect(await next).toMatchObject({ code: "HELPER_UNREACHABLE", message: expect.stringMatching(/not sent/) });
+    expect(await next).toMatchObject({ code: "HELPER_BUSY", message: expect.stringMatching(/not sent/) });
     await expect(h["cloudnet.update"](PIN)).rejects.toMatchObject({ code: "UPDATE_REFUSED" });
     expect(asked).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(HELPER_UPDATE_RUNTIME_MAX_MS - HELPER_ASK_MAX_MS);
@@ -348,7 +348,7 @@ describe("the order cloudnet.update", () => {
     await vi.advanceTimersByTimeAsync(HELPER_RUNTIME_MAX_MS + 1000);
     const early = h["cloudnet.ports"]({}).catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS);
-    expect(await early).toMatchObject({ code: "HELPER_UNREACHABLE" });
+    expect(await early).toMatchObject({ code: "HELPER_BUSY" });
     expect(asked).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(HELPER_UPDATE_RUNTIME_MAX_MS - HELPER_RUNTIME_MAX_MS - HELPER_ASK_MAX_MS);
     expect(await h["cloudnet.ports"]({})).toEqual(LIST);

@@ -556,6 +556,7 @@ export const de = {
         closeFirst: "Zuerst schließen",
         closed: "Die über das Panel geöffneten Ports sind geschlossen.",
         closeFailed: "Port {port} wurde nicht geschlossen: {reason}",
+        closeUnknown: "Es ist nicht bekannt, ob Port {port} geschlossen wurde: Der Node hat nicht rechtzeitig geantwortet.",
         loadFailed: "Die Ports des Nodes konnten nicht gelesen werden.",
       },
       role: {
@@ -570,6 +571,7 @@ export const de = {
         restartTitle: "CloudNet auf {name} neu starten?",
         restartConfirm: "CloudNet stoppt alle seine Dienste und startet neu. Spieler darauf werden getrennt.",
         restarting: "CloudNet auf {name} startet neu",
+        restartBusy: "Änderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
         restartUnknown:
           "Es ist nicht bekannt, ob CloudNet neu startet: Der Node hat nicht rechtzeitig geantwortet. Sieh auf dem Node nach oder versuch es noch einmal.",
       },
@@ -604,7 +606,8 @@ export const de = {
           WRONG_ROLE: "Das ist kein CloudNet-Node.",
           OPEN_OUTSIDE_PANEL:
             "Dieser Port ist schon außerhalb des Panels offen: Jemand hat ihn von Hand in ufw geöffnet. Das Panel lässt ihn, wie er ist; schließ ihn in ufw, wenn du ihn hier verwalten willst.",
-          BUSY: "Portänderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
+          HELPER_BUSY: "Der Firewall-Helfer des Nodes arbeitet noch an einer früheren Anfrage, daher wurde nichts geändert. Versuch es in einer Minute noch einmal.",
+          BUSY: "Änderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
         },
         retry: "Noch einmal versuchen",
       },

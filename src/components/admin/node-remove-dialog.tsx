@@ -48,6 +48,8 @@ export function NodeRemoveDialog({
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState<Removed | null>(null);
   const [failed, setFailed] = useState(false);
+  // The ports are being closed: removing the node meanwhile would make the later closes fail unseen.
+  const [closingPorts, setClosingPorts] = useState(false);
 
   const nodeId = node?.id;
   useEffect(() => {
@@ -131,7 +133,9 @@ export function NodeRemoveDialog({
               </p>
             )}
             {failed && <p className="text-sm text-destructive">{t("admin.nodes.errors.load")}</p>}
-            {node?.role === "cloudnet" && <CloudnetResidue node={node} />}
+            {node?.role === "cloudnet" && node.state !== "pending" && (
+              <CloudnetResidue node={node} onClosingChange={setClosingPorts} />
+            )}
             {holds && (
               <div className="space-y-3 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
                 <p className="flex items-start gap-2 text-foreground">
@@ -177,7 +181,7 @@ export function NodeRemoveDialog({
               </Button>
               <Button
                 variant="destructive"
-                disabled={busy || !left || (holds && !leaveData)}
+                disabled={busy || closingPorts || !left || (holds && !leaveData)}
                 onClick={() => void remove()}
               >
                 {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Trash2 className="mr-1 h-4 w-4" />}

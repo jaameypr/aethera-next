@@ -49,9 +49,10 @@ const TUPLE = /^### tuple ### (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+)(?: comme
 /**
  * `### tuple ### <action> <proto> <dport> <dst> <sport> <src> <dapp> <sapp>
  * <direction>[ comment=<hex>]`: an app's rule (`ufw allow OpenSSH`), which
- * ufw keeps apart from `allow <port>/<proto>`.
+ * ufw keeps apart from `allow <port>/<proto>`. ufw writes this form only when
+ * an app is set, so `- -` for both is another form (a future one), not an app.
  */
-const APP_TUPLE = /^### tuple ### (?:\S+ ){6}(?!comment=)\S+ (?!comment=)\S+ (?:in|out)\S*(?: comment=[0-9a-f]*)?$/;
+const APP_TUPLE = /^### tuple ### (?:\S+ ){6}(?!- - )(?!comment=)\S+ (?!comment=)\S+ (?:in|out)\S*(?: comment=[0-9a-f]*)?$/;
 const ANYWHERE = new Set(["0.0.0.0/0", "::/0"]);
 /** The most one run of ufw or systemctl takes before it is killed. */
 export const PROGRAM_TIMEOUT_MS = 30_000;
