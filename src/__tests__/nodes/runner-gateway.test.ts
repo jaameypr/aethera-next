@@ -336,7 +336,7 @@ describe("a flood of junk on the session routes", () => {
     60_000,
   );
 
-  it("serves challenges to callers without a session from the list of active nodes, not from the database", async () => {
+  it("serves challenges to callers without a session from the lists of active and revoked nodes, not from the database", async () => {
     const { nodeId } = await enrolled();
     const queries: string[] = [];
     mongoose.set("debug", (collection: string, method: string) => {
@@ -352,8 +352,8 @@ describe("a flood of junk on the session routes", () => {
     } finally {
       mongoose.set("debug", false);
     }
-    // The list, once; nothing per request.
-    expect(queries.filter((q) => q.startsWith("nodes."))).toEqual(["nodes.find"]);
+    // The two lists, the active nodes' and the revoked ones', once each; nothing per request.
+    expect(queries.filter((q) => q.startsWith("nodes."))).toEqual(["nodes.find", "nodes.find"]);
     expect(queries.filter((q) => !q.startsWith("nodes."))).toEqual([]);
   });
 

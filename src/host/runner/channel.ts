@@ -243,6 +243,8 @@ export async function runChannel(options: {
    * here, so nothing of it starts on a runner that is not enrolled.
    */
   orders: (setup: ChannelSetup) => OrderHandler | Promise<OrderHandler>;
+  /** How this role's runner is taken off its machine, said in the log of a revoked one: what comes before enrolling it anew. */
+  takeOff: string;
   /** Called once the panel took a session: the new runner of an update says it is up (self-update.ts). */
   onSession?: () => Promise<void>;
   /** A connection is up: what goes to the panel besides answers may go now (a servers runner's events). */
@@ -711,7 +713,7 @@ export async function runChannel(options: {
         // is enrolled again is a new runner volume and a new start.
         log(
           "The panel revoked this node: its key no longer opens a session. This runner stops asking the panel now. " +
-            "To use this machine as a node again, enroll it anew: remove this runner (docker rm -f aethera-runner; docker volume rm aethera-runner), " +
+            `To use this machine as a node again, enroll it anew: ${options.takeOff}, ` +
             "add a node in the panel and run the install command it shows. A restart of this runner asks the panel once more.",
         );
         await new Promise<void>((resolve) => {

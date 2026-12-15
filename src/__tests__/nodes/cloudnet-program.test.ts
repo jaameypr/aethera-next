@@ -423,7 +423,10 @@ describe("a CloudNet runner through the real gateway", () => {
     start();
     await online(nodeId);
     await nodes.revokeNode(nodeId, admin);
-    await until(() => logs.some((l) => /refuses this node/i.test(l)));
+    await until(() => logs.some((l) => /The panel revoked this node/.test(l)));
+    // It says how a CloudNet node is taken off its machine: there is no container to remove.
+    expect(logs.join("\n")).toContain("--role cloudnet --uninstall");
+    expect(logs.join("\n")).not.toContain("docker");
     expect(presence.isOnline(nodeId)).toBe(false);
     await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/not active/);
     expect(await failure(cloudnet.listNodePorts(nodeId))).toMatchObject({ statusCode: 404 });
