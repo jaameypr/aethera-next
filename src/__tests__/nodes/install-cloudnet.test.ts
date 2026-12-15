@@ -117,13 +117,14 @@ RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%1410 CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=${java}
 Environment=CLOUDNET_CONFIG_IPALIASES=public;0.0.0.0 CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=60
 Environment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=255
+ExecStartPre=-/bin/rm -rf /opt/cloudnet/temp/services
 ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
 ExecStartPre=/bin/sh -c '[ ! -e /var/lib/aethera/cloudnet-helper/cluster/cluster.json ] || exec /usr/local/bin/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
 Restart=always
 RestartSec=10
 SuccessExitStatus=143
-TimeoutStopSec=900
+TimeoutStopSec=180
 LimitNOFILE=65535
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -405,6 +406,7 @@ const NAMED = [
   "/dev/null",
   "/usr/sbin/nologin",
   "/bin/sh",
+  "/bin/rm",
   "/usr/bin/mkfifo",
   "/run/aethera-cloudnet-helper.sock",
   "/run/aethera-cloudnet-files.sock",

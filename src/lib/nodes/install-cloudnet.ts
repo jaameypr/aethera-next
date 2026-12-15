@@ -789,6 +789,9 @@ AETHERA_LAUNCHER_CNL
   # OOMPolicy=continue: a service of CloudNet's the kernel ends as memory ran
   # out is one service less, which CloudNet sees; systemd's own choice would
   # be to stop all of them.
+  # temp/services: the folders of services that are not static. CloudNet takes
+  # them away when it stops, but not when its launcher ends it after 30 s, and
+  # looks at none of them again: hundreds of MB of each server, every time.
   cn_step=7
   cn_unit cloudnet.service <<AETHERA_UNIT
 [Unit]
@@ -808,6 +811,7 @@ RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%$CN_NODE_PORT CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=$JAVA25
 Environment=CLOUDNET_CONFIG_IPALIASES=${PUBLIC_ADDRESS_NAME};$CN_PUBLIC_ADDRESS CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}
 Environment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=${SERVICE_LOG_LINES - 1}
+ExecStartPre=-/bin/rm -rf $CN_DIR/temp/services
 ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
 ExecStartPre=/bin/sh -c '[ ! -e $CN_HELPER_STATE/cluster/cluster.json ] || exec $CN_BIN/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25
