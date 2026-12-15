@@ -1277,6 +1277,12 @@ describe("the network's state", () => {
     world.now.rests.length = 0;
     await look();
     expect([askedOf(a), askedOf(b).filter((path) => path === "cluster"), askedOf(c)]).toEqual([["cluster"], ["cluster"], ["cluster"]]);
+    // Nobody can say it for a while, the one cut off is asked again, and then the two can.
+    b.online = false;
+    await look();
+    expect(globalThis.aetheraNetworkStates!.get(f.id)!.known.answered).toBe(a.id);
+    b.online = true;
+    expect(alive(await look())).toEqual([["vm-a", false], ["vm-b", true], ["vm-c", true]]);
 
     // The line is back and the split stays: the Nodes tab says the same.
     world.now.mend(a, b);
