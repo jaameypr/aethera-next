@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import dgram from "node:dgram";
 
 // A program in a container cannot tell by listening whether a port of the
 // host is free: it sees only its own container's ports. So the host asks
@@ -78,13 +79,13 @@ function setup(image: () => Promise<string | null> = async () => IMAGE) {
   return { host, ...fake };
 }
 
-const published = (id: string, name: string, port: number) => ({
+const published = (id: string, name: string, port: number, type = "tcp") => ({
   id,
   name,
   image: "x",
   state: "running",
   status: "Up",
-  ports: [{ privatePort: port, publicPort: port, type: "tcp" }],
+  ports: [{ privatePort: port, publicPort: port, type }],
   created: 0,
 });
 
@@ -389,6 +390,67 @@ describe("a program that does not run in a container", () => {
     expect(await host.ports.check(25565)).toEqual({ status: "taken", by: "listener" });
     expect(pkg.checkPortAvailable).toHaveBeenCalledWith(25565);
     expect(docker.createContainer).not.toHaveBeenCalled();
+  });
+});
+
+describe("a port over UDP", () => {
+  const udp = { protocol: "udp" as const };
+
+  it("is taken by a container that publishes it over UDP, and not by one that does over TCP", async () => {
+    const { host } = setup();
+    pkg.listContainers.mockResolvedValue([published(OTHER_ID, "voice", 24454, "udp"), published(ID, "game", 25565)]);
+
+    expect(await host.ports.check(24454, udp)).toEqual({ status: "taken", by: "container", container: "voice" });
+    expect(await host.ports.check(25565, udp)).toEqual({ status: "free" });
+    // The same numbers over TCP, with the protocol said and without.
+    expect(await host.ports.check(24454)).toEqual({ status: "free" });
+    expect(await host.ports.check(25565, { protocol: "tcp" })).toMatchObject({ status: "taken", container: "game" });
+  });
+
+  it("is the server's own when only its own container publishes it", async () => {
+    const { host, docker } = setup();
+    pkg.listContainers.mockResolvedValue([published(ID, "voice", 24454, "udp")]);
+    expect(await host.ports.check(24454, { ...udp, ignoreContainerId: ID })).toEqual({ status: "free" });
+    expect(docker.createContainer).not.toHaveBeenCalled();
+  });
+
+  it("is published by the probe over UDP, and only over UDP", async () => {
+    const { host, created } = setup();
+    expect(await host.ports.check(24454, udp)).toEqual({ status: "free" });
+    expect(created[0].ExposedPorts).toEqual({ "24454/udp": {} });
+    expect(created[0].HostConfig.PortBindings).toEqual({ "24454/udp": [{ HostPort: "24454" }] });
+  });
+
+  it("is taken when a program of the host has it", async () => {
+    const { host, probe } = setup();
+    probe.start.mockRejectedValue(
+      dockerError("driver failed programming external connectivity: listen udp4 0.0.0.0:24454: bind: address already in use"),
+    );
+    expect(await host.ports.check(24454, udp)).toEqual({ status: "taken", by: "listener" });
+  });
+
+  it("is tried over UDP where no container can be used: what listens over TCP does not count", async () => {
+    const { host } = setup(async () => null);
+    pkg.checkPortAvailable.mockResolvedValue(false);
+    const other = dgram.createSocket("udp4");
+    const port = await new Promise<number>((resolve, reject) => {
+      other.once("error", reject);
+      other.bind(0, "0.0.0.0", () => resolve(other.address().port));
+    });
+    expect(await host.ports.check(port, udp)).toEqual({ status: "taken", by: "listener" });
+    await new Promise<void>((resolve) => other.close(() => resolve()));
+    expect(await host.ports.check(port, udp)).toEqual({ status: "free" });
+    expect(pkg.checkPortAvailable).not.toHaveBeenCalled();
+
+    // Docker cannot be asked at all: still what this program sees itself, over UDP.
+    pkg.listContainers.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    expect(await host.ports.check(port, udp)).toEqual({ status: "unknown", reason: "connect ECONNREFUSED" });
+    expect(pkg.checkPortAvailable).not.toHaveBeenCalled();
+  });
+
+  it("is of no other protocol", async () => {
+    const { host } = setup();
+    await expect(host.ports.check(24454, { protocol: "sctp" as never })).rejects.toThrow("Not a port's protocol");
   });
 });
 

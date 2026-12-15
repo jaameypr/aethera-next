@@ -271,13 +271,22 @@ export type PortCheck =
   /** The host could not be asked. Says nothing about the port. */
   | { status: "unknown"; reason: string };
 
+export interface PortCheckOptions {
+  ignoreContainerId?: string;
+  quick?: boolean;
+  protocol?: "tcp" | "udp";
+}
+
 export interface HostPorts {
   /**
-   * Is this port free on the host?
+   * Is this port free on the host? The same number over TCP and over UDP are
+   * two ports.
    * @param options.ignoreContainerId a container whose own use of the port
    *   does not count (the server's own, when its settings are saved again)
+   * @param options.protocol the port's protocol; TCP when not said. A node
+   *   whose runner is older than PORT_UDP_PROTOCOL says "unknown" over UDP.
    */
-  check(port: number, options?: { ignoreContainerId?: string; quick?: boolean }): Promise<PortCheck>;
+  check(port: number, options?: PortCheckOptions): Promise<PortCheck>;
 }
 
 // ---------------------------------------------------------------------------

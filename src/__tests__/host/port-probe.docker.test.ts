@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import dgram from "node:dgram";
 import net from "node:net";
 import { createClient, imageExists } from "@pruefertit/docker-orchestrator";
 import { createLocalHost } from "@/host/local";
@@ -67,16 +68,16 @@ describe.skipIf(!ENABLED)("the port check against a real Docker", () => {
   }
 
   /** A container that publishes the port and stays. */
-  async function holder(port: number): Promise<{ id: string; name: string }> {
-    const name = `nodes-test-holder-${port}`;
+  async function holder(port: number, protocol = "tcp"): Promise<{ id: string; name: string }> {
+    const name = `nodes-test-holder-${port}-${protocol}`;
     const container = await docker.createContainer({
       name,
       Image: IMAGE,
       Entrypoint: ["node", "-e", "setTimeout(() => {}, 120000)"],
       Cmd: [],
-      ExposedPorts: { [`${port}/tcp`]: {} },
+      ExposedPorts: { [`${port}/${protocol}`]: {} },
       HostConfig: {
-        PortBindings: { [`${port}/tcp`]: [{ HostPort: String(port) }] },
+        PortBindings: { [`${port}/${protocol}`]: [{ HostPort: String(port) }] },
         AutoRemove: true,
       },
     });
@@ -151,6 +152,36 @@ describe.skipIf(!ENABLED)("the port check against a real Docker", () => {
     expect(await host.ports.check(port, { ignoreContainerId: other.id })).toEqual({
       status: "free",
     });
+  }, 60_000);
+
+  it("asks for the port over UDP apart from the one of the same number over TCP", async () => {
+    const port = await freePort();
+    const other = await holder(port, "udp");
+
+    expect(await host.ports.check(port, { protocol: "udp" })).toEqual({
+      status: "taken",
+      by: "container",
+      container: other.name,
+    });
+    // The probe by itself agrees, and over TCP the number is free.
+    const probe = { image: IMAGE, namePrefix: PROBE_PREFIX };
+    expect(await publishProbe(docker, port, { ...probe, protocol: "udp" })).toEqual({ status: "taken" });
+    expect(await host.ports.check(port)).toEqual({ status: "free" });
+    expect(await namesStartingWith(PROBE_PREFIX)).toEqual([]);
+  }, 60_000);
+
+  it.skipIf(!SHARES_HOST_NETWORK)("says a port over UDP is taken that a program of the host has", async () => {
+    const socket = dgram.createSocket("udp4");
+    const port = await new Promise<number>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.bind(0, "0.0.0.0", () => resolve(socket.address().port));
+    });
+    try {
+      expect(await host.ports.check(port, { protocol: "udp" })).toEqual({ status: "taken", by: "listener" });
+    } finally {
+      await new Promise<void>((resolve) => socket.close(() => resolve()));
+    }
+    expect(await host.ports.check(port, { protocol: "udp" })).toEqual({ status: "free" });
   }, 60_000);
 
   it("finds the image of the container it runs in, and can probe with it", async (context) => {

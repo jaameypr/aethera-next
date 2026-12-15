@@ -82,7 +82,8 @@ export { ProtocolError };
  * (servers or CloudNet), names it at enrollment, and the CloudNet orders;
  * serverDir.ensure names the folder it moved aside, and a report may say
  * that a server stopped from inside it was kept stopped (clean-stopped); an
- * order may ask for what a refusal names besides its code (Order.detail).
+ * order may ask for what a refusal names besides its code (Order.detail);
+ * ports.check takes the port's protocol (TCP or UDP).
  */
 export const PROTOCOL = 5;
 /**
@@ -99,6 +100,8 @@ export const ROUTING_PROTOCOL = 3;
 export const FIREWALL_PROTOCOL = 4;
 /** The first protocol whose runners write an add-on as it arrives; one before collects it whole in memory. */
 export const ADDON_STREAM_PROTOCOL = 5;
+/** The first protocol whose runners take a port's protocol (UDP) in ports.check. */
+export const PORT_UDP_PROTOCOL = 5;
 /** The protocol of a runner that names none: every runner before PROTOCOL 2. */
 export const PROTOCOL_UNNAMED = 1;
 

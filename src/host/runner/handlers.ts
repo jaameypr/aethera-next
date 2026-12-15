@@ -13,6 +13,7 @@ import type {
   Host,
   LogEntry,
   LogLine,
+  PortCheckOptions,
   StreamHandle,
 } from "../types";
 import { takeAnnouncement } from "./announce";
@@ -377,10 +378,11 @@ export function createHandlers(ctx: {
     },
 
     "ports.check": async (a) => {
-      const o = args(a, ["port"], ["ignoreContainerId", "quick"]);
-      const options: { ignoreContainerId?: string; quick?: boolean } = {};
+      const o = args(a, ["port"], ["ignoreContainerId", "quick", "protocol"]);
+      const options: PortCheckOptions = {};
       if (o.ignoreContainerId !== undefined) options.ignoreContainerId = o.ignoreContainerId as string;
       if (o.quick !== undefined) options.quick = o.quick as boolean;
+      if (o.protocol !== undefined) options.protocol = o.protocol as PortCheckOptions["protocol"];
       return host.ports.check(o.port as number, options);
     },
 

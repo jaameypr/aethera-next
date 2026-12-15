@@ -1,11 +1,12 @@
 import "server-only";
 
 import { posix } from "node:path";
-import { HostError, type HostErrorCode, type HostErrorDetail } from "@/host/errors";
+import { HostError, isHostError, type HostErrorCode, type HostErrorDetail } from "@/host/errors";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import {
   FIREWALL_PROTOCOL,
   orderTimeoutMs,
+  PORT_UDP_PROTOCOL,
   ROUTING_PROTOCOL,
   TRANSFER_MAX_BYTES,
   type OrderType,
@@ -373,11 +374,22 @@ export function createRemoteHost(nodeId: string): Host {
     },
 
     ports: {
-      check: (port, options) => {
+      check: async (port, options) => {
         const args: Record<string, unknown> = { port };
         if (options?.ignoreContainerId !== undefined) args.ignoreContainerId = options.ignoreContainerId;
         if (options?.quick !== undefined) args.quick = options.quick;
-        return call<PortCheck>("ports.check", args);
+        if ((options?.protocol ?? "tcp") === "tcp") return call<PortCheck>("ports.check", args);
+
+        // A runner that asks over TCP only refuses the field: what it would
+        // say of the port over TCP says nothing about the one over UDP.
+        const unknown: PortCheck = { status: "unknown", reason: "The runner on this node checks ports over TCP only" };
+        if ((runnerFactsOf(nodeId)?.protocol ?? PORT_UDP_PROTOCOL) < PORT_UDP_PROTOCOL) return unknown;
+        try {
+          return await call<PortCheck>("ports.check", { ...args, protocol: options!.protocol });
+        } catch (err) {
+          if (isHostError(err) && err.code === "REFUSED" && err.message === 'This order does not take "protocol"') return unknown;
+          throw err;
+        }
       },
     },
 

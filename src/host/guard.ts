@@ -644,6 +644,9 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
           const o = plainObject(options, "The options");
           if (o.ignoreContainerId !== undefined) containerId(o.ignoreContainerId);
           optionalBoolean(o.quick, "Quick");
+          if (o.protocol !== undefined && o.protocol !== "tcp" && o.protocol !== "udp") {
+            refuse("A port's protocol is tcp or udp");
+          }
         }
         return host.ports.check(port, options);
       },
