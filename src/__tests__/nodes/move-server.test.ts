@@ -1057,6 +1057,39 @@ describe("after a move", () => {
     expect(await moveOf(id)).toBeNull();
   }, 60_000);
 
+  it("never takes a port of the CloudNet node on the panel's machine, moved alone or with the whole host", async () => {
+    const a = await nodeRunning("node-a");
+    // A servers runner beside the panel and its CloudNet node.
+    const b = await nodeRunning("node-b");
+    await NodeModel.create({
+      name: "lobby",
+      role: "cloudnet",
+      network: new mongoose.Types.ObjectId(),
+      state: "active",
+      createdBy: OWNER,
+      local: {
+        // As the panel would mark it here; where no Docker says its id, every mark counts.
+        engine: (await hosts.panelEngineId()) ?? "unknown",
+        hosts: ["local", b.nodeId],
+        proxyPort: 44950,
+        servicePorts: [44955, 45954],
+        memoryMaxMb: 4096,
+        at: new Date(),
+      },
+    });
+    const { id } = await serverOn(a, { running: true });
+    for (const port of [44960, 44950]) {
+      await expect(moves.requestMove(id, b.nodeId, OWNER, { port })).rejects.toMatchObject({ code: "PORT_IN_USE" });
+    }
+    expect(await moveOf(id)).toBeNull();
+
+    await ServerModel.updateOne({ _id: id }, { $set: { port: 44960, portKeys: [`${a.nodeId}:44960/tcp`] } });
+    await empty.startHostEmptying(a.nodeId, b.nodeId, OWNER);
+    const run = await until(() => HostEmptyRunModel.findOne({ from: a.nodeId, state: { $nin: ["running", "stopping"] } }).lean());
+    expect(run.items).toEqual([expect.objectContaining({ state: "skipped", reasonCode: "PORT_IN_USE" })]);
+    expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
+  }, 60_000);
+
   it("gets another port on the target when its own is taken there, and its own back when it goes back", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
