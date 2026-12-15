@@ -486,6 +486,13 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
       }, MINUTE);
       console.log(`--- asked before: ${[A, B, C].find((m) => ids[m.name] === asked)?.name}`);
       expect(await lines()).toEqual({ ab: "apart", ac: "apart", bc: "connected" });
+      // Soon the two wait for the one that is cut off, and say nothing new to each other either: they still have each other.
+      const standing = async () => (await Promise.all([B, C].map((m) => seen.clusterLiveAt(ids[m.name])))).every((all) => all.every((one) => one.self || !one.ready));
+      await until("the two stand still", standing, 2 * MINUTE);
+      expect((await shown()).nodes.map((n) => [n.link, n.canConnect])).toEqual([["apart", true], ["connected", false], ["connected", false]]);
+      expect((await shown()).split).toEqual({ keep: [B, C].map((m) => m.name.slice(-4)), restart: [A.name.slice(-4)] });
+      states.forgetNetworkStates();
+      await until("the state says so too", async () => JSON.stringify(await lines()) === JSON.stringify({ ab: "apart", ac: "apart", bc: "connected" }), MINUTE);
     } finally {
       cut("-D");
     }

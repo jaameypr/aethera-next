@@ -1104,7 +1104,7 @@ describe("a cluster that came apart", () => {
     const [a, b] = await cluster("vm-a", "vm-b");
     [a.clock, b.clock] = [7_200_000, -86_400_000];
     expect(await places()).toEqual([["connected", false], ["connected", false]]);
-    world.now.cut(a, b);
+    world.now.cut(a, [b]);
     const said = await cloudnet.clusterSeenBy(a.id);
     expect(said.map((one) => one.ready)).toEqual([true, true]);
     const shown = await tab();
@@ -1117,7 +1117,7 @@ describe("a cluster that came apart", () => {
 
   it("stays so when the line is back, and connecting the one that started later makes it whole", async () => {
     const [a, b] = await cluster("vm-a", "vm-b");
-    world.now.cut(a, b);
+    world.now.cut(a, [b]);
     world.now.mend(a, b);
     const shown = await tab();
     expect(shown).toMatchObject({ split: { keep: ["vm-a"], restart: ["vm-b"] } });
@@ -1179,13 +1179,26 @@ describe("a cluster that came apart", () => {
     expect(a.run!.connected.size).toBe(0);
   });
 
+  it("is still one for those that have each other, though each of them waits for the one that is cut off", async () => {
+    const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
+    [a.clock, b.clock, c.clock] = [7_200_000, -86_400_000, 5_000];
+    world.now.cut(a, [b, c]);
+    // None hears anything new of any other.
+    for (const one of [a, b, c]) expect((await cloudnet.clusterLiveAt(one.id)).filter((n) => n.ready && !n.self)).toEqual([]);
+    expect(await places()).toEqual([["apart", true], ["connected", false], ["connected", false]]);
+    expect((await tab()).split).toEqual({ keep: ["vm-b", "vm-c"], restart: ["vm-a"] });
+    // Also when the machine itself is gone, and nobody can ask it.
+    a.online = false;
+    expect((await tab()).nodes.map((n) => n.link)).toEqual([expect.not.stringMatching(/^connected$/), "connected", "connected"]);
+  });
+
   it("is not called whole while a node only says it is", async () => {
     const [a, b] = await cluster("vm-a", "vm-b");
     const { start } = world.now;
     // The line goes the moment b is back.
     world.now.start = (one) => {
       start.call(world.now, one);
-      if (one === b) world.now.cut(a, b);
+      if (one === b) world.now.cut(a, [b]);
     };
     expect(await join(b)).toMatchObject({ state: "failed", step: "whole", error: "CLUSTER_NOT_WHOLE" });
   });
@@ -1254,18 +1267,16 @@ describe("the network's state", () => {
     b.services = [{ task: "Lobby" }];
     expect(alive(await read())).toEqual([["vm-a", true], ["vm-b", true], ["vm-c", true]]);
     expect(globalThis.aetheraNetworkStates!.get(f.id)!.known.answered).toBe(a.id);
-    world.now.cut(a, b);
-    world.now.cut(a, c);
+    world.now.cut(a, [b, c]);
     await look();
     const state = await look();
     expect(alive(state)).toEqual([["vm-a", false], ["vm-b", true], ["vm-c", true]]);
     expect(lines(state)).toEqual({ ab: "apart", ac: "apart", bc: "connected" });
     expect(state.services.map((s) => [s.nodeId, s.old === true])).toEqual([[b.id, false]]);
-    // From then on one of them is asked, and needs no word of the others.
+    // From then on one of them is asked, and each of the others only for how far it got, as they all wait for that one.
     world.now.rests.length = 0;
     await look();
-    expect(askedOf(a)).toEqual([]);
-    expect([askedOf(b).filter((path) => path === "cluster"), askedOf(c)].map((one) => one.length)).toEqual([1, 0]);
+    expect([askedOf(a), askedOf(b).filter((path) => path === "cluster"), askedOf(c)]).toEqual([["cluster"], ["cluster"], ["cluster"]]);
 
     // The line is back and the split stays: the Nodes tab says the same.
     world.now.mend(a, b);
@@ -1279,7 +1290,7 @@ describe("the network's state", () => {
   it("does not take a node for heard from that connected and then never said a word", async () => {
     const [a, b] = await cluster("vm-a", "vm-b");
     await read();
-    world.now.cut(a, b, b);
+    world.now.cut(a, [b], b);
     await look();
     const state = await look();
     expect(alive(state)).toEqual([["vm-a", true], ["vm-b", false]]);

@@ -12,7 +12,7 @@ import { stillLetIn } from "./cluster-shut-out";
 import { clusterNodesOf, ClusterProblem, firstNode, isMember, parseEndpoint, type ClusterNode } from "./cluster-nodes";
 import type { ClusterJobView, ClusterNodeView, ClusterView, NodeLink, OrphanView, ServiceReach } from "./cluster-types";
 import { rangeOf } from "./cluster-range";
-import { groupsOf } from "./cluster-whole";
+import { caughtUp, groupsOf } from "./cluster-whole";
 import { logNetworkAction } from "./network-log";
 
 /** A network's cluster for its Nodes tab (#63), and where its nodes reach each other. */
@@ -56,7 +56,7 @@ declare global {
  */
 async function look(members: ClusterNode[]): Promise<Seen> {
   const addresses = new Map(members.flatMap((n) => (n.cluster?.cloudnetId ? [[n.cluster.cloudnetId, n.cluster.address] as const] : [])));
-  const told = await Promise.all(
+  const asked = await Promise.all(
     members
       .filter((n) => n.state === "active")
       .map(async (n) => {
@@ -64,6 +64,7 @@ async function look(members: ClusterNode[]): Promise<Seen> {
         return { id: n.id, cloudnetId: n.cluster?.cloudnetId ?? null, seen };
       }),
   );
+  const told = caughtUp(asked);
   const said = told.flatMap((one) => (one.seen ? [one.id] : []));
   if (said.length === 0) return NOTHING_SEEN;
   const groups = groupsOf(told);

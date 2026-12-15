@@ -75,7 +75,7 @@ export class FakeCluster {
       case "/api/v3/cluster":
         return {
           nodes: [...this.names].map(([id, name]) =>
-            saidNode(name, { self: id === nodeId, drain: this.draining.has(name), away: this.dead.has(id), at: this.cut.get(id) }),
+            saidNode(name, { self: id === nodeId, drain: this.draining.has(name), away: this.dead.has(id), at: id === nodeId ? undefined : this.cut.get(id) }),
           ),
         };
       case "/api/v3/service": {
