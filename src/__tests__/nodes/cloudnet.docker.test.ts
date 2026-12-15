@@ -25,7 +25,8 @@ import {
 } from "./harness/harness";
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
 
-// The CloudNet install end to end, on a fresh Debian 12 and Ubuntu 24.04
+// The CloudNet install end to end, on a fresh Debian 12, Ubuntu 22.04 (the
+// oldest the install takes: OpenSSL 3.0.2, systemd 249) and Ubuntu 24.04
 // with systemd, against the test panel over https: the CloudNet runner of
 // this checkout as a release builds it, published as a test release (a
 // throwaway key signs its manifest), and the real CloudNet, Java and ufw.
@@ -38,12 +39,19 @@ import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harnes
 // until it ends.
 //
 //   NODES_TEST_CLOUDNET=1 npx vitest run src/__tests__/nodes/cloudnet.docker.test.ts
+//
+// With NODES_TEST_CLOUDNET_LOOP=<n> instead, it installs n times on one
+// Debian 12 (step 7's REST user, again and again), and says per install
+// how often a console line was typed again and what CloudNet answered.
 
 const ENABLED = process.env.NODES_TEST_CLOUDNET === "1";
+const LOOP = Number(process.env.NODES_TEST_CLOUDNET_LOOP ?? "0");
 const MACHINES = [
   { name: "nodes-test-cn-debian", image: "debian:12", ip: "172.31.250.26" },
+  { name: "nodes-test-cn-jammy", image: "ubuntu:22.04", ip: "172.31.250.28" },
   { name: "nodes-test-cn-ubuntu", image: "ubuntu:24.04", ip: "172.31.250.27" },
 ];
+const LOOP_MACHINE = { name: "nodes-test-cn-loop", image: "debian:12", ip: "172.31.250.29" };
 const RELEASE_PATH = "/test/cloudnet/";
 const MINUTE = 60_000;
 
@@ -113,7 +121,8 @@ async function until(what: string, check: () => Promise<boolean> | boolean, time
 
 const row = async (nodeId: string) => (await nodes.listNodes()).find((n) => n.id === nodeId);
 
-describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", () => {
+/** The test panel, its database and the CloudNet runner's test release; the harness up. */
+function withPanel() {
   beforeAll(async () => {
     harness = up();
     ok(exec(NODE1.name, "apk add --no-cache nmap openssh-client >/dev/null", { timeoutMs: 300_000 }), "apk add nmap openssh-client");
@@ -174,6 +183,54 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     await mongo?.stop();
     if (release) rmSync(release, { recursive: true, force: true });
   }, 2 * MINUTE);
+}
+
+/** A fresh VM with systemd and SSH, as a provider gives one. */
+function freshVm(m: { name: string; image: string; ip: string }) {
+  machine(m.name, m.image, m.ip, { systemd: true, packages: ["openssh-server", "iproute2", "procps"] });
+  // The image's policy-rc.d kept apt from starting SSH: started as a boot starts it (ssh.socket on noble).
+  ok(exec(m.name, "for unit in ssh.socket ssh.service; do if systemctl is-enabled --quiet $unit; then systemctl start $unit; fi; done"), "start SSH");
+}
+
+/** The REST user's password, as the runner keeps it; a shell line that sets $p to it. */
+const READ_PASSWORD = `p=$(sed -n 's/.*"password":"\\([^"]*\\)".*/\\1/p' /var/lib/aethera-runner/cloudnet-rest.json)`;
+/** A shell line: the auth with the runner's REST user, then GET /api/v3/node with its token; prints both codes. */
+const REST_CHECK = [
+  READ_PASSWORD,
+  `a=$(printf 'user = "aethera:%s"\\n' "$p" | curl -s -o /tmp/auth.json -w '%{http_code}' -K - -X POST -H 'Content-Type: application/json' --data '{"scopes":[]}' http://127.0.0.1:2812/api/v3/auth)`,
+  `t=$(sed -n 's/.*"accessToken":{[^}]*"token":"\\([^"]*\\)".*/\\1/p' /tmp/auth.json)`,
+  `n=$(printf 'header = "Authorization: Bearer %s"\\n' "$t" | curl -s -o /dev/null -w '%{http_code}' -K - http://127.0.0.1:2812/api/v3/node)`,
+  'echo "auth $a node $n"',
+].join("\n");
+
+/**
+ * A shell script that prints how many lines of CloudNet's journal (since
+ * `since`, date +%s, if given) hold the REST user's password, whole or in
+ * part: the create line with any of it (JLine shows a line it is still
+ * reading again when CloudNet logs meanwhile), or its first 12 characters.
+ */
+const echoed = (since = "") =>
+  [
+    READ_PASSWORD,
+    'test -n "$p"',
+    'h=$(printf %s "$p" | cut -c1-12)',
+    `journalctl -a -u cloudnet --no-pager${since ? ` --since @${since}` : ""} | grep -cE "user create aethera [0-9a-f]|$h" || true`,
+  ].join("\n");
+const NOT_STARTED = "CloudNet did not say within a minute that its start is done";
+
+/** CloudNet's journal lines since `since` (date +%s) about its REST user and its console, with their times. */
+const restLines = (name: string, since: string) =>
+  exec(name, `journalctl -a --no-pager -o short-precise -u cloudnet --since @${since} | grep -iE 'rest user|scope|unknown|command' || true`).out.trim();
+
+/** What the install said at step 7: from CloudNet's first start to the firewall. */
+const step7 = (out: string) => {
+  const from = out.indexOf("CloudNet starts for the first time");
+  const to = out.indexOf("Turning the firewall on");
+  return from < 0 ? "" : out.slice(from, to < 0 ? undefined : to).trim();
+};
+
+describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and Ubuntu 24.04", () => {
+  withPanel();
 
   describe.each(MACHINES)("$name", (m) => {
     let nodeId = "";
@@ -183,11 +240,22 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     const command = (token: string, more = "") => `${setup.cloudnetInstallCommand(harness.panelUrl, token, 25565)} --ca-cert ${CA_FILE}${more}`;
     const addCloudnetNode = (name: string) =>
       nodes.addNode(name, admin, { role: "cloudnet", network: { name: `Network ${m.name} ${++networkCount}`, key: `n${networkCount}${m.name.slice(-6)}` } });
-    /** Nothing of a CloudNet install is on the machine: no user, unit, folder or rule. */
+    /** Nothing of a CloudNet install is on the machine: no user, unit, folder or runner (the firewall comes at step 8). */
     function nothingInstalled() {
-      expect(exec(m.name, "getent passwd aethera-runner || getent passwd cloudnet").status).not.toBe(0);
-      expect(exec(m.name, "ls /etc/systemd/system/cloudnet.service /etc/systemd/system/aethera-runner.service /opt/cloudnet /etc/aethera-runner").status).not.toBe(0);
-      expect(exec(m.name, "ufw status 2>/dev/null || echo 'Status: inactive'").out).toContain("Status: inactive");
+      expect(exec(m.name, "getent passwd aethera-runner || getent passwd cloudnet || getent group aethera-runner || getent group cloudnet").status).not.toBe(0);
+      for (const at of [
+        "/etc/systemd/system/cloudnet.service",
+        "/etc/systemd/system/aethera-runner.service",
+        "/etc/systemd/system/aethera-cloudnet-helper.socket",
+        "/etc/systemd/system/aethera-cloudnet-helper@.service",
+        "/usr/local/bin/aethera-runner",
+        "/opt/cloudnet",
+        "/etc/aethera-runner",
+        "/var/lib/aethera-runner",
+        "/var/lib/aethera",
+      ]) {
+        expect(exec(m.name, `test -e ${at} || test -L ${at}`).status, at).not.toBe(0);
+      }
     }
 
     afterAll(() => removeMachine(m.name), 2 * MINUTE);
@@ -200,9 +268,7 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     });
 
     it("1: a fresh VM, with SSH", () => {
-      machine(m.name, m.image, m.ip, { systemd: true, packages: ["openssh-server", "iproute2", "procps"] });
-      // The image's policy-rc.d kept apt from starting SSH: started as a boot starts it (ssh.socket on noble).
-      ok(exec(m.name, "for unit in ssh.socket ssh.service; do if systemctl is-enabled --quiet $unit; then systemctl start $unit; fi; done"), "start SSH");
+      freshVm(m);
       expect(exec(m.name, "ss -Hltn | grep -q ':22 '").status).toBe(0);
     }, 15 * MINUTE);
 
@@ -224,6 +290,8 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
       await InstallTokenModel.updateOne({ tokenHash: sha256Hex(token) }, { expiresAt: new Date(Date.now() - 1000) });
       const run = await execAsync(m.name, `${command(token)} --accept-eula`, { timeoutMs: 10 * MINUTE });
       expect(run.status).not.toBe(0);
+      // The panel's answer to any refused enrollment (used, expired, role):
+      // the reason is in its audit, not told to the machine.
       expect(run.out).toContain("Enrollment refused");
       expect(run.out).toContain("The install stopped at step 4 of 9.");
       expect((await audited("NODE_ENROLL_REFUSED")).map((d) => d.reason)).toContain("expired");
@@ -234,14 +302,22 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
       const added = await addCloudnetNode(`cn-${m.name.slice(-6)}`);
       nodeId = added.nodeId;
       usedToken = added.token;
+      const since = ok(exec(m.name, "date +%s"), "date").trim();
       const run = await typed(m.name, command(added.token), "y\n", 20 * MINUTE);
+      // One question: one line that ends in it (and the answer the terminal echoes).
       expect(run.out.match(/\[y\/N\]/g)?.length ?? 0).toBe(1);
+      expect(run.out.split(/\r?\n/).filter((line) => /\[y\/N\] ?y?\r?$/.test(line))).toHaveLength(1);
       expect(run.out).toContain("Done: this node shows as online in the panel.");
       expect(run.status).toBe(0);
+      // Each console line the install typed again, said; and what CloudNet answered.
+      const retypes = run.out.split("typing it again").length - 1;
+      console.log(`--- ${m.name}: lines typed again: ${retypes}\n${restLines(m.name, since)}${retypes ? `\n--- step 7 as the install said it:\n${step7(run.out)}` : ""}`);
+      // The lines waited for CloudNet's start to be done, as its journal said it.
+      expect(run.out).not.toContain(NOT_STARTED);
       await until("online", async () => (await row(nodeId))?.online === true, 2 * MINUTE);
+      await until("CloudNet's version", async () => (await row(nodeId))?.cloudnetVersion === "4.0.0-RC17", 2 * MINUTE);
       const shown = await row(nodeId);
       expect(shown?.role).toBe("cloudnet");
-      await until("CloudNet's version", async () => (await row(nodeId))?.cloudnetVersion === "4.0.0-RC17", 2 * MINUTE);
       expect(shown?.runnerVersion).toBe(runnerVersion);
     }, 25 * MINUTE);
 
@@ -261,8 +337,10 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
       const tcp = await scan("-sT", m.ip, "-", "--min-rate 2000");
       const answering = [...tcp].filter(([, state]) => state !== "filtered");
       expect(Object.fromEntries(answering)).toEqual({ 22: "open", 25565: "closed" });
+      // UDP: ufw drops every port, so nmap hears nothing (open|filtered);
+      // "closed" would mean ufw let it in and nothing listens.
       const udp = await scan("-sU", m.ip, "1410,2812,25565,51820");
-      expect([...udp].filter(([, state]) => state === "open")).toEqual([]);
+      expect(Object.fromEntries(udp)).toEqual({ 1410: "open|filtered", 2812: "open|filtered", 25565: "open|filtered", 51820: "open|filtered" });
       const listening = ok(exec(m.name, "ss -Hltn"), "ss");
       for (const port of [1410, 2812]) {
         const at = listening.split("\n").filter((line) => new RegExp(`:${port}\\s`).test(line));
@@ -270,6 +348,17 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
         for (const line of at) expect(line, `${port}`).toMatch(/\s(127\.0\.0\.1|\[::ffff:127\.0\.0\.1\]):\d+\s/);
       }
       expect(reachableListeners(m.name).every((address) => address.endsWith(":22"))).toBe(true);
+      // IPv6: the harness has no IPv6 network to scan over; what is live
+      // over it is ufw's IPv6 chain, as over IPv4: SSH and the proxy alone,
+      // and nothing else comes in.
+      expect(exec(m.name, "test -d /proc/sys/net/ipv6").status).toBe(0);
+      expect(ok(exec(m.name, "grep '^IPV6=' /etc/default/ufw"), "IPV6").trim()).toBe("IPV6=yes");
+      const live6 = ok(exec(m.name, "ip6tables -S ufw6-user-input"), "ip6tables").split("\n").filter((line) => line.startsWith("-A "));
+      expect(live6.sort()).toEqual([
+        "-A ufw6-user-input -p tcp -m tcp --dport 22 -j ACCEPT",
+        "-A ufw6-user-input -p tcp -m tcp --dport 25565 -j ACCEPT",
+      ]);
+      expect(ok(exec(m.name, "ip6tables -S INPUT"), "ip6tables INPUT")).toContain("-P INPUT DROP");
     }, 20 * MINUTE);
 
     it("7: the runner has its own user, no Docker, and its hardening", () => {
@@ -284,12 +373,39 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
       expect(exec(m.name, "command -v docker").status).not.toBe(0);
     });
 
+    it("7b: CloudNet's user reads none of the runner's state and cannot reach the helper; the REST password is in no log", () => {
+      expect(exec(m.name, "runuser -u cloudnet -- cat /var/lib/aethera-runner/cloudnet-rest.json").status).not.toBe(0);
+      // Its socket is root:aethera-runner 0660: CloudNet's user may not write
+      // to it, and does not get to connect (curl: 7).
+      expect(exec(m.name, "test -S /run/aethera-cloudnet-helper.sock").status).toBe(0);
+      expect(exec(m.name, "runuser -u cloudnet -- test -w /run/aethera-cloudnet-helper.sock").status).not.toBe(0);
+      const connect = exec(m.name, "runuser -u cloudnet -- curl -sS --max-time 5 --unix-socket /run/aethera-cloudnet-helper.sock http://helper/; echo \"exit $?\"");
+      expect(connect.out).toMatch(/(^|\n)exit 7(\n|$)/);
+      // The password CloudNet's console was given, whole or in part: in
+      // neither its journal nor its log files.
+      expect(exec(m.name, "test -d /opt/cloudnet/local/logs").status).toBe(0);
+      expect(ok(exec(m.name, echoed()), "the password in the journal").trim()).toBe("0");
+      const files = ok(
+        exec(m.name, [READ_PASSWORD, 'test -n "$p"', 'h=$(printf %s "$p" | cut -c1-12)', 'grep -rlE "user create aethera [0-9a-f]|$h" /opt/cloudnet/local/logs | wc -l'].join("\n")),
+        "the password in the log files",
+      );
+      expect(files.trim()).toBe("0");
+    });
+
     it("8: the REST relay reaches the real CloudNet, and refuses a path it does not allow", async () => {
       const answer = await cloudnet.cloudnetRest(nodeId, { method: "GET", path: "/api/v3/node", query: {} });
       expect(answer.status).toBe(200);
       // CloudNet's answer comes back as it is: JSON, about the node.
       expect(answer.contentType).toMatch(/^application\/json/);
-      expect(typeof JSON.parse(answer.body)).toBe("object");
+      // GET /api/v3/node of CloudNet 4.0.0-RC17: its version and a snapshot of the node.
+      const node = JSON.parse(answer.body) as {
+        version?: { major?: unknown; versionType?: unknown };
+        nodeInfoSnapshot?: { node?: { uniqueId?: unknown } };
+        lastNodeInfoSnapshot?: { node?: { uniqueId?: unknown } };
+      } | null;
+      expect(node !== null && typeof node === "object" && !Array.isArray(node), answer.body.slice(0, 400)).toBe(true);
+      expect(node?.version, answer.body.slice(0, 400)).toMatchObject({ major: 4, versionType: "RC17" });
+      expect(node?.nodeInfoSnapshot?.node?.uniqueId ?? node?.lastNodeInfoSnapshot?.node?.uniqueId, answer.body.slice(0, 400)).toMatch(/^Node-/);
       expect(await refusal(cloudnet.cloudnetRest(nodeId, { method: "GET", path: "/api/v3/user", query: {} }))).toBe("PATH_REFUSED");
     }, 2 * MINUTE);
 
@@ -301,16 +417,29 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
       expect(await refusal(cloudnet.closeNodePort(nodeId, { port: 25565, proto: "tcp" }, admin))).toBe("FIXED_PORT");
       await cloudnet.closeNodePort(nodeId, { port: 25570, proto: "tcp" }, admin);
       expect((await scan("-sT", m.ip, "25570")).get(25570)).toBe("filtered");
-      // Each change: the entry that it was asked for, and its outcome.
-      const of25570 = (entries: Record<string, unknown>[]) => entries.filter((d) => d.nodeId === nodeId && d.port === 25570);
-      const opened = of25570(await audited("NODE_PORT_OPENED"));
-      const closed = of25570(await audited("NODE_PORT_CLOSED"));
-      expect(opened.map((d) => d.result ?? "done")).toEqual(["requested", "done"]);
-      expect(closed.map((d) => d.result ?? "done")).toEqual(["requested", "done"]);
+      // Each change: the entry that it was asked for, and its outcome (done:
+      // no result). The panel's own refusals (reserved ports) send nothing
+      // and write nothing; the node's (its fixed ports) are an order sent
+      // and refused there, so asked for and refused.
+      const ofNode = async (action: string) =>
+        (await audited(action)).filter((d) => d.nodeId === nodeId).map((d) => [d.port, "result" in d ? d.result : "done"]);
+      expect(await ofNode("NODE_PORT_OPENED")).toEqual([
+        [25570, "requested"],
+        [25570, "done"],
+      ]);
+      expect(await ofNode("NODE_PORT_CLOSED")).toEqual([
+        [25565, "requested"],
+        [25565, "refused"],
+        [25570, "requested"],
+        [25570, "done"],
+      ]);
     }, 10 * MINUTE);
 
     it("10: CloudNet restarts", async () => {
       const before = (await audited("CLOUDNET_RESTARTED")).filter((d) => d.nodeId === nodeId).length;
+      const invocation = () => ok(exec(m.name, "systemctl show cloudnet -p InvocationID --value"), "InvocationID").trim();
+      const was = invocation();
+      expect(was).toMatch(/^[0-9a-f]{32}$/);
       await cloudnet.restartCloudnet(nodeId, admin);
       await new Promise((r) => setTimeout(r, 3000));
       await until(
@@ -319,6 +448,10 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
         3 * MINUTE,
       );
       expect((await audited("CLOUDNET_RESTARTED")).filter((d) => d.nodeId === nodeId).length).toBeGreaterThan(before);
+      // A new run of the unit, not the old one still there.
+      const now = invocation();
+      expect(now).toMatch(/^[0-9a-f]{32}$/);
+      expect(now).not.toBe(was);
     }, 5 * MINUTE);
 
     it("11: a stopped panel does not stop CloudNet, and the runner comes back", async () => {
@@ -376,16 +509,28 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
         ]);
         expect(ok(exec(m.name, "ufw status"), "ufw status")).not.toContain("25571");
       }
-      // The helper's journal: each of the twenty requests done, none refused.
-      const journal = () => ok(exec(m.name, `journalctl -a --no-pager -o cat -u 'aethera-cloudnet-helper@*' --since @${since}`), "journal");
+      // The helper's journal: each of the twenty requests done, none refused,
+      // each in an instance of its own (Accept=yes: <n>-<pid>-<uid>), the
+      // two of a round in two (MaxConnections=2 lets both in).
+      const journal = () =>
+        ok(exec(m.name, `journalctl -a --no-pager -o json -u 'aethera-cloudnet-helper@*' --since @${since}`), "journal")
+          .split("\n")
+          .filter((line) => line.startsWith("{"))
+          .map((line) => JSON.parse(line) as { MESSAGE?: unknown; _SYSTEMD_UNIT?: string })
+          .filter((e) => typeof e.MESSAGE === "string" && e.MESSAGE.startsWith("[aethera-helper] "))
+          .map((e) => ({ line: (e.MESSAGE as string).trim(), unit: e._SYSTEMD_UNIT ?? "" }));
       // Its lines, as main.ts writes them: "[aethera-helper] openPort 25571/tcp: done".
-      const count = (text: string, line: string) => text.split("\n").filter((l) => l.trim() === `[aethera-helper] ${line}`).length;
+      const count = (entries: { line: string }[], line: string) => entries.filter((e) => e.line === `[aethera-helper] ${line}`).length;
       await until("the helper's journal", () => count(journal(), "closePort 25571/udp: done") === 5, 30_000);
-      const lines = journal();
+      const entries = journal();
       for (const line of ["openPort 25571/tcp: done", "openPort 25571/udp: done", "closePort 25571/tcp: done", "closePort 25571/udp: done"]) {
-        expect(count(lines, line), line).toBe(5);
+        expect(count(entries, line), line).toBe(5);
       }
-      expect(lines).not.toMatch(/25571\/(tcp|udp): (?!done)/);
+      // Every line of the helper is one of these: nothing refused, nothing else.
+      expect(entries.filter((e) => !/^\[aethera-helper\] (openPort|closePort) 25571\/(tcp|udp): done$/.test(e.line))).toEqual([]);
+      const units = entries.map((e) => e.unit);
+      expect(units.every((unit) => /^aethera-cloudnet-helper@\d+-\d+-\d+\.service$/.test(unit)), units.join(" ")).toBe(true);
+      expect(new Set(units).size).toBe(20);
     }, 15 * MINUTE);
 
     it("13: a revoked node cannot come back", async () => {
@@ -393,7 +538,69 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
       ok(exec(m.name, "systemctl restart aethera-runner"), "restart the runner");
       await new Promise((r) => setTimeout(r, 30_000));
       expect((await row(nodeId))?.online).toBe(false);
-      expect(ok(exec(m.name, "journalctl -a --no-pager -o cat -u aethera-runner --since '-1 min'"), "journal")).toMatch(/revoked|refused|not enrolled|401|403/i);
+      expect(ok(exec(m.name, "journalctl -a --no-pager -o cat -u aethera-runner --since '-1 min'"), "journal")).toContain("The panel refuses this node (revoked?)");
     }, 5 * MINUTE);
   });
+});
+
+// I1 of PR C's review: step 7's REST user, installed again and again on one
+// Debian 12. Between two installs the machine is put back as the undo
+// leaves it (Java stays; CloudNet's folder and its first start do not).
+describe.skipIf(LOOP < 1)(`the CloudNet install, ${LOOP} times on one Debian 12`, () => {
+  withPanel();
+  const m = LOOP_MACHINE;
+  afterAll(() => removeMachine(m.name), 2 * MINUTE);
+
+  /** What an undo leaves: no unit, runner, folder, user; ufw off with its package's files. */
+  const RESET = [
+    "systemctl disable --now aethera-runner.service cloudnet.service aethera-cloudnet-helper.socket >/dev/null 2>&1",
+    "systemctl stop 'aethera-cloudnet-helper@*.service' >/dev/null 2>&1",
+    "rm -f /etc/systemd/system/aethera-runner.service /etc/systemd/system/cloudnet.service /etc/systemd/system/aethera-cloudnet-helper.socket '/etc/systemd/system/aethera-cloudnet-helper@.service'",
+    "systemctl daemon-reload",
+    "ufw --force reset >/dev/null",
+    "rm -f /etc/ufw/*.rules.20*",
+    "rm -f /usr/local/bin/aethera-runner",
+    "rm -rf /etc/aethera-runner /var/lib/aethera-runner /var/lib/aethera /opt/cloudnet",
+    "userdel aethera-runner; userdel cloudnet",
+    "true",
+  ].join("\n");
+
+  it("1: a fresh VM, with SSH", () => {
+    freshVm(m);
+  }, 15 * MINUTE);
+
+  for (let round = 1; round <= LOOP; round++) {
+    it(`install ${round} of ${LOOP}`, async () => {
+      const since = ok(exec(m.name, "date +%s"), "date").trim();
+      const { token } = await nodes.addNode(`loop-${round}`, admin, { role: "cloudnet", network: { name: `Loop ${round}`, key: `loop${round}` } });
+      const started = Date.now();
+      const run = await execAsync(m.name, `${setup.cloudnetInstallCommand(harness.panelUrl, token, 25565)} --ca-cert ${CA_FILE} --accept-eula`, {
+        timeoutMs: 20 * MINUTE,
+      });
+      const seconds = Math.round((Date.now() - started) / 1000);
+      const retypes = run.out.split("typing it again").length - 1;
+      console.log(
+        `[loop] install ${round}: exit ${run.status}, ${seconds} s, lines typed again: ${retypes}\n${restLines(m.name, since)}${retypes ? `\n[loop] step 7 as the install said it:\n${step7(run.out)}` : ""}`,
+      );
+      if (run.status !== 0) console.log(`[loop] install ${round} output:\n${run.out}`);
+      // The password in none of this install's journal; its lines waited for CloudNet's start.
+      const echoes = run.status === 0 ? ok(exec(m.name, echoed(since)), "the password in the journal").trim() : "0";
+      console.log(`[loop] install ${round}: journal lines with the password: ${echoes}`);
+      if (run.status === 0 && round === 1) {
+        // A scope, and the user, typed a second time on a working node: what CloudNet says, and the REST API still lets the user in.
+        const before = ok(exec(m.name, "date +%s"), "date").trim();
+        ok(exec(m.name, "printf 'rest user aethera add scope global:admin\\n' | runuser -u cloudnet -- timeout 10 sh -c 'cat >> /run/cloudnet/console'"), "the scope again");
+        await new Promise((r) => setTimeout(r, 3000));
+        ok(exec(m.name, [READ_PASSWORD, "printf 'rest user create aethera %s\\n' \"$p\" | runuser -u cloudnet -- timeout 10 sh -c 'cat >> /run/cloudnet/console'"].join("\n")), "the user again");
+        await new Promise((r) => setTimeout(r, 3000));
+        const rest = ok(exec(m.name, REST_CHECK), "the REST API");
+        console.log(`[loop] typed again on a working node:\n${restLines(m.name, before)}\n${rest.trim()}`);
+        expect(rest.trim()).toBe("auth 200 node 200");
+      }
+      ok(exec(m.name, RESET), "reset");
+      expect(run.status, run.out).toBe(0);
+      expect(echoes).toBe("0");
+      expect(run.out).not.toContain(NOT_STARTED);
+    }, 25 * MINUTE);
+  }
 });
