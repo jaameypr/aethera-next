@@ -35,6 +35,11 @@ import {
  * first, until one answers; that one is asked for the rest. A part that
  * fails keeps what was known of it and is named in `problem`; when no node
  * answers, everything stays as it was known, and is `stale`.
+ *
+ * CloudNet's REST API works on one thread: while it stops a service, every
+ * other question waits for seconds, the users' own included. So it is asked
+ * one question after the other, and few of them: the services and players
+ * each time, what seldom changes now and then.
  */
 
 /** What a read leaves for the next. */
@@ -42,11 +47,16 @@ export interface Known {
   state: NetworkState;
   /** The node that answered last. */
   answered: string | null;
-  /** When the players are read again (milliseconds since 1970). */
+  /** When the tasks and the cluster are read again (milliseconds since 1970). */
+  seldomDue: number;
+  /** When the players are. */
   playersDue: number;
 }
 
-export const NOTHING_KNOWN: Known = Object.freeze({ state: EMPTY_NETWORK_STATE, answered: null, playersDue: 0 });
+export const NOTHING_KNOWN: Known = Object.freeze({ state: EMPTY_NETWORK_STATE, answered: null, seldomDue: 0, playersDue: 0 });
+
+/** Between two reads of the tasks, the cluster's nodes, and whether the Bridge module is there after all. */
+export const SELDOM_MS = 30_000;
 
 /** The most players module-rest gives at once. */
 const PLAYERS_PAGE = 25;
@@ -100,7 +110,7 @@ async function readPlayers(nodeId: string): Promise<ReadPlayers> {
 }
 
 /** When each of these nodes was last heard of, as its record says. */
-async function lastHeardOf(nodeIds: string[]): Promise<Map<string, number>> {
+export async function lastHeardOf(nodeIds: string[]): Promise<Map<string, number>> {
   if (nodeIds.length === 0) return new Map();
   await connectDB();
   const docs = await NodeModel.find({ _id: { $in: nodeIds } })
@@ -112,6 +122,11 @@ async function lastHeardOf(nodeIds: string[]): Promise<Map<string, number>> {
 /** Resolves to what came of each; a failure is null. */
 async function each<T>(nodes: NetworkNodeRow[], of: (nodeId: string) => Promise<T>): Promise<Map<string, T | null>> {
   return new Map(await Promise.all(nodes.map(async ({ id }) => [id, await of(id).catch(() => null)] as const)));
+}
+
+/** Whether the node is on the panel's own machine: force mode (#64) says it in the row. */
+export function isLocal(row: NetworkNodeRow): boolean {
+  return (row as { local?: unknown }).local === true;
 }
 
 function hostOf(metrics: HostMetrics): NetworkNodeState["host"] {
@@ -156,8 +171,9 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
   let tasks: NetworkTaskState[] | null = null;
   let cluster: SaidNode[] | null = null;
   let players: ReadPlayers | null = null;
+  const now = Date.now();
+  const seldom = now >= known.seldomDue;
   if (answered !== null) {
-    const node = answered;
     const part = async <T>(reading: Promise<T>): Promise<T | null> => {
       try {
         return await reading;
@@ -166,21 +182,24 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
         return null;
       }
     };
-    [tasks, cluster, players] = await Promise.all([
-      part(ask(node, "/api/v3/task", parseTasks)),
-      part(ask(node, "/api/v3/cluster", parseClusterNodes)),
-      Date.now() >= known.playersDue ? part(readPlayers(node)) : null,
-    ]);
+    if (seldom) {
+      tasks = await part(ask(answered, "/api/v3/task", parseTasks));
+      cluster = await part(ask(answered, "/api/v3/cluster", parseClusterNodes));
+    }
+    if (before.bridge === false ? seldom : now >= known.playersDue) players = await part(readPlayers(answered));
   }
 
-  // CloudNet's name of each node: the one that answered said which it is, the others are asked once.
+  // CloudNet's name of each node: the one that answered says which it is, another is asked (its answer is kept).
   const self = cluster?.find((node) => node.self)?.cloudnetNode ?? null;
-  const names = await each(connected, async (id) => (id === answered && self !== null ? self : cloudnetIdentity(id)));
+  const named = (id: string) => before.nodes.find((node) => node.id === id)?.cloudnetNode ?? null;
+  const names = seldom
+    ? await each(connected, async (id) => (id === answered ? self : null) ?? cloudnetIdentity(id))
+    : new Map<string, string | null>();
   const draining = new Map(cluster?.map((node) => [node.cloudnetNode, node.draining]));
   const [metrics, since] = [await hosts, await heard];
   const nodes = rows.map((row): NetworkNodeState => {
     const was = before.nodes.find((node) => node.id === row.id);
-    const cloudnetNode = names.get(row.id) ?? was?.cloudnetNode ?? null;
+    const cloudnetNode = names.get(row.id) ?? named(row.id);
     const host = metrics.get(row.id);
     return {
       id: row.id,
@@ -188,8 +207,7 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
       cloudnetNode,
       connected: row.online,
       disconnectedSince: row.online ? null : (was?.disconnectedSince ?? since.get(row.id) ?? null),
-      // Force mode (#64) says it in the row.
-      local: (row as { local?: unknown }).local === true,
+      local: isLocal(row),
       draining: (cloudnetNode !== null ? draining.get(cloudnetNode) : null) ?? was?.draining ?? false,
       cloudnetVersion: row.cloudnetVersion,
       host: host ? hostOf(host) : (was?.host ?? null),
@@ -213,6 +231,8 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
       players: players ? players.players : before.players,
     },
     answered,
+    // A part that failed is asked for again with the next read.
+    seldomDue: tasks && cluster ? now + SELDOM_MS : known.seldomDue,
     playersDue: players ? Date.now() + players.pages * PLAYERS_PAGE_PAUSE_MS : known.playersDue,
   };
 }
