@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, vi } from "vitest";
+import mongoose from "mongoose";
 import { callRoute, makeUser, networkFixture, setUpNetworkDb } from "./fixture";
 
 // Deleting an account (#57): one that owns a network stays, since nobody
@@ -62,7 +63,50 @@ describe("deleting a user who owns networks", () => {
   });
 });
 
+describe("an id that is none", () => {
+  // A server action takes whatever it is sent. Mongo reads an object as a
+  // question: {"$ne": null} would stand for the first user it finds.
+  const NONE: [string, unknown][] = [
+    ["a question to the database", { $ne: null }],
+    ["any text", "nope"],
+    ["a text of twelve characters", "aaaaaaaaaaaa"],
+    ["nothing", undefined],
+    ["a list", [new mongoose.Types.ObjectId().toString()]],
+  ];
+
+  it.each(NONE)("deletes nobody and touches no network: %s", async (_what, id) => {
+    const f = await networkFixture();
+    const before = await UserModel.countDocuments();
+    await expect(users.deleteUser(id as string)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(actions.deleteUserAction(id as string)).rejects.toMatchObject({ statusCode: 400 });
+    expect(await UserModel.countDocuments()).toBe(before);
+    expect(await memberIds(f.id)).toHaveLength(3);
+  });
+
+  it.each(NONE)("is never taken for an account without networks: %s", async (_what, id) => {
+    const removal = await import("@/lib/networks/account-removal");
+    const f = await networkFixture();
+    await expect(removal.assertOwnsNoNetwork(id as string)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(removal.leaveAllNetworks(id as string)).rejects.toMatchObject({ statusCode: 400 });
+    expect(await memberIds(f.id)).toHaveLength(3);
+  });
+
+  it("is 400 from the users API", async () => {
+    const admin = await makeUser("useradmin", [{ name: "admin.users", allow: true }]);
+    const res = await callRoute(userRoute.DELETE, { method: "DELETE", user: admin, params: { userId: "nope" } });
+    expect(res.status).toBe(400);
+    expect(await there(admin)).toBe(true);
+  });
+});
+
 describe("deleting a member", () => {
+  it("does all of it for an id in upper case", async () => {
+    const f = await networkFixture();
+    await users.deleteUser(f.users.viewer.toUpperCase());
+    expect(await there(f.users.viewer)).toBe(false);
+    expect(await memberIds(f.id)).toEqual([f.users.admin, f.users.manager]);
+  });
+
   it("takes them out of every network, and only them", async () => {
     const f = await networkFixture();
     const other = await networkFixture();

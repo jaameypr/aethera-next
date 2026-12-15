@@ -13,6 +13,7 @@ import { b64url, sha256 } from "@/host/protocol/codec";
 import { NODE_HEADER, PIECE_HASH_HEADER } from "@/host/protocol/messages";
 import { ASIDE_PREFIX, STAGING_PREFIX } from "@/host/paths";
 import type { Host, ServerRef } from "@/host/types";
+import { nodeMaker } from "./maker";
 
 // A server's folder on its way from one node to another, with two runners,
 // the panel's real routes (bulk pieces included) and real folders on both
@@ -188,7 +189,7 @@ async function until<T>(check: () => Promise<T | undefined | false | null> | T |
 }
 
 async function nodeRunning(name: string): Promise<Running> {
-  const { token, nodeId } = await nodes.addNode(name, OWNER);
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker());
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
   const data = path.join(root, `node-${++counter}`);

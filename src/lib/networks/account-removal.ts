@@ -2,8 +2,15 @@ import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
 import { NetworkModel } from "@/lib/db/models/network";
-import { OwnsNetworksError } from "@/lib/api/errors";
+import { badRequest, OwnsNetworksError } from "@/lib/api/errors";
 import { objectIdOf } from "./ids";
+
+/** The account's id; 400 for anything that is none, so that it is never taken for an account without networks. */
+function accountId(userId: string) {
+  const uid = objectIdOf(userId);
+  if (!uid) throw badRequest("Not a user id");
+  return uid;
+}
 
 /**
  * Networks and the deletion of an account (#57). An owner's account cannot
@@ -12,8 +19,7 @@ import { objectIdOf } from "./ids";
  * account can be disabled instead.
  */
 export async function assertOwnsNoNetwork(userId: string): Promise<void> {
-  const uid = objectIdOf(userId);
-  if (!uid) return;
+  const uid = accountId(userId);
   await connectDB();
   const owned = await NetworkModel.find({ owner: uid })
     .select("name")
@@ -29,8 +35,7 @@ export async function assertOwnsNoNetwork(userId: string): Promise<void> {
  * account has no access (accountIsOpen).
  */
 export async function leaveAllNetworks(userId: string): Promise<void> {
-  const uid = objectIdOf(userId);
-  if (!uid) return;
+  const uid = accountId(userId);
   try {
     await connectDB();
     await NetworkModel.updateMany({ "members.userId": uid }, { $pull: { members: { userId: uid } } });

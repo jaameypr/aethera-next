@@ -11,6 +11,7 @@ import { signOrder } from "@/host/protocol/messages";
 import type { PortList, PortSpec } from "@/host/protocol/cloudnet";
 import type { HelperCall } from "@/host/cloudnet/helper-client";
 import type { HelperAnswer, HelperRequest } from "@/host/cloudnet/helper/request";
+import { nodeMaker } from "./maker";
 
 // A CloudNet runner against the panel's real gateway, in one process: the
 // runner's fetch is handed to the route handlers, its REST relay reaches a
@@ -135,16 +136,6 @@ beforeAll(async () => {
   enrollment = await import("@/host/runner/enroll");
   cloudnetMain = await import("@/host/cloudnet/main");
   await NodeModel.syncIndexes();
-  // Who adds the node: its token is good only while they may add nodes there.
-  const { UserModel } = await import("@/lib/db/models/user");
-  await UserModel.create({
-    _id: admin,
-    username: "admin",
-    email: "admin@test.com",
-    passwordHash: "x",
-    roles: [],
-    permissions: [{ name: "nodes.manage", allow: true }],
-  });
 
   for (const [route, file] of [
     ["/api/runner/enroll", "enroll"],
@@ -245,7 +236,7 @@ const TIMING = {
 async function enrolled(name = "lobby") {
   const { createNetwork } = await import("@/lib/networks/network.service");
   const network = await createNetwork("Main", "main", admin);
-  const { token, nodeId } = await nodes.addNode(name, admin, { role: "cloudnet", network: { id: network.id } });
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch, role: "cloudnet" });
   // The REST credentials the install created, which only the runner reads.
   await writeFile(

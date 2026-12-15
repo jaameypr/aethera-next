@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import { FIREWALL_DIR, PORTS_FILE, STATUS_FILE } from "@/host/rules/firewall";
 import { CA_FILE, NODE1, PANEL_PORT, exec, execAsync, machine, removeMachine, up, type Harness, type Run } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
+import { nodeMaker } from "./maker";
 
 // Aethera's firewall on Debian 12 and Ubuntu 24.04 stand-ins that boot
 // systemd, with Docker on them: turned on by hand on an installed node,
@@ -274,7 +275,7 @@ describe.skipIf(!ENABLED)("Aethera's firewall on systemd stand-ins", () => {
 
     it("installs a node, turns the firewall on by hand, and refuses a confirmation from the old session", async ({ skip }) => {
       skip(missing !== null, `${m.name}: ${missing}`);
-      const { token } = await nodes.addNode(m.name.replace("nodes-test-", ""), admin);
+      const { token } = await nodes.addNode(m.name.replace("nodes-test-", ""), await nodeMaker(admin));
       const install = await execAsync(m.name, `${setup.installCommand(harness.panelUrl, token)} --ca-cert ${CA_FILE} --yes`, { timeoutMs: 900_000 });
       expect(install.out).toMatch(/The runner runs/);
       expect(install.status).toBe(0);

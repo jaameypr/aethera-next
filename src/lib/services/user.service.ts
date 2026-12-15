@@ -7,7 +7,9 @@ import {
   comparePassword,
   generateTempPassword,
 } from "@/lib/auth/password";
+import { badRequest } from "@/lib/api/errors";
 import { assertOwnsNoNetwork, leaveAllNetworks } from "@/lib/networks/account-removal";
+import { canonicalId } from "@/lib/networks/ids";
 import { sendPasswordResetMail } from "./smtp-module.service";
 import type { PermissionEntry } from "@/lib/api/types";
 
@@ -108,8 +110,14 @@ export async function setEnabled(
   await UserModel.findByIdAndUpdate(id, { enabled });
 }
 
-/** Deletes an account: 409 OWNS_NETWORKS for one that owns networks; a member leaves its networks. */
-export async function deleteUser(id: string): Promise<void> {
+/**
+ * Deletes an account: 409 OWNS_NETWORKS for one that owns networks; a member
+ * leaves its networks. 400 for anything that is no id: an object from a
+ * server action's caller would be a question to the database, not an id.
+ */
+export async function deleteUser(userId: string): Promise<void> {
+  const id = canonicalId(userId);
+  if (!id) throw badRequest("Not a user id");
   await connectDB();
   await assertOwnsNoNetwork(id);
   await UserModel.findByIdAndDelete(id);

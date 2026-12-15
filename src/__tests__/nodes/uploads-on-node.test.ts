@@ -16,6 +16,7 @@ import { createLocalHost } from "@/host/local";
 import { sizeInside } from "@/host/local/contained-file";
 import type { Host } from "@/host/types";
 import { pieceAt } from "./harness/seeded-bytes";
+import { nodeMaker } from "./maker";
 
 // A 500 MB file put on a server in pieces: generated from a seeded stream
 // (never whole in memory), sent through the panel's PUT route in 5 MiB pieces
@@ -208,7 +209,7 @@ async function until<T>(check: () => Promise<T | undefined | false | null> | T |
 }
 
 async function nodeRunning(): Promise<Running> {
-  const { token, nodeId } = await nodes.addNode(`node-${++counter}`, OWNER);
+  const { token, nodeId } = await nodes.addNode(`node-${++counter}`, await nodeMaker());
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
   const data = path.join(root, `node-${++counter}`);

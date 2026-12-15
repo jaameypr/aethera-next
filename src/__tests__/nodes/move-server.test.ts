@@ -11,6 +11,7 @@ import { createLocalHost } from "@/host/local";
 import { sizeInside } from "@/host/local/contained-file";
 import type { FolderListing, Host } from "@/host/types";
 import { fakeHost } from "./harness/fake-host";
+import { nodeMaker } from "./maker";
 
 // Moving a server (design 6.7) and emptying a host, with runners in this
 // process: the panel's real routes (bulk pieces included), real folders and
@@ -263,7 +264,7 @@ function nodeHost(r: Running, tamper: (host: Host) => Host): Host {
 }
 
 async function nodeRunning(name: string, tamper: (host: Host) => Host = (h) => h): Promise<Running> {
-  const { token, nodeId } = await nodes.addNode(name, OWNER);
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker());
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
   const me: { r?: Running } = {};
   const fetch_ = fetchOf(() => me.r);

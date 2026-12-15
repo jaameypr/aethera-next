@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import { readFileSync } from "node:fs";
 import { CA_FILE, NODE1, PANEL_PORT, REGISTRY_ADDRESS, exec, execAsync, resetNode1, up, type Harness } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
+import { nodeMaker } from "./maker";
 
 // A runner updated and a node removed, for real (design 6.13): the stand-in
 // VM nodes-test-node1, a second runner image built from this checkout (the
@@ -67,7 +68,7 @@ function buildNextImage(): string {
 }
 
 async function install(name: string): Promise<string> {
-  const added = await nodes.addNode(name, admin);
+  const added = await nodes.addNode(name, await nodeMaker(admin));
   const command = `${setup.installCommand(harness.panelUrl, added.token)} --ca-cert ${CA_FILE}`;
   const run = await execAsync(NODE1.name, command, { timeoutMs: 300_000 });
   expect(run.status, run.out).toBe(0);

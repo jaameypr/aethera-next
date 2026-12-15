@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { generateKeyPair, signBytes, verifyBytes, type KeyPair } from "@/host/protocol/keys";
 import { b64url, sha256, sha256Hex } from "@/host/protocol/codec";
 import { openOrder, statement, PIECE_HASH_HEADER, PROTOCOL } from "@/host/protocol/messages";
+import { nodeMaker } from "./maker";
 
 // Every route a runner calls authenticates the runner itself and refuses
 // when in doubt. Everything a runner sends is untrusted input.
@@ -122,7 +123,7 @@ function enrollBody(token: string, key: KeyPair) {
 
 async function enrolled(name = "node-a") {
   const key = generateKeyPair();
-  const { token } = await nodes.addNode(name, admin.toString());
+  const { token } = await nodes.addNode(name, await nodeMaker(admin.toString()));
   const res = await call(routes.enroll, "/api/runner/enroll", enrollBody(token, key));
   expect(res.status).toBe(200);
   const body = await res.json();
@@ -179,7 +180,7 @@ describe("enrollment", () => {
   });
 
   it("refuses a token that was used, and logs it", async () => {
-    const { token } = await nodes.addNode("node-a", admin.toString());
+    const { token } = await nodes.addNode("node-a", await nodeMaker(admin.toString()));
     expect((await call(routes.enroll, "/api/runner/enroll", enrollBody(token, generateKeyPair()))).status).toBe(200);
 
     const again = await call(routes.enroll, "/api/runner/enroll", enrollBody(token, generateKeyPair()));
@@ -189,7 +190,7 @@ describe("enrollment", () => {
   });
 
   it("lets only one of two runners racing with the same token in", async () => {
-    const { token } = await nodes.addNode("node-a", admin.toString());
+    const { token } = await nodes.addNode("node-a", await nodeMaker(admin.toString()));
     const results = await Promise.all(
       Array.from({ length: 6 }, () => call(routes.enroll, "/api/runner/enroll", enrollBody(token, generateKeyPair()))),
     );
@@ -198,7 +199,7 @@ describe("enrollment", () => {
   });
 
   it("refuses an expired token, and logs it", async () => {
-    const { token } = await nodes.addNode("node-a", admin.toString());
+    const { token } = await nodes.addNode("node-a", await nodeMaker(admin.toString()));
     await InstallTokenModel.updateOne({}, { expiresAt: new Date(Date.now() - 1000) });
     const res = await call(routes.enroll, "/api/runner/enroll", enrollBody(token, generateKeyPair()));
     expect(res.status).toBe(403);
@@ -217,7 +218,7 @@ describe("enrollment", () => {
   });
 
   it("refuses a runner that cannot prove it holds the key, and leaves the token unused", async () => {
-    const { token } = await nodes.addNode("node-a", admin.toString());
+    const { token } = await nodes.addNode("node-a", await nodeMaker(admin.toString()));
     const key = generateKeyPair();
     const res = await call(routes.enroll, "/api/runner/enroll", {
       ...enrollBody(token, key),
@@ -590,7 +591,7 @@ describe("sessions", () => {
   });
 
   it("refuses a challenge for a node that is not there or not enrolled", async () => {
-    const pending = await nodes.addNode("node-p", admin.toString());
+    const pending = await nodes.addNode("node-p", await nodeMaker(admin.toString()));
     for (const nodeId of [new mongoose.Types.ObjectId().toString(), pending.nodeId, "../../etc"]) {
       const res = await call(routes.challenge, "/api/runner/session/challenge", { nodeId, nonce: NONCE });
       expect([400, 403]).toContain(res.status);
@@ -735,7 +736,7 @@ describe("a revoke while a runner connects", () => {
 
   it("gives no order to a node that is not active", async () => {
     const { nodeId } = await enrolled();
-    const pendingNode = await nodes.addNode("node-p", admin.toString());
+    const pendingNode = await nodes.addNode("node-p", await nodeMaker(admin.toString()));
     await nodes.revokeNode(nodeId, admin.toString());
     for (const id of [nodeId, pendingNode.nodeId, new mongoose.Types.ObjectId().toString()]) {
       await expect(outbox.sendOrder(id, "node.version", {}, 2_000)).rejects.toMatchObject({ code: "NOT_ACTIVE" });

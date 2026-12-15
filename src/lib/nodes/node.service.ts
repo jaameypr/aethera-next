@@ -23,6 +23,7 @@ import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
 import { NetworkModel } from "@/lib/db/models/network";
+import { accountIsOpen } from "@/lib/networks/account";
 import { canonicalId } from "@/lib/networks/ids";
 import { resolveNetworkAccessById } from "@/lib/networks/network-access";
 import { checkPermission } from "@/lib/services/permission-check";
@@ -231,7 +232,7 @@ export interface Enrollment {
  * Why an enrollment was refused: the token was used or ran out, the runner
  * could not prove it holds its key, the key is another node's, the node is
  * no longer waiting (revoked, or enrolled already), the token is for a node
- * of the other role, or its maker may no longer add nodes to its network.
+ * of the other role, or its maker may no longer add the node.
  */
 type Refusal = "used" | "expired" | "proof" | "key" | "node" | "role" | "maker";
 
@@ -262,20 +263,22 @@ async function refuseEnrollment(tokenHash: string, fallback: Refusal, runnerRole
 }
 
 /**
- * Whether the maker of a CloudNet token may still add nodes to its network,
- * as when they made it: an open account with access to the network, and
- * nodes.manage (#57). Else who was removed could still bring a machine of
- * their own into the network, for as long as the token is good.
+ * Whether the maker of a token may still add the node, as when they made it
+ * (#57): their account is there and not disabled, it holds nodes.manage (as
+ * stored now, also from a role), and for a CloudNet node it has access to
+ * the token's network. Else who lost the right could still bring a machine
+ * of their own into the panel, for as long as the token is good. Every token
+ * names its maker (the record requires it); one that does not is refused.
  */
 async function makerStillMay(token: {
+  role?: NodeRole;
   network?: mongoose.Types.ObjectId;
-  createdBy: mongoose.Types.ObjectId;
+  createdBy?: mongoose.Types.ObjectId;
 }): Promise<boolean> {
-  if (!token.network) return false;
-  const maker = token.createdBy.toString();
-  return (
-    !!(await resolveNetworkAccessById(token.network.toString(), maker)) && (await checkPermission(maker, "nodes.manage"))
-  );
+  const maker = token.createdBy?.toString();
+  if (!maker || !(await accountIsOpen(maker)) || !(await checkPermission(maker, "nodes.manage"))) return false;
+  if (roleOf(token) !== "cloudnet") return true;
+  return !!token.network && !!(await resolveNetworkAccessById(token.network.toString(), maker));
 }
 
 /**
@@ -306,7 +309,7 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     return refuseEnrollment(tokenHash, otherRole ? "role" : "used", request.role);
   }
 
-  if (request.role === "cloudnet" && !(await makerStillMay(taken))) return refuseEnrollment(tokenHash, "maker");
+  if (!(await makerStillMay(taken))) return refuseEnrollment(tokenHash, "maker");
 
   const panel = await getPanelIdentity();
   const keyFingerprint = fingerprint(request.publicKey);

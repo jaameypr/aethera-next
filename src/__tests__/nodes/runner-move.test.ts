@@ -10,6 +10,7 @@ import { generateKeyPair, signBytes } from "@/host/protocol/keys";
 import { b64url } from "@/host/protocol/codec";
 import { INTERNAL_PANEL_URL, signAnnouncement, statement } from "@/host/protocol/messages";
 import type { Host } from "@/host/types";
+import { nodeMaker } from "./maker";
 
 // Moving the panel (stage 7), as the runner program lives it, against the
 // panel's real gateway in one process. Two machines are two addresses in the
@@ -175,7 +176,7 @@ const TIMING = {
 };
 
 async function enrolled(name = "node-a") {
-  const { token, nodeId } = await nodes.addNode(name, admin);
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker(admin));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
   return nodeId;
 }

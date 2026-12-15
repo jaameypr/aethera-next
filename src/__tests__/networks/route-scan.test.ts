@@ -56,12 +56,12 @@ const SETTINGS = ["dynamic"];
 const IMPORTERS: Record<string, string[]> = {
   // The role names of the record.
   "src/lib/db/models/network.ts": ["permissions"],
-  // A CloudNet node joins a network by its id; its token's maker must still have access.
-  "src/lib/nodes/node.service.ts": ["ids", "model", "network-access"],
+  // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
+  "src/lib/nodes/node.service.ts": ["account", "ids", "model", "network-access"],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.
-  "src/lib/services/user.service.ts": ["account-removal"],
+  "src/lib/services/user.service.ts": ["account-removal", "ids"],
 };
 
 const SRC = join(process.cwd(), "src");

@@ -21,6 +21,7 @@ let NetworkModel: typeof import("@/lib/db/models/network").NetworkModel;
 let InstallTokenModel: typeof import("@/lib/db/models/install-token").InstallTokenModel;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
 let UserModel: typeof import("@/lib/db/models/user").UserModel;
+let RoleModel: typeof import("@/lib/db/models/role").RoleModel;
 type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
 let enrollRoute: Handler;
 
@@ -44,6 +45,7 @@ beforeAll(async () => {
   InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
   ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
   UserModel = (await import("@/lib/db/models/user")).UserModel;
+  RoleModel = (await import("@/lib/db/models/role")).RoleModel;
   await NodeModel.syncIndexes();
   await NetworkModel.syncIndexes();
   await InstallTokenModel.syncIndexes();
@@ -64,6 +66,7 @@ beforeEach(async () => {
   await ProjectLogModel.deleteMany({});
   // Who adds the nodes: owns the networks, and holds nodes.manage. A token is good while that stays so.
   await UserModel.deleteMany({});
+  await RoleModel.deleteMany({});
   await makeAccount(admin, "admin");
   limits.resetRateLimits();
 });
@@ -373,9 +376,36 @@ describe("a CloudNet token whose maker may no longer add nodes there", () => {
     expect((await enroll(again.token, "cloudnet")).status).toBe(200);
   });
 
-  it("is not asked about for a servers node", async () => {
-    const added = await nodes.addNode("berlin", new mongoose.Types.ObjectId().toString());
-    expect((await enroll(added.token, "servers")).status).toBe(200);
+});
+
+describe("a servers token whose maker may no longer add nodes", () => {
+  const maker = new mongoose.Types.ObjectId().toString();
+
+  it("is good while the maker holds nodes.manage, also from a role, and needs no network", async () => {
+    await makeAccount(maker, "maker");
+    expect((await enroll((await nodes.addNode("berlin", maker)).token, "servers")).status).toBe(200);
+    await UserModel.updateOne({ _id: maker }, { $set: { permissions: [], roles: ["keepers"] } });
+    await RoleModel.create({ name: "keepers", permissions: [{ name: "nodes.manage", allow: true }] });
+    expect((await enroll((await nodes.addNode("hamburg", maker)).token, "servers")).status).toBe(200);
+  });
+
+  it.each([
+    ["lost nodes.manage", () => UserModel.updateOne({ _id: maker }, { $set: { permissions: [] } })],
+    ["was disabled", () => UserModel.updateOne({ _id: maker }, { $set: { enabled: false } })],
+    ["was deleted", () => UserModel.deleteOne({ _id: maker })],
+  ])("is refused when the maker %s, and the node stays pending", async (_what, lose) => {
+    await makeAccount(maker, "maker");
+    const added = await nodes.addNode("berlin", maker);
+    await lose();
+    expect(await enroll(added.token, "servers")).toEqual({ status: 403, body: { error: "Enrollment refused" } });
+    expect(await refusals()).toEqual([expect.objectContaining({ nodeId: added.nodeId, reason: "maker", by: "runner" })]);
+    expect(await NodeModel.findById(added.nodeId).lean()).toMatchObject({ state: "pending" });
+    expect(await ProjectLogModel.countDocuments({ action: "NODE_ADDED" })).toBe(0);
+    // Used up; someone who may gets a new command for the same node.
+    expect((await InstallTokenModel.findOne({ tokenHash: sha256Hex(added.token) }).lean())?.usedAt).toBeInstanceOf(Date);
+    const again = await nodes.addNode("berlin", admin);
+    expect(again.nodeId).toBe(added.nodeId);
+    expect((await enroll(again.token, "servers")).status).toBe(200);
   });
 });
 

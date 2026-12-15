@@ -24,6 +24,7 @@ import {
   type Run,
 } from "./harness/harness";
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
+import { nodeMaker } from "./maker";
 
 // The CloudNet install end to end, on a fresh Debian 12 and Ubuntu 24.04
 // with systemd, against the test panel over https: the CloudNet runner of
@@ -157,16 +158,6 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     identity = await import("@/lib/nodes/identity");
     InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
     ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
-    // Who adds the nodes: a token is good only while they may add nodes to its network (#57).
-    const { UserModel } = await import("@/lib/db/models/user");
-    await UserModel.create({
-      _id: admin,
-      username: "admin",
-      email: "admin@test.com",
-      passwordHash: "x",
-      roles: [],
-      permissions: [{ name: "nodes.manage", allow: true }],
-    });
     panel = new TestPanel({
       host: harness.listenHost,
       port: PANEL_PORT,
@@ -195,7 +186,7 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     const addCloudnetNode = async (name: string) => {
       const { createNetwork } = await import("@/lib/networks/network.service");
       const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, admin);
-      return nodes.addNode(name, admin, { role: "cloudnet", network: { id: network.id } });
+      return nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
     };
     /** Nothing of a CloudNet install is on the machine: no user, unit, folder or rule. */
     function nothingInstalled() {
@@ -366,7 +357,7 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     }, 5 * MINUTE);
 
     it("12: the servers install is refused on a CloudNet node", async () => {
-      const { token } = await nodes.addNode(`servers-${m.name.slice(-6)}`, admin);
+      const { token } = await nodes.addNode(`servers-${m.name.slice(-6)}`, await nodeMaker(admin));
       const run = await execAsync(m.name, `curl -fsSL ${harness.panelUrl}/api/nodes/install.sh | sh -s -- --token ${token} --ca-cert ${CA_FILE}`, {
         timeoutMs: 2 * MINUTE,
       });

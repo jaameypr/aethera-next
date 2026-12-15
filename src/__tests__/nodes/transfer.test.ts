@@ -14,6 +14,7 @@ import {
   TOTAL_BYTES_HEADER,
   TOTAL_HASH_HEADER,
 } from "@/host/protocol/messages";
+import { nodeMaker } from "./maker";
 
 // Bulk data between panel and node, the panel's side: pieces of at most
 // 8 MiB, each checked, taken in order; one sent again after a cut is
@@ -94,7 +95,7 @@ interface Runner {
 
 async function runner(name = "node-a"): Promise<Runner> {
   const key: KeyPair = generateKeyPair();
-  const { token } = await nodes.addNode(name, admin.toString());
+  const { token } = await nodes.addNode(name, await nodeMaker(admin.toString()));
   const proof = signBytes(key.privateKeyPem, statement("enroll", sha256Hex(token), key.publicKey));
   const e = await call(routes.enroll, "/api/runner/enroll", { token, publicKey: key.publicKey, proof, runnerVersion: "1.0.0" }, {});
   const { nodeId } = await e.json();
