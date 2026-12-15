@@ -84,19 +84,30 @@ describe("the Dockerfiles", () => {
 
 describe("the nodes test harness", () => {
   // Only local opt-in tests run it, but they run it with root in Docker
-  // (privileged Docker in Docker): what they pull is pinned as an image is.
-  const HARNESS = ["src/__tests__/nodes/harness/harness.ts", "src/__tests__/nodes/harness/vm.ts"];
-  /** Every Docker in Docker or registry image a file names in a string. */
+  // (privileged Docker in Docker, and the machines that boot systemd with the
+  // host's cgroups): what they pull is pinned as an image is.
+  const HARNESS = [
+    "src/__tests__/nodes/harness/harness.ts",
+    "src/__tests__/nodes/harness/vm.ts",
+    "src/__tests__/nodes/firewall.docker.test.ts",
+    "src/__tests__/nodes/install-distros.docker.test.ts",
+  ];
+  /** Every Docker in Docker, registry, Debian or Ubuntu image a file names in a string. */
   const harnessImages = (text: string) =>
-    [...text.matchAll(/["'`]((?:docker|registry):[\w.-]+(?:@sha256:[0-9a-f]*)?)["'`]/g)].map((m) => m[1]);
+    [...text.matchAll(/["'`]((?:docker|registry|debian|ubuntu):[\w.-]+(?:@sha256:[0-9a-f]*)?)["'`]/g)].map((m) => m[1]);
 
   it("names its images", () => {
     expect(HARNESS.flatMap((file) => harnessImages(read(file)))).toEqual(
-      expect.arrayContaining([expect.stringMatching(/^docker:/), expect.stringMatching(/^registry:/)]),
+      expect.arrayContaining([
+        expect.stringMatching(/^docker:/),
+        expect.stringMatching(/^registry:/),
+        expect.stringMatching(/^debian:/),
+        expect.stringMatching(/^ubuntu:/),
+      ]),
     );
   });
 
-  it.each(HARNESS)("%s names Docker in Docker and the registry by digest, beside their tag", (file) => {
+  it.each(HARNESS)("%s names each image it runs by digest, beside its tag", (file) => {
     expect(harnessImages(read(file)).filter((ref) => !PINNED_IMAGE.test(ref))).toEqual([]);
   });
 });
