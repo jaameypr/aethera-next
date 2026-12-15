@@ -15,6 +15,7 @@ import { getLocalHost, panelStore } from "@/lib/hosts";
 import { importBackupViaWorker } from "@/lib/services/backup-strategy.service";
 import { downloadFromPaperview } from "@/lib/services/paperview.service";
 import { OPEN_UPLOADS_PER_USER, UPLOAD_IDLE_MS } from "@/lib/services/server-uploads.service";
+import { cancelledUpload, rememberCancel, wasCancelled } from "@/lib/services/upload-tombstones";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 
 /**
@@ -312,6 +313,8 @@ export async function acceptImportPiece(
   const key = keyOf(owner, uploadId);
   return inTurn(uploadTurns, key, async () => {
     if (running.has(key)) throw beingImported();
+    // A first piece that was on its way when the upload was cancelled starts nothing again.
+    if (offset === 0 && (await wasCancelled("import", owner, uploadId))) throw cancelledUpload();
     const store = panelStore().importUploads;
     const append = () =>
       store.append(
@@ -337,6 +340,8 @@ export async function cancelImportUpload(owner: string, uploadId: string): Promi
   const key = keyOf(owner, uploadId);
   await inTurn(uploadTurns, key, async () => {
     if (running.has(key)) throw beingImported();
+    // Remembered first: a first piece that comes after is refused (410), also when nothing had arrived yet.
+    await rememberCancel("import", owner, uploadId);
     await panelStore().importUploads.remove(owner, uploadId);
   });
 }

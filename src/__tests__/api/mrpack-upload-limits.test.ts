@@ -48,6 +48,8 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await vi.waitFor(() => expect(packs.openPackTurns()).toBe(0));
+  // The tests use the same upload ids again; a browser never does (see upload-tombstones).
+  await (await import("@/lib/services/upload-tombstones")).forgetAllCancels();
   await rm(packDir, { recursive: true, force: true });
 });
 

@@ -89,6 +89,8 @@ beforeEach(async () => {
   // What a test before started has ended: no turn, import or download is left.
   await vi.waitFor(() => expect(imports?.openImports?.() ?? 0).toBe(0), { timeout: 15_000 });
   paperview.downloadFromPaperview.mockReset();
+  // The tests use the same upload ids again; a browser never does (see upload-tombstones).
+  await (await import("@/lib/services/upload-tombstones")).forgetAllCancels();
   await rm(importDir, { recursive: true, force: true });
   await BackupModel.deleteMany({});
   await AsyncJobModel.deleteMany({});

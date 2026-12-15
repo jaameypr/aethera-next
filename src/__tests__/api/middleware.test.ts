@@ -34,6 +34,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("the panel's header on the API's answers (#134)", () => {
+  it("is on an answer of the API, whether it passes, is refused or is public, and not on a page", async () => {
+    const api = await middleware(request("http://localhost:3000/api/jobs/x", { cookie: "" }));
+    expect(api.status).toBe(401);
+    expect(api.headers.get("x-aethera-panel")).toBe("1");
+
+    const open = await middleware(request("http://localhost:3000/api/auth/login", { cookie: "" }));
+    expect(open.headers.get("x-aethera-panel")).toBe("1");
+
+    const page = await middleware(request("http://localhost:3000/login", { cookie: "" }));
+    expect(page.headers.get("x-aethera-panel")).toBeNull();
+  });
+});
+
 describe("middleware token refresh", () => {
   it("refreshes over plain http on its own port, although the proxy in front speaks https", async () => {
     // Next builds request.url from the listening host and port, and takes the

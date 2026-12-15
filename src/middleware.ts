@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyAccessToken } from "@/lib/auth/jwt";
+import { PANEL_ANSWER_HEADER, PANEL_ANSWER_VALUE } from "@/lib/api/panel-answer";
 import {
   buildAccessCookieOptions,
   buildAccessExpCookieOptions,
@@ -115,7 +116,14 @@ function setTokenCookies(response: NextResponse, data: RefreshedTokens): void {
   );
 }
 
+/** Every answer of the API says that it is the panel's own (see PANEL_ANSWER_HEADER). */
 export async function middleware(request: NextRequest) {
+  const response = await handle(request);
+  if (request.nextUrl.pathname.startsWith("/api/")) response.headers.set(PANEL_ANSWER_HEADER, PANEL_ANSWER_VALUE);
+  return response;
+}
+
+async function handle(request: NextRequest): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
 
   const accessToken = request.cookies.get("access_token")?.value;
