@@ -185,7 +185,7 @@ const ConsoleRow = memo(function ConsoleRow({ row, onInsert }: { row: Row; onIns
               >
                 {t("networkConsole.insert")}
               </Button>
-              <code className="font-mono text-xs">{command}</code>
+              <code className="min-w-0 font-mono text-xs wrap-anywhere">{command}</code>
             </li>
           ))}
         </ul>

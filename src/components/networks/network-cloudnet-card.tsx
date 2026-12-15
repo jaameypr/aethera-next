@@ -97,7 +97,8 @@ export function NetworkCloudnetCard({
   const newest = cloudnet.supported[0];
   const behind = cloudnet.state === "available" || cloudnet.state === "needed";
   const running = update?.state === "running";
-  const reason = block ? `${networkErrorText({ code: block.code }, t, t("networkUpdates.errors.update"))}${block.node ? ` (${block.node})` : ""}` : null;
+  const why = block ? networkErrorText({ code: block.code }, t, t("networkUpdates.errors.update")) : null;
+  const reason = why && block?.node ? `${why.replace(/\.$/, "")} (${block.node}).` : why;
 
   const start = async () => {
     setBusy(true);

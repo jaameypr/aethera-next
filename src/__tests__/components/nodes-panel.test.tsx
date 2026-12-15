@@ -168,7 +168,7 @@ describe("revoking a node", () => {
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
     expect(calls).not.toContain("POST /api/nodes/65f0000000000000000000a1/revoke");
-    expect(screen.getByText("This cannot be undone.")).toBeTruthy();
+    expect(screen.getByText("Click again to revoke it. This cannot be undone.")).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(calls).toContain("POST /api/nodes/65f0000000000000000000a1/revoke"));

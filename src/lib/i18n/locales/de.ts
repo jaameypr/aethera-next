@@ -443,7 +443,7 @@ export const de = {
       revokeTitle: "Node {name} sperren?",
       revokeDesc:
         "Sein Runner wird sofort getrennt und kann sich mit seinem Schlüssel nie wieder verbinden. Um die Maschine wieder zu nutzen, füge sie als neuen Node hinzu.",
-      revokeArmed: "Das lässt sich nicht rückgängig machen.",
+      revokeArmed: "Klick noch einmal, um ihn zu widerrufen. Das lässt sich nicht rückgängig machen.",
       revokeServers:
         "Server auf diesem Node: {count}. Sie bleiben im Panel, als Server eines entfernten Nodes markiert, und können nur noch gelöscht werden; Löschen entfernt sie nur aus dem Panel. Ihre Container bleiben unverändert auf der Maschine, bis sie dort entfernt werden.",
       revokeMoves:
@@ -506,7 +506,7 @@ export const de = {
         updateAll: "Alle Runner aktualisieren",
         failed: "Das letzte Update ist fehlgeschlagen: {error}",
         failedNoReason: "Das letzte Update ist fehlgeschlagen",
-        failedByHand: "Um ihn von Hand zu aktualisieren, führe das auf dem Node als root aus; CloudNet und seine Dienste laufen weiter:",
+        failedByHand: "Um ihn von Hand zu aktualisieren, führe das auf dem Node als root aus; CloudNet und seine Services laufen weiter:",
         tooOldHint:
           "Der Runner auf diesem Node ist zu alt für dieses Panel. Seine Server laufen weiter, aber das Panel tut auf diesem Node nichts, bis sein Runner aktualisiert ist.",
         tooNewHint:
@@ -575,7 +575,7 @@ export const de = {
         network: "Netzwerk {name}",
         restart: "CloudNet neu starten",
         restartTitle: "CloudNet auf {name} neu starten?",
-        restartConfirm: "CloudNet stoppt alle seine Dienste und startet neu. Spieler darauf werden getrennt.",
+        restartConfirm: "CloudNet stoppt alle seine Services und startet neu. Spieler darauf werden getrennt.",
         restarting: "CloudNet auf {name} startet neu",
         restartBusy: "Änderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
         restartUnknown:
@@ -1051,7 +1051,7 @@ export const de = {
       create: "Netzwerk erstellen",
       made: "Das Netzwerk {key} wurde erstellt.",
       nodeTitle: "Den ersten Node hinzufügen",
-      nodeDescription: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf dem Rechner aus, auf dem CloudNet laufen soll.",
+      nodeDescription: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf der Maschine aus, auf der CloudNet laufen soll.",
       nodeName: "Name des Nodes",
       nodeNameHint: "1 bis 40 Kleinbuchstaben, Ziffern und Bindestriche; kein Bindestrich am Anfang oder Ende.",
       proxyPort: "Proxy-Port",
@@ -1066,13 +1066,13 @@ export const de = {
       errors: { create: "Das Netzwerk konnte nicht erstellt werden." },
     },
     install: {
-      title: "Führe das auf dem neuen Rechner aus",
+      title: "Führe das auf der neuen Maschine aus",
       copy: "Kopieren",
       copied: "Kopiert",
       hint: "Der Befehl wird nur jetzt angezeigt. Er funktioniert einmal, 15 Minuten lang (bis {time}).",
       eula: "Die Installation fragt dich, ob du die Minecraft-EULA akzeptierst.",
       rootWarning:
-        "Die Installation läuft dort als root und richtet CloudNet und einen Runner für das Panel ein. Nimm nur einen Rechner, der dafür gedacht ist.",
+        "Die Installation läuft dort als root und richtet CloudNet und einen Runner für das Panel ein. Nimm nur eine Maschine, die dafür gedacht ist.",
       newCommand: "Neuer Befehl",
       waiting: "Warte, bis der Node sich verbindet…",
       enrolled: "Der Node hat sich verbunden und startet CloudNet…",
@@ -1082,7 +1082,7 @@ export const de = {
       expired: "Der Befehl ist abgelaufen, bevor sich der Node verbunden hat. Fordere einen neuen Befehl an.",
       lost: "Du hast keinen Zugriff mehr auf dieses Netzwerk.",
       enrolledSlow:
-        "CloudNet ist noch nicht online. Prüfe, ob die Installation auf dem Rechner fertig ist und ob der Rechner das Panel erreicht.",
+        "CloudNet ist noch nicht online. Prüfe, ob die Installation auf der Maschine fertig ist und ob die Maschine das Panel erreicht.",
       setup: {
         missing: "Das Panel hat keine öffentliche Adresse (APP_PUBLIC_URL).",
         missingHint: "Setze APP_PUBLIC_URL in der .env auf die https-Adresse, unter der das Panel erreichbar ist, und starte das Panel neu.",
@@ -1148,6 +1148,7 @@ export const de = {
     },
     nodes: {
       subtitle: "Die CloudNet-Nodes dieses Netzwerks.",
+      loading: "Nodes werden geladen",
       refresh: "Aktualisieren",
       add: "Node hinzufügen",
       none: "Noch keine Nodes",
@@ -1162,8 +1163,8 @@ export const de = {
       revoke: "Widerrufen",
       revokeTitle: "Node {name} widerrufen?",
       revokeDesc:
-        "Sein Runner wird sofort abgeschnitten und kann sich nie wieder mit seinem Schlüssel verbinden. CloudNet läuft auf dem Rechner weiter. Um den Rechner wieder zu nutzen, füge ihn als neuen Node hinzu.",
-      revokeArmed: "Das lässt sich nicht rückgängig machen.",
+        "Sein Runner wird sofort abgeschnitten und kann sich nie wieder mit seinem Schlüssel verbinden. CloudNet läuft auf der Maschine weiter. Um die Maschine wieder zu nutzen, füge sie als neuen Node hinzu.",
+      revokeArmed: "Klick noch einmal, um ihn zu widerrufen. Das lässt sich nicht rückgängig machen.",
       revokedToast: "Node {name} widerrufen",
       cancel: "Abbrechen",
       close: "Schließen",
@@ -1171,7 +1172,9 @@ export const de = {
       refreshFailed: "Aktualisieren hat nicht geklappt. Das ist die letzte Liste, die das Panel bekommen hat.",
       dialog: {
         title: "Node hinzufügen",
-        description: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf diesem Rechner aus.",
+        description: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf dieser Maschine aus.",
+        againTitle: "Neuer Befehl für {name}",
+        againDescription: "Der Node wartet noch auf seine Installation. Ein Befehl, den du vorher für ihn erstellt hast, gilt dann nicht mehr.",
         namePlaceholder: "z. B. lobby-1",
       },
       errors: {
@@ -2554,6 +2557,8 @@ export const de = {
     switchToLight: "Zu hellem Modus wechseln",
     switchToDark: "Zu dunklem Modus wechseln",
     back: "Zurück",
+    copy: "Kopieren",
+    copied: "Kopiert",
     yes: "Ja",
     no: "Nein",
   },
@@ -3908,7 +3913,7 @@ export const de = {
       copied: "Kopiert",
     },
     split:
-      "Der Cluster ist auseinandergefallen: {keep} und {restart} laufen beide, aber ohne einander. Jede Seite hält sich für den Head und lässt vielleicht dieselben Services laufen. Von selbst heilt das nicht. Verbinde {restart} wieder: CloudNet startet dort neu, und die Services darauf stoppen.",
+      "Der Cluster ist auseinandergefallen: {keep} und {restart} laufen beide, aber ohne einander. Jede Seite hält sich für den ganzen Cluster und lässt vielleicht dieselben Services laufen. Von selbst heilt das nicht. Verbinde {restart} wieder: CloudNet startet dort neu, und die Services darauf stoppen.",
     leftover: {
       hint: "Diese Tasks gibt es nur auf {node}: {tasks}. Sie wurden auf den anderen Nodes gelöscht, während er weg war. Lösch sie in der Konsole von {node}, sonst können sie auf allen Nodes zurückkommen, wenn er neu startet:",
       example: "tasks delete OldTask",
@@ -3946,6 +3951,7 @@ export const de = {
       hostHint: "Eine IPv4- oder IPv6-Adresse, kein Name.",
       port: "UDP-Port",
       portHint: "51820, außer dein Router leitet einen anderen weiter. Zwei Nodes hinter einem Router brauchen je einen eigenen Port.",
+      portRule: "Ein Port von 1 bis 65535.",
       seen: "Die Adresse nehmen, die das Panel sieht",
       save: "Speichern",
       saved: "Adresse gespeichert",
@@ -4010,7 +4016,7 @@ export const de = {
     },
     uninstall: {
       show: "Deinstallationsbefehl",
-      title: "{name} von der Maschine nehmen",
+      title: "CloudNet auf {name} deinstallieren",
       desc: "CloudNet und der Runner bleiben auf der Maschine, bis du sie dort deinstallierst. Führe dort einen dieser Befehle als root aus.",
       keep: "CloudNet und den Runner entfernen; die Daten von CloudNet und die Backups bleiben, nur für root lesbar",
       purge: "Dasselbe, und auch die Daten von CloudNet und die Backups löschen",
@@ -4071,7 +4077,7 @@ export const de = {
     remove: {
       title: "Netzwerk löschen",
       desc: "Löscht das Netzwerk mit seinen Mitgliedern aus dem Panel. Was auf den Maschinen liegt, bleibt dort, bis du es deinstallierst.",
-      ownerOnly: "Nur der Besitzer des Netzwerks kann es löschen.",
+      ownerOnly: "Nur der Eigentümer des Netzwerks kann es löschen.",
       loadFailed: "Was dem Löschen des Netzwerks im Weg steht, konnte nicht geladen werden.",
       inTheWay: "Diese Nodes sind noch im Netzwerk. Widerrufe sie zuerst im Tab „Nodes“:",
       active: "angemeldet",
@@ -4107,7 +4113,7 @@ export const de = {
       updateByHand: "Dieser Runner ist zu alt, um sich selbst zu aktualisieren. Führe den Installationsbefehl mit --update auf dem Node aus.",
       runnerTooNew: "Der Runner auf diesem Node ist neuer als dieses Panel. Aktualisiere zuerst das Panel.",
       runnerCurrent: "Der Runner auf diesem Node ist schon aktuell.",
-      ownerOnly: "Nur der Besitzer des Netzwerks kann es löschen.",
+      ownerOnly: "Nur der Eigentümer des Netzwerks kann es löschen.",
       networkHasNodes: "In diesem Netzwerk sind noch Nodes. Widerrufe sie zuerst.",
       confirmName: "Das ist nicht der Name des Netzwerks.",
     },

@@ -233,6 +233,13 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         </p>
       )}
 
+      {!data && !failed && (
+        <p role="status" className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />
+          {t("networks.nodes.loading")}
+        </p>
+      )}
+
       {cluster.view && (
         <NetworkClusterStatus
           networkKey={networkKey}
@@ -270,7 +277,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         {data?.nodes.map((node) => {
           const place = cluster.view?.nodes.find((one) => one.id === node.id);
           return (
-          <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "border-dashed bg-muted grayscale")}>
+          <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "border-dashed bg-muted/50 grayscale")}>
             <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 p-4">
               <div
                 className={cn(
@@ -296,7 +303,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   ) : (
                     <StatusBadge variant="disabled">{t("networks.nodes.offline")}</StatusBadge>
                   )}
-                  {place && node.state !== "pending" && (several || place.link !== "alone") && (
+                  {place && node.state !== "pending" && (place.link !== "alone" || (several && node.state === "active")) && (
                     <StatusBadge hideDot variant={place.link === "connected" ? "enabled" : place.link === "apart" ? "stopped" : "default"}>
                       {t(`networkCluster.link.${place.link}`)}
                     </StatusBadge>
@@ -325,7 +332,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   <p className="text-sm text-muted-foreground">{t("networkCluster.address", { address: place.address })}</p>
                 )}
               </div>
-              <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+              <div className="flex w-full flex-wrap items-center justify-end gap-1 sm:ml-auto sm:w-auto">
                 {canManage && place?.canConnect && (
                   <Button
                     variant="outline"

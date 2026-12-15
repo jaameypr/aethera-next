@@ -97,8 +97,8 @@ export function AddNetworkNodeDialog({
     <Dialog open={open} onOpenChange={(next) => !next && onClose(!!added)}>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{t("networks.nodes.dialog.title")}</DialogTitle>
-          <DialogDescription>{t("networks.nodes.dialog.description")}</DialogDescription>
+          <DialogTitle>{fixedName ? t("networks.nodes.dialog.againTitle", { name: fixedName }) : t("networks.nodes.dialog.title")}</DialogTitle>
+          <DialogDescription>{t(fixedName ? "networks.nodes.dialog.againDescription" : "networks.nodes.dialog.description")}</DialogDescription>
         </DialogHeader>
 
         {!added ? (

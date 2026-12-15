@@ -439,7 +439,7 @@ export const en = {
       revokeTitle: "Revoke node {name}?",
       revokeDesc:
         "Its runner is cut off at once and can never connect with its key again. To use the machine again, add it as a new node.",
-      revokeArmed: "This cannot be undone.",
+      revokeArmed: "Click again to revoke it. This cannot be undone.",
       revokeServers:
         "Servers on this node: {count}. They stay in the panel, marked as on a removed node, and can only be deleted; deleting one removes it from the panel only. Their containers stay on that machine as they are until they are removed there.",
       revokeMoves:
@@ -1139,6 +1139,7 @@ export const en = {
     },
     nodes: {
       subtitle: "The CloudNet nodes of this network.",
+      loading: "Loading nodes",
       refresh: "Refresh",
       add: "Add node",
       none: "No nodes yet",
@@ -1154,7 +1155,7 @@ export const en = {
       revokeTitle: "Revoke node {name}?",
       revokeDesc:
         "Its runner is cut off at once and can never connect with its key again. CloudNet keeps running on that machine. To use the machine again, add it as a new node.",
-      revokeArmed: "This cannot be undone.",
+      revokeArmed: "Click again to revoke it. This cannot be undone.",
       revokedToast: "Node {name} revoked",
       cancel: "Cancel",
       close: "Close",
@@ -1163,6 +1164,8 @@ export const en = {
       dialog: {
         title: "Add node",
         description: "Give the node a name, then run the command it gets on that machine.",
+        againTitle: "New command for {name}",
+        againDescription: "The node still waits for its install. A command you made for it before stops working.",
         namePlaceholder: "e.g. lobby-1",
       },
       errors: {
@@ -2541,6 +2544,8 @@ export const en = {
     switchToLight: "Switch to light mode",
     switchToDark: "Switch to dark mode",
     back: "Back",
+    copy: "Copy",
+    copied: "Copied",
     yes: "Yes",
     no: "No",
   },
@@ -3783,11 +3788,11 @@ export const en = {
     outdated: "Has old addresses",
     address: "{address} in the cluster",
     revoked:
-      "These nodes were revoked: {nodes}. The network's other nodes let them in no more, unless one is named here. Remove them to take them off the list.",
+      "These nodes were revoked: {nodes}. The network's other nodes no longer let them in, unless one is named here. Remove them to take them off the list.",
     stillIn: {
       away: "{node} was away and may still let {revoked} in. It is told as soon as it is back.",
       note: "The network's other nodes let this machine in no more from then on. That restarts nothing.",
-      trying: "{node} has not confirmed yet that it lets {revoked} in no more. The panel keeps asking it.",
+      trying: "{node} has not confirmed yet that it no longer lets {revoked} in. The panel keeps asking it.",
     },
     actions: {
       connect: "Connect",
@@ -3798,7 +3803,7 @@ export const en = {
       waiting:
         "{node} runs on its own so far. Connect it, so the network's services can run on it and its proxy reaches them. That restarts CloudNet, so pick a quiet moment.",
       templates:
-        "Templates and the files of static services are on each machine by itself: CloudNet does not copy them to the other nodes. A task needs its templates on every node it runs on. Copy to the other nodes in the Templates tab sends one there, over what they have under that name. In the console of the node that has it, this command does the same:",
+        "Templates and the files of static services are on each machine by itself: CloudNet does not copy them to the other nodes. A task needs its templates on every node it runs on. “Copy to the other nodes” in the Templates tab sends one there, over what they have under that name. In the console of the node that has it, this command does the same:",
       templatesExample: "cluster push templates local:Lobby/default",
       reconnect:
         "Nodes find each other when CloudNet starts. One that was cut off for a while stays apart until you connect it again. Tasks you deleted while a node was away can come back with it: look at the tasks then, and delete them again.",
@@ -3874,7 +3879,7 @@ export const en = {
       copied: "Copied",
     },
     split:
-      "The cluster came apart: {keep} and {restart} both run, but without each other. Each side counts as the head and may run the same services. This does not heal by itself. Connect {restart} again: its CloudNet restarts, and the services on it stop.",
+      "The cluster came apart: {keep} and {restart} both run, but without each other. Each side takes itself for the whole cluster and may run the same services. This does not heal by itself. Connect {restart} again: its CloudNet restarts, and the services on it stop.",
     leftover: {
       hint: "These tasks are on {node} only: {tasks}. They were deleted on the other nodes while it was away. Delete them in the console of {node}, or they can come back on every node when it restarts:",
       example: "tasks delete OldTask",
@@ -3886,7 +3891,7 @@ export const en = {
     reach: {
       loopback:
         "These servers listen on 127.0.0.1, so a proxy on another node does not reach them: {services}. Restart them. If it stays, their task has an address of its own set.",
-      port: "The port of these servers is none the nodes let each other at, so a proxy on another node does not reach them: {services}. Set the start port of their task to 44955 or higher.",
+      port: "The port of these servers is not one the nodes open to each other, so a proxy on another node does not reach them: {services}. Set the start port of their task to 44955 or higher.",
       open: "These servers listen at an address outside the cluster: {services}. Whoever reaches one past the proxy can play there under any name. Take the address out of their task, and do not open their ports.",
     },
     connect: {
@@ -3895,7 +3900,7 @@ export const en = {
       restartBoth:
         "CloudNet restarts on {first} and on {node}. Every service on both stops, and everyone playing there is disconnected. Expect a few minutes.",
       restartOne:
-        "CloudNet restarts on {node}, and every service on it stops. The other nodes run on.",
+        "CloudNet restarts on {node}, and every service on it stops. The other nodes keep running.",
       statics: "Static services keep their files. Those CloudNet does not start by itself have to be started again by you.",
       tasks: "The tasks and groups of {first} become those of the whole network. Those made on {node} itself are replaced.",
       apart: "Tasks and groups changed on {node} while it was apart are replaced by those of the other nodes.",
@@ -3913,6 +3918,7 @@ export const en = {
       hostHint: "An IPv4 or IPv6 address, no name.",
       port: "UDP port",
       portHint: "51820, unless your router passes on another one. Two nodes behind one router need a port each.",
+      portRule: "A port from 1 to 65535.",
       seen: "Use the address the panel sees",
       save: "Save",
       saved: "Address saved",
@@ -3956,9 +3962,9 @@ export const en = {
       noHandshake:
         "The nodes do not reach each other over WireGuard. Check their addresses, and that your provider's firewall lets UDP port 51820 through. No CloudNet was restarted.",
       firstNotBack: "CloudNet on the first node did not come back with its new address. It was put back to how it was. The node's console and its log say more.",
-      notBack: "CloudNet on the node did not come back with its new address. The other nodes run on. The node's log says more.",
+      notBack: "CloudNet on the node did not come back with its new address. The other nodes keep running. The node's log says more.",
       notRegistered: "CloudNet on a running node did not take the other one in. The node's console says more.",
-      notWhole: "Not every node sees every other one. Those that do run on. Connect the missing one again.",
+      notWhole: "Not every node sees every other one. Those that do keep running. Connect the missing one again.",
       nodeFailed: "A node did not take the change. The panel's log says why.",
       backupRuns: "A backup is being made or restored on a node. Connect it again once that is done. Its CloudNet was not restarted.",
       notAlone: "More than one node is in the cluster.",
@@ -3975,7 +3981,7 @@ export const en = {
     },
     uninstall: {
       show: "Uninstall command",
-      title: "Take {name} off its machine",
+      title: "Uninstall CloudNet on {name}",
       desc: "CloudNet and the runner stay on the machine until you uninstall them there. Run one of these on the machine as root.",
       keep: "Remove CloudNet and the runner; CloudNet's data and the backups stay, readable by root only",
       purge: "The same, and delete CloudNet's data and the backups as well",
