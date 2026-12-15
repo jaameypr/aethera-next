@@ -586,6 +586,14 @@ describe("a completed backup on this machine without a checksum, when the panel 
     return { id: backup._id, file };
   }
   const storedSum = async (id: unknown) => (await BackupModel.findById(id).lean())?.sha256;
+  let pauseMs: number;
+  beforeEach(() => {
+    pauseMs = strategy.checksumPass.pauseMs;
+    strategy.checksumPass.pauseMs = 0;
+  });
+  afterEach(() => {
+    strategy.checksumPass.pauseMs = pauseMs;
+  });
 
   it("gets the checksum of its archive as it is now, one backup after the other", async () => {
     const server = await seedServer({});
@@ -639,6 +647,53 @@ describe("a completed backup on this machine without a checksum, when the panel 
     expect(await storedSum(gone.id)).toBeUndefined();
     expect(await storedSum(there.id)).toBe(sha(await readFile(there.file)));
     expect(warn.mock.calls.some((call) => String(call[0]).includes("checksum"))).toBe(true);
+  });
+
+  it("pauses after each archive, so the disk is not read without a break beside the servers on it", async () => {
+    // After an update every archive of before has none: read back to back,
+    // they would take the disk from the servers for as long as all take.
+    strategy.checksumPass.pauseMs = 150;
+    const server = await seedServer({});
+    for (let i = 0; i < 3; i++) await withoutSum(server);
+    const { getLocalHost } = await import("@/lib/hosts");
+    const transfer = getLocalHost().transfer;
+    const hashed = transfer.checksumArchive.bind(transfer);
+    const asked: number[] = [];
+    vi.spyOn(transfer, "checksumArchive").mockImplementation(async (location) => {
+      asked.push(performance.now());
+      return hashed(location);
+    });
+
+    await strategy.keepMissingChecksums();
+
+    expect(asked).toHaveLength(3);
+    for (let i = 1; i < asked.length; i++) expect(asked[i] - asked[i - 1]).toBeGreaterThanOrEqual(140);
+  });
+
+  it("says once that an archive is gone or outside the backup folder, tries again at each start, and forgets it once it is there", async () => {
+    const server = await seedServer({});
+    const gone = await withoutSum(server);
+    const kept = await readFile(gone.file);
+    await rm(gone.file);
+    const outside = await withoutSum(server, { path: path.join(os.tmpdir(), "not-a-backup.tar.gz") });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { getLocalHost } = await import("@/lib/hosts");
+    const asked = vi.spyOn(getLocalHost().transfer, "checksumArchive");
+    const saidOf = (id: unknown) => warn.mock.calls.filter((call) => call.map(String).join(" ").includes(String(id))).length;
+
+    await strategy.keepMissingChecksums();
+    await strategy.keepMissingChecksums();
+    await strategy.keepMissingChecksums();
+
+    expect(saidOf(gone.id)).toBe(1);
+    expect(saidOf(outside.id)).toBe(1);
+    expect(asked.mock.calls.filter(([location]) => location.endsWith(path.basename(gone.file)))).toHaveLength(3);
+
+    await writeFile(gone.file, kept);
+    await strategy.keepMissingChecksums();
+    const stored = await BackupModel.findById(gone.id).lean();
+    expect(stored?.sha256).toBe(sha(kept));
+    expect(stored?.checksumMissedAt).toBeUndefined();
   });
 
   it("does not put its checksum over a record whose archive was changed meanwhile", async () => {

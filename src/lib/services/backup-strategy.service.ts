@@ -31,7 +31,6 @@ import {
   assertRestorable,
   checkedArchive,
   checkedPieces,
-  checksumOf,
   holdRestoreCopy,
   needsCopy,
   readInOrder,
@@ -423,22 +422,27 @@ export async function completeAsyncBackup(
  * async-backups module's, one of before), worked out through its host. Only
  * on the record as it was read: one whose file changed meanwhile, or that got
  * a checksum, is left as it is. One that cannot be worked out stays without
- * one (and is logged): the next start of the panel tries again. Never throws.
+ * one: that is said once and marked on its record, and the next start of the
+ * panel tries again. Never throws.
  */
-async function keepChecksum(backup: Pick<IBackup, "_id" | "path">): Promise<boolean> {
+async function keepChecksum(backup: Pick<IBackup, "_id" | "path" | "checksumMissedAt">): Promise<boolean> {
+  let sha256: string;
   try {
     let location: string;
     try {
       location = backupLocation(backup);
     } catch {
-      console.warn(`[backup-strategy] Backup ${backup._id}: its file is not in the backup folder; no checksum is kept`);
-      return false;
+      throw new Error("its file is not in the backup folder");
     }
-    const sha256 = await checksumOf({ location });
-    if (!sha256) return false;
+    sha256 = (await hostFor({ host: null }).transfer.checksumArchive(location)).sha256;
+  } catch (err) {
+    await missedChecksum(backup, err);
+    return false;
+  }
+  try {
     const kept = await BackupModel.updateOne(
       { _id: backup._id, path: backup.path, status: "completed", sha256: { $exists: false } },
-      { $set: { sha256 } },
+      { $set: { sha256 }, $unset: { checksumMissedAt: 1 } },
     );
     return kept.modifiedCount === 1;
   } catch (err) {
@@ -447,13 +451,31 @@ async function keepChecksum(backup: Pick<IBackup, "_id" | "path">): Promise<bool
   }
 }
 
+/** Says once that the checksum of a backup could not be worked out, and marks its record so. */
+async function missedChecksum(backup: Pick<IBackup, "_id" | "checksumMissedAt">, err: unknown): Promise<void> {
+  if (backup.checksumMissedAt) return;
+  console.warn(
+    `[backup-strategy] Could not work out the checksum of backup ${backup._id}; it is kept without one (tried again at each start, not said again):`,
+    err instanceof Error ? err.message : String(err),
+  );
+  await BackupModel.updateOne({ _id: backup._id }, { $set: { checksumMissedAt: new Date() } }).catch(() => {});
+}
+
+/**
+ * The startup pass over archives without a checksum: after each archive it
+ * waits as long as that one took, and at least `pauseMs`, so it reads a disk
+ * at most half the time, beside the servers that run on it.
+ */
+export const checksumPass = { pauseMs: 1_000 };
+
 /**
  * Works out the checksum of each completed backup on this machine that has
- * none, one after the other: those v1.3.0 completed at its first start (the
- * v1.2 worker made them), those of before checksums, and an async-backups
- * module's whose checksum the panel stopped in. From then on each is checked
- * as one made with a checksum is. Called in the background when the panel
- * starts; a backup on a node is that node's runner's, and not asked for.
+ * none, one after the other, with a pause after each (checksumPass): those
+ * v1.3.0 completed at its first start (the v1.2 worker made them), those of
+ * before checksums, and an async-backups module's whose checksum the panel
+ * stopped in. From then on each is checked as one made with a checksum is.
+ * Called in the background when the panel starts; a backup on a node is that
+ * node's runner's, and not asked for.
  */
 export async function keepMissingChecksums(): Promise<void> {
   await connectDB();
@@ -463,10 +485,16 @@ export async function keepMissingChecksums(): Promise<void> {
     host: { $in: [null, LOCAL_HOST_ID] },
     path: { $type: "string" },
   })
-    .select("_id path")
-    .lean<Pick<IBackup, "_id" | "path">[]>();
+    .select("_id path checksumMissedAt")
+    .lean<Pick<IBackup, "_id" | "path" | "checksumMissedAt">[]>();
   let kept = 0;
-  for (const backup of backups) if (await keepChecksum(backup)) kept++;
+  for (const [i, backup] of backups.entries()) {
+    const started = Date.now();
+    if (await keepChecksum(backup)) kept++;
+    if (i < backups.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, Math.max(checksumPass.pauseMs, Date.now() - started)));
+    }
+  }
   if (backups.length > 0) {
     console.log(`[backup-strategy] Worked out the checksum of ${kept} of ${backups.length} backup(s) that had none`);
   }
