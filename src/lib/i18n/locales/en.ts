@@ -2541,6 +2541,7 @@ export const en = {
     unknown: "Unknown",
     language: "Language",
     switchLanguage: "Switch language",
+    showPassword: "Show password",
     switchToLight: "Switch to light mode",
     switchToDark: "Switch to dark mode",
     back: "Back",

@@ -2554,6 +2554,7 @@ export const de = {
     unknown: "Unbekannt",
     language: "Sprache",
     switchLanguage: "Sprache wechseln",
+    showPassword: "Passwort anzeigen",
     switchToLight: "Zu hellem Modus wechseln",
     switchToDark: "Zu dunklem Modus wechseln",
     back: "Zurück",

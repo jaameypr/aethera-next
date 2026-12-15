@@ -149,6 +149,21 @@ describe("the editor", () => {
     expect(one.write).toHaveBeenLastCalledWith("server.properties", "motd=new", "v2");
   });
 
+  it("has the browser ask before the page goes with changes that are not saved, and only then", async () => {
+    const asks = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    render(<FileManager source={source()} />);
+    await open();
+    expect(asks()).toBe(false);
+    fireEvent.change(editor(), { target: { value: "motd=new" } });
+    expect(asks()).toBe(true);
+    await act(async () => fireEvent.click(save()));
+    expect(asks()).toBe(false);
+  });
+
   it("saves nothing before the file was read, or when it could not be", async () => {
     let answer!: (v: { content: string }) => void;
     const one = source({ read: vi.fn(() => new Promise<{ content: string }>((r) => (answer = r))) });

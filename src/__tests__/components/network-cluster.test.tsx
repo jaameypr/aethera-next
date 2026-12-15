@@ -113,6 +113,17 @@ describe("a network's cluster in the Nodes tab", () => {
     expect(screen.queryByRole("button", { name: /^Address/ })).toBeNull();
   });
 
+  it("tells what to mind to who makes templates or connects nodes, and not to a viewer, who can do nothing about it", async () => {
+    canManage = false;
+    cluster.nodes = [place(A, "vm-a"), place(B, "vm-b")];
+    await show();
+    expect((await row("vm-a")).getByText("Connected")).toBeTruthy();
+    expect(screen.queryByText(/cluster push templates/)).toBeNull();
+    cleanup();
+    render(<NetworkNodesPanel networkKey="lobby" canUseTemplates />);
+    expect(await screen.findByText(/cluster push templates/)).toBeTruthy();
+  });
+
   it("has no controls for who may not change nodes", async () => {
     canManage = false;
     cluster.nodes = [place(A, "vm-a"), place(B, "vm-b", { link: "draining" })];

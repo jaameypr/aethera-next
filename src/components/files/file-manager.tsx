@@ -226,9 +226,17 @@ export function FileManager({ source }: { source: FileSource }) {
     setRead((known) => new Map([...known].filter(([folder]) => folder !== path && !folder.startsWith(`${path}/`))));
   }
 
+  const dirty = opened !== null && opened.path === selectedFile && fileContent !== opened.saved;
+  // The browser asks before the page is closed or loaded anew with changes that are not saved.
+  useEffect(() => {
+    if (!dirty) return;
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [dirty]);
+
   /** Opens a file somebody chose, but asks first where the open one would lose changes. */
   function choose(filepath: string) {
-    const dirty = opened !== null && opened.path === selectedFile && fileContent !== opened.saved;
     if (!dirty) void handleSelect(filepath);
     else if (filepath !== opened.path) setPendingAction({ type: "leave", path: opened.path, to: filepath });
   }
