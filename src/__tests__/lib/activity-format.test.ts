@@ -318,3 +318,22 @@ describe("formatActivityLabel for a server its node kept stopped", () => {
     );
   });
 });
+
+describe("formatActivityLabel for a change to a network's template", () => {
+  const details = { networkName: "Lobby net", template: "local/Lobby/default", path: "plugins/a.jar" };
+
+  it("says the template and the path, and a folder's files as that", () => {
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_FILE_WRITTEN", "alice", details)).toBe(
+      "alice wrote plugins/a.jar in template local/Lobby/default of network Lobby net",
+    );
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_FILE_DELETED", "alice", { ...details, path: "plugins", folder: true, count: 3 })).toBe(
+      "alice deleted all files in plugins (3) in template local/Lobby/default of network Lobby net",
+    );
+  });
+
+  it("says of one that ended in an error that it may have been done all the same, in both languages", () => {
+    const failed = { ...details, result: "failed", error: "CLOUDNET_UNREACHABLE" };
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_DELETED", "alice", failed)).toMatch(/some or all of it may have been done\)$/);
+    expect(formatActivityLabel(buildT(de), "NETWORK_TEMPLATE_DELETED", "alice", failed)).toMatch(/ganz oder teilweise geschehen sein\)$/);
+  });
+});

@@ -2,6 +2,8 @@ import os from "node:os";
 import { HELPER_NOT_SENT_TEXT, HostError, type HostErrorCode } from "../errors";
 import { ProtocolError } from "../protocol/check";
 import {
+  parseBulkDownload,
+  parseBulkUpload,
   parsePortSpec,
   parseRestCall,
   type PortList,
@@ -16,6 +18,7 @@ import { takeAnnouncement } from "../runner/announce";
 import type { OrderFn } from "../runner/order-handler";
 import type { StateStore } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
+import type { CloudnetBulk } from "./bulk";
 import type { CloudnetConfig } from "./config";
 import { askLimits, type HelperCall } from "./helper-client";
 import { HELPER_UPDATE_RUNTIME_MAX_MS, helperRuntimeMaxMs, type HelperAnswer, type HelperRequest } from "./helper/request";
@@ -97,6 +100,8 @@ function fromHelper(answer: { code: string; message: string }): Error {
 export function createCloudnetHandlers(d: {
   config: CloudnetConfig;
   relay: Pick<RestRelay, "call">;
+  /** The files of templates, as bytes (bulk.ts). */
+  bulk: Pick<CloudnetBulk, "upload" | "download">;
   /** One request to the root helper within `totalMs` (helper-client.ts askHelper). */
   helper: (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
   /** The runner's state: where an address the panel announces is kept. */
@@ -194,9 +199,9 @@ export function createCloudnetHandlers(d: {
    * node's journal: its reason, as one plain line, and never the command
    * itself.
    */
-  function restCall(a: unknown): RestCall {
+  function restCall<T>(parse: (value: unknown) => T, a: unknown): T {
     try {
-      return checked(() => parseRestCall(a));
+      return checked(() => parse(a));
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       d.log?.(`Refused a REST call of the panel: ${reason.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?").slice(0, 200)}`);
@@ -228,7 +233,9 @@ export function createCloudnetHandlers(d: {
       await takeAnnouncement(d.store, o.announcement, d.log);
     },
 
-    "cloudnet.rest": async (a): Promise<RestAnswer> => d.relay.call(restCall(a)),
+    "cloudnet.rest": async (a): Promise<RestAnswer> => d.relay.call(restCall<RestCall>(parseRestCall, a)),
+    "cloudnet.restUpload": async (a) => d.bulk.upload(restCall(parseBulkUpload, a)),
+    "cloudnet.restDownload": async (a) => d.bulk.download(restCall(parseBulkDownload, a)),
     "cloudnet.hostMetrics": async (a) => {
       args(a);
       return hostMetrics(config.cloudnetDir);

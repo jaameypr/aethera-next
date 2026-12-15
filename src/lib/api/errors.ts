@@ -205,6 +205,8 @@ const CONFLICT_CODES = new Set<string>([
   "CLOUDNET_UNREACHABLE",
   "REST_AUTH_FAILED",
   "UPDATE_REFUSED",
+  "NO_DISK_ROOM",
+  "FILE_CUT_OFF",
 ]);
 
 /**

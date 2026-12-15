@@ -93,14 +93,23 @@ interface FinishState {
 }
 
 /**
- * Has the panel hand the upload at `base`, all of it there, to its host and
- * follows that job: finished again while its job ends in an error another
- * finish may mend, FINISHES times in all. One only the user can mend
- * (MENDED_BY_THE_USER) is said at once, the upload kept. Resolves with the
- * done job.
+ * Where an upload's pieces go (PUT, and DELETE lets go of it), and where its
+ * finish is asked for.
+ */
+export interface UploadPlace {
+  url: string;
+  finishUrl: string;
+}
+
+/**
+ * Has the panel hand the upload that is finished at `finishUrl`, all of it
+ * there, to its host and follows that job: finished again while its job ends
+ * in an error another finish may mend, FINISHES times in all. One only the
+ * user can mend (MENDED_BY_THE_USER) is said at once, the upload kept.
+ * Resolves with the done job.
  */
 async function finishAndFollow(
-  base: string,
+  finishUrl: string,
   finishBody: Record<string, unknown>,
   options: ServerUploadOptions,
   state: FinishState,
@@ -113,7 +122,7 @@ async function finishAndFollow(
   async function startHandOver(): Promise<string> {
     for (let failures = 0; ; ) {
       if (signal?.aborted) throw new UploadError("cancelled");
-      const res = await fetch(`${base}/finish`, {
+      const res = await fetch(finishUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(finishBody),
@@ -181,10 +190,21 @@ async function finishAndFollow(
  * page dropped as it was left ends as failed (UPLOAD_DROPPED) when the page
  * is shown again from the back/forward cache.
  */
-export async function uploadToServer(
+export function uploadToServer(
   serverId: string,
   file: Blob,
   purpose: UploadPurpose,
+  finishBody: Record<string, unknown>,
+  options: ServerUploadOptions = {},
+): Promise<FollowedJob> {
+  return uploadTo((uploadId) => placeOf(serverId, uploadId), file, purpose, finishBody, options);
+}
+
+/** The same for any place of the panel's that takes uploads as a server's does (a template of a network). */
+export async function uploadTo(
+  placeFor: (uploadId: string) => UploadPlace,
+  file: Blob,
+  purpose: string,
   finishBody: Record<string, unknown>,
   options: ServerUploadOptions = {},
 ): Promise<FollowedJob> {
@@ -192,7 +212,7 @@ export async function uploadToServer(
   const waitMs = options.waitMs ?? defaultWaitMs;
   const uploadId = crypto.randomUUID();
   options.onStarted?.(uploadId);
-  const base = uploadBase(serverId, uploadId);
+  const { url: base, finishUrl } = placeFor(uploadId);
   let ended = false;
   // While a job runs, the hand-over cannot be taken back. A hand-over that
   // failed for good: the panel removed the staged file.
@@ -239,7 +259,7 @@ export async function uploadToServer(
       { url: base, method: "PUT", uploadId, headers: { "X-Upload-Purpose": purpose } },
       { onProgress, signal: work.signal, waitMs },
     );
-    const job = await finishAndFollow(base, finishBody, { ...options, signal: work.signal }, state);
+    const job = await finishAndFollow(finishUrl, finishBody, { ...options, signal: work.signal }, state);
     ended = true;
     return job;
   } catch (caught) {
@@ -274,7 +294,7 @@ export async function finishAgain(
   options: ServerUploadOptions = {},
 ): Promise<FollowedJob> {
   try {
-    return await finishAndFollow(uploadBase(serverId, uploadId), finishBody, options, {
+    return await finishAndFollow(placeOf(serverId, uploadId).finishUrl, finishBody, options, {
       jobRunning: false,
       removed: false,
     });
@@ -289,12 +309,13 @@ export async function finishAgain(
  * panel's sweep.
  */
 export function discardUpload(serverId: string, uploadId: string): Promise<void> {
-  return fetch(uploadBase(serverId, uploadId), { method: "DELETE" }).then(
+  return fetch(placeOf(serverId, uploadId).url, { method: "DELETE" }).then(
     () => {},
     () => {},
   );
 }
 
-function uploadBase(serverId: string, uploadId: string): string {
-  return `/api/servers/${encodeURIComponent(serverId)}/uploads/${encodeURIComponent(uploadId)}`;
+function placeOf(serverId: string, uploadId: string): UploadPlace {
+  const url = `/api/servers/${encodeURIComponent(serverId)}/uploads/${encodeURIComponent(uploadId)}`;
+  return { url, finishUrl: `${url}/finish` };
 }

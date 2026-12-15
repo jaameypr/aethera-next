@@ -10,13 +10,13 @@ describe("the network tabs", () => {
     expect(visibleTabs(networkPermissionsOf("viewer"))).toEqual(["services", "players", "nodes", "members"]);
   });
 
-  it("shows a manager the same: the others are not built yet", () => {
-    expect(visibleTabs(networkPermissionsOf("manager"))).toEqual(["services", "players", "nodes", "members"]);
+  it("shows a manager the Templates as well: the others are not built yet", () => {
+    expect(visibleTabs(networkPermissionsOf("manager"))).toEqual(["services", "templates", "players", "nodes", "members"]);
   });
 
   it("shows an admin and the owner the Console and Settings as well", () => {
-    expect(visibleTabs(networkPermissionsOf("admin"))).toEqual(["services", "console", "players", "nodes", "members", "settings"]);
-    expect(visibleTabs(networkPermissionsOf("owner"))).toEqual(["services", "console", "players", "nodes", "members", "settings"]);
+    expect(visibleTabs(networkPermissionsOf("admin"))).toEqual(["services", "console", "templates", "players", "nodes", "members", "settings"]);
+    expect(visibleTabs(networkPermissionsOf("owner"))).toEqual(["services", "console", "templates", "players", "nodes", "members", "settings"]);
   });
 
   it("lists the eight tabs in order, the console ready", () => {
@@ -24,7 +24,8 @@ describe("the network tabs", () => {
       "services", "console", "templates", "players", "backups", "nodes", "members", "settings",
     ]);
     expect(NETWORK_TABS.find((t) => t.id === "console")).toMatchObject({ permission: "network.node-console", ready: true });
-    expect(NETWORK_TABS.filter((t) => t.ready).map((t) => t.id)).toEqual(["services", "console", "players", "nodes", "members", "settings"]);
+    expect(NETWORK_TABS.find((t) => t.id === "templates")).toMatchObject({ permission: "network.templates", ready: true });
+    expect(NETWORK_TABS.filter((t) => t.ready).map((t) => t.id)).toEqual(["services", "console", "templates", "players", "nodes", "members", "settings"]);
   });
 
   it("shows nothing to who holds no permission", () => {

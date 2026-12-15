@@ -859,6 +859,19 @@ export interface PieceUploads {
   sweepStaged(maxAgeMs: number): Promise<number>;
 }
 
+/** A zip for a template of a CloudNet network, checked whole (local/template-zip.ts). */
+export interface TemplateZip {
+  /** Its files, each a path inside the template, with the bytes it unpacks to. */
+  files: Array<{ path: string; size: number }>;
+  /** The folders in it that hold nothing. */
+  folders: string[];
+  /** What all its files unpack to. */
+  bytes: number;
+  /** The file `files[index]`, unpacked as it is read; one that is not the size it said fails. */
+  open(index: number): Promise<ReadableStream<Uint8Array>>;
+  close(): void;
+}
+
 /**
  * What the panel keeps on its own machine without it belonging to a server:
  * the files users upload, and modpack files on their way into a new server.
@@ -878,6 +891,8 @@ export interface PanelStore {
   };
   /** Uploads that arrive in pieces, for any target; see PieceUploads. */
   pieceUploads: PieceUploads;
+  /** The zip of an upload in `pieceUploads`: checked, then open to be read. A JobInputError for one that is refused. */
+  templateZip(owner: string, uploadId: string): Promise<TemplateZip>;
   /**
    * Backup archives uploaded in pieces to be imported, in the import folder
    * of the backup directory (`imports/<fileName>`), where the import takes

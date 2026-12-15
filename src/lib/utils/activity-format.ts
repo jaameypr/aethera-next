@@ -43,6 +43,9 @@ const PLAYER_ACTIONS = new Set(["NETWORK_PLAYER_KICKED", "NETWORK_PLAYER_SENT"])
 
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
 
+/** A change to a network's template (templates.service.ts): `result: "failed"` when it failed, with part of it maybe made. */
+const TEMPLATE_CHANGE = /^NETWORK_TEMPLATE_/;
+
 /** SERVER_RESTART_DROPPED's `reason`: the label that says why. */
 const DROP_REASONS: Record<string, string> = { maintenance: "MAINTENANCE", panelStopped: "PANEL_STOPPED" };
 
@@ -104,6 +107,9 @@ export function activityLabelParts(
     player: visibleText(String(details.playerName ?? "")),
     port: String(details.port ?? ""),
     proto: String(details.proto ?? ""),
+    // A template of a CloudNet network, and a file or folder in it.
+    template: String(details.template ?? ""),
+    path: String(details.path ?? ""),
     quota: String(details.quota ?? ""),
     hours: String(details.holdHours ?? ""),
     // A route name (ROUTE_HOLD_RELEASED).
@@ -156,6 +162,11 @@ export function activityLabelParts(
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";
     else if (details.change === "port") key = "SERVER_ROUTING_CHANGED_PORT";
+  }
+  if (TEMPLATE_CHANGE.test(action)) {
+    if (action === "NETWORK_TEMPLATE_FILE_DELETED" && details.folder === true) key = "NETWORK_TEMPLATE_FILE_DELETED_FOLDER";
+    const label = t(`activity.actions.${key}`, vars);
+    return [{ text: details.result === "failed" ? `${label} ${t("networkTemplates.changeFailed")}` : label }];
   }
   const label = t(`activity.actions.${key}`, vars);
   return [{ text: NETWORK_CHANGES.has(action) && details.result === "unknown" ? `${label} ${t("activity.outcomeUnknown")}` : label }];

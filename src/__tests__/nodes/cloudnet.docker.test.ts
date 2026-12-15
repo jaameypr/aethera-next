@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +24,7 @@ import {
   type Run,
 } from "./harness/harness";
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
+import { madeZip } from "../host/made-zip";
 import { nodeMaker } from "./maker";
 
 // The CloudNet install end to end, on a fresh Debian 12, Ubuntu 22.04 (the
@@ -192,6 +193,9 @@ function withPanel() {
     process.env.MONGODB_URI = mongo.getUri();
     process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
     process.env.APP_PUBLIC_URL = harness.panelUrl;
+    // Where the panel keeps an upload until it is whole (rows 18 and 19).
+    process.env.AETHERA_DATA_DIR = path.join(release, "run");
+    process.env.AETHERA_BACKUP_DIR = path.join(release, "backups");
     process.env.AETHERA_RUNNER_IMAGE = harness.runnerImage;
     pin(first);
     await (await import("@/lib/db/connection")).connectDB();
@@ -802,6 +806,143 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(journal()).not.toContain("user aethera");
       expect((await cloudnet.cloudnetRest(nodeId, { method: "GET", path: "/api/v3/node", query: {} })).status).toBe(200);
     }, 2 * MINUTE);
+
+    // Templates (#60), past their routes. CloudNet's part is the same on both distributions.
+    const TEMPLATES = "/opt/cloudnet/local/templates";
+    /** The template Lobby/<name> as the network's owner opens it. */
+    const lobbyTemplate = async (name: string) => {
+      const { resolveNetworkAccess } = await import("@/lib/networks/network-access");
+      const { templatePlace } = await import("@/lib/networks/templates.service");
+      const access = await resolveNetworkAccess(networkKey, admin);
+      if (!access) throw new Error(`The owner has no access to ${networkKey}`);
+      return templatePlace(access, nodeId, { storage: "local", prefix: "Lobby", name });
+    };
+    /** Uploads `bytes` to the template as the browser does, and waits for the job. */
+    const uploaded = async (name: string, bytes: Buffer, purpose: "template-file" | "template-zip", body: { path?: string }) => {
+      const { acceptTemplatePiece, finishTemplateUpload } = await import("@/lib/networks/template-uploads.service");
+      const { AsyncJobModel } = await import("@/lib/db/models/async-job");
+      const place = await lobbyTemplate(name);
+      const id = randomUUID();
+      await acceptTemplatePiece(place, admin, id, { offset: 0, size: bytes.byteLength, purpose, data: bytes });
+      const { jobId } = await finishTemplateUpload(place, admin, id, body);
+      const job = () => AsyncJobModel.findById(jobId).lean();
+      await until("the upload's job", async () => (await job())?.status !== "running", 5 * MINUTE);
+      return (await job()) as unknown as { status: string; error?: string; result?: Record<string, unknown> };
+    };
+    const whole = async (stream: ReadableStream<Uint8Array>) => Buffer.from(await new Response(stream as never).arrayBuffer());
+
+    onDebian("18: a template's files: made, read, changed by two, large ones both ways, deleted", async () => {
+      const t = await import("@/lib/networks/templates.service");
+      const place = await lobbyTemplate("aethera");
+      await t.makeTemplate(place, admin);
+      expect(await refusal(t.makeTemplate(place, admin))).toBe("TEMPLATE_EXISTS");
+      const { version: first } = await t.writeTemplateFile(place, admin, "config/a b \u00e4%#.yml", "a: 1", "none");
+      expect((await t.readTemplateFile(place, "config/a b \u00e4%#.yml")).content).toBe("a: 1");
+      await t.writeTemplateFile(place, admin, "config/a b \u00e4%#.yml", "a: 2", first);
+      expect(await refusal(t.writeTemplateFile(place, admin, "config/a b \u00e4%#.yml", "a: 3", first))).toBe("FILE_CHANGED");
+      await t.writeTemplateFile(place, admin, "empty.txt", "", "none");
+      await t.makeFolder(place, admin, "worlds");
+      expect(await refusal(t.makeFolder(place, admin, "worlds"))).toBe("FILE_EXISTS");
+
+      // Over CloudNet's body limit of 5 MiB: in parts, and the same bytes on the node and back.
+      const large = randomBytes(12 * 1024 * 1024 + 7);
+      expect(await uploaded("aethera", large.subarray(0, 7 * 1024 * 1024), "template-file", { path: "plugins/large.jar" })).toMatchObject({ status: "done" });
+      const hex = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+      const there = () => ok(exec(m.name, `sha256sum ${TEMPLATES}/Lobby/aethera/plugins/large.jar | cut -d' ' -f1`), "sha256sum").trim();
+      expect(there()).toBe(hex(large.subarray(0, 7 * 1024 * 1024)));
+      const back = await t.downloadTemplate(place, admin, "plugins/large.jar");
+      expect(hex(await whole(back.stream))).toBe(there());
+
+      const { entries, leftOut } = await t.listTemplateFiles(place);
+      expect(leftOut).toBe(0);
+      expect(entries.map((e) => [e.path, e.isDirectory])).toEqual([
+        ["config", true],
+        ["plugins", true],
+        ["worlds", true],
+        ["empty.txt", false],
+      ]);
+      expect(await t.emptyFolder(place, admin, "config")).toEqual({ files: 1 });
+      // CloudNet keeps the folder.
+      expect((await t.listTemplateFiles(place)).entries.find((e) => e.path === "config")?.children).toEqual([]);
+      // Nothing of the transfers stays on the node.
+      expect(ok(exec(m.name, "find /var/lib/aethera-runner/bulk -type f | wc -l"), "the runner's folder").trim()).toBe("0");
+    }, 10 * MINUTE);
+
+    onDebian("19: a template goes down as a zip and comes up again from it; a bad zip changes nothing", async () => {
+      const t = await import("@/lib/networks/templates.service");
+      const { openTemplateZip } = await import("@/host/local/template-zip");
+      const from = await t.downloadTemplate(await lobbyTemplate("aethera"), admin, null);
+      const bytes = await whole(from.stream);
+      const at = path.join(release, "template.zip");
+      writeFileSync(at, bytes);
+      const zip = await openTemplateZip(at);
+      const names = zip.files.map((f) => f.path).sort();
+      zip.close();
+      expect(names).toEqual(["empty.txt", "plugins/large.jar"]);
+
+      const copy = await lobbyTemplate("copy");
+      await t.makeTemplate(copy, admin);
+      expect(await uploaded("copy", bytes, "template-zip", {})).toMatchObject({ status: "done", result: { files: 2 } });
+      expect(ok(exec(m.name, `cd ${TEMPLATES}/Lobby && diff -r aethera copy | grep -v '^Only in aethera: ' || true`), "diff").trim()).toBe("");
+
+      for (const entry of [{ name: "../../../../config.json", data: "x" }, { name: "plugins", data: "/opt/cloudnet", mode: 0o120777 }]) {
+        const job = await uploaded("copy", madeZip([{ name: "first.txt", data: "x" }, entry]), "template-zip", {});
+        expect(job).toMatchObject({ status: "error", result: { canRetry: false } });
+      }
+      expect(exec(m.name, `test -e ${TEMPLATES}/Lobby/copy/first.txt`).status).not.toBe(0);
+      await t.removeTemplate(copy, admin);
+      expect(exec(m.name, `test -e ${TEMPLATES}/Lobby/copy`).status).not.toBe(0);
+    }, 10 * MINUTE);
+
+    onDebian("20: the runner itself refuses a way out of a template, whatever the panel sends", async () => {
+      const transfer = "t".repeat(22);
+      const T = "/api/v3/template/local/Lobby/aethera";
+      const send = (type: "cloudnet.rest" | "cloudnet.restDownload" | "cloudnet.restUpload", args: Record<string, unknown>) =>
+        refusal(outbox.sendOrder(nodeId, type, args));
+      ok(exec(m.name, "touch /opt/cloudnet/aethera-canary.txt && chown cloudnet: /opt/cloudnet/aethera-canary.txt"), "the canary");
+      for (const out of ["../../../../aethera-canary.txt", "/opt/cloudnet/aethera-canary.txt", "a/../../../../../aethera-canary.txt", "..\\x", "a\u0000"]) {
+        expect(await send("cloudnet.rest", { method: "DELETE", path: `${T}/file`, query: { path: out } }), out).toBe("REFUSED");
+        expect(await send("cloudnet.restDownload", { path: `${T}/file/download`, query: { path: out }, transfer }), out).toBe("REFUSED");
+        expect(await send("cloudnet.restUpload", { path: `${T}/file/create`, query: { path: out }, transfer, size: 0 }), out).toBe("REFUSED");
+      }
+      for (const up of ["/api/v3/template/local/%2E%2E/%2E%2E", "/api/v3/template/local/../..", `${T}/deploy`, `${T}/file/append`]) {
+        expect(await send("cloudnet.restDownload", { path: up, query: {}, transfer }), up).toBe("PATH_REFUSED");
+        expect(await send("cloudnet.rest", { method: "DELETE", path: up, query: {} }), up).toBe("PATH_REFUSED");
+      }
+      ok(exec(m.name, "test -f /opt/cloudnet/aethera-canary.txt && rm /opt/cloudnet/aethera-canary.txt"), "the canary is still there");
+    }, 5 * MINUTE);
+
+    onDebian("21: a file edited in a template is in the next rotating service made from it", async () => {
+      const t = await import("@/lib/networks/templates.service");
+      const place = await lobbyTemplate("default");
+      // Answers at once, and downloads on: the jar is there when its size stands still.
+      await typedInPanel("version installtemplate local:Lobby/default paper 1.21.8");
+      const jar = () => exec(m.name, `stat -c %s ${TEMPLATES}/Lobby/default/paper.jar 2>/dev/null`).out.trim();
+      let was = "";
+      await until("the version in the template", async () => {
+        const now = jar();
+        const still = now !== "" && Number(now) > 1_000_000 && now === was;
+        was = now;
+        return still;
+      }, 5 * MINUTE);
+      await typedInPanel("tasks task Lobby set maxHeapMemory 512");
+
+      const inService = () => exec(m.name, "cat /opt/cloudnet/temp/services/Lobby-*/aethera-test.txt 2>/dev/null").out.trim();
+      let seen: string | undefined;
+      for (const text of ["first", "second"]) {
+        ({ version: seen } = await t.writeTemplateFile(place, admin, "aethera-test.txt", text, seen ?? "none"));
+        await typedInPanel("create by Lobby 1 --start");
+        await until(`"${text}" in the service`, () => inService() === text, 2 * MINUTE);
+        // Rotating: its folder goes with it.
+        await typedInPanel("service Lobby-1 stop");
+        await until("the service's folder is gone", () => exec(m.name, "ls -d /opt/cloudnet/temp/services/Lobby-1_* 2>/dev/null").out.trim() === "", 3 * MINUTE);
+      }
+      const logged = (await audited("NETWORK_TEMPLATE_FILE_WRITTEN")).filter((d) => d.nodeId === nodeId && d.path === "aethera-test.txt");
+      expect(logged.map((d) => [d.template, d.size, d.result])).toEqual([
+        ["local/Lobby/default", 5, undefined],
+        ["local/Lobby/default", 6, undefined],
+      ]);
+    }, 20 * MINUTE);
 
     it("13: a revoked node cannot come back", async () => {
       await nodes.revokeNode(nodeId, admin);

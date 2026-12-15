@@ -242,6 +242,7 @@ function handlers(
   const h = createCloudnetHandlers({
     config: CONFIG,
     relay: { call: vi.fn() },
+    bulk: { upload: vi.fn(), download: vi.fn() },
     helper,
     store: new StateStore(dir, {} as RunnerState),
     update: o.fetchUpdate ?? ((_pin, install) => install()),

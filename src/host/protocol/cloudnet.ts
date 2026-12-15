@@ -222,6 +222,71 @@ export function playerSendPath(playerId: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Templates (#60)
+// ---------------------------------------------------------------------------
+
+/**
+ * A template's storage, prefix and name: one plain path segment each, as the
+ * relay's paths have them. CloudNet checks none of them (it resolves
+ * `<storage>/<prefix>/<name>/<path>` as it is, so a `..` or an absolute path
+ * would leave the template); this form and templateFileProblem's are what
+ * keeps a call inside it, on the panel and again on the runner.
+ */
+const TEMPLATE_PART = /^[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}$/;
+/** Characters of a path inside a template: what a value of the relay's query may have. */
+export const TEMPLATE_FILE_PATH_MAX = QUERY_VALUE_MAX;
+/** Bytes of one name in it: what a Linux file system takes. */
+const FILE_NAME_MAX_BYTES = 255;
+
+export interface TemplateRef {
+  storage: string;
+  prefix: string;
+  name: string;
+}
+
+export function isTemplatePart(value: unknown): value is string {
+  return typeof value === "string" && TEMPLATE_PART.test(value);
+}
+
+/** The path of a template's endpoint: `rest` is "" for the template itself, or "file/info" and the like. */
+export function templatePath(t: TemplateRef, rest = ""): string {
+  if (!isTemplatePart(t.storage) || !isTemplatePart(t.prefix) || !isTemplatePart(t.name)) fail("Not a template");
+  return `/api/v3/template/${t.storage}/${t.prefix}/${t.name}${rest ? `/${rest}` : ""}`;
+}
+
+/**
+ * Why `path` does not name a file or folder inside a template, or null:
+ * names with `/` between them, none of them empty (so it is not absolute),
+ * `.` or `..`, and no backslash, control, format or line separator
+ * character.
+ */
+export function templateFileProblem(path: unknown): string | null {
+  if (typeof path !== "string") return "The path is not a text";
+  if (path.length < 1 || path.length > TEMPLATE_FILE_PATH_MAX) return `A path has 1 to ${TEMPLATE_FILE_PATH_MAX} characters`;
+  if (/[\p{C}\p{Zl}\p{Zp}]/u.test(path)) return "A path has no control or invisible characters";
+  if (path.includes("\\")) return "A path has no backslash";
+  for (const name of path.split("/")) {
+    if (name === "") return "A path is relative and has no empty part";
+    if (name === "." || name === "..") return "A path has no . or .. in it";
+    if (Buffer.byteLength(name) > FILE_NAME_MAX_BYTES) return `A name has at most ${FILE_NAME_MAX_BYTES} bytes`;
+  }
+  return null;
+}
+
+/** A file in a template, whole: the most that is sent to one. */
+export const TEMPLATE_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
+/** A file of a template, or a template as a zip: the most that is fetched. */
+export const TEMPLATE_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+/** The list of all files of a template, as CloudNet's JSON: about 70 000 of them. */
+export const TEMPLATE_LIST_MAX_BYTES = 16 * 1024 * 1024;
+
+const TEMPLATE = "\\/api\\/v3\\/template\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}";
+/** The endpoint `rest` of any template, and nothing below it. */
+function ofTemplate(rest = ""): RegExp {
+  return new RegExp(`^${TEMPLATE}${rest ? `\\/${rest.replaceAll("/", "\\/")}` : ""}$`);
+}
+
+// ---------------------------------------------------------------------------
 // The REST relay
 // ---------------------------------------------------------------------------
 
@@ -260,11 +325,27 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  *                                         sends one online player to a
  *                                         service, named by the query
  *                                         `target` (#62)
+ *   GET  /api/v3/templateStorage          the names of the template storages
+ *   GET  /api/v3/templateStorage/<storage>/templates
+ *                                         the templates of one
+ *   POST <template>/create                an empty template (#60); <template>
+ *                                         is /api/v3/template/<storage>/
+ *                                         <prefix>/<name>
+ *   DELETE <template>                     the template with all it holds
+ *   GET  <template>/exists                whether it is there
+ *   POST <template>/directory/create      an empty folder in it
+ *   GET  <template>/file/exists           whether a file or folder is there
+ *   DELETE <template>/file                one file (CloudNet removes no folder)
  *
  * The answers of the four of #58 hold more than the panel's pages need:
  * passwords in environment variables and Java options, players' addresses.
  * module-rest has no narrower ones, so the runner takes that out before they
  * leave the node (leftOutOf).
+ *
+ * What a template holds is code the node runs: changing it is
+ * network.templates. Its files themselves go as bytes, by orders of their
+ * own (BULK_PATHS). The template pairs take no body, and only the query
+ * QUERY_RULES names, so no path in one leaves its template.
  *
  * The command pair has a rule for its body (BODY_RULES), which parseRestCall
  * applies on both sides: exactly `{"command": <text>}`, and the text one
@@ -300,6 +381,14 @@ export const RELAY_ALLOWED: RelayPairs = [
   ["GET", /^\/api\/v3\/player\/online$/],
   ["POST", /^\/api\/v3\/player\/online\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/kick$/],
   ["POST", /^\/api\/v3\/player\/online\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/connectService$/],
+  ["GET", /^\/api\/v3\/templateStorage$/],
+  ["GET", /^\/api\/v3\/templateStorage\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\/templates$/],
+  ["POST", ofTemplate("create")],
+  ["DELETE", ofTemplate()],
+  ["GET", ofTemplate("exists")],
+  ["POST", ofTemplate("directory/create")],
+  ["GET", ofTemplate("file/exists")],
+  ["DELETE", ofTemplate("file")],
 ];
 
 /**
@@ -359,13 +448,39 @@ const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown) =
       if (body !== undefined) fail("A send takes no body");
     },
   ],
+  ["POST", ofTemplate("create"), noBody],
+  ["DELETE", ofTemplate(), noBody],
+  ["POST", ofTemplate("directory/create"), noBody],
+  ["DELETE", ofTemplate("file"), noBody],
 ];
 
+function noBody(body: unknown): void {
+  if (body !== undefined) fail("This call carries no body");
+}
+
+/** A query of exactly these names. */
+function queryOf(query: Record<string, string>, names: string[]): void {
+  object(query, names);
+}
+
+/** A query of one `path`, in its checked form. */
+function pathQuery(query: Record<string, string>): void {
+  queryOf(query, ["path"]);
+  const problem = templateFileProblem(query.path);
+  if (problem) fail(problem);
+}
+
 /**
- * What the query of a pair must be, as BODY_RULES says for the body: a
- * ProtocolError for any other.
+ * What the query of a pair must be, as BODY_RULES for a body. CloudNet
+ * resolves a path in it as it stands, so each is checked here.
  */
 const QUERY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (query: Record<string, string>) => void]> = [
+  ["POST", ofTemplate("create"), (q) => queryOf(q, [])],
+  ["DELETE", ofTemplate(), (q) => queryOf(q, [])],
+  ["GET", ofTemplate("exists"), (q) => queryOf(q, [])],
+  ["POST", ofTemplate("directory/create"), pathQuery],
+  ["GET", ofTemplate("file/exists"), pathQuery],
+  ["DELETE", ofTemplate("file"), pathQuery],
   [
     "POST",
     /^\/api\/v3\/player\/online\/[^/]+\/connectService$/,
@@ -479,6 +594,87 @@ export function parseRestAnswer(value: unknown): RestAnswer {
   }
   if (typeof o.body !== "string" || o.body.length > RELAY_BODY_MAX) fail("Not a body the relay answers");
   return { status, contentType, body: o.body };
+}
+
+// ---------------------------------------------------------------------------
+// Bytes to and from CloudNet's REST API (#60)
+// ---------------------------------------------------------------------------
+
+/**
+ * What goes as bytes, each way, with its query: the files of templates, and
+ * nothing else. The bytes move as a transfer (pieces of bounded size, each
+ * with its checksum: transfer.ts on both sides), never in an order.
+ *
+ *   cloudnet.restUpload    POST <template>/file/create     a file, whole
+ *   cloudnet.restDownload  GET  <template>/file/download   a file
+ *                          GET  <template>/download        all of it as a zip
+ *                          GET  <template>/directory/list  the list of all its
+ *                                                          files, as JSON
+ *
+ * <template>/deploy, which unpacks a zip, is not here: CloudNet takes a body
+ * of 5 MiB at most, held whole in memory, and answers 204 also for a zip it
+ * could not read. The panel unpacks a zip itself and sends its files.
+ */
+const BULK_PATHS: Record<"up" | "down", ReadonlyArray<readonly [RegExp, (query: Record<string, string>) => void]>> = {
+  up: [[ofTemplate("file/create"), pathQuery]],
+  down: [
+    [ofTemplate("file/download"), pathQuery],
+    [ofTemplate("download"), (q) => queryOf(q, [])],
+    [
+      ofTemplate("directory/list"),
+      (q) => {
+        queryOf(q, ["deep"]);
+        // Without it CloudNet leaves the folders out.
+        if (q.deep !== "true") fail("Not a list of all files");
+      },
+    ],
+  ],
+};
+
+/** A transfer's id, as the panel names it in an order. */
+const TRANSFER_ID = /^[A-Za-z0-9_-]{22}$/;
+
+export interface BulkDownload {
+  path: string;
+  query: Record<string, string>;
+  /** Where the bytes go: a transfer the panel opened. */
+  transfer: string;
+}
+
+export interface BulkUpload extends BulkDownload {
+  /** Bytes of the file: exactly as many come. */
+  size: number;
+}
+
+function bulkCall(way: "up" | "down", c: Record<string, unknown>): BulkDownload {
+  if (typeof c.path !== "string") fail("Not a path");
+  const path = c.path;
+  const rule = path.length <= RELAY_PATH_MAX ? BULK_PATHS[way].find(([pattern]) => pattern.test(path)) : undefined;
+  if (!rule) throw new HostError("PATH_REFUSED", "The relay does not take this path");
+  const q = query(c.query);
+  rule[1](q);
+  if (typeof c.transfer !== "string" || !TRANSFER_ID.test(c.transfer)) fail("Not a transfer");
+  return { path, query: q, transfer: c.transfer };
+}
+
+/** What `cloudnet.restUpload` takes. Throws as parseRestCall does. */
+export function parseBulkUpload(value: unknown): BulkUpload {
+  const c = object(value, ["path", "query", "transfer", "size"]);
+  const call = bulkCall("up", c);
+  if (typeof c.size === "number" && c.size > TEMPLATE_UPLOAD_MAX_BYTES) {
+    throw new HostError("TOO_LARGE", `A file in a template may have at most ${TEMPLATE_UPLOAD_MAX_BYTES} bytes`);
+  }
+  return { ...call, size: whole(c.size, 0, TEMPLATE_UPLOAD_MAX_BYTES, "a size") };
+}
+
+/** What `cloudnet.restDownload` takes. Throws as parseRestCall does. */
+export function parseBulkDownload(value: unknown): BulkDownload {
+  return bulkCall("down", object(value, ["path", "query", "transfer"]));
+}
+
+/** The most the bytes of a download may be, by its path. */
+export function bulkDownloadMax(path: string): number {
+  return path.endsWith("/directory/list") ? TEMPLATE_LIST_MAX_BYTES : TEMPLATE_DOWNLOAD_MAX_BYTES;
 }
 
 // ---------------------------------------------------------------------------
