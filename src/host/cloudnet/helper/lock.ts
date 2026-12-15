@@ -42,6 +42,8 @@ export interface LockOptions {
   what?: string;
   /** What it fails with when another holds the lock to the end of the wait. */
   busy?: () => Error;
+  /** Told when it took over a lock left behind: its holder never came to the end of its work. */
+  onLeftBehind?: () => void;
   /** For tests: runs after a lock is judged stale, before it is moved aside. */
   beforeTakeover?: () => Promise<void>;
 }
@@ -86,18 +88,19 @@ async function stateOf(file: string, staleMs: number, what: string): Promise<"go
 /**
  * Removes the lock at `file` if it is still stale. It is moved aside first,
  * so of two takers only one has it; a lock that is held after all (a
- * taker's new one) is put back as it was.
+ * taker's new one) is put back as it was. Resolves to whether it removed it.
  */
-async function takeOver(file: string, staleMs: number, what: string): Promise<void> {
+async function takeOver(file: string, staleMs: number, what: string): Promise<boolean> {
   const aside = `${file}.${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
     await rename(file, aside);
   } catch (err) {
     // The other taker moved it first.
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw new Error(`${what}, left behind, cannot be moved aside (${(err as NodeJS.ErrnoException).code ?? "error"})`);
   }
-  if ((await stateOf(aside, staleMs, what)) === "held") {
+  const held = (await stateOf(aside, staleMs, what)) === "held";
+  if (held) {
     // Not a stale lock: another taker's, taken since. Back, as the same file.
     try {
       await link(aside, file);
@@ -106,6 +109,7 @@ async function takeOver(file: string, staleMs: number, what: string): Promise<vo
     }
   }
   await unlink(aside).catch(() => {});
+  return !held;
 }
 
 /** Takes the lock at `file`, waiting for another holder up to `waitMs`. Resolves to what lets it go. */
@@ -122,7 +126,7 @@ export async function takeLock(file: string, o: LockOptions): Promise<() => Prom
       const state = await stateOf(file, o.staleMs, what);
       if (state === "stale") {
         await o.beforeTakeover?.();
-        await takeOver(file, o.staleMs, what);
+        if (await takeOver(file, o.staleMs, what)) o.onLeftBehind?.();
         continue;
       }
       if (state === "gone") continue;

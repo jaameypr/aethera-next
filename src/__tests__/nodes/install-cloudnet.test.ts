@@ -205,6 +205,7 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=300
+TimeoutStopSec=90
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/aethera/cloudnet-helper /etc/ufw /usr/local/bin /run

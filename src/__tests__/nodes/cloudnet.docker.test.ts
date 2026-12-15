@@ -602,6 +602,20 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       await helperWorks();
     }, 8 * MINUTE);
 
+    it("11b, stopped: a helper that is stopped while it waits for the new runner goes back at once, and says so", async () => {
+      pin(dead);
+      await updates.startRunnerUpdate(nodeId, admin);
+      await until("the new runner in place", () => sha(BIN) === dead.sha256.amd64, MINUTE);
+      // As systemd stops it on a reboot: SIGTERM, and its stop timeout.
+      ok(exec(m.name, "sleep 5; systemctl stop 'aethera-cloudnet-helper@*.service'"), "stop the helper");
+      expect(sha(BIN)).toBe(next.sha256.amd64);
+      expect(exec(m.name, `test -e ${BIN}.old || test -e /var/lib/aethera/cloudnet-helper/update.lock`).status).not.toBe(0);
+      await until("the failure", async () => (await row(nodeId))?.update?.state === "failed", MINUTE);
+      expect((await row(nodeId))?.update?.error).toContain("cut short before the new runner had a session");
+      await until("online", () => presence.isOnline(nodeId), MINUTE);
+      await helperWorks();
+    }, 5 * MINUTE);
+
     it("11c: an older release is refused, by the runner and by the root helper, and so is a link the runner's user makes", async () => {
       const order = (r: TestRelease) =>
         refusal(outbox.sendOrder(nodeId, "cloudnet.update", { version: r.version, sha256: r.sha256 }, 2 * MINUTE));

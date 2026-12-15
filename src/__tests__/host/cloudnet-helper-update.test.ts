@@ -8,6 +8,7 @@ import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat,
 import { manifestText, RELEASE_PUBLIC_KEY_PEM } from "@/host/protocol/release";
 import {
   HELPER_RUNTIME_MAX_MS,
+  HELPER_STOP_MAX_MS,
   HELPER_UPDATE_RUNTIME_MAX_MS,
   helperRuntimeMaxMs,
   parseHelperAnswer,
@@ -435,6 +436,133 @@ describe("a new runner that does not come back", () => {
   });
 });
 
+describe("a helper that is stopped while its update is at work (SIGTERM, as on a reboot)", () => {
+  const CUT_SHORT = /cut short/;
+  /** The old runner is back and started, and the failure is written before. */
+  async function wentBack(events: string[], expected: string[]) {
+    expect(events).toEqual(expected);
+    expect(await readFile(binPath)).toEqual(OLD);
+    expect(await binFiles()).toEqual(["aethera-runner"]);
+    expect(await result()).toMatchObject({ version: "1.5.0", ok: false, reason: expect.stringMatching(CUT_SHORT) });
+    expect(await readdir(resultDir)).toEqual([LAST_UPDATE_FILE]);
+  }
+
+  it("goes back at once from a new runner that had no session yet", async () => {
+    await release();
+    const stop = new AbortController();
+    const { system, events } = machine(() => null);
+    const update = await runUpdate(options(system, { waitMs: 60_000, pollMs: 30_000, signal: stop.signal }));
+    const done = update.finish();
+    await vi.waitFor(() => expect(events).toEqual(["restart new"]), 10_000);
+    const stopped = Date.now();
+    stop.abort();
+    await done;
+    expect(Date.now() - stopped).toBeLessThan(20_000);
+    await wentBack(events, ["restart new", "restart old result false"]);
+  });
+
+  it("goes back without ever starting the new runner, when it is stopped before that", async () => {
+    await release();
+    const stop = new AbortController();
+    const { system, events } = machine();
+    const update = await runUpdate(options(system, { restartDelayMs: 60_000, signal: stop.signal }));
+    const done = update.finish();
+    stop.abort();
+    await done;
+    await wentBack(events, ["restart old result false"]);
+  });
+
+  it("says so also when the stop ended the systemctl it waited for", async () => {
+    await release();
+    const stop = new AbortController();
+    const { system, events } = machine();
+    vi.mocked(system.restartRunner).mockImplementationOnce(async () => {
+      stop.abort();
+      throw new Error("/usr/bin/systemctl restart aethera-runner.service: it was ended by SIGTERM");
+    });
+    await (await runUpdate(options(system, { signal: stop.signal }))).finish();
+    await wentBack(events, ["restart old result false"]);
+  });
+
+  it("keeps a new runner that had its session", async () => {
+    await release();
+    const stop = new AbortController();
+    const { system, events } = machine();
+    vi.mocked(system.restartRunner).mockImplementationOnce(async () => {
+      await writeFile(marker, "1.5.0");
+      stop.abort();
+    });
+    await (await runUpdate(options(system, { signal: stop.signal }))).finish();
+    expect(events).toEqual([]);
+    expect(await readFile(binPath)).toEqual(NEW);
+    expect(await result()).toMatchObject({ ok: true });
+  });
+
+  it("replaces nothing when it is stopped before that", async () => {
+    await release();
+    const { system, events } = machine();
+    const signal = AbortSignal.abort();
+    await expect(runUpdate(options(system, { signal }))).rejects.toThrow(CUT_SHORT);
+    expect(events).toEqual([]);
+    expect(await binFiles()).toEqual(["aethera-runner"]);
+    expect(await readFile(binPath)).toEqual(OLD);
+    expect(await readdir(resultDir)).toEqual([]);
+  });
+
+  it("is told by the program's SIGTERM, for an update alone: any other helper ends at once, as before", () => {
+    const listeners = () => process.listeners("SIGTERM");
+    const before = listeners().length;
+    const ports = limitHelper(vi.fn());
+    ports.request({ verb: "ports" });
+    expect(listeners()).toHaveLength(before);
+    const update = limitHelper(vi.fn());
+    update.request({ verb: "update", version: "1.5.0" });
+    expect(listeners()).toHaveLength(before + 1);
+    expect(update.signal.aborted).toBe(false);
+    listeners().at(-1)!("SIGTERM");
+    // A second one does not end it either: it is going back.
+    expect(listeners()).toHaveLength(before + 1);
+    expect(update.signal.aborted).toBe(true);
+    update.end();
+    ports.end();
+    expect(listeners()).toHaveLength(before);
+    expect(ports.signal.aborted).toBe(false);
+  });
+
+  it("is back before systemd kills it: its stop allows both restarts", () => {
+    expect(2 * PROGRAM_TIMEOUT_MS + 20_000).toBeLessThanOrEqual(HELPER_STOP_MAX_MS);
+  });
+});
+
+describe("an update whose helper was killed (a power cut)", () => {
+  // Its lock is there, its pid is not; the new runner is in place and nobody saw whether it works.
+  const killed = async () => {
+    await writeFile(path.join(resultDir, UPDATE_LOCK_FILE), "4194305\n");
+    await writeFile(`${binPath}.old`, "the runner before that");
+  };
+  const logged = async () => {
+    const logs: string[] = [];
+    await release();
+    await (await runUpdate(options(machine().system, { log: (line) => logs.push(line) }))).finish();
+    expect(await result()).toMatchObject({ ok: true });
+    return logs.filter((line) => /cut short/.test(line));
+  };
+
+  it("is said by the next one, with where the runner before is, and does not stop it", async () => {
+    await killed();
+    expect(await logged()).toEqual([expect.stringContaining(`${binPath}.old`)]);
+  });
+
+  it("is not said of one that had ended, nor without a lock left behind", async () => {
+    await writeFile(`${binPath}.old`, "the runner before that");
+    expect(await logged()).toEqual([]);
+    await rename(`${binPath}.old`, binPath);
+    await killed();
+    await writeFile(path.join(resultDir, LAST_UPDATE_FILE), '{"version":"1.5.0","ok":true,"at":"2026-12-13T10:00:00.000Z"}');
+    expect(await logged()).toEqual([]);
+  });
+});
+
 describe("the last update's result", () => {
   const file = () => path.join(resultDir, LAST_UPDATE_FILE);
 
@@ -575,7 +703,7 @@ describe("the helper as the program starts it", () => {
       // Signed, but with a key that is not the release's: were the test's
       // folder taken, the refusal would name the signature, not a missing file.
       await release();
-      const { update } = helperOptions("1-2-3", { input: new PassThrough(), output: new PassThrough() });
+      const { update } = helperOptions("1-2-3", { input: new PassThrough(), output: new PassThrough(), signal: new AbortController().signal });
       await expect(update!("99.0.0")).rejects.toThrow();
       expect(exec.calls).toEqual([]);
     } finally {

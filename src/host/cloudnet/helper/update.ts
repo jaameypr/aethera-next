@@ -42,6 +42,11 @@ import type { HelperSystem } from "./system";
  *   <results>/update.lock       while an update is at work: one at a time,
  *                               also against an update by hand on the node
  *                               (install-cloudnet.ts, cn_update)
+ *
+ * A helper that is stopped while it waits (SIGTERM, as on a reboot) goes back
+ * to the runner before at once: nobody would see any more whether the new
+ * one works. One that is killed (a power cut) cannot: the new runner stays,
+ * and the next update, or the one by hand, finds the lock and says so.
  */
 
 export const RUNNER_BIN = "/usr/local/bin/aethera-runner";
@@ -58,6 +63,7 @@ export const UPDATE_WAIT_MS = 120_000;
  */
 export const UPDATE_RESTART_DELAY_MS = 2_000;
 const POLL_MS = 1_000;
+const CUT_SHORT = "The update was cut short before the new runner had a session with the panel: the helper was stopped, as on a reboot";
 /** session-ok holds a version, nothing else. */
 const MARKER_MAX_BYTES = 64;
 const RESULT_MAX_BYTES = 4 * 1024;
@@ -97,7 +103,23 @@ function refuse(message: string): never {
 
 const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? "error";
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Waits `ms`, or until `signal`. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+  });
+}
+
+/** Whether there is anything at `file`. */
+const isThere = (file: string) => lstat(file).then(() => true, () => false);
 
 /**
  * Whether the executable this process runs (`ownExe`) is the one installed
@@ -249,23 +271,31 @@ export async function runUpdate(o: {
   waitMs?: number;
   restartDelayMs?: number;
   pollMs?: number;
+  /** The helper is being stopped (SIGTERM): what is not done is taken back, at once. */
+  signal?: AbortSignal;
   log?: (line: string) => void;
   /** For tests: runs after the update's folder was looked at, before a file of it is opened. */
   beforeRead?: () => Promise<void>;
 }): Promise<{ answer: HelperAnswer & { ok: true }; finish: () => Promise<void> }> {
-  const { version, binPath } = o;
+  const { version, binPath, signal } = o;
   const waitMs = o.waitMs ?? UPDATE_WAIT_MS;
   const log = o.log ?? (() => {});
   const copy = `${binPath}.new`;
   const before = `${binPath}.old`;
+  let leftBehind = false;
   const release = await takeLock(path.join(o.resultDir, UPDATE_LOCK_FILE), {
     waitMs: 0,
     staleMs: HELPER_UPDATE_RUNTIME_MAX_MS,
     what: "The update's lock",
     busy: () => new HostError("UPDATE_REFUSED", "An update of this runner is under way"),
+    onLeftBehind: () => (leftBehind = true),
   });
 
   try {
+    // Killed after it replaced the runner and before it wrote how that ended.
+    if (leftBehind && (await isThere(before)) && !(await isThere(path.join(o.resultDir, LAST_UPDATE_FILE)))) {
+      log(`An update before this one was cut short (its helper was killed, as by a power cut): nobody saw whether the runner it put in place works. The one before that is ${before}.`);
+    }
     if (!(await lstat(binPath)).isFile()) refuse(`${binPath} is not a plain file`);
     // Under the lock, so it stays so: an update by hand takes the same one.
     if (!(await isInstalled(o.ownExe, binPath))) refuse("The runner was replaced since this helper started: try again");
@@ -300,6 +330,7 @@ export async function runUpdate(o: {
       await binary.close();
     }
 
+    if (signal?.aborted) throw new Error(CUT_SHORT);
     // The runner before gets its second name first, and the new one then
     // takes the first in one step: there is a runner at every moment.
     await unlink(before).catch((err) => {
@@ -327,20 +358,25 @@ export async function runUpdate(o: {
 
   const finish = async () => {
     try {
-      await sleep(o.restartDelayMs ?? UPDATE_RESTART_DELAY_MS);
-      let why: string | null = null;
+      await sleep(o.restartDelayMs ?? UPDATE_RESTART_DELAY_MS, signal);
+      let why: string | null = signal?.aborted ? CUT_SHORT : null;
       try {
-        await o.system.restartRunner();
+        if (why === null) await o.system.restartRunner();
         const until = Date.now() + waitMs;
-        while (!(await sessionOf(o.sessionMarker, version))) {
+        while (why === null && !(await sessionOf(o.sessionMarker, version))) {
+          if (signal?.aborted) {
+            why = CUT_SHORT;
+            break;
+          }
           if (Date.now() >= until) {
             why = `The new runner had no session with the panel within ${Math.round(waitMs / 1000)} s`;
             break;
           }
-          await sleep(o.pollMs ?? POLL_MS);
+          await sleep(o.pollMs ?? POLL_MS, signal);
         }
       } catch (err) {
-        why = `The new runner could not be started: ${messageOf(err)}`;
+        // A stop ends the systemctl it waits for as well.
+        why = signal?.aborted ? CUT_SHORT : `The new runner could not be started: ${messageOf(err)}`;
       }
       const at = () => new Date().toISOString();
       if (why === null) {
