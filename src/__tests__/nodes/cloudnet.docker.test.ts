@@ -433,6 +433,16 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(ok(exec(m.name, "ip6tables -S INPUT"), "ip6tables INPUT")).toContain("-P INPUT DROP");
     }, 20 * MINUTE);
 
+    it("6b: CloudNet took the unit's settings: a name for the proxy's address, the node itself on 127.0.0.1, a minute for each stop", () => {
+      const config = JSON.parse(ok(exec(m.name, "cat /opt/cloudnet/config.json"), "config.json"));
+      expect(config).toMatchObject({
+        hostAddress: "127.0.0.1",
+        ipAliases: { public: "0.0.0.0" },
+        processTerminationTimeoutSeconds: 60,
+      });
+      expect(ok(exec(m.name, "systemctl show cloudnet -p TimeoutStopUSec"), "show").trim()).toBe("TimeoutStopUSec=15min");
+    });
+
     it("7: the runner has its own user, no Docker, and its hardening", () => {
       expect(ok(exec(m.name, "id -nG aethera-runner"), "id").trim()).toBe("aethera-runner");
       const shown = ok(exec(m.name, "systemctl show aethera-runner -p User -p NoNewPrivileges -p CapabilityBoundingSet -p ProtectSystem"), "show");
@@ -943,6 +953,28 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
         ["local/Lobby/default", 6, undefined],
       ]);
     }, 20 * MINUTE);
+
+    // Downloads Velocity and Paper and runs both, so on one machine only.
+    it.skipIf(m !== MACHINES[0])("12b: the first steps, as the panel shows them: a proxy players reach, and a lobby nobody else does", async () => {
+      const { cloudnetCommand } = await import("@/lib/networks/cloudnet-client");
+      const { FIRST_STEPS } = await import("@/lib/networks/first-steps");
+      // A new node has neither: the rows before made a Lobby of their own (15, 18 to 21).
+      await cloudnetCommand(nodeId, "tasks delete Lobby");
+      await until("the Lobby of the rows before is gone", () => exec(m.name, "test -e /opt/cloudnet/local/tasks/Lobby.json").status !== 0, MINUTE);
+      ok(exec(m.name, "rm -rf /opt/cloudnet/local/templates/Lobby /opt/cloudnet/local/templates/Proxy"), "the templates of the rows before");
+      for (const { command: line } of FIRST_STEPS.flatMap((part) => [...part.steps])) {
+        const answer = await cloudnetCommand(nodeId, line);
+        // A version's download says nothing to a command from outside; every other one says what it did.
+        expect(answer.join("\n"), line).toMatch(line.startsWith("version ") ? /^$/ : /successfully created|was changed to/);
+      }
+      expect(ok(exec(m.name, "cat /opt/cloudnet/local/templates/Lobby/default/spigot.yml"), "spigot.yml")).toMatch(/^\s*bungeecord: true$/m);
+      const listening = (port: number) =>
+        exec(m.name, `ss -Hltn 'sport = :${port}'`).out.trim().split("\n").filter(Boolean).map((one) => one.split(/\s+/)[3]);
+      await until("the proxy and the lobby", () => listening(25565).length > 0 && listening(44955).length > 0, 10 * MINUTE);
+      expect(listening(25565)).toEqual(["*:25565"]);
+      expect(listening(44955)).toEqual(["[::ffff:127.0.0.1]:44955"]);
+      expect(Object.fromEntries(await scan("-sT", m.ip, "25565,44955"))).toEqual({ 25565: "open", 44955: "filtered" });
+    }, 15 * MINUTE);
 
     it("13: a revoked node cannot come back", async () => {
       await nodes.revokeNode(nodeId, admin);

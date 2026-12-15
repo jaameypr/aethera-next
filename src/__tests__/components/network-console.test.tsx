@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { COMMAND_MAX, NetworkConsole } from "@/components/networks/network-console";
+import { insertIntoConsole } from "@/components/networks/console-insert";
 import { CONSOLE_COMMAND_MAX } from "@/host/protocol/cloudnet";
 
 // The console tab of a network: the node's live log as plain text, one
@@ -199,12 +200,55 @@ describe("a command", () => {
   });
 
   it("that makes many services has a note under its answer", async () => {
-    answer = { status: 200, body: { kind: "lines", lines: ["Starting to create 10 services for Lobby"], note: "create-many" } };
+    answer = { status: 200, body: { kind: "lines", lines: ["Starting to create 10 services for Lobby"], note: { id: "create-many", suggestions: [] } } };
     show();
     type("create by Lobby 10");
     enter();
     await screen.findByText(/CloudNet is creating the services/);
     expect(rows()[1]).toBe("Starting to create 10 services for Lobby");
+  });
+
+  it("that leaves something to do has a note whose command goes into the input, and is not sent", async () => {
+    const next = "tasks task Proxy set hostAddress public";
+    answer = { status: 200, body: { kind: "lines", lines: [], note: { id: "proxy-task", suggestions: [next] } } };
+    show();
+    type("tasks create Proxy VELOCITY");
+    enter();
+    await screen.findByText(/Players can only reach a proxy from outside/);
+    // The note stands for the answer that was not there.
+    expect(screen.queryByText("CloudNet answered without any output.")).toBeNull();
+    fetched.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: `Insert ${next}` }));
+    expect((screen.getByLabelText("Console command") as HTMLInputElement).value).toBe(next);
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it("gets no note the page has no text for, nor anything but text in one", async () => {
+    answer = { status: 200, body: { kind: "lines", lines: ["one"], note: { id: "constructor", suggestions: ["x"] } } };
+    show();
+    type("a");
+    enter();
+    await screen.findByText("one");
+    expect(screen.queryByRole("button", { name: "Insert x" })).toBeNull();
+    answer = { status: 200, body: { kind: "lines", lines: ["two"], note: { id: "install-runs", suggestions: [{ toString: "x" }] } } };
+    type("b");
+    enter();
+    await screen.findByText(/The download goes on in the background/);
+    expect(screen.queryAllByRole("button", { name: /^Insert/ })).toEqual([]);
+  });
+
+  it("from the first steps goes into the input of its network's console, and is not sent", async () => {
+    show();
+    fetched.mockClear();
+    let taken: boolean[] = [];
+    act(() => {
+      taken = [insertIntoConsole("other", "tasks delete X"), insertIntoConsole("lobby", "tasks create Proxy VELOCITY")];
+    });
+    expect(taken).toEqual([false, true]);
+    const input = screen.getByLabelText("Console command") as HTMLInputElement;
+    expect(input.value).toBe("tasks create Proxy VELOCITY");
+    expect(document.activeElement).toBe(input);
+    expect(fetched).not.toHaveBeenCalled();
   });
 
   it("whose answer was cut says so, and one that was not says nothing", async () => {

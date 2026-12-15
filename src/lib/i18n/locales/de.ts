@@ -2902,7 +2902,7 @@ export const de = {
     noNodesHint: "Die Konsole erscheint hier, sobald ein CloudNet-Node dieses Netzwerks installiert und online ist.",
     hints: {
       tasksSetup:
-        "Dieser Befehl stellt Fragen in der eigenen Konsole des Nodes und wurde deshalb nicht gesendet. Lege den Task stattdessen mit einzelnen Befehlen an; ersetze, was in spitzen Klammern steht:",
+        "Dieser Befehl stellt Fragen in der eigenen Konsole des Nodes und wurde deshalb nicht gesendet. Lege den Task stattdessen mit einzelnen Befehlen an, in dieser Reihenfolge; ersetze, was in spitzen Klammern steht. Die Adresse public ist nur für einen Proxy:",
       shutdown:
         "Dieser Befehl würde CloudNet auf dem Node beenden und wurde deshalb nicht gesendet. Zum Neustarten nutze „CloudNet neu starten“ unter Admin → Nodes.",
       shutdownAsk:
@@ -2932,6 +2932,7 @@ export const de = {
       network: "Das Panel hat nicht geantwortet. Der Befehl wurde vielleicht gesendet: Prüfe die Ausgabe, bevor du ihn noch einmal sendest.",
     },
   },
+  // CloudNet (#57): the first proxy and lobby of a network, and the console's notes about who can reach what.
   networkState: {
     errors: {
       noNode: "Dieses Netzwerk hat noch keinen Node.",
@@ -3238,6 +3239,52 @@ export const de = {
         "Jemand hat {path} gespeichert, nachdem du sie geöffnet hast. Deine Fassung wurde deshalb nicht gespeichert. Lade die andere Fassung und verliere deine Änderungen, oder überschreibe sie mit deiner.",
       changedLoad: "Andere Fassung laden",
       changedOverwrite: "Mit meiner überschreiben",
+    },
+  },
+  networkFirstSteps: {
+    title: "Erste Schritte: ein Proxy und eine Lobby",
+    intro:
+      "Mit diesen Befehlen können Spieler dein Netzwerk betreten. „Einfügen“ setzt einen Befehl in die Konsole, dort sendest du ihn mit Enter. Geh von oben nach unten vor und warte jede Antwort ab.",
+    parts: {
+      proxy: "1. Der Proxy, über den Spieler beitreten",
+      lobby: "2. Die Lobby, in der sie landen",
+      start: "3. Beide starten",
+    },
+    steps: {
+      proxyCreate:
+        "Legt den Task Proxy mit Velocity an. Ein Task sagt CloudNet, welche Art Server es starten soll; behalte die Namen Proxy und Lobby, denn CloudNet schickt neue Spieler vom einen zum anderen.",
+      proxyMemory: "Gibt dem Proxy 256 MB Arbeitsspeicher, genug für ein kleines Netzwerk.",
+      proxyAddress: "Macht den Proxy für Spieler von außen erreichbar. Diese Adresse darf nur ein Proxy haben.",
+      proxyTemplate: "Legt das Template des Proxys an: die Dateien, mit denen jeder neue Proxy startet.",
+      proxyVersion: "Legt das neueste Velocity in dieses Template.",
+      lobbyCreate: "Legt den Task Lobby für einen Minecraft-Server an.",
+      lobbyMemory: "Gibt der Lobby 1024 MB Arbeitsspeicher.",
+      lobbyTemplate:
+        "Legt das Template der Lobby an, schon so eingestellt, dass sie Spieler vom Proxy annimmt. Das muss vor dem nächsten Befehl passieren.",
+      lobbyVersion:
+        "Legt Paper in dieses Template. Nimm die Minecraft-Version, die du spielen willst; der Befehl version list paper zeigt alle.",
+      lobbyStart:
+        "Hält eine Lobby am Laufen. CloudNet startet sie, sobald die Downloads fertig sind; das kann ein paar Minuten dauern.",
+      proxyStart:
+        "Hält einen Proxy am Laufen. Der Befehl service list zeigt, wann beide laufen; dann können Spieler über die Adresse des Nodes beitreten.",
+    },
+    otherPort:
+      "Nur wenn du bei der Installation des Nodes einen anderen Port als 25565 für Spieler gewählt hast: Setz ihn anstelle von <port> ein.",
+    warning:
+      "Gib der Lobby oder einem anderen Spielserver nie die Adresse public, auch nicht dem Node selbst in seiner config.json. Ein Server hinter einem Proxy glaubt dem Proxy, wer ein Spieler ist: Wer ihn direkt erreicht, kann unter jedem Namen beitreten, auch als Operator.",
+    notes: {
+      proxyTask:
+        "Von außen erreichen Spieler einen Proxy erst, wenn sein Task die Adresse public hat. Dieser Befehl setzt sie:",
+      serverTask:
+        "Damit Spieler über einen Proxy auf diesen Server kommen, braucht er das passende Template von CloudNet. Leg es mit diesem Befehl an, bevor du eine Version installierst:",
+      installRuns:
+        "Der Download läuft im Hintergrund weiter und kann ein paar Minuten dauern; wann er fertig ist, sagt CloudNet hier nicht. Starte vorher keinen Service von Hand. Services, die minServiceCount am Laufen hält, warten von selbst darauf.",
+      publicProxy:
+        "Die Adresse gilt für Proxys, die ab jetzt gestartet werden. Einer, der schon läuft, behält seine alte Adresse.",
+      publicServer:
+        "Vorsicht, dieser Task ist kein Proxy. Ein Server hinter einem Proxy glaubt dem Proxy, wer ein Spieler ist: Wer ihn direkt erreicht, kann unter jedem Namen beitreten, auch als Operator. Nimm die Adresse zurück und starte dann neu, was inzwischen gestartet ist:",
+      publicUnknown:
+        "Eine Adresse, die andere erreichen, darf nur ein Proxy haben. Ein Spielserver glaubt dem Proxy, wer ein Spieler ist: Wer ihn direkt erreicht, kann unter jedem Namen beitreten, auch als Operator. Wenn dieser Task kein Proxy ist, nimm die Adresse zurück.",
     },
   },
 } satisfies TranslationDict;

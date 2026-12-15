@@ -39,6 +39,12 @@ export const CLOUDNET_REST_PORT = 2812;
 export const WIREGUARD_PORT = 51820;
 /** The proxy's port when the install names none: open from the install on, and fixed. */
 export const PROXY_PORT_DEFAULT = 25565;
+/**
+ * The name every node's CloudNet has for the address a proxy listens on to be
+ * reached from outside (`ipAliases` in its config). The node itself stays on
+ * 127.0.0.1, so only a task that is given this name is reachable: a proxy's.
+ */
+export const PUBLIC_ADDRESS_NAME = "public";
 /** Ports the panel may have opened on a CloudNet node at once. */
 export const OPEN_PORTS_MAX = 64;
 /** Every port below this is refused. */
@@ -109,7 +115,8 @@ export function consoleWords(command: string): string[] {
   return splitCommand(command).map((word) => word.normalize("NFKC").toUpperCase().toLowerCase());
 }
 
-function splitCommand(command: string): string[] {
+/** The words of a command as they were typed, split the same way. */
+export function splitCommand(command: string): string[] {
   return command
     .replace(/^[\s/]+/u, "")
     .split(/\s+/u)
