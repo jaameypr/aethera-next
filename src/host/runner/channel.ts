@@ -317,12 +317,27 @@ export async function runChannel(options: {
     const c = (await via
       .json(RUNNER_ROUTES.challenge, { nodeId: store.state.nodeId, nonce }, { auth: renew, signal })
       .catch((err: unknown) => {
-        // Revoked is only what the pinned panel key signed for this request.
-        const word = err instanceof PanelError && err.status === 403 ? err.body?.revoked : undefined;
+        // Revoked is only what the pinned panel key signed for this request AND
+        // for a generation: a panel of a lower one (restored from an older copy,
+        // or the one before a move) may hold the same key, and is no word to stop on.
+        const body = err instanceof PanelError && err.status === 403 ? err.body : undefined;
+        const word = body?.revoked;
+        const said = body?.generation;
         if (
           typeof word === "string" &&
-          verifyBytes(store.state.panelPublicKey, statement("revoked", store.state.nodeId, nonce), word)
+          typeof said === "number" &&
+          Number.isSafeInteger(said) &&
+          verifyBytes(store.state.panelPublicKey, statement("revoked", store.state.nodeId, nonce, said), word)
         ) {
+          const highest = store.state.highestGeneration;
+          // At another address the generation must be higher, as for its session (rule "higher").
+          const current = rule === "higher" ? said > highest : acceptGeneration(highest, said).ok;
+          if (!current) {
+            throw new PanelRefused(
+              `The panel's word that this node is revoked is of generation ${said}, lower than ${highest}, the highest this runner has seen. It is not taken.`,
+              true,
+            );
+          }
           throw new NodeRevoked();
         }
         throw err;
@@ -696,7 +711,8 @@ export async function runChannel(options: {
         // is enrolled again is a new runner volume and a new start.
         log(
           "The panel revoked this node: its key no longer opens a session. This runner stops asking the panel now. " +
-            "To use this machine as a node again, enroll it anew (remove this runner's volume and run the install command with a new token); the new start asks again.",
+            "To use this machine as a node again, enroll it anew: remove this runner (docker rm -f aethera-runner; docker volume rm aethera-runner), " +
+            "add a node in the panel and run the install command it shows. A restart of this runner asks the panel once more.",
         );
         await new Promise<void>((resolve) => {
           if (signal.aborted) return resolve();

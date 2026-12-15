@@ -36,8 +36,11 @@ export const POST = runnerRoute(async (req) => {
       if (!key && (await isRevokedNode(nodeId))) {
         const own = await peekPanelIdentity();
         if (own) {
+          // With the panel's generation, signed: a runner takes the word of a
+          // panel of the generation it has seen, not of an older copy of it.
           throw new GatewayError(403, "Refused", {
-            revoked: signBytes(own.privateKey, statement("revoked", nodeId, nonce)),
+            generation: own.generation,
+            revoked: signBytes(own.privateKey, statement("revoked", nodeId, nonce, own.generation)),
           });
         }
       }
