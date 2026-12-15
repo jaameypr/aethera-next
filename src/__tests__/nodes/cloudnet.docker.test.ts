@@ -441,7 +441,7 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
         processTerminationTimeoutSeconds: 60,
         maxServiceConsoleLogCacheSize: 255,
       });
-      expect(ok(exec(m.name, "systemctl show cloudnet -p TimeoutStopUSec"), "show").trim()).toBe("TimeoutStopUSec=15min");
+      expect(ok(exec(m.name, "systemctl show cloudnet -p TimeoutStopUSec"), "show").trim()).toBe("TimeoutStopUSec=3min");
     });
 
     it("7: the runner has its own user, no Docker, and its hardening", () => {
