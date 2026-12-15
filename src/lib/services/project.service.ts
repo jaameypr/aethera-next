@@ -36,7 +36,8 @@ export const ROLE_SERVER_PERMISSIONS: Record<ProjectMemberRole, string[]> = {
  * Auto-grant server-level permissions across all servers in a project for a
  * given role. Given by `grantor` (an admin; null: the owner), each server's
  * are cut down to what the grantor holds on it: no one hands out more than
- * they hold.
+ * they hold. What someone has on a server already (given there by the owner,
+ * before they were in the project) stays: they get their role's beside it.
  */
 async function grantServerPermissionsForRole(
   projectKey: string,
@@ -55,15 +56,13 @@ async function grantServerPermissionsForRole(
       : null;
     const perms = held ? preset.filter((p) => held.includes(p)) : preset;
     if (perms.length === 0) continue;
-    const existing = await ServerModel.findOne({ _id: sid, "access.userId": userId });
-    if (existing) {
+    const added = await ServerModel.updateOne(
+      { _id: sid, "access.userId": userId },
+      { $addToSet: { "access.$.permissions": { $each: perms } } },
+    );
+    if (added.matchedCount === 0) {
       await ServerModel.updateOne(
-        { _id: sid, "access.userId": userId },
-        { $set: { "access.$.permissions": perms } },
-      );
-    } else {
-      await ServerModel.updateOne(
-        { _id: sid },
+        { _id: sid, "access.userId": { $ne: userId } },
         { $push: { access: { userId, permissions: perms } } },
       );
     }

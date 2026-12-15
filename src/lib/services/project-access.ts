@@ -2,7 +2,7 @@ import "server-only";
 
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
-import { ProjectModel } from "@/lib/db/models/project";
+import { ProjectModel, type IProject } from "@/lib/db/models/project";
 import { UserModel } from "@/lib/db/models/user";
 import { ServerModel } from "@/lib/db/models/server";
 import { badRequest, conflict, forbidden, notFound } from "@/lib/api/errors";
@@ -17,26 +17,39 @@ const ASSIGNABLE_ROLES: readonly string[] = ["admin", "manager", "viewer"] satis
 /** Who is above whom in a project. */
 const RANK: Record<ProjectRole, number> = { viewer: 1, manager: 2, admin: 3, owner: 4 };
 
+/** The owner and the members of a project. */
+type People = Pick<IProject, "owner" | "members">;
+
+async function readPeople(projectKey: unknown): Promise<People | null> {
+  // A key that is not text would be read as a query by the database, and find
+  // some other project.
+  if (typeof projectKey !== "string") return null;
+
+  await connectDB();
+  return ProjectModel.findOne({ key: projectKey }).select("owner members").lean<People>();
+}
+
+/**
+ * What a user is in a project, and the role as it is stored ("member", an old
+ * name of manager, included; null for the owner). Null if they are not in it.
+ */
+function placeIn(project: People | null, userId: string): { role: ProjectRole; stored: string | null } | null {
+  if (!project) return null;
+  if (project.owner.toString() === userId) return { role: "owner", stored: null };
+
+  const member = project.members.find((m) => m.userId.toString() === userId);
+  if (!member) return null;
+  const role = member.role === "admin" || member.role === "viewer" ? member.role : "manager";
+  return { role, stored: member.role ?? null };
+}
+
 /** What a user is in a project, or null if they are not in it (or it does not exist). */
 export async function resolveProjectRole(
   projectKey: string,
   userId: string,
 ): Promise<ProjectRole | null> {
-  // A key that is not text would be read as a query by the database, and find
-  // some other project.
-  if (typeof projectKey !== "string" || typeof userId !== "string") return null;
-
-  await connectDB();
-  const project = await ProjectModel.findOne({ key: projectKey }).lean();
-  if (!project) return null;
-
-  if (project.owner.toString() === userId) return "owner";
-
-  const member = project.members.find((m) => m.userId.toString() === userId);
-  if (!member) return null;
-  if (member.role === "admin") return "admin";
-  if (member.role === "viewer") return "viewer";
-  return "manager"; // "manager" and legacy "member" both treated as manager
+  if (typeof userId !== "string") return null;
+  return placeIn(await readPeople(projectKey), userId)?.role ?? null;
 }
 
 /**
@@ -53,8 +66,8 @@ export async function assertProjectAdmin(projectKey: string, userId: string): Pr
  * Who may manage a project's members: its owner and its admins (403 for
  * everyone else, also for a project that does not exist). What they are in it.
  */
-async function memberManager(projectKey: string, actorId: string): Promise<"owner" | "admin"> {
-  const role = await resolveProjectRole(projectKey, actorId);
+function memberManager(project: People | null, actorId: string): "owner" | "admin" {
+  const role = placeIn(project, actorId)?.role;
   if (role !== "owner" && role !== "admin") throw forbidden();
   return role;
 }
@@ -90,12 +103,6 @@ function actorAsSeen(actor: "owner" | "admin", actorId: string): Record<string, 
   return actor === "owner" ? { owner: id } : { members: { $elemMatch: { userId: id, role: "admin" } } };
 }
 
-/** The role stored for `userId` in the project ("member" included), or null. */
-async function storedRole(projectKey: string, userId: string): Promise<string | null> {
-  const project = await ProjectModel.findOne({ key: projectKey }).select("members").lean();
-  return project?.members.find((m) => m.userId.toString() === userId)?.role ?? null;
-}
-
 /** The role `actor` may give: only one below their own (the owner makes admins; admins managers and viewers). */
 function assertMayGive(actor: "owner" | "admin", role: unknown): AssignableProjectRole {
   const parsed = parseRole(role);
@@ -114,11 +121,12 @@ export async function assertMayAddMember(
   userId: unknown,
   role: unknown,
 ): Promise<CheckedMemberChange & { role: AssignableProjectRole }> {
-  const actor = await memberManager(projectKey, actorId);
+  const project = await readPeople(projectKey);
+  const actor = memberManager(project, actorId);
   const given = assertMayGive(actor, role);
   const target = parseUserId(userId);
 
-  if ((await resolveProjectRole(projectKey, target)) !== null) {
+  if (placeIn(project, target) !== null) {
     throw conflict("User is already a member of this project");
   }
   const account = await UserModel.findById(target).select("enabled").lean();
@@ -138,6 +146,9 @@ export async function assertMayAddMember(
  * the two as checked. The owner and the admins do, each for members below
  * them only: an admin is the owner's to change, and the owner is no member,
  * so no one changes or removes them (nor can an admin lock the owner out).
+ *
+ * One read of the project says who both are, and what the write must still
+ * find: the member as they were when they were compared with the caller.
  */
 export async function assertMayChangeMember(
   projectKey: string,
@@ -145,18 +156,19 @@ export async function assertMayChangeMember(
   userId: unknown,
   role?: unknown,
 ): Promise<CheckedMemberChange> {
-  const actor = await memberManager(projectKey, actorId);
+  const project = await readPeople(projectKey);
+  const actor = memberManager(project, actorId);
   const target = parseUserId(userId);
 
-  const current = await resolveProjectRole(projectKey, target);
+  const current = placeIn(project, target);
   if (current === null) throw notFound("Member not found in project");
-  if (RANK[current] >= RANK[actor]) throw forbidden();
+  if (RANK[current.role] >= RANK[actor]) throw forbidden();
 
   const checked: CheckedMemberChange = {
     userId: target,
     seen: [
       actorAsSeen(actor, actorId),
-      { members: { $elemMatch: { userId: new mongoose.Types.ObjectId(target), role: await storedRole(projectKey, target) } } },
+      { members: { $elemMatch: { userId: new mongoose.Types.ObjectId(target), role: current.stored } } },
     ],
     grantor: actor === "owner" ? null : canonicalObjectId(actorId),
   };

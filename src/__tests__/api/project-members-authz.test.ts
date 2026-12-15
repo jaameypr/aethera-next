@@ -493,6 +493,72 @@ describe("removeProjectMemberAction", () => {
   });
 });
 
+describe("a member the owner makes an admin while an admin's change is checked", () => {
+  /** Makes MANAGER an admin just before the `n`th read of a project; `state.ran`: whether there was one. */
+  function promotedBeforeRead(n: number) {
+    const target = ProjectModel as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const original = target.findOne.bind(ProjectModel);
+    const state = { calls: 0, ran: false };
+    const spy = vi.spyOn(target, "findOne").mockImplementation((...args: unknown[]) => {
+      const query = original(...args) as { exec: (...a: unknown[]) => Promise<unknown> };
+      const exec = query.exec.bind(query);
+      query.exec = async (...a: unknown[]) => {
+        if (++state.calls === n) {
+          state.ran = true;
+          await setRole(MANAGER, "admin");
+        }
+        return exec(...a);
+      };
+      return query;
+    });
+    return { state, restore: () => spy.mockRestore() };
+  }
+
+  it.each([
+    ["removed", () => actions.removeProjectMemberAction({ projectKey: KEY, userId: MANAGER })],
+    ["made a viewer", () => actions.updateProjectMemberRoleAction({ projectKey: KEY, userId: MANAGER, role: "viewer" })],
+  ])("is not %s, whichever read it lands before", async (_what, call) => {
+    await as(ADMIN);
+    for (let n = 1, ran = true; ran; n++) {
+      await ProjectModel.collection.updateOne(
+        { key: KEY },
+        { $set: { members: [member(ADMIN, "admin"), member(MANAGER, "manager")] } },
+      );
+      const { state, restore } = promotedBeforeRead(n);
+      try {
+        await call().catch(() => undefined);
+      } finally {
+        restore();
+      }
+      ran = state.ran;
+      if (ran) expect(await roleOf(MANAGER), `made an admin before read ${n}`).toBe("admin");
+      else expect(n).toBeGreaterThan(1);
+    }
+  });
+});
+
+describe("someone with access to a server who is then added to the project", () => {
+  const add = (actor: string, role: "manager" | "viewer") =>
+    as(actor).then(() => actions.addProjectMemberAction({ projectKey: KEY, userId: KEEPER, role }));
+
+  it.each([
+    ["the owner", OWNER],
+    ["an admin", ADMIN],
+  ])("keeps what they had when %s adds them, and gets their role's beside it", async (_who, actor) => {
+    expect(await add(actor, "manager")).toBeUndefined();
+
+    expect(await roleOf(KEEPER)).toBe("manager");
+    expect([...(await serverAccessOf(KEEPER))!].sort()).toEqual([...MANAGING, "server.settings"].sort());
+  });
+
+  it("keeps it as a viewer too", async () => {
+    expect(await add(OWNER, "viewer")).toBeUndefined();
+
+    expect(await roleOf(KEEPER)).toBe("viewer");
+    expect(await serverAccessOf(KEEPER)).toContain("server.settings");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // renameProjectAction, deleteProjectAction
 // ---------------------------------------------------------------------------
@@ -533,6 +599,26 @@ describe("renameProjectAction", () => {
 });
 
 describe("deleteProjectAction", () => {
+  const remove = (actor: string, projectKey: string) =>
+    as(actor).then(() => actions.deleteProjectAction({ projectKey, confirmationName: "Guarded" }));
+  const answerOf = (call: Promise<unknown>) =>
+    call.then(
+      () => "went through",
+      (err: Error) => err.message,
+    );
+
+  it("tells someone outside the project no more than of one that does not exist", async () => {
+    expect(await answerOf(remove(STRANGER, "no-such-project"))).toBe("Project not found");
+    expect(await answerOf(remove(STRANGER, KEY))).toBe("Project not found");
+  });
+
+  it.each([
+    ["an admin", ADMIN],
+    ["a viewer", VIEWER],
+  ])("tells %s of the project that it is its owner's to delete", async (_who, actor) => {
+    expect(await answerOf(remove(actor, KEY))).toMatch(/Projektinhaber/);
+  });
+
   it("still lets only the owner delete it", async () => {
     await expectRefused(() =>
       as(ADMIN).then(() => actions.deleteProjectAction({ projectKey: KEY, confirmationName: "Guarded" })),

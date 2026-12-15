@@ -24,8 +24,11 @@ export interface CheckedServerAccess {
   permissions?: string[];
   /**
    * Conditions on the server document: the entries the check read (the
-   * target's, and the caller's when they are not the owner) are still as they
-   * were. The write is conditioned on them; finding none, it was changed.
+   * target's, and the caller's) are still as they were. The write is
+   * conditioned on them; finding none, it was changed. For the owner, who
+   * may change them whatever they hold: the target still has an entry, or
+   * still has none (else someone could keep the owner from taking theirs
+   * away by re-sending it all the time).
    */
   seen: Record<string, unknown>[];
 }
@@ -88,11 +91,13 @@ export async function assertMayChangeServerAccess(
     if (!account || account.enabled === false) throw notFound("User not found");
   }
 
-  const entryAsSeen = (id: string, entry: { permissions: string[] } | undefined) =>
-    entry
-      ? { access: { $elemMatch: { userId: new mongoose.Types.ObjectId(id), permissions: [...entry.permissions] } } }
-      : { "access.userId": { $ne: new mongoose.Types.ObjectId(id) } };
-  const seen = [entryAsSeen(target, targetEntry)];
+  const entryAsSeen = (id: string, entry: { permissions: string[] } | undefined) => {
+    const userId = new mongoose.Types.ObjectId(id);
+    if (!entry) return { "access.userId": { $ne: userId } };
+    if (isOwner) return { "access.userId": userId };
+    return { access: { $elemMatch: { userId, permissions: [...entry.permissions] } } };
+  };
+  const seen: Record<string, unknown>[] = [entryAsSeen(target, targetEntry)];
   if (!isOwner && actor) seen.push(entryAsSeen(actor, actorEntry));
 
   return { userId: target, permissions: wanted, seen };

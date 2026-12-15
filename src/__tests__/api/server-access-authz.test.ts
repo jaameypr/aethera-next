@@ -19,11 +19,16 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/services/server.service", () => ({}));
 vi.mock("@/lib/services/blueprint.service", () => ({}));
 
-const jar = vi.hoisted(() => ({ token: "" }));
+const jar = await vi.hoisted(async () => {
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  // `own`: the token of who sends a request while others send theirs.
+  return { token: "", own: new AsyncLocalStorage<string>() };
+});
 vi.mock("next/headers", () => ({
-  cookies: async () => ({
-    get: (name: string) => (name === "access_token" && jar.token ? { value: jar.token } : undefined),
-  }),
+  cookies: async () => {
+    const token = jar.own.getStore() ?? jar.token;
+    return { get: (name: string) => (name === "access_token" && token ? { value: token } : undefined) };
+  },
 }));
 
 const oid = () => new mongoose.Types.ObjectId().toString();
@@ -338,5 +343,67 @@ describe("a change goes through only to what was checked", () => {
       restore();
     }
     expect(await permissionsOf(TARGET)).toBeUndefined();
+  });
+});
+
+describe("the owner's change goes through whatever the one it is about sends meanwhile", () => {
+  const BOTH = ["server.settings", "server.console"];
+
+  it.each([
+    ["removes", () => remove(OWNER, KEEPER), undefined],
+    ["changes", () => update(OWNER, KEEPER, ["server.console"]), ["server.console"]],
+  ])("%s someone who re-sent their own permissions in another order", async (_what, call, after) => {
+    const restore = meanwhile(() => setPermissions(KEEPER, [...BOTH].reverse()));
+    try {
+      expect(await call()).toBeUndefined();
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(KEEPER)).toEqual(after);
+  });
+
+  it("refuses changing someone removed meanwhile: there is nothing to change", async () => {
+    const restore = meanwhile(() => ServerModel.collection.updateOne({ _id: SERVER_ID }, { $set: { access: [] } }));
+    try {
+      expect(await update(OWNER, KEEPER, ALL)).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(KEEPER)).toBeUndefined();
+  });
+
+  it("changes and then removes someone who re-sends their own permissions all the while, every time", async () => {
+    const tokens = {
+      owner: (await signAccessToken(OWNER, [])).token,
+      keeper: (await signAccessToken(KEEPER, [])).token,
+    };
+    const answers: unknown[] = [];
+    let sent = 0;
+    for (let round = 0; round < 8; round++) {
+      await ServerModel.collection.updateOne({ _id: SERVER_ID }, { $set: { access: [access(KEEPER, BOTH)] } });
+      let over = false;
+      const senders = Array.from({ length: 4 }, () =>
+        jar.own.run(tokens.keeper, async () => {
+          while (!over) {
+            const permissions = sent++ % 2 ? BOTH : [...BOTH].reverse();
+            await actions
+              .updateServerAccessAction({ serverId: SID, userId: KEEPER, permissions })
+              .catch(() => undefined);
+          }
+        }),
+      );
+      await jar.own.run(tokens.owner, async () => {
+        for (let i = 0; i < 10; i++) {
+          answers.push(await actions.updateServerAccessAction({ serverId: SID, userId: KEEPER, permissions: BOTH }));
+        }
+        answers.push(await actions.removeServerMemberAction({ serverId: SID, userId: KEEPER }));
+      });
+      // Those on their way when it landed still arrive.
+      await new Promise((r) => setTimeout(r, 5));
+      over = true;
+      await Promise.all(senders);
+      expect(await permissionsOf(KEEPER), `round ${round}`).toBeUndefined();
+    }
+    expect(answers).toEqual(Array(88).fill(undefined));
   });
 });

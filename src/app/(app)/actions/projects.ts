@@ -5,7 +5,6 @@ import { requireSession } from "@/lib/auth/guards";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import {
   createProject,
-  getProject,
   renameProject,
   deleteProject,
   addMember,
@@ -18,6 +17,7 @@ import {
   assertMayAddMember,
   assertMayChangeMember,
   assertProjectAdmin,
+  resolveProjectRole,
 } from "@/lib/services/project-access";
 import { searchUsersToAdd } from "@/lib/services/user.service";
 import { accessRefusalOf, publicErrorMessage } from "@/lib/api/errors";
@@ -80,7 +80,7 @@ export async function renameProjectAction(data: {
   revalidateProject(data.projectKey);
 }
 
-/** For the project's owner only. */
+/** For the project's owner only. Who is not in it is told no more than of one that does not exist. */
 export async function deleteProjectAction(data: {
   projectKey: string;
   confirmationName: string;
@@ -89,12 +89,9 @@ export async function deleteProjectAction(data: {
   assertNotInMaintenance();
 
   try {
-    if (typeof data.projectKey !== "string") throw new Error("Project not found");
-    const project = await getProject(data.projectKey);
-    if (!project) throw new Error("Project not found");
-    if (project.owner.toString() !== session.userId) {
-      throw new Error("Nur der Projektinhaber kann das Projekt löschen");
-    }
+    const role = await resolveProjectRole(data.projectKey, session.userId);
+    if (role === null) throw new Error("Project not found");
+    if (role !== "owner") throw new Error("Nur der Projektinhaber kann das Projekt löschen");
     await deleteProject(data.projectKey, data.confirmationName);
   } catch (err) {
     throw new Error(publicErrorMessage(err, "Failed to delete project"));
