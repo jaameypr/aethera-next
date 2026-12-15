@@ -123,8 +123,8 @@ export async function authenticateRunner(req: Request): Promise<RunnerCaller> {
 
 /**
  * For the routes only a servers runner calls (events, the autonomy report,
- * stream data, bulk pieces): 403 for any other caller, before its body is
- * read. A CloudNet runner has no containers, streams or transfers.
+ * stream data): 403 for any other caller, before its body is read. A
+ * CloudNet runner has no containers and no streams.
  */
 export function serversOnly(caller: RunnerCaller): RunnerCaller {
   if (caller.role !== "servers") throw new GatewayError(403, "Not a servers node");

@@ -331,8 +331,6 @@ describe("the servers-only runner routes", () => {
       [routes.events, junk, {}],
       [routes.report, junk, {}],
       [routes.stream, junk, {}],
-      [routes.bulkPut, { method: "PUT", ...junk }, { transfer: "t", index: "0" }],
-      [routes.bulkGet, { method: "GET" }, { transfer: "t", index: "0" }],
     ] as const) {
       const res = await call(handler, cn.id, token, init, params);
       expect(res.status).toBe(403);
@@ -340,6 +338,45 @@ describe("the servers-only runner routes", () => {
     }
     // The routes every runner calls stay open to it.
     expect((await call(routes.heartbeat, cn.id, token, { body: "{}" })).status).toBe(200);
+  });
+
+  it("are not those of a transfer's pieces: a CloudNet runner gets and sends those of its own node, and no other's", async () => {
+    const mine = await node("cloudnet", "mine");
+    const other = await node("cloudnet", "other");
+    const { openDownload, openUpload, forgetBulk } = await import("@/lib/nodes/bulk");
+    const { b64url, sha256 } = await import("@/host/protocol/codec");
+    const { PIECE_HASH_HEADER } = await import("@/host/protocol/messages");
+    const bytes = new TextEncoder().encode("motd=hello");
+    const taken: string[] = [];
+    const up = { pieces: 1, onPiece: async (_: number, piece: Uint8Array) => void taken.push(new TextDecoder().decode(piece)) };
+    const down = { pieces: 1, piece: async () => bytes };
+    const { token } = sessions.openSession(mine.id, mine.key.publicKey, "n".repeat(43));
+    const put = (transfer: string) =>
+      call(
+        routes.bulkPut,
+        mine.id,
+        token,
+        {
+          method: "PUT",
+          body: bytes,
+          headers: { "content-length": String(bytes.byteLength), [PIECE_HASH_HEADER]: b64url(sha256(bytes)) },
+        },
+        { transfer, index: "0" },
+      );
+    const get = (transfer: string) => call(routes.bulkGet, mine.id, token, { method: "GET" }, { transfer, index: "0" });
+    try {
+      expect((await put(openUpload(mine.id, up))).status).toBe(200);
+      expect(taken).toEqual(["motd=hello"]);
+      const got = await get(openDownload(mine.id, down));
+      expect(got.status).toBe(200);
+      expect(await got.text()).toBe("motd=hello");
+
+      expect((await put(openUpload(other.id, up))).status).toBe(404);
+      expect((await get(openDownload(other.id, down))).status).toBe(404);
+      expect(taken).toHaveLength(1);
+    } finally {
+      forgetBulk();
+    }
   });
 
   it("let a servers runner from before roles through", async () => {
