@@ -1,6 +1,5 @@
 import "server-only";
 
-import { badRequest } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { assertNotChanged, COUNTED, stillAs, type RecordVersion } from "@/lib/db/record-version";
 import { UserModel, type IUser } from "@/lib/db/models/user";
