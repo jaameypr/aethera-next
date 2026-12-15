@@ -515,6 +515,76 @@ describe("local routing", () => {
     expect((await routing.status()).routes).toEqual([{ name: "alpha", live: true }]);
   });
 
+  describe("the route to CloudNet's proxy on this machine (#64)", () => {
+    const cloudnet = { name: "lobby", port: 44950, proxyProtocol: true };
+
+    it("is written as the only route too, to the bridge's own address, and kept in the wish", async () => {
+      const docker = new FakeRoutingDocker();
+      const state = await routingOn(docker).apply({ ...wish(), cloudnet });
+      expect(state).toMatchObject({ router: "running", current: true, routes: [{ name: "lobby", live: true }] });
+      expect(await mappings()).toEqual({ "lobby.play.test": { backend: "172.17.0.1:44950", "proxy-protocol": true } });
+      expect(JSON.parse(await readFile(wishFile(), "utf-8"))).toEqual({ ...wish(), cloudnet });
+
+      // A start from the kept wish keeps it, and a wish without it takes it away.
+      reboot();
+      const started = routingOn(docker);
+      await started.start();
+      expect((await started.status()).routes).toEqual([{ name: "lobby", live: true }]);
+      await started.apply(wish());
+      expect(await mappings()).toEqual({});
+    });
+
+    it("asks for the bridge's address only when there is such a route", async () => {
+      const docker = new FakeRoutingDocker();
+      await routingOn(docker).apply(wish());
+      expect(count(docker, "bridgeGateway")).toBe(0);
+    });
+
+    it("is left out, with why, where Docker has no bridge; the servers' routes stay", async () => {
+      const docker = new FakeRoutingDocker();
+      docker.bridge = null;
+      projectNetwork(docker, "p1", 0);
+      serverOn(docker, "p1", "alpha", 0);
+      const state = await routingOn(docker).apply({ ...wish(["alpha", "p1", "alpha"]), cloudnet });
+      expect(state.routes).toEqual([
+        { name: "alpha", live: true },
+        { name: "lobby", live: false, reason: "no-bridge" },
+      ]);
+      expect(Object.keys(await mappings())).toEqual(["alpha.play.test"]);
+    });
+
+    it.each([
+      ["a server's name", { ...cloudnet, name: "alpha" }],
+      ["a name that is none", { ...cloudnet, name: "lobby.evil" }],
+      ["a port of the system", { ...cloudnet, port: 22 }],
+      ["a port that is text", { ...cloudnet, port: "44950" }],
+      ["an address of its own", { ...cloudnet, backend: "10.0.0.5:44950" }],
+      ["no word about PROXY", { name: "lobby", port: 44950 }],
+      ["null", null],
+    ])("is refused with %s, and the wish and file stay", async (_what, bad) => {
+      const docker = new FakeRoutingDocker();
+      projectNetwork(docker, "p1", 0);
+      serverOn(docker, "p1", "alpha", 0);
+      const routing = routingOn(docker);
+      await routing.apply(wish(["alpha", "p1", "alpha"]));
+      await expect(routing.apply({ ...wish(["alpha", "p1", "alpha"]), cloudnet: bad as never })).rejects.toMatchObject({ code: "REFUSED" });
+      expect(JSON.parse(await readFile(wishFile(), "utf-8"))).toEqual(wish(["alpha", "p1", "alpha"]));
+      expect(Object.keys(await mappings())).toEqual(["alpha.play.test"]);
+    });
+
+    it("a kept wish with a bad one is no wish", async () => {
+      const docker = new FakeRoutingDocker();
+      await routingOn(docker).apply({ ...wish(), cloudnet });
+      await writeFile(wishFile(), JSON.stringify({ ...wish(), cloudnet: { ...cloudnet, port: 22 } }));
+      reboot();
+      docker.calls.length = 0;
+      const started = routingOn(docker);
+      await started.start();
+      expect(await started.domain()).toBeNull();
+      expect(docker.calls).toEqual([]);
+    });
+  });
+
   it("tells a running router to read the file again after a failure left it unread, in this process or the next (#92)", async () => {
     const docker = new FakeRoutingDocker();
     projectNetwork(docker, "p1", 0);

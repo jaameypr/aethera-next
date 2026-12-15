@@ -201,13 +201,51 @@ describe("routes file: building", () => {
       });
       return { name: `n${String(i).padStart(4, "0")}`.padEnd(63, "a"), server: srv(project, identifier) };
     });
-    const { file, routes: states } = await buildRoutes(docker, { domain, routes });
+    // And CloudNet's proxy on the panel's machine, beside the 1000 (#64).
+    const cloudnet = { name: "c".repeat(63), port: 44950, proxyProtocol: false };
+    const bridge = "192.168.100.100";
+    const { file, routes: states } = await buildRoutes(docker, { domain, routes, cloudnet }, bridge);
+    expect(states).toHaveLength(1001);
     expect(states.every((route) => route.live)).toBe(true);
     const text = JSON.stringify(file);
-    // The limit is this file, to the byte: it follows from ROUTES_MAX and the longest route.
+    // The limit is this file, to the byte: it follows from ROUTES_MAX and the longest routes.
     expect(Buffer.byteLength(text, "utf-8")).toBe(ROUTES_FILE_MAX_BYTES);
-    expect(checkRoutesFile(text, domain)).toBeNull();
-    expect(checkRoutesFile(`${text} `, domain)).toBe("The routes file is too large");
+    expect(checkRoutesFile(text, domain, bridge)).toBeNull();
+    expect(checkRoutesFile(`${text} `, domain, bridge)).toBe("The routes file is too large");
+  });
+
+  describe("the route to CloudNet's proxy on this machine (#64)", () => {
+    const BRIDGE = "172.17.0.1";
+    const cloudnet = (more: object = {}) => ({ name: "lobby", port: 44950, proxyProtocol: false, ...more });
+
+    it.each([true, false])("goes to the machine's address on Docker's bridge, with PROXY as asked (%s), also as the only route", async (on) => {
+      const { file, routes } = await buildRoutes(new FakeRoutingDocker(), { domain: DOMAIN, routes: [], cloudnet: cloudnet({ proxyProtocol: on }) }, BRIDGE);
+      expect(file.mappings).toEqual({ "lobby.node1.test": { backend: "172.17.0.1:44950", "proxy-protocol": on } });
+      expect(routes).toEqual([{ name: "lobby", live: true }]);
+      expect(checkRoutesFile(JSON.stringify(file), DOMAIN, BRIDGE)).toBeNull();
+    });
+
+    it("is left out where Docker has no bridge, and the servers' routes are written", async () => {
+      const docker = new FakeRoutingDocker();
+      goodServer(docker, "p1", "a");
+      const { file, routes } = await buildRoutes(docker, { domain: DOMAIN, routes: [{ name: "a", server: srv("p1", "a") }], cloudnet: cloudnet() }, null);
+      expect(Object.keys(file.mappings)).toEqual(["a.node1.test"]);
+      expect(routes).toEqual([
+        { name: "a", live: true },
+        { name: "lobby", live: false, reason: "no-bridge" },
+      ]);
+    });
+
+    it("a name a server has too goes to neither: never to whom comes last", async () => {
+      const docker = new FakeRoutingDocker();
+      goodServer(docker, "p1", "a");
+      const { file, routes } = await buildRoutes(docker, { domain: DOMAIN, routes: [{ name: "lobby", server: srv("p1", "a") }], cloudnet: cloudnet() }, BRIDGE);
+      expect(file.mappings).toEqual({});
+      expect(routes).toEqual([
+        { name: "lobby", live: false, reason: "name-twice" },
+        { name: "lobby", live: false, reason: "name-twice" },
+      ]);
+    });
   });
 });
 
@@ -265,6 +303,53 @@ describe("routes file: checking", () => {
   it.each(["aethera-mc-p-s:1", "aethera-mc-p-s:65535", "aethera-mc-my-project-survival-2:25570"])("takes the backend %s", (backend) => {
     expect(checkRoutesFile(withBackend(backend), DOMAIN)).toBeNull();
   });
+});
+
+describe("routes file: checking the route to CloudNet (#64)", () => {
+  const BRIDGE = "172.17.0.1";
+  const file = (...backends: string[]) =>
+    JSON.stringify({ mappings: Object.fromEntries(backends.map((backend, i) => [`n${i}.node1.test`, { backend, "proxy-protocol": false }])) });
+  const REFUSED = "n0.node1.test: the backend is not a server's container and a port";
+
+  it("takes the bridge's own address with a port from 1024, and only when it is told that address", () => {
+    expect(checkRoutesFile(file("172.17.0.1:44950", "aethera-mc-p-s:25565"), DOMAIN, BRIDGE)).toBeNull();
+    expect(checkRoutesFile(file("172.17.0.1:1024"), DOMAIN, BRIDGE)).toBeNull();
+    expect(checkRoutesFile(file("172.17.0.1:65535"), DOMAIN, BRIDGE)).toBeNull();
+    expect(checkRoutesFile(file("172.17.0.1:44950"), DOMAIN)).toBe(REFUSED);
+    expect(checkRoutesFile(file("172.17.0.1:44950"), DOMAIN, null)).toBe(REFUSED);
+  });
+
+  it("takes one such route, never two", () => {
+    expect(checkRoutesFile(file("172.17.0.1:44950", "172.17.0.1:44951"), DOMAIN, BRIDGE)).toBe("More than one route to this machine");
+  });
+
+  it.each([
+    "127.0.0.1:44950",
+    "0.0.0.0:44950",
+    "172.17.0.2:44950",
+    "172.17.0.10:44950",
+    "172x17x0x1:44950",
+    "10.0.0.5:44950",
+    "localhost:44950",
+    "aethera-mongo:27017",
+    "172.17.0.1:1023",
+    "172.17.0.1:80",
+    "172.17.0.1:65536",
+    "172.17.0.1:044950",
+    "172.17.0.1:",
+    "172.17.0.1",
+    "172.17.0.1:44950 ",
+    "172.17.0.1:44950@x",
+  ])("refuses %s", (backend) => {
+    expect(checkRoutesFile(file(backend), DOMAIN, BRIDGE)).toBe(REFUSED);
+  });
+
+  it.each(["127.0.0.1", "0.0.0.0", "169.254.169.254", "255.255.255.255", "239.1.2.3", "::1", "localhost", ""])(
+    "a bridge whose address is said to be %j opens no route to it",
+    (bridge) => {
+      expect(checkRoutesFile(file(`${bridge}:44950`), DOMAIN, bridge)).toBe(REFUSED);
+    },
+  );
 });
 
 describe("routes file: writing", () => {

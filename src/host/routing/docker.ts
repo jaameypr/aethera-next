@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import { pullImage } from "@pruefertit/docker-orchestrator";
 import type { DockerClient } from "../local/docker-client";
 
@@ -26,6 +27,8 @@ export interface RoutingNetwork {
 export interface RoutingDocker {
   inspectContainer(name: string): Promise<RoutedContainer | null>;
   listNetworks(): Promise<RoutingNetwork[]>;
+  /** The machine's own IPv4 address on Docker's default bridge (docker0); null where Docker has none. */
+  bridgeGateway(): Promise<string | null>;
   createNetwork(o: {
     name: string;
     labels: Record<string, string>;
@@ -70,6 +73,11 @@ const EVENTS_AGAIN_MS = 5_000;
 
 function notFound(err: unknown): boolean {
   return (err as { statusCode?: number } | null)?.statusCode === 404;
+}
+
+/** Whether an address can be a bridge's own: IPv4, and neither this machine's loopback, link-local nor "any". */
+export function isBridgeAddress(address: string): boolean {
+  return isIPv4(address) && !/^(0|127|169\.254|22[4-9]|2[3-5][0-9])\./.test(address);
 }
 
 /** Docker's log stream: 8-byte frames (type, 3 zero bytes, length), or plain text for a tty. */
@@ -122,6 +130,19 @@ export function createRoutingDocker(client: DockerClient): RoutingDocker {
         labels: (one.Labels ?? {}) as Record<string, string>,
         subnets: (one.IPAM?.Config ?? []).flatMap((c) => (c.Subnet ? [c.Subnet] : [])),
       }));
+    },
+    async bridgeGateway() {
+      try {
+        const info = (await client.getNetwork("bridge").inspect()) as {
+          Driver?: string;
+          IPAM?: { Config?: { Gateway?: string }[] | null };
+        };
+        if (info.Driver !== "bridge") return null;
+        return (info.IPAM?.Config ?? []).map((c) => String(c.Gateway ?? "")).find(isBridgeAddress) ?? null;
+      } catch (err) {
+        if (notFound(err)) return null;
+        throw err;
+      }
     },
     async createNetwork(o) {
       const config =
