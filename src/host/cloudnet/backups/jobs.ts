@@ -4,6 +4,7 @@ import { HostError } from "../../errors";
 import {
   BACKUP_BYTES_MAX,
   BACKUP_ENTRIES_MAX,
+  BACKUP_JOBS_MAX,
   type BackupKept,
   type BackupList,
   type BackupMade,
@@ -35,9 +36,6 @@ import { PER_ENTRY_BYTES, type BackupStore } from "./store";
  * Whatever fails up to there puts the folder from before back and starts it
  * again.
  */
-
-/** Backups made or restored at once: each reads and writes the disk the servers play on. */
-export const JOBS_AT_ONCE = 2;
 
 export interface JobTiming {
   /** How long a service may take to stop by itself. One that still starts takes its time first. */
@@ -331,8 +329,8 @@ export class ServiceBackups {
     if (this.running.has(what.service) || this.finishing.has(what.service) || this.d.journal.now.restores[what.service]) {
       throw new HostError("BACKUP_BUSY", "A backup of this service is being made or restored");
     }
-    if (this.running.size >= JOBS_AT_ONCE) {
-      throw new HostError("BACKUP_BUSY", `The node makes or restores ${JOBS_AT_ONCE} backups already; try again when one is done`);
+    if (this.running.size >= BACKUP_JOBS_MAX) {
+      throw new HostError("BACKUP_BUSY", `The node makes or restores ${BACKUP_JOBS_MAX} backups already; try again when one is done`);
     }
     this.running.set(what.service, what);
     try {

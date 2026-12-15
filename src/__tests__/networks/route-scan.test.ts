@@ -14,6 +14,8 @@ type Row = { permission: string; global?: string; duringMaintenance?: true };
 
 /** A template is code the network's services run: reading one is for those who may change it. */
 const TEMPLATES: Row = { permission: "network.templates" };
+const FILES: Row = { permission: "network.files" };
+const BACKUPS: Row = { permission: "network.backups" };
 const VIEW_AND_NODES: Row = { permission: "network.view", global: "nodes.manage" };
 
 const EXPECTED: Record<string, Record<string, Row>> = {
@@ -63,6 +65,15 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/templates/[storage]/[prefix]/[name]/download/route.ts": { GET: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/uploads/[uploadId]/route.ts": { GET: TEMPLATES, PUT: TEMPLATES, DELETE: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/uploads/[uploadId]/finish/route.ts": { POST: TEMPLATES },
+  "[key]/services/[name]/files/route.ts": { GET: FILES, PUT: FILES, POST: FILES, DELETE: FILES },
+  "[key]/services/[name]/files/download/route.ts": { GET: FILES },
+  "[key]/services/[name]/uploads/[uploadId]/route.ts": { GET: FILES, PUT: FILES, DELETE: FILES },
+  "[key]/services/[name]/uploads/[uploadId]/finish/route.ts": { POST: FILES },
+  "[key]/services/[name]/backups/route.ts": { POST: BACKUPS },
+  "[key]/backups/route.ts": { GET: BACKUPS, PUT: { permission: "network.settings" } },
+  "[key]/backups/[backupId]/route.ts": { DELETE: BACKUPS },
+  "[key]/backups/[backupId]/restore/route.ts": { POST: BACKUPS },
+  "[key]/backups/[backupId]/download/route.ts": { GET: BACKUPS },
   "[key]/state/route.ts": {
     GET: { permission: "network.view" },
   },
@@ -111,8 +122,8 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
   // A network's state is read when one of its nodes connects: nobody is told it here.
   "src/instrumentation.ts": ["network-state"],
-  // The role names of the record.
-  "src/lib/db/models/network.ts": ["keys", "permissions"],
+  // The role names of the record, and the limits of its rule for backups.
+  "src/lib/db/models/network.ts": ["keys", "network-backup-types", "permissions"],
   // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
   "src/lib/nodes/node.service.ts": ["account", "ids", "model", "network-access"],
   // Names for the audit log, which only admin.system reads.
@@ -188,6 +199,25 @@ describe("the network routes", () => {
         // The id of the path is used for nothing else.
         const code = handler.replace("{ key: string; nodeId: string }", "").replace(/\/\*\*[\s\S]*?\*\//g, "");
         expect({ path, uses: code.match(/\bnodeId\b/g) }).toEqual({ path, uses: ["nodeId"] });
+      }
+    }
+  });
+
+  it("reach the files and backups of a service only through servicePlace, and a backup only with the access to its network", () => {
+    const handlersOf = (path: string) => text(path).split(/^(?=export const )/m).filter((part) => /^export const [A-Z]+ = /.test(part));
+    const ofService = apiFiles.filter((path) => /^\[key\]\/services\/\[name\]\/(files|uploads|backups)\//.test(path));
+    const ofBackup = apiFiles.filter((path) => path.startsWith("[key]/backups/[backupId]/"));
+    expect([ofService.length, ofBackup.length]).toEqual([5, 3]);
+    for (const path of ofService) {
+      for (const handler of handlersOf(path)) {
+        const bound = handler.split("servicePlace(access, params.name)").length - 1;
+        expect({ path, bound, uses: handler.match(/params\.name\b/g)?.length }).toEqual({ path, bound: 1, uses: 1 });
+      }
+    }
+    for (const path of ofBackup) {
+      for (const handler of handlersOf(path)) {
+        const uses = handler.match(/params\.backupId\b/g)?.length;
+        expect({ path, uses, bound: handler.match(/\w+\(access, params\.backupId, session\.userId\)/g)?.length }).toEqual({ path, uses, bound: uses });
       }
     }
   });

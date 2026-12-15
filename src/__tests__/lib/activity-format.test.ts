@@ -337,3 +337,33 @@ describe("formatActivityLabel for a change to a network's template", () => {
     expect(formatActivityLabel(buildT(de), "NETWORK_TEMPLATE_DELETED", "alice", failed)).toMatch(/ganz oder teilweise geschehen sein\)$/);
   });
 });
+
+describe("formatActivityLabel for the files and backups of a static service", () => {
+  const details = { networkName: "Lobby net", service: "Survival-1", path: "server.properties", backup: "65f0000000000000000000b1" };
+
+  it("says the path of every write, and where a file was moved to", () => {
+    expect(formatActivityLabel(t, "NETWORK_FILE_WRITTEN", "alice", details)).toBe(
+      "alice wrote server.properties of service Survival-1 in network Lobby net",
+    );
+    expect(formatActivityLabel(t, "NETWORK_FILE_MOVED", "alice", { ...details, to: "old/server.properties" })).toBe(
+      "alice moved server.properties to old/server.properties in service Survival-1 of network Lobby net",
+    );
+  });
+
+  it("says a backup deleted by the network's rule as that, not as what somebody did", () => {
+    expect(formatActivityLabel(t, "NETWORK_BACKUP_DELETED", "alice", details)).toBe(
+      "alice deleted a backup of service Survival-1 in network Lobby net",
+    );
+    expect(formatActivityLabel(t, "NETWORK_BACKUP_DELETED", "alice", { ...details, byRule: true })).toBe(
+      "A backup of service Survival-1 in network Lobby net was deleted: the network keeps no more",
+    );
+  });
+
+  it("says when it failed, and when the node did not say how it ended, in both languages", () => {
+    const tde = buildT(de);
+    expect(formatActivityLabel(t, "NETWORK_BACKUP_RESTORED", "alice", { ...details, result: "failed" })).toMatch(/Lobby net \(it failed\)$/);
+    expect(formatActivityLabel(t, "NETWORK_FILE_DELETED", "alice", { ...details, result: "unknown" })).toContain("the node did not say");
+    expect(formatActivityLabel(tde, "NETWORK_BACKUP_RESTORED", "alice", { ...details, result: "failed" })).toMatch(/\(fehlgeschlagen\)$/);
+    expect(formatActivityLabel(tde, "NETWORK_FILE_DELETED", "alice", { ...details, result: "unknown" })).toContain("Der Node hat nicht gesagt");
+  });
+});

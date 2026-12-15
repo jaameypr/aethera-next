@@ -97,6 +97,25 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_TEMPLATE_FOLDER_CREATED",
   /** ... or a zip unpacked into it (`count` files of `size` bytes). */
   "NETWORK_TEMPLATE_UNPACKED",
+  /**
+   * A change to the files of a static service of a CloudNet network (service, nodeId, nodeName, `path`;
+   * `result: "unknown"` when the node did not say whether it was done): a file saved or uploaded (`size`), ...
+   */
+  "NETWORK_FILE_WRITTEN",
+  /** ... a file, or a folder with all that was in it, deleted, ... */
+  "NETWORK_FILE_DELETED",
+  /** ... moved or given another name (`to`), ... */
+  "NETWORK_FILE_MOVED",
+  /** ... or a folder made. */
+  "NETWORK_FOLDER_CREATED",
+  /** A backup of a static service (service, nodeId, nodeName, `backup`; `result`: failed or unknown) was started, ... */
+  "NETWORK_BACKUP_CREATED",
+  /** ... put back into its service, ... */
+  "NETWORK_BACKUP_RESTORED",
+  /** ... or deleted (`byRule: true`: by the network's rule for how many are kept, or how long). */
+  "NETWORK_BACKUP_DELETED",
+  /** How many backups a network keeps of each service, and how long (`keep`, `days`; null for no limit). */
+  "NETWORK_BACKUP_RULE_CHANGED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

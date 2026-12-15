@@ -5,11 +5,12 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { HostError } from "@/host/errors";
 import { readFacts, ServiceControl, taskOnConsole } from "@/host/cloudnet/backups/control";
-import { JOBS_AT_ONCE, ServiceBackups } from "@/host/cloudnet/backups/jobs";
+import { ServiceBackups } from "@/host/cloudnet/backups/jobs";
 import { BackupJournal } from "@/host/cloudnet/backups/journal";
 import { Maintenance } from "@/host/cloudnet/backups/maintenance";
 import { newLines, SavedListener, Saving } from "@/host/cloudnet/backups/saving";
 import { BackupStore } from "@/host/cloudnet/backups/store";
+import { BACKUP_JOBS_MAX } from "@/host/protocol/cloudnet-files";
 import { FakeCloudnet, type FakeService } from "./fake-cloudnet";
 import { filesStand, gathered, type FilesStand } from "./cloudnet-files-stand";
 
@@ -308,7 +309,7 @@ describe("what is not backed up", () => {
     const first = backups.create(S, ID);
     await expect(backups.create(S, ID2)).rejects.toMatchObject({ code: "BACKUP_BUSY" });
     const second = backups.create("B-1", ID2);
-    expect(JOBS_AT_ONCE).toBe(2);
+    expect(BACKUP_JOBS_MAX).toBe(2);
     await expect(backups.create("C-1", "c".repeat(24))).rejects.toMatchObject({ code: "BACKUP_BUSY" });
     expect((await backups.list()).running).toEqual([
       { backup: ID, service: S, work: "create" },

@@ -367,7 +367,9 @@ export interface BackupList {
   running: BackupRunning[];
 }
 
-/** Backups worked on at once, with room to spare. */
+/** Backups a node makes or restores at once: each reads and writes the disk the servers play on. */
+export const BACKUP_JOBS_MAX = 2;
+/** More than that may be listed: restores that are brought to their end after a stop. */
 const RUNNING_MAX = 16;
 
 export function parseBackupList(value: unknown): BackupList {

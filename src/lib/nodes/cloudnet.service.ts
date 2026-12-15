@@ -3,6 +3,7 @@ import "server-only";
 import mongoose from "mongoose";
 import { HostError, type HostErrorCode } from "@/host/errors";
 import { ProtocolError } from "@/host/protocol/check";
+import type { CloudnetFilesOrderType } from "@/host/protocol/cloudnet-files";
 import {
   parseBulkDownload,
   parseBulkUpload,
@@ -75,6 +76,13 @@ const HOST_CODES = new Set<HostErrorCode>([
   "NOT_FOUND",
   "NO_DISK_ROOM",
   "FILE_CUT_OFF",
+  // The files and backups of static services.
+  "LINK_REFUSED",
+  "FILE_EXISTS",
+  "FILE_CHANGED",
+  "NOT_TEXT",
+  "BACKUP_BUSY",
+  "FILES_HELPER_MISSING",
 ]);
 
 /** Orders that did not reach a runner that answers, or that it could not take now. */
@@ -316,6 +324,35 @@ export async function cloudnetDownload(
   return receiveForOrder(node.id, purpose, { maxBytes }, ({ transfer }) =>
     order<void>(node, "cloudnet.restDownload", parseBulkDownload({ ...from, transfer })),
   );
+}
+
+/** Throws HOST_UNREACHABLE for a node that is away, and what an order to it would be refused with otherwise. */
+export async function assertCloudnetReachable(nodeId: string): Promise<void> {
+  await reachableNode(nodeId);
+}
+
+/**
+ * An order for the files or the backups of a static service (#60, #61). A
+ * runner from before them does not know it: told as what to do about it.
+ */
+export async function cloudnetDiskOrder<T>(
+  nodeId: string,
+  type: CloudnetFilesOrderType,
+  args: Record<string, unknown>,
+): Promise<T> {
+  const node = await reachableNode(nodeId);
+  try {
+    return await order<T>(node, type, args);
+  } catch (err) {
+    if (err instanceof HttpError && err.code === "UNKNOWN_ORDER") {
+      throw new HttpError(
+        409,
+        "This node's runner does not know files and backups of services yet. Update it under Admin → Nodes.",
+        "RUNNER_TOO_OLD",
+      );
+    }
+    throw err;
+  }
 }
 
 export async function cloudnetHostMetrics(nodeId: string): Promise<HostMetrics> {

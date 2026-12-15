@@ -43,6 +43,9 @@ const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAN
 /** A change to a network's template (templates.service.ts): `result: "failed"` when it failed, with part of it maybe made. */
 const TEMPLATE_CHANGE = /^NETWORK_TEMPLATE_/;
 
+/** A change to a static service's files or backups, by its node: `result` says when it failed, or nobody knows whether it was done. */
+const SERVICE_DISK_CHANGE = /^NETWORK_(FILE|FOLDER|BACKUP)_/;
+
 /** SERVER_RESTART_DROPPED's `reason`: the label that says why. */
 const DROP_REASONS: Record<string, string> = { maintenance: "MAINTENANCE", panelStopped: "PANEL_STOPPED" };
 
@@ -105,6 +108,7 @@ export function activityLabelParts(
     // A template of a CloudNet network, and a file or folder in it.
     template: String(details.template ?? ""),
     path: String(details.path ?? ""),
+    service: String(details.service ?? ""),
     quota: String(details.quota ?? ""),
     hours: String(details.holdHours ?? ""),
     // A route name (ROUTE_HOLD_RELEASED).
@@ -161,6 +165,12 @@ export function activityLabelParts(
     if (action === "NETWORK_TEMPLATE_FILE_DELETED" && details.folder === true) key = "NETWORK_TEMPLATE_FILE_DELETED_FOLDER";
     const label = t(`activity.actions.${key}`, vars);
     return [{ text: details.result === "failed" ? `${label} ${t("networkTemplates.changeFailed")}` : label }];
+  }
+  if (SERVICE_DISK_CHANGE.test(action)) {
+    if (action === "NETWORK_BACKUP_DELETED" && details.byRule === true) key = "NETWORK_BACKUP_DELETED_BY_RULE";
+    const label = t(`activity.actions.${key}`, vars);
+    const outcome = details.result === "failed" || details.result === "unknown" ? details.result : null;
+    return [{ text: outcome ? `${label} ${t(`activity.nodeOutcome.${outcome}`)}` : label }];
   }
   const label = t(`activity.actions.${key}`, vars);
   return [{ text: NETWORK_CHANGES.has(action) && details.result === "unknown" ? `${label} ${t("activity.outcomeUnknown")}` : label }];
