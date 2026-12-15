@@ -394,7 +394,11 @@ const CN_PATHS: [string, string][] = [
   ["DOCKER_SOCKET", "/run/docker.sock"],
   ["SNAP_BIN", "/snap/bin"],
   ["CN_BACKUPS", "/var/lib/aethera/cloudnet-backups"],
+  ["CN_HELPER_SOCKET", "/run/aethera-cloudnet-helper.sock"],
+  ["CN_FILES_SOCKET", "/run/aethera-cloudnet-files.sock"],
 ];
+/** What systemd leaves of the node's sockets when they stop. */
+const SOCKETS = ["run/aethera-cloudnet-helper.sock", "run/aethera-cloudnet-files.sock"];
 /** Paths the CloudNet part may name outside its constants: what the units hold and what no run touches. */
 const NAMED = [
   // CloudNet's REST path, in a message: no file.
@@ -403,8 +407,6 @@ const NAMED = [
   "/usr/sbin/nologin",
   "/bin/sh",
   "/usr/bin/mkfifo",
-  "/run/aethera-cloudnet-helper.sock",
-  "/run/aethera-cloudnet-files.sock",
   // In the units only; /var/run is /run on every machine the install takes (DOCKER_SOCKET).
   "/var/run/docker.sock",
   "/run/containerd",
@@ -517,10 +519,10 @@ const STUBS: Record<string, string[]> = {
     // Docker as a snap: its units.
     '  "list-unit-files --no-legend snap.docker*") [ -z "${STUB_SNAP_DOCKER:-}" ] || echo "snap.docker.dockerd.service enabled enabled" ;;',
     "  daemon-reload) ;;",
-    '  "enable --now aethera-cloudnet-files.socket") [ -z "${STUB_FILES_FAIL:-}" ] || exit 1 ;;',
+    '  "enable --now aethera-cloudnet-files.socket") [ -z "${STUB_FILES_FAIL:-}" ] || exit 1; : > "$STUB_DIR/root/run/aethera-cloudnet-files.sock" ;;',
     // CloudNet starts (its runtime folder, where its console is), unless STUB_CLOUDNET_DEAD.
     '  "enable --now cloudnet.service aethera-cloudnet-helper.socket")',
-    '    mkdir -p "$STUB_DIR/root/run/cloudnet"',
+    '    mkdir -p "$STUB_DIR/root/run/cloudnet"; : > "$STUB_DIR/root/run/aethera-cloudnet-helper.sock"',
     '    [ -n "${STUB_CLOUDNET_DEAD:-}" ] || : > "$STUB_DIR/cloudnet-up" ;;',
     // The runner has its session with the panel, unless STUB_NO_SESSION: session-ok holds its version.
     '  "enable aethera-cloudnet-update.service" | "enable aethera-wireguard.service") ;;',
@@ -1439,6 +1441,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         [`${UNIT}/cloudnet.service`]: `[Service]\nOOMPolicy=continue\n${cloudnetPaths()} -${sys(BACKUPS)}\n\n[Install]\n`,
         [`${UNIT}/aethera-cloudnet-files.socket`]: expect.any(String),
         [`${UNIT}/aethera-cloudnet-files@.service`]: expect.any(String),
+        "run/aethera-cloudnet-files.sock": "",
         [RESULT]: expect.stringContaining('"ok":true'),
       });
       expect(plain(`${UNIT}/aethera-cloudnet-files.socket`)).toBe(FILES_SOCKET);
@@ -1785,6 +1788,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         "var/lib/aethera",
         "opt/cloudnet",
         "usr/local/bin/aethera-runner",
+        ...SOCKETS,
         ...UNITS.map((unit) => `etc/systemd/system/${unit}`),
       ]) {
         expect(existsSync(sys(part)), part).toBe(false);
@@ -2421,6 +2425,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         "usr/local/bin/aethera-runner",
         "usr/local/bin/aethera-runner.old",
         "usr/local/lib/aethera",
+        ...SOCKETS,
         ...UNITS.map((unit) => `etc/systemd/system/${unit}`),
       ]) {
         expect(existsSync(sys(at)), at).toBe(false);
@@ -2470,6 +2475,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         expect(read(`${at}/${file}`)).toBe(text);
         expect(mode(sys(`${at}/${file}`)) & 0o077, file).toBe(0);
         expect(read(`${at}/${NOTE}`)).toContain("The CloudNet node of Aethera on this machine was removed on ");
+        expect(mode(sys(`${at}/${NOTE}`))).toBe(0o600);
         expect(res.calls).toContain(`chown -h root:root ${sys(at)}\n`);
         expect(res.calls).toContain(`chown -hR root:root ${sys(at)}\n`);
       }

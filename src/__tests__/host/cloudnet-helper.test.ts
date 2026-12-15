@@ -32,7 +32,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { parseHelperRequest, parseHelperAnswer, HELPER_LINE_MAX, HELPER_RUNTIME_MAX_MS } = await import("@/host/cloudnet/helper/request");
 const { PortBook, HELPER_STATE_DIR, PORTS_FILE, LOCK_SUFFIX, BOOK_LOCK_WAIT_MS } = await import("@/host/cloudnet/helper/ports");
-const { cloudnetUpdateSystem, realSystem, ruleOwner, PROGRAM_TIMEOUT_MS, UFW_RULE_FILES } = await import("@/host/cloudnet/helper/system");
+const { cloudnetUpdateSystem, realSystem, ruleOwner, PROGRAM_TIMEOUT_MS, syncDisk, UFW_RULE_FILES } = await import("@/host/cloudnet/helper/system");
 const { SERVICE_STOP_SECONDS } = await import("@/host/cloudnet/helper/cloudnet-files");
 const install = await import("@/lib/nodes/install-cloudnet");
 const { runHelper, HELPER_READ_TIMEOUT_MS } = await import("@/host/cloudnet/helper/main");
@@ -951,9 +951,11 @@ describe("the helper's system calls", () => {
     const system = cloudnetUpdateSystem("/opt/cloudnet");
     await system.stopCloudnet();
     await system.startCloudnet();
+    await syncDisk("/opt/cloudnet");
     expect(exec.calls.map(({ file, args }) => [file, args])).toEqual([
       ["/usr/bin/systemctl", ["stop", "cloudnet.service"]],
       ["/usr/bin/systemctl", ["start", "cloudnet.service"]],
+      ["/usr/bin/sync", ["-f", "/opt/cloudnet"]],
     ]);
     expect(exec.calls[0].options.timeout).toBeGreaterThan(install.CLOUDNET_STOP_SECONDS * 1000);
     // What an update gives an installed CloudNet is what an install gives a new one.

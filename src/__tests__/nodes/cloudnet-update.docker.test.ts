@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -26,6 +26,13 @@ import { nodeMaker } from "./maker";
 // about an hour.
 //
 //   NODES_TEST_CLOUDNET_UPDATE=1 npx vitest run src/__tests__/nodes/cloudnet-update.docker.test.ts
+
+// The panel says this checkout's version, as its build does: one that knows
+// none takes no CloudNet runner for its own, and updates no CloudNet there.
+await vi.hoisted(async () => {
+  const { readFileSync } = await import("node:fs");
+  process.env.NEXT_PUBLIC_APP_VERSION = (JSON.parse(readFileSync("package.json", "utf-8")) as { version: string }).version;
+});
 
 const ENABLED = process.env.NODES_TEST_CLOUDNET_UPDATE === "1";
 const MACHINES = [
@@ -73,6 +80,8 @@ const PUT_THERE = [
   "/etc/systemd/system/aethera-runner.service",
   "/etc/systemd/system/aethera-cloudnet-helper.socket",
   "/etc/systemd/system/aethera-cloudnet-helper@.service",
+  "/etc/systemd/system/aethera-cloudnet-files.socket",
+  "/etc/systemd/system/aethera-cloudnet-files@.service",
   "/etc/systemd/system/aethera-cloudnet-update.service",
   "/etc/systemd/system/aethera-wireguard.service",
   "/etc/systemd/system/cloudnet.service.d",
@@ -82,6 +91,7 @@ const PUT_THERE = [
   "/var/lib/aethera-runner",
   "/var/lib/aethera/cloudnet-helper",
   "/run/aethera-cloudnet-helper.sock",
+  "/run/aethera-cloudnet-files.sock",
 ];
 const DATA = ["/opt/cloudnet", "/var/lib/aethera/cloudnet-backups"];
 
@@ -182,8 +192,9 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
     const add = async () => {
       installs += 1;
       const { createNetwork } = await import("@/lib/networks/network.service");
-      const made = await createNetwork(`Update ${m.name} ${installs}`, `${m.name.slice(-6)}-${installs}`, admin);
-      const node = await nodes.addNode(`${m.name.slice(-6)}-${installs}`, await nodeMaker(admin), { role: "cloudnet", network: { id: made.id } });
+      const name = `${m.name.split("-").at(-1)}-${installs}`;
+      const made = await createNetwork(`Update ${m.name} ${installs}`, name, admin);
+      const node = await nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: made.id } });
       return { network: made, nodeId: node.nodeId, command: `${setup.cloudnetInstallCommand(harness.panelUrl, node.token, 25565)} --ca-cert ${CA_FILE} --accept-eula` };
     };
     const row = async () => (await nodes.listNodes()).find((n) => n.id === nodeId);
@@ -251,6 +262,8 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       );
     /** A folder no copy can hold whole, as a plugin may make one: closed, with a pipe and a closed folder in it. */
     const PLUGIN = "directory 500\nfifo 644\ndirectory 0\nbefore\nmine";
+    const work = "/var/lib/aethera/cloudnet-helper/cloudnet-update";
+    const database = "/opt/cloudnet/local/database";
     const plugin = () => exec(m.name, "cd /opt/cloudnet/local/plugin && stat -c '%F %a' . pipe secret && cat data secret/key").out.trim();
     const moved = () => exec(m.name, "ls -A /opt/cloudnet /opt/cloudnet/local /opt/cloudnet/modules | grep -E 'aethera-(old|new)'").out.trim();
 
@@ -333,7 +346,9 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       expect(after.configuration.serviceId.uniqueId).toBe(before.configuration.serviceId.uniqueId);
       expect(there("/var/lib/aethera/cloudnet-helper/cloudnet-update")).toBe(false);
       expect((await updates.networkCloudnetView(network.id, true)).version).toBe(OLD);
-      const logged = (await ProjectLogModel.find({ action: "NETWORK_CLOUDNET_UPDATED", "details.networkId": network.id }).sort({ _id: 1 }).lean()).map(
+      // Without the one of row 1: the network was made at this panel's version, and its node then said the one before.
+      const asked = { action: "NETWORK_CLOUDNET_UPDATED", "details.networkId": network.id, "details.byHand": { $ne: true } };
+      const logged = (await ProjectLogModel.find(asked).sort({ _id: 1 }).lean()).map(
         (entry) => (entry.details as { result?: string }).result,
       );
       expect(logged).toEqual(["started", "failed"]);
@@ -342,9 +357,8 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       broken(false);
     }, 30 * MINUTE);
 
-    it.runIf(m.image === "debian:12")("4b: a way back that cannot come to its end loses nothing, says so, and is gone again by its unit", async () => {
-      const work = "/var/lib/aethera/cloudnet-helper/cloudnet-update";
-      const database = "/opt/cloudnet/local/database";
+    it.runIf(m.image === "debian:12")("4b: a way back that cannot come to its end loses nothing, says so, and is gone again by its unit", async ({ onTestFailed }) => {
+      onTestFailed(() => void exec(m.name, `systemctl stop cloudnet; umount ${database}; systemctl start cloudnet`, { timeoutMs: 5 * MINUTE }));
       broken(true);
       // What something is mounted on can be copied, but not be moved aside.
       ok(exec(m.name, `test -d ${database} && mount --bind ${database} ${database}`), "the mount");
@@ -392,7 +406,8 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       placed(1);
     }, 30 * MINUTE);
 
-    it("6: the uninstall refuses a link in place of a folder, and a mount in one, and nothing is removed", async () => {
+    it("6: the uninstall refuses a link in place of a folder, and a mount in one, and nothing is removed", async ({ onTestFailed }) => {
+      onTestFailed(() => void exec(m.name, "umount /opt/cloudnet/local/worlds"));
       ok(exec(m.name, "mkdir -p /root/victim && touch /root/victim/file && mv /var/lib/aethera/cloudnet-backups /root/backups 2>/dev/null; ln -s /root/victim /var/lib/aethera/cloudnet-backups"), "the link");
       const run = await uninstall("--yes --purge");
       expect(run.status).not.toBe(0);

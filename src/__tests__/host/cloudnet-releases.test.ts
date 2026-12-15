@@ -10,6 +10,7 @@ import {
   placedFiles,
   placedName,
   releaseDigest,
+  UPDATE_REASON_MAX,
 } from "@/host/protocol/cloudnet-releases";
 import { CLOUDNET_FILES, CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
 import { CLOUDNET_ORDERS, ORDER_RESULTS, ordersFor } from "@/host/protocol/messages";
@@ -105,13 +106,15 @@ describe("the orders of an update of CloudNet", () => {
       { ...state, extra: 1 },
       { ...state, last: { ...RESULT, ok: false } },
       { ...state, last: { ...RESULT, reason: "why" } },
-      { ...state, last: { ...RESULT, ok: false, reason: "x".repeat(301) } },
+      { ...state, last: { ...RESULT, ok: false, reason: "x".repeat(UPDATE_REASON_MAX + 1) } },
       { ...state, last: { ...RESULT, started: Array.from({ length: 201 }, () => "a") } },
       { ...state, last: { ...RESULT, started: ["x".repeat(101)] } },
       { ...state, last: { ...RESULT, at: "soon" } },
+      { ...state, last: { ...RESULT, unread: false } },
     ]) {
       expect(() => parseCloudnetUpdateState(bad), JSON.stringify(bad).slice(0, 120)).toThrow();
     }
     expect(parseCloudnetUpdateResult({ ...RESULT, ok: false, reason: "it did not answer", back: true })).toMatchObject({ ok: false, back: true });
+    expect(parseCloudnetUpdateResult({ ...RESULT, unread: true })).toEqual({ ...RESULT, unread: true });
   });
 });
