@@ -2340,6 +2340,54 @@ export const en = {
     worldRatio: "The world would unpack to far more than its zip; it is refused.",
     noRoom: "There is not enough free space on the server's disk for this world.",
   },
+  networkConsole: {
+    node: "Node",
+    nodeOffline: "{node} (offline)",
+    log: "Output of {node}",
+    live: "Live",
+    connecting: "Connecting…",
+    empty: "No output yet.",
+    command: "Console command",
+    placeholder: "Type a command, e.g. tasks list",
+    send: "Send",
+    sending: "Waiting for CloudNet's answer…",
+    gap: "Some lines were missed here.",
+    noOutput: "CloudNet answered without any output.",
+    unknown:
+      "CloudNet did not answer in time. The command may still be running: check the output before you send it again.",
+    consoleOnly: "This command only works on the node's own console, not from the panel.",
+    insert: "Insert",
+    insertCommand: "Insert {command}",
+    pasteOneLine: "Only the first of the {count} pasted lines was inserted: the console takes one command at a time.",
+    accessLost: "You no longer have access to this console. Sign in again, or ask an admin of this network.",
+    offline: "The node is offline. Its output goes on here as soon as it is back.",
+    cloudnetAway: "CloudNet on the node does not answer. It may be starting or stopped.",
+    runnerTooOld: "This node's runner does not know the CloudNet console yet. Update it under Admin → Nodes.",
+    unreadable: "The console cannot be read right now. The panel keeps trying.",
+    noNodes: "This network has no active node",
+    noNodesHint: "The console shows up here once a CloudNet node of this network is installed and online.",
+    hints: {
+      tasksSetup:
+        "This command asks questions on the node's own console, so it was not sent. Make the task with single commands instead; fill in what is in angle brackets:",
+      shutdown:
+        "This command would end CloudNet on the node, so it was not sent. To restart it, use Restart CloudNet under Admin → Nodes.",
+      confirm: "Nothing waits for a confirmation here, so the command was not sent.",
+    },
+    notes: {
+      createMany:
+        "CloudNet is creating the services. It does not say here when it is done, and its progress display may leave an error in the output; `service list` shows the result.",
+    },
+    errors: {
+      rest: "Commands that manage CloudNet's REST users are not taken from the panel: it needs its own user.",
+      lines: "A command is one plain line, without line breaks or invisible characters.",
+      invalid: "A command has 1 to 1024 characters.",
+      busy: "Your last command is still waiting for an answer. Try again in a moment.",
+      offline: "The node is offline: the command was not sent.",
+      nodeGone: "This node is no longer in this network. Reload the page.",
+      failed: "The command could not be sent.",
+      network: "The panel did not answer. The command may have been sent: check the output before you send it again.",
+    },
+  },
 } as const;
 
 type StringifyValues<T> = T extends string

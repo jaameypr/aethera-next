@@ -1,0 +1,61 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { cleanup, render } from "@testing-library/react";
+
+// /networks/<key>/console: only for those with network.node-console there,
+// asked before anything is read; the page is given no more of a node than
+// its id, its name and whether it is online.
+
+const { requireNetworkPage, listNodesOfNetwork, shown } = vi.hoisted(() => ({
+  requireNetworkPage: vi.fn(),
+  listNodesOfNetwork: vi.fn(),
+  shown: vi.fn(),
+}));
+vi.mock("@/lib/networks/page-guard", () => ({ requireNetworkPage }));
+vi.mock("@/lib/networks/network-nodes", () => ({ listNodesOfNetwork }));
+vi.mock("@/components/networks/network-console", () => ({
+  NetworkConsole: (props: unknown) => {
+    shown(props);
+    return null;
+  },
+}));
+
+import ConsolePage from "@/app/(app)/networks/[key]/console/page";
+
+const page = () => ConsolePage({ params: Promise.resolve({ key: "lobby" }) });
+const row = (id: string, state: string, online = false) => ({ id, name: `cn-${id}`, state, online, cloudnetVersion: "4.0.0-RC17" });
+
+beforeEach(() => {
+  requireNetworkPage.mockReset().mockResolvedValue({ session: { userId: "u1" }, access: { id: "net1", key: "lobby", name: "Hub" } });
+  listNodesOfNetwork.mockReset().mockResolvedValue([row("a", "active", true), row("b", "active"), row("p", "pending"), row("r", "revoked")]);
+  shown.mockReset();
+});
+afterEach(() => cleanup());
+
+describe("the console page", () => {
+  it("asks for network.node-console in this network before it reads a node", async () => {
+    requireNetworkPage.mockRejectedValue(new Error("NEXT_REDIRECT"));
+    await expect(page()).rejects.toThrow("NEXT_REDIRECT");
+    expect(requireNetworkPage).toHaveBeenCalledWith("lobby", "network.node-console");
+    expect(listNodesOfNetwork).not.toHaveBeenCalled();
+  });
+
+  it("shows the console of the network's active nodes", async () => {
+    render(await page());
+    expect(listNodesOfNetwork).toHaveBeenCalledWith("net1");
+    expect(shown).toHaveBeenCalledWith({
+      networkKey: "lobby",
+      nodes: [
+        { id: "a", name: "cn-a", online: true },
+        { id: "b", name: "cn-b", online: false },
+      ],
+    });
+  });
+
+  it("never renders markup of its own making", () => {
+    for (const file of ["src/app/(app)/networks/[key]/console/page.tsx", "src/components/networks/network-console.tsx"]) {
+      expect(readFileSync(file, "utf-8")).not.toMatch(/dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML/);
+    }
+  });
+});
