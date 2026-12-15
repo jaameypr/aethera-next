@@ -4,7 +4,7 @@ import { render, screen, waitFor, fireEvent, cleanup } from "@testing-library/re
 import { NetworkSettingsForm } from "@/components/networks/network-settings-form";
 
 // The Settings tab: name and description, the key and the CloudNet version
-// shown read-only, and no delete (that is another issue).
+// shown read-only (deleting is delete-network-section.test.tsx).
 
 const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
 

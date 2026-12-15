@@ -116,6 +116,7 @@ export function RunnerUpdateButton({
   onStarted,
   updateUrl = `/api/nodes/${node.id}/update`,
   errorText,
+  label,
 }: {
   node: RunnerNode;
   updateCommand: string | null;
@@ -124,8 +125,11 @@ export function RunnerUpdateButton({
   updateUrl?: string;
   /** The text of a refusal, for a route whose codes have texts; else the API's own. */
   errorText?: (body: Record<string, unknown>) => string;
+  /** The button's text, where "Update" alone would not say of what. */
+  label?: string;
 }) {
   const { t } = useLocale();
+  const text = label ?? t("admin.nodes.runner.update");
   const [busy, setBusy] = useState(false);
   const [byHand, setByHand] = useState(false);
   if (!needsUpdate(node)) return null;
@@ -156,12 +160,12 @@ export function RunnerUpdateButton({
       <Button
         variant="ghost"
         size="sm"
-        aria-label={`${t("admin.nodes.runner.update")} ${node.name}`}
+        aria-label={`${text} ${node.name}`}
         disabled={busy || node.update?.state === "running" || (!!node.updatesItself && !node.connected)}
         onClick={() => void start()}
       >
         {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ArrowUpCircle className="mr-1 h-4 w-4" />}
-        {t("admin.nodes.runner.update")}
+        {text}
       </Button>
       <Dialog open={byHand} onOpenChange={(next) => !next && setByHand(false)}>
         <DialogContent>

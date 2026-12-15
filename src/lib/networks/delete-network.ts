@@ -1,13 +1,16 @@
 import "server-only";
 
+import type mongoose from "mongoose";
 import { HttpError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { NetworkModel, type INetwork } from "@/lib/db/models/network";
+import { NetworkServiceModel } from "@/lib/db/models/network-service";
 import { NodeModel, type INode } from "@/lib/db/models/node";
 import { removeNode } from "@/lib/nodes/node.service";
 import { objectIdOf } from "./ids";
 import type { NetworkAccess } from "./network-access";
 import { changeWithEntry } from "./network-log";
+import { letGoOfNetworkState } from "./network-state";
 
 /**
  * Deleting a network (design 6.11, #65). Its owner does it, by typing its
@@ -22,12 +25,18 @@ import { changeWithEntry } from "./network-log";
  * the machines, until it is uninstalled there (the page shows how).
  */
 
+/** Matches the id of every network that is gone: none of the ones there are. */
+type Gone = { $nin: mongoose.Types.ObjectId[] };
+
 /**
  * The records of a network besides its own one, by their model's file in
- * lib/db/models: each deletes what it has of a network. A test asks that
- * every file `network-*.ts` there has its line.
+ * lib/db/models: each deletes what it has of the networks that are gone, the
+ * one just deleted and what an earlier deletion could not delete. A test
+ * asks that every model there that names a network has its line.
  */
-export const RECORDS_OF_A_NETWORK: Record<string, (networkId: string) => Promise<unknown>> = {};
+export const RECORDS_OF_A_NETWORK: Record<string, (network: Gone) => Promise<unknown>> = {
+  "network-service": (network) => NetworkServiceModel.deleteMany({ network }),
+};
 
 /** A node that is in the way: it runs, or waits for its install. */
 export interface NodeInTheWay {
@@ -91,16 +100,27 @@ export async function deleteNetwork(access: NetworkAccess, actorId: string, conf
   );
   if (!deleted) throw new HttpError(409, "The network was changed meanwhile: load it again", "NETWORK_CHANGED");
 
-  // The network is gone, and nobody has access to what is left of it. A
-  // record that cannot be deleted now is said in the server's log: it hurts
-  // no one, and the network is not brought back for it.
-  for (const [what, remove] of Object.entries(RECORDS_OF_A_NETWORK)) {
-    await remove(access.id).catch((err) => console.warn(`[networks] The records ${what} of a deleted network are left:`, err));
-  }
-  // Also a node somebody was adding in the same moment: it loses its key with its network.
-  for (const node of await nodesOf(access.id, ["active", "pending", "revoked"])) {
+  // Nobody has access to what is left of it. What cannot be deleted now is
+  // said in the server's log: it hurts no one, and the network is not brought
+  // back for it.
+  letGoOfNetworkState(access.id);
+  await removeNodesOf(access.id, actorId).catch((err) => console.warn("[networks] The nodes of a deleted network are left:", err));
+  // Last, so that no node and no read of the network under way makes new ones.
+  await removeRecordsOfGoneNetworks().catch((err) => console.warn("[networks] The records of a deleted network are left:", err));
+}
+
+/** Takes what nodes the network still had off the list. One somebody was adding in the same moment loses its key with its network. */
+async function removeNodesOf(networkId: string, actorId: string): Promise<void> {
+  for (const node of await nodesOf(networkId, ["active", "pending", "revoked"])) {
     await removeNode(node._id.toString(), actorId, { leaveData: true }).catch((err) =>
       console.warn(`[networks] Node "${node.name}" of a deleted network could not be taken off the list:`, err),
     );
+  }
+}
+
+async function removeRecordsOfGoneNetworks(): Promise<void> {
+  const gone: Gone = { $nin: await NetworkModel.distinct("_id") };
+  for (const [what, remove] of Object.entries(RECORDS_OF_A_NETWORK)) {
+    await remove(gone).catch((err) => console.warn(`[networks] The records ${what} of a deleted network are left:`, err));
   }
 }

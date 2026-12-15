@@ -279,6 +279,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                 {canManage && (
                   <RunnerUpdateButton
                     node={runnerNode(node, data.runners?.[node.id])}
+                    label={t("networkUpdates.updateRunner")}
                     updateCommand={data.runnerUpdateCommand ?? null}
                     updateUrl={`/api/networks/${networkKey}/nodes/${node.id}/update`}
                     errorText={(body) => networkErrorText(body, t, t("networkUpdates.errors.update"))}

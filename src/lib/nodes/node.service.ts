@@ -29,6 +29,7 @@ import { accountIsOpen } from "@/lib/networks/account";
 import { assertInstallerFits, pinAtEnrollment } from "@/lib/networks/cloudnet-version";
 import { canonicalId } from "@/lib/networks/ids";
 import { resolveNetworkAccessById } from "@/lib/networks/network-access";
+import { forgetServicesOfNode } from "@/lib/networks/service-records";
 import { checkPermission } from "@/lib/services/permission-check";
 import { forgetActiveNodeIds } from "./gateway";
 import { roleFilter, roleOf } from "./roles";
@@ -410,6 +411,9 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
     nodeName: node.name,
     ...(node.keyFingerprint ? { keyFingerprint: node.keyFingerprint } : {}),
   });
+  if (roleOf(node) === "cloudnet") {
+    await forgetServicesOfNode(nodeId).catch((err) => console.warn("[nodes] The services of a revoked node are still remembered:", err));
+  }
 }
 
 // ---------------------------------------------------------------------------

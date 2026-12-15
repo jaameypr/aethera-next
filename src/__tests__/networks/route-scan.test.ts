@@ -18,6 +18,13 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/route.ts": {
     GET: { permission: "network.view" },
     PATCH: { permission: "network.settings" },
+    DELETE: { permission: "network.settings" },
+  },
+  "[key]/deletion/route.ts": {
+    GET: { permission: "network.settings" },
+  },
+  "[key]/cloudnet-update/route.ts": {
+    POST: VIEW_AND_NODES,
   },
   "[key]/members/route.ts": {
     GET: { permission: "network.view" },
@@ -35,6 +42,9 @@ const EXPECTED: Record<string, Record<string, Row>> = {
     POST: VIEW_AND_NODES,
   },
   "[key]/nodes/[nodeId]/revoke/route.ts": {
+    POST: VIEW_AND_NODES,
+  },
+  "[key]/nodes/[nodeId]/update/route.ts": {
     POST: VIEW_AND_NODES,
   },
   "[key]/nodes/[nodeId]/ports/route.ts": {
@@ -115,12 +125,13 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
   "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
-  // A network's state is read when one of its nodes connects: nobody is told it here.
-  "src/instrumentation.ts": ["network-state"],
+  // At the panel's start: a network's state is read when one of its nodes connects (nobody is told it here), and its updates go on.
+  "src/instrumentation.ts": ["cloudnet-update", "network-state"],
   // The role names of the record.
   "src/lib/db/models/network.ts": ["keys", "permissions"],
-  // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
-  "src/lib/nodes/node.service.ts": ["account", "ids", "model", "network-access"],
+  // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account
+  // and still have access. A revoked one takes its services with it.
+  "src/lib/nodes/node.service.ts": ["account", "cloudnet-version", "ids", "model", "network-access", "service-records"],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.

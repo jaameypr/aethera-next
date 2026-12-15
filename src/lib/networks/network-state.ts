@@ -226,6 +226,17 @@ function playerCount(state: NetworkState): number | null {
   return Math.max(state.players.length, proxies.reduce((sum, proxy) => sum + (proxy.players ?? 0), 0));
 }
 
+/** Nothing more is asked, told or kept of a network that was deleted. */
+export function letGoOfNetworkState(networkId: string): void {
+  const id = canonicalId(networkId);
+  const feed = id ? feeds().get(id) : undefined;
+  if (!id || !feed) return;
+  if (feed.timer) clearTimeout(feed.timer);
+  feed.timer = null;
+  feed.listeners.clear();
+  feeds().delete(id);
+}
+
 /** For tests: nobody watches anything, and nothing is known. */
 export function forgetNetworkStates(): void {
   for (const feed of feeds().values()) {
