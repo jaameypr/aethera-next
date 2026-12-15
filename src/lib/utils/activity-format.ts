@@ -38,6 +38,9 @@ const NETWORK_CHANGES = new Set([
 ]);
 
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
+/** A player kick or send that was refused (CloudNet did not do it): the label says so. */
+const PLAYER_ACTIONS = new Set(["NETWORK_PLAYER_KICKED", "NETWORK_PLAYER_SENT"]);
+
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
 
 /** SERVER_RESTART_DROPPED's `reason`: the label that says why. */
@@ -97,6 +100,8 @@ export function activityLabelParts(
     skipped: String(details.skipped ?? 0),
     // A CloudNet network, and a port on a CloudNet node.
     network: String(details.networkName ?? ""),
+    // A player of a network (kicked, sent): their name as text.
+    player: visibleText(String(details.playerName ?? "")),
     port: String(details.port ?? ""),
     proto: String(details.proto ?? ""),
     quota: String(details.quota ?? ""),
@@ -132,6 +137,7 @@ export function activityLabelParts(
   if (CLOUDNET_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CHANGE_RESULTS, details.result)) {
     key = `${action}_${CHANGE_RESULTS[details.result]}`;
   }
+  if (PLAYER_ACTIONS.has(action) && details.outcome === "refused") key = `${action}_REFUSED`;
   if (
     action === "NETWORK_CONSOLE_COMMAND" &&
     typeof details.outcome === "string" &&

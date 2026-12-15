@@ -83,6 +83,10 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_MEMBER_REMOVED",
   /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
   "NETWORK_CONSOLE_COMMAND",
+  /** A player was kicked from a network (networkId, networkKey, networkName, playerId, playerName, `reason`, `outcome`: requested or refused with `reason`). */
+  "NETWORK_PLAYER_KICKED",
+  /** A player was sent to a server of a network (the same, with `server` and `task`). */
+  "NETWORK_PLAYER_SENT",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

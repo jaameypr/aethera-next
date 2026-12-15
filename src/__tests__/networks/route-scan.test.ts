@@ -42,6 +42,15 @@ const EXPECTED: Record<string, Record<string, Row>> = {
     POST: VIEW_AND_NODES,
     DELETE: VIEW_AND_NODES,
   },
+  "[key]/players/route.ts": {
+    GET: { permission: "network.view" },
+  },
+  "[key]/players/[playerId]/kick/route.ts": {
+    POST: { permission: "network.players" },
+  },
+  "[key]/players/[playerId]/send/route.ts": {
+    POST: { permission: "network.players" },
+  },
   "[key]/console/route.ts": {
     POST: { permission: "network.node-console" },
   },
@@ -71,6 +80,7 @@ const IMPORTERS: Record<string, string[]> = {
   "src/app/(app)/networks/[key]/members/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/nodes/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/page.tsx": ["page-guard", "tabs"],
+  "src/app/(app)/networks/[key]/players/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/settings/page.tsx": ["network-access", "page-guard"],
   "src/app/(app)/networks/page.tsx": ["network-access", "network-nodes"],
   // Names and texts only, in the browser.
@@ -78,6 +88,7 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/network-card.tsx": ["permissions"],
   "src/components/networks/network-console.tsx": ["console-dialogs", "console-text"],
   "src/components/networks/network-members-panel.tsx": ["permissions"],
+  "src/components/networks/network-players-panel.tsx": ["state-types"],
   "src/components/networks/network-tabs.tsx": ["tabs"],
   "src/components/networks/network-wizard.tsx": ["keys"],
   // The role names of the record.

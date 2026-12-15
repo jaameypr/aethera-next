@@ -23,6 +23,7 @@ const EXPECTED: Record<string, string> = {
   "page.tsx": "network.view",
   "console/page.tsx": "network.node-console",
   "nodes/page.tsx": "network.view",
+  "players/page.tsx": "network.view",
   "members/page.tsx": "network.view",
   "settings/page.tsx": "network.settings",
 };

@@ -70,12 +70,14 @@ describe("the numbers both sides keep to", () => {
 });
 
 describe("a call the relay makes", () => {
-  it("is one of exactly four pairs", () => {
+  it("is one of exactly six pairs", () => {
     expect(RELAY_ALLOWED.map(([method, pattern]) => [method, pattern.source])).toEqual([
       ["GET", "^\\/api\\/v3\\/node$"],
       ["GET", "^\\/api\\/v3\\/node\\/ping$"],
       ["GET", "^\\/api\\/v3\\/node\\/logLines$"],
       ["POST", "^\\/api\\/v3\\/cluster\\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\\/command$"],
+      ["POST", "^\\/api\\/v3\\/player\\/online\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\/kick$"],
+      ["POST", "^\\/api\\/v3\\/player\\/online\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\/connectService$"],
     ]);
     expect(relayCallProblem("GET", "/api/v3/node")).toBeNull();
     expect(relayCallProblem("GET", "/api/v3/node/ping")).toBeNull();
