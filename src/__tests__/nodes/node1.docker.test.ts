@@ -189,6 +189,6 @@ describe.skipIf(!ENABLED)("a node: one command on a stand-in VM, against the pan
     expect(presence.lastSeen(nodeId)).toBeNull();
     expect((await nodes.nodeState(nodeId))?.state).toBe("revoked");
     const logs = exec(NODE1.name, "docker logs aethera-runner 2>&1").out;
-    expect(logs).toMatch(/refuses this node/);
+    expect(logs).toMatch(/revoked this node/);
   }, 120_000);
 });

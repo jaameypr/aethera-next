@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
@@ -323,6 +323,21 @@ describe("running", () => {
       await new Promise((r) => setTimeout(r, 400));
       expect(asks()).toBe(seen);
       expect(logs.filter((l) => /Trying again/.test(l))).toHaveLength(0);
+    });
+
+    it("waits for its end with a timer that keeps the process: one that ends is started again, and asks again", async () => {
+      const set = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const nodeId = await enrolled();
+        await nodes.revokeNode(nodeId, admin);
+        start({ refusedWaitMs: 30 });
+        await until(() => logs.some((l) => /revoked this node/i.test(l)));
+        const HOUR = 3_600_000;
+        const held = set.mock.calls.flatMap(([, ms], i) => (Number(ms) >= HOUR ? [set.mock.results[i].value as NodeJS.Timeout] : []));
+        expect(held.filter((timer) => timer.hasRef())).toHaveLength(1);
+      } finally {
+        set.mockRestore();
+      }
     });
 
     // An answer as a panel with the key pinned would give, for the nonce of the request.

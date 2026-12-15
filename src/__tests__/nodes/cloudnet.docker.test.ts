@@ -1024,10 +1024,17 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
 
     it("13: a revoked node cannot come back", async () => {
       await nodes.revokeNode(nodeId, admin);
+      const journal = (since: string) => ok(exec(m.name, `journalctl -a --no-pager -o cat -u aethera-runner --since ${since}`), "journal");
+      await until("the runner's word on it", () => journal("'-1 min'").includes("The panel revoked this node"), MINUTE);
+      const since = ok(exec(m.name, "sleep 2; date +%s"), "date").trim();
       ok(exec(m.name, "systemctl restart aethera-runner"), "restart the runner");
       await new Promise((r) => setTimeout(r, 30_000));
       expect((await row(nodeId))?.online).toBe(false);
-      expect(ok(exec(m.name, "journalctl -a --no-pager -o cat -u aethera-runner --since '-1 min'"), "journal")).toContain("The panel refuses this node (revoked?)");
+      // The restarted one asks once. It stays, or systemd would start it anew every 5 s, to ask again.
+      const said = journal(`@${since}`);
+      expect(said.match(/\(cloudnet\) starting\./g)).toHaveLength(1);
+      expect(said.match(/The panel revoked this node/g)).toHaveLength(1);
+      expect(ok(exec(m.name, "systemctl is-active aethera-runner"), "the runner").trim()).toBe("active");
     }, 5 * MINUTE);
   });
 });
