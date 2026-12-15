@@ -45,6 +45,9 @@ beforeEach(async () => {
 /** The network for a member who holds everything there. */
 const of = (id: string) => ({ id, permissions: networkPermissionsOf("owner") });
 
+/** What each read of the state does with the services it found. */
+const noted = (id = f.id) => records.rememberStaticServices(id, (states.get(id) as NetworkState).services);
+
 const stored = async () => (await NetworkServiceModel.find().sort({ name: 1 }).lean()).map((d) => d.name);
 
 describe("the record of a service", () => {
@@ -60,8 +63,47 @@ describe("the record of a service", () => {
     for (const name of ["Lobby-1", "Proxy-1", "Survival-2", "../1", ""]) {
       expect(await records.networkServiceRecord(f.id, name)).toBeNull();
     }
-    await view.listNetworkServices(of(f.id));
+    await noted();
     expect(await stored()).toEqual(["Survival-1"]);
+  });
+
+  it("is never made for a name that is not one of its task", async () => {
+    await records.rememberStaticServices(f.id, [
+      survival(node, { name: "Evil-1", task: "Survival" }),
+      survival(node, { name: "Survival-1-2", task: "Survival" }),
+      survival(node, { name: "Survival-", task: "Survival" }),
+      survival(node, { name: "Survival-2" }),
+    ]);
+    expect(await stored()).toEqual(["Survival-2"]);
+  });
+
+  it("is not made, nor written again, by whoever looks at the services", async () => {
+    await view.listNetworkServices(of(f.id));
+    await view.networkServiceView(of(f.id), "Survival-1");
+    expect(await stored()).toEqual([]);
+    await noted();
+    const write = vi.spyOn(NetworkServiceModel, "bulkWrite");
+    for (let i = 0; i < 3; i++) await noted();
+    await view.listNetworkServices(of(f.id));
+    expect(write).not.toHaveBeenCalled();
+    write.mockRestore();
+  });
+
+  it("is one of at most SERVICE_RECORDS_MAX in a network, whatever its CloudNet says, with one line in the log", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { SERVICE_RECORDS_MAX } = await import("@/lib/networks/service-memory");
+    // As a plugin could: other names at every read.
+    const said = (from: number) => Array.from({ length: 700 }, (_, i) => survival(node, { name: `Survival-${from + i}` }));
+    for (const from of [1, 701, 1401, 2101]) await records.rememberStaticServices(f.id, said(from));
+    expect(await NetworkServiceModel.countDocuments({ network: f.id })).toBe(SERVICE_RECORDS_MAX);
+    expect(warn).toHaveBeenCalledTimes(1);
+    // Those it has are noted all the same; another network has room of its own.
+    const other = await networkFixture();
+    const second = await activeCloudnetNode(other.id, "cn2");
+    expect((await records.rememberStaticServices(f.id, [survival(second, { name: "Survival-1" })])).find((r) => r.name === "Survival-1")).toMatchObject({ nodeId: second });
+    expect(await records.rememberStaticServices(other.id, said(1))).toHaveLength(700);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 
   it("belongs to one network: another does not get it, and has its own of the same name", async () => {
@@ -113,14 +155,14 @@ describe("the list of services", () => {
   });
 
   it("keeps a static one that CloudNet let go of, as stopped, on the node it was on; a rotating one is gone", async () => {
-    await view.listNetworkServices(of(f.id));
+    await noted();
     states.set(f.id, stateWith(node, { services: [] }));
     expect(await names()).toEqual([["Survival-1", false, "stopped"]]);
     expect((await view.listNetworkServices(of(f.id))).services[0]).toMatchObject({ uniqueId: null, players: null, node: { id: node } });
   });
 
   it("drops one whose game mode is gone or rotates now, but keeps its record", async () => {
-    await view.listNetworkServices(of(f.id));
+    await noted();
     for (const tasks of [[], [task("Survival")]]) {
       states.set(f.id, stateWith(node, { services: [], tasks }));
       expect(await names()).toEqual([]);
@@ -129,7 +171,7 @@ describe("the list of services", () => {
   });
 
   it("says nothing of the state of one while CloudNet was not read yet", async () => {
-    await view.listNetworkServices(of(f.id));
+    await noted();
     states.set(f.id, stateWith(null, { readAt: null, stale: true, services: [], tasks: [] }));
     expect(await names()).toEqual([["Survival-1", false, null]]);
     expect((await view.networkServiceView(of(f.id), "Survival-1")).service).toMatchObject({ phase: null, next: null });
@@ -138,11 +180,28 @@ describe("the list of services", () => {
     expect((await view.listNetworkServices(of(f.id))).services[0].node).toMatchObject({ id: node, name: "cn1" });
   });
 
-  it("makes the record of a service of this network only", async () => {
+  it("has the remembered ones of this network only", async () => {
     const other = await networkFixture();
     states.set(other.id, stateWith(null, { services: [] }));
-    await view.listNetworkServices(of(f.id));
+    await noted();
     expect((await view.listNetworkServices(of(other.id))).services).toEqual([]);
+  });
+
+  it("goes through the state's services and tasks as often for many remembered ones as for one", async () => {
+    const looks = async (remembered: number) => {
+      await records.rememberStaticServices(f.id, Array.from({ length: remembered }, (_, i) => survival(node, { name: `Survival-${i + 10}` })));
+      const state = stateWith(node);
+      let count = 0;
+      const counted = { ...state };
+      for (const part of ["services", "tasks"] as const) {
+        Object.defineProperty(counted, part, { get: () => (count++, state[part]) });
+      }
+      states.set(f.id, counted);
+      expect((await view.listNetworkServices(of(f.id))).services).toHaveLength(3 + remembered);
+      return count;
+    };
+    const one = await looks(1);
+    expect(await looks(200)).toBe(one);
   });
 });
 
@@ -159,7 +218,7 @@ describe("what a start of one that is not listed would make", () => {
     states.set(f.id, stateWith(node, { services: [survival(node), survival(node, { name: "Survival-3" })] }));
     expect(await next()).toBe("Survival-2");
     // A name that does not tell its number: then nobody knows.
-    states.set(f.id, stateWith(node, { services: [survival(node, { name: "Survivalx" })] }));
+    states.set(f.id, stateWith(node, { services: [survival(node, { name: "Survivalx", task: "Survival" })] }));
     expect(await next()).toBeNull();
   });
 });
@@ -172,9 +231,8 @@ describe("one service", () => {
     expect((await view.networkServiceView(of(f.id), "Survival-1")).service).toBeNull();
   });
 
-  it("is made known by being looked at, and then stays when CloudNet lets go of it", async () => {
-    await view.networkServiceView(of(f.id), "Survival-1");
-    expect(await stored()).toEqual(["Survival-1"]);
+  it("stays when CloudNet lets go of it, once it was noted", async () => {
+    await noted();
     states.set(f.id, stateWith(node, { services: [] }));
     expect((await view.networkServiceView(of(f.id), "Survival-1")).service).toMatchObject({ listed: false, phase: "stopped", static: true });
   });

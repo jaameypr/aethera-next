@@ -18,6 +18,7 @@ import {
   type SaidNode,
 } from "./cloudnet-parse";
 import { listNodesOfNetwork, type NetworkNodeRow } from "./network-nodes";
+import { rememberStaticServices, unlistedOf } from "./service-memory";
 import {
   EMPTY_NETWORK_STATE,
   type NetworkNodeState,
@@ -139,6 +140,21 @@ function hostOf(metrics: HostMetrics): NetworkNodeState["host"] {
 }
 
 /**
+ * The state with the static services that CloudNet does not list now. Those
+ * of an answer (`fresh`) are noted first: so the panel knows them once the
+ * node has restarted or is gone, though nobody looked.
+ */
+async function withRemembered(networkId: string, state: NetworkState, fresh: boolean): Promise<NetworkState> {
+  try {
+    const records = await rememberStaticServices(networkId, fresh ? state.services : []);
+    return { ...state, remembered: unlistedOf(records, state).map(({ name, task, nodeId }) => ({ name, task, nodeId })) };
+  } catch (err) {
+    console.warn("[networks] The static services of a network could not be noted:", err);
+    return state;
+  }
+}
+
+/**
  * Reads the network once. It throws only when the panel's own database does;
  * whatever goes wrong with a node is in the answer.
  */
@@ -214,22 +230,26 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
     };
   });
 
-  if (answered === null) return { ...known, state: { ...before, stale: true, problem, nodes } };
+  if (answered === null) {
+    return { ...known, state: await withRemembered(networkId, { ...before, stale: true, problem, nodes }, false) };
+  }
 
   const bridge = players ? players.players !== null : before.bridge;
   const nodeIds = new Map(nodes.flatMap((node) => (node.cloudnetNode !== null ? [[node.cloudnetNode, node.id]] : [])));
   const services = parseServices(said, bridge ?? bridgeSpeaks(said)) ?? [];
+  const state: NetworkState = {
+    readAt: Date.now(),
+    stale: false,
+    problem,
+    bridge,
+    nodes,
+    tasks: tasks ?? before.tasks,
+    services: services.map((service) => ({ ...service, nodeId: nodeIds.get(service.cloudnetNode) ?? null })),
+    remembered: before.remembered,
+    players: players ? players.players : before.players,
+  };
   return {
-    state: {
-      readAt: Date.now(),
-      stale: false,
-      problem,
-      bridge,
-      nodes,
-      tasks: tasks ?? before.tasks,
-      services: services.map((service) => ({ ...service, nodeId: nodeIds.get(service.cloudnetNode) ?? null })),
-      players: players ? players.players : before.players,
-    },
+    state: await withRemembered(networkId, state, true),
     answered,
     // A part that failed is asked for again with the next read.
     seldomDue: tasks && cluster ? now + SELDOM_MS : known.seldomDue,

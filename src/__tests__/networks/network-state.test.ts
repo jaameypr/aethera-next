@@ -184,6 +184,58 @@ describe("what CloudNet is asked", () => {
   });
 });
 
+describe("the static services", () => {
+  const survival = (number = 1) => saidService("Survival", { number, isStatic: true });
+  const seenLater = async () => {
+    vi.setSystemTime(Date.now() + 60_000);
+    return states.getNetworkState(f.id);
+  };
+  beforeEach(() => {
+    cluster.now.services = [saidService("Lobby"), survival()];
+    cluster.now.tasks = [saidTask("Lobby"), saidTask("Survival", { staticServices: true })];
+  });
+
+  it("are remembered by the read itself: one nobody ever looked at is still there when its node has restarted", async () => {
+    fakeTimers();
+    expect((await states.getNetworkState(f.id)).remembered).toEqual([]);
+    // After a restart CloudNet's list is empty.
+    cluster.now.services = [];
+    const state = await seenLater();
+    expect([state.services, state.remembered]).toEqual([[], [{ name: "Survival-1", task: "Survival", nodeId: a }]]);
+    const { listNetworkServices } = await import("@/lib/networks/service-view");
+    const { services } = await listNetworkServices({ id: f.id, permissions: new Set() });
+    expect(services.map((s) => [s.name, s.listed, s.phase])).toEqual([["Survival-1", false, "stopped"]]);
+    cluster.now.services = [survival()];
+    expect((await seenLater()).remembered).toEqual([]);
+  });
+
+  it("are remembered across a restart of the panel, also while no node answers", async () => {
+    await states.getNetworkState(f.id);
+    states.forgetNetworkStates();
+    cluster.now.down.add(a);
+    expect(await states.getNetworkState(f.id)).toMatchObject({ readAt: null, services: [], remembered: [{ name: "Survival-1" }] });
+  });
+
+  it("are written once, not with every read", async () => {
+    const { NetworkServiceModel } = await import("@/lib/db/models/network-service");
+    const write = vi.spyOn(NetworkServiceModel, "bulkWrite");
+    fakeTimers();
+    await states.getNetworkState(f.id);
+    for (let i = 0; i < 3; i++) await seenLater();
+    expect([reads(), write.mock.calls.length]).toEqual([4, 1]);
+    write.mockRestore();
+  });
+
+  it("do not keep the state from being told when they cannot be written", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { NetworkServiceModel } = await import("@/lib/db/models/network-service");
+    const write = vi.spyOn(NetworkServiceModel, "bulkWrite").mockRejectedValue(new Error("the database is full"));
+    expect(await states.getNetworkState(f.id)).toMatchObject({ stale: false, problem: null, services: [{ name: "Lobby-1" }, { name: "Survival-1" }] });
+    write.mockRestore();
+    warn.mockRestore();
+  });
+});
+
 describe("a network that does not answer", () => {
   it("is asked through the next connected node, and through the one that answered from then on", async () => {
     const b = await second();

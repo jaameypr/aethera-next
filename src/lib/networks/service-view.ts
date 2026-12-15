@@ -1,20 +1,24 @@
 import "server-only";
 
-import { listNodesOfNetwork } from "./network-nodes";
+import { byName } from "./cloudnet-parse";
 import type { NetworkAccess } from "./network-access";
+import { listNodesOfNetwork } from "./network-nodes";
 import { getNetworkState } from "./network-state";
 import { stateFor } from "./network-state-view";
 import { nextNumber, numberOf } from "./service-names";
-import { listServiceRecords, rememberStaticServices, type NetworkServiceRecord } from "./service-records";
+import { listServiceRecords, serviceRecord, unlistedOf, type NetworkServiceRecord } from "./service-memory";
 import { stoppingOf } from "./service-stops";
 import type { ServiceAnswer, ServiceView, ServicesAnswer, StateFacts } from "./service-types";
-import type { NetworkServiceState, NetworkState } from "./state-types";
+import type { NetworkServiceState, NetworkState, NetworkTaskState } from "./state-types";
 
 /**
  * The services of one network as its members see them (#59): the live state
- * (network-state.ts) as this member may see it (stateFor), and the static services the panel remembers that
- * CloudNet does not list now. Reading them is what makes a static service
- * known: its record is made here.
+ * (network-state.ts) as this member may see it (stateFor), and the static
+ * services the panel remembers that CloudNet does not list now. It only
+ * reads: what is remembered is noted as the state is read (service-memory.ts).
+ *
+ * A CloudNet may name a thousand of everything, so each list is gone through
+ * once per answer, never once per service.
  */
 
 /** The network, and what its member may do there. */
@@ -33,7 +37,27 @@ async function nodesOf(networkId: string, state: NetworkState, records: readonly
   return nodes;
 }
 
-function listed(networkId: string, s: NetworkServiceState, state: NetworkState, nodes: NodeNames): ServiceView {
+/** A state, looked up by name: what the services of one answer are put together from. */
+interface Look {
+  networkId: string;
+  state: NetworkState;
+  nodes: NodeNames;
+  tasks: ReadonlyMap<string, NetworkTaskState>;
+  /** The names of each task's services, by the task. */
+  taken: ReadonlyMap<string, string[]>;
+}
+
+function lookAt(networkId: string, state: NetworkState, nodes: NodeNames): Look {
+  const taken = new Map<string, string[]>();
+  for (const { task, name } of state.services) {
+    const names = taken.get(task);
+    if (names) names.push(name);
+    else taken.set(task, [name]);
+  }
+  return { networkId, state, nodes, tasks: new Map(state.tasks.map((task) => [task.name, task])), taken };
+}
+
+function listed(s: NetworkServiceState, { networkId, state, nodes, tasks }: Look): ServiceView {
   return {
     name: s.name,
     task: s.task,
@@ -50,23 +74,28 @@ function listed(networkId: string, s: NetworkServiceState, state: NetworkState, 
     cpuPercent: s.cpuPercent,
     memory: s.memory,
     port: s.port,
-    minServices: state.tasks.find((task) => task.name === s.task)?.minServices ?? null,
+    minServices: tasks.get(s.task)?.minServices ?? null,
     stopping: s.phase === "stopped" ? null : stoppingOf(networkId, s, state.readAt),
     autoDelete: s.autoDelete ?? null,
     next: null,
   };
 }
 
-/** The name CloudNet gives the next service of this one's task, as far as the state tells. */
-function nextOf(r: NetworkServiceRecord, state: NetworkState): string | null {
-  const number = nextNumber(r.task, state.services.filter((s) => s.task === r.task).map((s) => s.name));
-  const own = numberOf(r.task, r.name);
-  return number === null || own === null ? null : `${r.task}${own.splitter}${number}`;
+/** The number CloudNet gives the next service of each task, as far as the state tells; worked out once per task. */
+function nextNumbers({ taken }: Look): (task: string) => number | null {
+  const known = new Map<string, number | null>();
+  return (task) => {
+    let next = known.get(task);
+    if (next === undefined) known.set(task, (next = nextNumber(task, taken.get(task) ?? [])));
+    return next;
+  };
 }
 
 /** A static service by its record alone: CloudNet let go of it when it stopped, or was not read yet. */
-function remembered(r: NetworkServiceRecord, state: NetworkState, nodes: NodeNames): ServiceView {
-  const task = state.tasks.find((one) => one.name === r.task);
+function remembered(r: NetworkServiceRecord, { state, nodes, tasks }: Look, nextOf: (task: string) => number | null): ServiceView {
+  const task = tasks.get(r.task);
+  const own = numberOf(r.task, r.name);
+  const next = state.readAt === null || own === null ? null : nextOf(r.task);
   return {
     name: r.name,
     task: r.task,
@@ -86,7 +115,7 @@ function remembered(r: NetworkServiceRecord, state: NetworkState, nodes: NodeNam
     minServices: task?.minServices ?? null,
     stopping: null,
     autoDelete: null,
-    next: state.readAt === null ? null : nextOf(r, state),
+    next: next === null || own === null ? null : `${r.task}${own.splitter}${next}`,
   };
 }
 
@@ -98,31 +127,21 @@ const facts = ({ readAt, stale, problem, bridge }: NetworkState): StateFacts => 
  * game mode was deleted is gone, though its record (and its backups) stay.
  */
 export async function listNetworkServices(access: Viewer): Promise<ServicesAnswer> {
-  const networkId = access.id;
-  const state = stateFor(access, await getNetworkState(networkId));
-  const records = await rememberStaticServices(networkId, state.services);
-  const nodes = await nodesOf(networkId, state, records);
-  const names = new Set(state.services.map((s) => s.name));
-  const modes = new Set(state.tasks.filter((task) => task.static).map((task) => task.name));
-  const services = [
-    ...state.services.map((s) => listed(networkId, s, state, nodes)),
-    ...records
-      .filter((r) => !names.has(r.name) && (state.readAt === null || modes.has(r.task)))
-      .map((r) => remembered(r, state, nodes)),
-  ].sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
-  return { ...facts(state), services };
+  const state = stateFor(access, await getNetworkState(access.id));
+  const records = unlistedOf(await listServiceRecords(access.id), state);
+  const look = lookAt(access.id, state, await nodesOf(access.id, state, records));
+  const nextOf = nextNumbers(look);
+  const services = [...state.services.map((s) => listed(s, look)), ...records.map((r) => remembered(r, look, nextOf))];
+  return { ...facts(state), services: services.sort((a, b) => byName(a.name, b.name)) };
 }
 
 /** One service of the network; none when it has ended, or never was. `name` is a checked one (isServiceName). */
 export async function networkServiceView(access: Viewer, name: string): Promise<ServiceAnswer> {
-  const networkId = access.id;
-  const state = stateFor(access, await getNetworkState(networkId));
+  const state = stateFor(access, await getNetworkState(access.id));
   const now = state.services.find((s) => s.name === name);
-  if (now) {
-    const records = await rememberStaticServices(networkId, [now]);
-    return { ...facts(state), service: listed(networkId, now, state, await nodesOf(networkId, state, records)) };
-  }
-  const record = (await listServiceRecords(networkId)).find((r) => r.name === name);
+  if (now) return { ...facts(state), service: listed(now, lookAt(access.id, state, await nodesOf(access.id, state, []))) };
+  const record = await serviceRecord(access.id, name);
   if (!record) return { ...facts(state), service: null };
-  return { ...facts(state), service: remembered(record, state, await nodesOf(networkId, state, [record])) };
+  const look = lookAt(access.id, state, await nodesOf(access.id, state, [record]));
+  return { ...facts(state), service: remembered(record, look, nextNumbers(look)) };
 }

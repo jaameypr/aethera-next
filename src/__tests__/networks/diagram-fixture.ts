@@ -87,6 +87,7 @@ export function network(over: Partial<NetworkState> = {}): NetworkState {
       service("BedWars-1", { nodeId: NODE_2, cloudnetNode: "vm-2", phase: "inRound" }),
       service("BedWars-2", { nodeId: NODE_2, cloudnetNode: "vm-2", phase: "starting", players: null }),
     ],
+    remembered: [],
     players: [...players(12, "Proxy-1", "Lobby-1"), ...players(9, "Proxy-1", "Survival-1")],
     ...over,
   };

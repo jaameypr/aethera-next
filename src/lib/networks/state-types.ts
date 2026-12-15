@@ -55,6 +55,14 @@ export interface NetworkServiceState {
   autoDelete?: boolean | null;
 }
 
+/** A static service that CloudNet let go of when it stopped: the panel remembers it, as its files are still on its node. */
+export interface RememberedService {
+  name: string;
+  task: string;
+  /** The panel's id of the node it was last seen on; null when that is not known. */
+  nodeId: string | null;
+}
+
 export interface NetworkTaskState {
   name: string;
   kind: ServiceKind;
@@ -112,6 +120,8 @@ export interface NetworkState {
   nodes: NetworkNodeState[];
   tasks: NetworkTaskState[];
   services: NetworkServiceState[];
+  /** The static services that are not among `services`: stopped, and started again from here. While nothing was read (`readAt` null), nobody knows what they do. */
+  remembered: RememberedService[];
   /** null without the Bridge module. */
   players: NetworkPlayerState[] | null;
 }
@@ -146,5 +156,6 @@ export const EMPTY_NETWORK_STATE: NetworkState = Object.freeze({
   nodes: [],
   tasks: [],
   services: [],
+  remembered: [],
   players: null,
 });

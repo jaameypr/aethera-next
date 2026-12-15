@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isServiceName, nextNumber, numberOf, serviceHref, serviceNameOf } from "@/lib/networks/service-names";
+import { fitsTask, isServiceName, nextNumber, numberOf, serviceHref, serviceNameOf } from "@/lib/networks/service-names";
 import { SERVICE_TABS, serviceTabHref, visibleServiceTabs } from "@/lib/networks/service-tabs";
 import { networkPermissionsOf } from "@/lib/networks/permissions";
 
@@ -34,6 +34,16 @@ describe("a service's number", () => {
     expect(nextNumber("Lobby", ["Lobby-1", "Lobby-2", "Lobby-4"])).toBe(3);
     expect(nextNumber("Lobby", ["Lobby-2"])).toBe(1);
     expect(nextNumber("Lobby", ["Lobby-1", "odd"])).toBeNull();
+  });
+});
+
+describe("whether a name is one of a task's", () => {
+  it.each([["Lobby", "Lobby-1"], ["Lobby", "Lobby_12"], ["Lobby", "Lobby7"], ["Lobby-1", "Lobby-1-2"]])("is so for %s and %s", (task, name) => {
+    expect(fitsTask(task, name)).toBe(true);
+  });
+
+  it.each([["Lobby", "Evil-1"], ["Lobby", "Lobby"], ["Lobby", "Lobby-"], ["Lobby", "Lobby-1-2"], ["", "1"]])("is not for %s and %s", (task, name) => {
+    expect(fitsTask(task, name)).toBe(false);
   });
 });
 

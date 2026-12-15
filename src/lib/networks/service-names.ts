@@ -41,15 +41,20 @@ export function numberOf(task: string, name: string): { splitter: string; number
   return rest && { splitter: rest[1], number: Number(rest[2]) };
 }
 
+/** Whether `name` is one CloudNet gives a service of `task`: the task's name, its splitter (which may be nothing), and a number. */
+export function fitsTask(task: string, name: string): boolean {
+  return task !== "" && name.startsWith(task) && /^[^0-9]*[0-9]+$/.test(name.slice(task.length));
+}
+
 /**
  * The number CloudNet gives the next service of a task: the lowest from 1 on
  * that none of them has. There is no way to ask it for another. null when a
  * name does not tell its number.
  */
 export function nextNumber(task: string, names: readonly string[]): number | null {
-  const taken = names.map((name) => numberOf(task, name)?.number);
-  if (taken.includes(undefined)) return null;
+  const taken = new Set(names.map((name) => numberOf(task, name)?.number));
+  if (taken.has(undefined)) return null;
   let next = 1;
-  while (taken.includes(next)) next++;
+  while (taken.has(next)) next++;
   return next;
 }

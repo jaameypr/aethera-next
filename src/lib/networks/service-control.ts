@@ -21,7 +21,7 @@ import {
 import { isSuccessor } from "./service-console";
 import { assertStillAllowed, certainlyNotDone, markEntry, writeEntry } from "./service-log";
 import { isServiceName, nextNumber, numberOf } from "./service-names";
-import { listServiceRecords } from "./service-records";
+import { serviceRecord } from "./service-memory";
 import { beginStop, isStopping } from "./service-stops";
 
 /**
@@ -166,7 +166,7 @@ async function changeListed(
 
 /** Starts a static service that CloudNet does not know now, as the next service of its task. */
 async function startForgotten(access: NetworkAccess, actorId: string, name: string): Promise<ChangeOutcome> {
-  const record = (await listServiceRecords(access.id)).find((one) => one.name === name);
+  const record = await serviceRecord(access.id, name);
   if (!record) throw serviceGone();
   const { nodes } = await getNetworkState(access.id);
   const home = nodes.find((node) => node.id === record.nodeId);
