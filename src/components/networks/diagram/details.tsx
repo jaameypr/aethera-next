@@ -10,7 +10,7 @@ import type { NetworkTabId } from "@/lib/networks/tabs";
 import { networkTabHref } from "@/lib/networks/tabs";
 import type { NetworkState } from "@/lib/networks/state-types";
 import { isAway, machineSubject, nodeOf, playersOnline, serviceSubject, tasksOf, taskSubject, type MachineView, type ShownService, type Subject, type TaskView } from "./model";
-import { connectionText, countText, fillText, memoryText, phaseText, servicesText, whenText } from "./texts";
+import { connectionText, countText, fillText, linkTexts, memoryText, phaseText, servicesText, whenText } from "./texts";
 
 /**
  * What is in the side panel after a click on a box (#58): facts, a service's
@@ -228,6 +228,7 @@ function MachineDetails({ machine, context }: { machine: MachineView; context: D
         <Facts
           rows={[
             [t(`${K}.facts.state`), connectionText(node, { t, locale })],
+            [t("networkCluster.line.connected"), linkTexts(node.id, context.state, t).join(". ")],
             [t(`${K}.facts.place`), node.local ? t(`${K}.localLong`) : null],
             [t(`${K}.facts.draining`), node.draining ? t(`${K}.drainingLong`) : null],
             [t(`${K}.memory`), host && memoryText(host.memory.totalBytes - host.memory.availableBytes, host.memory.totalBytes, t)],

@@ -887,6 +887,9 @@ export function NodesPanel({
             <DialogTitle>{t("admin.nodes.revokeTitle", { name: revoking?.name ?? "" })}</DialogTitle>
             <DialogDescription>{t("admin.nodes.revokeDesc")}</DialogDescription>
           </DialogHeader>
+          {revoking?.network && nodes.some((n) => n.id !== revoking.id && n.state === "active" && n.network?.id === revoking.network?.id) && (
+            <p className="text-sm text-muted-foreground">{t("networkCluster.stillIn.note")}</p>
+          )}
           {(revoking?.serverCount ?? 0) > 0 && (
             <p className="rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm text-foreground">
               {t("admin.nodes.revokeServers", { count: String(revoking?.serverCount ?? 0) })}

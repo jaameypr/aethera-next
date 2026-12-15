@@ -3,6 +3,7 @@ import "server-only";
 import { CLOUDNET_NODE_ID, CLOUDNET_NODE_PORT, drainPath } from "@/host/protocol/cloudnet";
 import { isIpv4, SERVICE_PORTS } from "@/host/protocol/cluster";
 import { WIREGUARD_PORT } from "@/host/protocol/cloudnet";
+import type { OrphanTask } from "@/lib/db/models/network";
 import { cloudnetRest } from "@/lib/nodes/cloudnet.service";
 import { cloudnetCommand, CloudnetAnswerError, readJson } from "./cloudnet-client";
 import { CLUSTER_NODES_MAX, parseServices, parseTasks, SERVICES_MAX, TASKS_MAX } from "./cloudnet-parse";
@@ -174,6 +175,8 @@ export interface SeenTask {
    * another, at once and with empty files.
    */
   loose: boolean;
+  /** The nodes it may run on, by CloudNet's names; none: any. */
+  homes: string[];
 }
 
 /**
@@ -184,13 +187,28 @@ export interface SeenTask {
 export async function tasksAt(nodeId: string): Promise<SeenTask[]> {
   const answer = await ask(nodeId, "/api/v3/task");
   const list = obj(answer).tasks;
-  const tied = new Set(
-    (Array.isArray(list) ? list.slice(0, TASKS_MAX) : []).flatMap((one) => {
+  const tied = new Map(
+    (Array.isArray(list) ? list.slice(0, TASKS_MAX) : []).map((one) => {
       const { name, associatedNodes } = obj(one);
-      return Array.isArray(associatedNodes) && associatedNodes.length > 0 ? [name] : [];
+      return [name, Array.isArray(associatedNodes) ? associatedNodes.slice(0, HOMES_MAX) : []] as const;
     }),
   );
-  return (parseTasks(answer) ?? []).map((task) => ({ name: task.name, loose: task.static && !tied.has(task.name) }));
+  return (parseTasks(answer) ?? []).map(({ name, static: keeps }) => {
+    const homes = tied.get(name) ?? [];
+    return { name, loose: keeps && homes.length === 0, homes: homes.filter((id): id is string => typeof id === "string" && CLOUDNET_NODE_ID.test(id)) };
+  });
+}
+
+/** Nodes of one task that are read: more than a cluster has, as those that left stay in it. */
+const HOMES_MAX = 64;
+
+/**
+ * Those of `tasks` that are tied only to nodes that are not `there` any more
+ * (by CloudNet's names). CloudNet starts such a task nowhere, and says
+ * nothing: a node that leaves takes its name out of no task.
+ */
+export function orphansOf(tasks: readonly SeenTask[], there: ReadonlySet<string>): OrphanTask[] {
+  return tasks.flatMap(({ name, homes }) => (homes.length > 0 && !homes.some((id) => there.has(id)) ? [{ task: name, gone: homes }] : []));
 }
 
 /** The command takes a task's name as a pattern: one with a dot or a star could mean others too, and is left to a person. */
@@ -202,6 +220,16 @@ export async function tieStatics(nodeId: string, id: string): Promise<string[]> 
   const tasks = (await tasksAt(nodeId)).flatMap(({ name, loose }) => (loose && TASK_IN_COMMAND.test(name) ? [name] : []));
   for (const task of tasks) await cloudnetCommand(nodeId, `tasks task ${task} add node ${id}`);
   return tasks;
+}
+
+/**
+ * Gives a task that is tied only to nodes that left (`gone`) the node `home`,
+ * as commands for a person. In this order: taken from the last one first, it
+ * would be tied to nobody for a moment, and CloudNet could start it anywhere.
+ */
+export function newHomeCommands(task: string, home: string, gone: readonly string[]): string[] | null {
+  if (!TASK_IN_COMMAND.test(task)) return null;
+  return [`tasks task ${task} add node ${home}`, ...gone.map((id) => `tasks task ${task} remove node ${id}`)];
 }
 
 /** Whether the network's other nodes are let at a port by the rules of a node's install. */

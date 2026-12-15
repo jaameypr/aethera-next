@@ -60,6 +60,17 @@ export function connectionText(node: NetworkNodeState, { t, locale }: Words): st
     : t(`${K}.disconnectedSince`, { time: whenText(node.disconnectedSince, locale) });
 }
 
+/** How a node is connected to the others of its cluster, in words: what the lines between the machines show. */
+export function linkTexts(nodeId: string, state: NetworkState, t: TFunction): string[] {
+  return (["connected", "apart", "joining", "unknown"] as const).flatMap((link) => {
+    const others = state.links
+      .filter((one) => one.state === link && one.nodes.includes(nodeId))
+      .map(({ nodes: [a, b] }) => state.nodes.find((node) => node.id === (a === nodeId ? b : a))?.name)
+      .filter((name) => name !== undefined);
+    return others.length > 0 ? [t(`networkCluster.linkTo.${link}`, { nodes: others.join(", ") })] : [];
+  });
+}
+
 export function memoryText(used: number, total: number, t: TFunction): string {
   return t(`${K}.ofTotal`, { used: formatBytes(Math.max(0, used), 1), total: formatBytes(total, 1) });
 }

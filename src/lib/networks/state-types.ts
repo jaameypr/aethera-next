@@ -61,6 +61,18 @@ export interface NetworkServiceState {
   old?: true;
 }
 
+/**
+ * Two nodes of the network's cluster (#63). connected: their CloudNets hear
+ * from each other. apart: they do not, though they should. joining: one of
+ * them is on its way in, and runs on its own until then. unknown: no node
+ * could be asked. A node that is in no cluster has none of these.
+ */
+export interface NetworkLink {
+  /** The panel's ids of the two. */
+  nodes: [string, string];
+  state: "connected" | "apart" | "joining" | "unknown";
+}
+
 /** A static service that CloudNet let go of when it stopped: the panel remembers it, as its files are still on its node. */
 export interface RememberedService {
   name: string;
@@ -130,6 +142,8 @@ export interface NetworkState {
   /** Whether CloudNet's Bridge module answers: without it no players and no rounds. null: not known yet. */
   bridge: boolean | null;
   nodes: NetworkNodeState[];
+  /** Every two nodes of the cluster; empty while the network has none. */
+  links: NetworkLink[];
   tasks: NetworkTaskState[];
   services: NetworkServiceState[];
   /** The static services that are not among `services`: stopped, and started again from here. While nothing was read (`readAt` null), nobody knows what they do. */
@@ -174,6 +188,7 @@ export const EMPTY_NETWORK_STATE: NetworkState = Object.freeze({
   problem: null,
   bridge: null,
   nodes: [],
+  links: [],
   tasks: [],
   services: [],
   remembered: [],

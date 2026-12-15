@@ -3,10 +3,12 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
-import { NetworkModel, type ClusterJob, type ClusterJobKind } from "@/lib/db/models/network";
+import { NetworkModel, type ClusterJob, type ClusterJobKind, type OrphanTask } from "@/lib/db/models/network";
 import { NodeModel } from "@/lib/db/models/node";
 import type { ProjectLogAction } from "@/lib/db/models/project-log";
 import { HttpError, publicErrorMessage } from "@/lib/api/errors";
+import { checkPermission } from "@/lib/services/permission-check";
+import { assertStillHolding, resolveNetworkAccessById, whileHolding } from "./network-access";
 import { changeWithEntry, logNetworkAction } from "./network-log";
 import { ClusterProblem } from "./cluster-nodes";
 
@@ -18,6 +20,8 @@ import { ClusterProblem } from "./cluster-nodes";
  *
  * A network has one at a time, taken by a single conditional write, as two
  * would write each other's peers away. Networks do not wait for each other.
+ * Who started it has to hold the right to the end: it is looked at again as
+ * each step begins, as a removal can wait for hours before it stops anything.
  * A panel that is restarted leaves its changes where they are: they end as
  * CLUSTER_INTERRUPTED, and each can be started again.
  */
@@ -38,12 +42,17 @@ const LOGGED: Record<ClusterJobKind, ProjectLogAction> = {
 class JobLost extends Error {}
 
 export interface JobHandle {
-  /** Says which step begins; throws when the job is not this one's any more. */
+  /**
+   * Says which step begins; throws when the job is not this one's any more,
+   * or who started it may not change the network's nodes any more.
+   */
   step(name: string): Promise<void>;
   /** What a person said meanwhile. */
   asked(): Promise<ClusterJob["asked"]>;
   /** Names nodes that could not be told of the change: shown with a job that is done. */
   note(nodes: string[]): void;
+  /** Names tasks that can start nowhere any more: shown with a job that is done. */
+  orphaned(tasks: OrphanTask[]): void;
   /** Adds to what the log says of it when it ends. */
   log(details: Record<string, unknown>): void;
   /** Ends it as not done, without an error: a person took it back, which is in the log already (sayToJob). */
@@ -68,6 +77,12 @@ export function settled(job: ClusterJob | null | undefined): ClusterJob | null {
   return { ...job, state: "failed", error: "CLUSTER_INTERRUPTED", errorNodes: [] };
 }
 
+/** Holds what the routes that start a change ask for: the network, with an open account, and nodes.manage. */
+async function mayChange(networkId: string, actorId: string): Promise<boolean> {
+  const access = await resolveNetworkAccessById(networkId, actorId);
+  return !!access?.permissions.has("network.view") && (await checkPermission(actorId, "nodes.manage"));
+}
+
 /**
  * Takes the network for a job and runs `work` in the background; answers
  * once it is taken and logged. CLUSTER_BUSY while another runs, and
@@ -82,6 +97,7 @@ export async function startJob(
   work: (job: JobHandle) => Promise<void>,
 ): Promise<void> {
   await connectDB();
+  if (!(await checkPermission(actorId, "nodes.manage"))) throw new HttpError(403, "Insufficient permissions", "FORBIDDEN");
   const now = new Date();
   const job: ClusterJob = {
     id: randomUUID(),
@@ -98,11 +114,12 @@ export async function startJob(
     errorNodes: [],
   };
   const network = await NetworkModel.findOneAndUpdate(
-    { _id: idOf(networkId), "cloudnetUpdate.state": { $ne: "running" }, ...noJobRuns(now.getTime()) },
+    { _id: idOf(networkId), "cloudnetUpdate.state": { $ne: "running" }, $and: [noJobRuns(now.getTime()), whileHolding(idOf(actorId), "network.view")] },
     { $set: { "cluster.job": job } },
   )
     .select("name key")
     .lean<{ name: string; key: string }>();
+  if (!network) await assertStillHolding(networkId, actorId, "network.view");
   if (!network && (await NetworkModel.exists({ _id: idOf(networkId), "cloudnetUpdate.state": "running" }))) {
     throw new HttpError(409, "This network's CloudNet is being updated: wait until that is done", "CLOUDNET_UPDATE_RUNNING");
   }
@@ -129,9 +146,14 @@ export async function startJob(
   }
 
   let unreached: string[] = [];
+  let orphans: OrphanTask[] = [];
   let cancelled = false;
   const handle: JobHandle = {
-    step: (name) => set({ step: name }),
+    async step(name) {
+      await set({ step: name });
+      if (await mayChange(networkId, actorId)) return;
+      throw new ClusterProblem("CLUSTER_RIGHT_LOST", "Who started this may not change the network's nodes any more");
+    },
     async asked() {
       const doc = await NetworkModel.findOne(mine).select("cluster.job.asked").lean<{ cluster?: { job?: Pick<ClusterJob, "asked"> } }>();
       if (!doc) throw new JobLost("Another change took this one's place");
@@ -139,6 +161,10 @@ export async function startJob(
     },
     note(nodes) {
       unreached = nodes;
+    },
+    orphaned(tasks) {
+      orphans = tasks;
+      if (tasks.length) details.orphans = tasks.map(({ task }) => task).join(", ");
     },
     log(more) {
       Object.assign(details, more);
@@ -163,7 +189,7 @@ export async function startJob(
       if (cancelled) {
         clearInterval(beat);
         await set({ state: "done", step: "cancelled" });
-      } else await end({ state: "done", errorNodes: unreached }, unreached.length ? { unreached } : {});
+      } else await end({ state: "done", errorNodes: unreached, orphans }, unreached.length ? { unreached } : {});
     } catch (err) {
       clearInterval(beat);
       if (err instanceof JobLost) return;
@@ -227,6 +253,12 @@ export async function sayToJob(networkId: string, nodeId: string, asked: "now" |
     const { matchedCount } = await NetworkModel.updateOne(waits, { $set: { "cluster.job.asked": asked } });
     return matchedCount > 0;
   });
+}
+
+/** Puts what came of a change away, for everyone. One that still runs, or that another took the place of, is left alone. */
+export async function dismissJob(networkId: string, jobId: string): Promise<void> {
+  await connectDB();
+  await NetworkModel.updateOne({ _id: idOf(networkId), "cluster.job.id": jobId, ...noJobRuns() }, { $set: { "cluster.job.dismissed": true } });
 }
 
 /**

@@ -1,4 +1,5 @@
 import { applyCluster } from "@/lib/networks/cluster-connect";
+import { dismissJob } from "@/lib/networks/cluster-job";
 import { backToStandalone } from "@/lib/networks/cluster-remove";
 import { clusterView } from "@/lib/networks/cluster-view";
 import { jsonObject, notAnObject, withNetwork } from "@/lib/networks/route";
@@ -22,6 +23,8 @@ export const GET = withNetwork("network.view", async (_req, { session, access })
  * the cluster the others' addresses once more. `{ action: "standalone",
  * restart: true }` takes the one node left of a cluster back to 127.0.0.1,
  * which restarts its CloudNet. Both are only started here (202).
+ * `{ action: "dismiss", job }` puts what came of that change away, for
+ * everyone; no node is asked anything, and what was done is in the log.
  */
 export const POST = withNetwork(
   "network.view",
@@ -32,7 +35,10 @@ export const POST = withNetwork(
     else if (body.action === "standalone") {
       if (body.restart !== true) return unconfirmed();
       await backToStandalone(access.id, session.userId);
-    } else return Response.json({ error: 'action is "apply" or "standalone"' }, { status: 400, headers: NO_STORE });
+    } else if (body.action === "dismiss" && typeof body.job === "string") {
+      await dismissJob(access.id, body.job);
+      return Response.json({ ok: true }, { headers: NO_STORE });
+    } else return Response.json({ error: 'action is "apply", "standalone" or "dismiss" with a job' }, { status: 400, headers: NO_STORE });
     return Response.json({ ok: true }, { status: 202, headers: NO_STORE });
   },
   { global: "nodes.manage" },

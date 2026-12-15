@@ -3571,7 +3571,6 @@ export const de = {
     drainingLong: "CloudNet startet hier nichts Neues",
     unknownNode: "Kein Node des Panels",
     unknownNodeLong: "CloudNet kennt diesen Node, das Panel aber nicht: Kein Node dieses Netzwerks heißt in CloudNet so.",
-    cluster: "Cluster",
     memory: "RAM",
     load: "Last {load} auf {cores} Kernen",
     ofTotal: "{used} von {total}",
@@ -3618,7 +3617,7 @@ export const de = {
     factsOnly: "Angaben zu dem, was du angeklickt hast. Ändern lässt sich hier nichts.",
     legendLines: "Dickere Linie: mehr Spieler",
     legendBusiest: "Zwischen den Nodes: die {count} Verbindungen mit den meisten Spielern",
-    legendCluster: "Gepunktete Linie: Cluster",
+    legendCluster: "Blaue Linie: im Cluster verbunden. Gestrichelt: nicht verbunden",
     legendMove: "Ziehen verschiebt, Strg und Mausrad zoomt",
     overview: {
       title: "Übersicht",
@@ -3791,6 +3790,18 @@ export const de = {
     },
   },
   networkCluster: {
+    line: {
+      connected: "Cluster",
+      apart: "Getrennt",
+      joining: "Kommt dazu",
+      unknown: "Unbekannt",
+    },
+    linkTo: {
+      connected: "Im Cluster mit {nodes}",
+      apart: "Nicht verbunden mit {nodes}",
+      joining: "Noch nicht im Cluster mit {nodes}",
+      unknown: "Unbekannt, ob verbunden mit {nodes}",
+    },
     link: {
       alone: "Läuft für sich allein",
       joining: "Wird verbunden",
@@ -3806,7 +3817,7 @@ export const de = {
       "Diese Nodes wurden widerrufen: {nodes}. Die anderen Nodes des Netzwerks lassen sie nicht mehr herein, außer hier ist einer genannt. Entferne sie, um sie aus der Liste zu nehmen.",
     stillIn: {
       away: "{node} war nicht da und lässt {revoked} vielleicht noch herein. Er erfährt es, sobald er zurück ist.",
-      note: "Die anderen Nodes des Netzwerks lassen diese Maschine ab dann nicht mehr herein. Dabei startet nichts neu.",
+      note: "Die anderen Nodes des Netzwerks lassen diese Maschine ab dann nicht mehr herein. Dabei startet nichts neu. Hatte jemand anderes die Maschine in der Hand, sieh dir Tasks, Gruppen und Templates auf den anderen Nodes an: Was dort eingetragen wurde, bleibt und läuft weiter.",
       trying: "{node} hat noch nicht bestätigt, dass er {revoked} nicht mehr hereinlässt. Das Panel fragt ihn weiter.",
     },
     actions: {
@@ -3847,7 +3858,8 @@ export const de = {
         remove: "{node} konnte nicht entfernt werden",
         standalone: "{node} konnte nicht wieder ein einzelner Node werden",
       },
-      again: "Es ist nichts verloren: Du kannst es noch einmal starten, dann geht es dort weiter, wo es aufgehört hat.",
+      again:
+        "Was bis dahin geschehen ist, bleibt so. Wo CloudNet neu gestartet oder angehalten wurde, sind seine Services mit beendet worden; die Dateien statischer Services und die Templates sind noch da. Du kannst es noch einmal starten, dann geht es dort weiter, wo es aufgehört hat.",
       nodes: "Nodes: {nodes}",
       running: "Schritt {step} von {count}",
       dismiss: "Ausblenden",
@@ -3902,6 +3914,10 @@ export const de = {
     loose: {
       hint: "Diese Tasks behalten ihre Dateien, sind aber an keinen Node gebunden: {tasks}. Ist der Node mit ihren Dateien weg, startet CloudNet sie mit leeren Dateien auf einem anderen, und eine Welt sieht aus, als wäre sie weg. Binde jeden in der Konsole an seinen Node:",
       example: "tasks task Survival add node Node-1",
+    },
+    orphans: {
+      hint: "Die Nodes, an die diese Tasks gebunden sind, gibt es nicht mehr, deshalb starten sie nirgends: {tasks}. Die Dateien der statischen liegen noch auf der alten Maschine. Brauchst du sie, kopier sie zuerst auf einen Node dieses Netzwerks.",
+      commands: "Gib dann jedem Task seinen neuen Node, mit diesen Befehlen in der Konsole:",
     },
     reach: {
       loopback:
@@ -3969,10 +3985,12 @@ export const de = {
       nodeOffline: "Ein Node, der dafür gebraucht wird, ist nicht mit dem Panel verbunden.",
       noEndpoint: "Es ist nicht bekannt, wo ein Node erreicht wird. Setz es unter Adresse.",
       badEndpoint:
-        "Das ist keine Adresse, die ein anderer Node nutzen kann. Gib eine IP-Adresse und einen Port von 1 bis 65535 ein. Adressen von 10.64.0.0 bis 10.127.255.255 gehören den Clustern selbst.",
+        "Das ist keine Adresse, die ein anderer Node nutzen kann. Gib eine IP-Adresse und einen Port von 1 bis 65535 ein. Adressen von 10.64.0.0 bis 10.127.255.255 und der private Bereich dieses Netzwerks gehören den Clustern selbst.",
+      sameKey:
+        "Ein Node hat einen WireGuard-Schlüssel genannt, den schon ein anderer Node hat. Ist eine Maschine eine Kopie der anderen, installier den Node dort neu. Wenn nicht, hat vielleicht jemand anderes den hier genannten Node in der Hand: Widerruf ihn.",
       sameEndpoint: "Zwei Nodes haben dieselbe Adresse und denselben Port. Hinter einem Router braucht jeder einen eigenen Port, den der Router an ihn weiterleitet.",
-      noRange: "Es ist kein privater Adressbereich mehr übrig, den keine der Maschinen nutzt.",
-      rangeUsed: "Der private Adressbereich des Netzwerks wird auf einer der Maschinen schon genutzt. Dort wurde nichts geändert.",
+      noRange: "Es ist kein privater Adressbereich mehr übrig, den keine der Maschinen nutzt. Die Netze und Routen der hier genannten Maschinen sind im Weg.",
+      rangeUsed: "Die hier genannte Maschine nutzt den privaten Adressbereich des Netzwerks schon oder hat eine Route dorthin. Dort wurde nichts geändert.",
       noHandshake:
         "Die Nodes erreichen sich nicht über WireGuard. Prüf ihre Adressen und ob die Firewall deines Anbieters den UDP-Port 51820 durchlässt. Kein CloudNet wurde neu gestartet.",
       firstNotBack:
@@ -3986,6 +4004,7 @@ export const de = {
       notInOne: "Dieses Netzwerk hat keinen Cluster.",
       notRemoving: "Auf die Services dieses Nodes wartet niemand mehr.",
       interrupted: "Das Panel wurde mittendrin neu gestartet.",
+      rightLost: "Wer das gestartet hat, darf die Nodes dieses Netzwerks nicht mehr verwalten, deshalb ging es nicht weiter. Jemand, der es darf, kann es noch einmal starten.",
     },
   },
   networkUpdates: {
@@ -4052,6 +4071,7 @@ export const de = {
       stillBefore: "CloudNet läuft dort wieder in der vorherigen Version.",
       notBack: "CloudNet antwortet dort nicht: Sieh auf der Maschine nach.",
       missing: "Diese statischen Services liefen vorher und sind nicht wieder gestartet. Starte sie selbst: {names}",
+      unread: "CloudNet hat nicht gesagt, welche statischen Services hier vor dem Update liefen. Sieh nach, ob deine wieder laufen.",
       byHand: "Du kannst den Node stattdessen auf seiner Maschine aktualisieren, als root:",
     },
     remove: {

@@ -15,11 +15,12 @@ import { NodeModel, type INode } from "@/lib/db/models/node";
 import { recordedSupport } from "@/lib/nodes/node-update.service";
 import { OrderError, sendOrder } from "@/lib/nodes/outbox";
 import { isOnline, onRunnerVersion } from "@/lib/nodes/presence";
+import { checkPermission } from "@/lib/services/permission-check";
 import { noJobRuns } from "./cluster-job";
 import { cloudnetVersionState, noteCloudnetVersion, supportedCloudnetVersions, type CloudnetVersionState } from "./cloudnet-version";
 import { sanitizeConsoleLine } from "./console-text";
 import { canonicalId, objectIdOf } from "./ids";
-import { assertStillHolding, whileHolding, type NetworkAccess } from "./network-access";
+import { assertStillHolding, resolveNetworkAccessById, whileHolding, type NetworkAccess } from "./network-access";
 import { changeWithEntry, logNetworkAction } from "./network-log";
 
 /**
@@ -37,6 +38,9 @@ import { changeWithEntry, logNetworkAction } from "./network-log";
  * A node that makes or restores a backup of a service refuses it meanwhile:
  * it is waited for and asked again, and left out when that takes too long.
  * The others are updated all the same, and the update names the one left out.
+ *
+ * It takes as long as hours: before each node, the rights of who started it
+ * are looked at again, and without them no further node is touched.
  *
  * The update is on the network's record from its start: a panel that stops
  * meanwhile goes on following it when it is back. A node's update is told
@@ -124,6 +128,8 @@ export interface NetworkCloudnetView {
       error: string | null;
       back: boolean | null;
       missing: string[];
+      /** CloudNet did not say which static services ran there before. */
+      unread: boolean;
     }[];
   } | null;
 }
@@ -160,6 +166,7 @@ export async function networkCloudnetView(networkId: string, canManage: boolean)
             error: canManage ? (n.error ?? null) : null,
             back: n.back ?? null,
             missing: n.missing ?? [],
+            unread: n.unread === true,
           })),
         }
       : null,
@@ -308,12 +315,13 @@ export async function carryOutCloudnetUpdate(networkId: string, pace: Pace = {})
       return;
     }
     const field = (name: string) => `cloudnetUpdate.nodes.${at}.${name}`;
-    const result = await updateNode(update, update.nodes[at], (fields) => set(Object.fromEntries(Object.entries(fields).map(([k, v]) => [field(k), v]))), pace);
+    const result = await updateNode(id, update, update.nodes[at], (fields) => set(Object.fromEntries(Object.entries(fields).map(([k, v]) => [field(k), v]))), pace);
     if ("busy" in result) {
       await set({ [field("state")]: "skipped", [field("step")]: "backup" });
       continue;
     }
     const missing = result.missing.map((name) => sanitizeConsoleLine(name));
+    if (result.unread) await set({ [field("unread")]: true });
     if (result.ok) {
       await set({ [field("state")]: "done", [field("missing")]: missing });
       // It says so itself within a minute; the page should not call it outdated until then.
@@ -333,8 +341,20 @@ export async function carryOutCloudnetUpdate(networkId: string, pace: Pace = {})
   }
 }
 
-type NodeEnd = { ok: true; missing: string[] } | { ok: false; error: string; back?: boolean; missing: string[] } | { busy: true };
-const failed = (error: string, more: { back?: boolean; missing?: string[] } = {}): NodeEnd => ({ ok: false, error, missing: more.missing ?? [], ...(more.back !== undefined ? { back: more.back } : {}) });
+type NodeEnd = ({ missing: string[]; unread?: boolean } & ({ ok: true } | { ok: false; error: string; back?: boolean })) | { busy: true };
+const failed = (error: string, more: { back?: boolean; missing?: string[]; unread?: boolean } = {}): NodeEnd => ({
+  ok: false,
+  error,
+  missing: more.missing ?? [],
+  unread: more.unread,
+  ...(more.back !== undefined ? { back: more.back } : {}),
+});
+
+/** Whether who started the update still has both rights it takes (the route's). */
+async function starterMay(networkId: string, userId: string): Promise<boolean> {
+  const access = await resolveNetworkAccessById(networkId, userId);
+  return !!access?.permissions.has("network.view") && (await checkPermission(userId, "nodes.manage"));
+}
 
 const isActive = async (nodeId: string) => !!(await NodeModel.exists({ _id: nodeId, state: "active" }));
 const REVOKED = "The node was revoked during the update";
@@ -342,6 +362,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** One node: the order, unless it was given already, and then its word until the update ended there. */
 async function updateNode(
+  networkId: string,
   update: INetworkCloudnetUpdate,
   node: INetworkUpdateNode,
   note: (fields: Record<string, unknown>) => Promise<void>,
@@ -354,6 +375,9 @@ async function updateNode(
     const release = cloudnetRelease(update.to);
     // A panel that was replaced meanwhile may have another list.
     if (!release) return failed(`This panel does not support CloudNet ${update.to} any more`);
+    if (!(await starterMay(networkId, update.by.toString()))) {
+      return failed("Who started this update may no longer update this network's nodes, so this one was left as it was", { back: true });
+    }
     orderId = randomBytes(12).toString("hex");
     orderedAt = Date.now();
     // On record first: a panel that stops now asks the node for exactly this one later.
@@ -389,7 +413,7 @@ async function updateNode(
     );
     if (state?.last && state.last.id === orderId) {
       const { last } = state;
-      return last.ok ? { ok: true, missing: last.missing } : failed(last.reason ?? "The node did not say why", last);
+      return last.ok ? { ok: true, missing: last.missing, unread: last.unread } : failed(last.reason ?? "The node did not say why", last);
     }
     if (state === null || state.running?.id === orderId) {
       // A node that cannot be reached goes on by itself.

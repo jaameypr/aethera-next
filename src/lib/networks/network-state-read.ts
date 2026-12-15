@@ -9,6 +9,8 @@ import { cloudnetHostMetrics, cloudnetRest } from "@/lib/nodes/cloudnet.service"
 import { cloudnetIdentity, CloudnetAnswerError, readJson } from "./cloudnet-client";
 import { bridgeSpeaks, byName, parsePlayers, parseServices, parseTasks, PLAYERS_MAX, SERVICES_MAX } from "./cloudnet-parse";
 import { clusterSeenBy, lastWordsOf, LIVE, silentSince, type LastWords, type SeenNode } from "./cluster-cloudnet";
+import { clusterNodesOf, isMember, type ClusterNode } from "./cluster-nodes";
+import { linksOf, speakerOf, type Told } from "./cluster-whole";
 import { listNodesOfNetwork, type NetworkNodeRow } from "./network-nodes";
 import { rememberStaticServices, unlistedOf } from "./service-memory";
 import {
@@ -34,6 +36,11 @@ import {
  * to. Those of a node that is away from it stay as they were last known
  * (`old`), until that node is back or removed, or another one has them.
  *
+ * It is a node of the cluster, not one that is still on its own beside it.
+ * When it hears from too few of the others, it may be the one that is cut
+ * off: then they are asked as well, and the side that the cluster goes on
+ * with (cluster-whole.ts) speaks for the network, as on its Nodes tab.
+ *
  * CloudNet's REST API works on one thread: while it stops a service, every
  * other question waits for seconds, the users' own included. So it is asked
  * one question after the other, and few of them: the services and players
@@ -47,14 +54,32 @@ export interface Known {
   answered: string | null;
   /** When the tasks are read again (milliseconds since 1970). */
   seldomDue: number;
-  /** When the cluster's nodes are, and the look at them that the next is held against. */
+  /** When the cluster's nodes are. */
   clusterDue: number;
-  look: { at: number; words: LastWords } | null;
+  /** By the node that was asked: its look at the others that the next is held against. */
+  looks: ReadonlyMap<string, Look>;
+  /** What the cluster's nodes said of each other at the last look, and which nodes that were. */
+  told: readonly Told[];
+  of: string;
   /** When the players are. */
   playersDue: number;
 }
 
-export const NOTHING_KNOWN: Known = Object.freeze({ state: EMPTY_NETWORK_STATE, answered: null, seldomDue: 0, clusterDue: 0, look: null, playersDue: 0 });
+interface Look {
+  at: number;
+  words: LastWords;
+}
+
+export const NOTHING_KNOWN: Known = Object.freeze({
+  state: EMPTY_NETWORK_STATE,
+  answered: null,
+  seldomDue: 0,
+  clusterDue: 0,
+  looks: new Map(),
+  told: [],
+  of: "",
+  playersDue: 0,
+});
 
 /** Between two reads of the tasks, of the one node of a network, and of whether the Bridge module is there after all. */
 export const SELDOM_MS = 30_000;
@@ -121,12 +146,32 @@ async function readPlayers(nodeId: string): Promise<ReadPlayers> {
  * this one (silentSince). One that was silent stays so until it is heard
  * from, also when the two looks are too close to tell.
  */
-function aliveIn(seen: readonly SeenNode[], look: Known["look"], was: (cloudnetNode: string) => boolean | null, now: number): Map<string, boolean> {
-  const tells = look !== null && now - look.at >= LIVE.looks * LIVE.waitMs;
+function aliveIn(seen: readonly SeenNode[], look: Look | undefined, was: (cloudnetNode: string) => boolean | null, now: number): Map<string, boolean> {
+  const tells = look !== undefined && now - look.at >= LIVE.looks * LIVE.waitMs;
   const silent = new Set(silentSince(look?.words ?? new Map(), seen));
   return new Map(
     seen.map((one) => [one.cloudnetId, one.self || (one.ready && !(silent.has(one) && (tells || was(one.cloudnetId) === false)))]),
   );
+}
+
+/** Held against a look that is old enough to tell; a later one would never be, if each took its place. */
+function lookAfter(look: Look | undefined, seen: readonly SeenNode[], now: number): Look {
+  return look && now - look.at < LIVE.looks * LIVE.waitMs ? look : { at: now, words: lastWordsOf(seen) };
+}
+
+/**
+ * Who is asked first: a node of the cluster, the one that answered last
+ * before the others, and one that is leaving after them. While there is no
+ * cluster it is the node that was there first, as its CloudNet is the one
+ * the others are going to join.
+ */
+function inTurn(online: NetworkNodeRow[], places: readonly ClusterNode[], answered: string | null): NetworkNodeRow[] {
+  const turn = ({ id }: NetworkNodeRow) => {
+    const at = places.findIndex((node) => node.id === id);
+    const place = places[at]?.cluster?.state;
+    return place === "member" ? (id === answered ? -2 : -1) : place === "leaving" ? 0 : 1 + at;
+  };
+  return [...online].sort((a, b) => turn(a) - turn(b));
 }
 
 /** The CloudNet nodes that have a service in this list. */
@@ -186,9 +231,10 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
   const rows = (await listNodesOfNetwork(networkId)).filter((node) => node.state === "active");
   if (rows.length === 0) return { ...NOTHING_KNOWN, state: { ...EMPTY_NETWORK_STATE, problem: "NO_NODE" } };
 
-  const connected = rows
-    .filter((node) => node.online)
-    .sort((a, b) => Number(b.id === known.answered) - Number(a.id === known.answered));
+  const places = rows.length > 1 ? (await clusterNodesOf(networkId)).filter((node) => node.state === "active") : [];
+  const members = places.filter(isMember);
+  const of = members.map((node) => node.id).join();
+  const connected = inTurn(rows.filter((node) => node.online), places, known.answered);
   const heard = lastHeardOf(rows.filter((node) => !node.online).map((node) => node.id));
   // A CloudNet that is down says nothing; its machine still does.
   const hosts = each(connected, cloudnetHostMetrics);
@@ -198,9 +244,10 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
   let problem: string | null = connected.length === 0 ? "HOST_UNREACHABLE" : null;
   /** Those whose runner says that its CloudNet does not answer. */
   const down = new Set<string>();
+  const servicesSaidBy = (nodeId: string) => ask(nodeId, "/api/v3/service", (answer) => (parseServices(answer, true) ? answer : null));
   for (const node of connected) {
     try {
-      said = await ask(node.id, "/api/v3/service", (answer) => (parseServices(answer, true) ? answer : null));
+      said = await servicesSaidBy(node.id);
       answered = node.id;
       problem = null;
       break;
@@ -212,11 +259,25 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
 
   let tasks: NetworkTaskState[] | null = null;
   let seen: SeenNode[] | null = null;
+  let told = known.told;
+  const looks = new Map(known.looks);
   let players: ReadPlayers | null = null;
   const now = Date.now();
   const seldom = now >= known.seldomDue;
   /** The CloudNet nodes that had services in the last answer and have none in this one. */
   let emptied = new Set<string>();
+  const emptiedNow = () => {
+    const homes = homesOf(parseServices(said, true) ?? []);
+    return new Set([...homesOf(before.services)].filter((name) => !homes.has(name)));
+  };
+  const wasAlive = (name: string) => before.nodes.find((node) => node.cloudnetNode === name)?.cloudnetAlive ?? null;
+  /** What a node said of the others just now, `ready` only for those it hears from. */
+  const judged = (by: string, nodes: SeenNode[]): SeenNode[] => {
+    const last = known.told.find((one) => one.id === by)?.seen;
+    const alive = aliveIn(nodes, looks.get(by), (name) => (by === known.answered ? wasAlive(name) : (last?.find((one) => one.cloudnetId === name)?.ready ?? null)), now);
+    looks.set(by, lookAfter(looks.get(by), nodes, now));
+    return nodes.map((one) => ({ ...one, ready: alive.get(one.cloudnetId) === true }));
+  };
   if (answered !== null) {
     const part = async <T>(reading: Promise<T>): Promise<T | null> => {
       try {
@@ -226,11 +287,32 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
         return null;
       }
     };
-    const homes = homesOf(parseServices(said, true) ?? []);
-    emptied = new Set([...homesOf(before.services)].filter((name) => !homes.has(name)));
-    if (seldom) tasks = await part(ask(answered, "/api/v3/task", parseTasks));
+    emptied = emptiedNow();
     // A node whose services are all gone at once may be gone itself: that is asked at once.
-    if (now >= known.clusterDue || (rows.length > 1 && (emptied.size > 0 || down.size > 0))) seen = await part(clusterSeenBy(answered));
+    if (now >= known.clusterDue || of !== known.of || (rows.length > 1 && (emptied.size > 0 || down.size > 0))) {
+      const nodes = await part(clusterSeenBy(answered));
+      seen = nodes && judged(answered, nodes);
+    }
+    if (seen) {
+      const first = answered;
+      const views = new Map<string, SeenNode[] | null>([[first, seen]]);
+      const silent = members.filter(({ id, cluster }) => id !== first && !seen!.some((one) => one.ready && one.cloudnetId === cluster!.cloudnetId));
+      // One that most of them hear from needs no second opinion; of two it misses, only they know whether they have each other.
+      if (silent.length > 1 || (silent.length === 1 && members.length < 3)) {
+        const others = connected.filter(({ id }) => id !== first && !down.has(id) && members.some((node) => node.id === id));
+        for (const [id, nodes] of await each(others, clusterSeenBy)) views.set(id, nodes && judged(id, nodes));
+      }
+      told = members.map(({ id, cluster }) => ({ id, cloudnetId: cluster!.cloudnetId ?? null, seen: views.get(id) ?? null }));
+      const speaker = speakerOf(told, first);
+      const theirs = speaker === null || speaker === first ? null : await part(servicesSaidBy(speaker));
+      if (theirs !== null) {
+        answered = speaker!;
+        said = theirs;
+        seen = views.get(answered)!;
+        emptied = emptiedNow();
+      }
+    }
+    if (seldom) tasks = await part(ask(answered, "/api/v3/task", parseTasks));
     if (before.bridge === false ? seldom : now >= known.playersDue) players = await part(readPlayers(answered));
   }
 
@@ -241,8 +323,7 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
     ? await each(connected, async (id) => (id === answered ? self : null) ?? cloudnetIdentity(id))
     : new Map<string, string | null>();
   const draining = new Map(seen?.map((node) => [node.cloudnetId, node.snapshotAt === null && !node.ready ? null : node.draining]));
-  const wasAlive = (name: string) => before.nodes.find((node) => node.cloudnetNode === name)?.cloudnetAlive ?? null;
-  const alive = seen && aliveIn(seen, known.look, wasAlive, now);
+  const alive = seen && new Map(seen.map((node) => [node.cloudnetId, node.ready]));
   const aliveOf = (id: string, name: string | null): boolean | null => {
     if (id === answered) return true;
     if (name !== null && alive) return alive.get(name) ?? (down.has(id) ? false : null);
@@ -272,7 +353,7 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
   if (answered === null) {
     // A node that was removed takes its services along, though nobody can say so now.
     const services = before.services.filter((service) => service.nodeId === null || rows.some((row) => row.id === service.nodeId));
-    return { ...known, state: await withRemembered(networkId, { ...before, stale: true, problem, nodes, services }, false) };
+    return { ...known, state: await withRemembered(networkId, { ...before, stale: true, problem, nodes, links: linksOf(places, []), services }, false) };
   }
 
   const bridge = players ? players.players !== null : before.bridge;
@@ -286,21 +367,22 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
     problem,
     bridge,
     nodes,
+    links: linksOf(places, told),
     tasks: tasks ?? before.tasks,
     services: withLastKnown(services, before.services, nodes, seen !== null),
     remembered: before.remembered,
     players: players ? players.players : before.players,
     playersCut: players ? players.cut : before.playersCut,
   };
-  // Held against a look that is old enough to tell; a later one would never be, if each took its place.
-  const told = known.look !== null && now - known.look.at < LIVE.looks * LIVE.waitMs ? known.look : null;
   return {
     state: await withRemembered(networkId, state, true),
     answered,
     // A part that failed is asked for again with the next read.
     seldomDue: tasks ? now + SELDOM_MS : known.seldomDue,
     clusterDue: seen ? now + (rows.length > 1 ? CLUSTER_MS : SELDOM_MS) : known.clusterDue,
-    look: seen ? (told ?? { at: now, words: lastWordsOf(seen) }) : known.look,
+    looks,
+    told,
+    of: seen ? of : known.of,
     playersDue: players ? Date.now() + players.pages * PLAYERS_PAGE_PAUSE_MS : known.playersDue,
   };
 }

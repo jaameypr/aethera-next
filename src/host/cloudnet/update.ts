@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { HostError } from "../errors";
 import {
@@ -14,6 +14,7 @@ import {
   type ReleaseManifest,
 } from "../protocol/release";
 import { compareVersions } from "../protocol/semver";
+import { removeTree } from "./remove-tree";
 import { UPDATE_BINARY_MAX_BYTES, UPDATE_FILES, UPDATE_MANIFEST_MAX_BYTES } from "./helper/request";
 
 /**
@@ -82,31 +83,12 @@ async function small(get: typeof fetch, url: string, signal: AbortSignal): Promi
   return Buffer.concat(parts);
 }
 
-/** Gives the runner `dir` and the folders in it back to write to; links are left as they are. */
-async function openUp(dir: string): Promise<void> {
-  if (!(await lstat(dir)).isDirectory()) return;
-  await chmod(dir, 0o700);
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) await openUp(path.join(dir, entry.name));
-  }
-}
-
 /**
  * Takes the update's folder away: what is in it is of no use once the helper
  * answered, or after a failure. Also one the runner before made without its
  * write bit: the folder is this runner's all the same.
  */
-export async function clearUpdate(updateDir: string): Promise<void> {
-  const remove = () => rm(updateDir, { recursive: true, force: true });
-  try {
-    await remove();
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "EACCES" && code !== "EPERM") throw err;
-    await openUp(updateDir);
-    await remove();
-  }
-}
+export const clearUpdate = (updateDir: string): Promise<void> => removeTree(updateDir);
 
 /**
  * Downloads the build `pin` names into `updateDir` and, once it is whole

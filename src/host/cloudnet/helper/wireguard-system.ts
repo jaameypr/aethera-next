@@ -98,12 +98,13 @@ function portList(ports: string): string {
   return ports;
 }
 
-const ROUTES = "/proc/net/route";
+/** Of every table: what a VPN or a provider's script routes by a rule of its own is in none that /proc shows. */
+const ROUTES_OF_ALL = ["-json", "-4", "route", "show", "table", "all"];
+/** Each of Docker's networks has four routes of some 150 bytes, and a machine can have hundreds. */
+const ROUTES_MAX_BYTES = 4 * 1024 * 1024;
 const NEIGHBOURS = "/proc/net/arp";
 /** What programs ask, and what systemd-resolved asks behind its own 127.0.0.53. */
 const RESOLVERS = ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"];
-/** The helper's fallback route: the kernel writes its metric here with a sign. */
-const OWN_METRICS = new Set([FALLBACK_METRIC, "-2"]);
 /** A neighbour that answered, or that was set by hand; not one that was only asked for. */
 const ARP_KNOWN = 0x2 | 0x4;
 
@@ -114,28 +115,34 @@ function rows(text: string, file: string, heading: string): string[][] {
   return lines.filter((line) => line.trim() !== "").map((line) => line.trim().split(/\s+/));
 }
 
-/** An address as /proc/net/route writes it: eight hex digits, the last part first. */
-function little(hex: string | undefined): string {
-  if (!hex || !/^[0-9A-F]{8}$/i.test(hex)) throw new Error(`${ROUTES} has a line that is no route`);
-  return [3, 2, 1, 0].map((i) => parseInt(hex.slice(i * 2, i * 2 + 2), 16)).join(".");
-}
-
 /**
- * The networks /proc/net/route lists, without those of the interface `own`
- * and the helper's fallback route, and the gateway of every route, the
- * default one's too, as a /32. The default route itself is no network.
+ * The networks of the machine's routes, as `ip -json route` lists them,
+ * without those of the interface `own` and the helper's fallback route, and
+ * the gateways of every route, the default one's too, as a /32. The default
+ * route itself is no network.
  */
 export function routedNetworks(text: string, own: string): string[] {
+  let routes: unknown;
+  try {
+    routes = JSON.parse(text);
+  } catch {
+    routes = null;
+  }
+  if (!Array.isArray(routes)) throw new Error("The machine's routes are not a list");
   const found: string[] = [];
-  for (const [iface, destination, gateway, , , , metric, mask] of rows(text, ROUTES, "Iface")) {
-    if (iface === own || (iface === "*" && OWN_METRICS.has(metric ?? ""))) continue;
-    const prefix = little(mask)
-      .split(".")
-      .reduce((sum, part) => sum + Number(part).toString(2).replace(/0/g, "").length, 0);
-    const network = networkOf(little(destination), prefix);
-    if (prefix > 0 && network) found.push(network);
-    const via = little(gateway);
-    if (via !== "0.0.0.0") found.push(`${via}/32`);
+  for (const { type, dst, dev, metric, gateway, via, nexthops } of routes.map((one) => Object(one) as Record<string, unknown>)) {
+    if (dev === own || (type === "unreachable" && String(metric) === FALLBACK_METRIC)) continue;
+    if (dst !== "default") {
+      // One address has no prefix there.
+      const [at, bits = "32"] = String(dst).split("/");
+      const network = /^\d{1,2}$/.test(bits) ? networkOf(at, Number(bits)) : null;
+      if (network === null) throw new Error("The machine has a route to no network");
+      found.push(network);
+    }
+    const hops = Array.isArray(nexthops) ? nexthops.map((one) => Object(one) as Record<string, unknown>) : [];
+    for (const hop of [gateway, Object(via).host, ...hops.flatMap((one) => [one.gateway, Object(one.via).host])]) {
+      if (isIpv4(hop)) found.push(`${hop}/32`);
+    }
   }
   return found;
 }
@@ -163,15 +170,20 @@ export function resolvers(text: string): string[] {
 /** Where a machine says what it uses; the real one but in tests. */
 export interface Machine {
   interfaces(): NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+  routes(): Promise<string>;
   read(file: string): Promise<string>;
 }
-const THIS_MACHINE: Machine = { interfaces: () => os.networkInterfaces(), read: (file) => readFile(file, "utf-8") };
+const THIS_MACHINE: Machine = {
+  interfaces: () => os.networkInterfaces(),
+  routes: () => run(IP, ROUTES_OF_ALL, { maxBytes: ROUTES_MAX_BYTES }),
+  read: (file) => readFile(file, "utf-8"),
+};
 
 /**
  * All of IPv4 the machine uses: the networks of its interfaces and routes,
- * and as /32 each address that a cluster's range must not cover even inside
- * a network too large to count as one (rangeTaken): its own addresses, its
- * gateways, its name servers and its neighbours. Whole, never cut. What
+ * and as /32 each address that may lie in none of those, as only the default
+ * route leads to it: its own addresses, its gateways, its name servers and
+ * its neighbours. Whole, never cut. What
  * cannot be read is not taken for empty: this throws. Only a resolv.conf
  * may be missing.
  */
@@ -187,7 +199,7 @@ export async function usedBy(machine: Machine, own: string): Promise<string[]> {
       if (network) add([network]);
     }
   }
-  add(routedNetworks(await machine.read(ROUTES), own));
+  add(routedNetworks(await machine.routes(), own));
   add(neighbours(await machine.read(NEIGHBOURS), own));
   for (const file of RESOLVERS) {
     const text = await machine.read(file).catch((err: NodeJS.ErrnoException) => {

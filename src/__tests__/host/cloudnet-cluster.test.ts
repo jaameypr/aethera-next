@@ -295,26 +295,29 @@ describe("setting a node's peers", () => {
     expect(m.calls).toEqual([]);
   });
 
-  it("is refused for a range with one address this machine uses, also inside a network too large to count", async () => {
+  it("is refused for a range with one address this machine uses, or inside a net it routes, however large", async () => {
     const { m, keeper } = machine();
-    for (const used of ["10.80.3.1/32", "10.80.3.254/32"]) {
-      m.used = ["10.0.0.0/8", used];
+    // Through the large one, a host that this machine never talked to before would be reached by the peer's tunnel instead.
+    for (const used of ["10.80.3.1/32", "10.80.3.254/32", "10.0.0.0/8"]) {
+      m.used = ["0.0.0.0/1", used];
       await expect(keeper.wireguard(spec(peer(2)), PORTS), used).rejects.toMatchObject({ code: "RANGE_TAKEN" });
     }
-    // A provider's net around it alone does not stand in the way.
-    m.used = ["10.0.0.0/8", "10.80.4.1/32"];
+    expect(m.calls).toEqual([]);
+    m.used = ["0.0.0.0/1", "10.80.4.1/32"];
     expect((await keeper.wireguard(spec(peer(2)), PORTS)).wireguard?.up).toBe(true);
   });
 
   it("is refused for a network far down the list, which an answer to the panel does not hold", async () => {
     const { m, keeper } = machine();
-    m.used = [...Array.from({ length: 300 }, (_, i) => `10.${64 + (i % 8)}.${i % 250}.0/24`), "192.168.1.0/24", RANGE];
+    m.used = [...Array.from({ length: 300 }, (_, i) => `10.${64 + (i % 8)}.${i % 250}.0/24`), "203.0.113.0/24", "172.16.0.0/12", RANGE];
     await expect(keeper.wireguard(spec(peer(2)), PORTS)).rejects.toMatchObject({ code: "RANGE_TAKEN" });
     expect(m.calls).toEqual([]);
     const { used } = await keeper.status();
     expect(used).toHaveLength(128);
     // Nor what no range could meet: the panel has no use for it.
-    expect(used).not.toContain("192.168.1.0/24");
+    expect(used).not.toContain("203.0.113.0/24");
+    // The net that is in the way most is never what is cut.
+    expect(used[0]).toBe("172.16.0.0/12");
   });
 
   it("is refused while the machine cannot say what it uses", async () => {
@@ -702,7 +705,7 @@ describe("the helper's verbs of a cluster", () => {
     { verb: "wireguardKeep" },
     { verb: "wireguardKeep", peers: [peer(2)] },
     { verb: "wireguardKeep", peers: named(peer(2)), range: RANGE },
-    { verb: "wireguardKeep", peers: named(peer(2, { address: "192.168.1.1" })) },
+    { verb: "wireguardKeep", peers: named(peer(2, { address: "203.0.113.1" })) },
     { verb: "clusterConfig", ...clusterSpec(), address: "0.0.0.0" },
     { verb: "clusterLocal", restart: false },
     { verb: "cluster", port: 1 },
@@ -808,19 +811,21 @@ describe("the programs", () => {
     expect(await realWireguardSystem().cloudnetState()).toBe(state);
   });
 
-  const ROUTE_HEAD = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT";
-  const ROUTE_TABLE = [
-    ROUTE_HEAD,
-    "eth0\t00000000\t0105400A\t0003\t0\t0\t0\t00000000\t0\t0\t0",
-    "eth0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0",
-    "eth0\t0000A8C0\t0205400A\t0003\t0\t0\t0\t00FFFFFF\t0\t0\t0",
-    "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",
-    "aethera0\t0003500A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0",
-    // The helper's fallback, as the kernel writes it, and somebody else's unreachable net.
-    "*\t0003500A\t00000000\t0200\t0\t0\t-2\t00FFFFFF\t0\t0\t0",
-    "*\t00004B0A\t00000000\t0200\t0\t0\t0\t0000FFFF\t0\t0\t0",
-    "",
-  ].join("\n");
+  // As `ip -json -4 route show table all` writes them, shortened.
+  const ROUTE_TABLE = JSON.stringify([
+    { dst: "default", gateway: "10.64.5.1", dev: "eth0", protocol: "dhcp", metric: 100, flags: [] },
+    { dst: "10.5.0.0/16", gateway: "10.64.5.3", dev: "eth0", table: "220", flags: [] },
+    { dst: "192.168.0.0/24", via: { family: "inet", host: "10.64.5.2" }, dev: "eth0", flags: [] },
+    { dst: "198.51.100.0/24", via: { family: "inet6", host: "fe80::1" }, dev: "eth0", flags: [] },
+    { dst: "198.18.0.0/15", nexthops: [{ gateway: "10.64.5.4", dev: "eth0", weight: 1, flags: [] }, { dev: "eth1", weight: 1, flags: [] }], flags: [] },
+    { dst: "172.17.0.0/16", dev: "docker0", scope: "link", prefsrc: "172.17.0.1", flags: [] },
+    { type: "local", dst: "10.64.5.7", dev: "eth0", table: "local", flags: [] },
+    { dst: "10.80.3.0/24", dev: "aethera0", scope: "link", flags: [] },
+    // The helper's fallback, and somebody else's unreachable net.
+    { type: "unreachable", dst: "10.80.3.0/24", dev: "lo", metric: 4294967294, flags: [] },
+    { type: "unreachable", dst: "10.75.0.0/16", dev: "lo", flags: [] },
+    { type: "unreachable", dst: "default", dev: "lo", table: "51", metric: 4294967295, flags: [] },
+  ]);
   const ARP_HEAD = "IP address       HW type     Flags       HW address            Mask     Device";
   const ARP_TABLE = [
     ARP_HEAD,
@@ -833,26 +838,35 @@ describe("the programs", () => {
   const missing = (file: string) => Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
   const nic = (address: string, prefix: number) => ({ address, cidr: `${address}/${prefix}`, family: "IPv4" }) as os.NetworkInterfaceInfo;
   const computer = (files: Record<string, string | Error> = {}, nics: Record<string, os.NetworkInterfaceInfo[]> = {}) => {
-    const all: Record<string, string | Error> = { "/proc/net/route": ROUTE_HEAD, "/proc/net/arp": ARP_HEAD, ...files };
-    return {
-      interfaces: () => nics,
-      read: async (file: string) => {
-        const text = all[file] ?? missing(file);
-        if (text instanceof Error) throw text;
-        return text;
-      },
+    const all: Record<string, string | Error> = { routes: "[]", "/proc/net/arp": ARP_HEAD, ...files };
+    const read = async (file: string) => {
+      const text = all[file] ?? missing(file);
+      if (text instanceof Error) throw text;
+      return text;
     };
+    return { interfaces: () => nics, routes: () => read("routes"), read };
   };
 
-  it("read the machine's routes with every gateway, the default one's too, without the cluster's own", () => {
+  it("read the machine's routes of every table with every gateway, the default one's too, without the cluster's own", async () => {
     expect(routedNetworks(ROUTE_TABLE, "aethera0")).toEqual([
       "10.64.5.1/32",
-      "10.0.0.0/8",
+      "10.5.0.0/16",
+      "10.64.5.3/32",
       "192.168.0.0/24",
       "10.64.5.2/32",
+      "198.51.100.0/24",
+      "198.18.0.0/15",
+      "10.64.5.4/32",
       "172.17.0.0/16",
+      "10.64.5.7/32",
       "10.75.0.0/16",
     ]);
+    exec.out = ROUTE_TABLE;
+    // What else it reads there is not on every machine the tests run on.
+    await realWireguardSystem().usedNetworks().catch(() => {});
+    expect(exec.calls.map((c) => [c.file, ...c.args])).toEqual([["/usr/bin/ip", "-json", "-4", "route", "show", "table", "all"]]);
+    // A machine with hundreds of Docker's networks prints more than other programs may.
+    expect(exec.calls[0].options.maxBuffer).toBeGreaterThanOrEqual(2 ** 20);
   });
 
   it("read the neighbours that answered, and the name servers", () => {
@@ -861,17 +875,17 @@ describe("the programs", () => {
     expect(resolvers(conf)).toEqual(["10.64.7.53/32", "127.0.0.53/32"]);
   });
 
-  it("know every address the machine uses inside a network too large to count", async () => {
+  it("know every address the machine talks to, also one only its default route leads to", async () => {
     const files = {
-      "/proc/net/route": ROUTE_TABLE,
+      routes: ROUTE_TABLE,
       "/proc/net/arp": ARP_TABLE,
       "/etc/resolv.conf": "nameserver 127.0.0.53\n",
       "/run/systemd/resolve/resolv.conf": "nameserver 10.64.7.53\n",
     };
-    const nics = { eth0: [nic("10.64.5.7", 8)], ppp0: [nic("10.64.6.6", 32)], aethera0: [nic("10.80.3.1", 24)] };
+    const nics = { eth0: [nic("10.64.5.7", 32)], ppp0: [nic("10.64.6.6", 32)], aethera0: [nic("10.80.3.1", 24)] };
     const used = await usedBy(computer(files, nics), "aethera0");
     for (const [what, address, range] of [
-      ["its own address in a /8", "10.64.5.7/32", "10.64.5.0/24"],
+      ["its own address", "10.64.5.7/32", "10.64.5.0/24"],
       ["a point-to-point address", "10.64.6.6/32", "10.64.6.0/24"],
       ["the default route's gateway", "10.64.5.1/32", "10.64.5.0/24"],
       ["a name server behind resolved", "10.64.7.53/32", "10.64.7.0/24"],
@@ -894,18 +908,22 @@ describe("the programs", () => {
   });
 
   it.each([
-    ["the routes", "/proc/net/route"],
+    ["the routes", "routes"],
     ["the neighbours", "/proc/net/arp"],
     ["the resolv.conf", "/etc/resolv.conf"],
   ])("take nothing for empty that cannot be read: %s", async (_what, file) => {
     const denied = Object.assign(new Error(`EACCES: ${file}`), { code: "EACCES" });
     await expect(usedBy(computer({ [file]: denied }), "aethera0")).rejects.toThrow(/EACCES/);
     // No table at all is not an empty one either; only a resolv.conf may be missing.
-    if (file.startsWith("/proc")) {
+    if (file === "routes") {
+      for (const odd of ["", "{}", "null"]) await expect(usedBy(computer({ routes: odd }), "aethera0"), odd).rejects.toThrow(/not a list/);
+      for (const odd of ['[{"dev":"eth0"}]', '[{"dst":"10/8"}]', '[{"dst":"10.0.0.0/zz"}]', "[7]"]) {
+        await expect(usedBy(computer({ routes: odd }), "aethera0"), odd).rejects.toThrow(/route to no network/);
+      }
+    } else if (file.startsWith("/proc")) {
       await expect(usedBy(computer({ [file]: missing(file) }), "aethera0")).rejects.toThrow(/ENOENT/);
       await expect(usedBy(computer({ [file]: "" }), "aethera0")).rejects.toThrow(/not the kernel's table/);
-      const odd = file.endsWith("arp") ? `${ARP_HEAD}\nnonsense\n` : `${ROUTE_HEAD}\neth0\tzz\n`;
-      await expect(usedBy(computer({ [file]: odd }), "aethera0")).rejects.toThrow(/has a line/);
+      await expect(usedBy(computer({ [file]: `${ARP_HEAD}\nnonsense\n` }), "aethera0")).rejects.toThrow(/has a line/);
     } else {
       await expect(usedBy(computer({ [file]: "nameserver 10.064.7.53\n" }), "aethera0")).rejects.toThrow(/no plain address/);
       expect(await usedBy(computer(), "aethera0")).toEqual([]);

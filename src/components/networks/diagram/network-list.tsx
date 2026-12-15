@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import type { NetworkState } from "@/lib/networks/state-types";
 import { isAway, isOld, machineSubject, machinesOf, nodeOf, playersByWay, playersOnline, serviceSubject, taskSubject, tasksOf, type TaskView } from "./model";
 import type { Tone } from "./picture";
-import { connectionText, countText, fillText, loadText, phaseText, servicesText, taskText, toneOf, type Words } from "./texts";
+import { connectionText, countText, fillText, linkTexts, loadText, phaseText, servicesText, taskText, toneOf, type Words } from "./texts";
 
 /**
  * What both diagrams show, as plain lists (#58): the machines, then the
@@ -106,6 +106,11 @@ export function NetworkList({ state, onOpen }: { state: NetworkState; onOpen: (i
                   {node ? connectionText(node, words) : t(`${K}.unknownNode`)}
                 </span>
                 {load && <span className="text-muted-foreground">{load}</span>}
+                {node && linkTexts(node.id, state, t).map((text) => (
+                  <span key={text} className="break-words text-muted-foreground">
+                    {text}
+                  </span>
+                ))}
                 <span className="text-muted-foreground sm:ml-auto">{servicesText(machine.proxies.length + machine.servers.length, t)}</span>
               </li>
             );

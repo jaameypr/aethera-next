@@ -41,6 +41,7 @@ const place = (id: string, name: string, over: Partial<ClusterNodeView> = {}): C
   ...over,
 });
 const job = (over: Partial<ClusterJobView>): ClusterJobView => ({
+  id: "job-1",
   kind: "connect",
   nodeId: B,
   nodeName: "vm-b",
@@ -50,6 +51,7 @@ const job = (over: Partial<ClusterJobView>): ClusterJobView => ({
   startedAt: "2026-12-15T10:00:00.000Z",
   error: null,
   errorNodes: [],
+  orphans: [],
   ...over,
 });
 
@@ -63,7 +65,7 @@ beforeEach(() => {
   canManage = true;
   calls = [];
   answers = {};
-  cluster = { nodes: [place(A, "vm-a"), place(B, "vm-b")], job: null, reach: [], stillIn: [], split: null, leftover: [], loose: [], clustered: true, canStandalone: false, uninstall: "curl x | sudo sh -s -- --role cloudnet --uninstall" };
+  cluster = { nodes: [place(A, "vm-a"), place(B, "vm-b")], job: null, reach: [], stillIn: [], split: null, leftover: [], loose: [], orphans: [], clustered: true, canStandalone: false, uninstall: "curl x | sudo sh -s -- --role cloudnet --uninstall" };
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
     calls.push({ key, body: init?.body ? JSON.parse(String(init.body)) : undefined });
@@ -172,10 +174,35 @@ describe("a network's cluster in the Nodes tab", () => {
     expect(await screen.findByText("vm-b could not be connected")).toBeTruthy();
     expect(screen.getByText(/UDP port 51820/)).toBeTruthy();
     expect(screen.getByText("Nodes: vm-a, vm-b")).toBeTruthy();
-    expect(screen.getByText(/you can start it again/)).toBeTruthy();
+    expect(screen.getByText(/You can start it again/)).toBeTruthy();
     expect(document.body.textContent).not.toContain("CLUSTER_");
+    // What is true of any step: some of them stopped services, and none deletes a file.
+    expect(document.body.textContent).not.toContain("Nothing is lost");
+    expect(screen.getByText(/its services ended with it; the files of static services and the templates are still there/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Hide" }));
     expect(screen.queryByText("vm-b could not be connected")).toBeNull();
+    await waitFor(() => expect(calls).toContainEqual({ key: `POST ${API}/cluster`, body: { action: "dismiss", job: "job-1" } }));
+  });
+
+  it("is hidden only here by who may not put it away for everyone", async () => {
+    canManage = false;
+    cluster.job = job({ state: "failed", error: "CLUSTER_RIGHT_LOST" });
+    await show();
+    expect(await screen.findByText(/may not manage this network's nodes any more/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(screen.queryByText("vm-b could not be connected")).toBeNull();
+    expect(calls.filter((one) => one.key.startsWith("POST"))).toEqual([]);
+  });
+
+  it("names the tasks that only a removed node could run, with the commands, in the job and on the tab", async () => {
+    const command = (task: string) => [`tasks task ${task} add node Node-1`, `tasks task ${task} remove node Node-2`];
+    cluster.job = job({ kind: "remove", step: "record", state: "done", orphans: [{ task: "Survival", commands: command("Survival") }] });
+    cluster.orphans = [{ task: "<b>odd</b>", commands: null }, ...["A", "B", "C", "D"].map((task) => ({ task, commands: command(task) }))];
+    await show();
+    expect(await screen.findByText(/start nowhere: Survival\. The files of the static ones are still on the old machine/)).toBeTruthy();
+    expect(screen.getByText(/start nowhere: <b>odd<\/b>, A, B, C, D\./)).toBeTruthy();
+    const said = screen.getAllByText(/^tasks task /).map((one) => one.textContent);
+    expect(said).toEqual(["Survival", "A", "B", "C"].flatMap(command));
   });
 
   it("removes a node after a second click, and says whose files stay where they are", async () => {

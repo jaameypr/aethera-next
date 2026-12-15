@@ -4,7 +4,7 @@ import { logicalPicture, physicalPicture } from "@/components/networks/diagram/n
 import { elbow, lineWidth, type Picture, type Rect } from "@/components/networks/diagram/picture";
 import { buildT, getTranslations } from "@/lib/i18n/index";
 import type { NetworkState } from "@/lib/networks/state-types";
-import { NODE_1, NODE_2, fullNetwork, largeNetwork, letGo, network, node, oneSilent, players, service, task } from "./diagram-fixture";
+import { NODE_1, NODE_2, fullNetwork, largeNetwork, letGo, links, network, node, oneSilent, players, service, task } from "./diagram-fixture";
 
 // Where the boxes of both diagrams lie, and what their lines say. The places
 // come from what the network is made of: a player who joins moves nothing.
@@ -250,6 +250,8 @@ describe("the view of the nodes, for many of them", () => {
     expect(between.length).toBeGreaterThan(0);
     expect(between.length).toBeLessThanOrEqual(60);
     expect(between.every((l) => l.look === "live")).toBe(true);
+    // Each to its neighbours, not each to each.
+    expect(picture.lines.filter((l) => l.id.startsWith("cluster:"))).toHaveLength(2 * 8 * 7);
   });
 
   it("puts the services of any number of unknown nodes into a few boxes", () => {
@@ -280,19 +282,50 @@ describe("the view of the nodes", () => {
     expect(picture.lines.some((l) => l.id === `players>machine:${NODE_2}`)).toBe(false);
   });
 
-  it("joins the machines of a cluster; a link to one that is away is a broken one", () => {
+  it("joins two machines with a solid line only while their CloudNets are connected, whatever their runners are", () => {
     const id = `cluster:machine:${NODE_1}>machine:${NODE_2}`;
-    expect(line(physical(network()), id)).toMatchObject({ look: "cluster", text: { value: "Cluster" } });
-    const away = network({ nodes: [node(NODE_1, "vm-1"), node(NODE_2, "vm-2", { connected: false })] });
-    expect(line(physical(away), id).look).toBe("away");
-    const alone = network({ nodes: [node(NODE_1, "vm-1")] });
-    expect(physical(alone).lines.some((l) => l.id.startsWith("cluster:"))).toBe(false);
+    const nodes = [node(NODE_1, "vm-1"), node(NODE_2, "vm-2", { connected: false })];
+    const drawn = (["connected", "apart", "joining", "unknown"] as const).map((link) => {
+      const picture = physical(network({ nodes, links: links(nodes, () => link) }));
+      return [line(picture, id).look, line(picture, id).text!.value, box(picture, `machine:${NODE_1}`).label!.split(", ").at(-1)];
+    });
+    expect(drawn).toEqual([
+      ["cluster", "Cluster", "In the cluster with vm-2"],
+      ["away", "Not connected", "Not connected to vm-2"],
+      ["idle", "Joining", "Not yet in the cluster with vm-2"],
+      ["idle", "Not known", "Not known whether connected to vm-2"],
+    ]);
+    // Two nodes, and each is on its own.
+    expect(physical(network({ nodes, links: [] })).lines.some((l) => l.id.startsWith("cluster:"))).toBe(false);
   });
 
-  it("does not show a node as running whose CloudNet does not answer, nor its link to the others", () => {
-    const picture = physical(oneSilent());
-    expect(box(picture, `machine:${NODE_2}`)).toMatchObject({ old: true, tone: "away" });
-    expect(picture.lines.filter((l) => l.id.startsWith("cluster:")).map((l) => l.look)).toEqual(["away"]);
+  it.each([3, 4, 9])("has a line for every two of %i machines, and none of them runs through a machine", (count) => {
+    const nodes = Array.from({ length: count }, (_, i) => node(`65f0000000000000000000c${i}`, `vm-${i + 1}`));
+    const broken = nodes[1].id;
+    const picture = physical(network({ nodes, services: [], links: links(nodes, (a, b) => (a === broken || b === broken ? "apart" : "connected")) }));
+    const drawn = picture.lines.filter((l) => l.id.startsWith("cluster:"));
+    expect(drawn).toHaveLength((count * (count - 1)) / 2);
+    expect(new Set(drawn.map((l) => l.path)).size).toBe(drawn.length);
+    for (const one of drawn) {
+      const apart = one.id.includes(broken);
+      expect([one.look, apart ? one.text?.value : "Not connected"], one.id).toEqual([apart ? "away" : "cluster", "Not connected"]);
+      const points = [...one.path.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map(([, x, y]) => ({ x: Number(x), y: Number(y) }));
+      const ends = [box(picture, one.from), box(picture, one.to)];
+      for (const [i, to] of points.slice(1).entries()) {
+        const from = points[i];
+        const piece = { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), width: Math.abs(from.x - to.x), height: Math.abs(from.y - to.y) };
+        for (const machine of picture.boxes.filter((b) => b.kind === "machine" || b.kind === "players")) {
+          expect(overlap(piece, machine), `${one.id} through ${machine.id}`).toBe(false);
+        }
+      }
+      // It begins and ends at the edge of its two.
+      const at = (p: { x: number; y: number }, b: Rect) => p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height;
+      for (const p of [points[0], points.at(-1)!]) expect(ends.some((b) => at(p, b)), one.id).toBe(true);
+    }
+  });
+
+  it("does not show a node as running whose CloudNet does not answer", () => {
+    expect(box(physical(oneSilent()), `machine:${NODE_2}`)).toMatchObject({ old: true, tone: "away" });
   });
 
   it("marks a node on the panel's own machine, and one that is drained", () => {

@@ -137,7 +137,8 @@ const STROKE: Record<LineLook, CSSProperties> = {
   live: { stroke: "var(--brand)", strokeOpacity: 0.65 },
   idle: { stroke: "var(--muted-foreground)", strokeOpacity: 0.5, strokeDasharray: "3 5" },
   away: { stroke: "var(--destructive)", strokeOpacity: 0.55, strokeDasharray: "6 5" },
-  cluster: { stroke: "var(--info)", strokeOpacity: 0.8, strokeDasharray: "2 3" },
+  // Solid, as the one line here that says two things are joined.
+  cluster: { stroke: "var(--info)", strokeOpacity: 0.8 },
 };
 
 function LineView({ id, data }: EdgeProps<LineEdge>) {

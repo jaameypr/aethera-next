@@ -2,9 +2,10 @@ import "server-only";
 
 import { HttpError } from "@/lib/api/errors";
 import { nodeClusterStatus, setNodeWireguard, stopNodeCloudnet } from "@/lib/nodes/cloudnet.service";
+import type { OrphanTask } from "@/lib/db/models/network";
 import { removeNode } from "@/lib/nodes/node.service";
 import { countBackupsOfNode } from "./backups-of-node";
-import { clusterLiveAt, setDraining } from "./cluster-cloudnet";
+import { clusterLiveAt, orphansOf, setDraining, tasksAt } from "./cluster-cloudnet";
 import { startJob, type JobHandle } from "./cluster-job";
 import type { LeavingService, RemovalView } from "./cluster-types";
 import {
@@ -130,8 +131,21 @@ async function remove(networkId: string, nodeId: string, actorId: string, wait: 
     );
   }
 
+  job.orphaned(await orphanedBy(nodes, node));
+
   await job.step("record");
   await removeNode(node.id, actorId, { leaveData: true, leftCluster: true, told });
+}
+
+/** The tasks that only the node could run, as another one has them; none when nobody can be asked, and the tab names them later. */
+async function orphanedBy(nodes: ClusterNode[], node: ClusterNode): Promise<OrphanTask[]> {
+  const own = node.cluster?.cloudnetId;
+  const others = nodes.filter((n) => n.id !== node.id && isActiveMember(n));
+  const by = others.find((n) => n.online);
+  if (!own || !by) return [];
+  const there = new Set(others.flatMap((n) => n.cluster!.cloudnetId ?? []));
+  const orphans = await tasksAt(by.id).then((tasks) => orphansOf(tasks, there), () => []);
+  return orphans.filter(({ gone }) => gone.includes(own));
 }
 
 /** Waits until no service runs on the node any more. False: a person took the removal back, and the node is in again. */

@@ -39,7 +39,9 @@ import {
  * - What it does is in work.json before it does it. A stop of the machine
  *   (SIGTERM) goes the way back; a machine that lost its power finds the
  *   work at the next boot and goes the way back then. An update that CloudNet
- *   already answered to is finished instead.
+ *   already answered to is finished instead. Where the way back does not
+ *   come to its end, the work stays: the next start of this unit, at the
+ *   latest with the machine, goes it again.
  * - Nothing in CloudNet's folder is touched with root's rights
  *   (cloudnet-files.ts runs as CloudNet's user), and what CloudNet answers
  *   decides only whether the update stays.
@@ -60,8 +62,11 @@ export interface CloudnetUpdateSystem {
   startCloudnet(): Promise<void>;
   /** cloudnet-files.ts as CloudNet's own user. */
   files: {
+    /** Whether the swap can come to its end, and what of the settings no copy can hold. CloudNet still runs. */
+    makeReady(o: { id: string; staged: string; files: readonly PlacedFile[] }): Promise<{ no: string | null; leftOut: string[] }>;
     swapIn(o: { id: string; staged: string; files: readonly PlacedFile[] }): Promise<void>;
-    swapBack(o: { id: string }): Promise<void>;
+    /** Resolves to what it left aside, as it holds what has no copy. */
+    swapBack(o: { id: string }): Promise<string[]>;
     raiseStopTime(): Promise<boolean>;
   };
 }
@@ -150,8 +155,8 @@ export async function runCloudnetUpdate(o: {
     return false;
   };
 
-  /** The static services that run on this node now. A CloudNet that does not answer names none. */
-  const running = async (): Promise<Service[]> => {
+  /** The static services that run on this node now; null where CloudNet does not say. */
+  const running = async (): Promise<Service[] | null> => {
     try {
       const node = record(record(record(await o.rest.call("GET", "/api/v3/node"))?.lastNodeInfoSnapshot)?.node)?.uniqueId;
       const services = servicesOf(await o.rest.call("GET", "/api/v3/service"));
@@ -161,7 +166,7 @@ export async function runCloudnetUpdate(o: {
         .map(({ name, configuration }) => ({ name, configuration }));
     } catch (err) {
       log(`CloudNet's services could not be read before the update: ${messageOf(err)}`);
-      return [];
+      return null;
     }
   };
 
@@ -177,19 +182,25 @@ export async function runCloudnetUpdate(o: {
     else log("CloudNet may be in a cluster, so it is not told to read its config anew: its services have more time to end from its next start on");
   };
 
-  /** The services noted before CloudNet was stopped; none when the update ended before that. */
-  const noted = async (): Promise<Service[]> => {
+  /** The services noted before CloudNet was stopped; none when the update ended before that, null where they are not known. */
+  const noted = async (): Promise<Service[] | null> => {
     try {
-      return JSON.parse((await readSmall(path.join(folder, SERVICES_FILE), SERVICES_MAX_BYTES)).text) as Service[];
+      return JSON.parse((await readSmall(path.join(folder, SERVICES_FILE), SERVICES_MAX_BYTES)).text) as Service[] | null;
     } catch {
       return [];
     }
   };
-  const allMissing = async () => ({ started: [], missing: (await noted()).map((s) => s.name) });
+  type Again = Pick<CloudnetUpdateResult, "started" | "missing" | "unread">;
+  const UNREAD: Again = { started: [], missing: [], unread: true };
+  const allMissing = async (): Promise<Again> => {
+    const before = await noted();
+    return before ? { started: [], missing: before.map((s) => s.name) } : UNREAD;
+  };
 
   /** Starts the services that ran before again; which of them are there after it. */
-  const startAgain = async (): Promise<{ started: string[]; missing: string[] }> => {
+  const startAgain = async (): Promise<Again> => {
     const before = await noted();
+    if (!before) return UNREAD;
     if (!before.length) return { started: [], missing: [] };
     const there = async () => new Set(servicesOf(await o.rest.call("GET", "/api/v3/service")).map((s) => s.name));
     const named = before.map((s) => s.name);
@@ -211,7 +222,8 @@ export async function runCloudnetUpdate(o: {
     }
   };
 
-  const finish = async (end: Pick<CloudnetUpdateResult, "ok" | "reason" | "back">, services?: { started: string[]; missing: string[] }) => {
+  /** `open`: the way back is not at its end, so the work stays for the next start of this unit. */
+  const finish = async (end: Pick<CloudnetUpdateResult, "ok" | "reason" | "back">, services?: Again, open = false) => {
     const result: CloudnetUpdateResult = {
       id: work.id,
       from: work.from,
@@ -222,9 +234,10 @@ export async function runCloudnetUpdate(o: {
       ...(end.back !== undefined ? { back: end.back } : {}),
       started: services?.started ?? [],
       missing: services?.missing ?? [],
+      ...(services?.unread ? { unread: true as const } : {}),
     };
     await writeWhole(o.helperDir, LAST_CLOUDNET_UPDATE_FILE, `${JSON.stringify(result)}\n`, { dir: 0o755, file: 0o644 });
-    await rm(folder, { recursive: true, force: true });
+    if (!open) await rm(folder, { recursive: true, force: true });
     log(result.ok ? `CloudNet is ${work.version} now.` : `CloudNet stays ${work.from}: ${result.reason}`);
     return result;
   };
@@ -240,17 +253,18 @@ export async function runCloudnetUpdate(o: {
     let returned = false;
     try {
       await o.system.stopCloudnet();
-      await o.system.files.swapBack({ id: work.id });
+      const aside = await o.system.files.swapBack({ id: work.id });
+      if (aside.length) why = `${why}. What of CloudNet's settings could not be copied is now in its folder under: ${aside.join(", ")}`;
       returned = true;
     } catch (err) {
-      why = `${why}. The CloudNet before could not be put back: ${messageOf(err)}`;
+      why = `${why}. The CloudNet before could not be put back: ${messageOf(err)}. It is tried again when the machine starts, or now with: systemctl start aethera-cloudnet-update`;
     }
     await o.system.startCloudnet().catch((err: unknown) => log(`CloudNet could not be started: ${messageOf(err)}`));
     // The machine goes down: CloudNet starts with it, from the files that are back.
-    if (o.signal.aborted) return finish({ ok: false, reason: why, back: returned }, await allMissing());
+    if (o.signal.aborted) return finish({ ok: false, reason: why, back: returned }, await allMissing(), !returned);
     const answers = returned && (await answersAs(work.from));
     if (returned && !answers) why = `${why}. The CloudNet before is back in place but does not answer`;
-    return finish({ ok: false, reason: why, back: answers }, answers ? await startAgain() : await allMissing());
+    return finish({ ok: false, reason: why, back: answers }, answers ? await startAgain() : await allMissing(), !returned);
   };
 
   if (work.phase === "good") {
@@ -267,6 +281,9 @@ export async function runCloudnetUpdate(o: {
     for (const file of files) {
       if ((await sha256Of(path.join(staged, placedName(file)))) !== file.sha256) throw new Error(`CloudNet's ${file.path} is not the one this build pins`);
     }
+    const { no, leftOut } = await o.system.files.makeReady({ id: work.id, staged, files });
+    if (no) throw new Error(no);
+    if (leftOut.length) log(`Not part of the copy the update could go back to, so left as it is: ${printable(leftOut.join(", "))}`);
     notStopped();
   } catch (err) {
     // Nothing of CloudNet was touched.

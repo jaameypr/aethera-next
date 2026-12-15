@@ -309,6 +309,8 @@ export class FakeVms {
     const tie = /^tasks task (\S+) add node (\S+)$/.exec(command);
     // It finds a node it knows only, itself among them.
     if (tie && tie[2] === target.run.id) this.tasks.filter((t) => t.name === tie[1]).forEach((t) => t.associatedNodes.push(tie[2]));
+    const untie = /^tasks task (\S+) remove node (\S+)$/.exec(command);
+    if (untie) this.tasks.filter((t) => t.name === untie[1]).forEach((t) => (t.associatedNodes = t.associatedNodes.filter((id) => id !== untie[2])));
     if (add) target.run.known.set(add[1], add[2]);
     if (remove) {
       target.run.known.delete(remove[1]);

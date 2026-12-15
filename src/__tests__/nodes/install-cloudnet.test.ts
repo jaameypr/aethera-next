@@ -792,7 +792,7 @@ describe("the CloudNet part's values", () => {
     expect(CLOUDNET_FUNCTIONS).toContain(`\nCN_INTERFACE=${WIREGUARD_INTERFACE}\nCN_ROUTE_METRIC=${FALLBACK_METRIC}\n`);
     // Next to the panel, where only the node's own rules go: those of its cluster are named too.
     expect([ENDPOINT_COMMENT, PEER_COMMENT]).toEqual(["aethera-wireguard", "aethera-cluster"]);
-    expect(CLOUDNET_FUNCTIONS).toContain("comment 'aethera-\\(cloudnet\\|wireguard\\|cluster\\)'");
+    expect(CLOUDNET_FUNCTIONS).toContain("comment 'aethera-\\(cloudnet\\|wireguard\\|cluster\\|port\\)'");
   });
 
   it("names each of its system paths once, in its constant, and no other but the units' and the ones no run touches", () => {
@@ -2656,6 +2656,37 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       },
     );
 
+    it.each(["opt/cloudnet/local/services", "var/lib/aethera/cloudnet-backups/nas", "var/lib/aethera-runner/x", "var/lib/aethera/cloudnet-helper/y"])(
+      "something mounted at %s is named and refused, with nothing changed: its files are not the node's",
+      (at) => {
+        installed();
+        mkdirSync(sys("proc/self"), { recursive: true });
+        const line = (point: string) => `36 25 8:1 /srv/worlds ${point} rw,relatime shared:1 - ext4 /dev/sda1 rw\n`;
+        writeFileSync(sys("proc/self/mountinfo"), `${line("/")}${line(sys(at))}`);
+        for (const more of [[], ["--purge"]]) {
+          refused([...UNINSTALL, ...more, "--yes"], {}, `is mounted inside a folder of the node: ${sys(at)}. `, UFW);
+        }
+      },
+    );
+
+    it("a disk of its own for CloudNet's folder, and what is mounted elsewhere, is not in the way", () => {
+      installed();
+      mkdirSync(sys("proc/self"), { recursive: true });
+      writeFileSync(sys("proc/self/mountinfo"), ["opt/cloudnet", "opt/cloudnet2/x", "srv"].map((at) => `36 25 8:1 / ${sys(at)} rw - ext4 /dev/sda1 rw\n`).join(""));
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+    });
+
+    it("a folder CloudNet's user put where the note goes does not keep the node from being removed", () => {
+      installed();
+      mkdirSync(sys(`opt/cloudnet/${NOTE}/x`), { recursive: true });
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      expect(lstatSync(sys(`opt/cloudnet/${NOTE}`)).isFile()).toBe(true);
+      nodeGone();
+    });
+
     it("links CloudNet's user put into its folder are not followed, nor is one where the note goes", () => {
       installed();
       const target = path.join(dir, "victim");
@@ -2685,9 +2716,9 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       const res = run([...UNINSTALL, "--yes"], panel, both);
       expect(res.status, res.out).toBe(0);
       nodeGone();
-      // There the firewall is the owner's: it stays on, and only that node's rule goes.
+      // There the firewall is the owner's: it stays on, and only that node's rules go, with the ports opened from the panel.
       expect(ufwOn()).toBe(true);
-      expect(rules()).toBe("ufw allow 22/tcp comment 'aethera-ssh'\nufw allow 25565/tcp comment 'aethera-proxy'\nufw allow 25570/tcp comment 'aethera-port'\n");
+      expect(rules()).toBe("ufw allow 22/tcp comment 'aethera-ssh'\nufw allow 25565/tcp comment 'aethera-proxy'\n");
     });
 
     it("what no install marked is left alone", () => {

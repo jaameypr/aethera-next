@@ -57,9 +57,16 @@ const fakeTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout
 const reads = () => cluster.now.asked.filter((one) => one.endsWith("/api/v3/service")).length;
 const paths = () => cluster.now.asked.map((one) => one.split(" ")[1]);
 
+/** Its place in the network's cluster, as connecting it writes it down. */
+const placeIn = (id: string, cloudnetId: string, state = "member") =>
+  NodeModel.updateOne({ _id: id }, { $set: { cluster: { state, address: `10.80.3.${cloudnetId.replace("Node-", "")}`, publicKey: null, cloudnetId, outdated: false } } });
+
+/** Another node, in one cluster with the first. */
 async function second(name = "vm-b", cloudnetName = "Node-2"): Promise<string> {
   const id = await activeCloudnetNode(f.id, name);
   cluster.now.add(id, cloudnetName);
+  await placeIn(a, "Node-1");
+  await placeIn(id, cloudnetName);
   return id;
 }
 
@@ -158,7 +165,7 @@ describe("what CloudNet is asked", () => {
     await states.getNetworkState(f.id);
     expect(await later(5_000)).toEqual([SERVICES, PLAYERS]);
     expect(await later(5_000)).toEqual([SERVICES, PLAYERS]);
-    expect(await later(30_000)).toEqual([SERVICES, "/api/v3/task", "/api/v3/cluster", PLAYERS]);
+    expect(await later(30_000)).toEqual([SERVICES, "/api/v3/cluster", "/api/v3/task", PLAYERS]);
   });
 
   it("is another node's own name once: the one that answers speaks for the cluster", async () => {

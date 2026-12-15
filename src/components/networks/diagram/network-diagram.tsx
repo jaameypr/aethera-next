@@ -260,7 +260,7 @@ function Board({
       {!wide && <DetailsDialog open={open} context={context} onClose={onClose} />}
       <Legend
         players={playersOnline(state) !== null}
-        cluster={view === "physical" && state.nodes.length > 1}
+        cluster={view === "physical" && state.links.length > 0}
         busiest={view === "physical" && machinesOf(state).length > MACHINES_IN_DETAIL}
       />
     </div>
