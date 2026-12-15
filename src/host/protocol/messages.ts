@@ -45,6 +45,7 @@ import {
   parseRestartAnswer,
   parseUpdatingAnswer,
 } from "./cloudnet";
+import { parseCloudnetUpdateState } from "./cloudnet-releases";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 
 export { ProtocolError };
@@ -216,6 +217,10 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  *   cloudnet.closePort    a PortSpec → PortList
  *   cloudnet.update       a release's version and SHA-256s (release.ts,
  *                         parseReleasePin) → { state: "updating" }
+ *   cloudnet.updateCloudnet  a CloudnetUpdateOrder (cloudnet-releases.ts) →
+ *                         { state: "updating" }: CloudNet itself, in the
+ *                         background
+ *   cloudnet.updateState  {} → CloudnetUpdateState
  */
 export const CLOUDNET_ORDERS = [
   "cloudnet.rest",
@@ -225,6 +230,8 @@ export const CLOUDNET_ORDERS = [
   "cloudnet.openPort",
   "cloudnet.closePort",
   "cloudnet.update",
+  "cloudnet.updateCloudnet",
+  "cloudnet.updateState",
 ] as const;
 export type CloudnetOrderType = (typeof CLOUDNET_ORDERS)[number];
 
@@ -985,6 +992,8 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "cloudnet.openPort": parsePortList,
   "cloudnet.closePort": parsePortList,
   "cloudnet.update": parseUpdatingAnswer,
+  "cloudnet.updateCloudnet": parseUpdatingAnswer,
+  "cloudnet.updateState": parseCloudnetUpdateState,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,

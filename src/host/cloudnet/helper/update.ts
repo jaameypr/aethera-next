@@ -132,7 +132,7 @@ async function readAll(handle: FileHandle, max: number, what: string): Promise<B
  * folder itself. What is above the runner's state folder is root's, and is
  * taken as it is.
  */
-async function updateFolder(dir: string): Promise<(name: string) => Promise<FileHandle>> {
+export async function updateFolder(dir: string): Promise<(name: string) => Promise<FileHandle>> {
   let info;
   try {
     info = await lstat(dir);

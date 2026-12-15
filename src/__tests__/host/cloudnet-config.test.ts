@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import {
   CLOUDNET_CONFIG_PATH,
   REST_CREDENTIALS_FILE,
   loadCloudnetConfig,
   loadRestCredentials,
   parseCloudnetConfig,
+  saveCloudnetVersion,
 } from "@/host/cloudnet/config";
 
 // What a CloudNet runner is told by its install: /etc/aethera-runner/
@@ -182,6 +183,12 @@ describe("the REST credentials", () => {
     }
   });
 
+  it.skipIf(!linux)("are read only as the user's they are said to be of", async () => {
+    await credentials(CREDENTIALS);
+    expect(await loadRestCredentials(dir, process.getuid!())).toEqual(CREDENTIALS);
+    await expect(loadRestCredentials(dir, process.getuid!() + 1)).rejects.toThrow(/does not belong/);
+  });
+
   it("refuse a folder without them", async () => {
     await expect(loadRestCredentials(dir)).rejects.toThrow(/cloudnet-rest\.json/);
   });
@@ -198,5 +205,17 @@ describe("the REST credentials", () => {
     await writeFile(real, JSON.stringify(CREDENTIALS), { mode: 0o600 });
     await symlink(real, path.join(dir, REST_CREDENTIALS_FILE));
     await expect(loadRestCredentials(dir)).rejects.toThrow();
+  });
+});
+
+describe("CloudNet's version after an update", () => {
+  it.skipIf(!linux)("is written into the config, and nothing else of it changes", async () => {
+    const file = path.join(dir, "cloudnet.json");
+    await writeFile(file, JSON.stringify(CONFIG));
+    await chmod(file, 0o644);
+    await saveCloudnetVersion(file, "4.0.0-RC18");
+    expect(JSON.parse(await readFile(file, "utf-8"))).toEqual({ ...CONFIG, cloudnetVersion: "4.0.0-RC18" });
+    await expect(saveCloudnetVersion(file, "")).rejects.toThrow();
+    expect(await loadCloudnetConfig(file)).toEqual({ ...CONFIG, cloudnetVersion: "4.0.0-RC18" });
   });
 });

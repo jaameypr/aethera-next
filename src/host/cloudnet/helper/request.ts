@@ -1,23 +1,29 @@
 import { fail, object, ProtocolError } from "../../protocol/check";
-import { parsePortList, parsePortSpec, type PortList } from "../../protocol/cloudnet";
+import { isCloudnetVersion, parsePortList, parsePortSpec, type PortList } from "../../protocol/cloudnet";
+import { isUpdateId } from "../../protocol/cloudnet-releases";
 import { isVersion } from "../../protocol/messages";
 
 /**
  * What the CloudNet runner may ask of the root helper, one request per
  * connection, as one line of JSON, and what the helper answers, as one line
- * of JSON. The helper runs as root: it takes exactly these five verbs and
+ * of JSON. The helper runs as root: it takes exactly these six verbs and
  * their fields, and nothing it is sent ever names a path, a program or an
- * argument beyond a port number, tcp or udp, and a version.
+ * argument beyond a port number, tcp or udp, a version, and an update's id.
  *
  *   {"verb":"restart"}                              → {"ok":true,"state":"restarting"}
  *   {"verb":"ports"}                                → {"ok":true,"ports":<PortList>}
  *   {"verb":"openPort","port":<n>,"proto":"tcp"}    → {"ok":true,"ports":<PortList>}
  *   {"verb":"closePort","port":<n>,"proto":"udp"}   → {"ok":true,"ports":<PortList>}
  *   {"verb":"update","version":"1.5.0"}             → {"ok":true,"state":"updating"}
+ *   {"verb":"updateCloudnet","id":"…","version":"4.0.0-RC17"}
+ *                                                   → {"ok":true,"state":"updating"}
  *   anything refused or failed                      → {"ok":false,"code":"…","message":"…"}
  *
  * `update` replaces the runner with the build the runner put into its
  * folder `update` (UPDATE_FILES); the helper checks it itself (update.ts).
+ * `updateCloudnet` takes CloudNet's files from the runner's folder
+ * `cloudnet`, checked the same way, and starts the unit that puts them in
+ * place (cloudnet-work.ts); its end is in a file, not in an answer.
  *
  * Pure: the helper and the runner both read it.
  */
@@ -27,7 +33,8 @@ export type HelperRequest =
   | { verb: "ports" }
   | { verb: "openPort"; port: number; proto: "tcp" | "udp" }
   | { verb: "closePort"; port: number; proto: "tcp" | "udp" }
-  | { verb: "update"; version: string };
+  | { verb: "update"; version: string }
+  | { verb: "updateCloudnet"; id: string; version: string };
 
 export type HelperAnswer =
   | { ok: true; ports?: PortList; state?: "restarting" | "updating" }
@@ -78,10 +85,10 @@ function json(line: string, max: number): unknown {
   }
 }
 
-/** The request in `line`: exactly one of the five verbs, with exactly its fields. Throws a ProtocolError otherwise. */
+/** The request in `line`: exactly one of the six verbs, with exactly its fields. Throws a ProtocolError otherwise. */
 export function parseHelperRequest(line: string): HelperRequest {
   const value = json(line, HELPER_LINE_MAX);
-  const verb = object(value, ["verb"], ["port", "proto", "version"]).verb;
+  const verb = object(value, ["verb"], ["port", "proto", "version", "id"]).verb;
   switch (verb) {
     case "restart":
     case "ports":
@@ -96,6 +103,12 @@ export function parseHelperRequest(line: string): HelperRequest {
       const o = object(value, ["verb", "version"]);
       if (!isVersion(o.version)) fail("Not a version");
       return { verb, version: o.version };
+    }
+    case "updateCloudnet": {
+      const o = object(value, ["verb", "id", "version"]);
+      if (!isUpdateId(o.id)) fail("Not an update's id");
+      if (!isCloudnetVersion(o.version)) fail("Not a CloudNet version");
+      return { verb, id: o.id, version: o.version };
     }
     default:
       fail("Not a verb the helper takes");

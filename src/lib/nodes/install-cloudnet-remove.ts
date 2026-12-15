@@ -36,7 +36,7 @@ CN_KEPT_NOTE=AETHERA-KEPT.txt
 CN_SCRIPT=$LIB_DIR/cloudnet-node.sh
 # Every unit of a CloudNet node, in the order they stop: the runner first, so
 # that the panel orders nothing more; CloudNet last, which takes longest.
-CN_UNITS="aethera-runner.service aethera-cloudnet-helper.socket aethera-cloudnet-helper@.service aethera-cloudnet-files.socket aethera-cloudnet-files@.service cloudnet.service"
+CN_UNITS="aethera-runner.service aethera-cloudnet-helper.socket aethera-cloudnet-helper@.service aethera-cloudnet-files.socket aethera-cloudnet-files@.service aethera-cloudnet-update.service cloudnet.service"
 
 # Keeps this panel's install script on the node. Without it the node is
 # complete all the same.
@@ -261,8 +261,10 @@ cn_remove() {
   # A dropped SSH session must not cut it short.
   trap '' HUP PIPE
   say "Stopping the runner..."
+  # An update of CloudNet at work is not waited for: its stop would take CloudNet back first.
+  systemctl kill -s KILL aethera-cloudnet-update.service >/dev/null 2>&1
   for cn_unit_name in $CN_UNITS; do
-    [ "$cn_unit_name" != cloudnet.service ] || say "Stopping CloudNet and its services (up to 90 seconds)..."
+    [ "$cn_unit_name" != cloudnet.service ] || say "Stopping CloudNet and its services (they save their worlds first, which can take minutes)..."
     case "$cn_unit_name" in
       *@.service) systemctl stop "\${cn_unit_name%.service}*.service" >/dev/null 2>&1 ;;
       *)

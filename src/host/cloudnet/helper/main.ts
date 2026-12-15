@@ -1,5 +1,5 @@
 import type { Readable, Writable } from "node:stream";
-import { isHostError } from "../../errors";
+import { HostError, isHostError } from "../../errors";
 import { ProtocolError } from "../../protocol/check";
 import type { CloudnetConfig } from "../config";
 import { portList } from "../port-rules";
@@ -25,7 +25,8 @@ import type { HelperSystem } from "./system";
  * alone; its log goes to stderr (the journal).
  *
  * An `update` restarts the runner that asked for it, so its answer goes out
- * first and the rest of the work after (update.ts).
+ * first and the rest of the work after (update.ts). An `updateCloudnet` is
+ * carried out by a unit of its own, which this only starts.
  */
 
 /** How long the helper waits for the request line. */
@@ -92,7 +93,7 @@ function failure(err: unknown): HelperAnswer {
 
 function describe(r: HelperRequest | null): string {
   if (!r) return "A request";
-  if (r.verb === "update") return `${r.verb} ${r.version}`;
+  if (r.verb === "update" || r.verb === "updateCloudnet") return `${r.verb} ${r.version}`;
   return r.verb === "openPort" || r.verb === "closePort" ? `${r.verb} ${r.port}/${r.proto}` : r.verb;
 }
 
@@ -116,6 +117,10 @@ export async function runHelper(o: {
   system: HelperSystem;
   /** Replaces the runner with the build in its update folder (update.ts, runUpdate); without it, `update` is refused. */
   update?: (version: string) => Promise<{ answer: HelperAnswer & { ok: true }; finish: () => Promise<void> }>;
+  /** Takes an update of CloudNet in and starts its unit (cloudnet-work.ts); without it, `updateCloudnet` is refused. */
+  updateCloudnet?: (r: { id: string; version: string }) => Promise<void>;
+  /** Whether an update of CloudNet is at work: neither CloudNet nor the runner is touched meanwhile. */
+  cloudnetUpdating?: () => Promise<boolean>;
   /** Told the request once it is read: how long the helper may run depends on it. */
   onRequest?: (r: HelperRequest) => void;
   log: (line: string) => void;
@@ -154,12 +159,19 @@ export async function runHelper(o: {
   await finish?.();
 }
 
+async function notWhileCloudnetUpdates(o: Pick<Parameters<typeof runHelper>[0], "cloudnetUpdating">): Promise<void> {
+  if (await o.cloudnetUpdating?.()) {
+    throw new HostError("UPDATE_REFUSED", "CloudNet is being updated on this node: wait until that is done");
+  }
+}
+
 async function carryOut(
   r: HelperRequest,
-  o: Pick<Parameters<typeof runHelper>[0], "config" | "book" | "lockWaitMs" | "system" | "update">,
+  o: Pick<Parameters<typeof runHelper>[0], "config" | "book" | "lockWaitMs" | "system" | "update" | "updateCloudnet" | "cloudnetUpdating">,
 ): Promise<Done> {
   switch (r.verb) {
     case "restart":
+      await notWhileCloudnetUpdates(o);
       await o.system.restartCloudnet();
       return { answer: { ok: true, state: "restarting" } };
     case "ports": {
@@ -179,6 +191,12 @@ async function carryOut(
     }
     case "update":
       if (!o.update) throw new Error("This helper updates no runner");
+      // That update is carried out by the program this one would replace.
+      await notWhileCloudnetUpdates(o);
       return o.update(r.version);
+    case "updateCloudnet":
+      if (!o.updateCloudnet) throw new Error("This helper updates no CloudNet");
+      await o.updateCloudnet({ id: r.id, version: r.version });
+      return { answer: { ok: true, state: "updating" } };
   }
 }

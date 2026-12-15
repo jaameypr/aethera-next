@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { writeWhole } from "../local/write-whole";
 import { fail, list, object, whole } from "../protocol/check";
 import { isCloudnetVersion } from "../protocol/cloudnet";
 
@@ -165,17 +166,30 @@ export async function loadCloudnetConfig(file?: string): Promise<CloudnetConfig>
 }
 
 /**
+ * Writes `version` as CloudNet's into the config at `file`, root's own record
+ * of what is installed (an update, helper/cloudnet-update.ts). The rest stays.
+ */
+export async function saveCloudnetVersion(file: string, version: string): Promise<void> {
+  const config = await loadCloudnetConfig(file);
+  const next = parseCloudnetConfig({ ...config, cloudnetVersion: version });
+  await writeWhole(path.dirname(file), path.basename(file), `${JSON.stringify(next)}\n`, { dir: 0o755, file: 0o644 });
+}
+
+/**
  * The REST user and password the install created, from the runner's state
  * folder: a plain file of this user's at mode 0600, exactly `user` (4 to 16
  * letters and digits) and `password` (6 to 128 printable characters, no
- * space).
+ * space). Root, updating CloudNet, reads it as the runner's (`owner`).
  */
-export async function loadRestCredentials(stateDir: string): Promise<{ user: string; password: string }> {
+export async function loadRestCredentials(
+  stateDir: string,
+  owner: number | undefined = process.getuid?.(),
+): Promise<{ user: string; password: string }> {
   const file = path.join(stateDir, REST_CREDENTIALS_FILE);
   const { text, uid, mode } = await readSmall(file, CREDENTIALS_MAX_BYTES);
   if (CHECKS_OWNERS) {
     if (mode !== 0o600) throw new Error(`${file} must be mode 0600, not ${mode.toString(8).padStart(4, "0")}`);
-    if (uid !== process.getuid?.()) throw new Error(`${file} does not belong to this user`);
+    if (uid !== owner) throw new Error(`${file} does not belong to this user`);
   }
   let o: Record<string, unknown>;
   try {

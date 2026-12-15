@@ -229,6 +229,7 @@ function handlers(
     answer?: HelperAnswer;
     fetchUpdate?: (pin: typeof PIN, install: () => Promise<void>) => Promise<void>;
     lastUpdate?: () => Promise<LastUpdate | null>;
+    cloudnet?: Pick<Parameters<typeof createCloudnetHandlers>[0], "cloudnetUpdates" | "cloudnetVersion">;
   } = {},
 ) {
   const asked: { r: HelperRequest; totalMs: number }[] = [];
@@ -246,6 +247,7 @@ function handlers(
     store: new StateStore(dir, {} as RunnerState),
     update: o.fetchUpdate ?? ((_pin, install) => install()),
     lastUpdate: o.lastUpdate ?? (async () => null),
+    ...o.cloudnet,
   });
   return { h, asked };
 }
@@ -421,5 +423,52 @@ describe("what a CloudNet runner says of its last update", () => {
     for (const bad of [{ error: "x" }, { image, version: "1.5.0", error: "x" }, { version: "latest", error: "x" }, { version: "1.5.0" }, { version: "1.5.0", error: "x".repeat(301) }]) {
       expect(() => parseVersion({ version: "1.4.0", updateFailed: bad }), JSON.stringify(bad)).toThrow();
     }
+  });
+});
+
+describe("the orders of an update of CloudNet itself", () => {
+  const ORDER = { id: "abcdef0123456789", version: "4.0.0-RC17", digest: "a".repeat(64) };
+  const STATE = { installed: "4.0.0-RC16", running: null, last: null };
+
+  it("ask the helper by id and version, never by file or address, and hand on the state", async () => {
+    let install: ((order: { id: string; version: string }) => Promise<void>) | undefined;
+    const start = vi.fn(async (order: typeof ORDER) => {
+      await install!(order);
+      return { state: "updating" as const };
+    });
+    const { h, asked } = handlers({
+      helper: async (r) => {
+        asked.push({ r, totalMs: 0 });
+        return { answer: { ok: true, state: "updating" }, closed: Promise.resolve() };
+      },
+      cloudnet: {
+        cloudnetUpdates: (i) => {
+          install = i;
+          return { start, state: async () => STATE };
+        },
+      },
+    });
+    expect(await h["cloudnet.updateCloudnet"](ORDER)).toEqual({ state: "updating" });
+    expect(asked.map((a) => a.r)).toEqual([{ verb: "updateCloudnet", id: ORDER.id, version: ORDER.version }]);
+    expect(await h["cloudnet.updateState"]({})).toEqual(STATE);
+    // The helper is free again at once, unlike after an update of the runner.
+    await h["cloudnet.restart"]({}).catch(() => {});
+    expect(asked).toHaveLength(2);
+    for (const bad of [{}, { ...ORDER, url: "https://example.com" }, { ...ORDER, version: "" }]) {
+      await expect(h["cloudnet.updateCloudnet"](bad)).rejects.toMatchObject({ code: "REFUSED" });
+    }
+    await expect(h["cloudnet.updateState"]({ x: 1 })).rejects.toMatchObject({ code: "REFUSED" });
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("are refused by a runner without them", async () => {
+    const { h } = handlers();
+    await expect(h["cloudnet.updateCloudnet"](ORDER)).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(h["cloudnet.updateState"]({})).rejects.toMatchObject({ code: "REFUSED" });
+  });
+
+  it("the node's version is the one of root's record now, not of when the runner started", async () => {
+    const { h } = handlers({ cloudnet: { cloudnetVersion: async () => "4.0.0-RC18" } });
+    expect(await h["node.version"]({})).toMatchObject({ cloudnetVersion: "4.0.0-RC18" });
   });
 });

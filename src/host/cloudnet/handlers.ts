@@ -9,6 +9,7 @@ import {
   type RestAnswer,
   type RestCall,
 } from "../protocol/cloudnet";
+import { parseCloudnetUpdateOrder } from "../protocol/cloudnet-releases";
 import { PROTOCOL, type CloudnetOrderType, type SHARED_ORDERS, type UpdateFailed } from "../protocol/messages";
 import { parseReleasePin, type ReleaseManifest } from "../protocol/release";
 import { compareVersions } from "../protocol/semver";
@@ -16,6 +17,7 @@ import { takeAnnouncement } from "../runner/announce";
 import type { OrderFn } from "../runner/order-handler";
 import type { StateStore } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
+import type { CloudnetUpdates } from "./cloudnet-update";
 import type { CloudnetConfig } from "./config";
 import { askLimits, type HelperCall } from "./helper-client";
 import { HELPER_UPDATE_RUNTIME_MAX_MS, helperRuntimeMaxMs, type HelperAnswer, type HelperRequest } from "./helper/request";
@@ -105,6 +107,10 @@ export function createCloudnetHandlers(d: {
   update: (pin: ReleaseManifest, install: () => Promise<void>) => Promise<void>;
   /** How the helper says the last update ended (helper/update.ts, readLastUpdate). */
   lastUpdate: () => Promise<LastUpdate | null>;
+  /** Updates of CloudNet itself (cloudnet-update.ts); `install` asks the helper. Refused without it. */
+  cloudnetUpdates?: (install: (order: { id: string; version: string }) => Promise<void>) => Pick<CloudnetUpdates, "start" | "state">;
+  /** CloudNet's version by root's record, which an update changes while this runs; the config's when not given. */
+  cloudnetVersion?: () => Promise<string>;
   log?: (line: string) => void;
 }): Record<CloudnetRunnerOrder, OrderFn> {
   const { config } = d;
@@ -144,7 +150,7 @@ export function createCloudnetHandlers(d: {
       throw err;
     }
     // An update goes on after its answer: the helper restarts this runner.
-    const ended = call.answer.ok && call.answer.state === "updating" ? new Promise<void>(() => {}) : call.closed;
+    const ended = r.verb === "update" && call.answer.ok ? new Promise<void>(() => {}) : call.closed;
     void within(ended, helperRuntimeMaxMs(r)).then(done);
     if (!call.answer.ok) throw fromHelper(call.answer);
     return call.answer;
@@ -205,6 +211,11 @@ export function createCloudnetHandlers(d: {
     }
   }
 
+  const cloudnetUpdates = d.cloudnetUpdates?.(async ({ id, version }) => {
+    const answer = await ask({ verb: "updateCloudnet", id, version });
+    if (answer.state !== "updating") throw new Error("The CloudNet helper did not say it updates CloudNet");
+  });
+
   return {
     "node.version": async (a) => {
       args(a);
@@ -212,7 +223,7 @@ export function createCloudnetHandlers(d: {
       return {
         version: RUNNER_VERSION,
         protocol: PROTOCOL,
-        cloudnetVersion: config.cloudnetVersion,
+        cloudnetVersion: (await d.cloudnetVersion?.()) ?? config.cloudnetVersion,
         ...(failed ? { updateFailed: failed } : {}),
       };
     },
@@ -260,5 +271,15 @@ export function createCloudnetHandlers(d: {
       return list;
     },
     "cloudnet.update": async (a) => update(checked(() => parseReleasePin(a))),
+    "cloudnet.updateCloudnet": async (a) => {
+      const order = checked(() => parseCloudnetUpdateOrder(a));
+      if (!cloudnetUpdates) refuse("This runner does not update CloudNet");
+      return cloudnetUpdates.start(order);
+    },
+    "cloudnet.updateState": async (a) => {
+      args(a);
+      if (!cloudnetUpdates) refuse("This runner does not update CloudNet");
+      return cloudnetUpdates.state();
+    },
   };
 }

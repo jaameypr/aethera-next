@@ -225,6 +225,46 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 SystemCallArchitectures=native
 `;
 
+/** The update of CloudNet: root's, without the rights to write where it likes (CloudNet's folder is its user's). */
+const UPDATE_SERVICE = `[Unit]
+Description=Aethera update of CloudNet
+After=network-online.target cloudnet.service
+Wants=network-online.target
+ConditionPathExists=/var/lib/aethera/cloudnet-helper/cloudnet-update/work.json
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/aethera-runner cloudnet-update
+RuntimeMaxSec=5400
+TimeoutStopSec=1200
+KillMode=mixed
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aethera/cloudnet-helper /etc/aethera-runner /opt/cloudnet
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_KILL
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+SystemCallArchitectures=native
+InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock
+
+[Install]
+WantedBy=multi-user.target
+`;
+
 const CLOUDNET: CloudnetInstall = {
   version: RUNNER_VERSION,
   sha256: { amd64: RUNNER_SHA, arm64: RUNNER_SHA_ARM64 },
@@ -387,6 +427,8 @@ const STUBS: Record<string, string[]> = {
     '    mkdir -p "$STUB_DIR/root/run/cloudnet"',
     '    [ -n "${STUB_CLOUDNET_DEAD:-}" ] || : > "$STUB_DIR/cloudnet-up" ;;',
     // The runner has its session with the panel, unless STUB_NO_SESSION: session-ok holds its version.
+    '  "enable aethera-cloudnet-update.service") ;;',
+    '  "kill -s KILL aethera-cloudnet-update.service") ;;',
     '  "enable --now aethera-runner.service")',
     `    [ -n "\${STUB_NO_SESSION:-}" ] || printf "%s" "\${STUB_SESSION_VERSION:-${RUNNER_VERSION}}" > "$STUB_DIR/root/var/lib/aethera-runner/session-ok" ;;`,
     '  "disable --now cloudnet.service") rm -f "$STUB_DIR/cloudnet-up" ;;',
@@ -985,6 +1027,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       ["etc/systemd/system/aethera-runner.service", "file"],
       ["etc/systemd/system/aethera-cloudnet-helper.socket", "file"],
       ["etc/systemd/system/aethera-cloudnet-helper@.service", "file"],
+      ["etc/systemd/system/aethera-cloudnet-update.service", "file"],
       ["var/lib/aethera/cloudnet-backups", "dir"],
       ["usr/local/lib/aethera/cloudnet-node.sh", "file"],
       ["etc/aethera-runner", "link"],
@@ -1379,7 +1422,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
   });
   describe("the install", () => {
     const JAVA = "/usr/lib/jvm/temurin-25-jre-amd64/bin/java";
-    const UNITS = ["cloudnet.service", "aethera-runner.service", "aethera-cloudnet-helper.socket", "aethera-cloudnet-helper@.service"];
+    const UNITS = ["cloudnet.service", "aethera-runner.service", "aethera-cloudnet-helper.socket", "aethera-cloudnet-helper@.service", "aethera-cloudnet-update.service"];
     /** A file of the install, with the temp root taken out of it. */
     const read = (at: string) => readFileSync(sys(at), "utf-8").replaceAll(root, "");
     const users = () => (existsSync(path.join(dir, "users")) ? readFileSync(path.join(dir, "users"), "utf-8").split("\n").filter(Boolean) : []);
@@ -1459,6 +1502,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         ...CLOUDNET_FILES.map((f) => f.url),
         `chown -R cloudnet:cloudnet ${sys("opt/cloudnet")}`,
         "systemctl daemon-reload",
+        "systemctl enable aethera-cloudnet-update.service",
         "systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket",
         "ss -Hltn",
         // CloudNet's start done, as its journal of this run of its unit says.
@@ -1524,6 +1568,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(read("etc/systemd/system/aethera-runner.service")).toBe(runnerUnit(""));
       expect(read("etc/systemd/system/aethera-cloudnet-helper.socket")).toBe(HELPER_SOCKET);
       expect(read("etc/systemd/system/aethera-cloudnet-helper@.service")).toBe(HELPER_SERVICE);
+      expect(read("etc/systemd/system/aethera-cloudnet-update.service")).toBe(UPDATE_SERVICE);
       for (const unit of UNITS) expect(mode(sys(`etc/systemd/system/${unit}`)), unit).toBe(0o644);
 
       // The REST user: created, then given its scope, each its own command,
@@ -2006,6 +2051,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       "aethera-cloudnet-helper@.service",
       "aethera-cloudnet-files.socket",
       "aethera-cloudnet-files@.service",
+      "aethera-cloudnet-update.service",
       "cloudnet.service",
     ];
     /** Nothing of the node is left but, maybe, its data. */

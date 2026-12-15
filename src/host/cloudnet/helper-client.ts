@@ -78,7 +78,9 @@ function lineOf(r: HelperRequest): string {
       ? { verb: r.verb, port: r.port, proto: r.proto }
       : r.verb === "update"
         ? { verb: r.verb, version: r.version }
-        : { verb: r.verb };
+        : r.verb === "updateCloudnet"
+          ? { verb: r.verb, id: r.id, version: r.version }
+          : { verb: r.verb };
   return `${JSON.stringify(sent)}\n`;
 }
 
