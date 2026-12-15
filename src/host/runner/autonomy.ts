@@ -5,6 +5,7 @@ import { b64url } from "../protocol/codec";
 import { ProtocolError, list, object, whole } from "../protocol/check";
 import { parseAloneItem, type AloneItem, type AloneServer } from "../protocol/reports";
 import { nextCrash, type CrashStreak } from "../rules/crash";
+import { nothingToStop } from "../errors";
 import { isPlainName } from "../paths";
 import type { Host, HostContainerEvent } from "../types";
 import { writeWhole } from "./state";
@@ -289,8 +290,10 @@ export class Autonomy {
   /**
    * A server stopped from inside it while the panel could not be reached:
    * stopped again as the panel would (Docker has started it again, or is
-   * about to; the host's stop waits for that), and kept for the panel. Only
-   * by a runner that has the panel's list: it acts on the panel's rules.
+   * about to; the host's stop waits for that), and kept for the panel. One
+   * Docker did not start again (or that is gone) is stopped already, and
+   * kept for the panel as well. Only by a runner that has the panel's list:
+   * it acts on the panel's rules.
    */
   private async keepStopped(containerId: string, exit: { server: AloneServer }): Promise<void> {
     if (!this.kept.list) return;
@@ -298,9 +301,11 @@ export class Autonomy {
     try {
       await this.options.host.containers.stop(containerId, STOP_SECONDS);
     } catch (err) {
-      // The panel's compare finds the server as it is once it is back.
-      this.log(`Could not keep ${name} stopped after a stop from inside it: ${err instanceof Error ? err.message : String(err)}`);
-      return;
+      if (!nothingToStop(err)) {
+        // The panel's compare finds the server as it is once it is back.
+        this.log(`Could not keep ${name} stopped after a stop from inside it: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
     }
     this.log(`Server ${name} was stopped from inside it while the panel could not be reached: kept stopped.`);
     this.record({ id: itemId(), type: "clean-stopped", at: this.now(), server: exit.server, containerId });

@@ -319,6 +319,28 @@ describe("a server stopped from inside it (a /stop typed in the game) while the 
     expect(lines.join("\n")).toMatch(/Could not keep proj\/one stopped.*Docker is busy/);
   });
 
+  it.each([
+    ["not running (Docker did not start it again)", { code: "CONTAINER_ALREADY_STOPPED" }],
+    ["gone", { code: "CONTAINER_NOT_FOUND" }],
+  ])("is kept for the panel when the stop finds it %s: it is stopped already", async (_, refusal) => {
+    // Unreported, the panel's compare would take the exit its own stop never
+    // asked for as a crash, and leave the server in error.
+    const host = fakeHost();
+    vi.mocked(host.containers.stop).mockRejectedValueOnce(Object.assign(new Error("nothing to stop"), refusal));
+    const lines: string[] = [];
+    const a = new Autonomy({ dir, host, now: () => now, log: (line) => lines.push(line) });
+    await a.setList(LIST);
+
+    const event = clean(now);
+    a.observe(event);
+    await a.alone(event);
+
+    expect(a.pending()).toEqual([
+      { id: expect.any(String), type: "clean-stopped", at: now, server: { projectKey: "proj", identifier: "one" }, containerId: A },
+    ]);
+    expect(lines.join("\n")).not.toMatch(/Could not keep/);
+  });
+
   it("is told apart from its own stop's exit, which comes after a kill", async () => {
     const host = fakeHost();
     const a = new Autonomy({ dir, host, now: () => now });

@@ -729,6 +729,23 @@ describe("a report of what a node did alone, as the panel takes it", () => {
       expect(await ProjectLogModel.countDocuments({ action: "SERVER_STOPPED_BY_NODE" })).toBe(1);
     });
 
+    it("does not take it while a start or stop of the server runs: the runner sends it again, and it is taken then", async () => {
+      // Taken and dropped, a node's stop the panel was busy for would leave
+      // the server in error until someone looked.
+      const server = await addServer({ host: nodeId, status: "running", containerId });
+      const item = cleanStop(server.identifier, 1, Date.now());
+      const { holdLifecycleOp } = await import("@/lib/docker/lifecycle-ops");
+      const release = holdLifecycleOp(server._id.toString());
+
+      expect(await alone.takeReport(nodeId, [item], killedByTheStop(server._id), "session-1")).toEqual([]);
+      expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "error" });
+      release();
+
+      expect(await alone.takeReport(nodeId, [item], killedByTheStop(server._id), "session-1")).toEqual([ITEM(1)]);
+      expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "stopped", containerStatus: "exited" });
+      expect(await ProjectLogModel.countDocuments({ action: "SERVER_STOPPED_BY_NODE" })).toBe(1);
+    });
+
     it("leaves a server alone that runs again, that has another container, or that crashed after it", async () => {
       const now = Date.now();
       const runs = await addServer({ host: nodeId, status: "running", containerId });

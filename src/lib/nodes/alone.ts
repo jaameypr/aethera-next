@@ -231,14 +231,17 @@ async function crashStopped(
  * a server: stopped, not in error (the node's own stop may have ended with a
  * kill, which the compare took for a crash). Only after the compare, for the
  * container the node stopped, and never over a crash recorded after it.
+ * "later" while a start, stop or the like of the server runs: the report is
+ * not taken then, and the runner sends it again.
  */
 async function cleanStopped(
   nodeId: string,
   nodeName: string,
   item: Extract<AloneItem, { type: "clean-stopped" }>,
-): Promise<void> {
+): Promise<"later" | void> {
   const server = await serverOf(nodeId, item);
-  if (!server || isLifecycleOpActive(server._id.toString())) return;
+  if (!server) return;
+  if (isLifecycleOpActive(server._id.toString())) return "later";
 
   const at = nodeTime(item.at);
   // Once per report id, as a crash report is.
@@ -293,7 +296,8 @@ async function bootStarted(
 /**
  * Takes what a node reports it did alone. Returns the ids it took: all of
  * them, also those about a server the panel does not have (any more) on that
- * node, which are let go. Only servers of that node are touched. First every
+ * node, which are let go; but for a server kept stopped while a start or stop
+ * of it runs, which the runner sends again. Only servers of that node are touched. First every
  * server of the node is compared, so a crash report is applied to what the
  * node has now; after a boot (one per session of the runner) the servers
  * that start with the host and are still stopped are started. A report
@@ -314,6 +318,8 @@ export async function takeReport(
   const node = await NodeModel.findById(nodeId).select("name").lean();
   const nodeName = node?.name ?? nodeId;
   let booted = false;
+  // Not taken now: answered as not taken, so the runner sends them again.
+  const later = new Set<string>();
 
   await after.compare(nodeId);
 
@@ -324,8 +330,12 @@ export async function takeReport(
     try {
       if (item.type === "booted") booted = true;
       else if (item.type === "crash-stopped") await crashStopped(nodeId, nodeName, item);
-      else if (item.type === "clean-stopped") await cleanStopped(nodeId, nodeName, item);
-      else if (item.type === "boot-started") await bootStarted(nodeId, nodeName, item);
+      else if (item.type === "clean-stopped") {
+        if ((await cleanStopped(nodeId, nodeName, item)) === "later") {
+          s.taken.delete(item.id);
+          later.add(item.id);
+        }
+      } else if (item.type === "boot-started") await bootStarted(nodeId, nodeName, item);
       // boot-missing and boot-failed: the boot start below takes those servers.
     } catch (err) {
       console.warn(`[nodes] Taking what node ${nodeName} did alone failed:`, err);
@@ -337,7 +347,7 @@ export async function takeReport(
     s.bootedIn.set(nodeId, sessionId);
     await after.bootStart(nodeId);
   }
-  return items.map((item) => item.id);
+  return items.filter((item) => !later.has(item.id)).map((item) => item.id);
 }
 
 export function forgetTaken(): void {
