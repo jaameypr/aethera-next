@@ -30,7 +30,8 @@ const { NetworkBackupModel } = await import("@/lib/db/models/network-backup");
 const { NetworkModel } = await import("@/lib/db/models/network");
 const { NodeModel } = await import("@/lib/db/models/node");
 const { ProjectLogModel } = await import("@/lib/db/models/project-log");
-const { forgetNetworkBackups, setBackupRule } = await import("@/lib/networks/network-backups.service");
+const { ADOPTED_PER_NODE_MAX, forgetNetworkBackups, setBackupRule } = await import("@/lib/networks/network-backups.service");
+const { settleBackupsOfNode, countBackupsOfNode } = await import("@/lib/networks/backups-of-node");
 const { resolveNetworkAccess } = await import("@/lib/networks/network-access");
 
 const S = "Survival-1";
@@ -264,11 +265,48 @@ describe("the node's own list", () => {
     const theirs = await activeCloudnetNode(other.id, "cn-2");
     const foreign = await kept({ network: other.id, node: theirs });
     const stray = nextId();
-    fake.now.keep(stray, "Old-1", { createdAt: Date.now() + 999 * DAY });
+    fake.now.keep(stray, S, { createdAt: Date.now() + 999 * DAY });
     const { backups } = await list();
-    expect(backups.map((b) => [b.id, b.service, b.createdBy])).toEqual([[stray, "Old-1", null]]);
+    expect(backups.map((b) => [b.id, b.service, b.createdBy])).toEqual([[stray, S, null]]);
     expect(Date.parse(backups[0].createdAt)).toBeLessThanOrEqual(Date.now());
     expect((await NetworkBackupModel.findById(foreign).lean())!.network.toString()).toBe(other.id);
+  });
+
+  it("makes no record for a service the panel does not know on that node", async () => {
+    const second = await activeCloudnetNode(net.id, "cn-2");
+    await rememberStaticServices(net.id, [{ ...survival(second), name: "Other-1" }]);
+    // Only cn-1 is asked; cn-2 is away.
+    fake.away.add(second);
+    for (const service of ["Never-1", "Other-1"]) fake.now.keep(nextId(), service);
+    expect((await list()).backups).toEqual([]);
+    expect(await NetworkBackupModel.countDocuments({})).toBe(0);
+  });
+
+  it("makes so many records and no more, and those go again with what it says", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const mine = await kept();
+    const named = (from: number) => {
+      for (let i = 0; i < ADOPTED_PER_NODE_MAX + 5; i++) fake.now.keep(nextId(), S, { createdAt: from + i });
+    };
+    named(1000);
+    await list();
+    const first = await list();
+    expect(first.backups).toHaveLength(ADOPTED_PER_NODE_MAX + 1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain("names more backups");
+    // Other ids with every answer: the database does not grow with them.
+    const own = fake.now.backups.get(mine)!;
+    for (let round = 0; round < 3; round++) {
+      fake.now.backups.clear();
+      fake.now.backups.set(mine, own);
+      named(10_000);
+      await list();
+    }
+    expect(await NetworkBackupModel.countDocuments({})).toBeLessThanOrEqual(ADOPTED_PER_NODE_MAX + 1);
+    fake.now.backups.clear();
+    // One the panel had made is said to be missing, as ever.
+    expect((await list()).backups.map((b) => [b.id, b.state])).toEqual([[mine, "missing"]]);
+    warn.mockRestore();
   });
 
   it("is not waited for while it does not come: the records are shown, and which node did not say", async () => {
@@ -302,6 +340,14 @@ describe("restoring", () => {
     expect((await call("restore", "POST", { params: { backupId: id } })).status).toBe(202);
     await vi.waitFor(async () => expect((await rowOf(id))?.restore).toMatchObject({ state: "done", started: true, error: null }));
     expect(await log()).toEqual([["RESTORED", expect.objectContaining({ backup: id, service: S, madeAt: expect.any(Date) }), net.users.manager]]);
+  });
+
+  it("says what the node gave up on after it, until the node says that no more", async () => {
+    const id = await kept({ restore: { state: "done", at: new Date(), by: net.users.manager, started: false } });
+    fake.now.left = [{ backup: id, service: S, start: true, maintenance: "Survival" }];
+    expect((await rowOf(id))?.restore).toMatchObject({ state: "done", left: { start: true, maintenance: "Survival" } });
+    fake.now.left = [{ backup: id, service: "Other-1", start: true, maintenance: null }];
+    expect((await rowOf(id))?.restore?.left).toBeNull();
   });
 
   it("that fails says so, and that of a backup in the middle of one is refused", async () => {
@@ -365,6 +411,65 @@ describe("deleting", () => {
   });
 });
 
+describe("a node that leaves", () => {
+  const revoke = () => NodeModel.updateOne({ _id: node }, { $set: { state: "revoked" } });
+  const restore = () => ({ state: "running", at: new Date(), by: net.users.manager });
+
+  it("ends what it was at: its service can be backed up on another node, and every record of it deleted", async () => {
+    const making = await kept({ state: "creating", size: 0 }, false);
+    const restoring = await kept({ restore: restore(), service: "Other-1" });
+    expect(await countBackupsOfNode(node)).toBe(1);
+    await revoke();
+    await settleBackupsOfNode(node);
+    const second = await activeCloudnetNode(net.id, "cn-2");
+    const rows = Object.fromEntries((await list()).backups.map((b) => [b.id, [b.state, b.error, b.restore?.state ?? null]]));
+    expect(rows).toEqual({ [making]: ["failed", "INTERRUPTED", null], [restoring]: ["ready", null, "unknown"] });
+
+    await rememberStaticServices(net.id, [survival(second)]);
+    fake.now = new FakeDisk();
+    await ready(await make());
+    for (const id of [making, restoring]) expect((await call("one", "DELETE", { params: { backupId: id } })).status).toBe(204);
+  });
+
+  it("takes no record along that still says it is at something", async () => {
+    const making = await kept({ state: "creating", size: 0 }, false);
+    const restoring = await kept({ restore: restore(), service: "Other-1" });
+    await NodeModel.updateOne({ _id: node }, { $set: { state: "removed" } });
+    for (const id of [making, restoring]) expect((await call("one", "DELETE", { params: { backupId: id } })).status).toBe(204);
+    expect(await NetworkBackupModel.countDocuments({})).toBe(0);
+  });
+
+  it.each(["make", "restore"] as const)("in the middle of a job whose record was written after it left ends that too: %s", async (what) => {
+    const order = what === "make" ? "backups.create" : "backups.restore";
+    let free!: () => void;
+    fake.now.hold = { on: order, until: new Promise((resolve) => (free = resolve)) };
+    fake.now.fail = { on: order, error: new HostError("HOST_UNREACHABLE", "The node was revoked") };
+    const id = what === "make" ? await make() : await kept();
+    if (what === "restore") expect((await call("restore", "POST", { params: { backupId: id } })).status).toBe(202);
+    await revoke();
+    free();
+    await vi.waitFor(async () => {
+      const row = await rowOf(id);
+      expect(what === "make" ? row?.state : row?.restore?.state).toBe(what === "make" ? "failed" : "unknown");
+    });
+    expect((await log()).map(([, d]) => d.result)).toEqual([what === "make" ? "failed" : "unknown"]);
+  });
+});
+
+describe("a service with backups on another node than it is on", () => {
+  it("is named with both, as long as something can be done with them", async () => {
+    await kept();
+    expect((await list()).elsewhere).toEqual([]);
+    const second = await activeCloudnetNode(net.id, "cn-2");
+    await rememberStaticServices(net.id, [survival(second)]);
+    const there = [{ service: S, node: "cn-2", backupsOn: ["cn-1"] }];
+    expect((await list()).elsewhere).toEqual(there);
+    expect((await list({ service: S })).elsewhere).toEqual(there);
+    await NodeModel.updateOne({ _id: node }, { $set: { state: "removed" } });
+    expect((await list()).elsewhere).toEqual([]);
+  });
+});
+
 describe("what the network keeps", () => {
   const rule = (keep: number | null, days: number | null) => NetworkModel.updateOne({ _id: net.id }, { $set: { backupRule: { keep, days } } });
   const ids = async () => (await list()).backups.map((b) => b.id);
@@ -387,6 +492,51 @@ describe("what the network keeps", () => {
     const deleted = (await log()).filter(([action]) => action === "DELETED");
     expect(deleted).toHaveLength(2);
     expect(deleted.every(([, d, actor]) => d.byRule === true && actor === net.users.manager)).toBe(true);
+  });
+
+  it("is so many on each node: what is made on one deletes nothing on another", async () => {
+    await rule(1, 5);
+    const good = [await kept({ createdAt: ago(9) }), await kept({ createdAt: ago(2) })];
+    const second = await activeCloudnetNode(net.id, "cn-2");
+    // CloudNet started it there, with an empty folder.
+    await rememberStaticServices(net.id, [survival(second)]);
+    const there = await kept({ node: second, createdAt: ago(1) });
+    const id = await make();
+    await vi.waitFor(async () => expect(await NetworkBackupModel.exists({ _id: there })).toBeNull());
+    expect((await NetworkBackupModel.find({}).lean()).map((b) => b._id.toString()).sort()).toEqual([...good, id].sort());
+  });
+
+  it("is not filled by backups the node alone speaks of: they push out none the panel made", async () => {
+    await rule(2, null);
+    const mine = await kept({ createdAt: ago(2) });
+    const strays = [nextId(), nextId(), nextId()];
+    for (const stray of strays) fake.now.keep(stray, S, { createdAt: Date.now() + DAY });
+    expect(await ids()).toHaveLength(4);
+    const id = await make();
+    await ready(id);
+    await vi.waitFor(async () => expect((await log()).length).toBeGreaterThan(0));
+    expect(await ids()).toEqual(expect.arrayContaining([id, mine]));
+    expect(fake.now.backups.has(mine)).toBe(true);
+    // Once enough that the panel made are newer, they go like any other.
+    await NetworkBackupModel.updateMany({ createdBy: null }, { $set: { saved: "saved" } });
+    await NetworkBackupModel.collection.updateMany({ createdBy: null }, { $set: { createdAt: ago(3) } });
+    const last = await make();
+    await vi.waitFor(async () => expect(await ids()).toEqual([last, id]));
+  });
+
+  it("is also the last one the server did confirm, while it does not confirm the new ones", async () => {
+    await rule(1, 5);
+    await kept({ createdAt: ago(9) });
+    const confirmed = await kept({ createdAt: ago(8) });
+    const doubtful = await kept({ createdAt: ago(1), saved: "unconfirmed" });
+    fake.now.made = { ...MADE, saved: "unconfirmed" };
+    const id = await make();
+    await vi.waitFor(async () => expect(await ids()).toEqual([id, confirmed]));
+    expect(fake.now.backups.has(doubtful)).toBe(false);
+    // And goes once there is another one.
+    fake.now.made = MADE;
+    const good = await make();
+    await vi.waitFor(async () => expect(await ids()).toEqual([good]));
   });
 
   it("is one at least: the one just made never goes", async () => {

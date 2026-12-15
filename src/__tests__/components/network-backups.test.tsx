@@ -43,6 +43,7 @@ const backup = (over: Partial<BackupRow> = {}): BackupRow => ({
   size: 3 * 1024 * 1024,
   bytes: 9 * 1024 * 1024,
   skipped: 0,
+  cut: 0,
   saved: "saved",
   createdAt: "2026-12-14T10:00:00.000Z",
   createdBy: "alice",
@@ -78,7 +79,7 @@ let calls: { key: string; body: unknown }[];
 
 beforeEach(() => {
   vi.clearAllMocks();
-  answer = { backups: [backup()], more: false, rule: { keep: null, days: null }, problems: [] };
+  answer = { backups: [backup()], more: false, rule: { keep: null, days: null }, problems: [], elsewhere: [] };
   services = [service(), service({ name: "Lobby-1", task: "Lobby", static: false })];
   calls = [];
   routes = {
@@ -125,6 +126,28 @@ describe("the list", () => {
     const [row] = await show();
     expect(row.textContent).toContain("did not confirm that it saved the world");
     expect(row.textContent).toContain("2 links or special files are not in it");
+    expect(row.textContent).not.toContain("changed while they were read");
+  });
+
+  it("tells files that were cut short from links that are not in it", async () => {
+    answer.backups = [backup({ cut: 3 })];
+    const [row] = await show();
+    expect(row.textContent).toContain("Files that changed while they were read: 3");
+    expect(row.textContent).not.toContain("links or special files");
+  });
+
+  it("says what the node gave up on after a restore, and what to do about it", async () => {
+    const at = "2026-12-15T10:00:00.000Z";
+    answer.backups = [backup({ restore: { state: "done", at, started: false, error: null, left: { start: true, maintenance: "Survival" } } })];
+    const [row] = await show();
+    expect(row.textContent).toContain("Start it yourself");
+    expect(row.textContent).toContain("tasks task Survival set maintenance false");
+  });
+
+  it("names a service that is on another node now than its backups", async () => {
+    answer.elsewhere = [{ service: "Survival-1", node: "cn2", backupsOn: ["cn0", "cn1"] }];
+    await show();
+    expect(screen.getByText(/Survival-1 is on cn2 now/).textContent).toContain("cn0, cn1");
   });
 
   it("offers nothing but the delete for one that failed or is gone, and says why", async () => {
@@ -139,8 +162,12 @@ describe("the list", () => {
     answer.backups = [
       backup({ node: { name: "cn1", reachable: false, removed: false } }),
       backup({ id: `${ID.slice(0, -1)}2`, node: { name: "cn0", reachable: false, removed: true } }),
+      // Whatever the record says it was at: that node is at nothing any more.
+      backup({ id: `${ID.slice(0, -1)}3`, state: "creating", node: { name: "cn0", reachable: false, removed: true } }),
     ];
-    const [away, removed] = await show();
+    const [away, removed, stuck] = await show();
+    expect(button(within(stuck), /^Delete/).disabled).toBe(false);
+    expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Create backup" })).disabled).toBe(false);
     expect(within(away).getAllByRole<HTMLButtonElement>("button").map((b) => b.disabled)).toEqual([true, true, true]);
     expect(within(removed).getAllByRole<HTMLButtonElement>("button").map((b) => b.disabled)).toEqual([true, true, false]);
     await click(button(within(removed), /^Delete/));
@@ -150,9 +177,9 @@ describe("the list", () => {
   it("says what became of a restore: a service that did not stop, and one nobody saw the end of", async () => {
     const at = "2026-12-15T10:00:00.000Z";
     answer.backups = [
-      backup({ restore: { state: "failed", at, started: null, error: "BACKUP_BUSY" } }),
-      backup({ id: `${ID.slice(0, -1)}2`, restore: { state: "unknown", at, started: null, error: null } }),
-      backup({ id: `${ID.slice(0, -1)}3`, restore: { state: "running", at, started: null, error: null } }),
+      backup({ restore: { state: "failed", at, started: null, error: "BACKUP_BUSY", left: null } }),
+      backup({ id: `${ID.slice(0, -1)}2`, restore: { state: "unknown", at, started: null, error: null, left: null } }),
+      backup({ id: `${ID.slice(0, -1)}3`, restore: { state: "running", at, started: null, error: null, left: null } }),
     ];
     const [failed, unknown, running] = await show();
     expect(failed.textContent).toContain("did not stop in time");
@@ -224,6 +251,16 @@ describe("restoring and deleting", () => {
     await click(within(dialog).getByRole("button", { name: "Restore" }));
     expect(asked("POST").map((c) => c.key)).toEqual([`POST ${B}/${ID}/restore`]);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says in the question that the server did not confirm this one, and only then", async () => {
+    answer.backups = [backup({ saved: "unconfirmed" }), backup({ id: `${ID.slice(0, -1)}2` })];
+    const rows = await show();
+    for (const [row, said] of [[rows[0], true], [rows[1], false]] as const) {
+      await click(button(within(row), /^Restore/));
+      expect(screen.getByRole("dialog").textContent?.includes("did not confirm that it saved the world")).toBe(said);
+      await click(screen.getByRole("button", { name: "Cancel" }));
+    }
   });
 
   it("says nothing of a maintenance where there is none", async () => {

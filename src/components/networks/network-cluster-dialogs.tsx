@@ -330,6 +330,7 @@ export function RemoveNodeDialog({ networkKey, view, node, onClose, onChanged }:
           )}
           {removal && !waits && removal.online && running && <p className="text-warning">{t("networkCluster.remove.alone")}</p>}
           {removal && !removal.online && <p className="text-muted-foreground">{t("networkCluster.remove.offline")}</p>}
+          {removal && removal.backups > 0 && <p className="text-warning">{t("networkBackups.leaving", { count: removal.backups })}</p>}
           {view.nodes.length === 1 && <p className="text-warning">{t("networkCluster.remove.onlyOne")}</p>}
           {armed && (
             <div className="flex animate-shake items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-destructive">

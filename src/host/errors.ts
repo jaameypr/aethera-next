@@ -62,12 +62,16 @@ export type HostErrorCode =
   | "FILE_EXISTS"
   /** A text was to be saved over a file that is another one than it was read from. */
   | "FILE_CHANGED"
+  /** A folder was to be removed and something in it could not be: the rest of it may be gone. */
+  | "NOT_ALL_REMOVED"
   /** A file opened as text that is none. */
   | "NOT_TEXT"
   /** The disk has no room for it, with a margin left free. */
   | "NO_DISK_ROOM"
   /** Another backup or restore of the service is under way, the backup is being used, or the service still runs. */
   | "BACKUP_BUSY"
+  /** A file of the service is being changed, so no backup of it is restored now. */
+  | "FILES_CHANGING"
   /** CloudNet or the runner of the node is being updated: no backup is made or restored meanwhile. */
   | "NODE_UPDATING"
   /** The node has no files helper: it was installed before there was one. */

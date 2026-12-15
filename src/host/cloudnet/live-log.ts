@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import http from "node:http";
+import type { Writable } from "node:stream";
 
 /**
  * The lines of a WebSocket CloudNet writes a console to (module-rest's
@@ -12,6 +13,8 @@ import http from "node:http";
 
 const LINE_MAX = 16 * 1024;
 const OPEN_MAX_MS = 5_000;
+/** Pongs not yet taken by the other side: past this, none is added. */
+const PONGS_WAITING_MAX_BYTES = 16 * 1024;
 
 const TEXT = 0x1;
 const CLOSE = 0x8;
@@ -29,6 +32,11 @@ function frame(opcode: number, payload: Buffer): Buffer {
   const mask = randomBytes(4);
   const masked = Buffer.from(payload.map((byte, i) => byte ^ mask[i % 4]));
   return Buffer.concat([Buffer.from([0x80 | opcode, 0x80 | masked.byteLength]), mask, masked]);
+}
+
+/** The pong to a ping; none while many wait: an end that pings and reads nothing would have this runner hold all of them. */
+export function answerPing(socket: Pick<Writable, "write" | "writableLength">, payload: Buffer): void {
+  if (payload.byteLength <= 125 && socket.writableLength < PONGS_WAITING_MAX_BYTES) socket.write(frame(PONG, payload));
 }
 
 /** The frames of what CloudNet sends, handed on whole; one with more than LINE_MAX bytes is skipped. */
@@ -107,7 +115,7 @@ export function followLines(url: string, authorization: string, onLine: (line: s
       const frames = new Frames((opcode, payload) => {
         // A line is one frame: CloudNet does not split them, and a part of one is none.
         if (opcode === TEXT) for (const line of payload.toString("utf-8").split(/\r?\n/)) onLine(line);
-        else if (opcode === PING && payload.byteLength <= 125) socket.write(frame(PONG, payload));
+        else if (opcode === PING) answerPing(socket, payload);
         else if (opcode === CLOSE) end();
       });
       const take = (bytes: Buffer) => {

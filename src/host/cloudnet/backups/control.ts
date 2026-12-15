@@ -1,4 +1,4 @@
-import { HostError } from "../../errors";
+import { errorCode, HostError } from "../../errors";
 import { RELAY_ALLOWED, type RelayPairs, type RestAnswer, type RestCall } from "../../protocol/cloudnet";
 import { isServiceName } from "../../protocol/cloudnet-files";
 import type { Following } from "../live-log";
@@ -66,7 +66,11 @@ export interface ServiceFacts {
   saves: boolean;
   /** What its own console takes to end it; null when the runner knows none. */
   stopWord: "stop" | "end" | null;
-  /** Its configuration as CloudNet gave it, to create it again when it went with its stop. */
+  /**
+   * Its configuration as CloudNet gave it, to create it again when it went
+   * with its stop. All of it, its variables and Java options included, which
+   * may be secrets: it never leaves the runner and is never logged.
+   */
   configuration: Record<string, unknown>;
 }
 
@@ -139,7 +143,14 @@ export class ServiceControl {
   /** To CloudNet's API on this node, with the runner's own user. */
   static to(restUrl: string, credentials: () => Promise<RestCredentials>): ServiceControl {
     return new ServiceControl(
-      new RestRelay({ baseUrl: restUrl, credentials, allowed: CONTROL_PAIRS, timeoutMs: CALL_TIMEOUT_MS, callMaxMs: CALL_MAX_MS }),
+      new RestRelay({
+        baseUrl: restUrl,
+        credentials,
+        allowed: CONTROL_PAIRS,
+        whole: true,
+        timeoutMs: CALL_TIMEOUT_MS,
+        callMaxMs: CALL_MAX_MS,
+      }),
     );
   }
 
@@ -253,8 +264,12 @@ export class ServiceControl {
    */
   async createAgain(name: string, made: ServiceMade, configuration: Record<string, unknown> | null): Promise<boolean> {
     if (configuration) {
-      const answer = await this.call({ method: "POST", path: "/api/v3/service/create/serviceConfig", body: configuration });
-      if (answer.status >= 200 && answer.status < 300 && (await this.facts(name))) return true;
+      const answer = await this.call({ method: "POST", path: "/api/v3/service/create/serviceConfig", body: configuration }).catch((err: unknown) => {
+        // Larger than a call may be: the command needs none of it.
+        if (errorCode(err) === "TOO_LARGE") return null;
+        throw err;
+      });
+      if (answer && answer.status >= 200 && answer.status < 300 && (await this.facts(name))) return true;
     }
     if ((await this.task(made.task)) === null) return false;
     const task = taskOnConsole(made.task) === made.task ? made.task : null;

@@ -193,6 +193,7 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/backups-list.tsx": ["network-backup-types", "service-names", "service-tabs"],
   "src/components/networks/services/network-backups.tsx": ["network-backup-types", "service-names", "service-types"],
   "src/components/networks/services/service-file-source.ts": ["service-names"],
+  "src/components/networks/services/service-files.tsx": ["network-backup-types"],
   "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
   "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
@@ -202,8 +203,18 @@ const IMPORTERS: Record<string, string[]> = {
   // The role names of the record, and the limits of its rule for backups.
   "src/lib/db/models/network.ts": ["keys", "network-backup-types", "permissions"],
   // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account
-  // and still have access. A revoked one takes its services with it, and the others of its network shut it out.
-  "src/lib/nodes/node.service.ts": ["account", "cloudnet-version", "cluster-shut-out", "ids", "model", "network-access", "service-records"],
+  // and still have access. A revoked one takes its services with it, its backups are settled, and the others of its
+  // network shut it out.
+  "src/lib/nodes/node.service.ts": [
+    "account",
+    "backups-of-node",
+    "cloudnet-version",
+    "cluster-shut-out",
+    "ids",
+    "model",
+    "network-access",
+    "service-records",
+  ],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.

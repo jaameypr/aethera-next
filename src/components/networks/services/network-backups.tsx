@@ -182,6 +182,11 @@ function Backups({
           {t("networkBackups.nodeProblem", { node, why: backupErrorText(code, t) })}
         </p>
       ))}
+      {data.elsewhere.map(({ service, node, backupsOn }) => (
+        <p key={service} role="status" className="break-words text-sm text-warning">
+          {t("networkBackups.elsewhere", { name: service, node, others: backupsOn.join(", ") })}
+        </p>
+      ))}
 
       {data.backups.length > 0 ? (
         <BackupsList

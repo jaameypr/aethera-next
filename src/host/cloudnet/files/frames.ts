@@ -8,12 +8,22 @@ import { Gathered } from "../gathered";
  * reading failed half way, or a connection that broke, is never taken for a
  * whole one.
  *
+ * While the helper is at work and has nothing else to say it says that it
+ * is, every ALIVE_EVERY_MS: a line {"alive":true} before its answer, the
+ * length ALIVE in a body. So one that hangs (a plugin, which is the same
+ * user, may stop its process) is noticed in seconds, however long a large
+ * folder may take.
+ *
  * The runner takes the helper's side of it for hostile: the helper runs as
  * `cloudnet`, as the plugins do, and one of them may have taken it over.
  */
 
 /** One piece of a body, at most. */
 export const FRAME_MAX = 1024 * 1024;
+/** How often the helper says that it is still at work. */
+export const ALIVE_EVERY_MS = 5_000;
+/** In place of a piece's length: nothing follows it. */
+const ALIVE = 0xffff_ffff;
 /** The line after a body. */
 const END_LINE_MAX = 4096;
 
@@ -108,6 +118,7 @@ export class Incoming {
   async *body(): AsyncGenerator<Buffer, BodyEnd> {
     for (;;) {
       const length = (await this.exactly(4)).readUInt32BE(0);
+      if (length === ALIVE) continue;
       if (length > FRAME_MAX) throw new ConnectionBroken("A piece larger than a piece may be");
       if (length === 0) break;
       // Handed on as it comes: a piece is not gathered first.
@@ -155,17 +166,31 @@ export function write(output: Writable, bytes: Uint8Array | string): Promise<voi
 
 export const line = (value: unknown) => `${JSON.stringify(value)}\n`;
 
+/** Runs `say` every `everyMs` until the returned function is called; not while what was said before is still on its way. */
+export function whileAtWork(output: Writable, say: () => Uint8Array | string, everyMs: number): () => void {
+  const timer = setInterval(() => {
+    if (output.writableLength === 0 && !output.destroyed && !output.writableEnded) output.write(say());
+  }, everyMs);
+  return () => clearInterval(timer);
+}
+
 /**
  * Sends `source` as a body. Where it fails, the end says so with what
  * `failure` makes of it, and the call fails with the same error. What the
- * source returns at its end goes into the last line.
+ * source returns at its end goes into the last line. With `aliveMs`, the
+ * other side hears that often that the source is still at work.
  */
 export async function sendBody(
   output: Writable,
   source: AsyncIterable<Uint8Array>,
   failure: (err: unknown) => { code: string; message: string },
+  aliveMs?: number,
 ): Promise<void> {
   const pieces = source[Symbol.asyncIterator]();
+  const alive = Buffer.alloc(4);
+  alive.writeUInt32BE(ALIVE);
+  // Each piece is one write, so this never lands inside of one.
+  const quiet = aliveMs === undefined ? () => {} : whileAtWork(output, () => alive, aliveMs);
   let more: unknown;
   try {
     for (;;) {
@@ -173,6 +198,7 @@ export async function sendBody(
       try {
         next = await pieces.next();
       } catch (err) {
+        quiet();
         await write(output, Buffer.concat([Buffer.alloc(4), Buffer.from(line({ ok: false, ...failure(err) }))]));
         throw err;
       }
@@ -187,8 +213,10 @@ export async function sendBody(
         await write(output, Buffer.concat([length, piece]));
       }
     }
+    quiet();
     await write(output, Buffer.concat([Buffer.alloc(4), Buffer.from(line({ ...(more as object | undefined), ok: true }))]));
   } finally {
+    quiet();
     await pieces.return?.();
   }
 }

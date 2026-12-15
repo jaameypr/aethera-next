@@ -1,7 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import { isHostError } from "../../errors";
 import { ProtocolError } from "../../protocol/check";
-import { BodyFailed, ConnectionBroken, Incoming, line, sendBody, write, type BodyEnd } from "./frames";
+import { ALIVE_EVERY_MS, BodyFailed, ConnectionBroken, Incoming, line, sendBody, whileAtWork, write, type BodyEnd } from "./frames";
 import { plainError, ServiceFiles } from "./operations";
 import { FILES_LINE_MAX, parseFilesRequest, type FilesRequest } from "./request";
 
@@ -40,6 +40,8 @@ export async function runFilesHelper(o: {
   /** CloudNet's folder, from the config root wrote. */
   root: () => Promise<string>;
   log: (line: string) => void;
+  /** For tests: how often it says that it is still at work. */
+  aliveMs?: number;
 }): Promise<void> {
   // The runner may hang up at any time: what is under way then fails by itself.
   const hungUp = () => {};
@@ -54,12 +56,18 @@ export async function runFilesHelper(o: {
   const incoming = new Incoming(o.input, BODY_IDLE_MS);
   let what = "a request";
   let bodyAsked = false;
+  const aliveMs = o.aliveMs ?? ALIVE_EVERY_MS;
+  let quiet = () => {};
   try {
     const request = parseFilesRequest(await incoming.line(FILES_LINE_MAX, REQUEST_WAIT_MS));
     what = describe(request);
-    await carryOut(new ServiceFiles(await o.root()), request, incoming, o.output, () => (bodyAsked = true));
+    quiet = whileAtWork(o.output, () => line({ alive: true }), aliveMs);
+    const files = new ServiceFiles(await o.root());
+    await carryOut(files, request, incoming, o.output, { bodyAsked: () => (bodyAsked = true), quiet: () => quiet(), aliveMs });
+    quiet();
     o.log(`${what}: done`);
   } catch (err) {
+    quiet();
     const { code, message } = failure(err);
     o.log(`${what}: ${code}: ${message}`);
     // After a body that broke off in the middle its end has said so already, and nobody reads this.
@@ -81,7 +89,7 @@ function ended(output: Writable): Promise<void> {
 
 /** For the node's journal: the path as one plain line. */
 function describe(r: FilesRequest): string {
-  const of = "path" in r ? `${r.service}/${r.path.join("/")}` : r.service;
+  const of = "path" in r ? `${r.service}/${r.path.join("/")}` : "service" in r ? r.service : "";
   return `${r.op} ${of.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?")}`;
 }
 
@@ -104,12 +112,18 @@ async function carryOut(
   r: FilesRequest,
   incoming: Incoming,
   output: Writable,
-  bodyAsked: () => void,
+  o: { bodyAsked: () => void; quiet: () => void; aliveMs: number },
 ): Promise<void> {
   const answer = (more: object = {}) => write(output, line({ ok: true, ...more }));
+  /** The answer that comes before a body: what is said after it is the body's. */
+  const answerWith = async (more: object, bytes: AsyncIterable<Uint8Array>) => {
+    o.quiet();
+    await answer(more);
+    return sendBody(output, bytes, failure, o.aliveMs);
+  };
   /** The body, once the runner was told to send it. */
   async function* body(): AsyncGenerator<Buffer, BodyEnd> {
-    bodyAsked();
+    o.bodyAsked();
     await answer({ go: true });
     return yield* incoming.body();
   }
@@ -117,9 +131,8 @@ async function carryOut(
     case "list":
       return answer(await files.list(r.service, r.path));
     case "read": {
-      const { size, bytes } = await files.read(r.service, r.path, r.text);
-      await answer({ size });
-      return sendBody(output, bytes, failure);
+      const { size, bytes, close } = await files.read(r.service, r.path, r.text);
+      return answerWith({ size }, bytes).finally(close);
     }
     case "write":
       await files.write(r.service, r.path, body(), r.seen);
@@ -135,13 +148,12 @@ async function carryOut(
       return answer();
     case "measure":
       return answer(await files.measure(r.service));
+    case "free":
+      return answer({ free: await files.free(r.service) });
     case "working":
       return answer({ processes: await files.working(r.service) });
-    case "pack": {
-      const bytes = await files.pack(r.service, r.path, r.backup);
-      await answer();
-      return sendBody(output, bytes, failure);
-    }
+    case "pack":
+      return answerWith({}, await files.pack(r.service, r.path, r.backup));
     case "unpack":
       return answer(await files.unpack(r.service, r.backup, body(), r.limits));
     case "swap":
@@ -152,6 +164,9 @@ async function carryOut(
       return answer();
     case "settle":
       await files.settle(r.service, r.backup);
+      return answer();
+    case "clear":
+      await files.clear();
       return answer();
   }
 }

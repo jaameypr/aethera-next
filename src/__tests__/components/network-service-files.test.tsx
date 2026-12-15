@@ -97,6 +97,14 @@ describe("the Files tab", () => {
     expect(calls.some((c) => c.key.includes("folder=world"))).toBe(false);
   });
 
+  it("says where the service's backups are, when those are not on the node these files are on", async () => {
+    routes["GET /api/networks/hub/backups?service=Survival-1"] = () => ({
+      body: { backups: [], more: false, rule: { keep: null, days: null }, problems: [], elsewhere: [{ service: "Survival-1", node: "cn1", backupsOn: ["cn0"] }] },
+    });
+    show();
+    expect((await screen.findByText(/the files on cn1, where Survival-1 is now/)).textContent).toContain("cn0");
+  });
+
   it("says when a folder holds more than is shown", async () => {
     show();
     const folder = (await screen.findAllByText("world"))[0];

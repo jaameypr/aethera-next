@@ -9,10 +9,12 @@ export class Turns {
 
   constructor(private readonly most: number) {}
 
-  /** Waits for a turn; what it gives ends it, once. */
-  async take(): Promise<() => void> {
+  /** Waits for a turn, with `waitMs` no longer than that (then null); what it gives ends it, once. */
+  async take(): Promise<() => void>;
+  async take(waitMs: number): Promise<(() => void) | null>;
+  async take(waitMs?: number): Promise<(() => void) | null> {
     if (this.taken < this.most) this.taken++;
-    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    else if (!(await this.next(waitMs))) return null;
     let ended = false;
     return () => {
       if (ended) return;
@@ -21,5 +23,20 @@ export class Turns {
       if (next) next();
       else this.taken--;
     };
+  }
+
+  private next(waitMs: number | undefined): Promise<boolean> {
+    return new Promise((resolve) => {
+      const given = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const gaveUp = () => {
+        this.waiting.splice(this.waiting.indexOf(given), 1);
+        resolve(false);
+      };
+      const timer = waitMs === undefined ? undefined : setTimeout(gaveUp, waitMs);
+      this.waiting.push(given);
+    });
   }
 }

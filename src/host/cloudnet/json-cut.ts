@@ -16,8 +16,10 @@ export class TooLarge extends Error {}
 export interface Cut {
   /** The fields left out, wherever they are. */
   without: ReadonlySet<string>;
-  /** Of an object named `properties`, all that goes on, and only as a text, a number or a word: no list, no object. */
-  properties: ReadonlySet<string>;
+  /** The fields left out of the answer itself, and of nothing in it. */
+  top?: ReadonlySet<string>;
+  /** Of an object named `properties`, all that goes on, and only as a text, a number or a word: no list, no object. Not given: it goes on as any other. */
+  properties?: ReadonlySet<string>;
   /** Bytes of what goes on, at most. */
   max: number;
 }
@@ -178,12 +180,14 @@ export class JsonCut {
   private value(c: number, i: number): number {
     const level = this.levels.at(-1);
     const named = level?.object === true;
-    const properties = named && this.nameText === "properties";
+    const kept = this.cut.properties;
+    const properties = named && kept !== undefined && this.nameText === "properties";
     const goesOn =
       !named ||
       (this.heldSize <= PROPERTY_MAX_BYTES &&
         !this.cut.without.has(this.nameText) &&
-        (!level.properties || (this.cut.properties.has(this.nameText) && !isOpening(c))) &&
+        !(this.levels.length === 1 && this.cut.top?.has(this.nameText)) &&
+        (!level.properties || (kept?.has(this.nameText) && !isOpening(c))) &&
         (!properties || c === 0x7b));
     if (!goesOn) {
       this.at = "skipped";

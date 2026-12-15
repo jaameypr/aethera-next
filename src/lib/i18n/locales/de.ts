@@ -2691,7 +2691,11 @@ export const de = {
     sizeUnknown: "Größe unbekannt",
     /** After the label of a change to a network whose outcome is not known. */
     outcomeUnknown: "(Ergebnis unbekannt: Die Datenbank hat nicht gesagt, ob es geschehen ist)",
-    nodeOutcome: { failed: "(fehlgeschlagen)", unknown: "(Ergebnis unbekannt: Der Node hat nicht gesagt, ob es geschehen ist)" },
+    nodeOutcome: {
+      failed: "(fehlgeschlagen)",
+      unknown: "(Ergebnis unbekannt: Der Node hat nicht gesagt, ob es geschehen ist)",
+      partly: "(auf halbem Weg stehen geblieben: Ein Teil davon kann weg sein)",
+    },
     feed: {
       title: "Aktivität",
       empty: "Noch keine Aktivität",
@@ -3622,6 +3626,8 @@ export const de = {
       tooLarge: "Das ist zu groß.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei.",
       backupBusy: "Gerade wird ein Backup dieses Services wiederhergestellt. Bis das fertig ist, lassen sich seine Dateien nicht ändern.",
+      notAllRemoved:
+        "Der Ordner ließ sich nicht ganz löschen. Das Löschen blieb auf halbem Weg stehen: Ein Teil von dem, was darin war, kann weg sein. Vielleicht gehört etwas darin einem anderen Benutzer des Nodes, oder der laufende Server schreibt hinein.",
       refused: "Der Node hat das nicht angenommen oder ist beschäftigt. Versuch es gleich noch einmal.",
       forbidden: "Du darfst die Dateien der Services in diesem Netzwerk nicht mehr ändern.",
       maintenance: "Das Panel ist in Wartung: Gerade lässt sich nichts ändern.",
@@ -3631,7 +3637,8 @@ export const de = {
     title: "Backups",
     subtitle: "Backups der statischen Services des Netzwerks. Sie liegen auf dem Node des Services, wo weder CloudNet noch ein Plugin an sie herankommt.",
     subtitleService: "Backups dieses Services. Sie liegen auf seinem Node, wo weder CloudNet noch ein Plugin an sie herankommt.",
-    leftOut: "Nicht im Backup: die eigenen Dateien von CloudNet, libraries, versions, Caches und Links. Der Server legt sie neu an.",
+    leftOut:
+      "Nicht im Backup: Links, die eigenen Dateien von CloudNet und bei einem Paper-Server libraries, versions und cache, die er neu holt. Bei anderen Servern sind diese Ordner dabei.",
     create: "Backup erstellen",
     creating: "Wird gestartet",
     chooseService: "Service",
@@ -3646,6 +3653,12 @@ export const de = {
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an.",
     accessLost: "Du darfst die Backups dieses Netzwerks nicht mehr sehen.",
     nodeProblem: "{node} kann nicht sagen, welche Backups er hat: {why}",
+    elsewhere:
+      "{name} ist jetzt auf {node}, es gibt aber Backups davon auf: {others}. Du kannst sie herunterladen, aber nicht auf {node} wiederherstellen.",
+    elsewhereFiles:
+      "Das sind die Dateien auf {node}, wo {name} jetzt ist. Backups davon gibt es auf: {others}. Sehen die Dateien hier neu aus, stecken die alten in diesen Backups.",
+    leaving: "Backups statischer Services auf diesem Node: {count}. Ist er entfernt, kann das Panel sie weder wiederherstellen noch herunterladen. Lade vorher herunter, was du noch brauchst.",
+    leave: "Auf jener Maschine lassen. Ihre Einträge bleiben in den Backups des Netzwerks und lassen sich dort nur noch löschen.",
     by: "von {user}",
     state: {
       creating: "Wird erstellt",
@@ -3660,6 +3673,7 @@ export const de = {
       none: "Erstellt, während er lief. Er ist kein Server mit Welten zum Speichern.",
     },
     skipped: "{count} Links oder besondere Dateien sind nicht darin.",
+    cut: "Dateien, die sich beim Lesen geändert haben: {count}. Sie sind darin, aber ihr Ende fehlt.",
     missing: "Dieses Backup liegt nicht mehr auf seinem Node.",
     restored: {
       running: "Wird gerade zurückgespielt. Der Service ist dafür gestoppt.",
@@ -3667,6 +3681,8 @@ export const de = {
       doneStopped: "Zuletzt wiederhergestellt: {when}. Der Service läuft gerade nicht.",
       failed: "Wiederherstellen fehlgeschlagen, {when}: {why}",
       unknown: "Wie das Wiederherstellen von {when} ausging, hat niemand gesehen. Sieh dir den Service an, bevor du es noch einmal versuchst.",
+      leftStart: "Die Dateien sind an ihrem Platz, aber CloudNet hat den Service nicht wieder gestartet. Starte ihn selbst.",
+      leftMaintenance: "{mode} wurde dafür in Wartung gesetzt, und CloudNet hat die Wartung nicht wieder beendet. Ein Admin des Netzwerks kann es im Tab Konsole: tasks task {mode} set maintenance false",
     },
     download: "Backup von {name} vom {when} herunterladen",
     restore: "Backup von {name} vom {when} wiederherstellen",
@@ -3677,6 +3693,7 @@ export const de = {
       restoreTitle: "{name} wiederherstellen?",
       restoreText:
         "Die Dateien von {name} werden durch die vom {when} ersetzt. Alles, was seitdem geändert oder gebaut wurde, ist weg. Brauchst du es vielleicht noch, erstelle vorher ein Backup.",
+      restoreUnconfirmed: "Bei diesem Backup hat der Server nicht bestätigt, dass er die Welt gespeichert hat. Die letzten Minuten davor können fehlen.",
       restoreStop: "Der Service wird dafür gestoppt und danach wieder gestartet, wenn er jetzt läuft. Spieler darauf werden verschoben oder getrennt.",
       restoreMaintenance:
         "CloudNet hält mindestens {min} Services von {mode} am Laufen. Damit es nicht mittendrin einen startet, ist {mode} so lange in Wartung: Normale Spieler kommen dann auf keinen seiner Services.",
@@ -3690,7 +3707,7 @@ export const de = {
     },
     rule: {
       title: "Was behalten wird",
-      text: "Gilt für einen Service jedes Mal, wenn ein Backup von ihm erstellt wurde. Das gerade erstellte bleibt immer, ebenso eins, das gerade wiederhergestellt oder heruntergeladen wird.",
+      text: "Gilt für einen Service jedes Mal, wenn ein Backup von ihm erstellt wurde, und nur für seine Backups auf demselben Node. Das gerade erstellte bleibt immer, ebenso eins, das gerade wiederhergestellt oder heruntergeladen wird. Hat der Server nicht bestätigt, dass er die Welt gespeichert hat, bleibt auch das letzte Backup, bei dem er es bestätigt hat.",
       keep: "Backups je Service",
       keepHint: "Die neuesten. Leer: alle.",
       days: "Tage",
@@ -3709,6 +3726,7 @@ export const de = {
       busy: "Der Node arbeitet schon an einem Backup dieses Services oder an so vielen, wie er auf einmal schafft. Versuch es noch einmal, wenn das fertig ist.",
       nodeUpdating: "Auf diesem Node wird gerade CloudNet oder der Runner aktualisiert. Versuch es noch einmal, wenn das fertig ist.",
       inUse: "Dieses Backup wird gerade erstellt, wiederhergestellt oder heruntergeladen.",
+      filesChanging: "Gerade wurde eine Datei dieses Services geändert. Versuch es noch einmal, wenn das fertig ist.",
       notStopped: "Der Service hat nicht rechtzeitig gestoppt.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei. Lösche dort alte Backups oder andere Dateien.",
       tooLarge: "Der Ordner des Services enthält mehr, als in ein Backup passt.",

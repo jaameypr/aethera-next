@@ -379,6 +379,24 @@ describe("a CloudNet node's settings and its removal", () => {
     expect(doc?.playersDomain).toBeUndefined();
   });
 
+  it("asks before the backups of its static services are left on it, and settles what it was at", async () => {
+    const { NetworkBackupModel } = await import("@/lib/db/models/network-backup");
+    const cn = await node("cloudnet");
+    const record = { network: new mongoose.Types.ObjectId(), service: "Survival-1", node: cn.id, createdBy: admin };
+    const restore = { state: "running", at: new Date(), by: admin };
+    const [kept, making] = await NetworkBackupModel.create([{ ...record, state: "ready", restore }, { ...record, state: "creating" }]);
+    expect(await nodes.leftOnNode(cn.id)).toMatchObject({ servers: 0, backups: 1 });
+    await expect(nodes.removeNode(cn.id, admin.toString(), { leaveData: false })).rejects.toMatchObject({ code: "NODE_NOT_EMPTY" });
+    const states = async () => [(await NetworkBackupModel.findById(kept._id))?.restore?.state, (await NetworkBackupModel.findById(making._id))?.state];
+    expect(await states()).toEqual(["running", "creating"]);
+    await nodes.revokeNode(cn.id, admin.toString());
+    expect(await states()).toEqual(["unknown", "failed"]);
+    // One revoked before this was done at a revoke.
+    await NetworkBackupModel.updateOne({ _id: making._id }, { $set: { state: "creating" } });
+    expect(await nodes.removeNode(cn.id, admin.toString(), { leaveData: true })).toMatchObject({ backups: 1 });
+    expect(await states()).toEqual(["unknown", "failed"]);
+  });
+
   it("gives a CloudNet node its own uninstall commands, not the servers ones", async () => {
     process.env.APP_PUBLIC_URL = "https://panel.example.com";
     try {

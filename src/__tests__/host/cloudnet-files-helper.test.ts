@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
-import { Readable } from "node:stream";
-import { Incoming } from "@/host/cloudnet/files/frames";
+import { PassThrough, Readable } from "node:stream";
 import { FilesClient } from "@/host/cloudnet/files/client";
+import { Incoming, line, sendBody } from "@/host/cloudnet/files/frames";
+import { runFilesHelper } from "@/host/cloudnet/files/main";
 import { FOLDER_LIST_MAX } from "@/host/protocol/cloudnet-files";
 import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
 
@@ -65,6 +66,23 @@ describe("the files of a static service", () => {
     await client.remove(S, ["empty"]);
     expect(await readdir(stand.folder)).toEqual(["plugins"]);
   });
+
+  // Only a system with modes can keep CloudNet's user from a file, and root is kept from none.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "are said to be gone in part where a folder could not be removed whole",
+    async () => {
+      await mkdir(at("world", "region"), { recursive: true });
+      await writeFile(at("world", "region", "r.0.0.mca"), "x");
+      await chmod(at("world", "region"), 0o500);
+      try {
+        await expect(client.remove(S, ["world"])).rejects.toMatchObject(refused("NOT_ALL_REMOVED"));
+        // One file is there or gone: nothing of it can be left.
+        await expect(client.remove(S, ["world", "region", "r.0.0.mca"])).rejects.not.toMatchObject(refused("NOT_ALL_REMOVED"));
+      } finally {
+        await chmod(at("world", "region"), 0o700);
+      }
+    },
+  );
 
   it("arrive in one piece, however large", async () => {
     const big = Buffer.alloc(3 * 1024 * 1024 + 5, "abc");
@@ -285,6 +303,89 @@ describe("the helper's answer", () => {
   });
 });
 
+describe("a helper that hangs", () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /** Something in the helper's place, which a plugin can stop: it is the same user. */
+  async function inItsPlace(answer: (socket: net.Socket) => void | Promise<void>) {
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\aethera-hangs-${process.pid}` : path.join(stand.outside, "s");
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => void answer(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    return {
+      client: new FilesClient({ socketPath, silenceMaxMs: 60 }),
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
+  }
+
+  it("is noticed by its silence, before it answers and in the middle of a file", async () => {
+    const dead = await inItsPlace(() => {});
+    await expect(dead.client.measure(S)).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    await dead.close();
+    const half = await inItsPlace((socket) => void socket.write(Buffer.concat([Buffer.from(line({ ok: true, size: 9 })), Buffer.from([0, 0, 0, 9, 65])])));
+    const { bytes, close } = await half.client.read(S, ["a"]);
+    await expect(gathered(bytes)).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    close();
+    await half.close();
+  });
+
+  it("is not one that says it is still at work, however long that takes", async () => {
+    const slow = await inItsPlace(async (socket) => {
+      for (let i = 0; i < 12; i++) {
+        socket.write(line({ alive: true }));
+        await wait(15);
+      }
+      socket.write(line({ ok: true, entries: 1, bytes: 2 }));
+    });
+    expect(await slow.client.measure(S)).toEqual({ entries: 1, bytes: 2 });
+    await slow.close();
+  });
+
+  it("says so itself while it is at work, and then says nothing in between any more", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let said = "";
+    output.on("data", (chunk: Buffer) => (said += chunk.toString("latin1")));
+    input.write(`${JSON.stringify({ op: "list", service: S, path: "" })}\n`);
+    await runFilesHelper({
+      input,
+      output,
+      admit: async () => null,
+      root: async () => {
+        await wait(60);
+        return stand.root;
+      },
+      log: () => {},
+      aliveMs: 10,
+    });
+    const lines = said.trim().split("\n");
+    expect(lines.length).toBeGreaterThan(2);
+    expect(lines.slice(0, -1).every((one) => one === '{"alive":true}')).toBe(true);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ ok: true, entries: [] });
+  });
+
+  it("says so between two pieces of a body, which stays what it is", async () => {
+    const through = new PassThrough();
+    const incoming = new Incoming(through, 60);
+    const slow = async function* () {
+      yield Buffer.from("one ");
+      await wait(150);
+      yield Buffer.from("two");
+      return { skipped: 4 };
+    };
+    const sent = sendBody(through, slow(), () => ({ code: "x", message: "" }), 10);
+    const parts: Buffer[] = [];
+    const body = incoming.body();
+    let next = await body.next();
+    for (; !next.done; next = await body.next()) parts.push(next.value);
+    await sent;
+    expect(Buffer.concat(parts).toString()).toBe("one two");
+    expect(next.value).toMatchObject({ ok: true, skipped: 4 });
+  });
+});
+
 describe("a restore's folders", () => {
   const B = "0123456789abcdef01234567";
   const limits = { entries: 100, bytes: 1_000_000 };
@@ -313,6 +414,41 @@ describe("a restore's folders", () => {
     expect(await readFile(at("world", "region", "r.0.0.mca"), "utf-8")).toBe("new world");
     expect((await readdir(stand.folder)).sort()).toEqual([".wrapper", "since.txt", "world"]);
     await client.settle(S, B);
+    await client.clear();
+    expect(await readdir(stand.services)).toEqual([S]);
+  });
+
+  it("are none of the service's once it is settled, whatever is in them, and go for good", async () => {
+    await writeFile(at("a"), "a");
+    const tar = await packed();
+    const deep = at("plugins", ...Array.from({ length: 130 }, () => "d"));
+    await mkdir(deep, { recursive: true });
+    await writeFile(path.join(deep, "x"), "x");
+    await mkdir(at("shut", "below"), { recursive: true });
+    await writeFile(at("shut", "below", "x"), "x");
+    await writeFile(path.join(stand.outside, "kept"), "x");
+    await symlink(stand.outside, at("shut", "linked"), "dir");
+    await chmod(at("shut", "below"), 0o500);
+    await chmod(at("shut"), 0o000);
+    await client.unpack(S, B, limits, pieces(tar));
+    await client.swap(S, B);
+    await client.settle(S, B);
+    const names = await readdir(stand.services);
+    expect(names.filter((name) => name !== S)).toEqual([expect.stringMatching(/^\.aethera-left-/)]);
+    await client.clear();
+    expect(await readdir(stand.services)).toEqual([S]);
+    expect(await readdir(stand.outside)).toContain("kept");
+  });
+
+  it("are the service's own again where the swap never ended, though CloudNet made one in its place", async () => {
+    await writeFile(at("a"), "the world");
+    await client.unpack(S, B, limits, pieces(await packed()));
+    await rename(stand.folder, path.join(stand.services, `.aethera-old-${B}`));
+    await mkdir(stand.folder);
+    await writeFile(at("eula.txt"), "fresh");
+    await client.settle(S, B);
+    expect(await readdir(stand.folder)).toEqual(["a"]);
+    await client.clear();
     expect(await readdir(stand.services)).toEqual([S]);
   });
 
@@ -321,7 +457,9 @@ describe("a restore's folders", () => {
     await client.unpack(S, B, limits, pieces(await packed()));
     // Between the two renames.
     await rename(stand.folder, path.join(stand.services, `.aethera-old-${B}`));
+    expect(await client.working(S)).toBe(0);
     await client.settle(S, B);
+    await client.clear();
     expect(await readdir(stand.services)).toEqual([S]);
     expect(await readFile(at("a"), "utf-8")).toBe("a");
   });
@@ -340,9 +478,9 @@ describe("what a service's folder holds", () => {
     await symlink(stand.outside, at("linked"), "dir");
     await mkdir(at("world"));
     await writeFile(at("world", "a"), Buffer.alloc(100));
-    const measured = await client.measure(S);
-    expect(measured).toMatchObject({ entries: 2, bytes: 100 });
-    expect(measured.free).toBeGreaterThan(0);
+    expect(await client.measure(S)).toEqual({ entries: 2, bytes: 100 });
+    expect(await client.free(S)).toBeGreaterThan(0);
+    await expect(client.free("Nope-1")).rejects.toMatchObject(refused("NOT_FOUND"));
   });
 
   it("is packed without links, and says how much it left out", async () => {
@@ -358,6 +496,6 @@ describe("what a service's folder holds", () => {
         break;
       }
     }
-    expect(end).toMatchObject({ entries: 2, bytes: 2, skipped: 1 });
+    expect(end).toMatchObject({ entries: 2, bytes: 2, skipped: 1, cut: 0 });
   });
 });

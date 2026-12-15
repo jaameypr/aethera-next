@@ -243,12 +243,53 @@ export class RunnerTransfers {
     source: ReadableStream<Uint8Array>,
     options: { maxBytes: number; size?: number; signal?: AbortSignal },
   ): Promise<Received> {
-    const { maxBytes, size } = options;
-    const signal = this.signalOf(options.signal);
-    const pieces = new PieceReader(source);
     let release: (() => void) | null = null;
     try {
       release = this.take(id);
+    } catch (err) {
+      void source.cancel().catch(() => {});
+      throw err;
+    }
+    try {
+      return await this.push(id, source, options);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * As `send`, for a source that holds something while it is open (a
+   * connection to a helper): it is opened only once there is room for the
+   * transfer, and closed however that ends. Cancelling the stream alone does
+   * not do it: one nobody has read from yet may never hear of it.
+   */
+  async sendOpened(
+    id: string,
+    open: () => Promise<{ stream: ReadableStream<Uint8Array>; size?: number; close: () => void }>,
+    options: { maxBytes: number; signal?: AbortSignal },
+  ): Promise<Received> {
+    const release = this.take(id);
+    try {
+      const { stream, size, close } = await open();
+      try {
+        return await this.push(id, stream, { ...options, ...(size !== undefined ? { size } : {}) });
+      } finally {
+        close();
+      }
+    } finally {
+      release();
+    }
+  }
+
+  private async push(
+    id: string,
+    source: ReadableStream<Uint8Array>,
+    options: { maxBytes: number; size?: number; signal?: AbortSignal },
+  ): Promise<Received> {
+    const { maxBytes, size } = options;
+    const signal = this.signalOf(options.signal);
+    const pieces = new PieceReader(source);
+    try {
       if (size !== undefined && size > maxBytes) {
         throw new HostError("TOO_LARGE", `The file has ${size} bytes, more than ${maxBytes} may be sent`);
       }
@@ -287,8 +328,6 @@ export class RunnerTransfers {
     } catch (err) {
       pieces.cancel();
       throw err;
-    } finally {
-      release?.();
     }
   }
 

@@ -145,10 +145,12 @@ export function NodeRemoveDialog({
                 <p className="flex items-start gap-2 text-foreground">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                   <span>
-                    {t("admin.nodes.removal.left", {
-                      servers: String(left?.servers ?? 0),
-                      backups: String(left?.backups ?? 0),
-                    })}
+                    {node?.role === "cloudnet"
+                      ? t("networkBackups.leaving", { count: left?.backups ?? 0 })
+                      : t("admin.nodes.removal.left", {
+                          servers: String(left?.servers ?? 0),
+                          backups: String(left?.backups ?? 0),
+                        })}
                   </span>
                 </p>
                 <div className="flex items-start gap-2">
@@ -158,7 +160,7 @@ export function NodeRemoveDialog({
                     onCheckedChange={(v) => setLeaveData(v === true)}
                   />
                   <Label htmlFor="node-remove-leave-data" className="text-sm font-normal leading-snug">
-                    {t("admin.nodes.removal.leaveData")}
+                    {t(node?.role === "cloudnet" ? "networkBackups.leave" : "admin.nodes.removal.leaveData")}
                   </Label>
                 </div>
               </div>

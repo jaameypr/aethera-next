@@ -1,5 +1,5 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
-import { SAVE_STATES, type SaveState } from "@/host/protocol/cloudnet-files";
+import { SAVE_STATES, TASK_NAME_MAX, type SaveState } from "@/host/protocol/cloudnet-files";
 import { SERVICE_NAME_MAX } from "./network-service";
 
 /**
@@ -24,6 +24,8 @@ export interface INetworkBackupRestore {
   /** Whether the service runs again: not when it did not run before, and not when it could not be started. */
   started: boolean | null;
   error: string | null;
+  /** What the node gave up on (RestoreLeft); null: nothing, or it is still at it. */
+  left: { start: boolean; maintenance: string | null } | null;
 }
 
 export interface INetworkBackup extends Document {
@@ -43,6 +45,7 @@ export interface INetworkBackup extends Document {
   bytes: number;
   entries: number;
   skipped: number;
+  cut: number;
   saved: SaveState | null;
   /** The last time it was put back into its service. */
   restore: INetworkBackupRestore | null;
@@ -56,6 +59,13 @@ const RestoreSchema = new Schema<INetworkBackupRestore>(
     by: { type: Schema.Types.ObjectId, ref: "User", required: true },
     started: { type: Boolean, default: null },
     error: { type: String, default: null, maxlength: 64 },
+    left: {
+      type: new Schema(
+        { start: { type: Boolean, required: true }, maintenance: { type: String, default: null, maxlength: TASK_NAME_MAX } },
+        { _id: false },
+      ),
+      default: null,
+    },
   },
   { _id: false },
 );
@@ -71,6 +81,7 @@ const NetworkBackupSchema = new Schema<INetworkBackup>({
   bytes: { type: Number, default: 0 },
   entries: { type: Number, default: 0 },
   skipped: { type: Number, default: 0 },
+  cut: { type: Number, default: 0 },
   saved: { type: String, enum: [...SAVE_STATES, null], default: null },
   restore: { type: RestoreSchema, default: null },
   createdAt: { type: Date, default: Date.now, immutable: true },

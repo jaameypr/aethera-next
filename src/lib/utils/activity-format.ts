@@ -236,7 +236,7 @@ export function activityLabelParts(
   if (SERVICE_DISK_CHANGE.test(action)) {
     if (action === "NETWORK_BACKUP_DELETED" && details.byRule === true) key = "NETWORK_BACKUP_DELETED_BY_RULE";
     const label = t(`activity.actions.${key}`, vars);
-    const outcome = details.result === "failed" || details.result === "unknown" ? details.result : null;
+    const outcome = ["failed", "unknown", "partly"].find((result) => result === details.result);
     return [{ text: outcome ? `${label} ${t(`activity.nodeOutcome.${outcome}`)}` : label }];
   }
   const label = t(`activity.actions.${key}`, vars);

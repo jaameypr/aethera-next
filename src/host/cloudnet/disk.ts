@@ -49,7 +49,7 @@ export async function createDisk(d: {
         files,
         transfers,
         cloudnetDir: d.config.cloudnetDir,
-        assertKept: (service) => backups.assertKept(service),
+        change: (service, work) => backups.change(service, work),
       }),
       ...createBackupHandlers({ backups, store, transfers }),
     },

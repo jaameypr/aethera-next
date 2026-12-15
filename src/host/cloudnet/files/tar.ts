@@ -1,7 +1,7 @@
 import { HostError } from "../../errors";
 import type { HeldFolder } from "../../local/contained-file";
 import { NotAPlainFileError } from "../../local/contained-file";
-import { FILE_DEPTH_MAX, isFileName, isLeftOutOfBackup, isOwnName } from "../../protocol/cloudnet-files";
+import { FILE_DEPTH_MAX, isFileName, isOwnName } from "../../protocol/cloudnet-files";
 
 /**
  * The archive of a static service's folder: a tar of plain files and real
@@ -31,8 +31,10 @@ export interface TarLimits {
 export interface Packed {
   entries: number;
   bytes: number;
-  /** Not in the archive (a link, a pipe, gone before it was read), or cut short while it was read. */
+  /** Not in the archive: a link, a pipe, or gone before it was read. */
   skipped: number;
+  /** In it, with zeros at their end: files that got shorter while they were read. */
+  cut: number;
 }
 
 interface Entry {
@@ -114,9 +116,9 @@ export function entryHeader(entry: Entry): Buffer {
 export async function* packFolder(
   folder: HeldFolder,
   limits: TarLimits,
-  leftOut: (name: string, depth: number) => boolean = isLeftOutOfBackup,
+  leftOut: (name: string, depth: number) => boolean,
 ): AsyncGenerator<Buffer, Packed> {
-  const sum: Packed = { entries: 0, bytes: 0, skipped: 0 };
+  const sum: Packed = { entries: 0, bytes: 0, skipped: 0, cut: 0 };
 
   function count(size: number): void {
     sum.entries++;
@@ -150,7 +152,7 @@ export async function* packFolder(
         yield buffer.subarray(0, bytesRead);
       }
       // It shrank while it was read: its header said how much comes.
-      if (left > 0) sum.skipped++;
+      if (left > 0) sum.cut++;
       while (left > 0) {
         const zeros = Buffer.alloc(Math.min(READ_BYTES, left));
         left -= zeros.byteLength;

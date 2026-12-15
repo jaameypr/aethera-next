@@ -119,15 +119,21 @@ async function readAtMost(res: Response, max: number): Promise<string> {
   return body.bytes().toString("utf-8");
 }
 
+/** What a service's plugins have it say: of any size, and nothing the runner goes by. */
+const SAID: ReadonlySet<string> = new Set(["properties"]);
+const NOTHING: ReadonlySet<string> = new Set();
+
 /**
  * The answer's body as the panel is given it; TooLarge past RELAY_BODY_MAX.
+ * `whole`: as the runner itself needs it, short of what a service says of
+ * itself only.
  * Nothing of a body that is not JSON, where something is to be left out: it
  * cannot be looked through.
  */
-async function bodyOf(res: Response, call: RestCall): Promise<string> {
+async function bodyOf(res: Response, call: RestCall, whole: boolean): Promise<string> {
   const names = leftOutOf(call.method, call.path);
   if (!names) return readAtMost(res, RELAY_BODY_MAX);
-  const cut = new JsonCut({ without: names, properties: KEPT_PROPERTIES, max: RELAY_BODY_MAX });
+  const cut = new JsonCut({ ...(whole ? { without: NOTHING, top: SAID } : { without: names, properties: KEPT_PROPERTIES }), max: RELAY_BODY_MAX });
   await eachPiece(res, RELAY_WHOLE_MAX, (piece) => cut.take(piece));
   return cut.end();
 }
@@ -146,6 +152,7 @@ export class RestRelay {
   private readonly timeoutMs: number;
   private readonly callMaxMs: number;
   private readonly allowed: RelayCheckOptions;
+  private readonly whole: boolean;
   private token: { value: string; until: number } | null = null;
   private asking: Promise<string> | null = null;
   private readonly turns = new Turns(CALLS_AT_ONCE);
@@ -162,6 +169,12 @@ export class RestRelay {
     callMaxMs?: number;
     /** Other pairs than RELAY_ALLOWED: the runner's own calls (backups/control.ts), never the panel's. */
     allowed?: RelayPairs;
+    /**
+     * Answers keep the fields a service's secrets may be in (leftOutOf): for
+     * backups/control.ts alone, which has CloudNet make a service again from
+     * them. What comes of it stays in the runner.
+     */
+    whole?: boolean;
   }) {
     const url = new URL(o.baseUrl);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
@@ -174,6 +187,7 @@ export class RestRelay {
     this.timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
     this.callMaxMs = o.callMaxMs ?? RELAY_CALL_MAX_MS;
     this.allowed = o.allowed ? { allowed: o.allowed } : {};
+    this.whole = o.whole ?? false;
   }
 
   async call(c: RestCall): Promise<RestAnswer> {
@@ -195,7 +209,7 @@ export class RestRelay {
       await this.untilDeadline(turn, deadline);
       const res = await this.authorized(url, c.method, body, deadline, this.timeoutMs);
       try {
-        return { status: res.status, contentType: contentTypeOf(res), body: await bodyOf(res, c) };
+        return { status: res.status, contentType: contentTypeOf(res), body: await bodyOf(res, c, this.whole) };
       } catch (err) {
         if (err instanceof TooLarge) {
           throw new HostError("TOO_LARGE", `CloudNet's answer is larger than the relay takes (${RELAY_BODY_MAX} bytes)`);

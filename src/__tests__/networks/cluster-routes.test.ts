@@ -15,7 +15,7 @@ const calls = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/networks/cluster-connect", () => ({ connectNode: calls.connectNode, applyCluster: calls.applyCluster }));
 vi.mock("@/lib/networks/cluster-remove", () => ({
-  removalOf: async () => ({ services: [], known: true, drains: false, online: true }),
+  removalOf: async () => ({ services: [], known: true, drains: false, online: true, backups: 0 }),
   removeFromNetwork: calls.removeFromNetwork,
   backToStandalone: calls.backToStandalone,
 }));

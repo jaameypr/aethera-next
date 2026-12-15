@@ -57,6 +57,16 @@ describe("an answer cut down while it comes in", () => {
     }
   });
 
+  it("can leave a field out of the answer alone, and let all that is in the others on", () => {
+    const inner = { properties: { list: [{ a: 1 }] }, environmentVariables: { P: "x" } };
+    const said = JSON.stringify({ properties: { Motd: "x".repeat(1000) }, configuration: inner, port: 1 });
+    for (const size of [1, 64 * 1024]) {
+      const it = new JsonCut({ without: new Set(), top: new Set(["properties"]), max: 200 });
+      for (let i = 0; i < said.length; i += size) it.take(Buffer.from(said.slice(i, i + size)));
+      expect(JSON.parse(it.end())).toEqual({ configuration: inner, port: 1 });
+    }
+  });
+
   it("takes any depth and size of what does not go on, and neither of what does", () => {
     const deep = (n: number) => `${"[".repeat(n)}${"]".repeat(n)}`;
     expect(cut(`{"properties":{"x":${deep(2_000_000)},"Online":true},"threads":${deep(1_000_000)},"a":1}`)).toBe('{"properties":{"Online":true},"a":1}');

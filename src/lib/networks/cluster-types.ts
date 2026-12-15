@@ -141,4 +141,6 @@ export interface RemovalView {
   /** It is in a cluster with others, so its services may go on there: it is drained first. */
   drains: boolean;
   online: boolean;
+  /** Backups of static services that lie on it: out of the panel's reach once it is removed. */
+  backups: number;
 }
