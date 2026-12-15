@@ -3028,6 +3028,7 @@ export const de = {
       commandLines: "Ein Befehl ist eine einfache Zeile ohne Zeilenumbrüche und unsichtbare Zeichen.",
       commandCloudnet:
         "Das wäre ein Befehl für CloudNet selbst, nicht für diesen Service. Befehle für CloudNet gehören in den Konsolen-Tab des Netzwerks.",
+    },
   },
   networkPlayers: {
     subtitle: "Wer in diesem Netzwerk online ist, über welchen Proxy und auf welchem Server.",

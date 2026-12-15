@@ -3010,6 +3010,7 @@ export const en = {
       commandLines: "A command is one plain line, without line breaks or invisible characters.",
       commandCloudnet:
         "This would be a command for CloudNet itself, not for this service. CloudNet's commands belong into the Console tab of the network.",
+    },
   },
   networkPlayers: {
     subtitle: "Who is online in this network, through which proxy, and on which server.",
