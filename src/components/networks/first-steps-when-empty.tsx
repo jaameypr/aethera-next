@@ -1,3 +1,4 @@
+import { onlyOnPanelMachine } from "@/lib/networks/first-steps";
 import { getNetworkState } from "@/lib/networks/network-state";
 import { NetworkFirstSteps } from "./network-first-steps";
 
@@ -11,7 +12,7 @@ export async function FirstStepsWhenEmpty({ networkId, networkKey }: { networkId
   if (state.readAt === null || state.stale || state.problem !== null || state.services.length > 0) return null;
   return (
     <div className="xl:w-[26rem] xl:shrink-0">
-      <NetworkFirstSteps networkKey={networkKey} canUseConsole />
+      <NetworkFirstSteps networkKey={networkKey} canUseConsole local={onlyOnPanelMachine(state.nodes)} />
     </div>
   );
 }

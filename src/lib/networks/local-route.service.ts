@@ -5,12 +5,13 @@ import { NetworkModel, type INetwork } from "@/lib/db/models/network";
 import { HttpError } from "@/lib/api/errors";
 import { networkLogKey } from "@/lib/constants/nodes";
 import { LOCAL_HOST_ID, localHostOff } from "@/lib/hosts";
+import { cloudnetHostMetrics } from "@/lib/nodes/cloudnet.service";
 import { localNode, type LocalNode } from "@/lib/nodes/local-node";
 import { playersDomainOf, syncRoutes } from "@/lib/routing/routes-sync";
 import { routerView } from "@/lib/routing/routing.service";
 import { assertRouteNameFree, holdRouteName, parseRouteName } from "@/lib/routing/server-routing.service";
 import { withServerNamesLock } from "@/lib/services/server-folders.service";
-import { PUBLIC_ADDRESS_NAME } from "@/host/protocol/cloudnet";
+import { PUBLIC_ADDRESS_NAME, type WallsState } from "@/host/protocol/cloudnet";
 import { routeHostname } from "@/host/rules/routing";
 import type { RouteReason } from "@/host/types";
 import { objectIdOf } from "./ids";
@@ -48,6 +49,8 @@ export interface LocalNodeSetup {
   servicePorts: readonly [number, number];
   memoryMaxMb: number;
   commands: string[];
+  /** Whether the rules that keep CloudNet away from the panel are in place, as the node says; null: it does not say now. */
+  walls: WallsState | null;
 }
 
 /**
@@ -62,19 +65,35 @@ export function proxyCommands(port: number): string[] {
 /** The node on the panel's machine, when it is this network's. */
 async function nodeHere(networkId: string): Promise<LocalNode | null> {
   const node = await localNode();
-  return node?.networkId === networkId ? node : null;
+  return node?.live && node.networkId === networkId ? node : null;
+}
+
+/** How long a page waits for the node's word on its rules. */
+const WALLS_WAIT_MS = 5_000;
+
+async function wallsOf(nodeId: string): Promise<WallsState | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => (timer = setTimeout(resolve, WALLS_WAIT_MS, null)));
+  const said = cloudnetHostMetrics(nodeId).then(
+    (metrics) => metrics.walls ?? null,
+    () => null,
+  );
+  return Promise.race([said, late]).finally(() => clearTimeout(timer));
 }
 
 function noNodeHere(): HttpError {
   return new HttpError(404, "This network has no node on the panel's machine", "NO_LOCAL_NODE");
 }
 
-/** The network's hostname and the node it is for; null for a network with no node on the panel's machine. */
-export async function localRouteOf(access: Pick<NetworkAccess, "id">): Promise<{ route: LocalRouteView; setup: LocalNodeSetup } | null> {
+/** The network's hostname and, with `withSetup`, the node it is for; null for a network with no node on the panel's machine. */
+export async function localRouteOf(
+  access: Pick<NetworkAccess, "id">,
+  withSetup: boolean,
+): Promise<{ route: LocalRouteView; setup: LocalNodeSetup | null } | null> {
   const node = await nodeHere(access.id);
   if (!node) return null;
   const { proxyPort, servicePorts, memoryMaxMb } = node;
-  const setup = { proxyPort, servicePorts, memoryMaxMb, commands: proxyCommands(proxyPort) };
+  const setup = withSetup ? { proxyPort, servicePorts, memoryMaxMb, commands: proxyCommands(proxyPort), walls: await wallsOf(node.id) } : null;
   const stored = (await NetworkModel.findById(access.id).select("localRoute").lean<Pick<INetwork, "localRoute">>())?.localRoute;
   const name = stored?.name ?? null;
   const proxyProtocol = stored?.proxyProtocol === true;

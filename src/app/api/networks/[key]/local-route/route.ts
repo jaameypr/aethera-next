@@ -7,13 +7,14 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
-/** The network's hostname as this user sees it; `setup` (ports, memory, commands) for who manages nodes; all null without a node there. */
+/** The network's hostname as this user sees it; `setup` (ports, memory, commands, the rules around CloudNet) for who manages nodes; all null without a node there. */
 async function answer(access: NetworkAccess, userId: string): Promise<Response> {
-  const [found, managesNodes] = await Promise.all([localRouteOf(access), checkPermission(userId, "nodes.manage")]);
+  const managesNodes = await checkPermission(userId, "nodes.manage");
+  const found = await localRouteOf(access, managesNodes);
   return Response.json(
     {
       route: found?.route ?? null,
-      setup: managesNodes ? (found?.setup ?? null) : null,
+      setup: found?.setup ?? null,
       canChange: managesNodes && access.permissions.has("network.settings"),
     },
     { headers: NO_STORE },

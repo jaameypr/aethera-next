@@ -176,7 +176,9 @@ export async function tieStatics(nodeId: string, id: string): Promise<string[]> 
 }
 
 /** Whether the network's other nodes are let at a port by the rules of a node's install. */
-const isLetIn = (port: number) => port >= SERVICE_PORTS[0] && port <= SERVICE_PORTS[1] && port !== WIREGUARD_PORT;
+const isLetIn = (port: number, [from, to] = SERVICE_PORTS) => port >= from && port <= to && port !== WIREGUARD_PORT;
+/** By CloudNet's name of a node: its own range, where that is not SERVICE_PORTS (the one on the panel's machine). */
+type Ranges = ReadonlyMap<string, readonly [from: number, to: number]>;
 
 /**
  * The services that run where they should not, of an answer to GET
@@ -185,7 +187,7 @@ const isLetIn = (port: number) => port >= SERVICE_PORTS[0] && port <= SERVICE_PO
  * for 127.0.0.1 without a word, so what counts is where a service listens,
  * not what its task says.
  */
-export function reachOf(answer: unknown, members: ReadonlyMap<string, string>): ServiceReach[] {
+export function reachOf(answer: unknown, members: ReadonlyMap<string, string>, ranges: Ranges = new Map()): ServiceReach[] {
   const list = obj(answer).services;
   if (!Array.isArray(list)) return [];
   return list.slice(0, SERVICES_MAX).flatMap((one): ServiceReach[] => {
@@ -198,10 +200,10 @@ export function reachOf(answer: unknown, members: ReadonlyMap<string, string>): 
     const name = { service: service.name };
     if (/^(127\.|::1$|localhost$)/.test(at.host)) return [{ ...name, problem: "loopback" }];
     if (at.host !== own) return [{ ...name, problem: "open" }];
-    return typeof at.port === "number" && !isLetIn(at.port) ? [{ ...name, problem: "port" }] : [];
+    return typeof at.port === "number" && !isLetIn(at.port, ranges.get(service.cloudnetNode)) ? [{ ...name, problem: "port" }] : [];
   });
 }
 
-export async function serviceReach(nodeId: string, members: ReadonlyMap<string, string>): Promise<ServiceReach[]> {
-  return reachOf(await ask(nodeId, "/api/v3/service"), members);
+export async function serviceReach(nodeId: string, members: ReadonlyMap<string, string>, ranges?: Ranges): Promise<ServiceReach[]> {
+  return reachOf(await ask(nodeId, "/api/v3/service"), members, ranges);
 }

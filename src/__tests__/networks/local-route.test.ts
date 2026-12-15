@@ -8,6 +8,14 @@ import { activeCloudnetNode, callRoute, networkFixture, setUpNetworkDb, type Net
 // with network.settings who also holds nodes.manage, and sent to the panel's
 // router alone. The port is the node's, never one a user says.
 
+const walls = vi.hoisted(() => ({ asked: [] as string[], answer: async (): Promise<object> => ({}) }));
+vi.mock("@/lib/nodes/cloudnet.service", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/nodes/cloudnet.service")>()),
+  cloudnetHostMetrics: (id: string) => {
+    walls.asked.push(id);
+    return walls.answer();
+  },
+}));
 const hosts = vi.hoisted(() => ({ byId: new Map<string, unknown>(), engine: "engine-one" as string | null }));
 vi.mock("@/lib/hosts", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/hosts")>();
@@ -126,6 +134,7 @@ describe("setting the hostname", () => {
       servicePorts: [44955, 45954],
       memoryMaxMb: 4096,
       commands: ["tasks task Proxy set startPort 44950", "tasks task Proxy set hostAddress public"],
+      walls: null,
     });
     expect(await stored()).toEqual({ name: "lobby", proxyProtocol: true });
     expect(lastWish()).toEqual({ domain: "mc.example.com", routes: [], cloudnet: { name: "lobby", port: 44950, proxyProtocol: true } });
@@ -258,6 +267,42 @@ describe("one set of names on the machine", () => {
   });
 });
 
+describe("the rules around CloudNet there", () => {
+  const read = async (user: string) => (await (await call("GET", user)).json()) as { setup: { walls: unknown } | null };
+  beforeEach(() => {
+    walls.asked = [];
+  });
+
+  it("are told to who manages nodes, as the node says them", async () => {
+    walls.answer = async () => ({ walls: { state: "kept", lostAt: 1_790_000_000 } });
+    expect((await read(f.users.admin)).setup?.walls).toEqual({ state: "kept", lostAt: 1_790_000_000 });
+    expect(walls.asked).toEqual([nodeId]);
+    walls.asked = [];
+    expect((await read(f.users.owner)).setup).toBeNull();
+    expect(walls.asked).toEqual([]);
+  });
+
+  it("are not known while the node does not say, and the page does not wait for it", async () => {
+    walls.answer = async () => {
+      throw new Error("HOST_UNREACHABLE");
+    };
+    expect((await read(f.users.admin)).setup?.walls).toBeNull();
+    // A runner that says nothing of them.
+    walls.answer = async () => ({ cores: 1 });
+    expect((await read(f.users.admin)).setup?.walls).toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      walls.answer = () => new Promise(() => {});
+      const answer = service.localRouteOf({ id: f.id }, true);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await answer)?.setup?.walls).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("where the route goes", () => {
   it("only into the wish of the panel's machine, never a node's", async () => {
     await put("lobby");
@@ -271,7 +316,7 @@ describe("where the route goes", () => {
     await put("lobby");
     hosts.engine = "engine-two";
     expect(await sync.wishFor("local")).toEqual({ domain: "mc.example.com", routes: [] });
-    expect(await service.localRouteOf({ id: f.id })).toBeNull();
+    expect(await service.localRouteOf({ id: f.id }, true)).toBeNull();
   });
 
   it("nowhere once the node is revoked: the name goes, the router is told, and the next node starts without one", async () => {
@@ -282,6 +327,17 @@ describe("where the route goes", () => {
     expect(await names.isRouteNameFree("local", "lobby", undefined, "demo")).toBe(false);
     await hereIn(f.id, "again");
     expect(await sync.wishFor("local")).not.toHaveProperty("cloudnet");
+  });
+
+  it("to the network's node that is here now, also once one from before a move of the panel is revoked", async () => {
+    await put("lobby");
+    const before = await activeCloudnetNode(f.id, "before");
+    await NodeModel.updateOne(
+      { _id: before },
+      { $set: { local: { engine: "engine-zero", hosts: ["local"], proxyPort: 44950, servicePorts: [44955, 45954], memoryMaxMb: 4096, at: new Date() } } },
+    );
+    await nodes.revokeNode(before, f.users.admin);
+    expect(await stored()).toEqual({ name: "lobby", proxyProtocol: false });
   });
 
   it("a router that cannot be told keeps the change, which is sent again later", async () => {

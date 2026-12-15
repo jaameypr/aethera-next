@@ -12,6 +12,8 @@ import { WIREGUARD_PORT } from "@/host/protocol/cloudnet";
 import { HttpError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel, type INode, type NodeCluster, type NodeState } from "@/lib/db/models/node";
+import { panelEngineId } from "@/lib/hosts";
+import { isMarkedLocal } from "@/lib/nodes/local-node";
 import { isOnline } from "@/lib/nodes/presence";
 import type { ClusterCode, ClusterEndpoint } from "./cluster-types";
 
@@ -40,8 +42,8 @@ export interface ClusterNode {
   name: string;
   state: NodeState;
   online: boolean;
-  /** On the panel's own machine (force mode), whose firewall is the owner's. */
-  local: boolean;
+  /** On the panel's own machine now (force mode), whose firewall is the owner's: the ports the others may reach there. */
+  local: { servicePorts: readonly [from: number, to: number] } | null;
   endpoint: ClusterEndpoint | null;
   cluster: NodeCluster | null;
   enrolledAt: number;
@@ -49,8 +51,8 @@ export interface ClusterNode {
 
 type NodeDoc = Pick<
   INode,
-  "_id" | "name" | "state" | "lastSeenAt" | "seenAddress" | "wireguardEndpoint" | "cluster" | "enrolledAt"
-> & { local?: unknown };
+  "_id" | "name" | "state" | "lastSeenAt" | "seenAddress" | "wireguardEndpoint" | "cluster" | "enrolledAt" | "local"
+>;
 
 /** Where the others reach the node's WireGuard: what an admin set, or else where it called the panel from. */
 function endpointOf(doc: NodeDoc): ClusterEndpoint | null {
@@ -63,15 +65,17 @@ function endpointOf(doc: NodeDoc): ClusterEndpoint | null {
   return seen === null ? null : { host: seen, port: WIREGUARD_PORT, set: false };
 }
 
-function toNode(doc: NodeDoc): ClusterNode {
+function toNode(doc: NodeDoc, engine: string | null): ClusterNode {
   const id = doc._id.toString();
+  const local = isMarkedLocal(doc, engine) ? doc.local : undefined;
   return {
     id,
     name: doc.name,
     state: doc.state,
     online: doc.state === "active" && isOnline(id, doc.lastSeenAt),
-    local: !!doc.local,
-    endpoint: endpointOf(doc),
+    local: local ? { servicePorts: [local.servicePorts[0], local.servicePorts[1]] } : null,
+    // It calls the panel from inside the machine, at an address no other one gets to.
+    endpoint: local && !doc.wireguardEndpoint ? null : endpointOf(doc),
     cluster: doc.cluster
       ? {
           state: doc.cluster.state,
@@ -95,7 +99,8 @@ export async function clusterNodesOf(networkId: string): Promise<ClusterNode[]> 
   })
     .select("_id name state lastSeenAt seenAddress wireguardEndpoint cluster enrolledAt local")
     .lean<NodeDoc[]>();
-  return docs.map(toNode).sort((a, b) => a.enrolledAt - b.enrolledAt || (a.id < b.id ? -1 : 1));
+  const engine = docs.some((doc) => doc.local) ? await panelEngineId() : null;
+  return docs.map((doc) => toNode(doc, engine)).sort((a, b) => a.enrolledAt - b.enrolledAt || (a.id < b.id ? -1 : 1));
 }
 
 /** In the cluster, or on its way out of it: the others have it as a peer and an entry. */

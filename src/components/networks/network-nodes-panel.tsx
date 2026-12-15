@@ -441,7 +441,9 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         })}
       </div>
 
-      {data?.nodes.some((node) => node.local && node.state === "active") && <LocalNodeCard networkKey={networkKey} />}
+      {data?.nodes.some((node) => node.local && node.state === "active") && (
+        <LocalNodeCard networkKey={networkKey} clustered={cluster.view?.clustered === true} />
+      )}
 
       {canManage && (
         <>

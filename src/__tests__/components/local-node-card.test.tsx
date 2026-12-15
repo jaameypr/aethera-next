@@ -38,6 +38,7 @@ const SETUP = {
   servicePorts: [44955, 45954],
   memoryMaxMb: 4096,
   commands: ["tasks task Proxy set startPort 44950", "tasks task Proxy set hostAddress public"],
+  walls: { state: "kept", lostAt: null } as { state: string; lostAt: number | null } | null,
 };
 
 let answer: { route: typeof ROUTE | null; setup: typeof SETUP | null; canChange: boolean };
@@ -125,6 +126,27 @@ describe("the hostname's state", () => {
     expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
+  it.each([
+    [{ state: "kept", lostAt: null }, /are in place\. They are checked every half minute/, false],
+    [{ state: "kept", lostAt: 1_790_000_000 }, /are in place\. They are checked every half minute/, true],
+    [{ state: "failed", lostAt: null }, /could not be loaded\. Plugins could reach the panel and its database now/, false],
+    [{ state: "unknown", lostAt: null }, /Right now nobody says whether/, false],
+    [null, /Right now nobody says whether/, false],
+  ])("says whether the rules around CloudNet stand (%j)", async (walls, text, lost) => {
+    await show({}, { setup: { ...SETUP, walls } });
+    const said = screen.getByTestId("local-node-walls").textContent!;
+    expect(said).toMatch(text);
+    expect(/Last found missing or changed, and loaded again: .*2026/.test(said)).toBe(lost);
+  });
+
+  it("asks for a proxy task of its own where the network has nodes on other machines", async () => {
+    await show();
+    expect(screen.queryByText(/give the proxy on this machine a task of its own/)).toBeNull();
+    cleanup();
+    render(<LocalNodeCard networkKey="lobby" clustered />);
+    expect(await screen.findByText(/give the proxy on this machine a task of its own/)).toBeTruthy();
+  });
+
   it("is nothing for a network without such a node", async () => {
     answer = { route: null, setup: null, canChange: false };
     const { container } = render(<LocalNodeCard networkKey="lobby" />);
@@ -140,6 +162,7 @@ describe("the hostname's state", () => {
     expect(screen.getByText("Wird nicht weitergegeben")).toBeTruthy();
     expect(screen.getByText(/Docker hat auf dieser Maschine kein Bridge-Netz/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Hostnamen speichern" })).toBeTruthy();
+    expect(screen.getByTestId("local-node-walls").textContent).toMatch(/^Die Regeln, die CloudNet vom Panel fernhalten, stehen/);
     cleanup();
     await show({ ...NONE, reason: "host-off", domain: null });
     expect(screen.getByText(/hat keine eigenen Server und damit keinen Router/)).toBeTruthy();

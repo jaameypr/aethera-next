@@ -81,10 +81,6 @@ function partners(nodes: ClusterNode[], nodeId: string): { node: ClusterNode; ot
   }
   const others = members.length > 0 ? members : [first!];
   const all = [...others, node];
-  const local = all.filter((n) => n.local);
-  if (local.length) {
-    throw new ClusterProblem("CLUSTER_LOCAL_NODE", `The panel does not set up a cluster on its own machine (${names(local).join(", ")})`, names(local));
-  }
   const away = all.filter((n) => !n.online);
   if (away.length) throw new ClusterProblem("CLUSTER_NODE_OFFLINE", `Not connected to the panel: ${names(away).join(", ")}`, names(away));
   checkEndpoints(all);

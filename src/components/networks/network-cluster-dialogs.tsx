@@ -18,6 +18,7 @@ import { useLocale } from "@/context/locale-context";
 import type { ClusterNodeView, ClusterView, RemovalView } from "@/lib/networks/cluster-types";
 import { cn } from "@/lib/utils";
 import { clusterRequest, withPort } from "./cluster-request";
+import { PanelMachineNote } from "./panel-machine-note";
 
 /**
  * The dialogs of a network's cluster (#63), all for who manages nodes. Each
@@ -124,6 +125,7 @@ export function ConnectNodeDialog({ networkKey, view, node, onClose, onChanged }
               ))}
             </dl>
           </div>
+          <PanelMachineNote nodes={involved} />
           <Failure text={error} />
         </div>
         <DialogFooter>
@@ -181,6 +183,7 @@ export function NodeEndpointDialog({ networkKey, node, onClose, onChanged }: Dia
             if (!busy && portOk && host.trim()) save({ host: host.trim(), port: Number(port) });
           }}
         >
+          {node.local && <p className="text-sm text-warning">{t("nodes.local.cluster.endpoint")}</p>}
           <div className="space-y-1.5">
             <Label htmlFor="cluster-endpoint-host">{t("networkCluster.endpoint.host")}</Label>
             <Input

@@ -24,7 +24,6 @@ export const CLUSTER_CODES = [
   "CLUSTER_BUSY",
   "CLUSTER_RESTART_UNCONFIRMED",
   "CLUSTER_IS_FIRST",
-  "CLUSTER_LOCAL_NODE",
   "CLUSTER_NODE_OFFLINE",
   "CLUSTER_NO_ENDPOINT",
   "CLUSTER_BAD_ENDPOINT",
@@ -76,6 +75,8 @@ export interface ClusterNodeView {
   /** Both only for who manages nodes; null for everyone else. */
   address: string | null;
   endpoint: ClusterEndpoint | null;
+  /** On the panel's own machine (#64): the ports of its services. Also only for who manages nodes. */
+  local: { servicePorts: readonly [from: number, to: number] } | null;
 }
 
 /**

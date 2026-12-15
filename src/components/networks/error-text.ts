@@ -50,7 +50,6 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   CLUSTER_BUSY: "networkCluster.errors.busy",
   CLUSTER_RESTART_UNCONFIRMED: "networkCluster.errors.restartUnconfirmed",
   CLUSTER_IS_FIRST: "networkCluster.errors.isFirst",
-  CLUSTER_LOCAL_NODE: "networkCluster.errors.localNode",
   CLUSTER_NODE_OFFLINE: "networkCluster.errors.nodeOffline",
   CLUSTER_NO_ENDPOINT: "networkCluster.errors.noEndpoint",
   CLUSTER_BAD_ENDPOINT: "networkCluster.errors.badEndpoint",

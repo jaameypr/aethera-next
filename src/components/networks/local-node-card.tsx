@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Loader2, Route } from "lucide-react";
+import { AlertTriangle, Loader2, Route, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -31,7 +31,13 @@ interface Answer {
   /** null: the network has no node on the panel's machine (any more). */
   route: RouteView | null;
   /** Only for who manages nodes. */
-  setup: { proxyPort: number; servicePorts: [number, number]; memoryMaxMb: number; commands: string[] } | null;
+  setup: {
+    proxyPort: number;
+    servicePorts: [number, number];
+    memoryMaxMb: number;
+    commands: string[];
+    walls: { state: "kept" | "failed" | "unknown"; lostAt: number | null } | null;
+  } | null;
   canChange: boolean;
 }
 
@@ -57,12 +63,37 @@ function whyText(t: TFunction, why: string | null): string {
   return t("nodes.local.route.routerDown");
 }
 
+/** Whether the rules that keep CloudNet away from the panel are in place: loaded again every half minute, whoever took them away. */
+function Walls({ walls }: { walls: NonNullable<Answer["setup"]>["walls"] }) {
+  const { t, locale } = useLocale();
+  const state = walls?.state ?? "unknown";
+  const lostAt = walls?.lostAt ?? null;
+  const fine = state === "kept" && lostAt === null;
+  const Icon = fine ? ShieldCheck : ShieldAlert;
+  const tone = fine ? "text-success" : state === "failed" ? "text-destructive" : "text-warning";
+  return (
+    <div role="status" className="flex items-start gap-2 text-sm" data-testid="local-node-walls">
+      <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${tone}`} aria-hidden />
+      <div className="min-w-0 space-y-1">
+        <p className={fine ? "text-muted-foreground" : undefined}>{t(`nodes.local.walls.${state}`)}</p>
+        {lostAt !== null && (
+          <p className="text-muted-foreground">
+            {t("nodes.local.walls.lost", { time: new Date(lostAt * 1000).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }) })}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The way of the players to a network whose node runs on the panel's own
  * machine (#64): a hostname the panel's router passes on to its proxy, set
  * here by who may, and what the proxy needs so that the router reaches it.
+ * Beside it, for who manages nodes, whether CloudNet is still kept away from
+ * the panel. `clustered`: the network has nodes on other machines too.
  */
-export function LocalNodeCard({ networkKey }: { networkKey: string }) {
+export function LocalNodeCard({ networkKey, clustered = false }: { networkKey: string; clustered?: boolean }) {
   const { t } = useLocale();
   const id = useId();
   const [data, setData] = useState<Answer | null>(null);
@@ -268,10 +299,12 @@ export function LocalNodeCard({ networkKey }: { networkKey: string }) {
                 memory: formatBytes(setup.memoryMaxMb * 1024 * 1024, 1),
               })}
             </p>
+            <Walls walls={setup.walls} />
             {!route.reason && (
               <>
                 <p className="text-sm font-medium">{t("nodes.local.route.setup")}</p>
                 <p className="text-sm text-muted-foreground">{t("nodes.local.route.setupIntro")}</p>
+                {clustered && <p className="text-sm text-warning">{t("nodes.local.route.setupCluster")}</p>}
                 <NodeCommand label={t("nodes.local.route.setupPort")} command={setup.commands[0]} />
                 <NodeCommand label={t("nodes.local.route.setupAddress")} command={setup.commands[1]} />
                 <p className="text-sm text-muted-foreground">{t("nodes.local.route.setupAfter")}</p>

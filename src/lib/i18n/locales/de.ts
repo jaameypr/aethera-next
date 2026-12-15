@@ -3039,7 +3039,7 @@ export const de = {
       runIt:
         "Führe den Befehl selbst auf der Maschine aus, auf der das Panel läuft: Das Panel installiert dort nichts von sich aus.",
       mayUse:
-        "CloudNet bekommt einen Teil des Arbeitsspeichers und die Ports {from} bis {to} und den des Proxys. Die Installation zeigt beides und fragt dich, bevor sie etwas ändert.",
+        "CloudNet bekommt einen Teil des Arbeitsspeichers und die Ports {from} bis {to} und den des Proxys. Die Installation nennt beides, bevor sie etwas ändert, und fragt nur, ob du die EULA annimmst. Für eine andere Grenze häng --memory und eine Zahl in MB an den Befehl an.",
       cannotReach:
         "CloudNet kommt nicht an das Panel, seine Datenbank, seine Dateien, Docker oder deine anderen Server. Die Festplatte teilen sie sich: Behalte ihren freien Platz im Blick.",
       portHint: "Hier lauscht der Proxy für den Router des Panels, nicht für Spieler von außen.",
@@ -3054,7 +3054,7 @@ export const de = {
       ports: {
         description: "Die Ports, die {name} auf der Maschine des Panels benutzt.",
         notOurs:
-          "Das Panel fasst die Firewall dieser Maschine nicht an. Du musst keinen dieser Ports öffnen: Spieler kommen über den Router des Panels herein.",
+          "Das Panel fasst die Firewall dieser Maschine nicht an. Du musst keinen dieser Ports öffnen: Spieler kommen über den Router des Panels herein. Nur wenn du diesen Node mit Nodes auf anderen Maschinen verbindest, muss eine Firewall diese hereinlassen; Verbinden nennt dir dann die Befehle.",
         proxy: "Für den Proxy reserviert",
         services: "Für die Services reserviert",
         address: "Der Router erreicht den Proxy unter {address}.",
@@ -3095,9 +3095,32 @@ export const de = {
         taken: "Ein Server auf der Maschine des Panels hat diesen Namen.",
         setup: "Lass den Proxy für den Router lauschen",
         setupIntro: "Gib das in die Konsole von CloudNet ein (Konsole), mit dem Namen deines Proxy-Tasks statt Proxy:",
+        setupCluster:
+          "Die Nodes dieses Netzwerks teilen sich ihre Tasks. Gib dem Proxy auf dieser Maschine deshalb einen eigenen Task, der an diesen Node gebunden ist, und gib die Befehle mit dessen Namen ein. Die Proxys auf den anderen Nodes behalten ihren.",
         setupPort: "Der Port, auf dem der Router anklopft",
         setupAddress: "Die Adresse, die der Router erreicht; auf dieser Maschine nicht zum Internet offen",
         setupAfter: "Stoppe danach den Service des Proxys. Der nächste, der startet, lauscht dort.",
+      },
+      walls: {
+        kept: "Die Regeln, die CloudNet vom Panel fernhalten, stehen. Sie werden jede halbe Minute geprüft.",
+        failed:
+          "Die Regeln, die CloudNet vom Panel fernhalten, ließen sich nicht laden. Plugins könnten jetzt an das Panel und seine Datenbank. Stoppe CloudNet auf dieser Maschine (systemctl stop cloudnet) und sieh nach, warum: journalctl -u aethera-cloudnet-walls",
+        unknown:
+          "Gerade sagt niemand, ob die Regeln stehen, die CloudNet vom Panel fernhalten. Bleibt das so, obwohl der Node verbunden ist, sieh auf dieser Maschine nach: systemctl status aethera-cloudnet-walls.timer",
+        lost: "Zuletzt fehlten sie oder waren geändert und wurden neu geladen: {time}. Meist hat ein anderes Programm die Firewall geleert, etwa nft flush ruleset oder ein Neustart von nftables.service. Bis zu eine halbe Minute lang war CloudNet nicht abgeschottet.",
+      },
+      cluster: {
+        title: "{node} läuft auf der Maschine des Panels",
+        risk: "Wer einen anderen Node dieses Netzwerks übernimmt, kann dann auch auf der Maschine des Panels Code ausführen, als Benutzer von CloudNet. Verbinde nur Maschinen, denen du so vertraust wie dieser.",
+        stays:
+          "Die Abschottung von CloudNet bleibt: Solcher Code kommt nicht an das Panel, seine Datenbank, seine Dateien, Docker oder deine anderen Server. Festplatte und Internetanschluss teilt er sich mit ihnen.",
+        address: "Es ist nicht bekannt, wo die anderen Nodes {node} erreichen. Setz zuerst unter Adresse die öffentliche IP-Adresse der Maschine des Panels.",
+        firewall:
+          "Das Panel fasst die Firewall dieser Maschine nicht an. Ist dort eine an, lass die anderen Nodes auf der Maschine des Panels herein, bevor du verbindest:",
+        ufw: "Mit ufw",
+        otherFirewall:
+          "Mit einer anderen Firewall: UDP-Port 51820 von diesen Adressen und die TCP-Ports {ports} auf dem Interface aethera0. Auch die Firewall deines Anbieters muss den UDP-Port durchlassen.",
+        endpoint: "Dieser Node läuft auf der Maschine des Panels, und das Panel sieht nicht, unter welcher Adresse andere ihn erreichen. Trag die öffentliche IP-Adresse dieser Maschine ein.",
       },
     },
   },
@@ -3464,6 +3487,13 @@ export const de = {
         "Hält eine Lobby am Laufen. CloudNet startet sie, sobald die Downloads fertig sind; das kann ein paar Minuten dauern.",
       proxyStart:
         "Hält einen Proxy am Laufen. Der Befehl service list zeigt, wann beide laufen; dann können Spieler über die Adresse des Nodes beitreten.",
+    },
+    // On the panel's own machine (#64), in place of the step or note of that name.
+    local: {
+      proxyAddress: "Macht den Proxy für den Router des Panels erreichbar. Auf dieser Maschine ist diese Adresse nicht zum Internet offen. Nur ein Proxy darf sie haben.",
+      proxyStart:
+        "Hält einen Proxy am Laufen. Der Befehl service list zeigt, wann beide laufen. Gib dem Netzwerk dann im Tab Nodes einen Hostnamen: Darüber treten Spieler bei, durch den Router des Panels.",
+      port: "Der Port, auf dem der Router des Panels den Proxy sucht. Hast du bei der Installation des Nodes einen anderen gewählt, setz den ein.",
     },
     otherPort:
       "Nur wenn du bei der Installation des Nodes einen anderen Port als 25565 für Spieler gewählt hast: Setz ihn anstelle von <port> ein.",
@@ -3878,7 +3908,7 @@ export const de = {
     reach: {
       loopback:
         "Diese Server lauschen auf 127.0.0.1, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Starte sie neu. Bleibt es dabei, ist in ihrem Task eine eigene Adresse eingetragen.",
-      port: "Der Port dieser Server gehört nicht zu denen, die sich die Nodes gegenseitig öffnen, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Setz den Startport ihres Tasks auf 44955 oder höher.",
+      port: "Der Port dieser Server gehört nicht zu denen, die sich die Nodes gegenseitig öffnen, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Setz den Startport ihres Tasks auf 44955 oder höher. Auf der Maschine des Panels muss es einer der Ports sein, die für die Services des Nodes reserviert sind.",
       open: "Diese Server lauschen auf einer Adresse außerhalb des Clusters: {services}. Wer einen davon am Proxy vorbei erreicht, kann dort unter jedem Namen spielen. Nimm die Adresse aus ihrem Task und öffne ihre Ports nicht.",
     },
     connect: {
@@ -3937,7 +3967,6 @@ export const de = {
       busy: "Die Nodes dieses Netzwerks werden gerade schon geändert. Warte, bis das fertig ist.",
       restartUnconfirmed: "Dabei startet CloudNet neu, und das wurde nicht bestätigt.",
       isFirst: "Die anderen Nodes sind mit diesem verbunden. Verbinde einen der anderen.",
-      localNode: "Einer der Nodes ist auf der Maschine des Panels. Dort richtet das Panel keinen Cluster ein.",
       nodeOffline: "Ein Node, der dafür gebraucht wird, ist nicht mit dem Panel verbunden.",
       noEndpoint: "Es ist nicht bekannt, wo ein Node erreicht wird. Setz es unter Adresse.",
       badEndpoint:
@@ -3946,7 +3975,7 @@ export const de = {
       noRange: "Es ist kein privater Adressbereich mehr übrig, den keine der Maschinen nutzt.",
       rangeUsed: "Der private Adressbereich des Netzwerks wird auf einer der Maschinen schon genutzt. Dort wurde nichts geändert.",
       noHandshake:
-        "Die Nodes erreichen sich nicht über WireGuard. Prüf ihre Adressen und ob die Firewall deines Anbieters den UDP-Port 51820 durchlässt. Kein CloudNet wurde neu gestartet.",
+        "Die Nodes erreichen sich nicht über WireGuard. Prüf ihre Adressen und ob die Firewall deines Anbieters den UDP-Port 51820 durchlässt. Auf der Maschine des Panels muss ihn auch deine eigene Firewall hereinlassen: Verbinden nennt dir die Befehle. Kein CloudNet wurde neu gestartet.",
       firstNotBack:
         "CloudNet auf dem ersten Node kam mit der neuen Adresse nicht zurück. Es wurde wieder so eingerichtet wie vorher. Mehr sagen die Konsole des Nodes und sein Log.",
       notBack: "CloudNet auf dem Node kam mit der neuen Adresse nicht zurück. Die anderen Nodes laufen weiter. Mehr sagt das Log des Nodes.",
