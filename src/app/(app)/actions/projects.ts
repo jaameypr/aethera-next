@@ -14,7 +14,17 @@ import {
   logAction,
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
+import {
+  assertMayAddMember,
+  assertMayChangeMember,
+  assertProjectAdmin,
+} from "@/lib/services/project-access";
+import { searchUsersToAdd } from "@/lib/services/user.service";
 import { publicErrorMessage } from "@/lib/api/errors";
+
+// Every action here is a public endpoint (its id is in the page's bundle): it
+// decides on its own who may call it, whatever the page offers. The rules are
+// the API routes' (project-access), so both ways in agree.
 
 function revalidateProject(projectKey?: string) {
   revalidatePath("/projects");
@@ -22,6 +32,7 @@ function revalidateProject(projectKey?: string) {
   if (projectKey) revalidatePath(`/projects/${projectKey}`);
 }
 
+/** For who holds `project.create`, up to the limit it names (see createProject). */
 export async function createProjectAction(data: {
   key: string;
   name: string;
@@ -30,8 +41,8 @@ export async function createProjectAction(data: {
   assertNotInMaintenance();
 
   try {
-    await createProject({ key: data.key, name: data.name, owner: session.userId });
-    await logAction(data.key, "PROJECT_CREATED", session.userId, { name: data.name });
+    const project = await createProject({ key: data.key, name: data.name, owner: session.userId });
+    await logAction(project.key, "PROJECT_CREATED", session.userId, { name: project.name });
   } catch (err) {
     throw new Error(publicErrorMessage(err, "Failed to create project"));
   }
@@ -39,6 +50,7 @@ export async function createProjectAction(data: {
   revalidateProject(data.key);
 }
 
+/** For the project's owner and its admins. */
 export async function renameProjectAction(data: {
   projectKey: string;
   name: string;
@@ -47,10 +59,11 @@ export async function renameProjectAction(data: {
   assertNotInMaintenance();
 
   try {
-    await renameProject(data.projectKey, data.name);
+    await assertProjectAdmin(data.projectKey, session.userId);
+    const project = await renameProject(data.projectKey, data.name);
     await logAction(data.projectKey, "PROJECT_UPDATED", session.userId, {
       field: "name",
-      value: data.name,
+      value: project.name,
     });
   } catch (err) {
     throw new Error(publicErrorMessage(err, "Failed to rename project"));
@@ -59,6 +72,7 @@ export async function renameProjectAction(data: {
   revalidateProject(data.projectKey);
 }
 
+/** For the project's owner only. */
 export async function deleteProjectAction(data: {
   projectKey: string;
   confirmationName: string;
@@ -67,6 +81,7 @@ export async function deleteProjectAction(data: {
   assertNotInMaintenance();
 
   try {
+    if (typeof data.projectKey !== "string") throw new Error("Project not found");
     const project = await getProject(data.projectKey);
     if (!project) throw new Error("Project not found");
     if (project.owner.toString() !== session.userId) {
@@ -80,6 +95,7 @@ export async function deleteProjectAction(data: {
   revalidateProject(data.projectKey);
 }
 
+/** For the owner (any role) and the admins (manager or viewer): see assertMayAddMember. */
 export async function addProjectMemberAction(data: {
   projectKey: string;
   userId: string;
@@ -89,11 +105,9 @@ export async function addProjectMemberAction(data: {
   assertNotInMaintenance();
 
   try {
-    await addMember(data.projectKey, data.userId, data.role);
-    await logAction(data.projectKey, "MEMBER_ADDED", session.userId, {
-      userId: data.userId,
-      role: data.role,
-    });
+    const { userId, role } = await assertMayAddMember(data.projectKey, session.userId, data.userId, data.role);
+    await addMember(data.projectKey, userId, role);
+    await logAction(data.projectKey, "MEMBER_ADDED", session.userId, { userId, role });
   } catch (err) {
     throw new Error(publicErrorMessage(err, "Failed to add member"));
   }
@@ -101,6 +115,7 @@ export async function addProjectMemberAction(data: {
   revalidateProject(data.projectKey);
 }
 
+/** For the owner, and the admins for members below them: see assertMayChangeMember. */
 export async function updateProjectMemberRoleAction(data: {
   projectKey: string;
   userId: string;
@@ -110,11 +125,15 @@ export async function updateProjectMemberRoleAction(data: {
   assertNotInMaintenance();
 
   try {
-    await updateMemberRole(data.projectKey, data.userId, data.role);
-    await logAction(data.projectKey, "MEMBER_ROLE_CHANGED", session.userId, {
-      userId: data.userId,
-      role: data.role,
-    });
+    // A change names its role: none at all is refused as an unknown one, not read as a removal.
+    const { userId, role } = await assertMayChangeMember(
+      data.projectKey,
+      session.userId,
+      data.userId,
+      data.role ?? null,
+    );
+    await updateMemberRole(data.projectKey, userId, role!);
+    await logAction(data.projectKey, "MEMBER_ROLE_CHANGED", session.userId, { userId, role });
   } catch (err) {
     throw new Error(publicErrorMessage(err, "Failed to update member role"));
   }
@@ -122,6 +141,7 @@ export async function updateProjectMemberRoleAction(data: {
   revalidateProject(data.projectKey);
 }
 
+/** For the owner, and the admins for members below them: see assertMayChangeMember. */
 export async function removeProjectMemberAction(data: {
   projectKey: string;
   userId: string;
@@ -130,10 +150,9 @@ export async function removeProjectMemberAction(data: {
   assertNotInMaintenance();
 
   try {
-    await removeMember(data.projectKey, data.userId);
-    await logAction(data.projectKey, "MEMBER_REMOVED", session.userId, {
-      userId: data.userId,
-    });
+    const { userId } = await assertMayChangeMember(data.projectKey, session.userId, data.userId);
+    await removeMember(data.projectKey, userId);
+    await logAction(data.projectKey, "MEMBER_REMOVED", session.userId, { userId });
   } catch (err) {
     throw new Error(publicErrorMessage(err, "Failed to remove member"));
   }
@@ -141,24 +160,10 @@ export async function removeProjectMemberAction(data: {
   revalidateProject(data.projectKey);
 }
 
+/** Accounts to add, by part of their name: for who may add someone, see searchUsersToAdd. */
 export async function searchUsersAction(data: {
   q: string;
 }): Promise<{ _id: string; username: string }[]> {
-  await requireSession();
-  if (!data.q.trim()) return [];
-
-  const { connectDB } = await import("@/lib/db/connection");
-  const { UserModel } = await import("@/lib/db/models/user");
-  await connectDB();
-
-  const users = await UserModel.find({
-    username: { $regex: data.q.trim(), $options: "i" },
-    enabled: true,
-  })
-    .select("_id username")
-    .limit(10)
-    .lean();
-
-  return users.map((u) => ({ _id: u._id.toString(), username: u.username as string }));
+  const session = await requireSession();
+  return searchUsersToAdd(session.userId, data?.q);
 }
-

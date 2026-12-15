@@ -8,6 +8,7 @@ import {
   generateTempPassword,
 } from "@/lib/auth/password";
 import { sendPasswordResetMail } from "./smtp-module.service";
+import { mayAddPeople } from "./project-access";
 import type { PermissionEntry } from "@/lib/api/types";
 
 /**
@@ -162,6 +163,46 @@ export async function changePassword(
 
   user.passwordHash = await hashPassword(data.newPassword);
   await user.save();
+}
+
+/** The longest text the user search looks for (no username is longer). */
+const SEARCH_MAX = 64;
+/** The most accounts the user search names. */
+const SEARCH_LIMIT = 10;
+
+/**
+ * Enabled accounts other than `actorId` whose name holds `q` (as text, any
+ * case), at most SEARCH_LIMIT: for adding someone to a project or a server.
+ * Only who may add someone (see mayAddPeople) finds anyone; for everyone else,
+ * and for a query that is no text, the answer is empty.
+ */
+export async function searchUsersToAdd(
+  actorId: string,
+  q: unknown,
+): Promise<{ _id: string; username: string }[]> {
+  if (typeof q !== "string") return [];
+  const text = q.trim().slice(0, SEARCH_MAX);
+  if (!text) return [];
+
+  if (!(await mayAddPeople(actorId))) return [];
+
+  await connectDB();
+  const users = await UserModel.find({
+    username: { $regex: escapeRegex(text), $options: "i" },
+    _id: { $ne: actorId },
+    enabled: true,
+  })
+    .select("_id username")
+    .sort({ username: 1 })
+    .limit(SEARCH_LIMIT)
+    .lean();
+
+  return users.map((u) => ({ _id: u._id.toString(), username: u.username as string }));
+}
+
+/** `text` as a pattern that matches it literally. */
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export async function getUserCount(): Promise<number> {

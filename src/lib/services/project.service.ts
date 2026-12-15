@@ -10,10 +10,11 @@ import {
   type IProjectLog,
   type ProjectLogAction,
 } from "@/lib/db/models/project-log";
-import { badRequest, conflict, notFound } from "@/lib/api/errors";
+import { badRequest, conflict, forbidden, notFound } from "@/lib/api/errors";
 import { UserModel } from "@/lib/db/models/user";
-import { RoleModel } from "@/lib/db/models/role";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
+import { heldPermissions } from "@/lib/services/permission-check";
+import { decidingPermission } from "@/lib/permissions";
 
 const KEY_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -135,6 +136,39 @@ export async function getMembersWithUsernames(
 // Mutations
 // ---------------------------------------------------------------------------
 
+/** The most characters a project's name has (as the create dialog allows). */
+export const PROJECT_NAME_MAX = 64;
+
+/** A project's name as it is saved: text, trimmed, not empty, at most PROJECT_NAME_MAX characters. */
+export function parseProjectName(name: unknown): string {
+  const trimmed = typeof name === "string" ? name.trim() : "";
+  if (!trimmed) throw badRequest("Project name is required");
+  if (trimmed.length > PROJECT_NAME_MAX) {
+    throw badRequest(`Project name must be at most ${PROJECT_NAME_MAX} characters`);
+  }
+  return trimmed;
+}
+
+/**
+ * Whether `userId` may create a project now: they hold `project.create` (its
+ * old name `projects.create` counts as it, see permissions), and own fewer
+ * projects than the limit its entry names, if it names one. 403 otherwise.
+ */
+async function assertMayCreateProject(userId: string): Promise<void> {
+  const held = await heldPermissions(userId);
+  const entry = held && decidingPermission(held.userPermissions, held.rolePermissions, "project.create");
+  if (!entry?.allow) throw forbidden("Insufficient permissions");
+
+  // A limit is named on the entry itself; a wildcard that grants it names none.
+  if (entry.name !== "project.create" || entry.value == null) return;
+  const limit = parseInt(String(entry.value), 10);
+  if (isNaN(limit) || limit <= 0) return;
+  const existingCount = await ProjectModel.countDocuments({ owner: userId });
+  if (existingCount >= limit) {
+    throw forbidden(`Project limit reached (${limit})`);
+  }
+}
+
 export async function createProject(data: {
   name: string;
   key: string;
@@ -142,40 +176,16 @@ export async function createProject(data: {
 }): Promise<IProject> {
   await connectDB();
 
-  const key = data.key.toLowerCase().trim();
+  // Who may, before anything about the request is answered.
+  await assertMayCreateProject(data.owner);
+
+  const key = typeof data.key === "string" ? data.key.toLowerCase().trim() : "";
   if (!KEY_REGEX.test(key)) {
     throw badRequest(
       "Project key must be lowercase alphanumeric with hyphens (e.g. my-project)",
     );
   }
-
-  // --- Projekt-Limit Enforcement ---
-  const user = await UserModel.findById(data.owner);
-  if (!user) throw new Error("User not found");
-
-  const roleDocs = await RoleModel.find({ name: { $in: user.roles } }).lean();
-  type PermLike = { name: string; allow?: boolean; value?: string | number | null };
-  const allPermissions: PermLike[] = [
-    ...roleDocs.flatMap((r) => (r as { permissions?: PermLike[] }).permissions ?? []),
-    ...((user.permissions ?? []) as unknown as PermLike[]),
-  ];
-
-  const hasWildcard = allPermissions.some((p) => p.name === "*" && p.allow !== false);
-  if (!hasWildcard) {
-    const createPerm = allPermissions.find((p) => p.name === "projects.create" && p.allow !== false);
-    if (!createPerm) {
-      throw new Error("Keine Berechtigung zum Erstellen von Projekten");
-    }
-    if (createPerm.value != null) {
-      const limit = parseInt(String(createPerm.value), 10);
-      if (!isNaN(limit) && limit > 0) {
-        const existingCount = await ProjectModel.countDocuments({ owner: data.owner });
-        if (existingCount >= limit) {
-          throw new Error(`Projektlimit erreicht (${limit})`);
-        }
-      }
-    }
-  }
+  const name = parseProjectName(data.name);
 
   const existing = await ProjectModel.findOne({ key }).lean();
   if (existing) {
@@ -183,7 +193,7 @@ export async function createProject(data: {
   }
 
   const project = await ProjectModel.create({
-    name: data.name.trim(),
+    name,
     key,
     owner: data.owner,
     members: [],
@@ -203,8 +213,8 @@ export async function renameProject(
   await connectDB();
 
   const project = await ProjectModel.findOneAndUpdate(
-    { key },
-    { name: name.trim() },
+    { key: String(key) },
+    { $set: { name: parseProjectName(name) } },
     { returnDocument: "after" },
   ).lean<IProject>();
 
@@ -267,14 +277,18 @@ export async function addMember(
   const alreadyMember = project.members.some(
     (m) => m.userId.toString() === userId,
   );
-  if (alreadyMember) {
+  if (alreadyMember || project.owner.toString() === userId) {
     throw conflict("User is already a member of this project");
   }
 
-  await ProjectModel.updateOne(
-    { key: projectKey },
+  // Only while they are not in it yet: two adds at once make one member.
+  const added = await ProjectModel.updateOne(
+    { key: projectKey, owner: { $ne: userId }, "members.userId": { $ne: userId } },
     { $push: { members: { userId, role } } },
   );
+  if (added.modifiedCount === 0) {
+    throw conflict("User is already a member of this project");
+  }
 
   // Auto-grant server permissions based on role
   await grantServerPermissionsForRole(projectKey, userId, role);

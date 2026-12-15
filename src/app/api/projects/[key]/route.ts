@@ -5,7 +5,9 @@ import {
   getProject,
   renameProject,
   deleteProject,
+  logAction,
 } from "@/lib/services/project.service";
+import { assertProjectAdmin } from "@/lib/services/project-access";
 
 function hasAccess(
   project: { owner: { toString(): string }; members: { userId: { toString(): string } }[] },
@@ -29,14 +31,14 @@ export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
   }
 });
 
+/** For the project's owner and its admins, as renameProjectAction. */
 export const PATCH = withAuth(async (req: NextRequest, { session, params }) => {
   try {
-    const project = await getProject(params.key);
-    if (!project) throw notFound("Project not found");
-    if (!hasAccess(project, session.userId)) throw forbidden();
+    await assertProjectAdmin(params.key, session.userId);
 
     const { name } = await req.json();
     const updated = await renameProject(params.key, name);
+    await logAction(params.key, "PROJECT_UPDATED", session.userId, { field: "name", value: updated.name });
     return Response.json(updated);
   } catch (error) {
     return errorResponse(error);

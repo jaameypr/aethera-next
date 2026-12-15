@@ -1,16 +1,30 @@
 import "server-only";
 
+import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { ProjectModel } from "@/lib/db/models/project";
-import { forbidden } from "@/lib/api/errors";
+import { UserModel } from "@/lib/db/models/user";
+import { ServerModel } from "@/lib/db/models/server";
+import { badRequest, conflict, forbidden, notFound } from "@/lib/api/errors";
 
 export type ProjectRole = "owner" | "admin" | "manager" | "viewer";
+
+/** The roles a member can be given ("member" is an old name of manager, given no more). */
+export type AssignableProjectRole = "admin" | "manager" | "viewer";
+const ASSIGNABLE_ROLES: readonly string[] = ["admin", "manager", "viewer"] satisfies AssignableProjectRole[];
+
+/** Who is above whom in a project. */
+const RANK: Record<ProjectRole, number> = { viewer: 1, manager: 2, admin: 3, owner: 4 };
 
 /** What a user is in a project, or null if they are not in it (or it does not exist). */
 export async function resolveProjectRole(
   projectKey: string,
   userId: string,
 ): Promise<ProjectRole | null> {
+  // A key that is not text would be read as a query by the database, and find
+  // some other project.
+  if (typeof projectKey !== "string" || typeof userId !== "string") return null;
+
   await connectDB();
   const project = await ProjectModel.findOne({ key: projectKey }).lean();
   if (!project) return null;
@@ -32,4 +46,95 @@ export async function resolveProjectRole(
 export async function assertProjectAdmin(projectKey: string, userId: string): Promise<void> {
   const role = await resolveProjectRole(projectKey, userId);
   if (role !== "owner" && role !== "admin") throw forbidden();
+}
+
+/**
+ * Who may manage a project's members: its owner and its admins (403 for
+ * everyone else, also for a project that does not exist). What they are in it.
+ */
+async function memberManager(projectKey: string, actorId: string): Promise<"owner" | "admin"> {
+  const role = await resolveProjectRole(projectKey, actorId);
+  if (role !== "owner" && role !== "admin") throw forbidden();
+  return role;
+}
+
+function parseRole(role: unknown): AssignableProjectRole {
+  if (typeof role !== "string" || !ASSIGNABLE_ROLES.includes(role)) throw badRequest("Invalid role");
+  return role as AssignableProjectRole;
+}
+
+function parseUserId(userId: unknown): string {
+  if (typeof userId !== "string" || !mongoose.isValidObjectId(userId)) throw badRequest("Invalid user id");
+  return userId;
+}
+
+/** The role `actor` may give: only one below their own (the owner makes admins; admins managers and viewers). */
+function assertMayGive(actor: "owner" | "admin", role: unknown): AssignableProjectRole {
+  const parsed = parseRole(role);
+  if (RANK[parsed] >= RANK[actor]) throw forbidden();
+  return parsed;
+}
+
+/**
+ * Whether `actorId` may add `userId` to the project as `role`, and the two as
+ * checked. The owner and the admins add, each a role below their own; the new
+ * member is an existing, enabled account not in the project yet.
+ */
+export async function assertMayAddMember(
+  projectKey: string,
+  actorId: string,
+  userId: unknown,
+  role: unknown,
+): Promise<{ userId: string; role: AssignableProjectRole }> {
+  const actor = await memberManager(projectKey, actorId);
+  const given = assertMayGive(actor, role);
+  const target = parseUserId(userId);
+
+  if ((await resolveProjectRole(projectKey, target)) !== null) {
+    throw conflict("User is already a member of this project");
+  }
+  const account = await UserModel.findById(target).select("enabled").lean();
+  // A disabled account is not told apart from none.
+  if (!account || account.enabled === false) throw notFound("User not found");
+
+  return { userId: target, role: given };
+}
+
+/**
+ * Whether `actorId` may change (to `role`) or remove the member `userId`, and
+ * the two as checked. The owner and the admins do, each for members below
+ * them only: an admin is the owner's to change, and the owner is no member,
+ * so no one changes or removes them (nor can an admin lock the owner out).
+ */
+export async function assertMayChangeMember(
+  projectKey: string,
+  actorId: string,
+  userId: unknown,
+  role?: unknown,
+): Promise<{ userId: string; role?: AssignableProjectRole }> {
+  const actor = await memberManager(projectKey, actorId);
+  const target = parseUserId(userId);
+
+  const current = await resolveProjectRole(projectKey, target);
+  if (current === null) throw notFound("Member not found in project");
+  if (RANK[current] >= RANK[actor]) throw forbidden();
+
+  if (role === undefined) return { userId: target };
+  return { userId: target, role: assertMayGive(actor, role) };
+}
+
+/**
+ * Who may look up accounts by name (to add them to a project or a server):
+ * the owner or an admin of some project, or who may change some server's
+ * access (server.settings on it).
+ */
+export async function mayAddPeople(userId: string): Promise<boolean> {
+  if (typeof userId !== "string" || !mongoose.isValidObjectId(userId)) return false;
+  await connectDB();
+  const id = new mongoose.Types.ObjectId(userId);
+
+  if (await ProjectModel.exists({ $or: [{ owner: id }, { members: { $elemMatch: { userId: id, role: "admin" } } }] })) {
+    return true;
+  }
+  return !!(await ServerModel.exists({ access: { $elemMatch: { userId: id, permissions: "server.settings" } } }));
 }

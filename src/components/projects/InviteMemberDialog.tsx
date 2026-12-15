@@ -26,12 +26,15 @@ interface UserResult {
 
 interface InviteMemberDialogProps {
   projectKey: string;
+  /** May make someone an admin: the project's owner. An admin adds managers and viewers. */
+  canGrantAdmin: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export function InviteMemberDialog({
   projectKey,
+  canGrantAdmin,
   open,
   onOpenChange,
 }: InviteMemberDialogProps) {
@@ -77,8 +80,8 @@ export function InviteMemberDialog({
         description: t("projects.invite.viewerDesc"),
         perms: t("projects.invite.viewerPerms").split("|"),
       },
-    ],
-    [t],
+    ].filter((r) => canGrantAdmin || r.value !== "admin"),
+    [t, canGrantAdmin],
   );
 
   useEffect(() => {

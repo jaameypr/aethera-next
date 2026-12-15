@@ -1,0 +1,592 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { NextRequest } from "next/server";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+
+// Who may change a project and its members. A server action is a public POST
+// endpoint: it must decide on its own who may call it, whatever the page
+// offers. The rules (the API routes keep the same ones):
+//
+// - rename: the project's owner and its admins;
+// - members (add, change a role, remove): the owner, and its admins for the
+//   members below them (managers, viewers); only the owner makes or unmakes an
+//   admin. The owner is no member: no one changes or removes them.
+// - a new member is an existing, enabled account; a role is admin, manager or viewer;
+// - create: `project.create` (also under its old name `projects.create`), up
+//   to the limit its entry names;
+// - finding users by name: for who may add someone (owner or admin of a
+//   project, or who holds server.settings on a server), as text, not a pattern.
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
+/** The cookie the actions read the session from. */
+const jar = vi.hoisted(() => ({ token: "" }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    get: (name: string) => (name === "access_token" && jar.token ? { value: jar.token } : undefined),
+  }),
+}));
+
+const oid = () => new mongoose.Types.ObjectId().toString();
+
+const OWNER = oid();
+const ADMIN = oid();
+const ADMIN2 = oid();
+const MANAGER = oid();
+const LEGACY = oid();
+const VIEWER = oid();
+const STRANGER = oid();
+const TARGET = oid();
+const DISABLED = oid();
+const KEEPER = oid(); // not in the project; holds server.settings on its server
+const CREATOR = oid(); // project.create
+const LEGACY_CREATOR = oid(); // projects.create, through a role
+const PRESET_ADMIN = oid(); // project.*, through a role (the "Administrator" preset)
+const LIMITED = oid(); // project.create with a limit of 1
+const DENIED = oid(); // project.create from a role, denied on the user
+const NOBODY = oid(); // no account
+
+const KEY = "guarded";
+const SERVER_ID = new mongoose.Types.ObjectId();
+
+let mongo: MongoMemoryServer;
+let ProjectModel: typeof import("@/lib/db/models/project").ProjectModel;
+let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
+let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
+let UserModel: typeof import("@/lib/db/models/user").UserModel;
+let RoleModel: typeof import("@/lib/db/models/role").RoleModel;
+let signAccessToken: typeof import("@/lib/auth/jwt").signAccessToken;
+let actions: typeof import("@/app/(app)/actions/projects");
+
+const user = (id: string, username: string, extra: Record<string, unknown> = {}) => ({
+  _id: new mongoose.Types.ObjectId(id),
+  username,
+  email: `${username}@test.local`,
+  passwordHash: "x",
+  enabled: true,
+  roles: [],
+  permissions: [],
+  ...extra,
+});
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
+  process.env.JWT_ISSUER = "aethera-test";
+  process.env.JWT_ACCESS_TTL = "15m";
+
+  await (await import("@/lib/db/connection")).connectDB();
+  ProjectModel = (await import("@/lib/db/models/project")).ProjectModel;
+  ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
+  ServerModel = (await import("@/lib/db/models/server")).ServerModel;
+  UserModel = (await import("@/lib/db/models/user")).UserModel;
+  RoleModel = (await import("@/lib/db/models/role")).RoleModel;
+  signAccessToken = (await import("@/lib/auth/jwt")).signAccessToken;
+  actions = await import("@/app/(app)/actions/projects");
+
+  await RoleModel.create([
+    { name: "legacy-creators", permissions: [{ name: "projects.create", allow: true }] },
+    { name: "administrators", permissions: [{ name: "project.*", allow: true }] },
+    { name: "creators", permissions: [{ name: "project.create", allow: true }] },
+  ]);
+  await UserModel.collection.insertMany([
+    user(OWNER, "owner"),
+    user(ADMIN, "admin-one"),
+    user(ADMIN2, "admin-two"),
+    user(MANAGER, "manager"),
+    user(LEGACY, "legacy"),
+    user(VIEWER, "viewer"),
+    user(STRANGER, "stranger"),
+    user(TARGET, "target"),
+    user(DISABLED, "target-disabled", { enabled: false }),
+    user(KEEPER, "keeper"),
+    user(CREATOR, "creator", { permissions: [{ name: "project.create", allow: true }] }),
+    user(LEGACY_CREATOR, "legacy-creator", { roles: ["legacy-creators"] }),
+    user(PRESET_ADMIN, "preset-admin", { roles: ["administrators"] }),
+    user(LIMITED, "limited", { permissions: [{ name: "project.create", allow: true, value: 1 }] }),
+    user(DENIED, "denied", { roles: ["creators"], permissions: [{ name: "project.create", allow: false }] }),
+    ...Array.from({ length: 12 }, (_, i) => user(oid(), `bulk${String(i).padStart(2, "0")}`)),
+  ]);
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+const member = (id: string, role: string) => ({ userId: new mongoose.Types.ObjectId(id), role });
+const access = (id: string, permissions: string[]) => ({ userId: new mongoose.Types.ObjectId(id), permissions });
+const ALL = ["server.start", "server.stop", "server.console", "server.files", "server.backups", "server.settings"];
+const MANAGING = ALL.slice(0, 5);
+
+beforeEach(async () => {
+  globalThis.aetheraMaintenance = { loaded: true, value: null };
+  jar.token = "";
+  await ProjectModel.deleteMany({});
+  await ProjectLogModel.deleteMany({});
+  await ServerModel.collection.deleteMany({});
+  await ProjectModel.collection.insertOne({
+    name: "Guarded",
+    key: KEY,
+    owner: new mongoose.Types.ObjectId(OWNER),
+    members: [
+      member(ADMIN, "admin"),
+      member(ADMIN2, "admin"),
+      member(MANAGER, "manager"),
+      member(LEGACY, "member"),
+      member(VIEWER, "viewer"),
+    ],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  await ServerModel.collection.insertOne({
+    _id: SERVER_ID,
+    name: "Survival",
+    projectKey: KEY,
+    identifier: "survival",
+    runtime: "minecraft",
+    image: "itzg/minecraft-server",
+    tag: "stable",
+    port: 25565,
+    memory: 2048,
+    access: [
+      access(ADMIN, ALL),
+      access(ADMIN2, ALL),
+      access(MANAGER, MANAGING),
+      access(LEGACY, MANAGING),
+      access(KEEPER, ["server.settings"]),
+    ],
+  });
+});
+
+async function as(userId: string) {
+  jar.token = (await signAccessToken(userId, [])).token;
+}
+
+/** Everything an action here could change. */
+async function dbState() {
+  const [projects, servers, logs] = await Promise.all([
+    ProjectModel.collection.find({}, { projection: { updatedAt: 0 } }).sort({ key: 1 }).toArray(),
+    ServerModel.collection.find({}).toArray(),
+    ProjectLogModel.countDocuments(),
+  ]);
+  return JSON.parse(JSON.stringify({ projects, servers, logs }));
+}
+
+async function project() {
+  return (await ProjectModel.findOne({ key: KEY }).lean())!;
+}
+
+async function roleOf(userId: string) {
+  return (await project()).members.find((m) => m.userId.toString() === userId)?.role;
+}
+
+async function serverAccessOf(userId: string) {
+  const server = await ServerModel.collection.findOne({ _id: SERVER_ID });
+  return (server!.access as { userId: unknown; permissions: string[] }[]).find((a) => String(a.userId) === userId)
+    ?.permissions;
+}
+
+/** The action is refused, and nothing in the database changed. */
+async function expectRefused(call: () => Promise<unknown>) {
+  const before = await dbState();
+  await expect(call()).rejects.toThrow();
+  expect(await dbState()).toEqual(before);
+}
+
+async function api(userId: string, method: string, path: string, body?: unknown) {
+  const { token } = await signAccessToken(userId, []);
+  return new NextRequest(`http://localhost${path}`, {
+    method,
+    headers: { cookie: `access_token=${token}`, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+const params = <P extends Record<string, string>>(p: P) => ({ params: Promise.resolve(p) });
+
+// ---------------------------------------------------------------------------
+// addProjectMemberAction
+// ---------------------------------------------------------------------------
+
+describe("addProjectMemberAction", () => {
+  const add = (actor: string, data: Record<string, unknown>) =>
+    as(actor).then(() => actions.addProjectMemberAction({ projectKey: KEY, ...data } as never));
+
+  it.each([
+    ["someone outside the project, adding themselves as an admin", STRANGER, { userId: STRANGER, role: "admin" }],
+    ["someone outside the project, adding someone else", STRANGER, { userId: TARGET, role: "viewer" }],
+    ["a viewer", VIEWER, { userId: TARGET, role: "viewer" }],
+    ["a manager", MANAGER, { userId: TARGET, role: "viewer" }],
+    ['a member of the old "member" role', LEGACY, { userId: TARGET, role: "viewer" }],
+    ["who holds server.settings on a server of it, but is not in the project", KEEPER, { userId: TARGET, role: "viewer" }],
+    ["an admin making someone an admin: only the owner does", ADMIN, { userId: TARGET, role: "admin" }],
+  ])("refuses %s", async (_who, actor, data) => {
+    await expectRefused(() => add(actor, data));
+  });
+
+  it.each([
+    ["a role that is none", { userId: TARGET, role: "owner" }],
+    ["a role that is a query", { userId: TARGET, role: { $ne: null } }],
+    ["a disabled account", { userId: DISABLED, role: "viewer" }],
+    ["an account that does not exist", { userId: NOBODY, role: "viewer" }],
+    ["an id that is none", { userId: "not-an-id", role: "viewer" }],
+    ["an id that is a query", { userId: { $ne: null }, role: "viewer" }],
+    ["the owner themselves", { userId: OWNER, role: "admin" }],
+    ["someone who is a member already", { userId: VIEWER, role: "admin" }],
+  ])("refuses the owner adding %s", async (_what, data) => {
+    await expectRefused(() => add(OWNER, data));
+  });
+
+  it("refuses a project key that is a query, which would find a project the caller is not in", async () => {
+    await expectRefused(() =>
+      as(STRANGER).then(() =>
+        actions.addProjectMemberAction({ projectKey: { $ne: null }, userId: STRANGER, role: "admin" } as never),
+      ),
+    );
+  });
+
+  it("refuses a project that does not exist", async () => {
+    await expectRefused(() =>
+      as(OWNER).then(() => actions.addProjectMemberAction({ projectKey: "nope", userId: TARGET, role: "viewer" })),
+    );
+  });
+
+  it("lets the owner add an admin, who gets the admin's server permissions", async () => {
+    await add(OWNER, { userId: TARGET, role: "admin" });
+
+    expect(await roleOf(TARGET)).toBe("admin");
+    expect(await serverAccessOf(TARGET)).toEqual(ALL);
+  });
+
+  it.each(["manager", "viewer"])("lets an admin add a %s", async (role) => {
+    await add(ADMIN, { userId: TARGET, role });
+
+    expect(await roleOf(TARGET)).toBe(role);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// updateProjectMemberRoleAction
+// ---------------------------------------------------------------------------
+
+describe("updateProjectMemberRoleAction", () => {
+  const change = (actor: string, userId: unknown, role: unknown) =>
+    as(actor).then(() => actions.updateProjectMemberRoleAction({ projectKey: KEY, userId, role } as never));
+
+  it.each([
+    ["someone outside the project", STRANGER, MANAGER, "viewer"],
+    ["a viewer promoting themselves", VIEWER, VIEWER, "admin"],
+    ["a manager promoting themselves", MANAGER, MANAGER, "admin"],
+    ["a manager changing a viewer", MANAGER, VIEWER, "manager"],
+    ["an admin making a manager an admin", ADMIN, MANAGER, "admin"],
+    ["an admin demoting another admin", ADMIN, ADMIN2, "viewer"],
+    ["an admin demoting themselves", ADMIN, ADMIN, "viewer"],
+    ["the owner changing the owner, who is no member", OWNER, OWNER, "viewer"],
+    ["the owner, with a role that is none", OWNER, MANAGER, "superuser"],
+    ["the owner, with no role at all", OWNER, MANAGER, undefined],
+    ["the owner, with someone who is not in the project", OWNER, TARGET, "viewer"],
+  ])("refuses %s", async (_who, actor, target, role) => {
+    await expectRefused(() => change(actor, target, role));
+  });
+
+  it("lets the owner make a manager an admin, with the admin's server permissions", async () => {
+    await change(OWNER, MANAGER, "admin");
+
+    expect(await roleOf(MANAGER)).toBe("admin");
+    expect(await serverAccessOf(MANAGER)).toEqual(ALL);
+  });
+
+  it("lets the owner demote an admin", async () => {
+    await change(OWNER, ADMIN, "viewer");
+
+    expect(await roleOf(ADMIN)).toBe("viewer");
+    expect(await serverAccessOf(ADMIN)).toBeUndefined();
+  });
+
+  it.each([
+    ["a manager", MANAGER],
+    ['a member of the old "member" role', LEGACY],
+  ])("lets an admin make %s a viewer", async (_who, target) => {
+    await change(ADMIN, target, "viewer");
+
+    expect(await roleOf(target)).toBe("viewer");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// removeProjectMemberAction
+// ---------------------------------------------------------------------------
+
+describe("removeProjectMemberAction", () => {
+  const remove = (actor: string, userId: unknown) =>
+    as(actor).then(() => actions.removeProjectMemberAction({ projectKey: KEY, userId } as never));
+
+  it.each([
+    ["someone outside the project", STRANGER, VIEWER],
+    ["a viewer", VIEWER, MANAGER],
+    ["a manager", MANAGER, VIEWER],
+    ["an admin removing another admin", ADMIN, ADMIN2],
+    ["an admin removing themselves", ADMIN, ADMIN],
+    ["the owner removing the owner", OWNER, OWNER],
+  ])("refuses %s", async (_who, actor, target) => {
+    await expectRefused(() => remove(actor, target));
+  });
+
+  it("lets the owner remove an admin, with their server access", async () => {
+    await remove(OWNER, ADMIN);
+
+    expect(await roleOf(ADMIN)).toBeUndefined();
+    expect(await serverAccessOf(ADMIN)).toBeUndefined();
+  });
+
+  it.each([
+    ["a viewer", VIEWER],
+    ["a manager", MANAGER],
+  ])("lets an admin remove %s", async (_who, target) => {
+    await remove(ADMIN, target);
+
+    expect(await roleOf(target)).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// renameProjectAction, deleteProjectAction
+// ---------------------------------------------------------------------------
+
+describe("renameProjectAction", () => {
+  const rename = (actor: string, name: unknown, projectKey: unknown = KEY) =>
+    as(actor).then(() => actions.renameProjectAction({ projectKey, name } as never));
+
+  it.each([
+    ["someone outside the project", STRANGER],
+    ["a viewer", VIEWER],
+    ["a manager", MANAGER],
+    ['a member of the old "member" role', LEGACY],
+  ])("refuses %s", async (_who, actor) => {
+    await expectRefused(() => rename(actor, "Taken"));
+  });
+
+  it.each([
+    ["an empty name", "   "],
+    ["a name longer than 64 characters", "x".repeat(65)],
+    ["a name that is no text", { $set: { owner: STRANGER } }],
+  ])("refuses %s", async (_what, name) => {
+    await expectRefused(() => rename(OWNER, name));
+  });
+
+  it("refuses a project key that is a query", async () => {
+    await expectRefused(() => rename(STRANGER, "Taken", { $ne: null }));
+  });
+
+  it.each([
+    ["the owner", OWNER],
+    ["an admin", ADMIN],
+  ])("lets %s rename it", async (_who, actor) => {
+    await rename(actor, "  Renamed  ");
+
+    expect((await project()).name).toBe("Renamed");
+  });
+});
+
+describe("deleteProjectAction", () => {
+  it("still lets only the owner delete it", async () => {
+    await expectRefused(() =>
+      as(ADMIN).then(() => actions.deleteProjectAction({ projectKey: KEY, confirmationName: "Guarded" })),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// createProjectAction
+// ---------------------------------------------------------------------------
+
+describe("createProjectAction", () => {
+  const create = (actor: string, key: string) =>
+    as(actor).then(() => actions.createProjectAction({ key, name: `Project ${key}` }));
+
+  it.each([
+    ["who holds no right to", STRANGER],
+    ["whose role grants it, but who is denied it themselves", DENIED],
+  ])("refuses %s", async (_who, actor) => {
+    await expectRefused(() => create(actor, "fresh"));
+    expect(await ProjectModel.exists({ key: "fresh" })).toBeNull();
+  });
+
+  it.each([
+    ["project.create", CREATOR],
+    ['the old name "projects.create", through a role', LEGACY_CREATOR],
+    ["project.*, through a role", PRESET_ADMIN],
+  ])("creates a project for who holds %s", async (_what, actor) => {
+    await create(actor, "fresh");
+
+    const created = await ProjectModel.findOne({ key: "fresh" }).lean();
+    expect(created?.owner.toString()).toBe(actor);
+  });
+
+  it("keeps to the limit the permission names", async () => {
+    await create(LIMITED, "first");
+    expect(await ProjectModel.exists({ key: "first" })).not.toBeNull();
+
+    await expectRefused(() => create(LIMITED, "second"));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// searchUsersAction
+// ---------------------------------------------------------------------------
+
+describe("searchUsersAction", () => {
+  const search = (actor: string, q: unknown) => as(actor).then(() => actions.searchUsersAction({ q } as never));
+  const names = (users: { username: string }[]) => users.map((u) => u.username).sort();
+
+  it.each([
+    ["someone who manages no project or server", STRANGER],
+    ["a viewer", VIEWER],
+    ["a manager", MANAGER],
+  ])("finds no one for %s", async (_who, actor) => {
+    expect(await search(actor, "target")).toEqual([]);
+  });
+
+  it.each([
+    ["the owner", OWNER],
+    ["an admin", ADMIN],
+    ["who holds server.settings on a server", KEEPER],
+  ])("finds enabled accounts by part of their name for %s, not the caller themselves", async (_who, actor) => {
+    expect(names(await search(actor, "TARG"))).toEqual(["target"]);
+    expect(names(await search(actor, "keep"))).toEqual(actor === KEEPER ? [] : ["keeper"]);
+  });
+
+  it("reads the query as text, not as a pattern", async () => {
+    expect(await search(OWNER, ".*")).toEqual([]);
+    expect(await search(OWNER, "(a+)+$")).toEqual([]);
+    expect(names(await search(OWNER, "admin-"))).toEqual(["admin-one", "admin-two"]);
+  });
+
+  it("finds at most 10", async () => {
+    expect(await search(OWNER, "bulk")).toHaveLength(10);
+  });
+
+  it("finds no one for a query that is no text", async () => {
+    expect(await search(OWNER, { $ne: null })).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The API routes keep the same rules
+// ---------------------------------------------------------------------------
+
+describe("PATCH /api/projects/[key] (rename)", () => {
+  const patch = async (actor: string, name: unknown) => {
+    const { PATCH } = await import("@/app/api/projects/[key]/route");
+    return PATCH(await api(actor, "PATCH", `/api/projects/${KEY}`, { name }), params({ key: KEY }));
+  };
+
+  it.each([
+    ["a viewer", VIEWER],
+    ["a manager", MANAGER],
+    ["someone outside the project", STRANGER],
+  ])("refuses %s (403), and changes nothing", async (_who, actor) => {
+    const before = await dbState();
+    expect((await patch(actor, "Taken")).status).toBe(403);
+    expect(await dbState()).toEqual(before);
+  });
+
+  it("refuses an empty name (400)", async () => {
+    const before = await dbState();
+    expect((await patch(OWNER, "")).status).toBe(400);
+    expect(await dbState()).toEqual(before);
+  });
+
+  it("lets an admin rename it", async () => {
+    expect((await patch(ADMIN, "Renamed")).status).toBe(200);
+    expect((await project()).name).toBe("Renamed");
+  });
+});
+
+describe("POST /api/projects/[key]/members", () => {
+  const post = async (actor: string, body: unknown) => {
+    const { POST } = await import("@/app/api/projects/[key]/members/route");
+    return POST(await api(actor, "POST", `/api/projects/${KEY}/members`, body), params({ key: KEY }));
+  };
+
+  it.each([
+    ["someone outside the project, adding themselves", STRANGER, { userId: STRANGER, role: "admin" }, 403],
+    ["a manager", MANAGER, { userId: TARGET, role: "viewer" }, 403],
+    ["an admin making someone an admin", ADMIN, { userId: TARGET, role: "admin" }, 403],
+    ["the owner, with a role that is none", OWNER, { userId: TARGET, role: "owner" }, 400],
+    ["the owner, adding a disabled account", OWNER, { userId: DISABLED, role: "viewer" }, 404],
+  ])("refuses %s, and changes nothing", async (_who, actor, body, status) => {
+    const before = await dbState();
+    expect((await post(actor, body)).status).toBe(status);
+    expect(await dbState()).toEqual(before);
+  });
+
+  it("lets an admin add a manager, as the project page does", async () => {
+    expect((await post(ADMIN, { userId: TARGET, role: "manager" })).status).toBe(201);
+    expect(await roleOf(TARGET)).toBe("manager");
+  });
+});
+
+describe("DELETE /api/projects/[key]/members", () => {
+  const del = async (actor: string, userId: string) => {
+    const { DELETE } = await import("@/app/api/projects/[key]/members/route");
+    return DELETE(await api(actor, "DELETE", `/api/projects/${KEY}/members`, { userId }), params({ key: KEY }));
+  };
+
+  it.each([
+    ["a manager", MANAGER, VIEWER],
+    ["an admin removing another admin", ADMIN, ADMIN2],
+  ])("refuses %s (403), and changes nothing", async (_who, actor, target) => {
+    const before = await dbState();
+    expect((await del(actor, target)).status).toBe(403);
+    expect(await dbState()).toEqual(before);
+  });
+
+  it("lets an admin remove a viewer, as the project page does", async () => {
+    expect((await del(ADMIN, VIEWER)).status).toBe(204);
+    expect(await roleOf(VIEWER)).toBeUndefined();
+  });
+});
+
+describe("POST /api/projects (create)", () => {
+  const post = async (actor: string, key: string) => {
+    const { POST } = await import("@/app/api/projects/route");
+    return POST(await api(actor, "POST", "/api/projects", { key, name: `Project ${key}` }), params({}));
+  };
+
+  it("refuses who holds no right to (403), and creates nothing", async () => {
+    expect((await post(STRANGER, "fresh")).status).toBe(403);
+    expect(await ProjectModel.exists({ key: "fresh" })).toBeNull();
+  });
+
+  it.each([
+    ["project.create", CREATOR],
+    ['the old name "projects.create", through a role', LEGACY_CREATOR],
+    ["project.*, through a role", PRESET_ADMIN],
+  ])("creates a project for who holds %s", async (_what, actor) => {
+    expect((await post(actor, "fresh")).status).toBe(201);
+    expect(await ProjectModel.exists({ key: "fresh" })).not.toBeNull();
+  });
+});
+
+describe("GET /api/users/search", () => {
+  const get = async (actor: string, q: string) => {
+    const { GET } = await import("@/app/api/users/search/route");
+    const res = await GET(await api(actor, "GET", `/api/users/search?q=${encodeURIComponent(q)}`), params({}));
+    return (await res.json()) as { username: string }[];
+  };
+
+  it("finds no one for someone who manages no project or server", async () => {
+    expect(await get(STRANGER, "target")).toEqual([]);
+  });
+
+  it("reads the query as text, not as a pattern", async () => {
+    expect(await get(OWNER, ".*")).toEqual([]);
+    expect((await get(OWNER, "targ")).map((u) => u.username)).toEqual(["target"]);
+  });
+});
