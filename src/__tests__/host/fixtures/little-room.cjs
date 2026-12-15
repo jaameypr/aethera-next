@@ -4,7 +4,9 @@
 // AETHERA_TEST_FS_TYPE and with AETHERA_TEST_FREE_INODES inodes free, where
 // said. With AETHERA_TEST_HOLD_DIR, the process waits once it has written a
 // claim of room (room-claims): it says so with the file "claimed" in that
-// folder, and goes on once there is a file "go". Nothing else changes.
+// folder, and goes on once there is a file "go". With AETHERA_TEST_CLAIM_LOG,
+// each claim as it is written is added to that file, a line each. Nothing
+// else changes.
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 
@@ -24,6 +26,16 @@ fsp.statfs = async function (...args) {
     ...(inodes !== undefined ? { ffree: inodes, files: Math.max(Number(seen.files), inodes + 1) } : {}),
   };
 };
+
+const log = process.env.AETHERA_TEST_CLAIM_LOG;
+if (log) {
+  const rename = fsp.rename;
+  fsp.rename = async function (from, to) {
+    const text = /claim-[a-f0-9-]{36}\.json$/.test(String(to)) ? await fsp.readFile(from, "utf-8") : null;
+    await rename.call(this, from, to);
+    if (text !== null) await fsp.appendFile(log, text + "\n");
+  };
+}
 
 const hold = process.env.AETHERA_TEST_HOLD_DIR;
 if (hold) {

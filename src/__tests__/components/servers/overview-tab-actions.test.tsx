@@ -499,6 +499,45 @@ describe("a server with autopause on a host that hardens", () => {
     },
   );
 
+  describe("offers no start or restart, which the panel would refuse", () => {
+    function renderRefused(status: "running" | "stopped", more: Record<string, boolean> = {}) {
+      return render(
+        <OverviewTab
+          server={SERVER}
+          projectKey="proj"
+          live={{ status, autopauseRefused: true, begin, refresh, ...more }}
+          canUseConsole
+        />,
+      );
+    }
+
+    it("holds Start back for a stopped server, so pressing it shows no start and sends nothing", () => {
+      renderRefused("stopped");
+      const start = mainButton("Start") as HTMLButtonElement;
+      expect(start.disabled).toBe(true);
+      fireEvent.click(start);
+      expect(begin).not.toHaveBeenCalled();
+      expect(sent).toEqual([]);
+    });
+
+    it("holds Restart and its menu back for a running server, and leaves Stop", () => {
+      renderRefused("running");
+      expect((mainButton("Restart") as HTMLButtonElement).disabled).toBe(true);
+      expect((mainButton("More ways to restart") as HTMLButtonElement).disabled).toBe(true);
+      expect((mainButton("Stop") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it.each([
+      ["settings wait", { restartPending: true }],
+      ["its env keys are outdated", { envOutdated: true }],
+      ["its container was made before hardening and settings wait", { hardeningPending: true, restartPending: true }],
+      ["all of them", { hardeningPending: true, restartPending: true, envOutdated: true }],
+    ])("offers no restart in a banner when %s", (_when, more) => {
+      renderRefused("running", more);
+      expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+    });
+  });
+
   it("has its refused start said in the user's words, not the panel's", async () => {
     answer = () =>
       Response.json(

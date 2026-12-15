@@ -57,6 +57,49 @@ export function hardeningStartLog(value: string | undefined): { line: string; wa
   };
 }
 
+/**
+ * The most processes and threads a hardened server's container may have
+ * (Docker's PidsLimit): a fork bomb in a plugin stops there instead of using
+ * up the host's. Every Java thread counts. A large modpack on a machine with
+ * many cores runs some hundreds to a thousand or so (the JVM's GC and
+ * compiler threads, Netty's, the game's workers, mods' own pools), so the
+ * default leaves room for several times that. The host reads it from its own
+ * environment, as AETHERA_SERVER_HARDENING: the panel for its machine, a
+ * runner for its node.
+ */
+export const PIDS_LIMIT_ENV = "AETHERA_SERVER_PIDS_LIMIT";
+export const DEFAULT_PIDS_LIMIT = 4096;
+/** Below this a server cannot even start on a machine with many cores. */
+const PIDS_LIMIT_MIN = 256;
+/** Linux's own most (pid_max on 64-bit). */
+const PIDS_LIMIT_MAX = 4_194_304;
+
+/**
+ * What AETHERA_SERVER_PIDS_LIMIT says: a whole number from 256 to 4194304.
+ * Unset or empty: the default. Anything else is not taken and counts as the
+ * default, never as no limit.
+ */
+export function readPidsLimit(value: string | undefined): { limit: number; known: boolean } {
+  const text = (value ?? "").trim();
+  if (text === "") return { limit: DEFAULT_PIDS_LIMIT, known: true };
+  if (/^\d{1,7}$/.test(text)) {
+    const limit = Number(text);
+    if (limit >= PIDS_LIMIT_MIN && limit <= PIDS_LIMIT_MAX) return { limit, known: true };
+  }
+  return { limit: DEFAULT_PIDS_LIMIT, known: false };
+}
+
+/** The pids limit of a hardened server's container, by the program's own environment (see readPidsLimit). */
+export function serverPidsLimit(env: Record<string, string | undefined> = process.env): number {
+  return readPidsLimit(env[PIDS_LIMIT_ENV]).limit;
+}
+
+/** What the panel and a runner warn of when they start: a value of AETHERA_SERVER_PIDS_LIMIT they do not take. */
+export function pidsLimitStartWarning(value: string | undefined): string | null {
+  if (readPidsLimit(value).known) return null;
+  return `${PIDS_LIMIT_ENV}=${value} is not a whole number from ${PIDS_LIMIT_MIN} to ${PIDS_LIMIT_MAX}: ${DEFAULT_PIDS_LIMIT} is used.`;
+}
+
 /** The image's switch for its autopause. Its knockd cannot start in a hardened container. */
 export const AUTOPAUSE_KEY = "ENABLE_AUTOPAUSE";
 

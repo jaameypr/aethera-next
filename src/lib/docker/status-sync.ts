@@ -5,10 +5,12 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { isContainerNotFound } from "@/host/errors";
 import { getLocalHost, hostFor, LOCAL_HOST_ID, onHost, type Host } from "@/lib/hosts";
 import { isLifecycleOpActive } from "@/lib/docker/lifecycle-ops";
+import { leaveNodeListSoon } from "@/lib/nodes/leave-list";
 import { isHostReachable } from "@/lib/nodes/server-guards";
 import {
   reconcileStatus,
   type ContainerObservation,
+  type ServerStatus,
   type StatusPatch,
 } from "@/lib/docker/server-state";
 
@@ -36,17 +38,26 @@ export async function observeContainer(
       oomKilled: found.state.oomKilled,
       state: found.state.status,
       startedAt: found.state.startedAt,
+      labels: found.labels ?? {},
     };
   } catch (err) {
     return isContainerNotFound(err) ? { kind: "missing" } : { kind: "unavailable" };
   }
 }
 
+/** A status a sync's own write stored, and the one it replaced. */
+export interface StoredStatus {
+  from: ServerStatus;
+  to: ServerStatus;
+}
+
 /**
  * Stores a patch only if the server still looks the way it did when it was
- * read. A start or stop that claimed the server in the meantime wins.
+ * read. A start or stop that claimed the server in the meantime wins. A
+ * server it puts in error is off its node's start list at once (#121). Says
+ * the status it stored, if it stored one.
  */
-async function applyPatch(server: IServer, patch: StatusPatch): Promise<void> {
+async function applyPatch(server: IServer, patch: StatusPatch): Promise<StoredStatus | null> {
   const $set: Record<string, unknown> = {};
   const $unset: Record<string, 1> = {};
 
@@ -58,9 +69,9 @@ async function applyPatch(server: IServer, patch: StatusPatch): Promise<void> {
   const update: Record<string, unknown> = {};
   if (Object.keys($set).length) update.$set = $set;
   if (Object.keys($unset).length) update.$unset = $unset;
-  if (!Object.keys(update).length) return;
+  if (!Object.keys(update).length) return null;
 
-  await ServerModel.updateOne(
+  const stored = await ServerModel.updateOne(
     {
       _id: server._id,
       status: server.status,
@@ -68,24 +79,35 @@ async function applyPatch(server: IServer, patch: StatusPatch): Promise<void> {
     },
     update,
   );
+  if (patch.status === "error" && stored.modifiedCount) leaveNodeListSoon(server);
+  // A write of other fields alone is no change of status.
+  if (!patch.status || patch.status === server.status || !stored.modifiedCount) return null;
+  return { from: server.status, to: patch.status };
 }
 
-async function reconcileServer(server: IServer): Promise<ContainerObservation> {
+interface Reconciled {
+  observed: ContainerObservation;
+  changed: StoredStatus | null;
+}
+
+const UNAVAILABLE: Reconciled = { observed: { kind: "unavailable" }, changed: null };
+
+async function reconcileServer(server: IServer): Promise<Reconciled> {
   const serverId = server._id.toString();
 
   // The running operation owns the status; no need to ask Docker.
-  if (isLifecycleOpActive(serverId)) return { kind: "unavailable" };
+  if (isLifecycleOpActive(serverId)) return UNAVAILABLE;
 
   // A node that cannot be reached says nothing about its servers: they keep
   // the status they had until it connects again (and is compared whole).
-  if (!isHostReachable(server)) return { kind: "unavailable" };
+  if (!isHostReachable(server)) return UNAVAILABLE;
 
   let host: Host;
   try {
     host = hostFor(server);
   } catch {
     // A host this panel does not know cannot be asked.
-    return { kind: "unavailable" };
+    return UNAVAILABLE;
   }
 
   const observed = await observeContainer(server.containerId, host);
@@ -97,8 +119,8 @@ async function reconcileServer(server: IServer): Promise<ContainerObservation> {
     },
     observed,
   );
-  if (patch) await applyPatch(server, patch);
-  return observed;
+  const changed = patch ? await applyPatch(server, patch) : null;
+  return { observed, changed };
 }
 
 /**
@@ -108,9 +130,21 @@ async function reconcileServer(server: IServer): Promise<ContainerObservation> {
 export async function syncServerStatus(
   serverId: string,
 ): Promise<ContainerObservation | null> {
+  return (await syncServerStatusChanged(serverId)).observed;
+}
+
+/**
+ * As syncServerStatus, and says what its own write stored: the status it
+ * changed from and to, or null when it stored none (none was needed, or
+ * another write came first). A notice of the change is that write's to give,
+ * not every reader's that finds the server so (#121).
+ */
+export async function syncServerStatusChanged(
+  serverId: string,
+): Promise<{ observed: ContainerObservation | null; changed: StoredStatus | null }> {
   await connectDB();
   const server = await ServerModel.findById(serverId).lean<IServer>();
-  if (!server) return null;
+  if (!server) return { observed: null, changed: null };
   return reconcileServer(server);
 }
 

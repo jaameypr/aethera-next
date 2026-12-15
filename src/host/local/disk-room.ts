@@ -67,10 +67,12 @@ export function sameDisk(a: DiskKey, b: DiskKey): boolean {
 /**
  * Bytes promised and not written yet, by the user they are promised for
  * where there is one, on the disk `disk` (the disk of the source's folder
- * when not said).
+ * when not said); and inodes, the files and folders a restore is still to
+ * make there.
  */
 export interface Promised {
   bytes: number;
+  inodes?: number;
   owner?: string;
   disk?: DiskKey;
 }
@@ -132,6 +134,7 @@ export function openRoomTurns(): number {
 
 interface Counted {
   bytes: number;
+  inodes: number;
   owner?: string;
   disk: DiskKey | null;
 }
@@ -173,10 +176,12 @@ async function allPromises(): Promise<Map<string, Counted>> {
     }
     let folderDisk: DiskKey | null | undefined;
     for (const [key, promised] of claims) {
-      if (!Number.isSafeInteger(promised.bytes) || promised.bytes <= 0) continue;
+      const bytes = Number.isSafeInteger(promised.bytes) && promised.bytes > 0 ? promised.bytes : 0;
+      const inodes = Number.isSafeInteger(promised.inodes) && promised.inodes! > 0 ? promised.inodes! : 0;
+      if (bytes === 0 && inodes === 0) continue;
       let disk = promised.disk ?? null;
       if (!disk) disk = folderDisk === undefined ? (folderDisk = await diskKeyOf(folder)) : folderDisk;
-      all.set(key, { bytes: promised.bytes, owner: promised.owner, disk });
+      all.set(key, { bytes, inodes, owner: promised.owner, disk });
     }
   }
   return all;
@@ -195,6 +200,59 @@ export async function promisedOn(dir: string, except?: string, promises?: Promis
     sum += promised.bytes;
   }
   return sum;
+}
+
+/**
+ * The inodes promised on the disk `dir` is on (files and folders restores are
+ * still to make there), by every source of this process, but for the promise
+ * `except`: of `promises`, or as they are now.
+ */
+export async function inodesPromisedOn(dir: string, except?: string, promises?: PromisesNow): Promise<number> {
+  const disk = await diskKeyOf(dir);
+  if (disk === null) return 0;
+  let sum = 0;
+  for (const [key, promised] of promises ?? (await allPromises())) {
+    if (key === except || !promised.disk || !sameDisk(promised.disk, disk)) continue;
+    sum += promised.inodes;
+  }
+  return sum;
+}
+
+/** Inodes left free besides what a restore makes: 1024, and 5 % of a large number. */
+export const inodeMargin = (inodes: number) => Math.max(1024, Math.ceil(inodes * 0.05));
+
+/** Inodes free on the disk a directory is on; Infinity on a file system that does not count them (files 0). */
+export async function inodesFree(dir: string): Promise<number> {
+  const fs = await statfs(dir);
+  return Number(fs.files) > 0 ? Number(fs.ffree) : Infinity;
+}
+
+/**
+ * Refuses `inodes` files and folders that would not fit into what the disk of
+ * `dir` has free with their margin (inodeMargin), less what the sources of
+ * this process promised on it but for `except`: as a refusal named
+ * NO_DISK_ROOM, as for bytes (assertRoomFor).
+ */
+export async function assertInodesFor(
+  dir: string,
+  inodes: number,
+  what: string,
+  except?: string,
+  promises?: PromisesNow,
+  free: (dir: string) => Promise<number> = inodesFree,
+): Promise<void> {
+  if (inodes <= 0) return;
+  const left = await free(dir);
+  if (!Number.isFinite(left)) return;
+  const promised = await inodesPromisedOn(dir, except, promises);
+  if (inodes + inodeMargin(inodes) > left - promised) {
+    const text = `Not enough free space ${what}`;
+    console.warn(
+      `[disk] ${text}: ${inodes + inodeMargin(inodes)} inodes needed (with room to spare), ${left} free` +
+        (promised > 0 ? `, ${promised} of them promised to restores under way` : ""),
+    );
+    throw new HostError("REFUSED", text, { reason: NO_DISK_ROOM });
+  }
 }
 
 /** The bytes promised for `owner`, on any disk, but for the promise `except`: of `promises`, or as they are now. */

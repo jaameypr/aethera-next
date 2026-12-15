@@ -216,6 +216,85 @@ describe.skipIf(!shell)("install.sh and server hardening", () => {
       expect(out).toMatch(/AETHERA_SERVER_HARDENING=aus .*not a word it knows.*taken as on/);
     });
 
+    // Compose reads a value in one pair of quotes without them, as the panel then gets it (#118).
+    it.each([`"false"`, `'false'`, `"off"`, `"true"`, `'1'`])(
+      "takes AETHERA_SERVER_HARDENING=%s as Compose does, without a warning, and keeps it as it is",
+      (value) => {
+        existing([`AETHERA_SERVER_HARDENING=${value}`]);
+        const { status, out } = run();
+        expect(status, out).toBe(0);
+        expect(setting()).toEqual([`AETHERA_SERVER_HARDENING=${value}`]);
+        expect(out).not.toMatch(/not a word it knows|taken as on/);
+      },
+    );
+
+    it("turns it on with --server-hardening over a quoted false, after checking the servers", () => {
+      existing([`AETHERA_SERVER_HARDENING="false"`]);
+      const { status, out } = run(["--server-hardening"], { STUB_SERVERS: "aethera-mc-proj-a\n" });
+      expect(status, out).toBe(0);
+      expect(setting()).toEqual(["AETHERA_SERVER_HARDENING=true"]);
+      expect(log()).toMatch(/docker ps/);
+    });
+
+    it("refuses to turn it on over a quoted false while a server's container has ENABLE_AUTOPAUSE", () => {
+      existing([`AETHERA_SERVER_HARDENING="false"`]);
+      const before = env();
+      const { status, out } = run(["--server-hardening"], {
+        STUB_SERVERS: "aethera-mc-proj-b\n",
+        STUB_AUTOPAUSE: "aethera-mc-proj-b",
+      });
+      expect(status).not.toBe(0);
+      expect(out).toMatch(/aethera-mc-proj-b/);
+      expect(env()).toBe(before);
+    });
+
+    // Compose also drops a " #…" comment after an unquoted value, and anything after a closing quote (#118 review I2).
+    it.each([`false # off for now`, `"false" # x`, `'false'  # x`, `"false"x`, `off #`])(
+      "takes AETHERA_SERVER_HARDENING=%s as Compose does, as off, without a warning",
+      (value) => {
+        existing([`AETHERA_SERVER_HARDENING=${value}`]);
+        const { status, out } = run();
+        expect(status, out).toBe(0);
+        expect(setting()).toEqual([`AETHERA_SERVER_HARDENING=${value}`]);
+        expect(out).not.toMatch(/not a word it knows|taken as on/);
+      },
+    );
+
+    it.each([`false # x`, `"false" # x`, `aus`, `false#x`])(
+      "turns it on with --server-hardening over AETHERA_SERVER_HARDENING=%s, after checking the servers",
+      (value) => {
+        existing([`AETHERA_SERVER_HARDENING=${value}`]);
+        const { status, out } = run(["--server-hardening"], { STUB_SERVERS: "aethera-mc-proj-a\n" });
+        expect(status, out).toBe(0);
+        expect(setting()).toEqual(["AETHERA_SERVER_HARDENING=true"]);
+        expect(log()).toMatch(/docker ps/);
+        expect(out).not.toMatch(/not a word it knows|taken as on/);
+      },
+    );
+
+    it.each([`false # x`, `"false" # x`, `aus`])(
+      "refuses to turn it on over AETHERA_SERVER_HARDENING=%s while a server's container has ENABLE_AUTOPAUSE",
+      (value) => {
+        existing([`AETHERA_SERVER_HARDENING=${value}`]);
+        const before = env();
+        const { status, out } = run(["--server-hardening"], {
+          STUB_SERVERS: "aethera-mc-proj-b\n",
+          STUB_AUTOPAUSE: "aethera-mc-proj-b",
+        });
+        expect(status).not.toBe(0);
+        expect(out).toMatch(/aethera-mc-proj-b/);
+        expect(env()).toBe(before);
+      },
+    );
+
+    // Compose cuts a comment at " #" only: "false#x" and "false<tab># x" are not words it knows.
+    it.each([`"aus"`, `"false`, `"false'`, `false#x`, `false\t# x`])("still warns of AETHERA_SERVER_HARDENING=%s: not a word it knows", (value) => {
+      existing([`AETHERA_SERVER_HARDENING=${value}`]);
+      const { status, out } = run();
+      expect(status, out).toBe(0);
+      expect(out).toMatch(/not a word it knows.*taken as on/);
+    });
+
     it("says that a start or restart from the panel hardens a server, not Docker's own restarts", () => {
       existing(["AETHERA_SERVER_HARDENING=false"]);
       const { status, out } = run(["--server-hardening"]);
@@ -260,5 +339,103 @@ describe.skipIf(!shell)("install.sh and server hardening", () => {
     expect(status).not.toBe(0);
     expect(out).toMatch(message);
     expect(existsSync(path.join(target, ".env"))).toBe(false);
+  });
+
+  // Compose reads .env by compose-go's dotenv: of several lines that set a key
+  // the last wins, and a line may start with blanks and "export ", or say
+  // "KEY: value". The installer reads it so too (#117 review F1).
+  describe("an .env read as Compose reads it", () => {
+    /** Every line that sets AETHERA_SERVER_HARDENING, in any form Compose reads. */
+    const definitions = () => env().split("\n").filter((line) => /^\s*(export\s+)?AETHERA_SERVER_HARDENING\s*[=:]/.test(line));
+
+    const OFF_FORMS = [
+      "AETHERA_SERVER_HARDENING=false",
+      "export AETHERA_SERVER_HARDENING=false",
+      "  AETHERA_SERVER_HARDENING=false",
+      "\texport AETHERA_SERVER_HARDENING=false",
+      "AETHERA_SERVER_HARDENING: false",
+      "AETHERA_SERVER_HARDENING = false",
+    ];
+
+    // Scenario A: on once, turned off by a line added below it.
+    it.each(OFF_FORMS)(
+      "turns it on with --server-hardening when a later line %j turns it off, after checking the servers",
+      (off) => {
+        existing(["AETHERA_SERVER_HARDENING=true", off]);
+        const { status, out } = run(["--server-hardening"], { STUB_SERVERS: "aethera-mc-proj-a\n" });
+        expect(status, out).toBe(0);
+        expect(log()).toMatch(/docker ps/);
+        expect(definitions()).toEqual(["AETHERA_SERVER_HARDENING=true"]);
+        expect(out).toMatch(/Server hardening turned on/);
+      },
+    );
+
+    it.each(OFF_FORMS.slice(1))("refuses to turn it on over %j while a server's container has ENABLE_AUTOPAUSE", (off) => {
+      existing(["AETHERA_SERVER_HARDENING=true", off]);
+      const before = env();
+      const { status, out } = run(["--server-hardening"], {
+        STUB_SERVERS: "aethera-mc-proj-b\n",
+        STUB_AUTOPAUSE: "aethera-mc-proj-b",
+      });
+      expect(status).not.toBe(0);
+      expect(out).toMatch(/aethera-mc-proj-b/);
+      expect(env()).toBe(before);
+    });
+
+    // Scenario B: set in a form a line-start match misses; an update must not add a false that wins.
+    it.each([
+      [["export AETHERA_SERVER_HARDENING=true"]],
+      [["   AETHERA_SERVER_HARDENING=true"]],
+      [["AETHERA_SERVER_HARDENING: true"]],
+      [["AETHERA_SERVER_HARDENING = true"]],
+      [["AETHERA_SERVER_HARDENING=false", "export AETHERA_SERVER_HARDENING=true"]],
+    ])("keeps %j as it is on an update, with no false added", (lines) => {
+      existing(lines);
+      const { status, out } = run();
+      expect(status, out).toBe(0);
+      expect(definitions()).toEqual(lines);
+      expect(out).not.toMatch(/stays off|not a word it knows/);
+      expect(log()).not.toMatch(/docker ps/);
+    });
+
+    it("does not count a line that only looks like it: a comment, or another key", () => {
+      existing(["# AETHERA_SERVER_HARDENING=true", "AETHERA_SERVER_HARDENING_OLD=true"]);
+      const { status, out } = run();
+      expect(status, out).toBe(0);
+      expect(definitions()).toEqual(["AETHERA_SERVER_HARDENING=false"]);
+      expect(out).toMatch(/stays off/);
+    });
+
+    it("turns it off with --no-server-hardening over every line that sets it", () => {
+      existing(["export AETHERA_SERVER_HARDENING=true", "AETHERA_SERVER_HARDENING: yes"]);
+      const { status, out } = run(["--no-server-hardening"]);
+      expect(status, out).toBe(0);
+      expect(definitions()).toEqual(["AETHERA_SERVER_HARDENING=false"]);
+    });
+
+    it("writes any key it sets over every line that sets it, and adds a key on a line of its own", () => {
+      mkdirSync(target, { recursive: true });
+      writeFileSync(
+        path.join(target, ".env"),
+        ["MONGO_USER=aethera", "MONGO_PASS=0123", "JWT_SECRET=abc", "export AETHERA_TAG=old", "AETHERA_TAG: older", "APP_PORT=3000"].join("\n"),
+      );
+      const { status, out } = run();
+      expect(status, out).toBe(0);
+      const lines = env().split("\n");
+      expect(lines.filter((line) => /AETHERA_TAG/.test(line))).toHaveLength(1);
+      expect(lines.filter((line) => /AETHERA_TAG/.test(line))[0]).toMatch(/^AETHERA_TAG=/);
+      // The .env ended without a newline: what is added starts on a line of its own.
+      expect(lines).toContain("APP_PORT=3000");
+      expect(definitions()).toEqual(["AETHERA_SERVER_HARDENING=false"]);
+    });
+
+    // Blanks inside a value stay, as the panel keeps them: "fal se" is no word it knows, so on (#117 review F2).
+    it("reads a word with blanks inside as one it does not know, as the panel does", () => {
+      existing(["AETHERA_SERVER_HARDENING=fal se"]);
+      const { status, out } = run(["--no-server-hardening"]);
+      expect(status, out).toBe(0);
+      expect(definitions()).toEqual(["AETHERA_SERVER_HARDENING=false"]);
+      expect(out).toMatch(/Server hardening turned off/);
+    });
   });
 });

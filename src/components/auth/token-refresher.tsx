@@ -1,11 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
-import {
-  refreshOutcome,
-  startTokenRefresh,
-  type RefreshOutcome,
-} from "@/lib/auth/token-refresh-loop";
+import { startTokenRefresh, type RefreshOutcome } from "@/lib/auth/token-refresh-loop";
+import { noteRenewalFor, renewSession } from "@/lib/auth/session-renewal";
 
 /** Read the client-visible access_token_exp cookie (not httpOnly). */
 function readAccessTokenExp(): Date | null {
@@ -20,18 +17,10 @@ function readAccessTokenExp(): Date | null {
 
 // Module-level singletons — shared across re-renders.
 let _originalFetch: typeof globalThis.fetch | null = null;
-let _refreshing: Promise<RefreshOutcome> | null = null;
 
+/** The renewal on its way is shared with everything else on the page that asks for one. */
 function callRefreshEndpoint(): Promise<RefreshOutcome> {
-  if (_refreshing) return _refreshing;
-  const fetcher = _originalFetch ?? globalThis.fetch;
-  _refreshing = fetcher("/api/auth/refresh", { method: "POST" })
-    .then((r) => refreshOutcome(r.status))
-    .catch((): RefreshOutcome => "unavailable")
-    .finally(() => {
-      _refreshing = null;
-    });
-  return _refreshing;
+  return renewSession(_originalFetch ?? globalThis.fetch);
 }
 
 function goToLogin() {
@@ -100,12 +89,18 @@ export function TokenRefresher() {
       if (url.includes("/api/auth/")) return res;
 
       const outcome = await callRefreshEndpoint();
+      // A 401 handed back carries what the renewal said: a following of a job
+      // asks no second time.
       if (outcome === "rejected") {
+        noteRenewalFor(res, outcome);
         goToLogin();
         return res;
       }
       // No verdict on the session: hand the 401 back and let the caller cope.
-      if (outcome === "unavailable") return res;
+      if (outcome === "unavailable") {
+        noteRenewalFor(res, outcome);
+        return res;
+      }
       // Retry the original request once with fresh cookies.
       return _originalFetch!(input, init);
     };

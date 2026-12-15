@@ -512,15 +512,17 @@ export const RESTORE_LIMITS: RestoreLimits = {
  * counts as nothing there. More entries than `limits.entries`, a path deeper
  * than `limits.depth` folders, or more folder names than they may hold, are
  * refused: what is counted stays bounded. `fits` is asked with the total after
- * each entry's header, before its bytes are read; once it says no, the
- * archive is not read further and `refused()` is thrown.
+ * each entry's header, before its bytes are read, and with what of it a disk
+ * that does not count `gross` would not need (the blocks the files it writes
+ * over take now); once it says no, the archive is not read further and
+ * `refused()` is thrown.
  */
 export async function restoreGrowth(
   archivePath: string,
   serverDir: string,
   components: BackupComponent[] | undefined,
   disk: RestoreDisk,
-  fits: (growth: RestoreGrowth) => boolean,
+  fits: (growth: RestoreGrowth, writtenOver: number) => boolean,
   refused: () => Error,
   progress?: ArchiveProgress,
   limits: RestoreLimits = RESTORE_LIMITS,
@@ -529,6 +531,8 @@ export async function restoreGrowth(
   const block = Math.max(BLOCK_BYTES, Number.isSafeInteger(disk.block) ? disk.block : 0);
   const inBlocks = (bytes: number) => Math.ceil(bytes / block) * block;
   const growth: RestoreGrowth = { bytes: 0, inodes: 0 };
+  /** What of growth.bytes the files written over take now, on a disk that counts `gross`. */
+  let writtenOver = 0;
   let entries = 0;
   /** Folders seen on the way, by their path: whether each is there on the disk. */
   const folders = new Map<string, boolean>();
@@ -578,16 +582,21 @@ export async function restoreGrowth(
           if (!Number.isSafeInteger(size) || size < 0) throw new Error("The backup holds an entry of no readable size");
           const seen = await lookInside(serverDir, entry.segments).catch(() => null);
           if (seen?.kind === "file") {
-            growth.bytes += disk.gross
-              ? Math.max(block, inBlocks(size))
-              : Math.max(0, inBlocks(size) - takenOnDisk(seen.stats, inBlocks));
+            const net = Math.max(0, inBlocks(size) - takenOnDisk(seen.stats, inBlocks));
+            if (disk.gross) {
+              const gross = Math.max(block, inBlocks(size));
+              growth.bytes += gross;
+              writtenOver += Math.max(0, gross - net);
+            } else {
+              growth.bytes += net;
+            }
           } else {
             // A file that is not there takes a block and an inode, empty or not.
             growth.bytes += Math.max(block, inBlocks(size));
             growth.inodes += 1;
           }
         }
-        if (!fits(growth)) throw refused();
+        if (!fits(growth, writtenOver)) throw refused();
       };
       // Counted from the header: an entry that does not fit is never inflated.
       // Its bytes are then read past; a folder's are none, whatever it says.

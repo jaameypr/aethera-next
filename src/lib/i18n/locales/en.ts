@@ -328,6 +328,7 @@ export const en = {
         thisMachine: "This machine",
         deletedProject: "A deleted project",
         release: "Release",
+        releaseName: "Release {name}",
         released: "{name} released",
         releaseFailed: "Could not release the name.",
       },
@@ -376,6 +377,12 @@ export const en = {
         restartConfirm: "Every player on {host} is disconnected for a moment and can join again right after.",
         restarted: "The router was restarted.",
       },
+      firewall: {
+        on: "Firewall: on — open: {ports}",
+        onMore: "Firewall: on — open: {ports} and {count} more",
+        off: "Firewall: off",
+        failed: "The firewall's last change failed: {error}",
+      },
       title: "Nodes",
       subtitle: "The machines that run servers for this panel.",
       add: "Add node",
@@ -396,6 +403,8 @@ export const en = {
         onTitle: "Its servers' containers are made with no-new-privileges and only the capabilities the image needs (AETHERA_SERVER_HARDENING).",
         offTitle: "Its servers' containers are made as Docker does by default (AETHERA_SERVER_HARDENING off or unset).",
         unknownTitle: "Its runner does not say whether it hardens its servers' containers: update it.",
+        notYet: "Hardening not known yet",
+        notYetTitle: "Its runner has not said yet whether it hardens its servers' containers. It says so once it answers the panel.",
       },
       memory: "Memory",
       disk: "Disk",
@@ -425,6 +434,7 @@ export const en = {
         notHttpsHint:
           "A runner talks to the panel over https only. Put the panel behind a Cloudflare tunnel (./cloudflared-setup.sh in the install directory) or a reverse proxy with a certificate, and set APP_PUBLIC_URL to that address.",
         noRunnerImageHint: "Nodes come with the release images of the panel. Update to a release to add nodes.",
+        noCloudnetRunner: "This panel build has no CloudNet runner. Release builds have one.",
       },
       dialog: {
         title: "Add node",
@@ -443,7 +453,30 @@ export const en = {
         copied: "Copied",
         waiting: "Waiting for the node to connect…",
         online: "Node {name} is online.",
-        expired: "The command ran out before the node connected. Make a new one.",
+        expired:
+          "The command ran out before the node connected. Close this, open “Add node” again with the same name, and you get a new command for it.",
+        waitingNetwork: "{name} waits for its install in this network. You get a new command for it; its network stays.",
+        roleQuestion: "What runs on this node?",
+        network: "Network",
+        newNetwork: "New network",
+        networkName: "Network name",
+        networkKey: "Network key",
+        networkKeyHint:
+          "Lower-case letters and digits, in groups joined by single dashes; 2 to 32 characters. It cannot be changed later.",
+        proxyPort: "Proxy port",
+        proxyPortHint: "The port players connect to: 25565, or another one from 1024 to 65535.",
+        cloudnetHint:
+          "Run this on a fresh Debian 12+ or Ubuntu 22.04+ machine without Docker. It asks you once to accept the Minecraft EULA.",
+        errors: {
+          NODE_ENROLLED: "A node of this name is enrolled already. Pick another name.",
+          NODE_BEING_ADDED: "A node of this name is being added right now. Wait a moment, then try again.",
+          NETWORK_HAS_NODE: "This network has a node already. Pick another network, or make a new one.",
+          NETWORK_KEY_TAKEN: "A network with this key exists. Pick another key.",
+          WAITING_OTHER_NETWORK:
+            "A node of this name waits for its install in another network. To move it, remove it in the list first, then add it again.",
+          WAITING_OTHER_ROLE:
+            "A node of this name waits for its install with the other role. To change its role, remove it in the list first, then add it again.",
+        },
       },
       errors: {
         load: "Could not load the nodes",
@@ -452,6 +485,7 @@ export const en = {
         save: "Could not save the settings",
         update: "The update could not be started",
         remove: "Could not remove the node",
+        restart: "CloudNet could not be restarted",
       },
       runner: {
         available: "Update available",
@@ -501,6 +535,69 @@ export const en = {
         purgeHint: "Both ask before they remove anything. What the second deletes cannot be brought back.",
         noCommand:
           "The panel has no public https address, so no command can be shown here. On the node, run the install script with --uninstall.",
+        noCommandCloudnet:
+          "A CloudNet node is taken off its machine by hand for now: a command for it comes with a later release. Until then, CloudNet keeps running there, and the ports opened from the panel stay open in its firewall (ufw).",
+      },
+      residue: {
+        text: "CloudNet keeps running on the machine, and the ports opened from the panel stay open in its firewall. After this, the panel cannot close them any more: only you can, on the machine (ufw).",
+        offline: "The node is offline, so its ports cannot be read now.",
+        loading: "Reading the node's ports…",
+        none: "No port is open from the panel.",
+        opened: "Opened from the panel: {ports}",
+        closeFirst: "Close them first",
+        closed: "The ports opened from the panel are closed.",
+        closeFailed: "Port {port} was not closed: {reason}",
+        loadFailed: "The node's ports could not be read.",
+      },
+      role: {
+        label: "Role",
+        servers: "Servers",
+        cloudnet: "CloudNet",
+      },
+      cloudnet: {
+        version: "CloudNet {version}",
+        network: "Network {name}",
+        restart: "Restart CloudNet",
+        restartTitle: "Restart CloudNet on {name}?",
+        restartConfirm: "CloudNet stops all its services and starts again. Players on them are disconnected.",
+        restarting: "CloudNet on {name} restarts",
+        restartUnknown:
+          "It is not known whether CloudNet restarts: the node did not answer in time. Look at the node, or try again.",
+      },
+      ports: {
+        action: "Ports…",
+        title: "Open ports",
+        description: "The firewall of {name}: what is always open, and the ports opened from the panel.",
+        loading: "Loading the ports…",
+        add: "Open port",
+        close: "Close",
+        fixedSsh: "SSH, always open",
+        fixedProxy: "Proxy, always open",
+        fromPanel: "Opened from the panel",
+        none: "No port opened from the panel yet.",
+        port: "Port",
+        proto: "Protocol",
+        reserved: "This port is kept for SSH, CloudNet or WireGuard.",
+        range: "Use a port from 1024 to 65535.",
+        opened: "Port {port} opened",
+        closed: "Port {port} closed",
+        errors: {
+          load: "Could not load the ports",
+          change: "The port could not be changed",
+          unknown:
+            "It is not known whether the change was made: the node did not answer in time. The list shows what the node says now.",
+          RESERVED_PORT: "This port is kept for SSH, CloudNet or WireGuard.",
+          FIXED_PORT: "This port is always open on the node.",
+          NOT_OPENED: "This port was not opened from the panel.",
+          TOO_MANY_PORTS: "The node has as many open ports as it allows (64). Close one first.",
+          HELPER_UNREACHABLE: "The node's firewall helper did not answer.",
+          HOST_UNREACHABLE: "The node cannot be reached right now.",
+          WRONG_ROLE: "This is not a CloudNet node.",
+          OPEN_OUTSIDE_PANEL:
+            "This port is already open outside the panel: someone opened it in ufw by hand. The panel leaves it as it is; close it in ufw if you want to manage it here.",
+          BUSY: "Port changes for this node are still under way. Try again in a moment.",
+        },
+        retry: "Try again",
       },
       cores: "CPU cores: {count}",
       serverCount: "Servers: {count}",
@@ -1020,6 +1117,12 @@ export const en = {
           "A project may have at most {limit} names on this host, and this project has reached that. Names it gave up lately stay held for it and count too: take one of them back, wait until a hold ends, or ask an admin to release one.",
         ROUTE_QUOTA_RENAME:
           "This project already has {limit} names on this host, the most one project may have. A rename keeps the old name held for the project for a while, and held names count too, so it would have one more. Take back one of its held names, wait until a hold ends, or ask an admin to release one.",
+        ROUTE_QUOTA_NONE_HELD:
+          "A project may have at most {limit} names on this host, and this project has reached that. Ask an admin to raise the limit, or, once the project has given up a name, to release its hold: a name given up stays held for the project and counts until its hold ends.",
+        ROUTE_QUOTA_NO_HOLDS:
+          "A project may have at most {limit} names on this host, and this project has reached that. Ask an admin to raise the limit, or give up one of its names (switch a server to its own port, or delete it): its place is free at once.",
+        ROUTE_QUOTA_RENAME_NONE_HELD:
+          "This project already has {limit} names on this host, the most one project may have. A rename keeps the old name held for the project for a while, and held names count too, so it would have one more. Ask an admin to raise the limit, or, once the project has given up another name, to release its hold: a name given up stays held for the project and counts until its hold ends.",
         ROUTE_NAME_HELD: "Another project gave this name up lately. It is held for that project until {until}.",
         ROUTE_CONTAINER_NAME: "This server's project key and identifier are too long to be reached by name.",
         SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",
@@ -1336,6 +1439,7 @@ export const en = {
       fieldImage: "Image",
       alreadyRunning: "Server is already running",
       mustBeRunning: "Server must be running",
+      autopauseHeldBack: "Remove ENABLE_AUTOPAUSE first: server hardening is on for its host.",
       streaming: "Streaming…",
       reconnecting: "Reconnecting…",
       ramUsed: "{mb} MB used",
@@ -1643,6 +1747,8 @@ export const en = {
       notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
       restoreNoRoom:
         "There is not enough free space on the server's disk to restore this backup. Nothing was restored. Free up some space and try again.",
+      restoreNoRoomCow:
+        "There is not enough free space on the server's disk to restore this backup over the files that are there: its file system (copy-on-write, such as btrfs or XFS) may keep what they take while they are written over. Nothing was restored. Delete the files the backup replaces first (for a world, its folder), or free up some space, and try again.",
     },
     files: {
       loading: "Loading files…",
@@ -1954,6 +2060,7 @@ export const en = {
       worldUploadRestoreFailed: "The world could not be put in place",
       worldRestoreClearHint: "The server's world folder may need clearing before another upload.",
       worldTryAgain: "Try again",
+      worldDiscard: "Discard",
       createFailed: "Failed to create server",
       autoStartLabel: "Start server immediately",
       next: "Next",
@@ -2183,6 +2290,22 @@ export const en = {
       SERVER_ROUTING_CHANGED: "{actor} made server {server} reachable by the name {to}",
       SERVER_ROUTING_CHANGED_RENAMED: "{actor} renamed the address of server {server} from {from} to {to}",
       SERVER_ROUTING_CHANGED_PORT: "{actor} switched server {server} back to its own port {to}",
+      NETWORK_CREATED: "{actor} created network {network}",
+      NODE_PORT_OPENED: "{actor} opened port {port}/{proto} on node {node}",
+      NODE_PORT_CLOSED: "{actor} closed port {port}/{proto} on node {node}",
+      CLOUDNET_RESTARTED: "{actor} restarted CloudNet on node {node}",
+      NODE_PORT_OPENED_UNKNOWN:
+        "{actor} tried to open port {port}/{proto} on node {node}: outcome unknown, the node did not say whether it was opened",
+      NODE_PORT_CLOSED_UNKNOWN:
+        "{actor} tried to close port {port}/{proto} on node {node}: outcome unknown, the node did not say whether it was closed",
+      CLOUDNET_RESTARTED_UNKNOWN:
+        "{actor} tried to restart CloudNet on node {node}: outcome unknown, the node did not say whether it restarts",
+      NODE_PORT_OPENED_REQUESTED: "{actor} asked node {node} to open port {port}/{proto}",
+      NODE_PORT_CLOSED_REQUESTED: "{actor} asked node {node} to close port {port}/{proto}",
+      CLOUDNET_RESTARTED_REQUESTED: "{actor} asked node {node} to restart CloudNet",
+      NODE_PORT_OPENED_REFUSED: "{actor} could not open port {port}/{proto} on node {node}: refused, nothing was changed",
+      NODE_PORT_CLOSED_REFUSED: "{actor} could not close port {port}/{proto} on node {node}: refused, nothing was changed",
+      CLOUDNET_RESTARTED_REFUSED: "{actor} could not restart CloudNet on node {node}: refused, nothing was changed",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "size not known",
@@ -2279,6 +2402,10 @@ export const en = {
         ROUTE_LIMITS_CHANGED: "Routing limits changed",
         ROUTE_HOLD_RELEASED: "Held name released",
         SERVER_ROUTING_CHANGED: "Address changed",
+        NETWORK_CREATED: "Network created",
+        NODE_PORT_OPENED: "Port opened",
+        NODE_PORT_CLOSED: "Port closed",
+        CLOUDNET_RESTARTED: "CloudNet restarted",
       },
       nodesLog: "Nodes",
     },
@@ -2388,6 +2515,15 @@ export const en = {
     proxyTimeout: "The panel did not answer in time (504). Try again later.",
     importLimit:
       "This import would take you past your import limit. Delete imported backups you no longer need, or ask an admin for a higher limit.",
+    handOverUnknown:
+      "The panel restarted just as the file was put in place, and the upload is gone. Look in the server's files whether it is there; upload it again if it is not.",
+    dropped: "The upload stopped when you left the page. Start it again.",
+  },
+  jobFollow: {
+    signedOut: "You were signed out, so the progress could not be followed. Sign in again to see how it went.",
+    forbidden: "You may no longer see this progress.",
+    notFound: "The progress is no longer there.",
+    lost: "The progress could not be followed.",
   },
 } as const;
 

@@ -1,14 +1,18 @@
 import { randomUUID } from "node:crypto";
+import os from "node:os";
 import path from "node:path";
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { HostError } from "../errors";
 import { ROOM_CLAIM_MAX_AGE_MS } from "../limits";
 import { ROOM_CLAIMS_FOLDER } from "../paths";
 import {
+  assertInodesFor,
+  assertOwnerPromise,
   assertRoomFor,
   claimRoom,
   diskKeyOf,
   inRoomTurn,
+  promisesNow,
   ROOM_UNKNOWN,
   type DiskKey,
   type Promised,
@@ -19,8 +23,10 @@ import {
  * Room promised that no upload's record says: what a restore unpacks, a
  * world converted for one, a download. Each promise is a file of its own in
  * the claims folder of the host's data directory (ROOM_CLAIMS_FOLDER),
- * written whole: the bytes, the disk they go to, the process that promised
- * them and when, and the user they are for where there is one. Every check
+ * written whole: the bytes (and the inodes a restore makes), the disk they go
+ * to, the process that promised them and when, and the user they are for
+ * where there is one. A promise is written again as it shrinks (a restore
+ * that unpacks) or grows (a download of no said size). Every check
  * of room counts them, in the panel's process and in the backup worker's. A
  * promise goes with its process: it is removed when its work ends, and
  * counts for nothing once its process is gone (no process of its pid, or one
@@ -45,6 +51,8 @@ const OWNER = /^[a-z0-9]{1,64}$/i;
 
 interface ClaimRecord {
   bytes: number;
+  /** The files and folders still to be made (a restore's). */
+  inodes?: number;
   disk: DiskKey;
   pid: number;
   /** When the process that claimed was started, by its clock (PROCESS_STARTED_AT). */
@@ -61,10 +69,20 @@ export const PROCESS_STARTED_AT = Math.round(Date.now() - process.uptime() * 100
 
 /** How far two readings of this process's start may be apart (copies of this module read it at other times). */
 const SAME_PROCESS_MS = 1000;
-/** How far /proc's start of a process may be from the clock's: its boot time is in whole seconds, and clocks are set. */
+/**
+ * How far /proc's start of a process may be from the clock's: its boot time
+ * is in whole seconds, and clocks are set. A process started within this
+ * after a claim counts as the one that made it: that only keeps a claim of a
+ * process that is gone counted for longer (until ROOM_CLAIM_MAX_AGE_MS at
+ * most), which refuses room; it never lets room in that is promised.
+ */
 const SAME_START_MS = 10_000;
-/** Clock ticks per second of the times in /proc (USER_HZ): 100 on Linux's usual platforms. */
-const CLOCK_TICKS = 100;
+/** USER_HZ where the kernel does not say: 100, Linux's on every platform but alpha and ia64. */
+const CLOCK_TICKS_USUAL = 100;
+/** The entry of the auxiliary vector that says USER_HZ (AT_CLKTCK). */
+const AT_CLKTCK = 17;
+/** The entry that ends the auxiliary vector (AT_NULL). */
+const AT_NULL = 0;
 
 /** The claims folder of the host whose data directory is `dataDir`. */
 export function claimsFolder(dataDir: string): string {
@@ -84,6 +102,7 @@ function isClaim(value: unknown): value is ClaimRecord {
     typeof c.startedAt === "number" &&
     Number.isFinite(c.startedAt) &&
     (c.processStartedAt === undefined || (typeof c.processStartedAt === "number" && Number.isFinite(c.processStartedAt))) &&
+    (c.inodes === undefined || whole(c.inodes)) &&
     (c.owner === undefined || (typeof c.owner === "string" && OWNER.test(c.owner))) &&
     typeof d === "object" &&
     d !== null &&
@@ -104,6 +123,42 @@ function alive(pid: number): boolean {
 }
 
 let bootedAt: Promise<number | null> | undefined;
+let ticksPerSecond: Promise<number> | undefined;
+
+/** The bytes of a word of this process: 4 on 32-bit platforms, 8 on the others. */
+function wordBytes(): 4 | 8 {
+  return ["arm", "ia32", "mips", "mipsel", "ppc"].includes(process.arch) ? 4 : 8;
+}
+
+/**
+ * USER_HZ as an auxiliary vector says it (AT_CLKTCK), read in words of
+ * `word` bytes in the byte order `littleEndian` says; null where it says none.
+ */
+export function clockTicksOf(auxv: Uint8Array, word: 4 | 8 = wordBytes(), littleEndian = os.endianness() === "LE"): number | null {
+  const view = new DataView(auxv.buffer, auxv.byteOffset, auxv.byteLength);
+  const read = (at: number) => (word === 8 ? Number(view.getBigUint64(at, littleEndian)) : view.getUint32(at, littleEndian));
+  for (let at = 0; at + 2 * word <= auxv.byteLength; at += 2 * word) {
+    const type = read(at);
+    if (type === AT_NULL) break;
+    if (type !== AT_CLKTCK) continue;
+    const ticks = read(at + word);
+    return Number.isSafeInteger(ticks) && ticks > 0 ? ticks : null;
+  }
+  return null;
+}
+
+/**
+ * Clock ticks per second of the times in /proc (USER_HZ), read once: as the
+ * kernel gave it to this process at its start (AT_CLKTCK in
+ * /proc/self/auxv, what `getconf CLK_TCK` says), else Linux's usual 100.
+ */
+export function clockTicks(): Promise<number> {
+  ticksPerSecond ??= readFile("/proc/self/auxv").then(
+    (auxv) => clockTicksOf(auxv) ?? CLOCK_TICKS_USUAL,
+    () => CLOCK_TICKS_USUAL,
+  );
+  return ticksPerSecond;
+}
 
 /** When the machine was booted, by the clock, as /proc says (Linux); null where it does not. */
 function bootTime(): Promise<number | null> {
@@ -127,7 +182,7 @@ async function startOf(pid: number): Promise<number | null> {
     // "<pid> (<name>) <state> ...": the name may hold blanks and brackets.
     // The start is the line's field 22, the 20th after the name.
     const ticks = Number(line.slice(line.lastIndexOf(")") + 2).split(" ")[19]);
-    return Number.isSafeInteger(ticks) && ticks >= 0 ? boot + (ticks * 1000) / CLOCK_TICKS : null;
+    return Number.isSafeInteger(ticks) && ticks >= 0 ? boot + (ticks * 1000) / (await clockTicks()) : null;
   } catch {
     return null;
   }
@@ -198,7 +253,15 @@ export async function claimedIn(folder: string, now = Date.now()): Promise<Map<s
       const written = await lstat(claim.file).catch(() => null);
       if (written?.isFile()) bytes -= written.size;
     }
-    if (bytes > 0) claims.set(file, { bytes, disk: claim.disk, ...(claim.owner ? { owner: claim.owner } : {}) });
+    const inodes = claim.inodes ?? 0;
+    if (bytes > 0 || inodes > 0) {
+      claims.set(file, {
+        bytes: Math.max(0, bytes),
+        ...(inodes > 0 ? { inodes } : {}),
+        disk: claim.disk,
+        ...(claim.owner ? { owner: claim.owner } : {}),
+      });
+    }
   }
   return claims;
 }
@@ -226,6 +289,8 @@ export interface ClaimRequest {
   /** The folder the bytes go to: the claim is for its disk. */
   dir: string;
   bytes: number;
+  /** The files and folders that are to be made there (a restore's): checked against the inodes free, as bytes are. */
+  inodes?: number;
   /** Where they go, for the refusal: "for this download". */
   what: string;
   /** The user the bytes are for, if they are one's: they count among what that user promised. */
@@ -236,13 +301,30 @@ export interface ClaimRequest {
 }
 
 /**
- * Promises `bytes` on the disk of `dir`, and then checks that they fit there
- * with their margin besides what every other promise on that disk takes (see
- * assertRoomFor); refused, the promise is taken back at once. Says the call
- * that takes the promise back once the bytes are written, or will not be.
+ * A promise of room (claimRoomFor). Called, it is taken back: once the bytes
+ * are written, or will not be.
  */
-export async function claimRoomFor(request: ClaimRequest): Promise<() => Promise<void>> {
-  const { claims, dir, bytes, what, owner, file, freeBytes } = request;
+export interface RoomClaim {
+  (): Promise<void>;
+  /**
+   * Promises `bytes` (and `inodes`) from now on, in place of what was. More
+   * than before is checked as the first promise was, for what of it is not
+   * written yet: refused, the promise stays as it was. Less is never refused.
+   * Once the promise is taken back, nothing.
+   */
+  resize(bytes: number, inodes?: number): Promise<void>;
+}
+
+/**
+ * Promises `bytes` (and `inodes`) on the disk of `dir`, and then checks that
+ * they fit there with their margin besides what every other promise on that
+ * disk takes (see assertRoomFor, assertInodesFor), and, for a user's bytes,
+ * that what that user has promised stays within what one upload may hold
+ * (assertOwnerPromise): refused, the promise is taken back at once. Says the
+ * promise (RoomClaim).
+ */
+export async function claimRoomFor(request: ClaimRequest): Promise<RoomClaim> {
+  const { claims, dir, what, owner, file, freeBytes } = request;
   if (owner !== undefined && !OWNER.test(owner)) throw new HostError("INVALID_NAME", "Not a user");
   watchClaims(claims);
   const disk = await diskKeyOf(dir);
@@ -251,26 +333,32 @@ export async function claimRoomFor(request: ClaimRequest): Promise<() => Promise
   }
   await mkdir(claims, { recursive: true });
   const claimFile = path.join(path.resolve(claims), `claim-${randomUUID()}.json`);
+  const startedAt = Date.now();
+  let promised = { bytes: request.bytes, inodes: request.inodes ?? 0 };
   let taken = false;
-  const takeBack = async () => {
-    if (taken) return;
-    taken = true;
-    await rm(claimFile, { force: true }).catch((err) =>
-      console.warn(`[disk] Could not take back the room promised in ${claimFile}:`, err),
-    );
-  };
-  return inRoomTurn(async () => {
+  /** The write of the claim under way: taken back, the claim is removed once it is done. */
+  let writing: Promise<void> = Promise.resolve();
+
+  function write(next: { bytes: number; inodes: number }): Promise<void> {
+    const done = writeWhole(next);
+    writing = done.catch(() => {});
+    return done;
+  }
+
+  /** Writes the claim whole under another name, then renames it: a claim is read whole or not at all. */
+  async function writeWhole(next: { bytes: number; inodes: number }): Promise<void> {
     const record: ClaimRecord = {
-      bytes,
-      disk,
+      bytes: next.bytes,
+      ...(next.inodes > 0 ? { inodes: next.inodes } : {}),
+      disk: disk!,
       pid: process.pid,
       processStartedAt: PROCESS_STARTED_AT,
-      startedAt: Date.now(),
+      startedAt,
       ...(owner !== undefined ? { owner } : {}),
       ...(file !== undefined ? { file: path.resolve(file) } : {}),
     };
-    // Written whole under another name, then renamed: a claim is read whole or not at all.
     const part = `${claimFile}.part`;
+    await rm(part, { force: true });
     await writeFile(part, JSON.stringify(record), { flag: "wx" });
     try {
       await rename(part, claimFile);
@@ -278,12 +366,54 @@ export async function claimRoomFor(request: ClaimRequest): Promise<() => Promise
       await rm(part, { force: true }).catch(() => {});
       throw err;
     }
+  }
+
+  /** Checks the promise as it is written now: what of it is not written yet, with every other promise read after it. */
+  async function check(next: { bytes: number; inodes: number }): Promise<void> {
+    const written = file ? await lstat(file).catch(() => null) : null;
+    const rest = Math.max(0, next.bytes - (written?.isFile() ? written.size : 0));
+    const promises = await promisesNow();
+    await assertRoomFor(dir, rest, what, freeBytes, claimFile, promises);
+    await assertInodesFor(dir, next.inodes, what, claimFile, promises);
+    if (owner !== undefined) await assertOwnerPromise(owner, rest, claimFile, undefined, promises);
+  }
+
+  const takeBack = async () => {
+    if (taken) return;
+    taken = true;
+    await writing;
+    await rm(claimFile, { force: true }).catch((err) =>
+      console.warn(`[disk] Could not take back the room promised in ${claimFile}:`, err),
+    );
+  };
+
+  const resize = (bytes: number, inodes = 0) =>
+    inRoomTurn(async () => {
+      if (taken) return;
+      const before = promised;
+      const next = { bytes: Math.max(0, bytes), inodes: Math.max(0, inodes) };
+      await write(next);
+      promised = next;
+      if (next.bytes <= before.bytes && next.inodes <= before.inodes) return;
+      try {
+        await check(next);
+      } catch (err) {
+        if (!taken) {
+          await write(before).catch((e) => console.warn(`[disk] Could not put back the room promised in ${claimFile}:`, e));
+        }
+        promised = before;
+        throw err;
+      }
+    });
+
+  return inRoomTurn(async () => {
+    await write(promised);
     try {
-      await assertRoomFor(dir, bytes, what, freeBytes, claimFile);
+      await check(promised);
     } catch (err) {
       await takeBack();
       throw err;
     }
-    return takeBack;
+    return Object.assign(takeBack, { resize });
   });
 }

@@ -20,6 +20,7 @@ import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import { createLocalHost } from "@/host/local";
 import { promisedBy, promisedOn } from "@/host/local/disk-room";
+import { claimRoomFor, claimsFolder } from "@/host/local/room-claims";
 import type { BackupProgress, Host, ServerRef } from "@/host/types";
 
 // The local host's backups on throwaway data and backup directories: an
@@ -453,6 +454,135 @@ describe("an archive that is uploaded", () => {
     expect(await promisedOn(imports)).toBe(before);
     expect(await readdir(claims)).toEqual([]);
     await host.backups.removeStaged(`imports/download-${OWNER}-${id}`);
+  });
+
+  /** A user of these tests alone: nothing else of theirs is promised. */
+  const DL_OWNER = "65f00000000000000000a0a1";
+
+  /** Runs `work` with uploads of at most `max` bytes. */
+  async function withUploadMax<T>(max: number, work: () => Promise<T>): Promise<T> {
+    const was = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(max);
+    try {
+      return await work();
+    } finally {
+      if (was === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = was;
+    }
+  }
+
+  it("from a download that said no size promises a step at a time as it arrives, not the most it may bring", async () => {
+    // Uploads of at most 1600 bytes: a step is a sixteenth of that, 100.
+    await withUploadMax(1600, async () => {
+      const id = randomUUID();
+      const imports = path.join(backupDir, "imports");
+      await mkdir(imports, { recursive: true });
+      const gates: Array<() => void> = [];
+      let sent = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (sent === 3) return controller.close();
+          await new Promise<void>((resolve) => gates.push(resolve));
+          sent++;
+          controller.enqueue(new Uint8Array(300));
+        },
+      });
+      const before = await promisedOn(imports);
+
+      const staging = host.backups.stageStream(stream, { owner: DL_OWNER, id, size: 1600, grows: true });
+      // Before a byte: one step, not 1600.
+      await vi.waitFor(async () => expect((await promisedOn(imports)) - before).toBe(100));
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      gates.shift()!();
+      // 300 arrived: promised up to 300 and a step, less what is written.
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      await vi.waitFor(async () => expect((await promisedOn(imports)) - before).toBe(100));
+      gates.shift()!();
+      await vi.waitFor(() => expect(gates).toHaveLength(1));
+      gates.shift()!();
+
+      await staging;
+      expect((await stat(path.join(imports, `download-${DL_OWNER}-${id}`))).size).toBe(900);
+      expect(await promisedOn(imports)).toBe(before);
+      await host.backups.removeStaged(`imports/download-${DL_OWNER}-${id}`);
+    });
+  });
+
+  it("from a download that said no size stops where it may not grow, and keeps nothing of it", async () => {
+    await withUploadMax(1600, async () => {
+      const id = randomUUID();
+      // The user has promised 1500 elsewhere: the download may grow to 100 more.
+      const other = await claimRoomFor({
+        claims: claimsFolder(dataDir),
+        dir: dataDir,
+        bytes: 1500,
+        what: "for the test",
+        owner: DL_OWNER,
+      });
+      try {
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(60));
+          },
+        });
+        await expect(host.backups.stageStream(stream, { owner: DL_OWNER, id, size: 1600, grows: true })).rejects.toMatchObject({
+          code: "REFUSED",
+          reason: "UPLOADS_PROMISED",
+        });
+        expect(await host.backups.stagedDownloads(DL_OWNER)).toEqual([]);
+      } finally {
+        await other();
+      }
+      expect(await readdir(claimsFolder(dataDir))).toEqual([]);
+    });
+  });
+
+  it("from a download is refused when its user has promised as much as one upload may hold, before a byte of it is read", async () => {
+    await withUploadMax(1000, async () => {
+      const other = await claimRoomFor({
+        claims: claimsFolder(dataDir),
+        dir: dataDir,
+        bytes: 900,
+        what: "for the test",
+        owner: DL_OWNER,
+      });
+      let pulled = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled++;
+          controller.enqueue(new Uint8Array(1));
+        },
+      });
+      try {
+        await expect(
+          host.backups.stageStream(stream, { owner: DL_OWNER, id: randomUUID(), size: 200 }),
+        ).rejects.toMatchObject({ code: "REFUSED", reason: "UPLOADS_PROMISED" });
+        expect(pulled).toBeLessThanOrEqual(1);
+        expect(await host.backups.stagedDownloads(DL_OWNER)).toEqual([]);
+        // Another user's download is theirs.
+        const { staged } = await host.backups.stageStream(new Blob([new Uint8Array(200)]).stream(), {
+          owner: "65f00000000000000000b0b0",
+          id: randomUUID(),
+          size: 200,
+        });
+        await host.backups.removeStaged(staged);
+      } finally {
+        await other();
+      }
+    });
+  });
+
+  it("from a download is refused once it brings more than it said", async () => {
+    const id = randomUUID();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(3));
+        controller.enqueue(new Uint8Array(3));
+        controller.close();
+      },
+    });
+    await expect(host.backups.stageStream(stream, { owner: OWNER, id, size: 4 })).rejects.toMatchObject({ code: "TOO_LARGE" });
+    expect(await host.backups.stagedDownloads(OWNER)).toEqual([]);
   });
 
   it("of a user is listed only for a user", async () => {

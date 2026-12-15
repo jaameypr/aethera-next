@@ -391,22 +391,42 @@ describe.skipIf(!ENABLED)("a single machine, against a real Docker", () => {
       await servers.sendConsoleCommand(serverId, "say ready").catch(() => {});
       return (await log()).includes("[Server] ready");
     });
+    // Its next start, as the real image's: a shell first, for 3 s, which
+    // drops the stop signal (see the stand-in's start.sh).
+    await files.writeFile(serverId, "slow-start", "3");
     await servers.sendConsoleCommand(serverId, "stop");
 
-    // Longer than the panel's stop timeout (70 s), with a margin. The exit
-    // makes Docker restart the container at once (unless-stopped), and the
-    // panel's stop that follows can reach the new process before it has set
-    // up its SIGTERM handler: the signal is lost, and only Docker's kill at
-    // the timeout ends the stop. A product fix is a follow-up to #112.
+    // Well below the panel's stop timeout (70 s). The exit makes Docker
+    // restart the container at once (unless-stopped), and the panel's stop
+    // that follows must reach the new process once it handles SIGTERM, not
+    // end only with Docker's kill at the timeout (#121).
     await until(
       "the server to be stored as stopped",
       async () => (await record()).status === "stopped",
-      100_000,
+      30_000,
     );
+    await sleep(3_000);
+    // Down for good: Docker's restart policy leaves it so.
+    expect(await running()).toBe(false);
+    expect((await record()).containerId).toBe(containerId);
+  }, 120_000);
+
+  it("stops a server right after its start, while a shell is still its first process", async () => {
+    // slow-start is still there: the shell stays first for 3 s after the start.
+    await servers.startServer(serverId, OWNER);
+    const asked = Date.now();
+    await servers.softStopServer(serverId, OWNER);
+
+    // Well below the stop timeout: the stop reached the server once it
+    // listened for it, and it saved; it did not end with Docker's kill (#121).
+    expect(Date.now() - asked).toBeLessThan(30_000);
+    expect((await log()).trimEnd().split("\n").at(-1)).toContain("Saving the world and stopping");
+    expect((await record()).status).toBe("stopped");
     await sleep(3_000);
     expect(await running()).toBe(false);
     expect((await record()).containerId).toBe(containerId);
-  }, 150_000);
+    await files.deleteFile(serverId, "slow-start");
+  }, 120_000);
 
   it("backs up the stopped server and puts the backup back", async () => {
     const backup = await backups.createBackup(serverId, ["world", "config"], OWNER);

@@ -377,6 +377,26 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
       return `${base(owner, uploadId)}.tmp`;
     },
 
+    inOwnerTurn(owner, work) {
+      if (typeof owner !== "string" || !OWNER.test(owner)) {
+        return Promise.reject(new HostError("INVALID_NAME", "Not a user an upload can belong to"));
+      }
+      return ownerChains.run(owner, work);
+    },
+
+    async touch(owner, uploadId) {
+      check(owner, uploadId);
+      await uploadChains.run(chainKey(owner, uploadId), async () => {
+        // Only one that has arrived whole: open again, it promises nothing
+        // more. One with a rest comes back with a piece, which asks for room.
+        const record = await readRecord(jsonFile(owner, uploadId));
+        const tmp = tmpFile(owner, uploadId);
+        const before = await stat(tmp).catch(() => null);
+        if (record === null || record === "damaged" || !before?.isFile() || before.size !== record.size) return;
+        await utimes(tmp, before.atime, new Date());
+      });
+    },
+
     async remove(owner, uploadId) {
       check(owner, uploadId);
       await uploadChains.run(chainKey(owner, uploadId), async () => {

@@ -22,13 +22,25 @@ vi.mock("@/lib/nodes/outbox", () => ({
 }));
 const online = new Set<string>();
 const hooks: ((nodeId: string) => Promise<void> | void)[] = [];
-vi.mock("@/lib/nodes/presence", () => ({
-  isOnline: (id: string) => online.has(id),
-  onNodeConnected: (hook: (nodeId: string) => Promise<void>) => {
-    hooks.push(hook);
-    return () => {};
-  },
-}));
+vi.mock("@/lib/nodes/presence", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/nodes/presence")>();
+  return {
+    isOnline: (id: string) => online.has(id),
+    // Registered with the real presence too, so a hook is called for the roles it names (hooksFor).
+    onNodeConnected: (...args: Parameters<typeof real.onNodeConnected>) => {
+      hooks.push(args[0]);
+      return real.onNodeConnected(...args);
+    },
+  };
+});
+
+/** The hooks the real presence calls when a runner of `role` connects. */
+function hooksFor(role: "servers" | "cloudnet"): ((nodeId: string) => Promise<void> | void)[] {
+  const registered = globalThis.aetheraRunnerPresence?.connectHooks ?? new Set();
+  return [...(registered as Set<{ hook: (nodeId: string) => Promise<void> | void; roles: readonly string[] }>)]
+    .filter((entry) => entry.roles.includes(role))
+    .map((entry) => entry.hook);
+}
 
 let mongo: MongoMemoryServer;
 let dirs: { data: string; backup: string; upload: string };
@@ -372,6 +384,38 @@ describe("preparing a move", () => {
     // Not twice.
     for (const hook of hooks) await hook(rome);
     expect(sent).toHaveLength(1);
+  });
+
+  it("announces to a CloudNet node and a servers node that connect later, each by the hooks of its role", async () => {
+    service.startPanelMoveAnnouncer();
+    const lobby = (
+      await models.Node.create({
+        name: "lobby",
+        state: "active",
+        role: "cloudnet",
+        network: new mongoose.Types.ObjectId(),
+        createdBy: admin,
+        lastSeenAt: new Date(),
+      })
+    )._id.toString();
+    const rome = await seedNode("rome", false);
+    await call(routes.prepare, "POST", admin, { ...SAME, address: { mode: "new", url: "https://new.example" } });
+    expect(sent).toEqual([]);
+    for (const [id, role] of [
+      [lobby, "cloudnet"],
+      [rome, "servers"],
+    ] as const) {
+      online.add(id);
+      for (const hook of hooksFor(role)) await hook(id);
+    }
+    expect(sent.map((s) => [s.nodeId, s.type]).sort()).toEqual(
+      [
+        [lobby, "node.announce"],
+        [rome, "node.announce"],
+      ].sort(),
+    );
+    const doc = await models.Move.findOne().lean();
+    expect([...(doc?.prepared?.announcedTo ?? [])].sort()).toEqual([lobby, rome].sort());
   });
 });
 

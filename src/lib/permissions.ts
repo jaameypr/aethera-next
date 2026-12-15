@@ -84,8 +84,9 @@ export function adminAccess(
   const roles = has("admin.roles");
   const system = has("admin.system");
   const nodes = has("nodes.manage");
-  // admin.mail has no page of its own, but it has always let its holder in.
-  const area = users || roles || system || has("admin.mail") || nodes;
+  // admin.mail is not among them: no page belongs to it, so it would find an
+  // empty area, and /admin would send it to /unauthorized.
+  const area = users || roles || system || nodes;
   return {
     area,
     system: system || users || nodes,

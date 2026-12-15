@@ -148,12 +148,19 @@ describe("the admin area", () => {
     expect(found[0].props).toMatchObject({ canViewSystem: false, canManageNodes: true });
   });
 
-  it.each([["admin.users"], ["admin.roles"], ["admin.system"], ["admin.mail"]])("lets %s in as before", async (permission) => {
+  it.each([["admin.users"], ["admin.roles"], ["admin.system"]])("lets %s in as before", async (permission) => {
     user.permissions = allow(permission);
     await expect(AdminLayout({ children: null })).resolves.toBeDefined();
   });
 
-  it.each([[[] as string[]], [["module.access"]], [["project.*", "files.manage"]]])(
+  it.each([
+    [[] as string[]],
+    [["module.access"]],
+    [["project.*", "files.manage"]],
+    // No page belongs to admin.mail: let in, it found an empty area.
+    [["admin.mail"]],
+    [["admin.mail", "module.access"]],
+  ])(
     "sends %j away",
     async (names) => {
       user.permissions = allow(...names);

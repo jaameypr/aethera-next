@@ -14,6 +14,7 @@ import { orderTimeoutMs, PROTOCOL_UNNAMED, type RunnerVersion } from "@/host/pro
 import { OrderError, sendOrder } from "./outbox";
 import { isConnected, onRunnerVersion } from "./presence";
 import { imageDigest, panelFacts, runnerSupport, type RunnerSupport } from "./runner-support";
+import { roleFilter } from "./roles";
 import { runnerImage } from "./setup";
 
 /**
@@ -33,19 +34,29 @@ export const UPDATE_TIMEOUT_MS = 10 * 60_000;
 /** The first protocol whose runners take `node.update`; older ones are updated by hand. */
 const UPDATES_ITSELF_FROM = 2;
 
-type Recorded = Pick<INode, "runnerVersion" | "runnerProtocol" | "runnerImage">;
+type Recorded = Pick<INode, "runnerVersion" | "runnerProtocol" | "runnerImage" | "role">;
 
 /** Whether the panel serves a node's runner, as its record says; null before the runner said its version. */
 export function recordedSupport(node: Recorded): RunnerSupport | null {
   if (!node.runnerVersion) return null;
   return runnerSupport(
-    { version: node.runnerVersion, protocol: node.runnerProtocol ?? PROTOCOL_UNNAMED, image: node.runnerImage ?? null },
+    {
+      version: node.runnerVersion,
+      protocol: node.runnerProtocol ?? PROTOCOL_UNNAMED,
+      image: node.runnerImage ?? null,
+      role: node.role ?? "servers",
+    },
     panelFacts(),
   );
 }
 
-/** Whether the panel can order the update, or it is done by hand on the node. */
+/**
+ * Whether the panel can order the update, or it is done by hand on the node.
+ * Not for a CloudNet node: its runner is not an image (its update comes with
+ * its own order, PR D).
+ */
 export function updatesItself(node: Recorded): boolean {
+  if ((node.role ?? "servers") !== "servers") return false;
   return (node.runnerProtocol ?? PROTOCOL_UNNAMED) >= UPDATES_ITSELF_FROM;
 }
 
@@ -120,6 +131,9 @@ export async function startRunnerUpdate(nodeId: string, actorId: string): Promis
   await connectDB();
   const node = await NodeModel.findById(nodeId).lean<INode>();
   if (!node || node.state !== "active") throw notFound("Node not found");
+  if ((node.role ?? "servers") !== "servers") {
+    throw new HttpError(409, "This is a CloudNet node: its runner is not updated with an image", "WRONG_ROLE");
+  }
   if (!isConnected(nodeId, node.lastSeenAt)) {
     throw new HttpError(409, "The node cannot be reached right now", "NODE_UNREACHABLE");
   }
@@ -195,7 +209,8 @@ export async function startAllRunnerUpdates(
     throw new HttpError(409, "This panel has no runner image pinned by digest (AETHERA_RUNNER_IMAGE)", "NO_RUNNER_IMAGE");
   }
   await connectDB();
-  const nodes = await NodeModel.find({ state: "active" }).lean<INode[]>();
+  // Servers nodes only (one from before roles is one): a CloudNet runner is not an image.
+  const nodes = await NodeModel.find({ state: "active", ...roleFilter("servers") }).lean<INode[]>();
   const started: string[] = [];
   const skipped: { nodeId: string; reason: string }[] = [];
   for (const node of nodes) {
@@ -224,6 +239,8 @@ export async function noteRunnerVersion(
   await connectDB();
   const node = await NodeModel.findById(nodeId).lean<INode>();
   if (!node || node.state !== "active") return;
+  // A CloudNet runner has no image to follow (its CloudNet version is kept by presence).
+  if ((node.role ?? "servers") !== "servers") return;
   const now = imageDigest(said.image);
   const update = node.update;
 

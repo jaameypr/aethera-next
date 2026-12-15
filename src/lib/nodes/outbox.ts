@@ -5,8 +5,10 @@ import {
   isOrderType,
   ORDER_RESULTS,
   ORDER_TIMEOUT_MS,
+  ordersFor,
   signOrder,
   type Answer,
+  type NodeRole,
   type Order,
   type OrderEnvelope,
   type OrderType,
@@ -130,17 +132,21 @@ async function nextOrderId(): Promise<number> {
   }
 }
 
-async function isActive(nodeId: string): Promise<boolean> {
+/** The role of an active node (one from before roles is a servers node); null for any other node. */
+async function activeRole(nodeId: string): Promise<NodeRole | null> {
   await connectDB();
-  return !!(await NodeModel.exists({ _id: nodeId, state: "active" }));
+  const node = await NodeModel.findOne({ _id: nodeId, state: "active" }).select("role").lean<{ role?: NodeRole }>();
+  return node ? (node.role ?? "servers") : null;
 }
 
 /**
  * Gives a node an order from the fixed list and waits for its answer, which
  * comes back checked. Throws at once for an order that is not on the list;
  * fails with NOT_ACTIVE for a node that is not active (pending, revoked or
- * gone). A node's orders are given one after another, so they reach it in
- * the order of their ids.
+ * gone), and with WRONG_ROLE for an order its role does not take (a servers
+ * order to a CloudNet node, or the other way round): such an order is never
+ * signed nor queued. A node's orders are given one after another, so they
+ * reach it in the order of their ids.
  */
 export function sendOrder(
   nodeId: string,
@@ -156,10 +162,13 @@ export function sendOrder(
     const give = async () => {
       const panel = await getPanelIdentity();
       const id = await nextOrderId();
-      const active = await isActive(nodeId);
+      const role = await activeRole(nodeId);
       // Checked last, with nothing awaited after it: a revoke that came in
       // between has marked the node by now.
-      if (!active || s.revoked.has(nodeId)) throw new OrderError("The node is not active", "NOT_ACTIVE");
+      if (!role || s.revoked.has(nodeId)) throw new OrderError("The node is not active", "NOT_ACTIVE");
+      if (!ordersFor(role).has(type)) {
+        throw new OrderError(`This is a ${role} node: it does not take ${type}`, "WRONG_ROLE");
+      }
       if (s.offline?.has(nodeId)) throw new OrderError("The node cannot be reached", "UNREACHABLE");
       const notServed = FOR_UNSERVED.has(type) ? null : notServedMessage(nodeId);
       if (notServed) throw new OrderError(notServed, "UNREACHABLE");

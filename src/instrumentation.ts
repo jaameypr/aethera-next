@@ -4,10 +4,14 @@ export async function register() {
     // Server hardening as this panel applies it to the servers' containers of
     // its own machine: in effect, and the value it was read from.
     try {
-      const { HARDENING_ENV, hardeningStartLog } = await import("@/host/rules/hardening");
+      const { HARDENING_ENV, hardeningStartLog, PIDS_LIMIT_ENV, pidsLimitStartWarning } = await import(
+        "@/host/rules/hardening"
+      );
       const hardening = hardeningStartLog(process.env[HARDENING_ENV]);
       console.log(`[aethera] ${hardening.line}`);
       if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
+      const pids = pidsLimitStartWarning(process.env[PIDS_LIMIT_ENV]);
+      if (pids) console.warn(`[aethera] ${pids}`);
     } catch (error) {
       console.error("[instrumentation] server hardening log failed:", error);
     }
@@ -45,6 +49,15 @@ export async function register() {
       await resetStuckJobs();
     } catch (error) {
       console.error("[instrumentation] resetStuckJobs failed:", error);
+    }
+
+    // Jobs that ended more than a week ago: removed now, after the reset has
+    // read the jobs of before, and daily.
+    try {
+      const { scheduleEndedJobSweep } = await import("@/lib/services/ended-jobs");
+      scheduleEndedJobSweep();
+    } catch (error) {
+      console.error("[instrumentation] scheduleEndedJobSweep failed:", error);
     }
 
     // Backups whose file is not in the backup folder (it was moved): said once.

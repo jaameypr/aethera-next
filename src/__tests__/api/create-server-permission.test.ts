@@ -182,11 +182,15 @@ describe("createServerAction", () => {
     },
   );
 
-  it("passes the quota and a held name on with the limit and the time they name (#94)", async () => {
+  it("passes the quota and a held name on with the limit and the time they name (#94), and how many names are held (#116)", async () => {
     currentUser = OWNER;
     const { RouteQuotaError, RouteNameHeldError } = await import("@/lib/api/errors");
     mockCreateServer.mockRejectedValue(new RouteQuotaError(20));
-    await expect(callAction()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 20 });
+    await expect(callAction()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 20, held: 0, holds: true });
+    mockCreateServer.mockRejectedValue(new RouteQuotaError(20, 3));
+    await expect(callAction()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 20, held: 3, holds: true });
+    mockCreateServer.mockRejectedValue(new RouteQuotaError(20, 0, false, false));
+    await expect(callAction()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 20, held: 0, holds: false });
     mockCreateServer.mockRejectedValue(new RouteNameHeldError(new Date("2026-12-15T12:00:00Z")));
     await expect(callAction()).resolves.toEqual({ refusal: "ROUTE_NAME_HELD", until: "2026-12-15T12:00:00.000Z" });
   });
@@ -226,10 +230,12 @@ describe("initializeBlueprintAction", () => {
     },
   );
 
-  it("passes the quota and a held name on with the limit and the time they name (#94)", async () => {
+  it("passes the quota and a held name on with the limit and the time they name (#94), and how many names are held (#116)", async () => {
     const { RouteQuotaError, RouteNameHeldError } = await import("@/lib/api/errors");
     mockInitializeBlueprint.mockRejectedValue(new RouteQuotaError(0));
-    await expect(claim()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 0 });
+    await expect(claim()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 0, held: 0, holds: true });
+    mockInitializeBlueprint.mockRejectedValue(new RouteQuotaError(5, 2));
+    await expect(claim()).resolves.toEqual({ refusal: "ROUTE_QUOTA", limit: 5, held: 2, holds: true });
     mockInitializeBlueprint.mockRejectedValue(new RouteNameHeldError(new Date("2026-12-15T12:00:00Z")));
     await expect(claim()).resolves.toEqual({ refusal: "ROUTE_NAME_HELD", until: "2026-12-15T12:00:00.000Z" });
   });
