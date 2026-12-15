@@ -41,6 +41,9 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/console/route.ts": {
     POST: { wrap: "withNetwork", perm: "network.node-console" },
   },
+  "[key]/console/stream/route.ts": {
+    GET: { wrap: "withNetwork", perm: "network.node-console" },
+  },
 };
 
 const ROOT = join(process.cwd(), "src", "app", "api", "networks");
