@@ -156,6 +156,8 @@ export class FakeCloudnet {
         environmentVariables: { DB_PASSWORD: "hunter2" },
         includes: [{ url: "https://user:hunter2@example.org/a.jar", destination: "a.jar" }],
         deployments: [],
+        // What it says of a service without any, and takes from nobody (asCloudnetTakesIt).
+        retryConfiguration: { maxRetries: 0, backoffStrategy: [], eventReceivers: {} } as { maxRetries: number } | null,
         processConfig: { environment: s.environment, maxHeapMemorySize: 512, jvmOptions: ["-Dtoken=hunter2"], processParameters: ["nogui"] },
         serviceId: {
           taskName: s.task,
@@ -199,8 +201,8 @@ export class FakeCloudnet {
     }
     if (name === "create") {
       this.posted.push(c.body);
-      const id = (c.body as ReturnType<FakeCloudnet["body"]>["configuration"]).serviceId;
-      if (this.refuseConfiguration) return answer(400);
+      const { serviceId: id, retryConfiguration: retries } = c.body as ReturnType<FakeCloudnet["body"]>["configuration"];
+      if (this.refuseConfiguration || retries?.maxRetries === 0) return answer(400);
       const made = this.add(`${id.taskName}-${id.taskServiceId}`, { running: false, autoDelete: true, node: id.nodeUniqueId });
       return answer(201, { state: "CREATED", creationId: "x", serviceInfo: this.body(made) });
     }

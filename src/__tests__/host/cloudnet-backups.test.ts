@@ -612,7 +612,7 @@ describe("a restore", () => {
     expect(await level()).toBe("day 2, burnt down");
     expect(cloudnet.services.get(S)?.running).toBe(true);
     // From all CloudNet had said of it, though it was not to go with its stop.
-    expect(cloudnet.posted.at(-1)).toEqual(given);
+    expect(cloudnet.posted.at(-1)).toEqual({ ...given, retryConfiguration: null });
     await cleared();
   });
 
@@ -897,7 +897,7 @@ describe("a restore", () => {
         { control: ServiceControl.to(url, async () => ({ user: "u", password: "p" })) },
       );
       const answers = [await one.backups.create(S, ID), await one.backups.restore(S, ID), await one.backups.list()];
-      expect(cloudnet.posted).toEqual([given]);
+      expect(cloudnet.posted).toEqual([{ ...given, retryConfiguration: null }]);
       expect(JSON.stringify(given)).toContain("hunter2");
       expect(kept).toHaveLength(1);
       expect(JSON.stringify([answers, one.log, kept, one.journal.now])).not.toContain("hunter2");
