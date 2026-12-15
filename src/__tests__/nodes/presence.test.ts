@@ -144,6 +144,46 @@ describe("a node that is there", () => {
   });
 });
 
+describe("a server's folder made ready by a runner of before (protocol 4)", () => {
+  // Its serverDir.ensure answers nothing (null): it moved nothing aside, as
+  // one of protocol 5 says it in so many words. Taken through the outbox as
+  // the panel takes every answer.
+  it.each([null, undefined])("is answered with %s, and read as nothing moved aside", async (result) => {
+    const node = await NodeModel.create({ name: "old", state: "active", createdBy: new mongoose.Types.ObjectId() });
+    const nodeId = node._id.toString();
+    const { noteRunner, forgetRunner } = await import("@/lib/nodes/runner-support");
+    noteRunner(nodeId, { version: "1.3.0", protocol: 4 });
+    try {
+      const answered = outbox.sendOrder(nodeId, "serverDir.ensure", { server: { projectKey: "p", identifier: "mc" } });
+      let orders: ReturnType<typeof outbox.pendingOrders> = [];
+      for (let i = 0; i < 50 && orders.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        orders = outbox.pendingOrders(nodeId);
+      }
+      expect(orders).toHaveLength(1);
+
+      expect(outbox.answerOrder(nodeId, { orderId: orders[0].id, ok: true, result })).toBe("taken");
+      await expect(answered).resolves.toEqual({ movedAside: null });
+    } finally {
+      forgetRunner(nodeId);
+    }
+  });
+
+  it("refuses an answer that names no folder it moved aside", async () => {
+    const node = await NodeModel.create({ name: "odd", state: "active", createdBy: new mongoose.Types.ObjectId() });
+    const nodeId = node._id.toString();
+    const answered = outbox.sendOrder(nodeId, "serverDir.ensure", { server: { projectKey: "p", identifier: "mc" } });
+    let orders: ReturnType<typeof outbox.pendingOrders> = [];
+    for (let i = 0; i < 50 && orders.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      orders = outbox.pendingOrders(nodeId);
+    }
+
+    expect(outbox.answerOrder(nodeId, { orderId: orders[0].id, ok: true, result: { movedAside: "../elsewhere" } })).toBe("malformed");
+    await expect(answered).rejects.toMatchObject({ code: "MALFORMED_ANSWER" });
+  });
+});
+
 describe("a node that called but never connected", () => {
   it("goes offline like one that did, and the orders waiting for it fail", async () => {
     const node = await NodeModel.create({ name: "n1", state: "active", createdBy: new mongoose.Types.ObjectId() });
