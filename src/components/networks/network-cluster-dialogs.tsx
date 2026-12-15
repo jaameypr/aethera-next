@@ -104,6 +104,9 @@ export function ConnectNodeDialog({ networkKey, view, node, onClose, onChanged }
             </p>
             <p>{t("networkCluster.connect.statics")}</p>
           </Warning>
+          {first && first.id !== node.id && others.length < 2 && node.link !== "apart" && (
+            <p className="text-muted-foreground">{t("networkCluster.connect.tied", { first: first.name })}</p>
+          )}
           {first && first.id !== node.id && node.link !== "apart" && (
             <p className="text-muted-foreground">{t("networkCluster.connect.tasks", { first: first.name, node: node.name })}</p>
           )}

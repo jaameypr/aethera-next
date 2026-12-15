@@ -5,7 +5,7 @@ import { NetworkModel, type ClusterJob } from "@/lib/db/models/network";
 import { NodeModel } from "@/lib/db/models/node";
 import { HttpError } from "@/lib/api/errors";
 import { cloudnetUninstallCommand } from "@/lib/nodes/setup";
-import { clusterSeenBy, serviceReach, type SeenNode } from "./cluster-cloudnet";
+import { clusterSeenBy, looseStatics, serviceReach, type SeenNode } from "./cluster-cloudnet";
 import { applyCluster } from "./cluster-connect";
 import { settled } from "./cluster-job";
 import { clusterNodesOf, ClusterProblem, firstNode, isMember, parseEndpoint, type ClusterNode } from "./cluster-nodes";
@@ -18,8 +18,9 @@ interface Seen {
   /** The cluster as one of its nodes sees it; null: none of them said. */
   nodes: SeenNode[] | null;
   reach: ServiceReach[];
+  loose: string[];
 }
-const NOTHING_SEEN: Seen = { nodes: null, reach: [] };
+const NOTHING_SEEN: Seen = { nodes: null, reach: [], loose: [] };
 
 /** As old as what CloudNet said may be, and how long the page waits for it. */
 const SEEN_FRESH_MS = 10_000;
@@ -44,7 +45,11 @@ async function look(members: ClusterNode[]): Promise<Seen> {
     if (member.state !== "active" || !member.online) continue;
     try {
       const nodes = await clusterSeenBy(member.id);
-      return { nodes, reach: await serviceReach(member.id, addresses).catch(() => []) };
+      const [reach, loose] = await Promise.all([
+        serviceReach(member.id, addresses).catch(() => []),
+        members.length > 1 ? looseStatics(member.id).catch(() => []) : [],
+      ]);
+      return { nodes, reach, loose };
     } catch {
       // The next one may answer.
     }
@@ -141,6 +146,7 @@ export async function clusterView(networkId: string, options: { manage: boolean 
     }),
     job: jobView(job),
     reach: seen.reach,
+    loose: seen.loose,
     clustered: members.length > 1,
     canStandalone: options.manage && inIt.length === 1 && inIt[0].online,
     uninstall: options.manage ? cloudnetUninstallCommand() : null,

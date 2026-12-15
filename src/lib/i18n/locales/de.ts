@@ -2962,6 +2962,10 @@ export const de = {
       copy: "Befehl kopieren",
       copied: "Kopiert",
     },
+    loose: {
+      hint: "Diese Tasks behalten ihre Dateien, sind aber an keinen Node gebunden: {tasks}. Ist der Node mit ihren Dateien weg, startet CloudNet sie mit leeren Dateien auf einem anderen, und eine Welt sieht aus, als wäre sie weg. Binde jeden in der Konsole an seinen Node:",
+      example: "tasks task Survival add node Node-1",
+    },
     reach: {
       loopback:
         "Diese Server lauschen auf 127.0.0.1, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Starte sie neu. Bleibt es dabei, ist in ihrem Task eine eigene Adresse eingetragen.",
@@ -2976,6 +2980,7 @@ export const de = {
       restartOne: "CloudNet startet auf {node} neu, und jeder Service auf ihm stoppt. Die anderen Nodes laufen weiter.",
       statics: "Statische Services behalten ihre Dateien. Die, die CloudNet nicht von selbst startet, musst du danach wieder starten.",
       tasks: "Die Tasks und Gruppen von {first} gelten dann für das ganze Netzwerk. Die, die auf {node} selbst angelegt wurden, werden ersetzt.",
+      tied: "Statische Tasks werden an {first} gebunden, denn ihre Dateien sind nur dort. Sonst würde CloudNet sie mit leeren Dateien auf einem anderen Node starten, wenn {first} weg ist.",
       reached: "Hier erreichen sich die Nodes (UDP). Stimmt eine Adresse nicht, zum Beispiel hinter einem Router? Dann setz sie zuerst unter Adresse.",
       notKnown: "nicht bekannt",
       confirm: "Verbinden und neu starten",
@@ -3002,7 +3007,7 @@ export const de = {
       notKnown: "Was auf ihm läuft, ist gerade nicht bekannt.",
       static: "statisch",
       stopped: "gestoppt",
-      statics: "Die Dateien statischer Services bleiben auf dieser Maschine. Brauchst du sie noch, sichere sie vorher oder zieh sie um.",
+      statics: "Die Dateien statischer Services bleiben auf dieser Maschine, und ein Task, der an diesen Node gebunden ist, startet nirgends, bis du ihn an einen anderen bindest. Brauchst du die Dateien noch, sichere sie vorher oder zieh sie um.",
       how: "Was mit seinen Services geschieht",
       wait: "Warten, bis seine Services beendet sind",
       waitHint: "Er startet nichts Neues mehr. Neue Services starten auf den anderen Nodes. Du kannst das Warten jederzeit beenden.",

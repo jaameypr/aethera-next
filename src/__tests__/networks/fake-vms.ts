@@ -63,6 +63,8 @@ let starts = 0;
 export class FakeVms {
   readonly vms = new Map<string, Vm>();
   readonly orders: Order[] = [];
+  /** The cluster's tasks, which its nodes share. */
+  tasks: { name: string; staticServices: boolean; associatedNodes: string[] }[] = [];
   readonly rests: { node: string; method: string; path: string; body?: unknown }[] = [];
 
   add(id: string, ownName: string): Vm {
@@ -227,7 +229,7 @@ export class FakeVms {
     if (call.path === "/api/v3/service") {
       return json({ services: cluster.flatMap((o) => o.services.map((s, i) => service(o.run, s, i + 1))) });
     }
-    if (call.path === "/api/v3/task") return json({ tasks: [] });
+    if (call.path === "/api/v3/task") return json({ tasks: this.tasks });
     const [, named, rest] = /^\/api\/v3\/cluster\/([^/]+)\/(drain|command)$/.exec(call.path) ?? [];
     const target = cluster.find((o) => o.run.id === named);
     if (!target) return json({ title: "Not Found" }, 404);
@@ -239,6 +241,9 @@ export class FakeVms {
     const { command } = call.body as { command: string };
     const add = /^cluster add (\S+) (\S+):1410$/.exec(command);
     const remove = /^cluster remove (\S+)$/.exec(command);
+    const tie = /^tasks task (\S+) add node (\S+)$/.exec(command);
+    // It finds a node it knows only, itself among them.
+    if (tie && tie[2] === target.run.id) this.tasks.filter((t) => t.name === tie[1]).forEach((t) => t.associatedNodes.push(tie[2]));
     if (add) target.run.known.set(add[1], add[2]);
     if (remove) {
       target.run.known.delete(remove[1]);

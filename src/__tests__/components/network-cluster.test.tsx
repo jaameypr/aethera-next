@@ -63,7 +63,7 @@ beforeEach(() => {
   canManage = true;
   calls = [];
   answers = {};
-  cluster = { nodes: [place(A, "vm-a"), place(B, "vm-b")], job: null, reach: [], clustered: true, canStandalone: false, uninstall: "curl x | sudo sh -s -- --role cloudnet --uninstall" };
+  cluster = { nodes: [place(A, "vm-a"), place(B, "vm-b")], job: null, reach: [], loose: [], clustered: true, canStandalone: false, uninstall: "curl x | sudo sh -s -- --role cloudnet --uninstall" };
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
     calls.push({ key, body: init?.body ? JSON.parse(String(init.body)) : undefined });
@@ -281,6 +281,13 @@ describe("a network's cluster in the Nodes tab", () => {
     cluster.nodes = [place(A, "vm-a"), place(B, "vm-b", { revoked: true })];
     await show();
     expect(await screen.findByText(/other nodes still let them in: vm-b/)).toBeTruthy();
+  });
+
+  it("names the static tasks that are tied to no node, and how to tie one", async () => {
+    cluster.loose = ["Survival", "<b>x</b>"];
+    await show();
+    expect(await screen.findByText(/tied to no node: Survival, <b>x<\/b>\./)).toBeTruthy();
+    expect(screen.getByText("tasks task Survival add node Node-1")).toBeTruthy();
   });
 
   it("names the services the nodes do not reach, as text", async () => {

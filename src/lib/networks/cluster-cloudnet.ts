@@ -5,7 +5,7 @@ import { isIpv4, SERVICE_PORTS } from "@/host/protocol/cluster";
 import { WIREGUARD_PORT } from "@/host/protocol/cloudnet";
 import { cloudnetRest } from "@/lib/nodes/cloudnet.service";
 import { cloudnetCommand, CloudnetAnswerError, readJson } from "./cloudnet-client";
-import { CLUSTER_NODES_MAX, parseServices, SERVICES_MAX } from "./cloudnet-parse";
+import { CLUSTER_NODES_MAX, parseServices, parseTasks, SERVICES_MAX, TASKS_MAX } from "./cloudnet-parse";
 import type { ServiceReach } from "./cluster-types";
 
 /**
@@ -87,6 +87,34 @@ export async function setDraining(askedAt: string, id: string, draining: boolean
   const answer = await cloudnetRest(askedAt, { method: "PATCH", path: drainPath(id), query: { draining: String(draining) } });
   // It answers 202 and nothing else.
   if (answer.status < 200 || answer.status > 299) readJson(answer);
+}
+
+/**
+ * The static tasks that are tied to no node, by their names. Their files are
+ * on one machine, and CloudNet does not mind: when that one is away, it
+ * starts their services on another, at once and with empty files.
+ */
+export async function looseStatics(nodeId: string): Promise<string[]> {
+  const answer = await ask(nodeId, "/api/v3/task");
+  const statics = new Set((parseTasks(answer) ?? []).flatMap((task) => (task.static ? [task.name] : [])));
+  const list = obj(answer).tasks;
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, TASKS_MAX).flatMap((one) => {
+    const { name, associatedNodes } = obj(one);
+    const tied = Array.isArray(associatedNodes) && associatedNodes.length > 0;
+    return typeof name === "string" && statics.has(name) && !tied ? [name] : [];
+  });
+}
+
+/** The command takes a task's name as a pattern: one with a dot or a star could mean others too, and is left to a person. */
+const TASK_IN_COMMAND = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Ties the static tasks that are tied to no node to the node `id`, which is asked itself. Says which. */
+export async function tieStatics(nodeId: string, id: string): Promise<string[]> {
+  if (!CLOUDNET_NODE_ID.test(id)) throw new Error("Not a node of a cluster");
+  const tasks = (await looseStatics(nodeId)).filter((name) => TASK_IN_COMMAND.test(name));
+  for (const task of tasks) await cloudnetCommand(nodeId, `tasks task ${task} add node ${id}`);
+  return tasks;
 }
 
 /** Whether the network's other nodes are let at a port by the rules of a node's install. */

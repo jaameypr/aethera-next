@@ -95,6 +95,13 @@ export function NetworkClusterStatus({
         );
       })}
 
+      {view.loose.length > 0 && (
+        <Notice tone="warning">
+          <p className="break-words">{t("networkCluster.loose.hint", { tasks: view.loose.join(", ") })}</p>
+          <Example text={t("networkCluster.loose.example")} />
+        </Notice>
+      )}
+
       {!running && next && (
         <Notice tone="info">
           <p>{t("networkCluster.intro.waiting", { node: next.name })}</p>
@@ -113,13 +120,20 @@ export function NetworkClusterStatus({
       {several && (
         <div className="space-y-2 rounded-xl border border-border px-4 py-3 text-sm text-muted-foreground">
           <p>{t("networkCluster.intro.templates")}</p>
-          <code className="block w-fit max-w-full break-all rounded-md border border-input bg-control px-2 py-1 font-mono text-xs text-foreground">
-            {t("networkCluster.intro.templatesExample")}
-          </code>
+          <Example text={t("networkCluster.intro.templatesExample")} />
           <p>{t("networkCluster.intro.reconnect")}</p>
         </div>
       )}
     </div>
+  );
+}
+
+/** A console command as an example. */
+function Example({ text }: { text: string }) {
+  return (
+    <code className="block w-fit max-w-full break-all rounded-md border border-input bg-control px-2 py-1 font-mono text-xs text-foreground">
+      {text}
+    </code>
   );
 }
 

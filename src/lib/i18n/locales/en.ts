@@ -2945,6 +2945,10 @@ export const en = {
       copy: "Copy command",
       copied: "Copied",
     },
+    loose: {
+      hint: "These tasks keep their files, but are tied to no node: {tasks}. When the node with their files is away, CloudNet starts them on another one with empty files, and a world looks as if it were gone. Tie each one to its node in the console:",
+      example: "tasks task Survival add node Node-1",
+    },
     reach: {
       loopback:
         "These servers listen on 127.0.0.1, so a proxy on another node does not reach them: {services}. Restart them. If it stays, their task has an address of its own set.",
@@ -2960,6 +2964,7 @@ export const en = {
         "CloudNet restarts on {node}, and every service on it stops. The other nodes run on.",
       statics: "Static services keep their files. Those CloudNet does not start by itself have to be started again by you.",
       tasks: "The tasks and groups of {first} become those of the whole network. Those made on {node} itself are replaced.",
+      tied: "Static tasks are tied to {first}, as their files are only there. Else CloudNet would start them on another node with empty files when {first} is away.",
       reached: "The nodes reach each other here (UDP). Is an address wrong, for example behind a router? Set it with Address first.",
       notKnown: "not known",
       confirm: "Connect and restart",
@@ -2986,7 +2991,7 @@ export const en = {
       notKnown: "What runs on it is not known right now.",
       static: "static",
       stopped: "stopped",
-      statics: "The files of static services stay on that machine. If you still need them, back them up or move them first.",
+      statics: "The files of static services stay on that machine, and a task tied to this node starts nowhere until you tie it to another one. If you still need the files, back them up or move them first.",
       how: "What happens to its services",
       wait: "Wait until its services have ended",
       waitHint: "It starts nothing new. New services start on the other nodes. You can stop waiting at any time.",

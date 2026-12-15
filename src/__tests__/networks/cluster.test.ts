@@ -176,6 +176,23 @@ describe("the second node of a network", () => {
     expect(a.run!.startedAt).toBe(run);
   });
 
+  it("leaves static services where their files are: their tasks are tied to the first node", async () => {
+    const task = (name: string, staticServices: boolean, associatedNodes: string[] = []) => ({ name, staticServices, associatedNodes });
+    world.now.tasks = [task("Survival", true), task("Lobby", false), task("Tied", true, ["Node-9"]), task("Odd.Name", true)];
+    const a = await vm("vm-a");
+    const b = await vm("vm-b");
+    expect(await join(b)).toMatchObject({ state: "done" });
+    expect(world.now.tasks.map((t) => t.associatedNodes)).toEqual([[a.ownName], [], ["Node-9"], []]);
+    const entry = await mongoose.connection.db!.collection("projectlogs").find({ action: "NETWORK_NODE_CONNECTED" }).sort({ _id: -1 }).limit(1).next();
+    expect(entry!.details).toMatchObject({ nodeName: "vm-b", tied: ["Survival"] });
+    // Made since: where its files are is for a person to say, and the page names it.
+    world.now.tasks.push(task("Creative", true));
+    globalThis.aetheraClustersSeen?.clear();
+    expect((await view.clusterView(f.id, { manage: false })).loose).toEqual(["Odd.Name", "Creative"]);
+    expect(await join(await vm("vm-c"))).toMatchObject({ state: "done" });
+    expect(world.now.tasks.at(-1)!.associatedNodes).toEqual([]);
+  });
+
   it("is named after the panel's node where both CloudNets have one name", async () => {
     const a = await vm("vm-a");
     const b = await vm("vm-b");
@@ -615,7 +632,7 @@ describe("what the Nodes tab is told", () => {
   it("is each node's place, with addresses only for who manages nodes", async () => {
     const a = await vm("vm-a");
     const alone = await view.clusterView(f.id, { manage: true });
-    expect(alone).toMatchObject({ clustered: false, canStandalone: false, job: null, reach: [] });
+    expect(alone).toMatchObject({ clustered: false, canStandalone: false, job: null, reach: [], loose: [] });
     expect(alone.nodes).toEqual([expect.objectContaining({ id: a.id, link: "alone", first: true, canConnect: false })]);
 
     const b = await vm("vm-b");

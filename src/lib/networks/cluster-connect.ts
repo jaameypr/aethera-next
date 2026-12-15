@@ -5,7 +5,7 @@ import { CLOUDNET_NODE_ID } from "@/host/protocol/cloudnet";
 import { inRange, rangeTaken, type ClusterStatus } from "@/host/protocol/cluster";
 import { HttpError } from "@/lib/api/errors";
 import { cloudnetIdentity, forgetCloudnetIdentities } from "./cloudnet-client";
-import { clusterSeenBy } from "./cluster-cloudnet";
+import { clusterSeenBy, tieStatics } from "./cluster-cloudnet";
 import { startJob, type JobHandle } from "./cluster-job";
 import {
   at,
@@ -48,7 +48,8 @@ import { claimAddress, claimRange, rangeOf } from "./cluster-range";
  *              listening at its private address and not before WireGuard is
  *              up; it must run first, as its tasks and groups are kept. In a
  *              cluster that is one already, the members are told while they
- *              run
+ *              run. The static tasks of the second node's partner are tied to
+ *              it, as their files are only there
  *   node       the node itself starts again, and connects to them
  *   whole      every node sees every other one
  *
@@ -116,6 +117,17 @@ async function connect(networkId: string, nodeId: string, job: JobHandle): Promi
     }
     member.cluster = { ...member.cluster!, state: "member", outdated: false };
     await setNodeCluster(networkId, member.id, member.cluster);
+  }
+
+  // Up to now every file of a static service is on the one node there was.
+  if (!wasMember && others.length === 1) {
+    const [only] = others;
+    const tied = await tieStatics(only.id, only.cluster!.cloudnetId!).catch((err: unknown) => {
+      // The page names them then.
+      console.warn(`[networks] The static tasks on node ${only.name} were not all tied to it:`, err);
+      return [];
+    });
+    if (tied.length) job.log({ tied });
   }
 
   await job.step("node");

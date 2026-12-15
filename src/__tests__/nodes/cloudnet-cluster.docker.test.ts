@@ -224,6 +224,8 @@ describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => 
 
   it("2: the second one is connected, and nothing is open to the outside meanwhile", async () => {
     const before = startedAt(A.name);
+    await typed(A.name, "tasks create Keep VELOCITY");
+    for (const line of ["maxHeapMemory 96", "staticServices true"]) await typed(A.name, `tasks task Keep set ${line}`);
     let open: number[] = [];
     let watching = true;
     const watch = (async () => {
@@ -240,6 +242,12 @@ describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => 
     expect(open).toEqual([]);
     expect(startedAt(A.name)).not.toBe(before);
     expect((await shown()).nodes.map((n) => n.link)).toEqual(["connected", "connected"]);
+    // A static task stays where its files are, and both CloudNets know it.
+    expect((await shown()).loose).toEqual([]);
+    for (const m of [A, B]) {
+      const task = JSON.parse(ok(exec(m.name, "cat /opt/cloudnet/local/tasks/Keep.json"), "cat")) as { associatedNodes: string[] };
+      expect(task.associatedNodes).toEqual([await client.cloudnetIdentity(ids[A.name])]);
+    }
 
     for (const m of [A, B]) {
       const own = await address(m.name);

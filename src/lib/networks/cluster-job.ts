@@ -44,6 +44,8 @@ export interface JobHandle {
   asked(): Promise<ClusterJob["asked"]>;
   /** Names nodes that could not be told of the change: shown with a job that is done. */
   note(nodes: string[]): void;
+  /** Adds to what the log says of it when it ends. */
+  log(details: Record<string, unknown>): void;
   /** Ends it as not done, without an error: the person took it back. */
   cancelled(): void;
 }
@@ -105,7 +107,7 @@ export async function startJob(
     const { matchedCount } = await NetworkModel.updateOne(mine, { $set });
     if (matchedCount === 0) throw new JobLost("Another change took this one's place");
   };
-  const details = {
+  const details: Record<string, unknown> = {
     networkId,
     networkKey: network.key,
     networkName: network.name,
@@ -130,6 +132,9 @@ export async function startJob(
     },
     note(nodes) {
       unreached = nodes;
+    },
+    log(more) {
+      Object.assign(details, more);
     },
     cancelled() {
       cancelled = true;

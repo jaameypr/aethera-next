@@ -105,6 +105,8 @@ export interface ClusterView {
   nodes: ClusterNodeView[];
   job: ClusterJobView | null;
   reach: ServiceReach[];
+  /** Static tasks of a cluster that are tied to no node: one may start where its files are not. */
+  loose: string[];
   /** More than one node is in the cluster. */
   clustered: boolean;
   /** The one node left of a cluster still listens on its private address: it can go back to 127.0.0.1. */
