@@ -173,6 +173,12 @@ export function consoleCommandPath(nodeId: string): string {
   return `/api/v3/cluster/${nodeId}/command`;
 }
 
+/** The path that lets the node `nodeId` of the cluster start no new services, or start them again (#63). */
+export function drainPath(nodeId: string): string {
+  if (typeof nodeId !== "string" || !CLOUDNET_NODE_ID.test(nodeId)) fail("Not the id of a CloudNet node");
+  return `/api/v3/cluster/${nodeId}/drain`;
+}
+
 // ---------------------------------------------------------------------------
 // The REST relay
 // ---------------------------------------------------------------------------
@@ -200,6 +206,13 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  *                                         hold no credentials, at any level
  *   POST /api/v3/cluster/<node>/command   one line for the node's console
  *                                         (#57)
+ *   GET  /api/v3/cluster                  the cluster's nodes as this one sees
+ *                                         them: connected or not, draining,
+ *                                         how many services (#63)
+ *   PATCH /api/v3/cluster/<node>/drain    no new services on that node of the
+ *                                         cluster, or again (`draining`, a
+ *                                         query of true or false; no body)
+ *                                         (#63)
  *
  * The command pair has a rule for its body (BODY_RULES), which parseRestCall
  * applies on both sides: exactly `{"command": <text>}`, and the text one
@@ -229,6 +242,8 @@ export const RELAY_ALLOWED: RelayPairs = [
   ["GET", /^\/api\/v3\/node\/ping$/],
   ["GET", /^\/api\/v3\/node\/logLines$/],
   ["POST", /^\/api\/v3\/cluster\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/command$/],
+  ["GET", /^\/api\/v3\/cluster$/],
+  ["PATCH", /^\/api\/v3\/cluster\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/drain$/],
 ];
 
 /**
@@ -244,6 +259,13 @@ const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown) =
     (body) => {
       const problem = consoleCommandProblem(object(body, ["command"]).command);
       if (problem) fail(problem);
+    },
+  ],
+  [
+    "PATCH",
+    /^\/api\/v3\/cluster\/[^/]+\/drain$/,
+    (body) => {
+      if (body !== undefined) fail("This call takes no body");
     },
   ],
 ];

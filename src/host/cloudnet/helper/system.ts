@@ -114,7 +114,8 @@ function said(stderr: unknown, stdout: unknown): string {
   return text.length > SAID_MAX ? `…${text.slice(-SAID_MAX)}` : text;
 }
 
-function run(file: string, args: string[]): Promise<void> {
+/** Runs `file` with `args`, and nothing around them; resolves to what it printed. Also wireguard-system.ts's. */
+export function run(file: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       file,
@@ -128,7 +129,7 @@ function run(file: string, args: string[]): Promise<void> {
         windowsHide: true,
       },
       (err: Error | null, stdout: string, stderr: string) => {
-        if (!err) return resolve();
+        if (!err) return resolve(stdout);
         // A number: the exit code; a text: why it did not start (ENOENT).
         const e = err as Error & { code?: unknown; killed?: boolean; signal?: string | null };
         const words = said(stderr, stdout);

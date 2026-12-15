@@ -11,14 +11,17 @@ import { enroll } from "../runner/enroll";
 import { OrderHandler } from "../runner/order-handler";
 import { DEFAULT_STATE_DIR, loadKey, stateDir } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
+import { applyClusterFile, CLUSTER_FOLDER } from "./cluster-file";
 import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials } from "./config";
 import { createCloudnetHandlers } from "./handlers";
 import { askHelper, type HelperCall } from "./helper-client";
+import { ClusterKeeper } from "./helper/cluster";
 import { runHelper } from "./helper/main";
 import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
 import { HELPER_RUNTIME_MAX_MS, type HelperRequest } from "./helper/request";
 import { realSystem } from "./helper/system";
+import { realWireguardSystem } from "./helper/wireguard-system";
 import { LAST_UPDATE_FILE, readLastUpdate, RUNNER_BIN, runUpdate } from "./helper/update";
 import { RestRelay } from "./rest";
 import { clearUpdate, fetchUpdate, releaseBase } from "./update";
@@ -32,6 +35,8 @@ import { clearUpdate, fetchUpdate, releaseBase } from "./update";
  *   run                          keep the connection to the panel and carry out its CloudNet orders
  *   point <url>                  the panel's new address, to try at the next connection attempt
  *   helper <instance>            the root helper (systemd's `helper %i`): one request on stdin, one answer on stdout
+ *   wireguard                    as root at boot, before CloudNet: the cluster's WireGuard interface as it was
+ *   cloudnet-config              as the user cloudnet, before each start of CloudNet: its cluster into its config
  *
  * It holds no Docker code and runs no program itself: ports and CloudNet's
  * restart go to the root helper, CloudNet's REST API is reached on
@@ -45,7 +50,7 @@ const UPDATE_FOLDER = "update";
 /** The same for the helper: at its fixed place. */
 export const UPDATE_DIR = path.join(DEFAULT_STATE_DIR, UPDATE_FOLDER);
 
-const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | version";
+const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | wireguard | cloudnet-config | version";
 
 /**
  * The runner's own commands never run as root: what root wrote to the state
@@ -91,8 +96,18 @@ export function helperOptions(instance: string | undefined, io: { input: Readabl
         resultDir: HELPER_STATE_DIR,
         log,
       }),
+    cluster: clusterKeeper(),
     log,
   };
+}
+
+/** A cluster's part of the helper, at its fixed place. */
+function clusterKeeper(): ClusterKeeper {
+  return new ClusterKeeper({
+    dir: HELPER_STATE_DIR,
+    system: realWireguardSystem(),
+    restartCloudnet: () => realSystem().restartCloudnet(),
+  });
 }
 
 /**
@@ -231,6 +246,16 @@ export async function main(args: string[]): Promise<number> {
     } finally {
       limit.end();
     }
+    return 0;
+  }
+  if (command === "wireguard" && rest.length === 0) {
+    console.error(`[aethera-helper] ${await clusterKeeper().up(await loadCloudnetConfig(CLOUDNET_CONFIG_PATH))}`);
+    return 0;
+  }
+  if (command === "cloudnet-config" && rest.length === 0) {
+    // What root wrote into CloudNet's folder, CloudNet could not write any more.
+    if (process.getuid?.() === 0) throw new Error("cloudnet-config runs as the user cloudnet, not as root");
+    console.error(`[aethera] ${await applyClusterFile(path.join(HELPER_STATE_DIR, CLUSTER_FOLDER), { configPath: CLOUDNET_CONFIG_PATH })}`);
     return 0;
   }
   console.error(USAGE);

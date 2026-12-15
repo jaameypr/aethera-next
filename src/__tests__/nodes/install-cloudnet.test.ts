@@ -97,8 +97,8 @@ const FAKE_FILES: Record<string, Buffer> = Object.fromEntries(
 /** The units, as Task 16 has them, with S4's SuccessExitStatus and PR A's helper lines. */
 const cloudnetUnit = (java: string) => `[Unit]
 Description=CloudNet node (Aethera)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target aethera-wireguard.service
+Wants=network-online.target aethera-wireguard.service
 
 [Service]
 Type=simple
@@ -109,6 +109,7 @@ RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%1410 CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=${java}
 ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
+ExecStartPre=/bin/sh -c '[ ! -e /var/lib/aethera/cloudnet-helper/cluster/cluster.json ] || exec /usr/local/bin/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
 Restart=on-failure
 RestartSec=10
@@ -222,6 +223,38 @@ LockPersonality=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 SystemCallArchitectures=native
+`;
+/** Nothing on a node alone in its network (its condition); else the cluster's interface, before CloudNet. */
+const WIREGUARD_SERVICE = `[Unit]
+Description=Aethera WireGuard between the nodes of a CloudNet network
+After=network-pre.target
+Before=cloudnet.service
+ConditionPathExists=/var/lib/aethera/cloudnet-helper/wireguard/state.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/aethera-runner wireguard
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aethera/cloudnet-helper
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
 `;
 
 const CLOUDNET: CloudnetInstall = {
@@ -967,6 +1000,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       ["etc/systemd/system/aethera-runner.service", "file"],
       ["etc/systemd/system/aethera-cloudnet-helper.socket", "file"],
       ["etc/systemd/system/aethera-cloudnet-helper@.service", "file"],
+      ["etc/systemd/system/aethera-wireguard.service", "file"],
       ["etc/aethera-runner", "link"],
       ["var/lib/aethera-runner", "link"],
       ["var/lib/aethera/cloudnet-helper", "link"],
@@ -976,6 +1010,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       ["etc/systemd/system/aethera-runner.service", "link"],
       ["etc/systemd/system/aethera-cloudnet-helper.socket", "link"],
       ["etc/systemd/system/aethera-cloudnet-helper@.service", "link"],
+      ["etc/systemd/system/aethera-wireguard.service", "link"],
     ])("what an install makes, there before: %s (%s)", (at, kind) => {
       mkdirSync(path.dirname(sys(at)), { recursive: true });
       if (kind === "dir") mkdirSync(sys(at));
@@ -1360,7 +1395,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
   });
   describe("the install", () => {
     const JAVA = "/usr/lib/jvm/temurin-25-jre-amd64/bin/java";
-    const UNITS = ["cloudnet.service", "aethera-runner.service", "aethera-cloudnet-helper.socket", "aethera-cloudnet-helper@.service"];
+    const UNITS = ["cloudnet.service", "aethera-runner.service", "aethera-cloudnet-helper.socket", "aethera-cloudnet-helper@.service", "aethera-wireguard.service"];
     /** A file of the install, with the temp root taken out of it. */
     const read = (at: string) => readFileSync(sys(at), "utf-8").replaceAll(root, "");
     const users = () => (existsSync(path.join(dir, "users")) ? readFileSync(path.join(dir, "users"), "utf-8").split("\n").filter(Boolean) : []);
@@ -1407,7 +1442,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       }
       expect(users()).toEqual([]);
       expect(readdirSync(sys("tmp"))).toEqual([]);
-      for (const unit of ["aethera-runner.service", "cloudnet.service", "aethera-cloudnet-helper.socket"]) {
+      for (const unit of ["aethera-runner.service", "cloudnet.service", "aethera-cloudnet-helper.socket", "aethera-wireguard.service"]) {
         expect(calls.split("\n")).toContain(`systemctl disable --now ${unit}`);
       }
     }
@@ -1421,7 +1456,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(res.out).toContain("[aethera] Enrolled as node n-1.");
       inOrder(res.calls, [
         "apt-get update -qq",
-        "apt-get install -y -qq --no-install-recommends ca-certificates curl openssl libatomic1 ufw unzip iproute2",
+        "apt-get install -y -qq --no-install-recommends ca-certificates curl openssl libatomic1 ufw unzip iproute2 wireguard-tools",
         `curl -fsSL --proto =https --tlsv1.2 --retry 3 --max-filesize 400M -o ${sys("tmp")}`,
         `${PANEL}/test/cloudnet/aethera-runner-cloudnet-linux-amd64`,
         `${PANEL}/test/cloudnet/aethera-runner-cloudnet.manifest`,
@@ -1432,6 +1467,8 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         `install -d -m 0700 -o aethera-runner -g aethera-runner ${sys("var/lib/aethera-runner")}`,
         `install -d -m 0755 -o root -g root ${sys("var/lib/aethera/cloudnet-helper")}`,
         `install -d -m 0750 -o cloudnet -g cloudnet ${sys("opt/cloudnet")}`,
+        // What the helper writes of a cluster: root's, for CloudNet's user to read.
+        `install -d -m 2750 -o root -g cloudnet ${sys("var/lib/aethera/cloudnet-helper/cluster")}`,
         `runuser -u aethera-runner -w AETHERA_INSTALL_TOKEN,AETHERA_RUNNER_STATE,NODE_EXTRA_CA_CERTS -- ${sys("usr/local/bin/aethera-runner")} enroll --panel ${PANEL}`,
         "  token set",
         `^aethera-runner enroll --panel ${PANEL}`,
@@ -1440,6 +1477,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         ...CLOUDNET_FILES.map((f) => f.url),
         `chown -R cloudnet:cloudnet ${sys("opt/cloudnet")}`,
         "systemctl daemon-reload",
+        "systemctl enable aethera-wireguard.service",
         "systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket",
         "ss -Hltn",
         // CloudNet's start done, as its journal of this run of its unit says.
@@ -1505,6 +1543,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(read("etc/systemd/system/aethera-runner.service")).toBe(runnerUnit(""));
       expect(read("etc/systemd/system/aethera-cloudnet-helper.socket")).toBe(HELPER_SOCKET);
       expect(read("etc/systemd/system/aethera-cloudnet-helper@.service")).toBe(HELPER_SERVICE);
+      expect(read("etc/systemd/system/aethera-wireguard.service")).toBe(WIREGUARD_SERVICE);
       for (const unit of UNITS) expect(mode(sys(`etc/systemd/system/${unit}`)), unit).toBe(0o644);
 
       // The REST user: created, then given its scope, each its own command,

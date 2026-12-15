@@ -109,9 +109,11 @@ export const NODE_JAVA_PACKAGE = "temurin-25-jre";
  * From the distribution, before anything else: the runner's executable
  * needs libatomic1 (Node 25 and later), the install itself curl, openssl
  * (its signature check and the REST password), unzip and ss (iproute2),
- * and the node's firewall is ufw.
+ * and the node's firewall is ufw. wireguard-tools is `wg` alone, which runs
+ * nothing by itself: the root helper uses it once the network has a second
+ * node.
  */
-export const BASE_PACKAGES = ["ca-certificates", "curl", "openssl", "libatomic1", "ufw", "unzip", "iproute2"] as const;
+export const BASE_PACKAGES = ["ca-certificates", "curl", "openssl", "libatomic1", "ufw", "unzip", "iproute2", "wireguard-tools"] as const;
 
 /** Free space the install wants on the filesystem of /opt: CloudNet's folder grows with its services. */
 export const CLOUDNET_FREE_GIB = 4;
