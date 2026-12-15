@@ -119,8 +119,10 @@ export async function resetUserPasswordAction(userId: string) {
   const session = await requirePermission("admin.users");
   assertNotInMaintenance();
   return refusing(async () => {
-    const { account, tempPassword, emailSent } = await userService.resetPassword(userId, () =>
-      assertMayManageUser(session.userId, userId, "reset"),
+    const { account, tempPassword, emailSent } = await userService.resetPassword(
+      userId,
+      () => assertMayManageUser(session.userId, userId, "reset"),
+      session.userId,
     );
     // Their own: they go on, or the page with the new password would be gone before it was read.
     if (String(account._id) === session.userId) {

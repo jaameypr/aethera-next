@@ -190,11 +190,13 @@ const newPassword = (passwordHash: string) => ({ $set: { passwordHash }, ...SESS
  * who may not, and gives the version it read; it takes its turn together with
  * the write (see access-turns), while the hashing and the mail, which take
  * long, are outside it. Every session of the account ends; `account` is what
- * a new one is started from, for who reset their own.
+ * a new one is started from, for who reset their own: `byId` says who asks,
+ * and nobody is mailed the password they are shown.
  */
 export async function resetPassword(
   id: string,
   check?: () => Promise<RecordVersion | undefined>,
+  byId?: string,
 ): Promise<{ tempPassword: string; emailSent: boolean; account: SessionAccount }> {
   await connectDB();
   const tempPassword = generateTempPassword();
@@ -216,7 +218,10 @@ export async function resetPassword(
   });
 
   let emailSent = false;
-  if (user.email) {
+  // Their own: it is on the page they are looking at. Every session of theirs
+  // is over until the caller has started the next, which no mail server holds up.
+  const ownAccount = canonicalId(byId) === String(user._id);
+  if (user.email && !ownAccount) {
     const result = await sendPasswordResetMail({
       to: user.email,
       username: user.username,
