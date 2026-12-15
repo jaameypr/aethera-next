@@ -366,6 +366,208 @@ describe("settings that wait for a restart", () => {
   });
 });
 
+describe("a container made with env keys the panel no longer allows", () => {
+  const OUTDATED = /environment variables the panel no longer allows; through them, code could run as root/;
+
+  function renderOutdated(status: "running" | "stopped", restartPending = false) {
+    return render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status, envOutdated: true, restartPending, begin, refresh }}
+        canUseConsole
+      />,
+    );
+  }
+
+  it("is pointed out while it runs, with a restart that builds it anew", () => {
+    renderOutdated("running");
+
+    // Said politely, as the banner of waiting settings is: it stays up as long as the container does.
+    expect(screen.getByText(OUTDATED).closest("[role]")?.getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Restart now" }));
+
+    const normal = within(dialog()).getByRole("button", { name: "Restart" });
+    expect(normal.textContent).toMatch(/builds its container anew/);
+    expect(normal.textContent).not.toMatch(/same container/);
+    expect(sent).toEqual([]);
+  });
+
+  it("is pointed out for a stopped server too, without a restart to offer", () => {
+    renderOutdated("stopped");
+
+    expect(screen.getByText(OUTDATED)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+  });
+
+  it("offers one restart, not two, when settings wait as well", () => {
+    renderOutdated("running", true);
+
+    expect(screen.getByText(OUTDATED)).toBeTruthy();
+    expect(screen.getByText("Settings were changed. They apply with the next restart.")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Restart now" })).toHaveLength(1);
+  });
+
+  it("is not mentioned otherwise, not even when settings wait", () => {
+    renderTab("running", true);
+
+    expect(screen.queryByText(OUTDATED)).toBeNull();
+  });
+});
+
+describe("a container made before its host hardened", () => {
+  const PENDING = /made before server hardening was turned on for its host/;
+
+  function renderPending(status: "running" | "stopped", more: Record<string, boolean> = {}) {
+    return render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status, hardeningPending: true, begin, refresh, ...more }}
+        canUseConsole
+      />,
+    );
+  }
+
+  it("is pointed out while it runs, with a restart that makes it anew, hardened", () => {
+    renderPending("running");
+    const notice = screen.getByText(PENDING);
+    expect(notice.closest("[role]")?.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toMatch(/a start or restart from the panel makes it anew, hardened/i);
+    expect(notice.textContent).toMatch(/Docker's own restarts/);
+    fireEvent.click(screen.getByRole("button", { name: "Restart now" }));
+    expect(within(dialog()).getByRole("button", { name: "Restart" }).textContent).toMatch(/builds its container anew/);
+  });
+
+  it("offers one restart, not two, when settings wait or env keys are outdated as well", () => {
+    renderPending("running", { restartPending: true, envOutdated: true });
+    expect(screen.getByText(PENDING)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Restart now" })).toHaveLength(1);
+  });
+
+  it("offers no restart that would be refused: autopause on a host that hardens", () => {
+    renderPending("running", { autopauseRefused: true });
+    expect(screen.getByText(PENDING)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+  });
+
+  it("is not mentioned otherwise", () => {
+    renderTab("running");
+    expect(screen.queryByText(PENDING)).toBeNull();
+  });
+});
+
+describe("a server with autopause on a host that hardens", () => {
+  const REASON = /server hardening is on for its host, and the image's autopause \(ENABLE_AUTOPAUSE\) does not work with it/i;
+  const FIX = /Remove ENABLE_AUTOPAUSE from its environment variables/;
+
+  it("is pointed out on its page, saying why it does not start and the fix", () => {
+    render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status: "stopped", autopauseRefused: true, begin, refresh }}
+        canUseConsole
+      />,
+    );
+    const notice = screen.getByText(REASON);
+    expect(notice.textContent).toMatch(FIX);
+    expect(notice.closest("[role]")?.getAttribute("role")).toBe("alert");
+  });
+
+  it("is not mentioned otherwise", () => {
+    renderTab("stopped");
+    expect(screen.queryByText(REASON)).toBeNull();
+  });
+
+  it.each(["running", "starting"] as const)(
+    "says of a server that is %s that it does not start again until the key is removed, not that it does not start",
+    (status) => {
+      render(
+        <OverviewTab
+          server={SERVER}
+          projectKey="proj"
+          live={{ status, autopauseRefused: true, begin, refresh }}
+          canUseConsole
+        />,
+      );
+      expect(screen.queryByText(/This server does not start/)).toBeNull();
+      const notice = screen.getByText(/does not start again until/);
+      expect(notice.textContent).toMatch(REASON);
+      expect(notice.textContent).toMatch(/remove ENABLE_AUTOPAUSE from its environment variables/i);
+    },
+  );
+
+  describe("offers no start or restart, which the panel would refuse", () => {
+    function renderRefused(status: "running" | "stopped", more: Record<string, boolean> = {}) {
+      return render(
+        <OverviewTab
+          server={SERVER}
+          projectKey="proj"
+          live={{ status, autopauseRefused: true, begin, refresh, ...more }}
+          canUseConsole
+        />,
+      );
+    }
+
+    it("holds Start back for a stopped server, so pressing it shows no start and sends nothing", () => {
+      renderRefused("stopped");
+      const start = mainButton("Start") as HTMLButtonElement;
+      expect(start.disabled).toBe(true);
+      fireEvent.click(start);
+      expect(begin).not.toHaveBeenCalled();
+      expect(sent).toEqual([]);
+    });
+
+    it("holds Restart and its menu back for a running server, and leaves Stop", () => {
+      renderRefused("running");
+      expect((mainButton("Restart") as HTMLButtonElement).disabled).toBe(true);
+      expect((mainButton("More ways to restart") as HTMLButtonElement).disabled).toBe(true);
+      expect((mainButton("Stop") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it.each([
+      ["settings wait", { restartPending: true }],
+      ["its env keys are outdated", { envOutdated: true }],
+      ["its container was made before hardening and settings wait", { hardeningPending: true, restartPending: true }],
+      ["all of them", { hardeningPending: true, restartPending: true, envOutdated: true }],
+    ])("offers no restart in a banner when %s", (_when, more) => {
+      renderRefused("running", more);
+      expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+    });
+  });
+
+  it("has its refused start said in the user's words, not the panel's", async () => {
+    answer = () =>
+      Response.json(
+        { error: "the panel's own words", code: "AUTOPAUSE_HARDENED", keys: ["ENABLE_AUTOPAUSE"] },
+        { status: 409 },
+      );
+    renderTab("stopped");
+    fireEvent.click(mainButton("Start"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    const said = String(toast.error.mock.calls[0][0]);
+    expect(said).toMatch(REASON);
+    expect(said).toMatch(FIX);
+    expect(answered).toHaveBeenCalledWith(false);
+  });
+
+  it("has the refusal a node stored as the server's error said in the user's words", async () => {
+    const { AUTOPAUSE_HARDENED_TEXT } = await import("@/host/rules/hardening");
+    render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status: "error", containerStatus: AUTOPAUSE_HARDENED_TEXT, begin, refresh }}
+        canUseConsole
+      />,
+    );
+    expect(screen.getAllByText(REASON).length).toBeGreaterThan(0);
+    expect(screen.queryByText(AUTOPAUSE_HARDENED_TEXT)).toBeNull();
+  });
+});
+
 /** Opens the menu behind the arrow next to Restart. */
 const openRestartMenu = () =>
   fireEvent.keyDown(mainButton("More ways to restart"), { key: "Enter" });

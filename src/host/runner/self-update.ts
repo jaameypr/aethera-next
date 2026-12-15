@@ -6,6 +6,7 @@ import { HostError } from "../errors";
 import { isPinnedImage, printable } from "../protocol/messages";
 import { compareVersions } from "../protocol/semver";
 import type { DockerClient } from "../local/docker-client";
+import { HARDENING_ENV } from "../rules/hardening";
 import { writeWhole } from "./state";
 import { RUNNER_VERSION } from "./version";
 
@@ -159,6 +160,7 @@ export function nextRunnerConfig(
   oldImage: ImageInfo | null,
   image: string,
   name: string,
+  change: { serverHardening?: boolean } = {},
 ): { create: Record<string, unknown>; connect: { network: string; aliases: string[] }[] } {
   const imageEnv = new Set(oldImage?.Config?.Env ?? []);
   const imageLabels = oldImage?.Config?.Labels ?? {};
@@ -193,7 +195,10 @@ export function nextRunnerConfig(
   const create: Record<string, unknown> = {
     name,
     Image: image,
-    Env: (old.Config.Env ?? []).filter((e) => !imageEnv.has(e)),
+    Env: withHardening(
+      (old.Config.Env ?? []).filter((e) => !imageEnv.has(e)),
+      change.serverHardening,
+    ),
     Labels: labels,
     HostConfig: host,
   };
@@ -366,11 +371,41 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * `image`. Returns the exit code: 0 when the new runner is up, 1 when the old
  * one runs again.
  */
+/**
+ * The runner's env with AETHERA_SERVER_HARDENING set as told (the install
+ * command's --update --server-hardening / --no-server-hardening), or as it
+ * was when not told.
+ */
+function withHardening(env: string[], on: boolean | undefined): string[] {
+  if (on === undefined) return env;
+  return [...env.filter((e) => !e.startsWith(`${HARDENING_ENV}=`)), `${HARDENING_ENV}=${on}`];
+}
+
+/**
+ * The options of `update-helper`: --container, --image, and
+ * --server-hardening on|off to change that setting of the runner with it.
+ */
+export function helperOptions(args: string[]): { container: string; image: string; serverHardening?: boolean } {
+  const option = (name: string) => {
+    const at = args.indexOf(name);
+    return at >= 0 ? args[at + 1] : undefined;
+  };
+  const container = option("--container");
+  const image = option("--image");
+  if (!container || !image) throw new Error("update-helper needs --container <runner container> --image <image@sha256:…>");
+  if (!args.includes("--server-hardening")) return { container, image };
+  const hardening = option("--server-hardening");
+  if (hardening !== "on" && hardening !== "off") throw new Error("--server-hardening is on or off");
+  return { container, image, serverHardening: hardening === "on" };
+}
+
 export async function runUpdateHelper(options: {
   docker: UpdateDocker;
   stateDir: string;
   container: string;
   image: string;
+  /** AETHERA_SERVER_HARDENING of the new runner; as the old one's when not given. */
+  serverHardening?: boolean;
   /** Lets the runner's answer reach the panel before it is stopped. */
   startDelayMs?: number;
   /** How long the new runner has to reach the panel. */
@@ -394,7 +429,7 @@ export async function runUpdateHelper(options: {
     ? containerName(old).slice(0, -OLD_SUFFIX.length)
     : containerName(old);
   const oldImage = await docker.imageInfo(old.Image).catch(() => null);
-  const next = nextRunnerConfig(old, oldImage, image, name);
+  const next = nextRunnerConfig(old, oldImage, image, name, { serverHardening: options.serverHardening });
   const plan: UpdatePlan = { nonce: randomBytes(16).toString("base64url"), to: image, name };
   await unlink(path.join(stateDir, UPDATE_OK_FILE)).catch(() => {});
   await writeWhole(stateDir, UPDATE_FILE, JSON.stringify(plan));

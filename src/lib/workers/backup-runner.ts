@@ -13,6 +13,7 @@ import {
   isLocalHost,
   LOCAL_HOST_ID,
   localBackupPath,
+  panelStore,
   placeLocation,
   recordPath,
   type BackupPlace,
@@ -21,6 +22,7 @@ import { HostError } from "@/host/errors";
 import { assertArchiveUnchanged, checksumOf, copyForRestore } from "@/lib/services/backup-copy";
 import { isSha256Hex } from "@/lib/utils/backup-checksum";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
+import { failureForLog } from "@/lib/utils/failure-text";
 import {
   assertContainerStopped,
   leaveRestoreToNode,
@@ -97,6 +99,11 @@ export interface JobOptions {
   /** Called once a restore's copy has ended (copied or not), or the job without one. */
   copyDone?: () => void;
   /**
+   * Called once the job has ended, after what came of it was written down:
+   * done or failed. A failure of its own is only logged.
+   */
+  ended?: () => void | Promise<void>;
+  /**
    * For a restore: the checksum the backup's record keeps. The archive is
    * checked against it before anything is unpacked (a copy as it is made).
    * None for a record of before: nothing is checked.
@@ -114,6 +121,11 @@ async function runJob(
     await runJobOnce(jobId, type, workerPayload, options);
   } finally {
     options.copyDone?.();
+    if (options.ended) {
+      await Promise.resolve()
+        .then(options.ended)
+        .catch((err) => console.warn(`[backup-runner] What follows the end of job ${jobId} failed:`, err));
+    }
   }
 }
 
@@ -130,6 +142,22 @@ async function runJobOnce(
   const targetId = typeof hostId === "string" ? hostId : undefined;
   const onNode = !isLocalHost({ host: targetId });
   let leftToNode = false;
+  let restoreSettled = false;
+  // A restore's claim is given back (or left to the node) before the job
+  // reads as ended: whoever sees it done or failed may start the server.
+  const settleRestore = async () => {
+    if (type !== "backup:restore" || restoreSettled) return;
+    restoreSettled = true;
+    if (leftToNode) {
+      leaveRestoreToNode(restoredServerId(workerPayload));
+      settleLater();
+    } else {
+      // The claim of restoreBackupViaWorker: the server may be started again.
+      await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
+        console.warn("[backup-runner] Could not give the server free after the restore:", e),
+      );
+    }
+  };
 
   try {
     const fields = { ...workerPayload };
@@ -167,6 +195,7 @@ async function runJobOnce(
           targetId,
           (percent) => progress({ percent: Math.floor(percent / 2), message: COPYING }),
           options.sha256,
+          restoredServerId(workerPayload),
         );
       } finally {
         options.copyDone?.();
@@ -193,6 +222,7 @@ async function runJobOnce(
     }
     await writes;
 
+    await settleRestore();
     await recordResult(jobId, type, result);
   } catch (err) {
     failure = messageOf(err);
@@ -209,26 +239,17 @@ async function runJobOnce(
       await BackupModel.updateOne({ jobId }, { $set: { archiveLeft: true } }).catch(() => {});
       settleLater();
     }
+    await settleRestore();
     await recordFailure(jobId, type, failure).catch((e) =>
       console.warn(`[backup-runner] Could not record the failure of job ${jobId}:`, e),
     );
+    await logJobFailed(jobId, type, failure);
   }
 
   if (type === "backup:create") {
     await afterCreate(jobId, failure).catch((e) =>
       console.warn("[backup-runner] Post-worker cleanup failed:", e),
     );
-  }
-  if (type === "backup:restore") {
-    if (leftToNode) {
-      leaveRestoreToNode(restoredServerId(workerPayload));
-      settleLater();
-    } else {
-      // The claim of restoreBackupViaWorker: the server may be started again.
-      await releaseRestore(restoredServerId(workerPayload)).catch((e) =>
-        console.warn("[backup-runner] Could not give the server free after the restore:", e),
-      );
-    }
   }
 }
 
@@ -371,6 +392,39 @@ async function logJobDone(jobId: string, type: AsyncJobType, meta: Record<string
   }
 }
 
+/**
+ * A backup the worker failed to make goes into the log of its server's
+ * project as failed, with why, as one that was made goes in as created: who,
+ * which server, which backup and what of it. One made before an update is
+ * logged as failed by the update, which stops for it (server.service), with
+ * the same why: not twice. A log that cannot be written changes nothing of
+ * the job.
+ */
+async function logJobFailed(jobId: string, type: AsyncJobType, failure: string): Promise<void> {
+  if (type !== "backup:create") return;
+  try {
+    const job = await AsyncJobModel.findById(jobId).select("payload").lean();
+    const meta = (job?.payload ?? {}) as Record<string, unknown>;
+    if (meta.reason === PRE_UPDATE) return;
+    const serverId = String(meta.serverId);
+    const server = await ServerModel.findById(serverId).select("projectKey").lean();
+    if (!server) return;
+    await logAction(server.projectKey, "BACKUP_FAILED", String(meta.actorId), {
+      backupId: meta.backupId,
+      serverId,
+      components: meta.components,
+      ...(typeof meta.reason === "string" ? { reason: meta.reason } : {}),
+      // Every member of the project reads the log: no host paths in it.
+      error: failureForLog(failure),
+    });
+  } catch (err) {
+    console.warn(`[backup-runner] Could not log job ${jobId} in the project's activity:`, messageOf(err));
+  }
+}
+
+/** The reason of a backup made before an update (server.service). */
+const PRE_UPDATE = "pre-update";
+
 function sizeOf(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 }
@@ -432,6 +486,11 @@ async function afterCreate(jobId: string, failure: string | null): Promise<void>
 const RESTARTED = "Server restarted while backup was in progress";
 const NEVER_STARTED = "The panel restarted before the job started. Nothing was done.";
 const HAND_OVER_STOPPED = "The panel restarted while the file was put in place. The upload can be finished again.";
+/** A hand-over whose staged file is gone: it was put in place, or refused for good, just before the panel stopped. */
+export const HAND_OVER_UNKNOWN =
+  "The panel restarted just as the file was put in place, and the upload is gone. " +
+  "Look in the server's files whether it is there; upload it again if it is not.";
+const HAND_OVER_UNKNOWN_CODE = "HAND_OVER_UNKNOWN";
 
 /**
  * When this process started. A job is started by the process that made it,
@@ -505,6 +564,46 @@ async function repairBackupLeftUnfinished(backup: {
   return done.modifiedCount === 1;
 }
 
+/**
+ * Whether the upload a hand-over's job names is gone from the panel's store:
+ * a finish of it would find nothing. One the job does not name, or that
+ * cannot be looked for, is not gone: the browser may try.
+ */
+async function stagedGone(payload: unknown): Promise<boolean> {
+  const { actorId, uploadId } = (payload ?? {}) as { actorId?: unknown; uploadId?: unknown };
+  if (typeof actorId !== "string" || typeof uploadId !== "string") return false;
+  try {
+    return (await panelStore().pieceUploads.get(actorId, uploadId)) === null;
+  } catch (err) {
+    console.warn(`[backup-runner] Could not look for the upload ${uploadId} of a hand-over the panel stopped in:`, err);
+    return false;
+  }
+}
+
+/**
+ * The hand-overs of uploads the panel stopped in end in an error. One whose
+ * staged file is still there may be finished again: the browser finishes it
+ * and starts a new one. One whose staged file is gone was put in place, or
+ * refused for good, just before the panel stopped: another finish would find
+ * nothing, so none is offered, and the user is told to look.
+ */
+async function resetHandOvers(): Promise<void> {
+  const stuck = {
+    type: "upload:finish",
+    $or: [{ status: "running" }, { status: "pending", createdAt: { $lt: processStart() } }],
+  };
+  const jobs = await AsyncJobModel.find(stuck).select("_id payload").lean();
+  for (const job of jobs) {
+    const gone = await stagedGone(job.payload);
+    await AsyncJobModel.updateOne(
+      { _id: job._id, ...stuck },
+      gone
+        ? { status: "error", error: HAND_OVER_UNKNOWN, result: { canRetry: false, code: HAND_OVER_UNKNOWN_CODE } }
+        : { status: "error", error: HAND_OVER_STOPPED, result: { canRetry: true } },
+    );
+  }
+}
+
 export async function resetStuckJobs(): Promise<void> {
   await connectDB();
 
@@ -515,15 +614,13 @@ export async function resetStuckJobs(): Promise<void> {
     console.error("[backup-runner] Repairing backups left unfinished failed:", err);
   }
 
-  // The hand-over of an upload the panel stopped in: its staged file is still
-  // there, so the browser may finish it again and start a new one.
-  await AsyncJobModel.updateMany(
-    {
-      type: "upload:finish",
-      $or: [{ status: "running" }, { status: "pending", createdAt: { $lt: processStart() } }],
-    },
-    { status: "error", error: HAND_OVER_STOPPED, result: { canRetry: true } },
-  );
+  // The hand-overs of uploads the panel stopped in. Never in the way of the
+  // rest: one left running is ended below as any running job is.
+  try {
+    await resetHandOvers();
+  } catch (err) {
+    console.error("[backup-runner] Resetting the hand-overs of uploads failed:", err);
+  }
 
   // A job that waited to be started when the panel stopped: nobody starts it
   // any more, and left "pending" it would hold every update back (it counts

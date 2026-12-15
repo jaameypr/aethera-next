@@ -16,11 +16,14 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
+import { formatBytes } from "@/lib/formatters";
 import { CloudnetResidue } from "./cloudnet-residue";
 
 interface Left {
   servers: number;
   backups: number;
+  /** Copies restores put on the node that the panel did not see removed (GET only). */
+  restoreCopies?: { location: string; size: number; serverName: string | null; createdAt: string }[];
 }
 
 interface Removed extends Left {
@@ -150,6 +153,22 @@ export function NodeRemoveDialog({
                     {t("admin.nodes.removal.leaveData")}
                   </Label>
                 </div>
+              </div>
+            )}
+            {!!left?.restoreCopies?.length && (
+              <div className="space-y-2 rounded-md border border-border px-3 py-2 text-sm" data-testid="node-restore-copies">
+                <p className="text-foreground">{t("admin.nodes.removal.restoreCopies", { count: left.restoreCopies.length })}</p>
+                <ul className="space-y-1 text-xs">
+                  {left.restoreCopies.map((copy) => (
+                    <li key={copy.location} className="flex flex-wrap items-baseline gap-x-1.5">
+                      <code className="break-all font-mono text-foreground">{copy.location}</code>
+                      <span className="text-muted-foreground">
+                        {formatBytes(copy.size, 1)}
+                        {copy.serverName ? ` · ${t("admin.nodes.removal.restoreCopyFor", { server: copy.serverName })}` : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
             <DialogFooter>

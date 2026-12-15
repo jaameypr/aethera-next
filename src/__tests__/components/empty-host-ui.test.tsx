@@ -28,6 +28,7 @@ vi.mock("@/components/ui/dialog", () => ({
 
 import { NodesPanel } from "@/components/admin/nodes-panel";
 import { EmptyHostRun } from "@/components/admin/empty-host-run";
+import { NodeRemoveDialog } from "@/components/admin/node-remove-dialog";
 
 const GB = 2 ** 30;
 const LOCAL = {
@@ -70,6 +71,7 @@ function item(over: Partial<EmptyRunItemView> & Pick<EmptyRunItemView, "id" | "n
     reasonParams: null,
     left: null,
     confirmBlocked: null,
+    canPickPort: false,
     ...over,
   };
 }
@@ -162,6 +164,17 @@ describe("Empty this host", () => {
     expect(within(dialog).getByText(/one after another, with its backups and the backups of deleted servers/)).toBeTruthy();
     expect(within(dialog).getByText(/The copies on this host stay until you confirm once at the end\./)).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "Empty host" }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(sent.map((s) => s.key)).toContain(`GET /api/nodes/${BERLIN}/empty`));
+  });
+
+  it("does not offer the panel's machine as the target while it is switched off", async () => {
+    render(
+      <NodesPanel initialLocal={{ ...LOCAL, switchedOff: true }} initialNodes={NODES} setup={{ ready: true }} projects={PROJECTS} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Empty this host berlin" }));
+    const dialog = screen.getByRole("dialog");
+    const targets = within(dialog).getAllByTestId("target-host");
+    expect(targets.map((t) => t.textContent)).toEqual([expect.stringContaining("hamburg")]);
     await waitFor(() => expect(sent.map((s) => s.key)).toContain(`GET /api/nodes/${BERLIN}/empty`));
   });
 
@@ -455,5 +468,108 @@ describe("the run under a host's row", () => {
       ),
     ).toBeTruthy();
     expect(within(dialog).queryByText(/The copies the run left on berlin/)).toBeNull();
+  });
+});
+
+describe("a server the run skipped for its port (#69)", () => {
+  const skipped = (over: Partial<EmptyRunItemView> = {}) =>
+    item({
+      id: "s3",
+      name: "Lobby",
+      state: "skipped",
+      reason: "Port 25565 is taken on the target",
+      reasonCode: "PORT_IN_USE",
+      reasonParams: { port: 25565, kind: "game", free: 25566 },
+      canPickPort: true,
+      ...over,
+    });
+
+  it("offers a free port once the run ended, and moves it there with the port the admin gives", async () => {
+    let current = run({ state: "done", canStop: false, items: [skipped()] });
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({ status: 200, body: { run: current } });
+    routes[`POST /api/nodes/${BERLIN}/empty/port`] = () => {
+      current = run({ state: "done", canStop: false, items: [item({ id: "s3", name: "Lobby", state: "moving" })] });
+      return { status: 202, body: { run: current } };
+    };
+    render(<EmptyHostRun hostId={BERLIN} pollMs={20} />);
+    await waitFor(() =>
+      expect(screen.getByText("Port 25566 is free there: move it with that port, or give it another one.")).toBeTruthy(),
+    );
+    const input = screen.getByLabelText("Port for Lobby on the target") as HTMLInputElement;
+    expect(input.value).toBe("25566");
+    fireEvent.change(input, { target: { value: "25600" } });
+    fireEvent.click(screen.getByRole("button", { name: "Move with this port" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: `POST /api/nodes/${BERLIN}/empty/port`, body: { serverId: "s3", port: 25600 } }]),
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Move with this port" })).toBeNull());
+    expect(toast.success).toHaveBeenCalledWith("Lobby moves with port 25600");
+  });
+
+  it("says why a pick was refused when the server was deleted, or is reached by name now (round 2, 4)", async () => {
+    let answer = { error: "The server was deleted", code: "SERVER_DELETED" };
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({ status: 200, body: { run: run({ state: "done", canStop: false, items: [skipped()] }) } });
+    routes[`POST /api/nodes/${BERLIN}/empty/port`] = () => ({ status: 409, body: answer });
+    render(<EmptyHostRun hostId={BERLIN} pollMs={20} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Move with this port" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Move with this port" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("The server was deleted.", { description: "The server was deleted" }),
+    );
+    answer = { error: "The server is reached by name now; it needs no port of its own", code: "NO_PORT_NEEDED" };
+    await waitFor(() => expect((screen.getByRole("button", { name: "Move with this port" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Move with this port" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("The server is reached by name now: it needs no port of its own.", {
+        description: "The server is reached by name now; it needs no port of its own",
+      }),
+    );
+  });
+
+  it("offers nothing for a port it cannot pick for (its RCON port), or while the run goes on", async () => {
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({
+      status: 200,
+      body: {
+        run: run({
+          items: [
+            skipped({ canPickPort: false }),
+            skipped({ id: "s4", name: "Hub", reasonParams: { port: 25575, kind: "rcon" }, canPickPort: false }),
+          ],
+        }),
+      },
+    });
+    render(<EmptyHostRun hostId={BERLIN} pollMs={20} />);
+    await waitFor(() => expect(screen.getByText("Lobby")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Move with this port" })).toBeNull();
+  });
+});
+
+describe("a node's removal (#69)", () => {
+  it("lists the copies restores left on it that the panel did not see removed, and removes none of them", async () => {
+    routes[`GET /api/nodes/${KIEL}/remove`] = () => ({
+      status: 200,
+      body: {
+        servers: 0,
+        backups: 0,
+        restoreCopies: [
+          { location: "restores/1b2c.tar.gz", size: 3 * GB, serverName: "Lobby", createdAt: new Date().toISOString() },
+          { location: "restores/9f8e.tar.gz", size: GB, serverName: null, createdAt: new Date().toISOString() },
+        ],
+      },
+    });
+    render(<NodeRemoveDialog node={{ id: KIEL, name: "kiel" }} onClose={vi.fn()} />);
+    const list = await screen.findByTestId("node-restore-copies");
+    expect(within(list).getByText(/there may still be copies of backups \(2\)/)).toBeTruthy();
+    expect(within(list).getByText("restores/1b2c.tar.gz")).toBeTruthy();
+    expect(within(list).getByText(/restored into Lobby/)).toBeTruthy();
+    expect(within(list).getByText("restores/9f8e.tar.gz")).toBeTruthy();
+    expect(posts()).toEqual([]);
+  });
+
+  it("says nothing of restore copies when none are left", async () => {
+    routes[`GET /api/nodes/${KIEL}/remove`] = () => ({ status: 200, body: { servers: 0, backups: 0, restoreCopies: [] } });
+    render(<NodeRemoveDialog node={{ id: KIEL, name: "kiel" }} onClose={vi.fn()} />);
+    await waitFor(() => expect(sent.some((s) => s.key === `GET /api/nodes/${KIEL}/remove`)).toBe(true));
+    expect(screen.queryByTestId("node-restore-copies")).toBeNull();
   });
 });

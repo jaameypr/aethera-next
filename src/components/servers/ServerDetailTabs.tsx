@@ -36,6 +36,7 @@ import { ConfigurationTab } from "./tabs/ConfigurationTab";
 import { PlayersTab } from "./tabs/PlayersTab";
 import { DiscordTab } from "./tabs/DiscordTab";
 import { MoveStatus } from "./move/move-status";
+import { RestoreOnNode, type RestoreOnNodeView } from "./restore-on-node";
 
 interface ServerPlain {
   _id: string;
@@ -56,7 +57,8 @@ interface ServerPlain {
   javaArgs?: string;
   javaVersion?: string;
   startOnBoot: boolean;
-  access: { userId: string; username: string; permissions: string[] }[];
+  /** `ownerOnly`: the project's owner or an admin, whose access only the owner changes. */
+  access: { userId: string; username: string; permissions: string[]; ownerOnly?: boolean }[];
   createdAt: string;
   /** The node the server is on; none for this machine. */
   node?: { name: string } | null;
@@ -69,6 +71,8 @@ interface ServerPlain {
   hostRunner?: "too-old" | "too-new" | null;
   /** Reached by name through its host's router; none: by its own port. */
   route?: { name: string; proxy?: string; why?: string } | null;
+  /** A restore its node may still run that the panel lost sight of (restoreLeftToNode). */
+  restoreOnNode?: RestoreOnNodeView | null;
   /** What its host does for routing (the settings' Connection section). */
   routingHost?: ConnectionHost;
 }
@@ -80,6 +84,8 @@ interface Props {
   userPermissions: string[];
   /** May move the server to another host (the project's owner and admins). */
   canMove?: boolean;
+  /** Owns or is a member of the server's project (else here by a server-level grant). */
+  inProject?: boolean;
 }
 
 type GroupId = "server" | "content" | "game" | "manage";
@@ -94,7 +100,14 @@ interface TabDef {
 
 const GROUP_ORDER: GroupId[] = ["server", "content", "game", "manage"];
 
-export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions, canMove = false }: Props) {
+export function ServerDetailTabs({
+  server,
+  projectKey,
+  isOwner,
+  userPermissions,
+  canMove = false,
+  inProject = true,
+}: Props) {
   const { t } = useLocale();
   const searchParams = useSearchParams();
   // Radix needs the real orientation for arrow-key navigation; the layout
@@ -213,6 +226,9 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions,
       <div className="min-w-0">
         {/* A move going on, failed, or waiting for its confirmation (see ServerMoveProvider). */}
         <MoveStatus />
+        {server.restoreOnNode && !server.hostRemoved && (
+          <RestoreOnNode restore={server.restoreOnNode} node={server.node?.name ?? ""} />
+        )}
         {server.hostRemoved ? (
           <div
             role="alert"
@@ -322,7 +338,12 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions,
         )}
         {visibleValues.has("access") && (
           <TabsContent value="access" className="lg:mt-0">
-            <ServerAccessTab serverId={server._id} access={server.access} />
+            <ServerAccessTab
+              serverId={server._id}
+              access={server.access}
+              isOwner={isOwner}
+              held={userPermissions}
+            />
           </TabsContent>
         )}
         {visibleValues.has("settings") && (
@@ -334,6 +355,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions,
               hostRemoved={server.hostRemoved}
               canMove={canMove}
               routingHost={server.routingHost}
+              inProject={inProject}
             />
           </TabsContent>
         )}

@@ -31,6 +31,7 @@ describe("the orders a panel may give a node", () => {
     for (const type of [
       "containers.deploy",
       "containers.inspect",
+      "containers.givenEnv",
       "containers.start",
       "containers.stop",
       "containers.remove",
@@ -117,6 +118,16 @@ describe("a runner's answers", () => {
     ).toThrow();
   });
 
+  it("take a container's env as a list of variables, or none for a container that is not there", () => {
+    expect(parse("containers.givenEnv", null)).toBeNull();
+    expect(parse("containers.givenEnv", ["EULA=TRUE", "LD_PRELOAD=/data/x.so"])).toEqual(["EULA=TRUE", "LD_PRELOAD=/data/x.so"]);
+    expect(parse("containers.givenEnv", [])).toEqual([]);
+    expect(() => parse("containers.givenEnv", "EULA=TRUE")).toThrow();
+    expect(() => parse("containers.givenEnv", [1])).toThrow();
+    expect(() => parse("containers.givenEnv", ["A=" + "x".repeat(34 * 1024)])).toThrow();
+    expect(() => parse("containers.givenEnv", Array.from({ length: 1025 }, (_, i) => `A${i}=1`))).toThrow();
+  });
+
   it("take nothing for an order that answers nothing", () => {
     for (const type of ["containers.start", "containers.stop", "containers.remove", "containers.sendLine", "stream.stop"]) {
       expect(parse(type, undefined)).toBeUndefined();
@@ -154,6 +165,17 @@ describe("a runner's answers", () => {
 
     expect(parse("serverDir.size", 1234)).toBe(1234);
     expect(() => parse("serverDir.size", -1)).toThrow();
+
+    // The folder a deleted server left, moved aside for a new one; a runner of before says nothing.
+    const aside = ".orphaned-proj-mc-2026-12-15T10-00-00-000Z";
+    expect(parse("serverDir.ensure", { movedAside: aside })).toEqual({ movedAside: aside });
+    expect(parse("serverDir.ensure", { movedAside: null })).toEqual({ movedAside: null });
+    expect(parse("serverDir.ensure", null)).toEqual({ movedAside: null });
+    expect(parse("serverDir.ensure", undefined)).toEqual({ movedAside: null });
+    for (const bad of ["proj-mc", "../.orphaned-x", ".orphaned-a/b", `.orphaned-${"x".repeat(300)}`, 3]) {
+      expect(() => parse("serverDir.ensure", { movedAside: bad })).toThrow();
+    }
+    expect(() => parse("serverDir.ensure", { movedAside: aside, more: 1 })).toThrow();
 
     expect(parse("textFiles.read", { status: "ok", content: "motd=x" })).toEqual({ status: "ok", content: "motd=x" });
     expect(parse("textFiles.read", { status: "missing" })).toEqual({ status: "missing" });
@@ -240,8 +262,17 @@ describe("what a runner reports it did alone", () => {
       { id, type: "boot-started", at: 1, server, containerId: ID },
       { id, type: "boot-missing", at: 1, server },
       { id, type: "crash-stopped", at: 1, server, containerId: ID, count: 3, exitCode: 1, oom: false, firstAt: 1 },
+      { id, type: "clean-stopped", at: 1, server, containerId: ID },
     ];
     expect(parseReport({ items })).toEqual(items);
+  });
+
+  it("takes a server stopped from inside it with its container, and nothing more (protocol 5)", () => {
+    expect(() => parseReport({ items: [{ id, type: "clean-stopped", at: 1, server }] })).toThrow();
+    expect(() => parseReport({ items: [{ id, type: "clean-stopped", at: 1, server, containerId: "x" }] })).toThrow();
+    expect(() =>
+      parseReport({ items: [{ id, type: "clean-stopped", at: 1, server, containerId: ID, exitCode: 0 }] }),
+    ).toThrow();
   });
 
   it("refuses an unknown kind, a server reference that names a path, and more than 200 items", () => {
@@ -290,6 +321,9 @@ describe("the routing orders", () => {
     expect(() => parseRoutingState({ ...state, routes: [{ name: "a", live: true, backend: "x:1" }] })).toThrow();
     expect(() => parseRoutingState({ ...state, routes: [{ name: "A b", live: true }] })).toThrow();
     expect(() => parseRoutingState({ ...state, routes: [{ name: "a", live: true, reason: "other" }] })).toThrow();
+    // A name the wish held twice (#92).
+    const twice = [{ name: "a", live: false, reason: "name-twice" }];
+    expect(parseRoutingState({ ...state, routes: twice }).routes).toEqual(twice);
     expect(() => parseRoutingState({ ...state, current: "yes" })).toThrow();
   });
 });

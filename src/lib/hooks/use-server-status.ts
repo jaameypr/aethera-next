@@ -1,6 +1,16 @@
 "use client";
 
-import { createElement, useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { HoppingSheep, withMob } from "@/components/ui/mob-sprites";
@@ -23,14 +33,56 @@ export interface LiveServerStatus extends StatusSnapshot {
   refresh: () => void;
 }
 
+/** What the page was rendered with: the starting point of the status. */
+export interface InitialServerStatus {
+  status: string;
+  containerStatus?: string;
+  hostReachable?: boolean;
+  reachable?: false;
+}
+
+const SharedStatus = createContext<{ serverId: string; live: LiveServerStatus } | null>(null);
+
+/**
+ * The one poller of a server's page. Everything under it that reads this
+ * server's status (the address badge in the header, the tabs) shares it, so
+ * the page asks the panel once per interval: each answer inspects the
+ * container, and on a node it is an order over the runner's connection.
+ */
+export function ServerStatusProvider({
+  serverId,
+  initial,
+  children,
+}: {
+  serverId: string;
+  initial: InitialServerStatus;
+  children?: ReactNode;
+}) {
+  const live = usePolledStatus(serverId, initial, true);
+  const value = useMemo(() => ({ serverId, live }), [serverId, live]);
+  return createElement(SharedStatus.Provider, { value }, children);
+}
+
+/** The status the page's ServerStatusProvider keeps for this server; null outside one. */
+export function useSharedServerStatus(serverId: string): LiveServerStatus | null {
+  const shared = useContext(SharedStatus);
+  return shared?.serverId === serverId ? shared.live : null;
+}
+
 /**
  * A server's status, kept current for as long as the page is open: one poller
- * for the whole server page, so every tab shows the same thing.
+ * for the whole server page, so every tab shows the same thing. Under a
+ * ServerStatusProvider for the server it reads the provider's; elsewhere it
+ * polls itself.
  */
-export function useServerStatus(
-  serverId: string,
-  initial: { status: string; containerStatus?: string; hostReachable?: boolean; reachable?: false },
-): LiveServerStatus {
+export function useServerStatus(serverId: string, initial: InitialServerStatus): LiveServerStatus {
+  const shared = useSharedServerStatus(serverId);
+  const own = usePolledStatus(serverId, initial, shared === null);
+  return shared ?? own;
+}
+
+/** The poller itself; it asks nothing while `enabled` is false. */
+function usePolledStatus(serverId: string, initial: InitialServerStatus, enabled: boolean): LiveServerStatus {
   const router = useRouter();
   const { t } = useLocale();
 
@@ -63,6 +115,7 @@ export function useServerStatus(
   });
 
   useEffect(() => {
+    if (!enabled) return;
     const instance = createStatusPoller({
       initial: initialRef.current,
       fetchStatus: async () => {
@@ -90,7 +143,7 @@ export function useServerStatus(
       instance.stop();
       poller.current = null;
     };
-  }, [serverId]);
+  }, [serverId, enabled]);
 
   const begin = useCallback<LiveServerStatus["begin"]>(
     (transitional) => poller.current?.begin(transitional) ?? (() => {}),
@@ -98,5 +151,5 @@ export function useServerStatus(
   );
   const refresh = useCallback(() => void poller.current?.poll(), []);
 
-  return { ...snapshot, begin, refresh };
+  return useMemo(() => ({ ...snapshot, begin, refresh }), [snapshot, begin, refresh]);
 }

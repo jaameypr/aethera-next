@@ -108,7 +108,7 @@ describe("a CloudNet runner's order handler", () => {
     const deploy = vi.fn(async () => ({ containerId: "x" }));
     const update = vi.fn(async () => ({ state: "updating" }));
     const h = await handlerFor("cloudnet", { "containers.deploy": deploy, "node.update": update, "firewall.status": deploy });
-    for (const type of ["containers.deploy", "node.update", "firewall.status", "node.autonomy", "files.read"]) {
+    for (const type of ["containers.deploy", "node.update", "firewall.status", "node.autonomy", "node.hardening", "files.read"]) {
       const answer = await h.handle(signedOrder(type, {}));
       expect(answer, type).toMatchObject({
         ok: false,

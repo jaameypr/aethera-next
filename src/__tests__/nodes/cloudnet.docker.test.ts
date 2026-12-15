@@ -651,7 +651,9 @@ describe.skipIf(LOOP < 1)(`the CloudNet install, ${LOOP} times on one Debian 12`
   for (let round = 1; round <= LOOP; round++) {
     it(`install ${round} of ${LOOP}`, async () => {
       const since = ok(exec(m.name, "date +%s"), "date").trim();
-      const { token } = await nodes.addNode(`loop-${round}`, admin, { role: "cloudnet", network: { name: `Loop ${round}`, key: `loop${round}` } });
+      const { createNetwork } = await import("@/lib/networks/network.service");
+      const network = await createNetwork(`Loop ${round}`, `loop${round}`, admin);
+      const { token } = await nodes.addNode(`loop-${round}`, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
       const started = Date.now();
       const run = await execAsync(m.name, `${setup.cloudnetInstallCommand(harness.panelUrl, token, 25565)} --ca-cert ${CA_FILE} --accept-eula`, {
         timeoutMs: 20 * MINUTE,

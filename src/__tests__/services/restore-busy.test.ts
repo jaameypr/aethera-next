@@ -120,6 +120,29 @@ function held<T = void>() {
   return { promise, release };
 }
 
+/**
+ * The server's restore mark as it stands each time a job is written as ended
+ * (done or failed), read just before that write: whoever sees the job ended
+ * may start the server at once.
+ */
+function restoringWhenEnded(serverId: string): (Date | null)[] {
+  const marks: (Date | null)[] = [];
+  const ended = (update: unknown) => {
+    const status = (update as { status?: unknown } | null)?.status;
+    return status === "done" || status === "error";
+  };
+  // findByIdAndUpdate goes through findOneAndUpdate.
+  const original = AsyncJobModel.findOneAndUpdate.bind(AsyncJobModel) as (...args: unknown[]) => unknown;
+  vi.spyOn(AsyncJobModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
+    if (!ended(args[1])) return original(...args);
+    return (async () => {
+      marks.push((await ServerModel.findById(serverId).lean())?.restoringSince ?? null);
+      return original(...args);
+    })();
+  }) as never);
+  return marks;
+}
+
 const RESTORING = /restored into this server/;
 
 async function until(probe: () => Promise<boolean>): Promise<void> {
@@ -148,6 +171,29 @@ describe("a restore in the worker", () => {
     await until(async () => !(await ServerModel.findById(serverId).lean())?.restoringSince);
   });
 
+  it("gives the server free before the job reads as done", async () => {
+    const { serverId, backupId } = await seed();
+    vi.spyOn(host.backups, "runJob").mockResolvedValue({ type: "backup:restore" });
+    const marks = restoringWhenEnded(serverId);
+
+    const queued = await strategy.restoreBackupViaWorker(backupId, serverId, ["world"], ACTOR);
+    await until(async () => (await AsyncJobModel.findById(queued._id).lean())?.status === "done");
+
+    expect(marks).toEqual([null]);
+  });
+
+  it("gives the server free before the job reads as failed", async () => {
+    const { serverId, backupId } = await seed();
+    vi.spyOn(host.backups, "runJob").mockRejectedValue(new Error("bad archive"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const marks = restoringWhenEnded(serverId);
+
+    const queued = await strategy.restoreBackupViaWorker(backupId, serverId, ["world"], ACTOR);
+    await until(async () => (await AsyncJobModel.findById(queued._id).lean())?.status === "error");
+
+    expect(marks).toEqual([null]);
+  });
+
   it("is not queued while another restore into the server runs", async () => {
     const { serverId, backupId } = await seed();
     const job = held<import("@/host/types").BackupJobResult>();
@@ -159,6 +205,16 @@ describe("a restore in the worker", () => {
       strategy.restoreBackupViaWorker(backupId, serverId, ["world"], ACTOR),
     ).rejects.toMatchObject({ statusCode: 409 });
     job.release({ type: "backup:restore" });
+  });
+
+  it("names the backup in its job as its record does, whatever case its id was asked with", async () => {
+    const { serverId, backupId } = await seed();
+    vi.spyOn(host.backups, "runJob").mockResolvedValue({ type: "backup:restore" });
+
+    const queued = await strategy.restoreBackupViaWorker(backupId.toUpperCase(), serverId, ["world"], ACTOR);
+    expect(backupId.toUpperCase()).not.toBe(backupId);
+    expect((await AsyncJobModel.findById(queued._id).lean())?.payload).toMatchObject({ backupId });
+    await until(async () => (await AsyncJobModel.findById(queued._id).lean())?.status === "done");
   });
 
   it("writes nothing when the server's container runs by the time the job starts", async () => {

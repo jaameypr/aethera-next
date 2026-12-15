@@ -10,6 +10,14 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_STARTED_BY_NODE",
   /** A node stopped a server that kept crashing, without the panel. */
   "SERVER_HALTED_BY_NODE",
+  /**
+   * A node kept a server stopped that was stopped from inside it (a /stop in
+   * the game) while the panel could not reach the node: Docker would have
+   * started it again.
+   */
+  "SERVER_STOPPED_BY_NODE",
+  /** A planned restart whose time passed during maintenance or while the panel was not running (`reason`). */
+  "SERVER_RESTART_DROPPED",
   "BACKUP_CREATED",
   "BACKUP_RESTORED",
   "BACKUP_DELETED",
@@ -40,12 +48,21 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_MOVE_SOURCE_DELETED",
   /** An admin marked a server's folder for its move again, so going back went on (who, server, host, move). */
   "SERVER_MOVE_MARKED_AGAIN",
+  /** An admin stopped waiting for a host a move's cleanup waited for; what it would have done is left there (who, server, host, cleanup). */
+  "SERVER_MOVE_WAIT_GIVEN_UP",
+  /** Backups made on a move's target before it went back were copied back to the source (who, server, from, to, count). */
+  "SERVER_MOVE_BACKUPS_BACK",
+  /** A user kept the backups made on a move's target before it went back where they are (who, server, host, count). */
+  "SERVER_MOVE_BACKUPS_KEPT",
   /** A run of "empty this host" ended (in the nodes log). */
   "HOST_EMPTIED",
   /** An admin set or cleared the players' domain of the panel's own machine (in the nodes log). */
   "ROUTING_CHANGED",
   /** An admin restarted a host's router (who, host; `result: "failed"` and `error` when it failed). */
   "ROUTER_RESTARTED",
+  /** An admin changed the route names per project and host, or the hold of a name given up (in the nodes log). */
+  "ROUTE_LIMITS_CHANGED",
+  "ROUTE_HOLD_RELEASED",
   /** A server was switched to a name, renamed, or switched back to its own port (`change`, `from`, `to`). */
   "SERVER_ROUTING_CHANGED",
   /** A user made a CloudNet network and became its owner (in the network's log: networkId, networkName, networkKey). */

@@ -108,6 +108,8 @@ afterAll(async () => {
 function defaultAnswer(type: string): unknown {
   if (type === "ports.check") return { status: "free" };
   if (type === "textFiles.read") return { status: "missing" };
+  // As the outbox reads a runner's answer: no folder of a deleted server was in the way.
+  if (type === "serverDir.ensure") return { movedAside: null };
   if (type === "node.capacity") return { memory: { total: 8e9, free: 4e9 }, cores: 4, disk: { data: { total: 1e11, free: 5e10 }, backup: null } };
   return null;
 }
@@ -425,8 +427,12 @@ describe("ports per host", () => {
     const closed = await node("paris", { allowedProjects: ["other"] });
     await servers.createServer("proj", input({ host: a, port: 25600 }), OWNER.toString());
     session.userId = OWNER.toString();
-    expect(await actions.checkPortAction({ projectKey: "proj", port: 25600, host: a })).toBe(false);
-    expect(await actions.checkPortAction({ projectKey: "proj", port: 25601, host: a })).toBe(true);
+    expect(await actions.checkPortAction({ projectKey: "proj", port: 25600, host: a })).toEqual({
+      free: false,
+      port: 25600,
+      protocol: "tcp",
+    });
+    expect(await actions.checkPortAction({ projectKey: "proj", port: 25601, host: a })).toEqual({ free: true });
     await expect(actions.checkPortAction({ projectKey: "proj", port: 25600, host: closed })).rejects.toThrow(
       /not open to the project/,
     );

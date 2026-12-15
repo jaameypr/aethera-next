@@ -7,9 +7,10 @@ import { revertMove } from "@/lib/services/server-move.service";
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/servers/<id>/move/revert — `{ understood: true }`: back to the
- * state before the move, until it is confirmed. Everything since the move
- * is lost (it waits on the target for a confirmation). Who may: as for a
+ * POST /api/servers/<id>/move/revert — `{ understood: true, port? }`: back to
+ * the state before the move, until it is confirmed. Everything since the move
+ * is lost (it waits on the target for a confirmation). `port`: another game
+ * port on the source, when its own is taken there now. Who may: as for a
  * confirmation.
  */
 export const POST = withAuth(async (req: NextRequest, { session, params }) => {

@@ -11,7 +11,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { TokenRefresher } from "@/components/auth/token-refresher";
 import { MaintenanceBanner } from "@/components/layout/maintenance-banner";
 import { getMaintenanceNotice } from "@/lib/services/maintenance";
-import { hasAnyPermission, hasPermission } from "@/lib/permissions";
+import { adminAccess, hasPermission } from "@/lib/permissions";
 import { hasAnyNetwork } from "@/lib/networks/network-access";
 import type { CurrentUserResponse, PermissionEntry } from "@/lib/api/types";
 
@@ -31,18 +31,8 @@ export default async function AppLayout({
   const userRoles = allRoles.filter((r) => user.roles.includes(r.name));
   const rolePermissions: PermissionEntry[] = userRoles.flatMap((r) => r.permissions);
 
-  const isAdmin = hasAnyPermission(user.permissions, rolePermissions, [
-    "admin.users",
-    "admin.roles",
-    "admin.system",
-    "admin.mail",
-  ]);
-  const canViewAuditLog = hasPermission(
-    user.permissions,
-    rolePermissions,
-    "admin.system",
-  );
-  const canManageNodes = hasPermission(user.permissions, rolePermissions, "nodes.manage");
+  // The sidebar offers only the admin pages this user may open.
+  const admin = adminAccess(user.permissions, rolePermissions);
   // Networks: for who may make one, and for whoever owns or belongs to one
   // (a global admin who is in none and cannot make one has nothing to see there).
   const showNetworks =
@@ -51,7 +41,9 @@ export default async function AppLayout({
   // While the panel moves (or a restore waits to be checked) every page says so.
   const maintenance = getMaintenanceNotice();
 
-  const moduleSidebar = isAdmin ? await getModuleSidebarItems().catch(() => []) : [];
+  // A module's link opens /api/modules/<id>/launch, which needs module.access.
+  const canOpenModules = hasPermission(user.permissions, rolePermissions, "module.access");
+  const moduleSidebar = canOpenModules ? await getModuleSidebarItems().catch(() => []) : [];
   const projects = projectDocs.map((p) => ({
     _id: p._id.toString(),
     key: p.key,
@@ -89,13 +81,11 @@ export default async function AppLayout({
         currentUser={currentUser}
         projects={projects}
         moduleItems={moduleSidebar}
-        isAdmin={isAdmin}
-        canViewAuditLog={canViewAuditLog}
-        canManageNodes={canManageNodes}
+        admin={admin}
         showNetworks={showNetworks}
       >
         <TokenRefresher />
-        <MaintenanceBanner notice={maintenance} canManage={canViewAuditLog} />
+        <MaintenanceBanner notice={maintenance} canManage={admin.auditLog} />
         {children}
       </AppShell>
     </Fragment>

@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import { AsyncJobModel } from "@/lib/db/models/async-job";
 import { canSeeJob } from "@/lib/services/job-access";
 import { publicErrorMessage } from "@/lib/api/errors";
+import { canonicalParams } from "@/lib/api/object-id";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +28,7 @@ export async function GET(
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { jobId } = await segmentData.params;
+  const { jobId } = canonicalParams(await segmentData.params);
 
   // Someone who may not see the job does not learn that it exists.
   await connectDB();

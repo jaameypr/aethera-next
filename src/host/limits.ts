@@ -58,12 +58,34 @@ export function uploadMaxBytes(): number {
 }
 
 /**
+ * What a download that said no size takes at a time as it arrives, of the
+ * disk (its claim) and of its user's import limit: a sixteenth of what an
+ * upload may hold, at most 256 MiB.
+ */
+export function downloadStep(): number {
+  return Math.max(1, Math.min(256 * 1024 * 1024, Math.ceil(uploadMaxBytes() / 16)));
+}
+
+/**
  * Room that must stay free on a disk besides what is written to it, so the
  * disk the games write to is not filled up: 256 MiB, and 5 % of a large size.
  */
 export function receiveMargin(size: number): number {
   return Math.max(256 * 1024 * 1024, Math.ceil(size * 0.05));
 }
+
+/**
+ * An upload in pieces is open while a piece of it arrived within this time
+ * (or while its hand-over runs): it counts among its user's open uploads, and
+ * the rest of it as promised on its disk.
+ */
+export const UPLOAD_IDLE_MS = 30 * 60 * 1000;
+
+/**
+ * The longest a promise of room in a claim file holds (local/room-claims):
+ * as long as a backup job may run. One whose process has ended goes at once.
+ */
+export const ROOM_CLAIM_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** How long an upload that is not finished, or a file waiting for its server, is kept. */
 export const STAGED_MAX_AGE_MS = 24 * 60 * 60 * 1000;

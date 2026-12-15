@@ -1,10 +1,12 @@
 import { notFound } from "next/navigation";
 import mongoose from "mongoose";
 import { requireSession } from "@/lib/auth/guards";
+import { canonicalParams } from "@/lib/api/object-id";
 import { getServer } from "@/lib/services/server.service";
 import { canAccessServer, getServerUserContext } from "@/lib/services/server-access";
 import { connectDB } from "@/lib/db/connection";
 import { UserModel } from "@/lib/db/models/user";
+import { ProjectModel } from "@/lib/db/models/project";
 import { ServerDetailTabs } from "@/components/servers/ServerDetailTabs";
 import { PageHeader } from "@/components/layout/page-header";
 import { CrumbLabel } from "@/components/layout/crumbs";
@@ -14,17 +16,19 @@ import { nodeViews } from "@/lib/nodes/node.service";
 import { resolveProjectRole } from "@/lib/services/project-access";
 import { ServerMoveProvider } from "@/components/servers/move/server-move-context";
 import { ServerAddress } from "@/components/servers/server-address";
+import { ServerStatusProvider } from "@/lib/hooks/use-server-status";
 import { hostRouting, playersDomainOf } from "@/lib/routing/routes-sync";
 import { serverAddress } from "@/lib/routing/address";
 import { routerIsDown } from "@/lib/services/server.service";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
+import { restoreLeftToNode } from "@/lib/services/server-restore";
 
 interface Props {
   params: Promise<{ key: string; id: string }>;
 }
 
 export default async function ServerDetailPage({ params }: Props) {
-  const { key, id } = await params;
+  const { key, id } = canonicalParams(await params);
   const session = await requireSession();
 
   if (!mongoose.isValidObjectId(id)) return notFound();
@@ -46,18 +50,25 @@ export default async function ServerDetailPage({ params }: Props) {
   const canMove = role === "owner" || role === "admin";
 
   // Resolve usernames for access entries — only expose to users with settings permission.
-  let resolvedAccess: { userId: string; username: string; permissions: string[] }[] = [];
+  let resolvedAccess: { userId: string; username: string; permissions: string[]; ownerOnly: boolean }[] = [];
   if (canSettings && server.access?.length) {
     await connectDB();
     const userIds = server.access.map((a) => a.userId.toString());
-    const users = await UserModel.find({ _id: { $in: userIds } })
-      .select("_id username")
-      .lean();
+    const [users, project] = await Promise.all([
+      UserModel.find({ _id: { $in: userIds } }).select("_id username").lean(),
+      ProjectModel.findOne({ key }).select("owner members").lean(),
+    ]);
     const userMap = new Map(users.map((u) => [u._id.toString(), u.username as string]));
+    // The owner's and the admins' access is the owner's to change (see assertMayChangeServerAccess).
+    const ownerOnly = new Set([
+      ...(project ? [project.owner.toString()] : []),
+      ...(project?.members.filter((m) => m.role === "admin").map((m) => m.userId.toString()) ?? []),
+    ]);
     resolvedAccess = server.access.map((a) => ({
       userId: a.userId.toString(),
       username: userMap.get(a.userId.toString()) ?? a.userId.toString(),
       permissions: a.permissions,
+      ownerOnly: ownerOnly.has(a.userId.toString()),
     }));
   }
 
@@ -78,6 +89,10 @@ export default async function ServerDetailPage({ params }: Props) {
     { port: server.port, route },
     { address: node?.address ?? null, playersDomain },
   );
+
+  // A restore the node may still run, which the panel lost sight of: its
+  // progress only for who may see the server's backups.
+  const restoreOnNode = await restoreLeftToNode(server, canMove || isOwner || userPermissions.includes("server.backups"));
 
   // Sanitized DTO — never serialize env or properties (may contain secrets).
   const plain = {
@@ -110,6 +125,7 @@ export default async function ServerDetailPage({ params }: Props) {
     /** Its node's runner is one this panel does not serve: it must be updated (or the panel). */
     hostRunner: node?.runner ?? null,
     route,
+    restoreOnNode,
     routingHost: {
       id: hostId,
       name: node?.name ?? "",
@@ -119,50 +135,64 @@ export default async function ServerDetailPage({ params }: Props) {
     },
   };
 
+  const notReachable = !!route && plain.status === "running" && routerIsDown(hostId);
+
   return (
-    <div className="space-y-6">
-      {/* Names this server in the top-bar breadcrumb. */}
-      <CrumbLabel segment={plain._id} label={plain.name} />
+    // One status poll for the page: the address badge and the tabs read the same one.
+    <ServerStatusProvider
+      serverId={plain._id}
+      initial={{
+        status: plain.status,
+        containerStatus: plain.containerStatus,
+        hostReachable: plain.hostReachable,
+        ...(notReachable ? { reachable: false as const } : {}),
+      }}
+    >
+      <div className="space-y-6">
+        {/* Names this server in the top-bar breadcrumb. */}
+        <CrumbLabel segment={plain._id} label={plain.name} />
 
-      <PageHeader
-        title={plain.name}
-        description={
-          <span className="flex flex-wrap items-center gap-2">
-            <Badge variant="secondary" className="font-medium">
-              {plain.runtime}
-            </Badge>
-            {plain.version && (
+        <PageHeader
+          title={plain.name}
+          description={
+            <span className="flex flex-wrap items-center gap-2">
               <Badge variant="secondary" className="font-medium">
-                {plain.version}
+                {plain.runtime}
               </Badge>
-            )}
-            {node && (
-              <Badge variant="outline" className="gap-1 font-medium">
-                <ServerCog className="h-3 w-3" aria-hidden />
-                {node.name}
-              </Badge>
-            )}
-            <ServerAddress
-              serverId={plain._id}
-              address={address ?? (route ? route.name : `${node?.address ?? ""}:${plain.port}`)}
-              routed={!!route}
-              hostName={node?.name ?? ""}
-              notReachable={!!route && plain.status === "running" && routerIsDown(hostId)}
-            />
-            <span className="font-mono text-xs">{plain.identifier}</span>
-          </span>
-        }
-      />
-
-      <ServerMoveProvider serverId={plain._id}>
-        <ServerDetailTabs
-          server={plain}
-          projectKey={key}
-          isOwner={isOwner}
-          userPermissions={userPermissions}
-          canMove={canMove}
+              {plain.version && (
+                <Badge variant="secondary" className="font-medium">
+                  {plain.version}
+                </Badge>
+              )}
+              {node && (
+                <Badge variant="outline" className="gap-1 font-medium">
+                  <ServerCog className="h-3 w-3" aria-hidden />
+                  {node.name}
+                </Badge>
+              )}
+              <ServerAddress
+                serverId={plain._id}
+                address={address ?? (route ? route.name : `${node?.address ?? ""}:${plain.port}`)}
+                routed={!!route}
+                hostName={node?.name ?? ""}
+                notReachable={notReachable}
+              />
+              <span className="font-mono text-xs">{plain.identifier}</span>
+            </span>
+          }
         />
-      </ServerMoveProvider>
-    </div>
+
+        <ServerMoveProvider serverId={plain._id}>
+          <ServerDetailTabs
+            server={plain}
+            projectKey={key}
+            isOwner={isOwner}
+            userPermissions={userPermissions}
+            canMove={canMove}
+            inProject={role !== null}
+          />
+        </ServerMoveProvider>
+      </div>
+    </ServerStatusProvider>
   );
 }

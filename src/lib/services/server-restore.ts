@@ -97,7 +97,7 @@ export async function claimRestore(serverId: string): Promise<IServer> {
     const current = await ServerModel.findById(serverId).select("status restoringSince move").lean();
     if (!current) throw new Error("Server not found");
     assertNotMoving(current);
-    if (current.restoringSince) throw new HttpError(409, `${RESTORE_IN_PROGRESS} already`);
+    if (current.restoringSince) throw new HttpError(409, `${RESTORE_IN_PROGRESS} already`, "RESTORE_IN_PROGRESS");
     throw badRequest("Server must be stopped to restore a backup");
   }
   driven().add(serverId);
@@ -116,6 +116,57 @@ export async function releaseRestore(serverId: string): Promise<void> {
   driven().delete(serverId);
   await connectDB();
   await ServerModel.updateOne({ _id: serverId }, { $unset: { restoringSince: 1 } });
+}
+
+/** A restore into a server on a node that the panel does not follow now (restoreLeftToNode). */
+export interface RestoreLeftToNode {
+  /** When the restore took the server. */
+  since: string;
+  /** The last progress the panel saw of it, if its job said any (0 to 100). */
+  percent: number | null;
+  /** What its job said then, as the node said it. */
+  message: string | null;
+  /** When the panel saw that progress. */
+  at: string | null;
+  /** Whether the progress is said: only to who may see the server's backups. */
+  detailed: boolean;
+}
+
+/**
+ * A restore into a server on a node that the panel stopped following (the
+ * node was away, or the panel restarted during it; #69): it may go on there,
+ * and the server stays held back until the node says it has ended. The panel
+ * cannot follow its progress again until the runner can send it again (a
+ * protocol change): what it says is the last it saw. Null for any other server.
+ * `detailed`: the user may see the server's backups; others hear only that it runs.
+ */
+export async function restoreLeftToNode(
+  server: Pick<IServer, "_id" | "host" | "restoringSince">,
+  detailed = true,
+): Promise<RestoreLeftToNode | null> {
+  if (!server.restoringSince || !server.host || server.host === LOCAL_HOST_ID) return null;
+  const id = String(server._id);
+  if (drivenHere(id)) return null;
+  if (!detailed) return { since: server.restoringSince.toISOString(), percent: null, message: null, at: null, detailed };
+  await connectDB();
+  const { AsyncJobModel } = await import("@/lib/db/models/async-job");
+  // The restore's own job: the latest into this server since it took it.
+  const job = await AsyncJobModel.findOne({
+    type: "backup:restore",
+    "payload.server.id": id,
+    createdAt: { $gte: new Date(server.restoringSince.getTime() - 60_000) },
+  })
+    .sort({ createdAt: -1, _id: -1 })
+    .select("progress message updatedAt")
+    .lean<{ progress?: number; message?: string; updatedAt?: Date }>();
+  const percent = typeof job?.progress === "number" && job.progress > 0 ? job.progress : null;
+  return {
+    since: server.restoringSince.toISOString(),
+    percent,
+    message: percent !== null && job?.message ? job.message : null,
+    at: percent !== null && job?.updatedAt ? job.updatedAt.toISOString() : null,
+    detailed,
+  };
 }
 
 /**

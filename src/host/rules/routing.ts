@@ -7,6 +7,8 @@
 
 /** A route name is one DNS label. */
 export const ROUTE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** The longest ROUTE_NAME: a DNS label's 63 characters. */
+export const ROUTE_NAME_MAX = 63;
 /** Routes one host takes at most. */
 export const ROUTES_MAX = 1000;
 /** A 63-character name, a dot and the domain fit the 253 characters of a hostname. */
@@ -16,6 +18,10 @@ export const DOMAIN_MAX = 189;
 export const ROUTER_PORT = 25565;
 export const ROUTER_NAME = "aethera-router";
 export const ROUTER_NET = "aethera-router-net";
+/** The panel refuses a start whose software it cannot tell while several PROXY kinds may still be on (#93). */
+export const PROXY_KIND_UNKNOWN = "PROXY_KIND_UNKNOWN";
+export const PROXY_KIND_UNKNOWN_TEXT =
+  "The panel cannot tell which PROXY switch this server's software reads, and several may still be on in its folder";
 /** On a server's container: the proxy kind the host reads for the proxy-protocol flag. */
 export const ROUTE_PROXY_LABEL = "aethera.route.proxy";
 export const ROUTING_SUBNET_DEFAULT = "10.213.0.0/16";
@@ -24,9 +30,11 @@ export const ROUTING_SUBNET_DEFAULT = "10.213.0.0/16";
  * A project key or identifier of a server a route may lead to: what the panel
  * makes (lower case letters, digits, dashes). So its container's name, the
  * route's backend, is only ever `aethera-mc-…` of this host, never a name
- * with a dot that Docker's DNS could hand on to the outside.
+ * with a dot that Docker's DNS could hand on to the outside. At most
+ * ROUTABLE_PART_MAX characters, as the guard takes a server's parts.
  */
-const ROUTABLE_PART = /^[a-z0-9-]{1,64}$/;
+export const ROUTABLE_PART_MAX = 64;
+const ROUTABLE_PART = new RegExp(`^[a-z0-9-]{1,${ROUTABLE_PART_MAX}}$`);
 
 export function isRoutableServer(server: { projectKey: string; identifier: string }): boolean {
   return ROUTABLE_PART.test(server.projectKey) && ROUTABLE_PART.test(server.identifier);

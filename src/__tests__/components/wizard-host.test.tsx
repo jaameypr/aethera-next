@@ -69,7 +69,7 @@ beforeEach(() => {
     { id: "local", name: null, online: true, address: null, capacity: CAP, capacityAt: null },
     { id: NODE, name: "berlin", online: true, address: "mc.example.com", capacity: CAP, capacityAt: null },
   ]);
-  actions.checkPortAction.mockResolvedValue(true);
+  actions.checkPortAction.mockResolvedValue({ free: true });
   actions.checkRouteNameAction.mockResolvedValue(true);
   actions.createServerAction.mockResolvedValue({ serverId: "s1" });
   actions.initializeBlueprintAction.mockResolvedValue({ serverId: "s1" });
@@ -687,5 +687,90 @@ describe("how players connect", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
     await waitFor(() => expect(actions.initializeBlueprintAction).toHaveBeenCalledTimes(1));
     expect(actions.initializeBlueprintAction.mock.calls[0][0].input).not.toHaveProperty("route");
+  });
+});
+
+describe("the wizard's check of the ports", () => {
+  const wizards = [
+    ["the page's wizard", () => <CreateServerWizard projectKey="proj" />],
+    ["the dialog's wizard", () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} />],
+  ] as const;
+
+  async function toResources(wizard: () => ReactNode) {
+    render(wizard());
+    next();
+    fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+    next();
+    next();
+    await screen.findAllByTestId("host-choice");
+  }
+
+  it.each(wizards)("in %s names the port in use, whichever port of the server it is", async (_where, wizard) => {
+    // The panel checks every port the server would publish and names the first in use.
+    actions.checkPortAction.mockResolvedValue({ free: false, port: 25575, protocol: "tcp" });
+    await toResources(wizard);
+
+    expect(await screen.findByText("Port 25575 is already in use on this host")).toBeTruthy();
+  });
+
+  it.each(wizards)("in %s says when the port in use is one over UDP", async (_where, wizard) => {
+    actions.checkPortAction.mockResolvedValue({ free: false, port: 19132, protocol: "udp" });
+    await toResources(wizard);
+
+    expect(await screen.findByText("Port 19132/UDP is already in use on this host")).toBeTruthy();
+  });
+
+  it.each(wizards)("in %s shows no conflict when every port is free", async (_where, wizard) => {
+    await toResources(wizard);
+
+    await waitFor(() => expect(actions.checkPortAction).toHaveBeenCalled());
+    expect(screen.queryByText(/is already in use/)).toBeNull();
+    expect(screen.queryByText(/already in use/i)).toBeNull();
+  });
+});
+
+describe("a folder a deleted server left under the new server's name", () => {
+  // The host moved it aside and the new server starts empty: the one who
+  // creates it is told where the files went, in both wizards and on a claim.
+  const ASIDE = ".orphaned-proj-survival-2026-12-15T10-00-00-000Z";
+  const wizards = [
+    ["the page's wizard", () => <CreateServerWizard projectKey="proj" />, "createServerAction"],
+    ["the dialog's wizard", () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} />, "createServerAction"],
+    [
+      "a claimed blueprint",
+      () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} blueprintId="65f000000000000000000b01" />,
+      "initializeBlueprintAction",
+    ],
+  ] as const;
+
+  it.each(wizards)("is named in %s once the server is made", async (_name, wizard, action) => {
+    actions[action].mockResolvedValue({ serverId: "s1", folderMovedAside: ASIDE });
+    render(wizard());
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) {
+        fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+      }
+      next();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Server created!"));
+    expect(toast.message).toHaveBeenCalledWith(
+      `A folder of a deleted server had this server's name on its host. It was moved aside to "${ASIDE}" and nothing was removed; the new server starts with an empty folder.`,
+      expect.objectContaining({ duration: expect.any(Number) }),
+    );
+  });
+
+  it("is not mentioned when there was none", async () => {
+    render(<CreateServerWizard projectKey="proj" />);
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) {
+        fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+      }
+      next();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Server created!"));
+    expect(toast.message).not.toHaveBeenCalled();
   });
 });

@@ -82,6 +82,36 @@ describe("the Dockerfiles", () => {
   });
 });
 
+describe("the nodes test harness", () => {
+  // Only local opt-in tests run it, but they run it with root in Docker
+  // (privileged Docker in Docker, and the machines that boot systemd with the
+  // host's cgroups): what they pull is pinned as an image is.
+  const HARNESS = [
+    "src/__tests__/nodes/harness/harness.ts",
+    "src/__tests__/nodes/harness/vm.ts",
+    "src/__tests__/nodes/firewall.docker.test.ts",
+    "src/__tests__/nodes/install-distros.docker.test.ts",
+  ];
+  /** Every Docker in Docker, registry, Debian or Ubuntu image a file names in a string. */
+  const harnessImages = (text: string) =>
+    [...text.matchAll(/["'`]((?:docker|registry|debian|ubuntu):[\w.-]+(?:@sha256:[0-9a-f]*)?)["'`]/g)].map((m) => m[1]);
+
+  it("names its images", () => {
+    expect(HARNESS.flatMap((file) => harnessImages(read(file)))).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^docker:/),
+        expect.stringMatching(/^registry:/),
+        expect.stringMatching(/^debian:/),
+        expect.stringMatching(/^ubuntu:/),
+      ]),
+    );
+  });
+
+  it.each(HARNESS)("%s names each image it runs by digest, beside its tag", (file) => {
+    expect(harnessImages(read(file)).filter((ref) => !PINNED_IMAGE.test(ref))).toEqual([]);
+  });
+});
+
 describe("the Node version", () => {
   // One Node release line for all: the images, the jobs that test and build
   // them, the bundles built for the images, and the types the code is checked

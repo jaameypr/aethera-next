@@ -764,6 +764,12 @@ describe("a server created on a node from an uploaded modpack file", () => {
     await expect(stat(path.join(r.data, "servers", `proj-${identifier}`))).rejects.toThrow();
     expect(sha(await readFile(file))).toBe(sha(pack));
     expect(bulk.transferCount(r.nodeId)).toBe(0);
+    // The pack is given back: no server is being made with it, and the user may discard it.
+    const packs = await import("@/lib/services/pack-uploads.service");
+    expect(packs.takenPacks()).toBe(0);
+    await packs.discardKeptPack(OWNER, UPLOAD_ID);
+    expect(await gone(file)).toBe(true);
+    await waiting(pack);
 
     // Tried again, with the same file.
     cuts = [];

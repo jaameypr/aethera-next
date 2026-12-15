@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
-import { uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
+import { uploadPercent, uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 interface AddonEntry {
@@ -163,8 +163,8 @@ function AddonSection({
                 )}
                 {isUploading
                   ? finishing
-                    ? t("servers.addons.uploadFinishing", { percent: uploadProgress })
-                    : `${uploadProgress}%`
+                    ? t("servers.addons.uploadFinishing", { percent: uploadPercent(uploadProgress ?? 0, true) })
+                    : `${uploadPercent(uploadProgress ?? 0, false)}%`
                   : t("servers.addons.uploading")}
               </span>
             </Button>
@@ -184,9 +184,13 @@ function AddonSection({
       </CardHeader>
       {isUploading && (
         <div className="mx-6 mb-3 h-1.5 overflow-hidden rounded-full bg-muted">
+          {/* The whole way: the pieces fill its first half, putting the add-on
+              in place (on a node, the hand-over to it) the second. Full only
+              once the add-on is there. */}
           <div
+            data-testid="upload-bar"
             className="h-full rounded-full bg-brand transition-all duration-200 ease-out"
-            style={{ width: `${uploadProgress}%` }}
+            style={{ width: `${uploadPercent(uploadProgress ?? 0, finishing)}%` }}
           />
         </div>
       )}
@@ -248,6 +252,9 @@ function AddonSection({
                         disabled={isPending}
                         onClick={() => handleToggle(item.filename, !item.enabled)}
                         title={item.enabled ? t("servers.addons.disableTitle") : t("servers.addons.enableTitle")}
+                        aria-label={t(item.enabled ? "servers.addons.disableLabel" : "servers.addons.enableLabel", {
+                          name: item.filename,
+                        })}
                       >
                         {item.enabled ? (
                           <ToggleRight className="h-4 w-4 text-brand transition-transform active:scale-90" />
@@ -261,6 +268,8 @@ function AddonSection({
                       size="icon"
                       disabled={isPending}
                       onClick={() => handleDelete(item.filename)}
+                      title={t("servers.addons.removeTitle")}
+                      aria-label={t("servers.addons.removeLabel", { name: item.filename })}
                     >
                       <Trash2 className="h-4 w-4 text-muted-foreground transition-colors hover:text-destructive" />
                     </Button>

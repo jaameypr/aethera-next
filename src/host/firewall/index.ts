@@ -4,28 +4,35 @@ import path from "node:path";
 import { HostError } from "../errors";
 import type { LocalHostDeps } from "../local/deps";
 import { writeWhole } from "../local/write-whole";
-import { FIREWALL_DIR, FIREWALL_FILE_MAX_BYTES, FIREWALL_PORTS_MAX, PORTS_FILE, STATUS_FILE } from "../rules/firewall";
+import { FIREWALL_DIR, FIREWALL_FILE_MAX_BYTES, PORTS_FILE, STATUS_FILE } from "../rules/firewall";
 import type { FirewallState, HostFirewall } from "../types";
 import { createFirewallDocker, type FirewallDocker } from "./docker";
-import { firewallPorts, portsFileText } from "./ports";
+import { firewallList, portsFileText } from "./ports";
 import { checkFirewallState, FIREWALL_OFF } from "./status";
 
 /**
  * The runner's side of the node's firewall: it keeps
  * `<data>/.aethera-firewall/ports.json` in step with the ports Aethera's
- * containers publish. The firewall's sync on the node (put there by the
- * installer's --firewall) reads it and lets those ports in. The runner runs
- * no ufw or iptables itself.
+ * containers publish, and which of them run now. The firewall's sync on the
+ * node (put there by the installer's --firewall) reads it and lets those
+ * ports in. The runner runs no ufw or iptables itself.
  */
 export interface LocalFirewall extends HostFirewall {
-  /** Follows Docker's events, then writes the list. The panel never calls it. */
+  /** Follows Docker's events, then writes the list, and again every 5 minutes. The panel never calls it. */
   start(): Promise<void>;
   stop(): void;
   /** Writes the list of the containers there now, when it changed. */
   refresh(): Promise<void>;
 }
 
+/** The least time between two refreshes an event starts: a crash loop's starts and stops make one a second at most. */
 const REFRESH_GAP_MS = 1000;
+/**
+ * A refresh this often whatever the events say: a container created or
+ * removed while Docker's event stream was down (Docker restarted), or a
+ * refresh that failed, is caught up with. An unchanged list writes nothing.
+ */
+export const FIREWALL_RESYNC_MS = 5 * 60_000;
 const STATUS_UNREADABLE = "The firewall's status file cannot be read";
 
 function message(err: unknown): string {
@@ -124,15 +131,10 @@ export function createLocalFirewall(deps: LocalHostDeps, options: { docker?: Fir
 
   function refresh(): Promise<void> {
     const result = queue.then(async () => {
-      const ports = firewallPorts(await (await firewallDocker()).listAethera());
-      // The sync would refuse the whole list: the one there stays, as it would.
-      if (ports.length > FIREWALL_PORTS_MAX) {
-        throw new HostError(
-          "REFUSED",
-          `The containers publish ${ports.length} ports, more than the ${FIREWALL_PORTS_MAX} the firewall's list takes: the list stays as it was`,
-        );
-      }
-      await writePortsFile(deps.storage.getDataDir(), portsFileText(ports));
+      // Written whole, even past the sync's limits: the sync then refuses it,
+      // keeps its last rules and says why in status.json, which the node page shows.
+      const list = firewallList(await (await firewallDocker()).listAethera());
+      await writePortsFile(deps.storage.getDataDir(), portsFileText(list));
     });
     queue = result.catch(() => undefined);
     return result;
@@ -141,28 +143,50 @@ export function createLocalFirewall(deps: LocalHostDeps, options: { docker?: Fir
   let unsubscribe: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastRefresh = 0;
+  let resync: ReturnType<typeof setInterval> | null = null;
 
-  /** A server's container or the router came or went: one refresh, at most once a second. */
+  /** A server's container or the router came or went, started or stopped: one refresh, at most once a second. */
   function onEvent(e: { labels: Record<string, string> }): void {
     const type = e.labels["aethera.type"];
-    if ((type !== "minecraft" && type !== "router") || timer) return;
+    if (type === "minecraft" || type === "router") soon();
+  }
+
+  /** One refresh, at most once a second: for an event, or for the events missed while the stream was away. */
+  function soon(): void {
+    if (timer) return;
     timer = setTimeout(
       () => {
         timer = null;
         lastRefresh = Date.now();
         refresh().catch((err) =>
-          console.error(`[firewall] The list of ports could not be written after a container event: ${message(err)}`),
+          console.error(`[firewall] The list of ports could not be written after Docker's events: ${message(err)}`),
         );
       },
       Math.max(0, lastRefresh + REFRESH_GAP_MS - Date.now()),
     );
   }
 
+  /** Follows Docker's events, unless it does already or was stopped meanwhile; then writes the list. */
+  async function follow(): Promise<void> {
+    const docker = await firewallDocker();
+    if (!resync) return;
+    // A die missed while the stream was away would keep that port open over
+    // IPv6 until the next 5-minute refresh: one refresh once it is open again.
+    unsubscribe ??= docker.events(onEvent, soon);
+    await refresh();
+  }
+
   return {
     async start() {
-      const docker = await firewallDocker();
-      unsubscribe ??= docker.events(onEvent);
-      await refresh();
+      // Before the first try: a start without Docker, or whose refresh
+      // failed, is caught up with too.
+      resync ??= setInterval(() => {
+        follow().catch((err) =>
+          console.error(`[firewall] The list of ports could not be written (every 5 minutes): ${message(err)}`),
+        );
+      }, FIREWALL_RESYNC_MS);
+      resync.unref?.();
+      await follow();
     },
 
     stop() {
@@ -170,6 +194,8 @@ export function createLocalFirewall(deps: LocalHostDeps, options: { docker?: Fir
       unsubscribe = null;
       if (timer) clearTimeout(timer);
       timer = null;
+      if (resync) clearInterval(resync);
+      resync = null;
     },
 
     refresh,

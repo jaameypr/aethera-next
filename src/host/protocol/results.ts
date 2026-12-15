@@ -95,6 +95,16 @@ export function parseInspection(value: unknown): ContainerInspection | null {
   return { state, labels: labels(o.labels) };
 }
 
+/** The most variables, and the longest one, in what `containers.givenEnv` answers: what a spec may carry, and the image's own. */
+export const GIVEN_ENV_MAX = 1024;
+const GIVEN_ENV_ENTRY_MAX = 33 * 1024;
+
+/** A container's env beyond its image's own ("NAME=value" each), or null for a container that is not there. */
+export function parseGivenEnv(value: unknown): string[] | null {
+  if (value === null) return null;
+  return list(value, GIVEN_ENV_MAX, "variables").map((entry) => text(entry, GIVEN_ENV_ENTRY_MAX, "a variable"));
+}
+
 function summary(value: unknown): ContainerSummary {
   const o = object(value, ["id", "name", "image", "state", "status", "ports", "created"]);
   return {
@@ -232,6 +242,12 @@ export function parseFoundTextFiles(value: unknown): { files: FoundTextFile[]; c
 export function parseUptime(value: unknown): { uptimeSeconds: number } {
   const o = object(value, ["uptimeSeconds"]);
   return { uptimeSeconds: amount(o.uptimeSeconds, "an uptime") };
+}
+
+/** Whether the runner makes its servers' containers hardened (AETHERA_SERVER_HARDENING). */
+export function parseHardening(value: unknown): { on: boolean } {
+  const o = object(value, ["on"]);
+  return { on: bool(o.on, "whether it hardens") };
 }
 
 // ---------------------------------------------------------------------------
@@ -493,7 +509,14 @@ const ROUTER_WORDS: readonly RoutingState["router"][] = [
   "waiting-port",
   "name-taken",
 ];
-const ROUTE_REASONS: readonly RouteReason[] = ["no-container", "not-a-server", "other-server", "not-on-network", "no-port"];
+const ROUTE_REASONS: readonly RouteReason[] = [
+  "no-container",
+  "not-a-server",
+  "other-server",
+  "not-on-network",
+  "no-port",
+  "name-twice",
+];
 const ROUTING_DETAIL_MAX = 4096;
 
 /** What a runner answers to the routing orders: the state of its host's router and routes. */

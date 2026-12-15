@@ -32,6 +32,8 @@ let requests: { method: string; url: string; headers: Record<string, string>; bo
 const names = new Map<string, string>();
 const everyMs = jobPolling.everyMs;
 let jobGate: Promise<void> | null = null;
+/** While set, the finish is answered only once it resolves. */
+let finishGate: Promise<void> | null = null;
 /** While set, the job that puts a file in place says it runs, this far. */
 let jobAt: number | null = null;
 
@@ -86,6 +88,7 @@ beforeEach(() => {
   most = 0;
   held = [];
   jobGate = null;
+  finishGate = null;
   jobAt = null;
   requests = [];
   names.clear();
@@ -112,6 +115,7 @@ beforeEach(() => {
       }
       if (u.endsWith("/finish")) {
         requests.push({ method: "POST", url: u, headers: {}, body: String(init?.body) });
+        await finishGate;
         return Response.json({ jobId: "j" }, { status: 202 });
       }
       if (init?.method === "DELETE") {
@@ -220,21 +224,34 @@ describe("files chosen to upload", () => {
     await waitFor(() => expect(held).toHaveLength(1));
     expect(queryByLabelText("Cancel upload: a.txt")).toBeTruthy();
     await letGo(held[0]);
-    await waitFor(() => expect(getByText("a.txt: finishing… 0%")).toBeTruthy());
+    await waitFor(() => expect(getByText("a.txt: finishing… 50%")).toBeTruthy());
     expect(queryByLabelText("Cancel upload: a.txt")).toBeNull();
     await act(async () => open());
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
   });
 
-  it("shows how far the panel is with putting the file in place", async () => {
+  it("fills its bar only once the file is in place: the pieces fill the first half, putting it in place the second", async () => {
+    // A bar full while the panel has yet to hand the file over (on a node,
+    // the longer part) would say it is there.
+    let answer!: () => void;
+    finishGate = new Promise<void>((resolve) => (answer = resolve));
     jobAt = 40;
     const { container, getByText } = render(<ServerFilesTab serverId="s1" />);
     await chooseFiles(container, [new File(["x"], "a.txt")]);
     await waitFor(() => expect(held).toHaveLength(1));
+    const bar = () => (getByText(/^a\.txt: /).closest("li")!.querySelector(".bg-primary") as HTMLElement).style.width;
+    expect(getByText("a.txt: 0%")).toBeTruthy();
+    expect(bar()).toBe("0%");
+
+    // Every piece is there, and the hand-over has not started: the text says what the bar shows.
     await letGo(held[0]);
-    await waitFor(() => expect(getByText("a.txt: finishing… 40%")).toBeTruthy());
-    const bar = getByText("a.txt: finishing… 40%").closest("li")!.querySelector(".bg-primary") as HTMLElement;
-    expect(bar.style.width).toBe("40%");
+    await waitFor(() => expect(requests.some((r) => r.url.endsWith("/finish"))).toBe(true));
+    await waitFor(() => expect(getByText("a.txt: 50%")).toBeTruthy());
+    expect(bar()).toBe("50%");
+
+    await act(async () => answer());
+    await waitFor(() => expect(getByText("a.txt: finishing… 70%")).toBeTruthy());
+    expect(bar()).toBe("70%");
     jobAt = null;
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Uploaded"));
   });

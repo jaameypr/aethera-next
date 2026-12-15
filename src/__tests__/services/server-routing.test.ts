@@ -130,6 +130,8 @@ beforeEach(async () => {
   await ServerModel.deleteMany({});
   await NodeModel.deleteMany({});
   await SystemSettingsModel.deleteMany({});
+  // A name a test gave up stays held for its project (#94): each test starts with none.
+  await (await import("@/lib/db/models/route-hold")).RouteHoldModel.deleteMany({});
   hosts.byId.clear();
   remote.clear();
   online.ids.clear();
@@ -167,6 +169,29 @@ describe("a server reached by name", () => {
 
     await serverService.deleteServer(id, actor);
     expect(lastWish().routes).toEqual([]);
+  });
+
+  it("reserves no game port while reached by name, never the router's, and reserves the port it switches back to", async () => {
+    const created = await serverService.createServer(
+      "proj",
+      input("alpha", { route: { name: "alpha" }, rconPort: 25610 }),
+      actor,
+    );
+    const id = String(created._id);
+    const keys = async () => [...((await ServerModel.findById(id).lean())?.portKeys ?? [])].sort();
+    expect(await keys()).toEqual(["local:25610/tcp"]);
+
+    await routing.setServerRouting(id, { mode: "port", port: 25580 }, actor);
+    expect(await keys()).toEqual(["local:25580/tcp", "local:25610/tcp"]);
+    // Another server cannot have it now, nor the RCON port.
+    expect(
+      (await refusal(serverService.createServer("proj", input("beta", { port: 25580 }), actor))).code,
+    ).toBe("PORT_IN_USE");
+
+    await routing.setServerRouting(id, { mode: "routed", name: "alpha" }, actor);
+    expect(await keys()).toEqual(["local:25610/tcp"]);
+    // Its old game port is free again.
+    await serverService.createServer("proj", input("beta", { port: 25580 }), actor);
   });
 
   it("stores 'Survival' as survival, and refuses survival again on the host for another project (409)", async () => {
@@ -254,6 +279,8 @@ describe("a server reached by name", () => {
   });
 
   it("refuses the 1001st routed server of a host and keeps applying the 1000 (Review Focus 1)", async () => {
+    // One project may have them all here (the most the quota per project takes), and a rename keeps no hold.
+    await SystemSettingsModel.updateOne({ key: "system" }, { $set: { routeQuota: 1000, routeHoldHours: 0 } });
     await ServerModel.insertMany(
       Array.from({ length: 1000 }, (_, i) => ({
         name: `s${i}`,

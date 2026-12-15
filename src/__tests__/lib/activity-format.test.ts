@@ -181,6 +181,40 @@ describe("formatActivityLabel for hostname routing", () => {
   });
 });
 
+describe("formatActivityLabel for the follow-ups of a move (#69)", () => {
+  const tde = buildT(de);
+
+  it("says one backup, not one backups, in both languages (beh 8)", () => {
+    const back = { name: "mc-1", from: "berlin", to: "local", count: 1 };
+    expect(formatActivityLabel(t, "SERVER_MOVE_BACKUPS_BACK", "alice", back)).toBe(
+      "alice moved 1 backup of server mc-1 made on berlin back to This machine",
+    );
+    expect(formatActivityLabel(tde, "SERVER_MOVE_BACKUPS_BACK", "alice", back)).toBe(
+      "alice hat 1 Backup des Servers mc-1 von berlin zurück nach Diese Maschine verschoben",
+    );
+    expect(formatActivityLabel(t, "SERVER_MOVE_BACKUPS_BACK", "alice", { ...back, count: 2 })).toBe(
+      "alice moved 2 backups of server mc-1 made on berlin back to This machine",
+    );
+    const kept = { name: "mc-1", host: "berlin", count: 1 };
+    expect(formatActivityLabel(t, "SERVER_MOVE_BACKUPS_KEPT", "alice", kept)).toBe(
+      "alice kept 1 backup of server mc-1 made on berlin there",
+    );
+    expect(formatActivityLabel(tde, "SERVER_MOVE_BACKUPS_KEPT", "alice", kept)).toBe(
+      "alice hat 1 Backup des Servers mc-1 auf berlin gelassen",
+    );
+  });
+
+  it("says what stayed on a host when a confirmation left it (sec 4)", () => {
+    const details = { name: "mc-1", host: "berlin", bytes: null, stayed: ["proj-mc-1"] };
+    expect(formatActivityLabel(t, "SERVER_MOVE_SOURCE_DELETED", "alice", details)).toBe(
+      "alice deleted what a move left on berlin; what an admin stopped waiting for stayed there: proj-mc-1",
+    );
+    expect(formatActivityLabel(tde, "SERVER_MOVE_SOURCE_DELETED", "alice", details)).toBe(
+      "alice hat gelöscht, was ein Umzug auf berlin gelassen hat; was ein Admin nicht mehr abgewartet hat, blieb dort: proj-mc-1",
+    );
+  });
+});
+
 describe("formatActivityLabel for CloudNet", () => {
   const tde = buildT(de);
   const port = { nodeId: "n1", nodeName: "lobby", port: 25570, proto: "tcp" };
@@ -246,6 +280,41 @@ describe("formatActivityLabel for a CloudNet change whose outcome is not known",
     );
     expect(formatActivityLabel(tde, "CLOUDNET_RESTARTED", "alice", { nodeName: "lobby", result: "refused" })).toBe(
       "alice konnte CloudNet auf dem Node lobby nicht neu starten: abgelehnt, nichts wurde geändert",
+    );
+  });
+});
+
+describe("formatActivityLabel for a planned restart that was dropped", () => {
+  const tde = buildT(de);
+  const at = "2026-12-15T10:00:00.000Z";
+
+  it("says why: its time passed during maintenance, or while the panel was not running", () => {
+    const details = { serverId: "s1", serverName: "mc-1", at };
+    expect(formatActivityLabel(t, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "maintenance" })).toBe(
+      "The restart of server mc-1 that alice planned was dropped: its time passed while the panel was in maintenance",
+    );
+    expect(formatActivityLabel(t, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "panelStopped" })).toBe(
+      "The restart of server mc-1 that alice planned was dropped: its time passed while the panel was not running",
+    );
+    expect(formatActivityLabel(tde, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "maintenance" })).toBe(
+      "Der von alice geplante Neustart von Server mc-1 wurde verworfen: Seine Zeit ist verstrichen, während das Panel in Wartung war",
+    );
+    expect(formatActivityLabel(tde, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "panelStopped" })).toBe(
+      "Der von alice geplante Neustart von Server mc-1 wurde verworfen: Seine Zeit ist verstrichen, während das Panel nicht lief",
+    );
+  });
+});
+
+describe("formatActivityLabel for a server its node kept stopped", () => {
+  const tde = buildT(de);
+
+  it("says that it was stopped from inside it while the panel could not reach the node", () => {
+    const details = { serverId: "s1", serverName: "mc-1", nodeName: "berlin" };
+    expect(formatActivityLabel(t, "SERVER_STOPPED_BY_NODE", "alice", details)).toBe(
+      "Node berlin kept server mc-1 stopped: it was stopped from inside the server while the panel could not reach the node",
+    );
+    expect(formatActivityLabel(tde, "SERVER_STOPPED_BY_NODE", "alice", details)).toBe(
+      "Node berlin hat Server mc-1 gestoppt gelassen: Er wurde im Server selbst gestoppt, während das Panel den Node nicht erreichen konnte",
     );
   });
 });

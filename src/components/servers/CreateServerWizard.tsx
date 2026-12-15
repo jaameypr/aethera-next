@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { z } from "zod";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
-import { restoreInToast } from "@/components/backups/follow-job";
+import { followEndTexts, restoreInToast } from "@/components/backups/follow-job";
 import { uploadWorldInToast, worldUploadText } from "@/components/servers/world-upload";
 import {
   Check,
@@ -49,7 +49,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { finishRefusal, uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { useKeptPack } from "@/lib/utils/kept-pack";
 import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
 import {
   resolvePackAction,
@@ -76,6 +77,7 @@ import {
   connectionMode,
   routedAddress,
   nameRefused,
+  portLabel,
   type ConnectionChoiceState,
   type NameStatus,
 } from "@/components/servers/connection-choice";
@@ -180,6 +182,8 @@ interface WizardState {
   /** The name in the address; null until typed (the identifier, made a label). */
   routeName: string | null;
   portStatus: "idle" | "checking" | "available" | "taken";
+  /** The port the check found in use, as the page names it (any port the server would publish). */
+  takenPort: string | null;
   // JVM
   jvmPresetId: string;
   javaArgs: string;
@@ -211,7 +215,7 @@ type WizardAction =
   | { type: "NEXT" }
   | { type: "PREV" }
   | { type: "SET_ERRORS"; errors: Record<string, string> }
-  | { type: "SET_PORT_STATUS"; status: WizardState["portStatus"] }
+  | { type: "SET_PORT_STATUS"; status: WizardState["portStatus"]; taken?: string | null }
   | { type: "SET_JVM_PRESET"; preset: JvmPreset }
   | { type: "SET_JAVA_ARGS"; value: string }
   | { type: "SET_BACKUP"; selection: BackupSelection | null }
@@ -238,6 +242,7 @@ const initialState: WizardState = {
   routeMode: null,
   routeName: null,
   portStatus: "idle",
+  takenPort: null,
   jvmPresetId: DEFAULT_JVM_PRESET?.id ?? "minimal",
   javaArgs: DEFAULT_JVM_PRESET?.flags ?? "",
   javaVersion: HIGHEST_JAVA_VERSION,
@@ -292,7 +297,7 @@ function reducer(state: WizardState, action: WizardAction): WizardState {
     case "SET_ERRORS":
       return { ...state, errors: action.errors };
     case "SET_PORT_STATUS":
-      return { ...state, portStatus: action.status };
+      return { ...state, portStatus: action.status, takenPort: action.taken ?? null };
     case "SET_JVM_PRESET": {
       const { preset } = action;
       return {
@@ -586,12 +591,8 @@ function Step0({
                         {},
                         (p) => dispatch({ type: "SET_UPLOAD_PROGRESS", progress: p }),
                       );
-                      if (status < 200 || status >= 300) {
-                        let msg = t("servers.create.uploadFailed");
-                        try { msg = (JSON.parse(body) as { error?: string }).error ?? msg; } catch { /* noop */ }
-                        dispatch({ type: "SET_ERRORS", errors: { pack: msg } });
-                        return;
-                      }
+                      // Said as a refusal of a piece is: UPLOADS_OPEN in the user's words.
+                      if (status < 200 || status >= 300) throw finishRefusal(status, body);
                       const result = JSON.parse(body) as { ok: boolean; uploadId?: string; data?: ResolvedPackInfo; error?: string };
                       if (!result.ok || !result.data) {
                         dispatch({ type: "SET_ERRORS", errors: { pack: result.error ?? t("servers.create.unknownError") } });
@@ -1019,7 +1020,9 @@ function Step3Resources({
             )}
           </div>
           {state.portStatus === "taken" && (
-            <p className="text-xs text-destructive animate-shake">{t("servers.create.portTakenShort")}</p>
+            <p className="text-xs text-destructive animate-shake">
+              {state.takenPort ? t("servers.create.portTakenWhich", { port: state.takenPort }) : t("servers.create.portTakenShort")}
+            </p>
           )}
           {state.errors.port && (
             <p className="text-xs text-destructive">{state.errors.port}</p>
@@ -1350,6 +1353,8 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
     memory: Math.min(initialState.memory, maxRam ?? 32768),
   });
   const [isPending, startTransition] = useTransition();
+  // A pack this wizard uploaded and replaced, cleared or left is let go of.
+  const packTaken = useKeptPack(state.packReference.mrpackUploadId);
 
   // Where the server may run: only who creates servers chooses (a blueprint names its host).
   const hosts = useProjectHosts(projectKey, !blueprintId);
@@ -1368,8 +1373,13 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
     if (port < 1024 || port > 65535) return;
     dispatch({ type: "SET_PORT_STATUS", status: "checking" });
     try {
-      const available = await checkPortAction({ projectKey, port, blueprintId, host: blueprintId ? undefined : host });
-      dispatch({ type: "SET_PORT_STATUS", status: available ? "available" : "taken" });
+      // Every port the server would publish is checked; the answer names the first in use.
+      const answer = await checkPortAction({ projectKey, port, blueprintId, host: blueprintId ? undefined : host });
+      dispatch(
+        answer.free
+          ? { type: "SET_PORT_STATUS", status: "available" }
+          : { type: "SET_PORT_STATUS", status: "taken", taken: portLabel(answer.port, answer.protocol) },
+      );
     } catch {
       dispatch({ type: "SET_PORT_STATUS", status: "idle" });
     }
@@ -1486,9 +1496,11 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             });
         if ("refusal" in result) {
           // How players connect was refused: said in the user's words.
-          toast.error(routingCodeText(t, result.refusal) ?? t("servers.create.createFailed"));
+          toast.error(routingCodeText(t, result.refusal, result) ?? t("servers.create.createFailed"));
           return;
         }
+        // The server took the pack.
+        packTaken();
 
         // Restore main backup
         // A restore is a job: followed until it has ended.
@@ -1500,6 +1512,9 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             unknown: t("servers.create.unknownError"),
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
+            noRoom: t("servers.backups.restoreNoRoom"),
+            noRoomCow: t("servers.backups.restoreNoRoomCow"),
+            followEnded: followEndTexts(t),
           });
         }
 
@@ -1517,10 +1532,20 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             unknown: t("servers.create.unknownError"),
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
+            noRoom: t("servers.backups.restoreNoRoom"),
+            noRoomCow: t("servers.backups.restoreNoRoomCow"),
+            followEnded: followEndTexts(t),
           });
         }
 
         toast.success(t("servers.create.serverCreated"));
+        // A folder a deleted server left under this name: its host moved it
+        // aside, and the one who made the server should know where it went.
+        if (result.folderMovedAside) {
+          toast.message(t("servers.create.folderMovedAside", { folder: result.folderMovedAside }), {
+            duration: 20_000,
+          });
+        }
         router.push(`/projects/${projectKey}/servers/${result.serverId}`);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : t("servers.create.createFailed"));

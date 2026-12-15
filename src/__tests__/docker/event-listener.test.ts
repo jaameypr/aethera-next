@@ -7,13 +7,26 @@ import { EventEmitter } from "node:events";
 // Stand-ins for Docker and the Discord module
 // ---------------------------------------------------------------------------
 
-const containers = new Map<string, { running: boolean; exitCode?: number }>();
+const containers = new Map<
+  string,
+  {
+    running: boolean;
+    exitCode?: number;
+    /** The settings stamp it was made with. */
+    config?: string;
+    /** The env it was given beyond its image's own ("NAME=value"). */
+    env?: string[];
+  }
+>();
+const removed: string[] = [];
+
+const noSuchContainer = () => Object.assign(new Error("no such container"), { statusCode: 404 });
 
 const fakeDocker = {
   getContainer: (id: string) => ({
     inspect: async () => {
       const c = containers.get(id);
-      if (!c) throw Object.assign(new Error("no such container"), { statusCode: 404 });
+      if (!c) throw noSuchContainer();
       return {
         State: {
           Running: c.running,
@@ -22,13 +35,33 @@ const fakeDocker = {
           Status: c.running ? "running" : "exited",
           StartedAt: new Date().toISOString(),
         },
+        Image: "sha256:image",
+        Config: { Labels: c.config ? { "aethera.config": c.config } : {}, Env: c.env ?? [] },
       };
     },
+    stop: async () => {
+      const c = containers.get(id);
+      if (!c) throw noSuchContainer();
+      c.running = false;
+    },
+    // The host's stop sends the container its stop signal: it ends on it.
+    kill: async () => {
+      const c = containers.get(id);
+      if (!c) throw noSuchContainer();
+      if (!c.running) throw Object.assign(new Error("container is not running"), { statusCode: 409 });
+      await mockStopSignal(fakeDocker, id);
+    },
+    remove: async () => {
+      if (!containers.delete(id)) throw noSuchContainer();
+      removed.push(id);
+    },
   }),
+  getImage: () => ({ inspect: async () => ({ Config: { Env: [] } }) }),
   listContainers: async () => [],
 };
 
-const mockStopContainer = vi.fn(async (_docker: unknown, id: string) => {
+/** The stop signal reaching a container (a kill with it, as the host's stop sends it). */
+const mockStopSignal = vi.fn(async (_docker: unknown, id: string) => {
   const c = containers.get(id);
   if (c) c.running = false;
 });
@@ -45,10 +78,15 @@ vi.mock("@/lib/docker/orchestrator", () => ({
   getDockerClient: vi.fn(async () => fakeDocker),
 }));
 
-vi.mock("@pruefertit/docker-orchestrator", () => ({
-  subscribeEvents: (...args: unknown[]) => mockSubscribeEvents(...(args as [])),
-  stopContainer: (docker: unknown, id: string) => mockStopContainer(docker, id),
-}));
+vi.mock("@pruefertit/docker-orchestrator", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@pruefertit/docker-orchestrator")>();
+  return {
+    subscribeEvents: (...args: unknown[]) => mockSubscribeEvents(...(args as [])),
+    // The library's errors are its own: a stop says them as Docker's stop did.
+    ContainerAlreadyStoppedError: real.ContainerAlreadyStoppedError,
+    ContainerNotFoundError: real.ContainerNotFoundError,
+  };
+});
 
 vi.mock("@/lib/services/discord-module.service", () => ({
   sendServerEventToDiscordModule: (...args: unknown[]) => mockDiscord(...args),
@@ -59,6 +97,7 @@ vi.mock("@/lib/services/discord-module.service", () => ({
 let events: typeof import("@/lib/docker/event-listener");
 let ops: typeof import("@/lib/docker/lifecycle-ops");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
+let stampOf: (server: import("@/lib/db/models/server").IServer) => string | undefined;
 let mongo: MongoMemoryServer;
 
 beforeAll(async () => {
@@ -71,6 +110,10 @@ beforeAll(async () => {
   events = await import("@/lib/docker/event-listener");
   ops = await import("@/lib/docker/lifecycle-ops");
   ServerModel = (await import("@/lib/db/models/server")).ServerModel;
+  const { deployConfigFromDoc } = await import("@/lib/docker/helpers");
+  const { fingerprintDataDir } = await import("@/lib/hosts");
+  // The stamp of what the panel would make now: a container made so is current.
+  stampOf = (server) => deployConfigFromDoc(server, fingerprintDataDir(server)).labels?.["aethera.config"];
   await (await import("@/lib/db/connection")).connectDB();
 });
 
@@ -82,7 +125,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await ServerModel.deleteMany({});
   containers.clear();
-  mockStopContainer.mockClear();
+  removed.length = 0;
+  mockStopSignal.mockClear();
   mockDiscord.mockClear();
 });
 
@@ -92,7 +136,6 @@ let clock = Date.now();
 async function makeServer(fields: Record<string, unknown> = {}) {
   counter += 1;
   const containerId = `container-${counter}`;
-  containers.set(containerId, { running: true });
   const doc = await ServerModel.create({
     name: `Server ${counter}`,
     projectKey: "proj",
@@ -106,6 +149,8 @@ async function makeServer(fields: Record<string, unknown> = {}) {
     containerId,
     ...fields,
   });
+  // Made from the server's settings as they are: what the panel would make now.
+  containers.set(containerId, { running: true, config: stampOf(doc) });
   return { id: doc._id.toString(), containerId, identifier: `srv-${counter}` };
 }
 
@@ -147,7 +192,7 @@ describe("a server that crashes", () => {
     expect(doc.crash).toMatchObject({ count: 1, lastExitCode: 1 });
     expect(mockDiscord).toHaveBeenCalledTimes(1);
     expect(mockDiscord.mock.calls[0][1]).toBe("SERVER_ERROR");
-    expect(mockStopContainer).not.toHaveBeenCalled();
+    expect(mockStopSignal).not.toHaveBeenCalled();
   });
 
   it("is stopped after crashing three times in a row", async () => {
@@ -159,7 +204,7 @@ describe("a server that crashes", () => {
 
     await events.handleContainerEvent(crash(containerId, 1));
 
-    expect(mockStopContainer).toHaveBeenCalledTimes(1);
+    expect(mockStopSignal).toHaveBeenCalledTimes(1);
     const doc = await stored(id);
     expect(doc.status).toBe("error");
     expect(doc.containerStatus).toBe("crashed (exit 1), 3 times in a row — stopped");
@@ -184,7 +229,7 @@ describe("a server that crashes", () => {
     const doc = await stored(id);
     expect(doc.status).toBe("running");
     expect(doc.crash.count).toBe(1);
-    expect(mockStopContainer).not.toHaveBeenCalled();
+    expect(mockStopSignal).not.toHaveBeenCalled();
   });
 
   it("names an out-of-memory kill", async () => {
@@ -225,6 +270,8 @@ describe("a server that crashes", () => {
 
 describe("a server stopped from inside (\"/stop\" in the game or console)", () => {
   const cleanExit = (containerId: string) => crash(containerId, 0);
+  /** A node's id: its servers are reached through its runner. */
+  const NODE = new mongoose.Types.ObjectId().toString();
 
   it("stays stopped instead of being restarted by Docker", async () => {
     const { id, containerId } = await makeServer();
@@ -233,7 +280,7 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
 
     // Docker's restart policy brings the container straight back up. Only a
     // stop through Docker makes it leave the container down.
-    expect(mockStopContainer).toHaveBeenCalledWith(expect.anything(), containerId);
+    expect(mockStopSignal).toHaveBeenCalledWith(expect.anything(), containerId);
     const doc = await stored(id);
     expect(doc.status).toBe("stopped");
     expect(doc.containerStatus).toBe("exited");
@@ -263,9 +310,90 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
     expect(mockDiscord).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["holds an env key the panel now drops", (c: { env?: string[] }) => {
+      c.env = ["LD_PRELOAD=/data/x.so"];
+    }],
+    ["was made from settings that changed since", (c: { config?: string }) => {
+      c.config = "settings-before";
+    }],
+  ])("does not keep a container that %s: a node's runner would start it as it is", async (_what, outdate) => {
+    const { id, containerId } = await makeServer();
+    outdate(containers.get(containerId)!);
+
+    await events.handleContainerEvent(cleanExit(containerId));
+
+    expect(removed).toEqual([containerId]);
+    const doc = await stored(id);
+    expect(doc.status).toBe("stopped");
+    expect(doc.containerId).toBeUndefined();
+    expect(ops.isLifecycleOpActive(id)).toBe(false);
+  });
+
+  it("is in error when its container cannot be checked, as after a soft stop: the node's boot must not start it", async () => {
+    const { id, containerId } = await makeServer();
+    containers.get(containerId)!.config = "settings-before";
+    const original = fakeDocker.getContainer;
+    const removal = vi.spyOn(fakeDocker, "getContainer").mockImplementation((cid: string) => ({
+      ...original(cid),
+      remove: async () => {
+        throw new Error("docker did not answer");
+      },
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await events.handleContainerEvent(cleanExit(containerId));
+    } finally {
+      removal.mockRestore();
+      warn.mockRestore();
+    }
+
+    // A server in error is not on its node's list of what to start at a boot.
+    const doc = await stored(id);
+    expect(doc.status).toBe("error");
+    expect(doc.containerStatus).toBe("docker did not answer");
+    expect(doc.containerId).toBe(containerId);
+    expect(containers.has(containerId)).toBe(true);
+    expect(ops.isLifecycleOpActive(id)).toBe(false);
+    const { autonomyList } = await import("@/lib/nodes/alone");
+    await ServerModel.updateOne({ _id: id }, { $set: { host: NODE, startOnBoot: true } });
+    expect((await autonomyList(NODE)).servers).toEqual([]);
+  });
+
+  it("stays stopping when its node went away during the check, as after a soft stop: the compare settles it", async () => {
+    const { id, containerId } = await makeServer({ host: NODE });
+    const { hostFor } = await import("@/lib/hosts");
+    const { HostError } = await import("@/host/errors");
+    const node = hostFor({ host: NODE }).containers;
+    const spies = [
+      vi.spyOn(node, "stop").mockResolvedValue(undefined),
+      vi.spyOn(node, "inspect").mockResolvedValue({
+        state: { running: false, exitCode: 0, oomKilled: false, status: "exited" },
+        labels: { "aethera.config": "settings-before" },
+      }),
+      vi.spyOn(node, "remove").mockRejectedValue(new HostError("HOST_UNREACHABLE", "The node went away")),
+    ];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await events.handleContainerEvent(cleanExit(containerId), NODE);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      warn.mockRestore();
+    }
+
+    const doc = await stored(id);
+    expect(doc.status).toBe("stopping");
+    expect(doc.containerId).toBe(containerId);
+    expect(ops.isLifecycleOpActive(id)).toBe(false);
+  });
+
   it("keeps running when Docker cannot stop it (Docker restarts it anyway)", async () => {
     const { id, containerId } = await makeServer();
-    mockStopContainer.mockRejectedValueOnce(new Error("docker did not answer"));
+    // Refused while it runs: a failure the stop does not ride out, as it
+    // does one Docker may get over.
+    mockStopSignal.mockRejectedValueOnce(
+      Object.assign(new Error("Docker refused the stop signal"), { statusCode: 409 }),
+    );
 
     await events.handleContainerEvent(cleanExit(containerId));
 
@@ -281,7 +409,7 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
     try {
       await events.handleContainerEvent(cleanExit(containerId));
 
-      expect(mockStopContainer).not.toHaveBeenCalled();
+      expect(mockStopSignal).not.toHaveBeenCalled();
       expect((await stored(id)).status).toBe("starting");
     } finally {
       release();

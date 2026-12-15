@@ -92,6 +92,12 @@ export interface INode extends Document {
   seenAddress?: string;
   capacity?: NodeCapacity;
   capacityAt?: Date;
+  /**
+   * Whether the runner makes its servers' containers hardened
+   * (AETHERA_SERVER_HARDENING), as it said last (`node.hardening`). Unset: not
+   * known, a runner from before the order.
+   */
+  serverHardening?: boolean;
   /** Projects whose servers may run here; null: every project. */
   allowedProjects: string[] | null;
   lastSeenAt?: Date;
@@ -158,6 +164,7 @@ const NodeSchema = new Schema<INode>({
   routingOffPending: { type: Boolean },
   capacity: { type: Schema.Types.Mixed },
   capacityAt: { type: Date },
+  serverHardening: { type: Boolean },
   allowedProjects: { type: [String], default: null },
   lastSeenAt: { type: Date },
   enrolledAt: { type: Date },

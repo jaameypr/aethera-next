@@ -296,6 +296,34 @@ describe("a folder that a deleted server left behind", () => {
     expect(await world(aside[0])).toBe("world of a/b-c");
   });
 
+  it("is named to the one who creates the server: the answer says where it went", async () => {
+    const gone = await existing("a", "b-c");
+    await ServerModel.deleteOne({ _id: gone });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    let res: Response;
+    try {
+      res = await create("a-b", "c");
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(res.status).toBe(201);
+    const [aside] = (await readdir(run)).filter((name) => name.startsWith(".orphaned-a-b-c-"));
+    const body = (await res.json()) as { _id: string; folderMovedAside?: unknown };
+    expect(body.folderMovedAside).toBe(aside);
+    // In the project's activity as well, with the server's creation.
+    const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+    const created = await ProjectLogModel.findOne({ action: "SERVER_CREATED", "details.serverId": body._id }).lean();
+    expect(created?.details).toMatchObject({ folderMovedAside: aside });
+  });
+
+  it("is not named when there was none", async () => {
+    const res = await create("acme", "fresh-one");
+    expect(res.status).toBe(201);
+    expect((await res.json()) as Record<string, unknown>).not.toHaveProperty("folderMovedAside");
+  });
+
   it("is moved aside as well when a server of the same name is made again in its project", async () => {
     const gone = await existing("acme", "again");
     await ServerModel.deleteOne({ _id: gone });
@@ -485,8 +513,9 @@ describe("the warning at the panel's start", () => {
 describe("servers that already share a name", () => {
   it("are left as they are, and named in a warning at the panel's start", async () => {
     await existing("a", "b-c");
-    // A record from before the rule has no folder key (the database refuses a second one).
-    const { folderKey: _key, ...first } = (await ServerModel.collection.findOne({ projectKey: "a" }))!;
+    // A record from before the rule has no folder key (the database refuses a second one),
+    // nor port keys.
+    const { folderKey: _key, portKeys: _ports, ...first } = (await ServerModel.collection.findOne({ projectKey: "a" }))!;
     await ServerModel.collection.insertOne({
       ...first,
       _id: new mongoose.Types.ObjectId(),
@@ -586,7 +615,7 @@ describe("the warning at the panel's start, for a folder that is one server's an
 
   it("still says it as before when servers share the folder and container name", async () => {
     await existing("a", "b-c");
-    const { folderKey: _key, ...first } = (await ServerModel.collection.findOne({ projectKey: "a" }))!;
+    const { folderKey: _key, portKeys: _ports, ...first } = (await ServerModel.collection.findOne({ projectKey: "a" }))!;
     await ServerModel.collection.insertOne({ ...first, _id: new mongoose.Types.ObjectId(), projectKey: "a-b", identifier: "c", port: ++port });
 
     expect(await said()).toEqual([

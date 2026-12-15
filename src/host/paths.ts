@@ -45,7 +45,9 @@ export function isInsideDir(root: string, candidate: string): boolean {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`);
 }
 
-const OUTSIDE = "Access denied: path is outside the server directory";
+/** What a path outside a server's folder is refused with (OUTSIDE_SERVER_DIR). */
+export const OUTSIDE_SERVER_DIR_TEXT = "Access denied: path is outside the server directory";
+const OUTSIDE = OUTSIDE_SERVER_DIR_TEXT;
 
 /**
  * Where a path given relative to `root` is on disk.
@@ -136,12 +138,33 @@ export function isRestoreCopyLocation(location: unknown): boolean {
 }
 
 /**
+ * The folder in the backup directory of the panel's machine where imported
+ * archives are kept, and where an archive to import waits until it is taken
+ * in: an upload in pieces, or a download.
+ */
+export const IMPORT_FOLDER = "imports";
+
+/**
  * The folder in the panel's data directory where uploads in pieces are kept
  * (local/upload-staging), and the name of one such upload. They are here, not
  * there, so the backup worker can check a name without loading that code.
  */
 export const PIECE_UPLOAD_FOLDER = ".uploads-in-pieces";
 export const PIECE_UPLOAD_FILE = /^upload-[a-z0-9]{1,64}-[a-f0-9-]{36}\.tmp$/;
+
+/**
+ * The folder in the panel's data directory where modpack files arrive in
+ * pieces and wait for their server (local/panel-store), under the same names.
+ */
+export const PACK_UPLOAD_FOLDER = ".mrpack-uploads";
+
+/**
+ * The folder in a host's data directory where room is promised that no
+ * upload's record says: what a restore unpacks, a converted world, a
+ * download (local/room-claims). Every check of room on that host counts it,
+ * in the panel's process and in the backup worker's.
+ */
+export const ROOM_CLAIMS_FOLDER = ".room-claims";
 
 // ---------------------------------------------------------------------------
 // A server's folder on its way from one host to another (a move)

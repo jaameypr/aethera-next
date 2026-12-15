@@ -2,7 +2,13 @@ import "server-only";
 
 import { isDeepStrictEqual } from "node:util";
 import { connectDB } from "@/lib/db/connection";
-import { ServerModel, type IServer } from "@/lib/db/models/server";
+import {
+  assertNoAutopauseWhenHardened,
+  assertStartAllowed,
+  hostHardens,
+  serverEnablesAutopause,
+} from "@/lib/servers/hardening";
+import { ServerModel, type IServer, type ProxyKind } from "@/lib/db/models/server";
 import { BlueprintModel } from "@/lib/db/models/blueprint";
 import { ProjectModel } from "@/lib/db/models/project";
 import { BackupModel } from "@/lib/db/models/backup";
@@ -24,8 +30,8 @@ import {
 } from "@/lib/hosts";
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
-import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
 import { assertServerEnv } from "@/lib/docker/reserved-env";
+import { containerHoldsDroppedEnv, keepIfCurrent } from "@/lib/docker/kept-container";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
@@ -35,6 +41,7 @@ import type { ServerType, PackSource } from "@/lib/config/server-types";
 import type { IPackReference } from "@/lib/db/models/server";
 
 import { HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
+import { failureForLog } from "@/lib/utils/failure-text";
 import {
   getLatestRelease,
   versionTracksLatest,
@@ -49,13 +56,22 @@ import {
   parseAllowedImages,
 } from "@/host/rules/images";
 import { assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
+import { leaveNodeListSoon } from "@/lib/nodes/leave-list";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
-import { prepareRoute } from "@/lib/routing/proxy";
+import { assertProxyKindKnown, prepareRoute, proxyKindsAfterDeploy } from "@/lib/routing/proxy";
 import { hostRouting, lastRoutingState } from "@/lib/routing/routes-sync";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
-import { assertPortsFree, findPortUse, PORT_IN_USE } from "@/lib/services/port-check.service";
-import { PORT_IN_USE_STATUS, saysPortInUse } from "@/host/rules/ports";
+import { assertPortsFree, findPortUse, isPortNumber, PORT_IN_USE, type PortUse } from "@/lib/services/port-check.service";
+import {
+  hostIdOf,
+  isPortKeyTaken,
+  keyedAs,
+  keysOn,
+  portTakenRefusal,
+  serverChanged,
+} from "@/lib/services/port-reservations";
+import { portKey, PORT_IN_USE_STATUS, publishedPorts, saysPortInUse } from "@/host/rules/ports";
 import {
   assertServerNamesFree,
   assertStillOn,
@@ -66,18 +82,22 @@ import {
   withServerNamesLock,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
+import { takeKeptPack, type TakenPack } from "@/lib/services/pack-uploads.service";
 import { assertNoMoveLeft, assertNotMoving, SERVER_MOVING, SERVER_MOVING_MESSAGE } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
 import {
   assertHostRoutes,
   assertRouteNameFree,
+  assertRouteQuota,
   assertRouteRoom,
   assertRoutableContainer,
+  holdRouteName,
   parseRouteName,
   routeKeyOf,
   syncAfterChange,
 } from "@/lib/routing/server-routing.service";
 import { ROUTER_PORT } from "@/host/rules/routing";
+import { HARDENED_LABEL } from "@/host/rules/hardening";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -249,11 +269,18 @@ export function defaultServerImage(): string {
   return DEFAULT_SERVER_IMAGE;
 }
 
+/**
+ * A server as createServer made it. `folderMovedAside` names the folder a
+ * deleted server left under its name, which its host moved aside (in the
+ * host's data folder), if there was one.
+ */
+export type CreatedServer = IServer & { folderMovedAside?: string };
+
 export async function createServer(
   projectKey: string,
   dataInput: ServerCreateInput,
   actorId: string,
-): Promise<IServer> {
+): Promise<CreatedServer> {
   await connectDB();
 
   // `dataInput` is what a client sent: typed, but not checked at runtime.
@@ -283,6 +310,8 @@ export async function createServer(
   const host = await placementFor(projectKey, data.host);
   const { host: _asked, ...rest } = data;
   data = host ? { ...rest, host } : rest;
+  // Not made with the image's autopause on a host that hardens: it could never start there.
+  await assertNoAutopauseWhenHardened(data as unknown as Partial<IServer>, host);
 
   // Whatever the page checked before: the identifier is one the wizard
   // allows, and no other server of the host has, or may have, the folder and
@@ -300,21 +329,29 @@ export async function createServer(
   }
   const named = data;
 
+  // Every port its container will publish (none of a game port when it is
+  // reached by name), each a number the database can keep.
+  if (!isPortNumber(named.port) || (named.rconPort != null && !isPortNumber(named.rconPort))) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  const published = publishedPorts({ port: named.port, rconPort: named.rconPort, routed: !!routeName });
+
+  // The folder a deleted server left under this name, if the host moved one aside.
+  let movedAside = null as string | null;
   // The check of the ports and the names, the record and the folder as one
   // step among the creates on this host: two creates whose ports or names
-  // meet cannot both pass.
+  // meet cannot both pass. Another panel process does not share this lock:
+  // the record's port keys are refused by the database there.
   const server = await withServerNamesLock(host, async () => {
     // No other server of the host may have the ports, and the host itself must
     // have nothing on them. The same port on another host is fine.
     if (routeName) {
       await assertHostRoutes(host);
-      await assertRouteNameFree(host, routeName);
+      await assertRouteNameFree(host, routeName, undefined, projectKey);
       await assertRouteRoom(host);
+      await assertRouteQuota(host, projectKey, routeName);
     }
-    await assertPortsFree({
-      ports: [...(routeName ? [] : [named.port]), ...(named.rconPort != null ? [named.rconPort] : [])],
-      host,
-    });
+    await assertPortsFree({ ports: published, host });
     await assertServerNamesFree({ projectKey, identifier: named.identifier, host });
 
     let created;
@@ -324,6 +361,8 @@ export async function createServer(
         projectKey,
         // The database refuses a second server with this folder on the host.
         folderKey: folderKeyOf({ projectKey, identifier: named.identifier, host }),
+        // ... and a second server with one of these ports on the host.
+        portKeys: keysOn(host, published),
         ...(routeName ? { route: { name: routeName }, routeKey: routeKeyOf(host, routeName) } : {}),
         // The wizard's values go into server.properties at the first start,
         // also over a file that a restore puts there before it.
@@ -337,6 +376,9 @@ export async function createServer(
       if (routeName && (err as { code?: number }).code === 11000 && /routeKey/.test(String((err as Error).message))) {
         throw new HttpError(409, "Another server of this host has that name", "ROUTE_NAME_TAKEN");
       }
+      // Another server of the host has one of the ports, given to it where
+      // the check above could not see it (another panel process).
+      if (isPortKeyTaken(err)) throw portTakenRefusal(err, published);
       // Another server of the host has the folder, created where the check
       // above could not see it.
       if (isFolderKeyTaken(err)) {
@@ -358,11 +400,12 @@ export async function createServer(
       throw err;
     }
 
-    // A folder a deleted server left under this name is moved aside. If that
-    // fails, the record goes again: a server whose folder is someone else's
-    // world must not be left behind to start in it.
+    // A folder a deleted server left under this name is moved aside, and
+    // named to the one who creates the server. If that fails, the record goes
+    // again: a server whose folder is someone else's world must not be left
+    // behind to start in it.
     try {
-      await hostFor(created).serverDir.ensure(serverRef(created));
+      ({ movedAside } = await hostFor(created).serverDir.ensure(serverRef(created)));
     } catch (err) {
       await ServerModel.deleteOne({ _id: created._id });
       throw err;
@@ -378,16 +421,21 @@ export async function createServer(
     const uploadId = data.packReference.mrpackUploadId;
     const packs = panelStore().packs;
     let opened = false;
+    let pack: TakenPack | null = null;
     try {
       // Streamed from the panel's store into the server's folder (on a node:
       // in checked pieces, as work the panel does itself, which may take a
-      // transfer slot kept for it). Only a pack the creating user uploaded.
-      const pack = await packs.open(uploadId, actorId);
+      // transfer slot kept for it). Only a pack the creating user uploaded,
+      // taken in the user's turn: a new upload of theirs meanwhile does not
+      // let go of it.
+      pack = await takeKeptPack(actorId, uploadId);
       if (!pack) throw new Error(`No uploaded .mrpack file with the id ${uploadId}`);
       opened = true;
-      await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack, { panelWork: true });
+      await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack.stream, { panelWork: true });
       await packs.remove(uploadId, actorId).catch(() => {});
+      pack.release();
     } catch (err) {
+      pack?.release();
       if (!server.host) {
         // On this machine the server is created all the same, and the
         // panel's copy, which waited for this server only, goes.
@@ -424,6 +472,7 @@ export async function createServer(
     serverId: server._id.toString(),
     name: data.name,
     identifier: data.identifier,
+    ...(movedAside ? { folderMovedAside: movedAside } : {}),
   });
 
   // --- Auto-Permissions für den Ersteller ---
@@ -451,7 +500,7 @@ export async function createServer(
     }
   }
 
-  return server.toObject() as IServer;
+  return Object.assign(server.toObject() as IServer, movedAside ? { folderMovedAside: movedAside } : {});
 }
 
 const CONFIG_FIELDS = new Set([
@@ -509,7 +558,11 @@ export async function updateServer(
 
   // A new image must be an allowed one; a server keeps the one it has.
   if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
-  if (patch.env !== undefined) assertServerEnv(patch.env);
+  if (patch.env !== undefined) {
+    assertServerEnv(patch.env);
+    // The env a hardened host could not start the server with is not saved.
+    await assertNoAutopauseWhenHardened({ ...server.toObject(), ...patch } as Partial<IServer>);
+  }
 
   if (patch.memory != null && server.maxRamMb != null && patch.memory > server.maxRamMb) {
     throw new Error(
@@ -523,11 +576,37 @@ export async function updateServer(
     );
   }
 
-  // A port the server is to get must be free on its host. The ports it has
-  // already are its own, also when they only change places.
-  const newPorts = [patch.port, patch.rconPort].filter(
-    (port): port is number => port != null && port !== server.port && port !== server.rconPort,
-  );
+  // A port the server is to publish must be free on its host. The ports it
+  // publishes already are its own, also when they only change places; the
+  // game port of a server reached by name is published by none.
+  const touchesPorts = patch.port !== undefined || patch.rconPort !== undefined;
+  if (patch.port !== undefined && !isPortNumber(patch.port)) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  if (patch.rconPort != null && !isPortNumber(patch.rconPort)) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  // One port is never published twice (as for a name's game port, server-routing).
+  const gameAfter = patch.port ?? server.port;
+  const rconAfter = patch.rconPort !== undefined ? patch.rconPort : server.rconPort;
+  if (touchesPorts && rconAfter != null && rconAfter === gameAfter) {
+    throw badRequest("The game port and the RCON port must differ");
+  }
+  const routed = !!server.route?.name;
+  const before = publishedPorts({ port: server.port, rconPort: server.rconPort, routed });
+  const after = publishedPorts({
+    port: patch.port ?? server.port,
+    rconPort: patch.rconPort !== undefined ? patch.rconPort : server.rconPort,
+    routed,
+  });
+  const hostId = hostIdOf(server.host);
+  const had = new Set(before.map((port) => portKey(hostId, port)));
+  const newPorts = after.filter((port) => !had.has(portKey(hostId, port)));
+  // The record's reservations, changed in the same write as its ports, and
+  // only on the record as it was read: a change of its ports, its route or
+  // its host meanwhile is refused rather than given the wrong keys.
+  const reserve = touchesPorts ? { portKeys: keysOn(server.host, after) } : {};
+  const asRead = touchesPorts ? { ...keyedAs(server), move: null } : {};
 
   // A container runs with the configuration it was created from, whatever is
   // stored afterwards. A change to it is counted, so that a running server
@@ -541,17 +620,35 @@ export async function updateServer(
       !isDeepStrictEqual(stored[field], value),
   );
 
-  const write = (guard: Record<string, unknown> = {}) =>
-    ServerModel.findOneAndUpdate(
-      { _id: serverId, ...guard },
-      { $set: patch, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
-      { returnDocument: "after" },
-    ).lean<IServer>();
+  const write = async (guard: Record<string, unknown> = {}) => {
+    try {
+      return await ServerModel.findOneAndUpdate(
+        { _id: serverId, ...asRead, ...guard },
+        { $set: { ...patch, ...reserve }, ...(changesConfig ? { $inc: { configRevision: 1 } } : {}) },
+        { returnDocument: "after" },
+      ).lean<IServer>();
+    } catch (err) {
+      // Another server holds one of the ports: given to it where the check
+      // could not see it (another panel process).
+      if (isPortKeyTaken(err)) throw portTakenRefusal(err, newPorts);
+      throw err;
+    }
+  };
+
+  /** Why a write found no record as it was read: gone, moving, or changed meanwhile. */
+  const notWritten = async (): Promise<never> => {
+    const now = await ServerModel.findById(serverId).select("host move").lean<IServer>();
+    if (!now) throw new Error("Server not found");
+    if (now.move || hostIdOf(now.host) !== hostId) throw new HttpError(409, SERVER_MOVING_MESSAGE, SERVER_MOVING);
+    throw serverChanged();
+  };
 
   // A new port: its check and the write as one step among the creates and
   // changes on this host (the lock of createServer), so two that ask for the
   // same port cannot both pass. Checked and written for the host the server
   // is on under that lock: one a move took elsewhere meanwhile is refused.
+  // Another panel process does not share the lock: the port keys written
+  // with the port are refused by the database there.
   const updated =
     newPorts.length > 0
       ? await withServerNamesLock(server.host, async () => {
@@ -565,12 +662,10 @@ export async function updateServer(
             exceptServerId: serverId,
             ignoreContainerId: server.containerId ?? undefined,
           });
-          const done = await write({ move: null, ...onHost(server.host) });
-          if (!done) throw new HttpError(409, SERVER_MOVING_MESSAGE, SERVER_MOVING);
-          return done;
+          return (await write({ move: null, ...onHost(server.host) })) ?? (await notWritten());
         })
       : await write();
-  if (!updated) throw new Error("Server not found");
+  if (!updated) return touchesPorts ? notWritten() : Promise.reject(new Error("Server not found"));
 
   return updated;
 }
@@ -618,9 +713,20 @@ export async function deleteServer(
     ...(containerLeft ? { containerLeft, reason: "The node was removed" } : {}),
   });
 
-  await ServerModel.findByIdAndDelete(serverId);
+  // Its name stays the project's for the hold time: held before the record
+  // goes, so it is never free for another project in between. Under the
+  // host's names lock, as a rename, and as the record has it now: a rename
+  // while the container was removed must not leave the new name unheld
+  // (#94 S-M1).
+  const gaveUp = await withServerNamesLock(server.host, async () => {
+    const last = await ServerModel.findById(serverId).select("host route").lean<Pick<IServer, "host" | "route">>();
+    const name = last?.route?.name ?? null;
+    if (name) await holdRouteName(last!.host, name, server.projectKey);
+    await ServerModel.findByIdAndDelete(serverId);
+    return name;
+  });
   // Its route goes from the host's router.
-  if (server.route?.name) await syncAfterChange(server.host);
+  if (gaveUp || server.route?.name) await syncAfterChange(server.host);
 
   // Release any blueprint that was linked to this server
   await BlueprintModel.updateOne(
@@ -660,16 +766,22 @@ function nodeWentAway(server: { host?: string | null }, err: unknown): boolean {
   return !isLocalHost(server) && errorCode(err) === "HOST_UNREACHABLE";
 }
 
-/** A stop that failed: an error, unless the node went away meanwhile (see nodeWentAway). */
+/**
+ * A stop that failed: an error, unless the node went away meanwhile (see
+ * nodeWentAway). In error, the server is off its node's start list at once,
+ * without waiting for the node (leave-list): the caller throws the stop's
+ * own error next, and still holds the server.
+ */
 async function storeStopFailure(serverId: string, server: IServer, err: unknown): Promise<void> {
   if (nodeWentAway(server, err)) {
     console.warn(`[server] The node of ${serverId} went away during a stop; it stays stopping until the node is back`);
     return;
   }
-  await ServerModel.updateOne(
+  const failed = await ServerModel.updateOne(
     { _id: serverId, status: "stopping" },
     { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
   );
+  if (failed.modifiedCount) leaveNodeListSoon(server);
 }
 
 function notifyDiscord(
@@ -764,46 +876,35 @@ async function claimStop(
 
 /** Creates and starts a new container from the server's current settings. */
 async function deployContainer(server: IServer) {
+  // Whatever way the start came: autopause and hardening are never made together (lib/servers/hardening).
+  await assertNoAutopauseWhenHardened(server);
+  // Nor a start that cannot tell which PROXY switch, of several on, the game reads (#93).
+  assertProxyKindKnown(server);
   // The host names the container and mounts the server's folder itself.
   const spec = toContainerSpec(deployConfigFromDoc(server, fingerprintDataDir(server)));
 
-  return hostFor(server).containers.deploy(serverRef(server), spec);
+  const result = await hostFor(server).containers.deploy(serverRef(server), spec);
+  // The PROXY kind the host turned off before making it: no longer on once this succeeded.
+  return { ...result, turnedOff: spec.proxyOff };
 }
 
 /**
  * Starts the container the server already has. Returns false when there is
- * nothing to reuse: the container is gone, or it was created from settings
- * that have changed since. A container keeps the memory, version and mods it
- * was created with, so restarting it would silently ignore those changes; it
- * is removed and the caller deploys a new one.
+ * nothing to reuse: the container is gone, or it is not the one the panel
+ * would make now (kept-container): it was created from settings that have
+ * changed since, or it holds an env key the panel now drops. A container
+ * keeps the memory, version, mods and env it was created with, so restarting
+ * it would silently ignore those changes; it is removed and the caller
+ * deploys a new one.
  */
 async function startExistingContainer(
   server: IServer,
   containerId: string,
 ): Promise<boolean> {
-  const host = hostFor(server);
-
-  const existing = await host.containers.inspect(containerId);
-  if (!existing) return false;
-  const createdFrom: string | undefined = existing.labels[CONFIG_LABEL];
-
-  const wanted = deployConfigFromDoc(server, fingerprintDataDir(server)).labels?.[CONFIG_LABEL];
-
-  if (!wanted || createdFrom !== wanted) {
-    try {
-      // Normally already stopped; if not, the server saves first.
-      await host.containers.remove(containerId, {
-        mode: "replace",
-        stopTimeoutSeconds: STOP_TIMEOUT_SECONDS,
-      });
-    } catch (err) {
-      if (!isContainerNotFound(err)) throw err;
-    }
-    return false;
-  }
+  if (!(await keepIfCurrent(server, containerId))) return false;
 
   try {
-    await host.containers.start(containerId);
+    await hostFor(server).containers.start(containerId);
   } catch (err) {
     if (isContainerNotFound(err)) return false;
     if (errorCode(err) !== "CONTAINER_ALREADY_RUNNING") throw err;
@@ -829,8 +930,9 @@ async function destroyContainer(server: IServer, containerId: string): Promise<v
  * to route refuses it, the PROXY kind is settled (the container is made from
  * it), and the kind the host is about to set up is written down first. A start
  * that then fails or is cancelled has set it up all the same, and a later
- * deploy without it turns it off (proxyOff). Returns the record as it is now;
- * its `proxySetUp` is still the one before, which this deploy turns off.
+ * deploy without it turns it off (proxyOff). The kind set up before stays
+ * known as one that may still be on (`proxyStillOn`) until a deploy turned it
+ * off: this one, unless it fails first. Returns the record as it is now.
  */
 async function readyRoutedStart(server: IServer): Promise<IServer> {
   if (!server.route) return server;
@@ -840,15 +942,15 @@ async function readyRoutedStart(server: IServer): Promise<IServer> {
   const ready = await prepareRoute(server);
   const kind = ready.route?.proxy;
   if (kind && kind !== "none" && ready.proxySetUp !== kind) {
-    await ServerModel.updateOne({ _id: ready._id }, { $set: { proxySetUp: kind } });
+    const before = ready.proxySetUp;
+    await ServerModel.updateOne(
+      { _id: ready._id },
+      { $set: { proxySetUp: kind }, ...(before ? { $addToSet: { proxyStillOn: before } } : {}) },
+    );
+    ready.proxySetUp = kind;
+    if (before && !ready.proxyStillOn?.includes(before)) ready.proxyStillOn = [...(ready.proxyStillOn ?? []), before];
   }
   return ready;
-}
-
-/** What a successful deploy leaves of the PROXY kind: the kind set up, or none (turned off). */
-function proxySetUpAfterDeploy(server: IServer): { $set: Record<string, unknown>; $unset: Record<string, 1> } {
-  const kind = server.route?.proxy;
-  return kind && kind !== "none" ? { $set: { proxySetUp: kind }, $unset: {} } : { $set: {}, $unset: { proxySetUp: 1 } };
 }
 
 /**
@@ -862,6 +964,7 @@ async function _executeStartServer(
 ): Promise<{ containerId: string }> {
   let containerId = server.containerId;
   let containerStatus = "running";
+  let turnedOff: ProxyKind | undefined;
 
   // The server is down, so its server.properties is the panel's to write:
   // changes that were saved while it ran go in now.
@@ -873,6 +976,7 @@ async function _executeStartServer(
       const result = await deployContainer(server);
       containerId = result.containerId;
       containerStatus = result.status;
+      turnedOff = result.turnedOff;
     }
   } catch (err) {
     if (nodeWentAway(server, err)) {
@@ -882,7 +986,7 @@ async function _executeStartServer(
     // Docker could not publish the port: something took it since the server
     // was given it. Said as the page says it, not in Docker's words.
     const portInUse = saysPortInUse(errorText(err, ""));
-    await ServerModel.updateOne(
+    const failed = await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
       {
         $set: {
@@ -891,13 +995,16 @@ async function _executeStartServer(
         },
       },
     );
+    // A kept container whose start failed is kept, with its id: off its
+    // node's start list, so a boot does not start it (#121).
+    if (failed.modifiedCount) leaveNodeListSoon(server);
     if (portInUse) {
       throw new HttpError(409, `Port ${server.port} is already in use on the host`, PORT_IN_USE);
     }
     throw err;
   }
 
-  const proxy = proxySetUpAfterDeploy(server);
+  const proxy = proxyKindsAfterDeploy(server, turnedOff);
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
@@ -969,6 +1076,9 @@ async function stopAndKeepContainer(server: IServer, containerId: string): Promi
 
 /**
  * Soft stop: stops the container but keeps it, so the next start is quick.
+ * Only one the panel would make now is kept (kept-container): a node's runner
+ * starts a kept container on its own when the node boots, as it is. Any other
+ * is removed, and the next start makes it anew.
  * Expects the status to be "stopping", claimed by the caller.
  */
 async function _executeSoftStopServer(
@@ -979,7 +1089,9 @@ async function _executeSoftStopServer(
   let containerGone = false;
 
   try {
-    containerGone = !(await stopAndKeepContainer(server, server.containerId!));
+    containerGone =
+      !(await stopAndKeepContainer(server, server.containerId!)) ||
+      !(await keepIfCurrent(server, server.containerId!));
   } catch (err) {
     await storeStopFailure(serverId, server, err);
     throw err;
@@ -1041,6 +1153,15 @@ async function _executeRestartServer(
     console.warn(
       `[server] Restart of ${serverId} ended after the stop: a backup started in the meantime.`,
     );
+    // Stopped now, it keeps its container only as a soft stop would.
+    if (!containerGone) {
+      try {
+        containerGone = !(await keepIfCurrent(server, server.containerId!));
+      } catch (err) {
+        await storeStopFailure(serverId, server, err);
+        throw err;
+      }
+    }
     await ServerModel.updateOne(
       { _id: serverId, status: "stopping" },
       containerGone
@@ -1081,6 +1202,7 @@ export async function startServer(
   actorId: string,
 ): Promise<{ containerId: string }> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   const release = holdLifecycleOp(serverId);
@@ -1136,6 +1258,8 @@ export async function recreateServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  // Refused before it is stopped: stopped for a start that is refused, it would stay down.
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   const existing = await ServerModel.findById(serverId).select("containerId").lean();
@@ -1164,11 +1288,14 @@ async function _executeVersionUpdateAndStart(
 ): Promise<void> {
   const from = claimed.resolvedMinecraftVersion ?? null;
 
-  const fail = (reason: string) =>
-    ServerModel.updateOne(
+  // As a start's failure: off the node's start list too.
+  const fail = async (reason: string) => {
+    const failed = await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
       { $set: { status: "error", containerStatus: reason } },
     );
+    if (failed.modifiedCount) leaveNodeListSoon(claimed);
+  };
 
   let result: Awaited<ReturnType<typeof deployContainer>>;
   let fresh: IServer | null;
@@ -1188,10 +1315,14 @@ async function _executeVersionUpdateAndStart(
 
     if (final.status !== "completed") {
       await fail("pre-update backup failed");
+      // Why it failed, as the backup's record says: the backup runner leaves
+      // the log of a failed pre-update backup to this one.
+      const failed = await BackupModel.findById(backup._id).select("errorMessage").lean();
       await logAction(claimed.projectKey, "BACKUP_FAILED", actorId, {
         serverId,
         backupId: backup._id.toString(),
         reason: "pre-update backup failed",
+        ...(failed?.errorMessage ? { error: failureForLog(failed.errorMessage) } : {}),
       });
       return;
     }
@@ -1226,7 +1357,7 @@ async function _executeVersionUpdateAndStart(
     throw err;
   }
 
-  const proxy = proxySetUpAfterDeploy(fresh);
+  const proxy = proxyKindsAfterDeploy(fresh, result.turnedOff);
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
@@ -1334,6 +1465,7 @@ export async function beginStartServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
@@ -1500,6 +1632,8 @@ export async function beginRestartServer(
   actorId: string,
 ): Promise<void> {
   await connectDB();
+  // Refused while it runs: stopped for a start that is refused, it would stay down.
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   // A restart starts the server again, which a running backup must not see.
@@ -1530,6 +1664,7 @@ export async function beginRecreateServer(
   opts?: VersionChoice,
 ): Promise<void> {
   await connectDB();
+  await assertStartAllowed(serverId);
   await assertReachable(serverId);
 
   await assertNoActiveBackupForServer(serverId);
@@ -1577,6 +1712,24 @@ export interface ServerStatusInfo {
    * changed since it was started and apply with its next restart.
    */
   restartPending: boolean;
+  /**
+   * The server's container may still run with env keys the panel no longer
+   * gives a container (see containerMayHoldDroppedEnv). Its next restart or
+   * start makes it anew without them.
+   */
+  envOutdated: boolean;
+  /**
+   * Its host hardens its servers' containers and its env turns the image's
+   * autopause on (ENABLE_AUTOPAUSE): it is not started until that key is removed.
+   */
+  autopauseRefused: boolean;
+  /**
+   * Its host hardens its servers' containers, and its container runs, made
+   * before (no hardened label): Docker's own restarts start it as it is, the
+   * panel's next start or restart makes it anew, hardened. False for a
+   * stopped server: its next start makes its kept container anew anyway.
+   */
+  hardeningPending: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
   scheduledRestart?: RestartPlanInfo;
   /**
@@ -1610,12 +1763,10 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   await connectDB();
 
   const observed = await syncServerStatus(serverId);
-  const server = await ServerModel.findById(serverId)
-    .select(
-      "status containerStatus crash configRevision runningRevision pendingProperties scheduledRestart host route",
-    )
-    .lean<IServer>();
+  // The whole record: whether its env turns autopause on is read from it too (one read).
+  const server = await ServerModel.findById(serverId).lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
+  const hardens = (await hostHardens(server.host)) === true;
 
   const startedAt =
     observed.kind === "present" && observed.running && observed.startedAt
@@ -1643,6 +1794,27 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
           }
         : undefined,
     restartPending: isRestartPending(server),
+    // Read from the container itself (kept-container): the keys a container
+    // made before the panel dropped them are in each of its processes, as root
+    // before the game drops to its user (when Docker restarts it on its own,
+    // in the image's healthcheck), whatever the record says by now. Its next
+    // start makes it anew: the admin is told until then.
+    envOutdated:
+      observed.kind === "present" && !!server.containerId
+        ? await containerHoldsDroppedEnv(server, server.containerId)
+        : false,
+    // Its container lacks the hardened label while its host hardens: made
+    // before. Docker's own restarts (a crash, a reboot) start it as it is;
+    // the panel's next start or restart makes it anew, hardened. Told from
+    // the look the sync took (no second inspect), and only while it runs: a
+    // stopped server's kept container is made anew by the panel's next start.
+    hardeningPending:
+      hardens &&
+      observed.kind === "present" &&
+      observed.running &&
+      !!server.containerId &&
+      observed.labels[HARDENED_LABEL] !== "true",
+    autopauseRefused: hardens && serverEnablesAutopause(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)
@@ -1705,6 +1877,34 @@ export async function sendConsoleCommand(
  */
 export async function isPortAvailable(port: number, host?: string): Promise<boolean> {
   return (await findPortUse({ ports: [port], quick: true, host })) === null;
+}
+
+/** What a new server's ports are decided by, as the create page has them. */
+export interface NewServerPorts {
+  port: number;
+  rconPort?: number | null;
+  /** Reached by name: no game port of its own. */
+  routed?: boolean;
+}
+
+/**
+ * The first port a new server with these settings would publish that is in
+ * use on the host, or null: every port its container would publish
+ * (publishedPorts, as the deploy publishes them), checked as isPortAvailable
+ * checks one. Says which port and its protocol, never whose it is.
+ */
+export async function publishedPortInUse(
+  settings: NewServerPorts,
+  host?: string,
+): Promise<Pick<PortUse, "port" | "protocol"> | null> {
+  const routed = settings.routed === true;
+  const port = routed ? ROUTER_PORT : settings.port;
+  if (!isPortNumber(port) || (settings.rconPort != null && !isPortNumber(settings.rconPort))) {
+    throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  const ports = publishedPorts({ port, rconPort: settings.rconPort, routed });
+  const use = await findPortUse({ ports, quick: true, host });
+  return use ? { port: use.port, protocol: use.protocol } : null;
 }
 
 export async function getRamRemaining(): Promise<{

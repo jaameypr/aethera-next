@@ -1,11 +1,12 @@
 import path from "node:path";
-import { mkdir, open as openFile, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open as openFile, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { HostError, TooManyUploadsError } from "../errors";
 import { PIECE_UPLOAD_FILE, PIECE_UPLOAD_FOLDER } from "../paths";
 import type { OpenUploadLimits, PieceUploadRecord, PieceUploads } from "../types";
-import { assertRoomFor } from "./disk-room";
+import { assertOwnerPromise, assertRoomFor, claimRoom, inRoomTurn, promisesNow } from "./disk-room";
 import { nodeStreamToWeb } from "./files";
 import { appendAt, sweepOld } from "./staging";
+import { isUploadRecord as isRecord, uploadRests } from "./upload-rests";
 
 /**
  * Uploads that arrive in pieces, in a folder of the host's own. Each upload is
@@ -66,21 +67,6 @@ export function openUploadChains(): number {
 
 function isMissing(err: unknown): boolean {
   return (err as { code?: string } | null)?.code === "ENOENT";
-}
-
-function isRecord(value: unknown): value is PieceUploadRecord {
-  if (typeof value !== "object" || value === null) return false;
-  const r = value as Partial<PieceUploadRecord>;
-  return (
-    typeof r.target === "object" &&
-    r.target !== null &&
-    typeof r.target.kind === "string" &&
-    typeof r.target.id === "string" &&
-    typeof r.purpose === "string" &&
-    typeof r.size === "number" &&
-    Number.isSafeInteger(r.size) &&
-    r.size >= 0
-  );
 }
 
 function sameRecord(a: PieceUploadRecord, b: PieceUploadRecord): boolean {
@@ -170,21 +156,49 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
     return ids;
   }
 
-  /** Refuses when the owner has `maxOpen` other uploads open. Call inside the owner's chain. */
+  /**
+   * Refuses when the owner has `maxOpen` other uploads open. Files kept for
+   * the owner (limits.kept) take places too: when only they stand in the way,
+   * the oldest are let go of until there is one. Call inside the owner's chain.
+   */
   async function assertRoom(owner: string, uploadId: string, limits: OpenUploadLimits): Promise<void> {
     const open = await openIds(owner, limits.idleMs);
     for (const other of limits.alsoOpen()) open.add(other);
     open.delete(uploadId);
     if (open.size >= limits.maxOpen) throw new TooManyUploadsError(limits.maxOpen);
+    if (!limits.kept) return;
+    const kept = (await limits.kept.ids()).filter((other) => other !== uploadId && !open.has(other));
+    const over = open.size + kept.length - (limits.maxOpen - 1);
+    for (const other of kept.slice(0, Math.max(0, over))) {
+      try {
+        await limits.kept.letGo(other);
+      } catch (err) {
+        console.warn(`[uploads] Could not let go of the kept file ${other} of ${owner}:`, err);
+        throw new TooManyUploadsError(limits.maxOpen);
+      }
+    }
   }
 
   /**
-   * Refuses an upload whose rest (`bytes`) the disk cannot take with the
-   * margin an archive leaves: the folder is on the disk servers write to.
+   * Refuses an upload whose rest (`bytes`) would take what its owner has
+   * promised past the most one upload may hold, or that the disk cannot take
+   * with the margin an archive leaves: the folder is on the disk servers write
+   * to. What the other uploads and jobs under way promised on that disk counts
+   * as taken (see openRests, room-claims). Call in the turn of room once the
+   * upload's promise is made (its record, or its file touched): the check
+   * counts every promise but its own, and one made meanwhile by another
+   * process sees this one.
    */
-  function assertDiskRoom(bytes: number): Promise<void> {
-    return assertRoomFor(dir(), bytes, FOR_AN_UPLOAD, options.freeBytes);
+  async function assertDiskRoom(owner: string, uploadId: string, bytes: number): Promise<void> {
+    const own = path.resolve(tmpFile(owner, uploadId));
+    // Read once for both questions: every source of the process, each a folder.
+    const promises = await promisesNow();
+    await assertOwnerPromise(owner, bytes, own, undefined, promises);
+    await assertRoomFor(dir(), bytes, FOR_AN_UPLOAD, options.freeBytes, own, promises);
   }
+
+  // Every check of room on this disk counts what these uploads promised.
+  claimRoom(uploadRests(dir));
 
   /** Whether the upload is open: a piece of it arrived within idleMs, or it is one of alsoOpen. */
   async function isOpenNow(owner: string, uploadId: string, limits: OpenUploadLimits): Promise<boolean> {
@@ -216,8 +230,20 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
       if (await isOpenNow(owner, uploadId, limits)) return appendAt(tmp, offset, data, limits.max);
       return ownerChains.run(owner, async () => {
         await assertRoom(owner, uploadId, limits);
-        await assertDiskRoom(stored.size - offset);
-        return appendAt(tmp, offset, data, limits.max);
+        return inRoomTurn(async () => {
+          // Open again from here, and its rest promised: its file (or its
+          // record, while it has none) is written now. Refused, it is idle again.
+          const announced = (await sizeOf(tmp)) !== null ? tmp : json;
+          const before = await stat(announced);
+          await utimes(announced, before.atime, new Date());
+          try {
+            await assertDiskRoom(owner, uploadId, stored.size - offset);
+          } catch (err) {
+            await utimes(announced, before.atime, before.mtime).catch(() => {});
+            throw err;
+          }
+          return appendAt(tmp, offset, data, limits.max);
+        });
       });
     }
 
@@ -239,15 +265,20 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
       await assertRoom(owner, uploadId, limits);
 
       await mkdir(dir(), { recursive: true });
-      await assertDiskRoom(record.size);
-      await writeRecord(json, record);
-      try {
-        return await appendAt(tmp, 0, data, limits.max);
-      } catch (err) {
-        await rm(json, { force: true });
-        await rm(tmp, { force: true });
-        throw err;
-      }
+      // The record is the promise of the rest: written in the turn, before
+      // the check, so a check after it, or one of another process at the same
+      // time, counts it. Refused, it goes.
+      return inRoomTurn(async () => {
+        await writeRecord(json, record);
+        try {
+          await assertDiskRoom(owner, uploadId, record.size);
+          return await appendAt(tmp, 0, data, limits.max);
+        } catch (err) {
+          await rm(json, { force: true });
+          await rm(tmp, { force: true });
+          throw err;
+        }
+      });
     });
   }
 
@@ -295,6 +326,39 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
       };
     },
 
+    async list(owner) {
+      if (typeof owner !== "string" || !OWNER.test(owner)) {
+        throw new HostError("INVALID_NAME", "Not a user an upload can belong to");
+      }
+      let names: string[];
+      try {
+        names = await readdir(dir());
+      } catch (err) {
+        if (isMissing(err)) return [];
+        throw err;
+      }
+      // Each id once, by its record or by its file: an upload whose record
+      // cannot be read (or that has none) holds what has arrived of it.
+      const prefix = `upload-${owner}-`;
+      const ids = new Set<string>();
+      for (const name of names) {
+        if (!name.startsWith(prefix)) continue;
+        if (PIECE_UPLOAD_FILE.test(name)) ids.add(name.slice(prefix.length, -".tmp".length));
+        else if (RECORD_FILE.test(name)) ids.add(name.slice(prefix.length, -".json".length));
+      }
+      const uploads: Array<{ uploadId: string; size: number }> = [];
+      for (const uploadId of ids) {
+        const record = await readRecord(jsonFile(owner, uploadId));
+        if (record !== null && record !== "damaged") {
+          uploads.push({ uploadId, size: record.size });
+          continue;
+        }
+        const arrived = await sizeOf(tmpFile(owner, uploadId));
+        if (arrived !== null) uploads.push({ uploadId, size: arrived });
+      }
+      return uploads;
+    },
+
     async open(owner, uploadId) {
       check(owner, uploadId);
       // Opened here, so that a file that is gone fails the call and not the stream.
@@ -311,6 +375,26 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
     fileName(owner, uploadId) {
       check(owner, uploadId);
       return `${base(owner, uploadId)}.tmp`;
+    },
+
+    inOwnerTurn(owner, work) {
+      if (typeof owner !== "string" || !OWNER.test(owner)) {
+        return Promise.reject(new HostError("INVALID_NAME", "Not a user an upload can belong to"));
+      }
+      return ownerChains.run(owner, work);
+    },
+
+    async touch(owner, uploadId) {
+      check(owner, uploadId);
+      await uploadChains.run(chainKey(owner, uploadId), async () => {
+        // Only one that has arrived whole: open again, it promises nothing
+        // more. One with a rest comes back with a piece, which asks for room.
+        const record = await readRecord(jsonFile(owner, uploadId));
+        const tmp = tmpFile(owner, uploadId);
+        const before = await stat(tmp).catch(() => null);
+        if (record === null || record === "damaged" || !before?.isFile() || before.size !== record.size) return;
+        await utimes(tmp, before.atime, new Date());
+      });
     },
 
     async remove(owner, uploadId) {

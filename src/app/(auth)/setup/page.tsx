@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Shield, AlertCircle } from "lucide-react";
 import { motion } from "framer-motion";
 import { useLocale } from "@/context/locale-context";
+import { CROSS_ORIGIN } from "@/lib/auth/same-origin";
 import { spring } from "@/lib/motion";
 
 export default function SetupPage() {
@@ -70,7 +71,7 @@ export default function SetupPage() {
 
       if (!res.ok) {
         const data = await res.json();
-        setError(data.error || t("common.error"));
+        setError(data.code === CROSS_ORIGIN ? t("auth.crossOrigin") : data.error || t("common.error"));
         return;
       }
 

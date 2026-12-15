@@ -45,6 +45,12 @@ describe("the panel's own host", () => {
     await expect(nodes.placementFor("alpha", "local")).rejects.toMatchObject({ statusCode: 409 });
   });
 
+  it("is said to be switched off on the node page's row of this machine, and only then", async () => {
+    expect((await nodes.localHostRow()).switchedOff).toBe(false);
+    process.env.AETHERA_LOCAL_HOST = "off";
+    expect((await nodes.localHostRow()).switchedOff).toBe(true);
+  });
+
   it("takes only the word off", async () => {
     process.env.AETHERA_LOCAL_HOST = "on";
     expect(hosts.localHostOff()).toBe(false);

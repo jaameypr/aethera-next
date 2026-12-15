@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { z } from "zod";
 import { toast } from "sonner";
-import { restoreInToast } from "@/components/backups/follow-job";
+import { followEndTexts, restoreInToast } from "@/components/backups/follow-job";
 import { uploadWorldInToast, worldUploadText } from "@/components/servers/world-upload";
 import {
   ChevronLeft,
@@ -70,7 +70,8 @@ import {
   BackupSelector,
   type BackupSelection,
 } from "@/components/backups/backup-selector";
-import { uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { finishRefusal, uploadChunked, uploadErrorText, type UploadProgress } from "@/lib/utils/upload-chunked";
+import { useKeptPack } from "@/lib/utils/kept-pack";
 import { inferJavaVersion, JAVA_VERSIONS, HIGHEST_JAVA_VERSION } from "@/lib/utils/java-version";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
@@ -81,6 +82,7 @@ import {
   connectionMode,
   routedAddress,
   nameRefused,
+  portLabel,
   type ConnectionChoiceState,
   type NameStatus,
 } from "@/components/servers/connection-choice";
@@ -145,6 +147,8 @@ interface WizardState {
   /** The name in the address; null until typed (the identifier, made a label). */
   routeName: string | null;
   portStatus: "idle" | "checking" | "available" | "taken";
+  /** The port the check found in use, as the page names it (any port the server would publish). */
+  takenPort: string | null;
   maxRam: number;
   maxCpus: number | null;
   // Step 4 — Einstellungen
@@ -171,7 +175,7 @@ type WizardAction =
   | { type: "NEXT" }
   | { type: "PREV" }
   | { type: "SET_ERRORS"; errors: Record<string, string> }
-  | { type: "SET_PORT_STATUS"; status: WizardState["portStatus"] }
+  | { type: "SET_PORT_STATUS"; status: WizardState["portStatus"]; taken?: string | null }
   | { type: "SET_MAX_RAM"; value: number }
   | { type: "SET_MAX_CPUS"; value: number | null }
   | { type: "SET_JVM_PRESET"; preset: JvmPreset }
@@ -210,6 +214,7 @@ const INITIAL_STATE: WizardState = {
   routeMode: null,
   routeName: null,
   portStatus: "idle",
+  takenPort: null,
   maxRam: 8192,
   maxCpus: null,
   whitelist: true,
@@ -272,7 +277,7 @@ function reducer(state: WizardState, action: WizardAction): WizardState {
     case "SET_ERRORS":
       return { ...state, errors: action.errors };
     case "SET_PORT_STATUS":
-      return { ...state, portStatus: action.status };
+      return { ...state, portStatus: action.status, takenPort: action.taken ?? null };
     case "SET_MAX_RAM":
       return {
         ...state,
@@ -503,12 +508,8 @@ function StepTyp({
                         {},
                         (p) => dispatch({ type: "SET_UPLOAD_PROGRESS", progress: p }),
                       );
-                      if (status < 200 || status >= 300) {
-                        let msg = t("servers.create.uploadFailed");
-                        try { msg = (JSON.parse(body) as { error?: string }).error ?? msg; } catch { /* noop */ }
-                        dispatch({ type: "SET_ERRORS", errors: { pack: msg } });
-                        return;
-                      }
+                      // Said as a refusal of a piece is: UPLOADS_OPEN in the user's words.
+                      if (status < 200 || status >= 300) throw finishRefusal(status, body);
                       const result = JSON.parse(body) as { ok: boolean; uploadId?: string; data?: ResolvedPackInfo; error?: string };
                       if (!result.ok || !result.data) {
                         dispatch({ type: "SET_ERRORS", errors: { pack: result.error ?? t("servers.create.unknownError") } });
@@ -879,7 +880,9 @@ function StepResources({
         </div>
         {state.portStatus === "taken" && (
           <p className="text-xs text-destructive animate-shake">
-            {t("servers.wizard.portTakenShort")}
+            {state.takenPort
+              ? t("servers.wizard.portTakenWhich", { port: state.takenPort })
+              : t("servers.wizard.portTakenShort")}
           </p>
         )}
         {state.errors.port && (
@@ -1242,6 +1245,8 @@ export function CreateServerWizard({
     maxCpus: maxCpus ?? null,
   });
   const [isPending, startTransition] = useTransition();
+  // A pack this wizard uploaded and replaced, cleared or left is let go of.
+  const packTaken = useKeptPack(state.packReference.mrpackUploadId);
 
   // Where the server may run: only who creates servers chooses (a blueprint names its host).
   const hosts = useProjectHosts(projectKey, open && !blueprintId);
@@ -1262,16 +1267,18 @@ export function CreateServerWizard({
       if (port < 1024 || port > 65535) return;
       dispatch({ type: "SET_PORT_STATUS", status: "checking" });
       try {
-        const available = await checkPortAction({
+        // Every port the server would publish is checked; the answer names the first in use.
+        const answer = await checkPortAction({
           projectKey,
           port,
           blueprintId,
           host: blueprintId ? undefined : host,
         });
-        dispatch({
-          type: "SET_PORT_STATUS",
-          status: available ? "available" : "taken",
-        });
+        dispatch(
+          answer.free
+            ? { type: "SET_PORT_STATUS", status: "available" }
+            : { type: "SET_PORT_STATUS", status: "taken", taken: portLabel(answer.port, answer.protocol) },
+        );
       } catch {
         dispatch({ type: "SET_PORT_STATUS", status: "idle" });
       }
@@ -1402,9 +1409,11 @@ export function CreateServerWizard({
             });
         if ("refusal" in result) {
           // How players connect was refused: said in the user's words.
-          toast.error(routingCodeText(t, result.refusal) ?? t("servers.create.createFailed"));
+          toast.error(routingCodeText(t, result.refusal, result) ?? t("servers.create.createFailed"));
           return;
         }
+        // The server took the pack.
+        packTaken();
 
         // Restore main backup
         // A restore is a job: followed until it has ended.
@@ -1416,6 +1425,9 @@ export function CreateServerWizard({
             unknown: t("servers.create.unknownError"),
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
+            noRoom: t("servers.backups.restoreNoRoom"),
+            noRoomCow: t("servers.backups.restoreNoRoomCow"),
+            followEnded: followEndTexts(t),
           });
         }
 
@@ -1433,10 +1445,20 @@ export function CreateServerWizard({
             unknown: t("servers.create.unknownError"),
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
+            noRoom: t("servers.backups.restoreNoRoom"),
+            noRoomCow: t("servers.backups.restoreNoRoomCow"),
+            followEnded: followEndTexts(t),
           });
         }
 
         toast.success(t("servers.create.serverCreated"));
+        // A folder a deleted server left under this name: its host moved it
+        // aside, and the one who made the server should know where it went.
+        if (result.folderMovedAside) {
+          toast.message(t("servers.create.folderMovedAside", { folder: result.folderMovedAside }), {
+            duration: 20_000,
+          });
+        }
         onOpenChange(false);
         router.push(`/projects/${projectKey}/servers/${result.serverId}`);
       } catch (err) {

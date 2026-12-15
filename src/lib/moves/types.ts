@@ -44,6 +44,37 @@ export interface MoveHostView {
 }
 
 /** The latest move of a server, as GET /api/servers/<id>/move gives it (null: none worth showing). */
+/** A cleanup an admin stopped waiting for, and what it left on its host. */
+export interface MoveWaitGivenUpView {
+  /** The cleanup (MoveCleanup): "discardStaging", "setAsideOnTarget", "removeCopies" or "setAside". */
+  cleanup: string;
+  host: MoveHostView;
+  /** A folder it left there (in the host's folder of servers); null: none. */
+  folder: string | null;
+  /**
+   * Backup archives it left there (as a backup's path names them); empty for
+   * who may not see the server's backups, who sees `archiveCount` only.
+   */
+  archives: string[];
+  archiveCount: number;
+  at: string;
+}
+
+/** Backups made on the target while the server was there, after it went back (MoveView.targetBackups). */
+export interface MoveTargetBackupsView {
+  /** Empty for who may not see the server's backups: they see `count` only. */
+  items: { id: string; name: string; size: number | null; createdAt: string }[];
+  /** How many there are. */
+  count: number;
+  /** They are being moved back now. */
+  moving: boolean;
+  /** The user may move them back or keep them there now (both hosts reachable for moving back). */
+  canMoveBack: boolean;
+  canKeep: boolean;
+  /** Those an earlier moving back could not move, and why (English); empty for who sees only `count`. One backup may be named twice. */
+  failed: { id: string; name: string; error: string }[];
+}
+
 export interface MoveView {
   id: string;
   state: MoveStateView;
@@ -66,14 +97,27 @@ export interface MoveView {
    * HOST_UNREACHABLE, TARGET_REVOKED, NOT_THE_MOVES_FOLDER, MOVE_MARK_MISSING
    * {host} (going back: the folder on that host lost the move's mark; see
    * canMarkAgain), MOVE_GIVEN_UP, REVERT_NOT_STARTED, MOVE_HOST_ERROR (a host's own words in `error`),
+   * PORT_IN_USE (the server's port on the target was reserved by another server before the switch),
    * MOVE_FAILED (anything else, `error` says what).
    */
   errorCode: string | null;
   errorParams: Record<string, string | number> | null;
   /** After a failure: the server could not be started again on its source. */
   notRestarted: boolean;
+  /** Why, where the page has words of its own: ROUTER_PORT (port 25565 is the source's router's now). */
+  notRestartedCode: string | null;
+  /** Going back puts it on the source by its name there: no port of its own is asked for it. */
+  backByName: boolean;
+  /** An admin gave it up: it ends as soon as the try that runs now has ended. */
+  givingUp: boolean;
   /** Past the switch, the move waits for this host to be reachable again, and goes on then. */
   waitingFor: MoveHostView | null;
+  /**
+   * While its copy goes on (steps "copying" and "backups"): bytes of the
+   * server's files and backup archives that passed so far, of all of them;
+   * no total while the size of a backup it copies is not known yet.
+   */
+  copy: { bytes: number; total: number | null } | null;
   /** The last log lines of a start that failed on the target. */
   logLines: string[];
   /**
@@ -106,6 +150,23 @@ export interface MoveView {
   canMarkAgain: boolean;
   /** What a given-up confirmation left on a host, for an admin to remove by hand. */
   givenUp: { host: MoveHostView; folder: string | null; archives: string[] } | null;
+  /**
+   * The user (nodes.manage) may stop waiting for the cleanups that wait for a
+   * host that cannot be reached (setting a folder aside, removing a copy):
+   * POST /api/servers/<id>/move/give-up-wait. What they would have done is
+   * left where it is, and listed (`waitGivenUp`).
+   */
+  canGiveUpWait: boolean;
+  /** The hosts whose cleanups stopping to wait gives up (only with canGiveUpWait). */
+  giveUpWaitHosts: MoveHostView[];
+  /** Cleanups an admin stopped waiting for: what each left where, for an admin to look at there. */
+  waitGivenUp: MoveWaitGivenUpView[];
+  /**
+   * After going back: the backups of the server made on the target while it
+   * was there, which stayed there. Null when there are none, or the user
+   * decided (POST /api/servers/<id>/move/target-backups).
+   */
+  targetBackups: MoveTargetBackupsView | null;
   /** Part of an "empty this host" run. */
   runId: string | null;
   /** What players type to reach the server: on its source before the move, on its target after it. */
@@ -194,6 +255,12 @@ export interface EmptyRunItemView {
   left: "source" | "target" | null;
   /** The run's confirmation could not confirm this item yet. */
   confirmBlocked: { code: "CLEANUP_PENDING" | "HOST_UNREACHABLE" | "CONFIRM_FAILED"; detail: string | null } | null;
+  /**
+   * Skipped as its game port is taken on the target, after the run ended: it
+   * can move there with another one (POST /api/nodes/<id>/empty/port);
+   * `reasonParams.free` is a free one to offer, when one was found.
+   */
+  canPickPort: boolean;
 }
 
 /** The latest run of "empty this host" for a host, as GET /api/nodes/<id>/empty gives it (null: none). */

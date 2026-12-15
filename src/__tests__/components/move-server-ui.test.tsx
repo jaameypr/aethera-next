@@ -65,6 +65,9 @@ function view(over: Partial<MoveView>): MoveView {
     errorCode: null,
     errorParams: null,
     notRestarted: false,
+    notRestartedCode: null,
+    backByName: false,
+    givingUp: false,
     waitingFor: null,
     logLines: [],
     left: null,
@@ -74,6 +77,11 @@ function view(over: Partial<MoveView>): MoveView {
     canGiveUp: false,
     canMarkAgain: false,
     givenUp: null,
+    copy: null,
+    canGiveUpWait: false,
+    giveUpWaitHosts: [],
+    waitGivenUp: [],
+    targetBackups: null,
     runId: null,
     address: { before: null, after: null },
     target: { routing: "off", nameTaken: false },
@@ -674,6 +682,86 @@ describe("the move at the top of the server page", () => {
     expect(screen.getByText("Stopping the server")).toBeTruthy();
   });
 
+  it("when going back is refused as the server's port is taken there, says the ways on, and goes back with another port (#93)", async () => {
+    let move = view({
+      state: "moved",
+      step: "done",
+      left: { host: LOCAL, bytes: null, backups: 0 },
+      canConfirm: true,
+      canRevert: true,
+    });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    let refuse = true;
+    routes["POST /api/servers/s1/move/revert"] = () => {
+      if (refuse) return { status: 409, body: { error: "Port 25565 is already used by another server", code: "PORT_IN_USE" } };
+      move = view({ state: "reverting", step: "revertStopping" });
+      return { status: 202, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Back to the state before the move" })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to the state before the move" }));
+    let dialog = screen.getByRole("dialog");
+    // Its own port there, unless it is taken: no field before.
+    expect(within(dialog).queryByLabelText("Port on This machine")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "I understand" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Go back" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "The server's port is taken on This machine now. Keep the move by confirming it, or go back with another port.",
+        { description: "Port 25565 is already used by another server" },
+      ),
+    );
+    dialog = screen.getByRole("dialog");
+    const field = within(dialog).getByLabelText("Port on This machine") as HTMLInputElement;
+    const go = within(dialog).getByRole("button", { name: "Go back" }) as HTMLButtonElement;
+    fireEvent.change(field, { target: { value: "70000" } });
+    expect(go.disabled).toBe(true);
+    fireEvent.change(field, { target: { value: "25570" } });
+    expect(go.disabled).toBe(false);
+    refuse = false;
+    fireEvent.click(go);
+
+    await waitFor(() =>
+      expect(posts().at(-1)).toEqual({ key: "POST /api/servers/s1/move/revert", body: { understood: true, port: 25570 } }),
+    );
+    await waitFor(() => expect(screen.getByText("Going back from berlin to This machine")).toBeTruthy());
+  });
+
+  it("offers no other port for going back by name, and says the ways on (#93)", async () => {
+    routes["GET /api/servers/s1/move"] = () => ({
+      status: 200,
+      body: {
+        move: view({
+          state: "moved",
+          step: "done",
+          left: { host: LOCAL, bytes: null, backups: 0 },
+          canConfirm: true,
+          canRevert: true,
+          backByName: true,
+        }),
+      },
+    });
+    routes["POST /api/servers/s1/move/revert"] = () => ({
+      status: 409,
+      body: { error: "Port 25575 is already used by another server", code: "PORT_IN_USE" },
+    });
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Back to the state before the move" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Back to the state before the move" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "I understand" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Go back" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "A port of the server is taken on This machine now. Keep the move by confirming it, or go back once that port is free there.",
+        { description: "Port 25575 is already used by another server" },
+      ),
+    );
+    expect(within(screen.getByRole("dialog")).queryByLabelText("Port on This machine")).toBeNull();
+  });
+
   it("after going back, offers to delete what is left on the new host", async () => {
     routes["GET /api/servers/s1/move"] = () => ({
       status: 200,
@@ -771,6 +859,61 @@ describe("why a move stopped, and the ways out", () => {
       "The server could not be started on the target.",
     );
     expect(screen.getByText("The server could not be started again on This machine.")).toBeTruthy();
+  });
+
+  it("says what to do when the server was not started again because the router there has its port 25565 now (#93)", async () => {
+    await showMove(
+      view({
+        state: "failed",
+        step: "returning",
+        errorCode: "MOVE_NOT_READY",
+        notRestarted: true,
+        notRestartedCode: "ROUTER_PORT",
+      }),
+      "The server did not report running on the target in time.",
+    );
+    expect(
+      screen.getByText(
+        "The server was not started again on This machine: port 25565 is its router's there now, which reaches servers by name. Give the server another port, or switch it to a name, then start it.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("The server could not be started again on This machine.")).toBeNull();
+  });
+
+  it("says to give the server another port when it went back without one another server reserved (M4)", async () => {
+    await showMove(
+      view({
+        state: "failed",
+        step: "returning",
+        errorCode: "TARGET_REVOKED",
+        notRestarted: true,
+        notRestartedCode: "PORT_TAKEN",
+      }),
+      "The target node was revoked, so the server went back to the host it came from.",
+    );
+    const text =
+      "The server was not started on This machine: another server reserved one of its ports there meanwhile. Give the server another port in its settings, then start it.";
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByText("The server could not be started again on This machine.")).toBeNull();
+  });
+
+  it("says it after a going back too, which was not started for a port another server reserved (M4)", async () => {
+    await showMove(
+      view({
+        state: "reverted",
+        step: "done",
+        errorCode: "REVERT_NOT_STARTED",
+        error: "Back on the source, but not started there: a port of it is another server's there now",
+        notRestarted: true,
+        notRestartedCode: "PORT_TAKEN",
+      }),
+      "The server is back on the host it came from, but could not be started there.",
+    );
+    expect(
+      screen.getByText(
+        "The server was not started on This machine: another server reserved one of its ports there meanwhile. Give the server another port in its settings, then start it.",
+      ),
+    ).toBeTruthy();
   });
 
   it("after a failure past the placement, offers to delete the target's newer data, saying so", async () => {
@@ -937,6 +1080,29 @@ describe("why a move stopped, and the ways out", () => {
     await waitFor(() => expect(posts().map((p) => p.key)).toEqual(["POST /api/servers/s1/move/give-up"]));
   });
 
+  it("says that a give-up waits for the try that runs now, and does not offer it again meanwhile (#93)", async () => {
+    let move = view({ state: "reverting", step: "revertRestoring", errorCode: "HOST_UNREACHABLE", canGiveUp: true });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/give-up"] = () => {
+      move = view({ state: "reverting", step: "revertRestoring", errorCode: "HOST_UNREACHABLE", givingUp: true });
+      return { status: 202, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Give up" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Give up" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Give up" }));
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "The move is given up as soon as the try that runs now has ended.",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("An admin gave this up: it ends as soon as the try that runs now has ended.")).toBeTruthy(),
+    );
+    expect(screen.queryByRole("button", { name: "Give up" })).toBeNull();
+  });
+
   it("says why giving up was refused", async () => {
     routes["GET /api/servers/s1/move"] = () => ({
       status: 200,
@@ -1040,5 +1206,284 @@ describe("why a move stopped, and the ways out", () => {
     expect(screen.getByText(".aethera-left-m1")).toBeTruthy();
     expect(screen.getByText("survival-2026-12-01.tar.gz")).toBeTruthy();
     expect(screen.getByText("survival-2026-12-02.tar.gz")).toBeTruthy();
+  });
+});
+
+describe("the follow-ups of a move (#69)", () => {
+  it("says how much of its copy passed, in bytes, while it copies", async () => {
+    await showMove(
+      view({ state: "moving", step: "copying", copy: { bytes: 3 * GB, total: 12 * GB } }),
+      "Moving from This machine to berlin",
+    );
+    expect(screen.getByText("3 GB of 12 GB copied (25%)")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Copy progress" }).getAttribute("aria-valuenow")).toBe("25");
+  });
+
+  it("offers an admin to stop waiting for a cleanup, saying nothing is deleted, and lists what it left where", async () => {
+    let move = view({ state: "confirmed", step: "done", pending: ["removeCopies"], canGiveUpWait: true, giveUpWaitHosts: [ON_BERLIN] });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/give-up-wait"] = () => {
+      move = view({
+        state: "confirmed",
+        step: "done",
+        waitGivenUp: [
+          {
+            cleanup: "removeCopies",
+            host: ON_BERLIN,
+            folder: null,
+            archives: ["s1/backup-0.tar.gz"],
+            archiveCount: 1,
+            at: "2026-12-06T11:00:00.000Z",
+          },
+        ],
+      });
+      return { status: 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop waiting" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/What it would have set aside or removed there stays where it is/)).toBeTruthy();
+    expect(within(dialog).getByText(/Nothing is deleted\./)).toBeTruthy();
+    expect(posts()).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop waiting" }));
+
+    await waitFor(() => expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/give-up-wait", body: undefined }]));
+    await waitFor(() => expect(screen.getByText("An admin stopped waiting for a cleanup of this move.")).toBeTruthy());
+    expect(screen.getByText("Left on berlin until an admin removes it by hand:")).toBeTruthy();
+    expect(screen.getByText("s1/backup-0.tar.gz")).toBeTruthy();
+    expect(toast.success).toHaveBeenCalledWith("No longer waiting; what was left is listed");
+  });
+
+  it("does not offer to stop waiting to one who may not", async () => {
+    await showMove(
+      view({ state: "moved", step: "done", pending: ["removeCopies"], canGiveUpWait: false }),
+      "Cleanup waits for berlin to be reachable.",
+    );
+    expect(screen.queryByRole("button", { name: "Stop waiting" })).toBeNull();
+  });
+
+  it("lists the backups made on the target after going back, and moves them back or keeps them", async () => {
+    const backups = {
+      items: [{ id: "b1", name: "survival-2026-12-07.tar.gz", size: GB, createdAt: "2026-12-07T10:00:00.000Z" }],
+      count: 1,
+      moving: false,
+      canMoveBack: true,
+      canKeep: true,
+      failed: [],
+    };
+    let move = view({ state: "reverted", step: "done", targetBackups: backups });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/target-backups"] = (init) => {
+      const body = JSON.parse(String(init?.body)) as { action: string };
+      move = view({
+        state: "reverted",
+        step: "done",
+        targetBackups: body.action === "back" ? { ...backups, moving: true, canMoveBack: false, canKeep: false } : null,
+      });
+      return { status: body.action === "back" ? 202 : 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() =>
+      expect(
+        screen.getByText("Backups were made on berlin while the server was there. They stay there unless you move them back."),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByText("survival-2026-12-07.tar.gz")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Move back to This machine" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/target-backups", body: { action: "back" } }]),
+    );
+    await waitFor(() => expect(screen.getByText("Moving the backups made on berlin back to This machine…")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Keep on berlin" })).toBeNull();
+  });
+
+  it("keeps the backups made on the target where they are when asked to", async () => {
+    let move = view({
+      state: "reverted",
+      step: "done",
+      targetBackups: {
+        items: [{ id: "b1", name: "survival-2026-12-07.tar.gz", size: null, createdAt: "2026-12-07T10:00:00.000Z" }],
+        count: 1,
+        moving: false,
+        canMoveBack: false,
+        canKeep: true,
+        failed: [{ id: "b0", name: "survival-2026-12-06.tar.gz", error: "The copy of the backup survival-2026-12-06.tar.gz on the source is not the same as the target's" }],
+      },
+    });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/target-backups"] = () => {
+      move = view({ state: "reverted", step: "done" });
+      return { status: 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Keep on berlin" })).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Move back to This machine" })).toBeNull();
+    expect(screen.getByText("Some backups could not be moved back, or their old copy stayed on the target:")).toBeTruthy();
+    expect(screen.getByText("survival-2026-12-06.tar.gz")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep on berlin" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/target-backups", body: { action: "keep" } }]),
+    );
+    expect(toast.success).toHaveBeenCalledWith("The backups stay on berlin");
+  });
+
+  it("says a restore its node may still run, with the last progress the panel saw of it", async () => {
+    const { RestoreOnNode } = await import("@/components/servers/restore-on-node");
+    render(
+      <RestoreOnNode
+        node="berlin"
+        restore={{ since: "2026-12-06T10:00:00.000Z", percent: 63, message: "Extracting world", at: "2026-12-06T10:05:00.000Z", detailed: true }}
+      />,
+    );
+    expect(screen.getByText(/A backup is being restored into this server on berlin/)).toBeTruthy();
+    expect(screen.getByText(/Last seen: 63% Extracting world/)).toBeTruthy();
+    cleanup();
+    render(<RestoreOnNode node="berlin" restore={{ since: "2026-12-06T10:00:00.000Z", percent: null, message: null, at: null, detailed: true }} />);
+    expect(screen.getByText("The panel saw no progress of it. It shows none until the restore has ended.")).toBeTruthy();
+  });
+});
+
+describe("the follow-ups of a move, round 1 of their review (#69)", () => {
+  it("says how much of its copy passed without a total while a backup's size is not known yet (beh 5)", async () => {
+    await showMove(
+      view({ state: "moving", step: "copying", copy: { bytes: 3 * GB, total: null } }),
+      "Moving from This machine to berlin",
+    );
+    expect(screen.getByText("3 GB copied so far")).toBeTruthy();
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBeNull();
+  });
+
+  it("names in its question only the hosts whose cleanups it stops waiting for (beh 8)", async () => {
+    routes["GET /api/servers/s1/move"] = () => ({
+      status: 200,
+      body: {
+        move: view({
+          state: "moved",
+          step: "done",
+          pending: ["removeCopies", "restartOnSource"],
+          canGiveUpWait: true,
+          giveUpWaitHosts: [ON_BERLIN],
+        }),
+      },
+    });
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop waiting" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/The cleanup that waits for berlin is given up\./)).toBeTruthy();
+    expect(within(dialog).queryByText(/This machine/)).toBeNull();
+  });
+
+  it("says only how many backups were made on the target, or left by a cleanup, to one who may not see them (sec 5)", async () => {
+    await showMove(
+      view({
+        state: "reverted",
+        step: "done",
+        targetBackups: { items: [], count: 2, moving: false, canMoveBack: false, canKeep: false, failed: [] },
+        waitGivenUp: [
+          { cleanup: "removeCopies", host: ON_BERLIN, folder: null, archives: [], archiveCount: 3, at: "2026-12-06T11:00:00.000Z" },
+        ],
+      }),
+      "Backups were made on berlin while the server was there. They stay there unless you move them back.",
+    );
+    expect(screen.getByText("2 backups")).toBeTruthy();
+    expect(screen.getByText("3 backups")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Keep on|Dismiss/ })).toBeNull();
+  });
+
+  it("offers to dismiss what moving the backups back could not do once none are left to keep (beh 8)", async () => {
+    let move = view({
+      state: "reverted",
+      step: "done",
+      targetBackups: {
+        items: [],
+        count: 0,
+        moving: false,
+        canMoveBack: false,
+        canKeep: true,
+        failed: [{ id: "b0", name: "survival-2026-12-06.tar.gz", error: "Moved back; its old copy on the target could not be removed" }],
+      },
+    });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/target-backups"] = () => {
+      move = view({ state: "reverted", step: "done" });
+      return { status: 200, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Keep on berlin" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() =>
+      expect(posts()).toEqual([{ key: "POST /api/servers/s1/move/target-backups", body: { action: "keep" } }]),
+    );
+    expect(toast.success).toHaveBeenCalledWith("Dismissed");
+  });
+
+  it("looks again while a restore on a node is shown, so it goes once the node says it ended (beh 2)", async () => {
+    const { RestoreOnNode } = await import("@/components/servers/restore-on-node");
+    vi.useFakeTimers();
+    try {
+      const shown = render(
+        <RestoreOnNode
+          node="berlin"
+          restore={{ since: "2026-12-06T10:00:00.000Z", percent: 63, message: "Extracting world", at: "2026-12-06T10:05:00.000Z", detailed: true }}
+        />,
+      );
+      expect(router.refresh).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+      shown.unmount();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says a restore's progress only to who may see the server's backups (sec 5)", async () => {
+    const { RestoreOnNode } = await import("@/components/servers/restore-on-node");
+    render(
+      <RestoreOnNode node="berlin" restore={{ since: "2026-12-06T10:00:00.000Z", percent: null, message: null, at: null, detailed: false }} />,
+    );
+    expect(screen.getByText(/A backup is being restored into this server on berlin/)).toBeTruthy();
+    expect(screen.queryByText(/Last seen/)).toBeNull();
+    expect(screen.queryByText(/The panel saw no progress of it/)).toBeNull();
+  });
+});
+
+describe("the follow-ups of a move, round 2 of their review (#69)", () => {
+  it("lists one backup twice when two tries said something of it, each line its own (2)", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      routes["GET /api/servers/s1/move"] = () => ({
+        status: 200,
+        body: {
+          move: view({
+            state: "reverted",
+            step: "done",
+            targetBackups: {
+              items: [{ id: "b1", name: "survival.tar.gz", size: 10, createdAt: "2026-12-07T10:00:00.000Z" }],
+              count: 1,
+              moving: false,
+              canMoveBack: true,
+              canKeep: true,
+              failed: [
+                { id: "b1", name: "survival.tar.gz", error: "An earlier try that was cut off may have left a copy without a record on the source (x/survival.tar.gz)" },
+                { id: "b1", name: "survival.tar.gz", error: "The copy of the backup survival.tar.gz on the source is not the same as the target's" },
+              ],
+            },
+          }),
+        },
+      });
+      renderStatus();
+      await waitFor(() => expect(screen.getByText(/An earlier try that was cut off/)).toBeTruthy());
+      expect(screen.getByText(/is not the same as the target's/)).toBeTruthy();
+      expect(said.mock.calls.some((call) => call.some((part) => /same key/.test(String(part))))).toBe(false);
+    } finally {
+      said.mockRestore();
+    }
   });
 });

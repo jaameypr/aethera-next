@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import type { TFunction } from "@/lib/i18n/index";
 import type { MoveStateView, MoveView } from "@/lib/moves/types";
+import { routingRefusalParams } from "@/components/servers/routing-errors";
 
 /** The id the panel's own machine has among the hosts. */
 export const LOCAL_HOST = "local";
@@ -25,7 +26,7 @@ export function moveBlocksNew(move: MoveView | null): boolean {
 }
 
 /** The codes whose words cannot say what happened: the panel's English comes along as details. */
-const WITH_DETAIL = new Set(["MOVE_FAILED", "MOVE_HOST_ERROR"]);
+const WITH_DETAIL = new Set(["MOVE_FAILED", "MOVE_HOST_ERROR", "GIVE_UP_FAILED"]);
 
 /** Why a move failed, or an item of a run was skipped, in the user's words. */
 export interface Reason {
@@ -63,6 +64,7 @@ const KNOWN_CODES = new Set([
   "SERVER_MOVING",
   "MOVE_PENDING",
   "NODE_NOT_OPEN",
+  "NOT_ON_HOST",
   "HOST_UNREACHABLE",
   "PORT_IN_USE",
   "IDENTIFIER_TAKEN",
@@ -75,15 +77,27 @@ const KNOWN_CODES = new Set([
   "ROUTED_SERVER_MOVE",
   "PORT_NEEDED",
   "ROUTE_NAME_TAKEN",
+  "ROUTE_NAME_HELD",
+  "ROUTE_QUOTA",
   "ROUTES_FULL",
   "ROUTING_NEEDS_UPDATE",
   "ROUTING_OFF",
   "ROUTE_NAME_INVALID",
+  "AUTOPAUSE_HARDENED",
+  "EMPTY_ITEM_MOVING",
+  "EMPTY_NO_PORT_ITEM",
+  "SERVER_DELETED",
+  "NO_PORT_NEEDED",
+  "NO_TARGET_BACKUPS",
 ]);
 
 export interface ApiError {
   error?: string;
   code?: string;
+  /** ROUTE_QUOTA: the most names one project may have on the host. */
+  limit?: number;
+  /** ROUTE_NAME_HELD: until when the name is held for another project (ISO time). */
+  until?: string;
 }
 
 /** What a refused request said, or nothing readable. */
@@ -95,7 +109,10 @@ export async function readError(res: Response): Promise<ApiError> {
 /** Shows a refusal the way the other pages do: a toast with the panel's message. */
 export function toastError(body: ApiError, t: TFunction, fallbackKey: string): void {
   if (body.code && KNOWN_CODES.has(body.code)) {
-    toast.error(t(`servers.move.errors.${body.code}`), body.error ? { description: body.error } : undefined);
+    toast.error(
+      t(`servers.move.errors.${body.code}`, routingRefusalParams(body)),
+      body.error ? { description: body.error } : undefined,
+    );
     return;
   }
   toast.error(body.error ?? t(fallbackKey));

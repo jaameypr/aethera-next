@@ -6,7 +6,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chown, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { signOrder } from "@/host/protocol/messages";
 import type { PortList, PortSpec } from "@/host/protocol/cloudnet";
 import type { HelperCall } from "@/host/cloudnet/helper-client";
@@ -163,7 +163,16 @@ let stop: AbortController;
 let logs: string[];
 let running: Promise<void>[] = [];
 
+/**
+ * The CloudNet runner refuses root, and these tests run as root in a Linux
+ * container: they act as the user they run as where that is not root, or
+ * else as 1000 (root's files pass the config's owner check anyway).
+ */
+const realGetuid = Object.getOwnPropertyDescriptor(process, "getuid");
+const NOT_ROOT = ((uid) => (uid !== undefined && uid !== 0 ? uid : 1000))(process.getuid?.());
+
 beforeEach(async () => {
+  if (realGetuid) Object.defineProperty(process, "getuid", { value: () => NOT_ROOT, configurable: true, writable: true });
   await NodeModel.deleteMany({});
   await ProjectLogModel.deleteMany({});
   await mongoose.connection.collection("networks").deleteMany({});
@@ -219,6 +228,7 @@ afterEach(async () => {
   presence.forgetAll();
   outbox.dropAll();
   await rm(stateDir, { recursive: true, force: true });
+  if (realGetuid) Object.defineProperty(process, "getuid", realGetuid);
 });
 
 const TIMING = {
@@ -239,11 +249,10 @@ async function enrolled(name = "lobby") {
   const { token, nodeId } = await nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch, role: "cloudnet" });
   // The REST credentials the install created, which only the runner reads.
-  await writeFile(
-    path.join(stateDir, "cloudnet-rest.json"),
-    JSON.stringify({ user: "aethera", password: "secret-password" }),
-    { mode: 0o600 },
-  );
+  const creds = path.join(stateDir, "cloudnet-rest.json");
+  await writeFile(creds, JSON.stringify({ user: "aethera", password: "secret-password" }), { mode: 0o600 });
+  // They are the runner's user's own: when the tests run as root, that is the user they act as.
+  if (realGetuid && process.geteuid?.() === 0) await chown(creds, NOT_ROOT, NOT_ROOT);
   return nodeId;
 }
 
@@ -258,7 +267,8 @@ function start() {
     log: (line) => logs.push(line),
   });
   running.push(run);
-  run.catch(() => {});
+  // Its end shows in what it said, should a test time out.
+  run.catch((err) => logs.push(`The runner ended: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 async function until<T>(check: () => Promise<T | undefined | false> | T | undefined | false, ms = 8_000): Promise<T> {

@@ -484,3 +484,133 @@ describe("emptying a host", () => {
     expect(after.items[0].confirmBlocked).toMatchObject({ code: "HOST_UNREACHABLE" });
   });
 });
+
+describe("the follow-ups of a move (#69)", () => {
+  const giveUpWait = () => import("@/app/api/servers/[id]/move/give-up-wait/route");
+  const targetBackups = () => import("@/app/api/servers/[id]/move/target-backups/route");
+  const portPick = () => import("@/app/api/nodes/[id]/empty/port/route");
+
+  it("stops waiting for a cleanup only with nodes.manage, and only while its host cannot be reached", async () => {
+    const post = (who?: { headers: Record<string, string> }, id = serverId) =>
+      giveUpWait().then((r) => r.POST(req(`/api/servers/${id}/move/give-up-wait`, "POST", who?.headers), ctx({ id })));
+    const record = await movedRecord(owner.id);
+    // Its source (the node, offline here) still owes setting its folder aside.
+    await ServerMoveModel.updateOne({ _id: record._id }, { $set: { asideOnSource: false, pending: ["setAside"] } });
+    expect((await post()).status).toBe(401);
+    // The project's owner and admin are not enough: what is left is an admin's to remove by hand.
+    expect((await post(owner)).status).toBe(403);
+    expect((await post(admin)).status).toBe(403);
+    expect((await ServerMoveModel.findById(record._id).lean())?.pending).toEqual(["setAside"]);
+
+    const manage = await userWith([{ name: "nodes.manage", allow: true }]);
+    expect((await post(manage, new mongoose.Types.ObjectId().toString())).status).toBe(404);
+    const res = await post(manage);
+    expect(res.status).toBe(200);
+    expect((await res.json()).move).toMatchObject({
+      state: "moved",
+      waitGivenUp: [{ cleanup: "setAside", host: { id: nodeId }, folder: "proj-mc", archives: [] }],
+    });
+    const after = await ServerMoveModel.findById(record._id).lean();
+    expect(after?.pending).toEqual([]);
+    expect(after?.state).toBe("moved");
+    // Nothing is left to stop waiting for.
+    expect((await post(manage)).status).toBe(409);
+  });
+
+  it("decides on the backups made on the target only for who may confirm, with an action it knows", async () => {
+    const post = (who: { headers: Record<string, string> } | undefined, body: unknown) =>
+      targetBackups().then((r) =>
+        r.POST(req(`/api/servers/${serverId}/move/target-backups`, "POST", who?.headers, body), ctx({ id: serverId })),
+      );
+    // Without any move: who may not decide hears 403, not whether it has one (sec 3).
+    expect((await post(stranger, { action: "keep" })).status).toBe(403);
+    expect((await post(manager, { action: "back" })).status).toBe(403);
+    expect((await post(owner, { action: "keep" })).status).toBe(409);
+    // Gone back from the panel's machine (its target) to the node.
+    const record = await movedRecord(owner.id);
+    await ServerMoveModel.updateOne({ _id: record._id }, { $set: { state: "reverted" } });
+    // Where going back put it.
+    await ServerModel.updateOne({ _id: serverId }, { $set: { host: nodeId } });
+    const BackupModel = (await import("@/lib/db/models/backup")).BackupModel;
+    await BackupModel.deleteMany({});
+    expect((await post(undefined, { action: "keep" })).status).toBe(401);
+    expect((await post(manager, { action: "keep" })).status).toBe(403);
+    expect((await post(stranger, { action: "back" })).status).toBe(403);
+    expect((await post(owner, { action: "drop" })).status).toBe(400);
+    // None were made there: there is nothing to decide.
+    expect((await post(owner, { action: "keep" })).status).toBe(409);
+
+    await BackupModel.create({
+      serverId,
+      name: "made there",
+      filename: "made-there.tar.gz",
+      path: `${serverId}/made-there.tar.gz`,
+      size: 10,
+      components: ["world"],
+      status: "completed",
+      strategy: "sync",
+      createdBy: owner.id,
+    });
+    // Moving them back needs both hosts: the node is offline here.
+    expect((await post(admin, { action: "back" })).status).toBe(503);
+    expect((await ServerMoveModel.findById(record._id).lean())?.targetBackupsKept).toBeFalsy();
+    const kept = await post(admin, { action: "keep" });
+    expect(kept.status).toBe(200);
+    expect((await kept.json()).move.targetBackups).toBeNull();
+    expect((await ServerMoveModel.findById(record._id).lean())?.targetBackupsKept).toBe(true);
+    // The backup stays where it was made.
+    expect(await BackupModel.countDocuments({ host: { $in: [null, "local"] } })).toBe(1);
+    expect((await post(admin, { action: "keep" })).status).toBe(409);
+  });
+
+  it("moves a server the run skipped for its game port with another port only with nodes.manage, after the run ended", async () => {
+    const manage = await userWith([{ name: "nodes.manage", allow: true }]);
+    const post = (who: { headers: Record<string, string> }, body: unknown) =>
+      portPick().then((r) => r.POST(req(`/api/nodes/${nodeId}/empty/port`, "POST", who.headers, body), ctx({ id: nodeId })));
+    const run = await HostEmptyRunModel.create({
+      from: nodeId,
+      to: "local",
+      startedBy: manage.id,
+      state: "running",
+      items: [
+        {
+          kind: "server",
+          refId: serverId,
+          name: "Server",
+          state: "skipped",
+          reason: "Port 25565 is taken on the target",
+          reasonCode: "PORT_IN_USE",
+          reasonParams: { port: 25565, kind: "game", free: 25566 },
+        },
+      ],
+    });
+    for (const who of [owner, stranger]) expect((await post(who, { serverId, port: 25566 })).status).toBe(403);
+    // Not while the run goes on: it may still move it.
+    expect((await post(manage, { serverId, port: 25566 })).status).toBe(409);
+    await HostEmptyRunModel.updateOne({ _id: run._id }, { $set: { state: "done" } });
+    expect((await post(manage, { serverId })).status).toBe(400);
+    expect((await post(manage, { serverId, port: 70000 })).status).toBe(400);
+    expect((await post(manage, { serverId: new mongoose.Types.ObjectId().toString(), port: 25566 })).status).toBe(409);
+    // Not a server that is not on the run's host (any more): as the run checks it (sec 2).
+    const notThere = await post(manage, { serverId, port: 25566 });
+    expect(notThere.status).toBe(409);
+    expect((await notThere.json()).code).toBe("NOT_ON_HOST");
+    expect(moves.beginMove).not.toHaveBeenCalled();
+
+    await ServerModel.updateOne({ _id: serverId }, { $set: { host: nodeId } });
+    const res = await post(manage, { serverId, port: 25566 });
+    expect(res.status).toBe(202);
+    const [asked] = vi.mocked(moves.beginMove).mock.calls;
+    expect(asked.slice(0, 3)).toEqual([serverId, "local", manage.id]);
+    expect(String(asked[3]?.runId)).toBe(run._id.toString());
+    expect(asked[3]?.port).toBe(25566);
+    const item = await until(async () => {
+      const now = (await HostEmptyRunModel.findById(run._id).lean())?.items[0];
+      return now?.state !== "moving" ? now : null;
+    });
+    // The move here is a stand-in that wrote no record: the item says it failed, with why.
+    expect(item).toMatchObject({ state: "failed", reasonCode: "MOVE_FAILED" });
+    // It is no longer an item skipped for its port.
+    expect((await post(manage, { serverId, port: 25566 })).status).toBe(409);
+  });
+});

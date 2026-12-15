@@ -9,8 +9,10 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import archiver from "archiver";
+import yauzl from "yauzl";
 import {
   ZIP_MAX_ENTRIES,
+  ZIP_NAMES_MAX_BYTES,
   convertWorldZip,
   convertZipToTarGz,
   entryName,
@@ -77,9 +79,11 @@ describe("limits on converting a zip", () => {
     console.log(`zip with ${ZIP_MAX_ENTRIES + 1} entries built in ${Date.now() - started} ms`);
     const out = path.join(root, "many.tar.gz");
 
-    await expect(convertZipToTarGz(zip, out)).rejects.toThrow(
-      "The zip holds more than 200000 entries",
-    );
+    // The code lets the page say it in the user's language.
+    await expect(convertZipToTarGz(zip, out)).rejects.toMatchObject({
+      message: "The zip holds more than 200000 entries",
+      code: "ZIP_ENTRIES",
+    });
     expect(await exists(out)).toBe(false);
   }, 120_000);
 
@@ -92,6 +96,19 @@ describe("limits on converting a zip", () => {
     const out = path.join(root, "big.tar.gz");
 
     await expect(convertZipToTarGz(zip, out)).rejects.toThrow(/^The zip unpacks to more than 1000/);
+    expect(await exists(out)).toBe(false);
+  });
+
+  it("names the upload limit it unpacks past as a size, with a code and the limit for the page", async () => {
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(3 * 1024 * 1024);
+    const zip = await writeZip((a) => a.append(Buffer.alloc(3 * 1024 * 1024 + 1), { name: "big" }));
+    const out = path.join(root, "past-upload-limit.tar.gz");
+
+    await expect(convertZipToTarGz(zip, out)).rejects.toMatchObject({
+      message: "The zip unpacks to more than 3 MiB",
+      code: "ZIP_TOO_LARGE",
+      limit: 3 * 1024 * 1024,
+    });
     expect(await exists(out)).toBe(false);
   });
 
@@ -212,6 +229,47 @@ describe("limits on converting a zip", () => {
   });
 });
 
+describe("a world zip", () => {
+  it("is opened once, and its directory read once, for all its checks and its conversion", async () => {
+    const level = randomBytes(100);
+    const region = randomBytes(50_000);
+    const zip = await writeZip((a) => {
+      a.append(Buffer.from("readme"), { name: "other/readme.txt" });
+      a.append(level, { name: "My World/level.dat" });
+      a.append(region, { name: "My World/region/r.0.0.mca" });
+      a.append(Buffer.from("mac"), { name: "__MACOSX/My World/._level.dat" });
+    });
+    const opens = vi.spyOn(yauzl, "open");
+    const reads = vi.spyOn(yauzl.ZipFile.prototype, "readEntry");
+    const out = path.join(root, "once.tar.gz");
+    const rooms: number[] = [];
+
+    const world = await convertWorldZip(zip, out, undefined, async (bytes) => void rooms.push(bytes));
+
+    expect(world).toEqual({ names: ["world/level.dat", "world/region/r.0.0.mca"], unpacked: 50_100 });
+    expect(await namesIn(out)).toEqual(["world/level.dat", "world/region/r.0.0.mca"]);
+    expect(rooms).toHaveLength(1);
+    expect(opens).toHaveBeenCalledTimes(1);
+    // One read of each of the 4 entries of the directory, and the one that finds its end.
+    expect(reads).toHaveBeenCalledTimes(5);
+    opens.mockRestore();
+    reads.mockRestore();
+  });
+
+  it("is refused when the names of its entries take more than they may in all, before anything is written", async () => {
+    const long = "n".repeat(60_000);
+    const count = Math.ceil(ZIP_NAMES_MAX_BYTES / 60_000) + 1;
+    const zip = await writeZip((a) => {
+      a.append(Buffer.from("level"), { name: "world/level.dat" });
+      for (let i = 0; i < count; i++) a.append(Buffer.alloc(0), { name: `other/${i}${long}`, store: true });
+    });
+    const out = path.join(root, "names.tar.gz");
+
+    await expect(convertWorldZip(zip, out)).rejects.toMatchObject({ code: "ZIP_NAMES" });
+    expect(await exists(out)).toBe(false);
+  }, 60_000);
+});
+
 describe("a zip whose entries share their bytes", () => {
   const OVERLAP = "The zip's entries overlap; it is refused";
 
@@ -297,9 +355,12 @@ describe("the size of what a zip converts to", () => {
     const zip = await writeZip((a) => a.append(randomBytes(64 * 1024), { name: "random.bin" }));
     const out = path.join(root, "past-limit.tar.gz");
 
-    await expect(convertZipToTarGz(zip, out, undefined, undefined, () => 1000)).rejects.toThrow(
-      "The zip converts to more than 1000 bytes",
-    );
+    await expect(convertZipToTarGz(zip, out, undefined, undefined, () => 2048)).rejects.toMatchObject({
+      // The limit is the room its directory asked for, not the upload limit: not named.
+      message: "The zip holds more than its directory says; it is refused",
+      code: "ZIP_SIZE_MISMATCH",
+      limit: undefined,
+    });
     expect(await exists(out)).toBe(false);
   });
 });

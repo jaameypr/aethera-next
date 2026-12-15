@@ -5,9 +5,7 @@ import { connectDB } from "@/lib/db/connection";
 import { BackupModel, type IBackup } from "@/lib/db/models/backup";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ProjectModel } from "@/lib/db/models/project";
-import { UserModel } from "@/lib/db/models/user";
-import { RoleModel } from "@/lib/db/models/role";
-import { hasPermission } from "@/lib/permissions";
+import { checkPermission } from "@/lib/services/permission-check";
 import { assertServerPermission } from "@/lib/services/server-access";
 import { forbidden, notFound } from "@/lib/api/errors";
 
@@ -35,17 +33,6 @@ async function loadBackup(backupId: string): Promise<IBackup> {
   return backup;
 }
 
-async function holdsGlobalPermission(userId: string, permission: string): Promise<boolean> {
-  const user = await UserModel.findById(userId).lean();
-  if (!user) return false;
-  const roles = await RoleModel.find({ name: { $in: user.roles } }).lean();
-  return hasPermission(
-    user.permissions,
-    roles.flatMap((r) => r.permissions),
-    permission,
-  );
-}
-
 /** Throws unless the user may use the backup. Returns the backup. */
 export async function assertBackupAccess(backupId: string, userId: string): Promise<IBackup> {
   const backup = await loadBackup(backupId);
@@ -57,7 +44,7 @@ export async function assertBackupAccess(backupId: string, userId: string): Prom
   }
 
   if (backup.createdBy?.toString() === userId) return backup;
-  if (await holdsGlobalPermission(userId, SERVERLESS_PERMISSION)) return backup;
+  if (await checkPermission(userId, SERVERLESS_PERMISSION)) return backup;
   throw forbidden("Permission denied");
 }
 
@@ -94,7 +81,7 @@ export async function accessibleBackupFilter(userId: string): Promise<QueryFilte
   // Backups without a server: the user's own, or all of them with the
   // global permission. "Without a server" has to be looked up, because the
   // backup keeps the id of a server that was deleted.
-  const seesAllServerless = await holdsGlobalPermission(userId, SERVERLESS_PERMISSION);
+  const seesAllServerless = await checkPermission(userId, SERVERLESS_PERMISSION);
   const scope: QueryFilter<IBackup> = seesAllServerless ? {} : { createdBy: uid };
   const referenced = await BackupModel.distinct("serverId", scope);
   const existing = new Set(

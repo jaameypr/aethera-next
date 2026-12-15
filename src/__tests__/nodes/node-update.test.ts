@@ -76,7 +76,12 @@ beforeEach(async () => {
   answer = async () => ({ state: "updating" });
 });
 
-async function activeNode(over: Record<string, unknown> = {}) {
+/**
+ * An active node of the record. `seen`: its runner is connected now. A node
+ * that is away is never seen: the panel also reads a recent lastSeenAt as
+ * connected, and a seen node's lastSeenAt is written in the background.
+ */
+async function activeNode(over: Record<string, unknown> = {}, { seen = true } = {}) {
   const node = await NodeModel.create({
     name: `node-${Math.random().toString(36).slice(2, 8)}`,
     state: "active",
@@ -88,7 +93,7 @@ async function activeNode(over: Record<string, unknown> = {}) {
     ...over,
   });
   const nodeId = node._id.toString();
-  presence.touch(nodeId);
+  if (seen) presence.touch(nodeId);
   return nodeId;
 }
 
@@ -100,6 +105,31 @@ describe("the panel serves a node's runner, as its record says", () => {
     expect(updates.recordedSupport({ runnerVersion: "0.0.0-dev", runnerProtocol: PROTOCOL, runnerImage: NEW_IMAGE })).toBe("current");
     expect(updates.recordedSupport({ runnerVersion: "1.2.0" })).toBe("too-old");
     expect(updates.recordedSupport({})).toBeNull();
+  });
+});
+
+describe("the node list and server hardening", () => {
+  it("gives each node what its runner said last of server hardening, null when it said nothing", async () => {
+    const hardens = await activeNode({ serverHardening: true });
+    const plain = await activeNode({ serverHardening: false });
+    const old = await activeNode();
+    const listed = new Map((await nodes.listNodes()).map((n) => [n.id, n]));
+    expect(listed.get(hardens)?.serverHardening).toBe(true);
+    expect(listed.get(plain)?.serverHardening).toBe(false);
+    expect(listed.get(old)?.serverHardening).toBeNull();
+  });
+
+  it("gives the panel's own machine its own setting", async () => {
+    const before = process.env.AETHERA_SERVER_HARDENING;
+    try {
+      process.env.AETHERA_SERVER_HARDENING = "true";
+      expect((await nodes.localHostRow()).serverHardening).toBe(true);
+      delete process.env.AETHERA_SERVER_HARDENING;
+      expect((await nodes.localHostRow()).serverHardening).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_SERVER_HARDENING;
+      else process.env.AETHERA_SERVER_HARDENING = before;
+    }
   });
 });
 
@@ -187,8 +217,7 @@ describe("updating a node's runner", () => {
   });
 
   it("refuses a node that is away, revoked or unknown, and a panel without a pinned runner image", async () => {
-    const away = await activeNode();
-    presence.forget(away);
+    const away = await activeNode({}, { seen: false });
     await expect(updates.startRunnerUpdate(away, admin.toString())).rejects.toMatchObject({ code: "NODE_UNREACHABLE" });
     const revoked = await activeNode({ state: "revoked" });
     await expect(updates.startRunnerUpdate(revoked, admin.toString())).rejects.toMatchObject({ statusCode: 404 });
@@ -463,6 +492,15 @@ describe("a runner is not updated while work runs on its node (review P1)", () =
     const move = await ServerMoveModel.collection.insertOne({ state: "moving", from: "local", to: nodeId, waitingFor: null, error: null });
     await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
     await ServerMoveModel.collection.updateOne({ _id: move.insertedId }, { $set: { state: "done" } });
+    // One that went back, while the backups made on it are moved back; not one between other hosts.
+    await ServerMoveModel.collection.updateOne(
+      { _id: move.insertedId },
+      { $set: { state: "reverted", targetBackupsMoving: { by: "a-panel", run: "a-run", at: new Date() } } },
+    );
+    await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
+    await ServerMoveModel.collection.updateOne({ _id: move.insertedId }, { $set: { to: elsewhere } });
+    expect(await updates.workOnNode(nodeId)).toBeNull();
+    await ServerMoveModel.collection.updateOne({ _id: move.insertedId }, { $unset: { targetBackupsMoving: 1 } });
     const run = await HostEmptyRunModel.collection.insertOne({ state: "running", from: nodeId, to: elsewhere });
     await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
 
@@ -501,7 +539,37 @@ describe("removing a node", () => {
   it("counts a backup kept on it, or a copy there", async () => {
     const nodeId = await activeNode();
     await BackupModel.collection.insertOne({ host: "local", copies: [{ host: nodeId, path: "x" }] });
-    expect(await nodes.leftOnNode(nodeId)).toEqual({ servers: 0, backups: 1 });
+    // No restore put a copy on it (#69).
+    expect(await nodes.leftOnNode(nodeId)).toEqual({ servers: 0, backups: 1, restoreCopies: [] });
+  });
+
+  it("lists the restore copies left on it by when its runner was last seen, also days after (beh 1)", async () => {
+    const { RestoreCopyModel } = await import("@/lib/db/models/restore-copy");
+    const hour = 60 * 60_000;
+    const lastSeenAt = new Date(Date.now() - 72 * hour);
+    const nodeId = await activeNode({ lastSeenAt }, { seen: false });
+    const copy = (location: string, createdAt: Date) =>
+      RestoreCopyModel.collection.insertOne({ host: nodeId, location, size: 7, createdAt, updatedAt: createdAt });
+    // Put there an hour before its runner was last seen: it did not run since to remove it.
+    await copy("restores/left.tar.gz", new Date(lastSeenAt.getTime() - hour));
+    // Two days older than that: its runner removed it while it ran.
+    await copy("restores/swept.tar.gz", new Date(lastSeenAt.getTime() - 48 * hour));
+    const listed = async () => (await nodes.leftOnNode(nodeId)).restoreCopies.map((c) => c.location);
+    expect(await listed()).toEqual(["restores/left.tar.gz"]);
+    // Revoked days after it went away: still there.
+    await NodeModel.updateOne({ _id: nodeId }, { $set: { state: "revoked", revokedAt: new Date() } });
+    expect(await listed()).toEqual(["restores/left.tar.gz"]);
+  });
+
+  it("lists on a connected node only the restore copies its runner has not removed yet (beh 1)", async () => {
+    const { RestoreCopyModel } = await import("@/lib/db/models/restore-copy");
+    const hour = 60 * 60_000;
+    const nodeId = await activeNode({ lastSeenAt: new Date() });
+    for (const [location, age] of [["restores/new.tar.gz", hour], ["restores/old.tar.gz", 48 * hour]] as const) {
+      const createdAt = new Date(Date.now() - age);
+      await RestoreCopyModel.collection.insertOne({ host: nodeId, location, size: 7, createdAt, updatedAt: createdAt });
+    }
+    expect((await nodes.leftOnNode(nodeId)).restoreCopies.map((c) => c.location)).toEqual(["restores/new.tar.gz"]);
   });
 
   it("revokes its key first, logs both, and shows the commands that uninstall the runner", async () => {

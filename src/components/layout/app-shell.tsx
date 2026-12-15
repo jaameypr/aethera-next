@@ -36,13 +36,14 @@ import {
 import { UserProfileButton } from "./user-profile-button";
 import { NotificationBell } from "./NotificationBell";
 import { CommandPalette, type PaletteItem } from "./command-palette";
-import { CrumbProvider, useCrumbLabels } from "./crumbs";
+import { CrumbProvider, crumbTrail, useCrumbLabels } from "./crumbs";
 import { Logo } from "./logo";
 import { LanguageSwitcher } from "@/components/ui/language-switcher";
 import { ThemeSwitcher } from "@/components/ui/theme-switcher";
 import { useLocale } from "@/context/locale-context";
 import { useIsApplePlatform, useStoredFlag } from "@/lib/hooks/use-client-store";
 import type { CurrentUserResponse } from "@/lib/api/types";
+import type { AdminAccess } from "@/lib/permissions";
 
 export interface ModuleSidebarItem {
   moduleId: string;
@@ -50,6 +51,24 @@ export interface ModuleSidebarItem {
   icon: string;
   description?: string;
   type: "docker" | "code";
+  /** Whether it has a UI of its own to open: only a public one has. */
+  exposure: "public" | "internal" | "none";
+}
+
+/**
+ * Where a module's link goes: its own UI (/api/modules/<id>/launch, which
+ * opens only a public one), else its entry on Admin → Modules for whoever may
+ * open that, else nowhere: no link. No page answers at /modules/<id>.
+ */
+export function moduleLink(
+  item: ModuleSidebarItem,
+  admin: AdminAccess,
+): { href: string; external: boolean } | null {
+  if (item.type === "docker" && item.exposure === "public") {
+    return { href: `/api/modules/${item.moduleId}/launch`, external: true };
+  }
+  if (admin.modules) return { href: `/admin/modules/${item.moduleId}`, external: false };
+  return null;
 }
 
 interface AppShellProps {
@@ -57,11 +76,8 @@ interface AppShellProps {
   currentUser: CurrentUserResponse;
   projects?: Array<{ _id: string; key: string; name: string }>;
   moduleItems?: ModuleSidebarItem[];
-  isAdmin?: boolean;
-  /** System-admin (`admin.system`) — gates the cross-project audit log tab. */
-  canViewAuditLog?: boolean;
-  /** `nodes.manage` — the node list. */
-  canManageNodes?: boolean;
+  /** The admin pages this user may open: the sidebar links to these only. */
+  admin?: AdminAccess;
   /** Owns or belongs to a network, or may create one (#57): the Networks link. */
   showNetworks?: boolean;
 }
@@ -82,6 +98,15 @@ interface NavGroup {
 const COLLAPSE_KEY = "aethera.sidebar.collapsed";
 const NO_PROJECTS: NonNullable<AppShellProps["projects"]> = [];
 const NO_MODULES: ModuleSidebarItem[] = [];
+const NO_ADMIN: AdminAccess = {
+  area: false,
+  system: false,
+  users: false,
+  roles: false,
+  modules: false,
+  nodes: false,
+  auditLog: false,
+};
 
 export function AppShell(props: AppShellProps) {
   return (
@@ -96,9 +121,7 @@ function Shell({
   currentUser,
   projects = NO_PROJECTS,
   moduleItems = NO_MODULES,
-  isAdmin,
-  canViewAuditLog,
-  canManageNodes,
+  admin = NO_ADMIN,
   showNetworks,
 }: AppShellProps) {
   const pathname = usePathname();
@@ -133,8 +156,17 @@ function Shell({
     mainRef.current?.scrollTo({ top: 0 });
   }, [pathname]);
 
-  const navGroups: NavGroup[] = useMemo(
-    () => [
+  const navGroups: NavGroup[] = useMemo(() => {
+    // Each admin link only for whoever its page lets in: a link must not end on /unauthorized.
+    const adminItems: NavItem[] = [
+      ...(admin.system ? [{ label: t("nav.system"), href: "/admin", icon: Activity, exact: true }] : []),
+      ...(admin.users ? [{ label: t("nav.users"), href: "/admin/users", icon: Users }] : []),
+      ...(admin.roles ? [{ label: t("nav.roles"), href: "/admin/roles", icon: ShieldCheck }] : []),
+      ...(admin.modules ? [{ label: t("nav.modules"), href: "/admin/modules", icon: Puzzle }] : []),
+      ...(admin.nodes ? [{ label: t("nav.nodes"), href: "/admin/nodes", icon: ServerCog }] : []),
+      ...(admin.auditLog ? [{ label: t("nav.auditLog"), href: "/admin/audit-log", icon: ScrollText }] : []),
+    ];
+    return [
       {
         title: t("nav.workspace"),
         items: [
@@ -151,32 +183,23 @@ function Shell({
           { label: t("nav.files"), href: "/verzeichnis/dateien", icon: Files },
         ],
       },
-      ...(isAdmin
-        ? [
-            {
-              title: t("nav.admin"),
-              items: [
-                { label: t("nav.system"), href: "/admin", icon: Activity, exact: true },
-                { label: t("nav.users"), href: "/admin/users", icon: Users },
-                { label: t("nav.roles"), href: "/admin/roles", icon: ShieldCheck },
-                { label: t("nav.modules"), href: "/admin/modules", icon: Puzzle },
-                ...(canManageNodes
-                  ? [{ label: t("nav.nodes"), href: "/admin/nodes", icon: ServerCog }]
-                  : []),
-                ...(canViewAuditLog
-                  ? [{ label: t("nav.auditLog"), href: "/admin/audit-log", icon: ScrollText }]
-                  : []),
-              ],
-            },
-          ]
-        : []),
-    ],
-    [t, isAdmin, canViewAuditLog, canManageNodes, showNetworks],
-  );
+      ...(adminItems.length > 0 ? [{ title: t("nav.admin"), items: adminItems }] : []),
+    ];
+  }, [t, admin, showNetworks]);
 
   const projectLinks = useMemo(
     () => projects.map((p) => ({ ...p, href: `/projects/${p.key}` })),
     [projects],
+  );
+
+  // Only the modules with somewhere to go: a link must not end on a 404 or /unauthorized.
+  const moduleLinks = useMemo(
+    () =>
+      moduleItems.flatMap((m) => {
+        const link = moduleLink(m, admin);
+        return link ? [{ ...m, ...link }] : [];
+      }),
+    [moduleItems, admin],
   );
 
   // Exactly one item is active: the most specific link matching the path.
@@ -214,19 +237,16 @@ function Shell({
         href: p.href,
         icon: FolderKanban,
       })),
-      ...moduleItems.map((m) => ({
+      ...moduleLinks.map((m) => ({
         id: `module-${m.moduleId}`,
         label: m.label,
         group: t("nav.modulesSection"),
-        href:
-          m.type === "docker"
-            ? `/api/modules/${m.moduleId}/launch`
-            : `/modules/${m.moduleId}`,
+        href: m.href,
         icon: Puzzle,
-        external: m.type === "docker",
+        external: m.external,
       })),
     ],
-    [navGroups, projectLinks, moduleItems, t],
+    [navGroups, projectLinks, moduleLinks, t],
   );
 
   return (
@@ -312,19 +332,15 @@ function Shell({
               </NavSection>
             ))}
 
-            {moduleItems.length > 0 && (
+            {moduleLinks.length > 0 && (
               <NavSection title={t("nav.modulesSection")} collapsed={collapsed}>
-                {moduleItems.map((item) => (
+                {moduleLinks.map((item) => (
                   <NavLink
                     key={item.moduleId}
-                    href={
-                      item.type === "docker"
-                        ? `/api/modules/${item.moduleId}/launch`
-                        : `/modules/${item.moduleId}`
-                    }
+                    href={item.href}
                     label={item.label}
                     icon={Puzzle}
-                    external={item.type === "docker"}
+                    external={item.external}
                     hint={item.description}
                     active={false}
                     collapsed={collapsed}
@@ -399,7 +415,7 @@ function Shell({
               <Menu />
             </Button>
 
-            <Breadcrumbs projects={projects} />
+            <Breadcrumbs projects={projects} adminHome={admin.system} />
 
             <div className="ml-auto flex shrink-0 items-center gap-1">
               <button
@@ -567,67 +583,20 @@ function NavLink({
 /** "Where am I" — derived from the URL, with names supplied by pages. */
 function Breadcrumbs({
   projects,
+  adminHome,
 }: {
   projects: Array<{ key: string; name: string }>;
+  /** Whether "Admin" may link to Admin → System: not everyone in the admin area may open it. */
+  adminHome: boolean;
 }) {
   const pathname = usePathname();
   const { t } = useLocale();
   const labels = useCrumbLabels();
 
-  const crumbs = useMemo(() => {
-    const seg = pathname.split("/").filter(Boolean);
-    const out: Array<{ label: string; href?: string }> = [];
-    const [root, a, b, c] = seg;
-
-    if (root === "dashboard") {
-      out.push({ label: t("nav.dashboard") });
-    } else if (root === "projects") {
-      out.push({ label: t("nav.projects"), href: "/projects" });
-      if (a) {
-        const name = projects.find((p) => p.key === a)?.name ?? a;
-        out.push({ label: name, href: `/projects/${a}` });
-        if (b === "servers" && c) {
-          out.push({
-            label: c === "new" ? t("nav.newServer") : (labels[c] ?? t("nav.server")),
-          });
-        }
-      }
-    } else if (root === "networks") {
-      out.push({ label: t("nav.networks"), href: "/networks" });
-      if (a === "new") {
-        out.push({ label: t("networks.list.new") });
-      } else if (a) {
-        out.push({ label: labels[a] ?? a, href: `/networks/${a}` });
-        if (b) out.push({ label: t(`networks.tabs.${b}`) });
-      }
-    } else if (root === "verzeichnis") {
-      out.push({ label: t("nav.verzeichnis"), href: "/verzeichnis" });
-      const sub: Record<string, string> = {
-        upload: t("nav.upload"),
-        backups: t("nav.backups"),
-        dateien: t("nav.files"),
-      };
-      if (a) out.push({ label: sub[a] ?? a });
-    } else if (root === "admin") {
-      out.push({ label: t("nav.admin"), href: "/admin" });
-      const sub: Record<string, string> = {
-        users: t("nav.users"),
-        roles: t("nav.roles"),
-        modules: t("nav.modules"),
-        nodes: t("nav.nodes"),
-        "audit-log": t("nav.auditLog"),
-        "panel-move": t("nav.panelMove"),
-      };
-      if (a) out.push({ label: sub[a] ?? a, href: `/admin/${a}` });
-      if (a === "modules" && b) out.push({ label: labels[b] ?? b });
-    } else if (root === "modules" && a) {
-      out.push({ label: t("nav.modules") });
-      out.push({ label: labels[a] ?? a });
-    }
-    // The last crumb is the current page: never a link.
-    if (out.length) delete out[out.length - 1].href;
-    return out;
-  }, [pathname, projects, labels, t]);
+  const crumbs = useMemo(
+    () => crumbTrail({ pathname, projects, labels, t, adminHome }),
+    [pathname, projects, labels, t, adminHome],
+  );
 
   if (crumbs.length === 0) return <div className="flex-1" />;
 

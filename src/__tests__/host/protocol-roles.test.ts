@@ -52,6 +52,8 @@ describe("the roles of a node", () => {
     expect([...cloudnet].sort()).toEqual([...SHARED_ORDERS, ...CLOUDNET_ORDERS].sort());
     expect(cloudnet.has("containers.deploy")).toBe(false);
     expect(cloudnet.has("node.update")).toBe(false);
+    // A servers order (#118): whether a runner hardens its servers' containers.
+    expect(cloudnet.has("node.hardening")).toBe(false);
   });
 
   it("names the shared and the CloudNet orders exactly, all of them in the list", () => {
@@ -72,7 +74,7 @@ describe("the roles of a node", () => {
   it("gives the servers role every order but CloudNet's, the firewall's and node.update among them", () => {
     const servers = ordersFor("servers");
     expect(servers.size).toBe(ORDER_TYPES.length - CLOUDNET_ORDERS.length);
-    for (const t of ["firewall.status", "node.update", "node.autonomy", "routing.apply", "transfer.checksumArchive"] as const) {
+    for (const t of ["firewall.status", "node.update", "node.autonomy", "node.hardening", "routing.apply", "transfer.checksumArchive"] as const) {
       expect(servers.has(t), t).toBe(true);
     }
   });

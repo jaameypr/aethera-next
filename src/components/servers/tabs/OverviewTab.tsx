@@ -12,6 +12,7 @@ import {
   Cpu,
   MemoryStick,
   TriangleAlert,
+  ShieldAlert,
   ChevronDown,
   CalendarClock,
   CalendarX,
@@ -47,6 +48,8 @@ import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components
 import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
 import { PORT_IN_USE_STATUS } from "@/host/rules/ports";
+import { AUTOPAUSE_HARDENED, AUTOPAUSE_HARDENED_TEXT } from "@/host/rules/hardening";
+import { PROXY_KIND_UNKNOWN, PROXY_KIND_UNKNOWN_TEXT } from "@/host/rules/routing";
 
 const STATUS_STYLES: Record<string, string> = {
   running:
@@ -211,6 +214,9 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
   const [cancellingPlan, setCancellingPlan] = useState(false);
 
   const isTransitional = liveStatus === "starting" || liveStatus === "stopping";
+  // Its host hardens and its env turns autopause on: the panel refuses every
+  // start and restart (409), so none is offered until the key is removed.
+  const startRefused = !!live.autopauseRefused;
 
   /**
    * Asks the panel to do something with the server. `versionAction` answers
@@ -218,6 +224,11 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
    * version, or keep the one the server runs.
    */
   async function request(action: ActionPath, versionAction?: VersionAction) {
+    // A start the panel refuses is not shown as one (a dialog may have been open when the refusal came).
+    if (startRefused && action !== "soft-stop" && action !== "stop") {
+      toast.error(t("servers.overview.autopauseHardened"));
+      return;
+    }
     // Show the new state at once; the page's status poller confirms it once
     // the panel has answered this request (never before).
     const answered = live.begin(ACTIONS[action].transitional);
@@ -242,6 +253,10 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
           setUpdatePrompt({ action, current: body.current ?? null, latest: body.latest });
           return;
         }
+        // Refused for autopause on a hardened host: said in the user's language, with the fix.
+        if (body.code === AUTOPAUSE_HARDENED) throw new Error(t("servers.overview.autopauseHardened"));
+        // Refused while several PROXY switches may be on and the one its software reads cannot be told.
+        if (body.code === PROXY_KIND_UNKNOWN) throw new Error(t("servers.overview.proxyKindUnknown"));
         throw new Error(body.error ?? t("servers.overview.actionFailed"));
       }
       toast.success(
@@ -309,9 +324,13 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       icon: RotateCcw,
       title: t("servers.overview.restartNormal"),
       // With changed settings waiting, the container is replaced either way.
-      description: live.restartPending
-        ? t("servers.overview.restartNormalPendingDesc")
-        : t("servers.overview.restartNormalDesc"),
+      description: live.envOutdated
+        ? t("servers.overview.restartNormalEnvDesc")
+        : live.hardeningPending
+          ? t("servers.overview.restartNormalHardenDesc")
+          : live.restartPending
+            ? t("servers.overview.restartNormalPendingDesc")
+            : t("servers.overview.restartNormalDesc"),
     },
     {
       id: "recreate",
@@ -330,8 +349,16 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
 
   const crash = live.crash;
   const storedStatus = live.containerStatus ?? server.containerStatus;
-  // A container that could not have its port: said as the create page says it.
-  const containerStatus = storedStatus === PORT_IN_USE_STATUS ? t("servers.create.portTaken") : storedStatus;
+  // A container that could not have its port, or a start a hardened host refused
+  // for autopause: said in the user's language.
+  const containerStatus =
+    storedStatus === PORT_IN_USE_STATUS
+      ? t("servers.create.portTaken")
+      : storedStatus === AUTOPAUSE_HARDENED_TEXT
+        ? t("servers.overview.autopauseHardened")
+        : storedStatus === PROXY_KIND_UNKNOWN_TEXT
+          ? t("servers.overview.proxyKindUnknown")
+          : storedStatus;
 
   const spinnerOrIcon = (
     Icon: React.ComponentType<{ className?: string }>,
@@ -368,7 +395,9 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       ? t(`servers.status.${liveStatus}`)
       : !isStopped
         ? t("servers.overview.alreadyRunning")
-        : null;
+        : startRefused
+          ? t("servers.overview.autopauseHeldBack")
+          : null;
   const runningReason = unreachable
     ? t("servers.hosts.noAction")
     : isTransitional
@@ -376,6 +405,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       : !isRunning
         ? t("servers.overview.mustBeRunning")
         : null;
+  // A restart starts the server again: held back as a start is.
+  const restartReason = runningReason ?? (startRefused ? t("servers.overview.autopauseHeldBack") : null);
 
   // Wrap a disabled button so the reason is explained on hover/focus.
   const withReason = (node: React.ReactNode, reason: string | null) =>
@@ -408,7 +439,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                 size="sm"
                 variant="brand"
                 onClick={() => void request("start")}
-                disabled={unreachable || isTransitional || !isStopped}
+                disabled={unreachable || isTransitional || !isStopped || startRefused}
               >
                 {spinnerOrIcon(Play, "start")}
                 {t("servers.overview.start")}
@@ -436,7 +467,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                   variant="outline"
                   className="rounded-r-none"
                   onClick={() => setAsking("restart")}
-                  disabled={unreachable || isTransitional || !isRunning}
+                  disabled={unreachable || isTransitional || !isRunning || startRefused}
                 >
                   {spinnerOrIcon(RotateCcw, "restart", "recreate")}
                   {t("servers.overview.restart")}
@@ -448,7 +479,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                       variant="outline"
                       className="-ml-px rounded-l-none px-2"
                       aria-label={t("servers.schedule.more")}
-                      disabled={unreachable || isTransitional || !isRunning}
+                      disabled={unreachable || isTransitional || !isRunning || startRefused}
                     >
                       <ChevronDown className="h-4 w-4" aria-hidden />
                     </Button>
@@ -470,7 +501,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                   </DropdownMenuContent>
                 </DropdownMenu>
               </span>,
-              runningReason,
+              restartReason,
             )}
           </div>
         </div>
@@ -532,6 +563,56 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         />
       )}
 
+      {/* Its host hardens and its env turns autopause on: it does not start until the key is removed
+          (one that runs, in a container made before, does not start again) */}
+      {live.autopauseRefused && (
+        <div
+          role="alert"
+          className="flex gap-3 rounded-lg border border-destructive/40 bg-destructive-muted p-3 text-sm"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          <p className="min-w-0 flex-1 text-destructive">
+            {liveStatus === "running" || liveStatus === "starting"
+              ? t("servers.overview.autopauseHardenedRunning")
+              : t("servers.overview.autopauseHardened")}
+          </p>
+        </div>
+      )}
+
+      {/* A container made with env keys the panel no longer allows: they run as root in it until it is made anew */}
+      {live.envOutdated && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"
+        >
+          <TriangleAlert className="h-4 w-4 shrink-0 text-warning" />
+          <p className="min-w-0 flex-1 text-warning">{t("servers.overview.envOutdated")}</p>
+          {/* None that would be refused: autopause on a host that hardens. */}
+          {isRunning && !startRefused && (
+            <Button size="sm" variant="outline" onClick={() => setAsking("restart")} disabled={busy}>
+              {t("servers.overview.restartNow")}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* A container made before its host hardened: the panel's next start or restart makes it anew, hardened */}
+      {live.hardeningPending && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm"
+        >
+          <ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
+          <p className="min-w-0 flex-1 text-warning">{t("servers.overview.hardeningPending")}</p>
+          {/* One restart offered (the banner above has it); none that would be refused. */}
+          {isRunning && !live.envOutdated && !startRefused && (
+            <Button size="sm" variant="outline" onClick={() => setAsking("restart")} disabled={busy}>
+              {t("servers.overview.restartNow")}
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Saved settings the running server does not use yet */}
       {live.restartPending && (
         <div
@@ -540,14 +621,17 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         >
           <RotateCcw className="h-4 w-4 shrink-0 text-warning" />
           <p className="min-w-0 flex-1 text-warning">{t("servers.overview.restartPending")}</p>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setAsking("restart")}
-            disabled={busy}
-          >
-            {t("servers.overview.restartNow")}
-          </Button>
+          {/* The same restart is offered once: by the banner above, when it shows one; none that would be refused. */}
+          {!startRefused && !((live.envOutdated || live.hardeningPending) && isRunning) && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setAsking("restart")}
+              disabled={busy}
+            >
+              {t("servers.overview.restartNow")}
+            </Button>
+          )}
         </div>
       )}
 

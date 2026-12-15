@@ -42,9 +42,14 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   SERVER_VERSION_UPDATED: { Icon: ArrowUpCircle, className: "text-info" },
   SERVER_STARTED_BY_NODE: { Icon: Play, className: "text-brand" },
   SERVER_HALTED_BY_NODE: { Icon: AlertTriangle, className: "text-destructive" },
+  SERVER_STOPPED_BY_NODE: { Icon: Square, className: "text-muted-foreground" },
+  SERVER_RESTART_DROPPED: { Icon: RotateCw, className: "text-warning" },
   SERVER_MOVED: { Icon: ArrowRightLeft, className: "text-info" },
   SERVER_MOVE_SOURCE_DELETED: { Icon: Trash2, className: "text-muted-foreground" },
   SERVER_MOVE_MARKED_AGAIN: { Icon: ArrowRightLeft, className: "text-warning" },
+  SERVER_MOVE_WAIT_GIVEN_UP: { Icon: AlertTriangle, className: "text-warning" },
+  SERVER_MOVE_BACKUPS_BACK: { Icon: Database, className: "text-info" },
+  SERVER_MOVE_BACKUPS_KEPT: { Icon: Database, className: "text-muted-foreground" },
   SERVER_ROUTING_CHANGED: { Icon: Network, className: "text-info" },
   BACKUP_CREATED: { Icon: Database, className: "text-info" },
   BACKUP_STARTED: { Icon: Database, className: "text-info" },
@@ -78,6 +83,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NETWORK_MEMBER_ROLE_CHANGED: { Icon: Users, className: "text-warning" },
   NETWORK_MEMBER_REMOVED: { Icon: UserMinus, className: "text-destructive" },
   NETWORK_CONSOLE_COMMAND: { Icon: TerminalSquare, className: "text-info" },
+  ROUTE_LIMITS_CHANGED: { Icon: Network, className: "text-warning" },
+  ROUTE_HOLD_RELEASED: { Icon: Network, className: "text-warning" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };

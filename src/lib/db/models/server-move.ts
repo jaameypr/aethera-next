@@ -89,12 +89,15 @@ export const MOVES_PER_NODE = 2;
  * Moves the self-update waits for: those whose work a restart of the panel
  * would cut. One that waits for a host to come back, or a confirmation or
  * going back that keeps failing and is tried again, goes on after a restart.
+ * Also one that went back and whose target's backups are being moved back
+ * now (an archive is cut off in the middle of its copy).
  */
 export const MOVES_IN_FLIGHT = {
-  state: { $in: ["moving", "reverting", "confirming"] },
-  waitingFor: null,
-  error: null,
-} as const;
+  $or: [
+    { state: { $in: ["moving", "reverting", "confirming"] }, waitingFor: null, error: null },
+    { targetBackupsMoving: { $exists: true } },
+  ],
+};
 
 /** One backup archive of the server, and where the move puts it. */
 export interface IMoveBackup {
@@ -147,12 +150,19 @@ export interface IServerMove extends Document {
    */
   previousProxySetUp?: ProxyKind;
   /**
+   * The other PROXY kinds the source's folder may have on (the server's
+   * `proxyStillOn` then): owed again with `previousProxySetUp`.
+   */
+  previousProxyStillOn?: ProxyKind[];
+  /**
    * What the server had on the target when going back began (its name there,
    * or none, and its game port): what giving the going back up puts back. The
    * target keeps that name for it meanwhile.
    */
   targetRoute?: { name: string };
   targetPort?: number;
+  /** The game port asked for going back, its own being taken on the source then (revertMove). */
+  backPort?: number;
   wasRunning: boolean;
   /** The move stopped the server (so a failure starts it again on the source). */
   stoppedByMove: boolean;
@@ -189,10 +199,52 @@ export interface IServerMove extends Document {
   errorParams?: Record<string, string | number>;
   /** After a failure the server could not be started again on its source. */
   notRestarted?: boolean;
+  /**
+   * Why it was not started again, where the page has words of its own:
+   * ROUTER_PORT (its own port 25565 is the source's router's now).
+   */
+  notRestartedCode?: string;
+  /** The port keys it went back to the source without: another server reserved them there meanwhile. */
+  portsLeftOut?: string[];
   /** Past the switch, the move waits for this host (its id) to be reachable again. */
   waitingFor?: string;
   /** What a confirmation that was given up left on a host, for an admin to remove by hand. */
   givenUp?: { host: string; folder: string | null; archives: string[] };
+  /** Cleanups an admin stopped waiting for (giveUpWait), and what each left on its host. */
+  waitGivenUp?: {
+    cleanup: MoveCleanup;
+    host: string;
+    folder: string | null;
+    archives: string[];
+    at: Date;
+    by: mongoose.Types.ObjectId;
+  }[];
+  /**
+   * When the server ended on its source again, to stay there: going back
+   * ended (also given up past its switch), or a failure past the switch
+   * returned it. What the target got meanwhile (#69) is from before it.
+   */
+  backOnSourceAt?: Date;
+  /** After going back: the backups made on the target meanwhile stay there, as the user decided. */
+  targetBackupsKept?: boolean;
+  /**
+   * Backups made on the target that moving them back could not move, and
+   * why. `left`: where a copy of one may be left (on the source or the
+   * target), said until the user dismisses it.
+   */
+  targetBackupsFailed?: { backupId: mongoose.Types.ObjectId; name: string; error: string; left?: string }[];
+  /**
+   * The claim of the panel process that moves them back now (its driver
+   * token, and `run`: which of its moving back), and the archive it is at:
+   * what a process that stopped in the middle of one may have left
+   * (settleMoves lists it).
+   */
+  targetBackupsMoving?: {
+    by: string;
+    run?: string;
+    at: Date;
+    current?: { backupId: mongoose.Types.ObjectId; name: string; from: string; to: string };
+  };
   givenUpBy?: mongoose.Types.ObjectId;
   /** The last lines of a start that failed on the target. */
   logLines?: string[];
@@ -237,8 +289,10 @@ const ServerMoveSchema = new Schema<IServerMove>(
     route: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     previousRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     previousProxySetUp: { type: String, enum: ["paper", "fabric", "neoforge"] },
+    previousProxyStillOn: { type: [{ type: String, enum: ["paper", "fabric", "neoforge"] }], default: undefined },
     targetRoute: { type: new Schema({ name: { type: String, required: true } }, { _id: false }), default: undefined },
     targetPort: { type: Number },
+    backPort: { type: Number },
     wasRunning: { type: Boolean, default: false },
     stoppedByMove: { type: Boolean, default: false },
     sourceFolder: { type: String },
@@ -269,6 +323,8 @@ const ServerMoveSchema = new Schema<IServerMove>(
     errorCode: { type: String },
     errorParams: { type: Schema.Types.Mixed },
     notRestarted: { type: Boolean },
+    notRestartedCode: { type: String },
+    portsLeftOut: { type: [String], default: undefined },
     waitingFor: { type: String },
     givenUp: {
       type: new Schema(
@@ -278,6 +334,61 @@ const ServerMoveSchema = new Schema<IServerMove>(
       default: undefined,
     },
     givenUpBy: { type: Schema.Types.ObjectId },
+    waitGivenUp: {
+      type: [
+        new Schema(
+          {
+            cleanup: { type: String, enum: MOVE_CLEANUPS, required: true },
+            host: { type: String, required: true },
+            folder: { type: String, default: null },
+            archives: { type: [String], default: [] },
+            at: { type: Date, required: true },
+            by: { type: Schema.Types.ObjectId, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+    backOnSourceAt: { type: Date },
+    targetBackupsKept: { type: Boolean },
+    targetBackupsFailed: {
+      type: [
+        new Schema(
+          {
+            backupId: { type: Schema.Types.ObjectId, required: true },
+            name: { type: String, required: true },
+            error: { type: String, required: true },
+            left: { type: String },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+    targetBackupsMoving: {
+      type: new Schema(
+        {
+          by: { type: String, required: true },
+          run: { type: String },
+          at: { type: Date, required: true },
+          current: {
+            type: new Schema(
+              {
+                backupId: { type: Schema.Types.ObjectId, required: true },
+                name: { type: String, required: true },
+                from: { type: String, required: true },
+                to: { type: String, required: true },
+              },
+              { _id: false },
+            ),
+            default: undefined,
+          },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     logLines: { type: [String], default: undefined },
     confirmedBy: { type: Schema.Types.ObjectId },
     confirmedAt: { type: Date },

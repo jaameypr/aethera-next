@@ -223,6 +223,7 @@ describe("a node as a host", () => {
     expect(node.fake.containers.get(deployed.containerId)?.spec.env).toEqual({ EULA: "TRUE", CF_API_KEY: "key-for-modpacks" });
 
     expect((await host.containers.inspect(deployed.containerId))?.state?.running).toBe(true);
+    expect(await host.containers.givenEnv(deployed.containerId)).toEqual(["EULA=TRUE", "CF_API_KEY=key-for-modpacks"]);
     await host.containers.sendLine(deployed.containerId, "say hello");
     const tail = await host.containers.tailLogs(deployed.containerId, 10);
     expect(tail.map((l) => l.message)).toContain("> say hello");
@@ -238,6 +239,7 @@ describe("a node as a host", () => {
     });
     await host.containers.remove(deployed.containerId, { mode: "force" });
     expect(await host.containers.inspect(deployed.containerId)).toBeNull();
+    expect(await host.containers.givenEnv(deployed.containerId)).toBeNull();
     await expect(host.containers.start(deployed.containerId)).rejects.toMatchObject({ code: "CONTAINER_NOT_FOUND" });
   });
 
@@ -691,6 +693,84 @@ describe("a report of what a node did alone, as the panel takes it", () => {
     const kept = await ServerModel.findById(server._id).lean();
     expect(kept?.crash).toMatchObject({ count: 3, halted: true });
     expect(kept?.crash?.lastAt.getTime()).toBe(now - 1_000);
+  });
+
+  describe("of a server stopped from inside it, which the node kept stopped", () => {
+    const cleanStop = (identifier: string, id: number, at: number) => ({
+      id: ITEM(id),
+      type: "clean-stopped" as const,
+      at,
+      server: { projectKey: PROJECT, identifier },
+      containerId,
+    });
+    /** The compare as it finds a container that the node's stop ended with a kill. */
+    const killedByTheStop = (serverId: unknown) => ({
+      compare: vi.fn(async () => {
+        await ServerModel.updateOne({ _id: serverId as never }, { $set: { status: "error", containerStatus: "exited (137)" } });
+      }),
+      bootStart: vi.fn(async () => {}),
+    });
+
+    it("makes it stopped, as the panel would have, says so once in the activity, in the owner's name", async () => {
+      const server = await addServer({ host: nodeId, status: "running", containerId });
+      const item = cleanStop(server.identifier, 1, Date.now());
+
+      expect(await alone.takeReport(nodeId, [item], killedByTheStop(server._id), "session-1")).toEqual([ITEM(1)]);
+
+      expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "stopped", containerStatus: "exited" });
+      const logged = await ProjectLogModel.find({ action: "SERVER_STOPPED_BY_NODE" }).lean();
+      expect(logged.map((entry) => ({ actor: String(entry.actor), details: entry.details }))).toEqual([
+        { actor: OWNER, details: { serverId: server._id.toString(), serverName: server.name, nodeName: "node-a" } },
+      ]);
+
+      // Sent again after the panel restarted and forgot what it took.
+      alone.forgetTaken();
+      await alone.takeReport(nodeId, [item], killedByTheStop(server._id), "session-2");
+      expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "error" });
+      expect(await ProjectLogModel.countDocuments({ action: "SERVER_STOPPED_BY_NODE" })).toBe(1);
+    });
+
+    it("does not take it while a start or stop of the server runs: the runner sends it again, and it is taken then", async () => {
+      // Taken and dropped, a node's stop the panel was busy for would leave
+      // the server in error until someone looked.
+      const server = await addServer({ host: nodeId, status: "running", containerId });
+      const item = cleanStop(server.identifier, 1, Date.now());
+      const { holdLifecycleOp } = await import("@/lib/docker/lifecycle-ops");
+      const release = holdLifecycleOp(server._id.toString());
+
+      expect(await alone.takeReport(nodeId, [item], killedByTheStop(server._id), "session-1")).toEqual([]);
+      expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "error" });
+      release();
+
+      expect(await alone.takeReport(nodeId, [item], killedByTheStop(server._id), "session-1")).toEqual([ITEM(1)]);
+      expect(await ServerModel.findById(server._id).lean()).toMatchObject({ status: "stopped", containerStatus: "exited" });
+      expect(await ProjectLogModel.countDocuments({ action: "SERVER_STOPPED_BY_NODE" })).toBe(1);
+    });
+
+    it("leaves a server alone that runs again, that has another container, or that crashed after it", async () => {
+      const now = Date.now();
+      const runs = await addServer({ host: nodeId, status: "running", containerId });
+      const other = await addServer({ host: nodeId, status: "error", containerStatus: "exited (1)", containerId: "f".repeat(64) });
+      const halted = await addServer({
+        host: nodeId,
+        status: "error",
+        containerStatus: "crashed",
+        containerId,
+        crash: { count: 3, firstAt: new Date(now - 1_000), lastAt: new Date(now), lastExitCode: 1, halted: true },
+      });
+
+      await alone.takeReport(
+        nodeId,
+        [cleanStop(runs.identifier, 1, now - 5_000), cleanStop(other.identifier, 2, now - 5_000), cleanStop(halted.identifier, 3, now - 5_000)],
+        quiet(),
+        "session-1",
+      );
+
+      expect(await ServerModel.findById(runs._id).lean()).toMatchObject({ status: "running" });
+      expect(await ServerModel.findById(other._id).lean()).toMatchObject({ status: "error", containerStatus: "exited (1)" });
+      expect(await ServerModel.findById(halted._id).lean()).toMatchObject({ status: "error", crash: { halted: true } });
+      expect(await ProjectLogModel.countDocuments({ action: "SERVER_STOPPED_BY_NODE" })).toBe(0);
+    });
   });
 
   it("takes a report about a server that was deleted, and touches nothing", async () => {

@@ -241,6 +241,13 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     expect(runningOnNode1(id)).toBe(true);
     const env = inNode1(`docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' ${id}`);
     expect(env).toContain("CF_API_KEY=key-for-modpacks");
+    // What the runner says it was given: without what its image sets
+    // (alpine's PATH), and nothing in it the panel drops.
+    const given = await hosts.hostFor({ host: nodeId }).containers.givenEnv(id);
+    expect(given).toContain("CF_API_KEY=key-for-modpacks");
+    expect(env).toMatch(/^PATH=/m);
+    expect(given!.some((entry) => entry.startsWith("PATH="))).toBe(false);
+    expect((await servers.getServerStatus(serverId)).envOutdated).toBe(false);
     await until("the port answers", () => reachable(25565), 30_000);
   }, 180_000);
 

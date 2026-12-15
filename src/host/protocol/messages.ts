@@ -21,6 +21,7 @@ import {
   parseFileTree,
   parseFolderListing,
   parseFoundTextFiles,
+  parseGivenEnv,
   parseInspection,
   parseLogEntries,
   parseLogLine,
@@ -34,6 +35,7 @@ import {
   parseTextFileRead,
   parseTextFileWrite,
   parseUptime,
+  parseHardening,
 } from "./results";
 import {
   isCloudnetVersion,
@@ -77,7 +79,9 @@ export { ProtocolError };
  * answer or a message changes so that the other side must know of it. A
  * runner says its own when it opens a session; one that says none is from
  * before there was a number, protocol 1. Protocol 5: a runner has a role
- * (servers or CloudNet), names it at enrollment, and the CloudNet orders.
+ * (servers or CloudNet), names it at enrollment, and the CloudNet orders;
+ * serverDir.ensure names the folder it moved aside, and a report may say
+ * that a server stopped from inside it was kept stopped (clean-stopped).
  */
 export const PROTOCOL = 5;
 /**
@@ -235,8 +239,19 @@ export const ORDER_TYPES = [
   "node.uptime",
   /** The list the runner acts on alone: servers that start with the host, the crash rule. */
   "node.autonomy",
+  /**
+   * Whether the runner makes its servers' containers hardened
+   * (AETHERA_SERVER_HARDENING of its own environment): `{ on }`. A runner from
+   * before it answers UNKNOWN_ORDER: the panel then does not know.
+   */
+  "node.hardening",
   "containers.deploy",
   "containers.inspect",
+  /**
+   * The env a server's container was made with beyond its image's own. A
+   * runner from before it answers UNKNOWN_ORDER: the panel then cannot tell.
+   */
+  "containers.givenEnv",
   "containers.start",
   "containers.stop",
   "containers.remove",
@@ -375,6 +390,8 @@ export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
   "textFiles.find": 2 * 1024 * 1024,
   "containers.list": 2 * 1024 * 1024,
   "containers.listRunningServers": 2 * 1024 * 1024,
+  // A spec's env takes up to 256 KiB, and the image adds its own.
+  "containers.givenEnv": 1024 * 1024,
   "files.tree": ANSWER_MAX_BYTES,
   "files.read": ANSWER_MAX_BYTES,
   "addons.list": 2 * 1024 * 1024,
@@ -909,8 +926,10 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "node.capacity": parseCapacity,
   "node.uptime": parseUptime,
   "node.autonomy": nothing,
+  "node.hardening": parseHardening,
   "containers.deploy": parseDeployed,
   "containers.inspect": parseInspection,
+  "containers.givenEnv": parseGivenEnv,
   "containers.start": nothing,
   "containers.stop": nothing,
   "containers.remove": nothing,
@@ -924,7 +943,8 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "containers.followMetrics": nothing,
   "stream.stop": nothing,
   "ports.check": parsePortCheck,
-  "serverDir.ensure": nothing,
+  // Where a folder a deleted server left went; a runner of before says nothing.
+  "serverDir.ensure": (value) => (value == null ? { movedAside: null } : parsePlacedFolder(value)),
   "serverDir.size": parseSize,
   "textFiles.read": parseTextFileRead,
   "textFiles.write": parseTextFileWrite,

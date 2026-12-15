@@ -14,7 +14,7 @@ export default async function ProjectsPage() {
   const { t } = await getServerT();
   const [projects, canCreate] = await Promise.all([
     listProjects(session.userId),
-    checkPermission(session.userId, "projects.create"),
+    checkPermission(session.userId, "project.create"),
   ]);
 
   const projectsWithServers = await Promise.all(

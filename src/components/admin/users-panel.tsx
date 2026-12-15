@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { PermissionListEditor } from "./permission-list-editor";
+import { ImportLimitCard, ImportTotalLine, type ImportsView } from "./import-limit-card";
 import {
   createUserAction,
   updateUserAction,
@@ -40,6 +41,7 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import type { AdminUserResponse, AdminRoleResponse, PermissionEntry } from "@/lib/api/types";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 
 /** First two initials from a username, e.g. "john.doe" -> "JD". */
 function initialsOf(name: string): string {
@@ -54,10 +56,24 @@ function initialsOf(name: string): string {
 interface AdminUsersPanelProps {
   initialUsers: AdminUserResponse[];
   roles: AdminRoleResponse[];
+  /** The import limit, and what each user has against it. */
+  imports: ImportsView;
+  /**
+   * What the server lets the user do here (see adminOffer): their own id
+   * (no enabling or disabling it), the users they may change, the roles they
+   * may give. Everything, if absent.
+   */
+  offer?: { selfId: string; users: string[]; givableRoles: string[] };
 }
 
-export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
+export function AdminUsersPanel({ initialUsers, roles, imports, offer }: AdminUsersPanelProps) {
   const [users, setUsers] = useState(initialUsers);
+  // A user the user creates holds no more than they do: theirs to change too.
+  const [changeable, setChangeable] = useState<ReadonlySet<string> | null>(() => (offer ? new Set(offer.users) : null));
+  const canChange = (user: AdminUserResponse) => !changeable || changeable.has(user._id);
+  const isSelf = (user: AdminUserResponse) => user._id === offer?.selfId;
+  const canGiveRole = (name: string) => !offer || offer.givableRoles.includes(name);
+  const [importLimit, setImportLimit] = useState(imports.limit);
   const [query, setQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [editUser, setEditUser] = useState<AdminUserResponse | null>(null);
@@ -106,7 +122,12 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
         roles: newRoles,
         permissions: newPermissions,
       });
+      if (isAccessRefusal(result)) {
+        toast.error(accessRefusalText(t, result));
+        return;
+      }
       setUsers((prev) => [result.user, ...prev]);
+      setChangeable((prev) => (prev ? new Set([...prev, result.user._id]) : prev));
 
       if (result.tempPassword) {
         setTempPasswordResult({
@@ -146,6 +167,10 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
         roles: editRoles,
         permissions: editPermissions,
       });
+      if (isAccessRefusal(updated)) {
+        toast.error(accessRefusalText(t, updated));
+        return;
+      }
       setUsers((prev) =>
         prev.map((u) => (u._id === editUser._id ? updated : u)),
       );
@@ -162,10 +187,10 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
 
   const handleToggle = async (user: AdminUserResponse) => {
     try {
-      if (user.enabled) {
-        await disableUserAction(user._id);
-      } else {
-        await enableUserAction(user._id);
+      const result = user.enabled ? await disableUserAction(user._id) : await enableUserAction(user._id);
+      if (isAccessRefusal(result)) {
+        toast.error(accessRefusalText(t, result));
+        return;
       }
       setUsers((prev) =>
         prev.map((u) =>
@@ -185,6 +210,10 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
   const handleResetPassword = async (user: AdminUserResponse) => {
     try {
       const result = await resetUserPasswordAction(user._id);
+      if (isAccessRefusal(result)) {
+        toast.error(accessRefusalText(t, result));
+        return;
+      }
       setTempPasswordResult({
         tempPassword: result.tempPassword,
         emailSent: result.emailSent,
@@ -199,10 +228,14 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
   const handleDelete = async () => {
     if (!deleteConfirm) return;
     try {
-      const kept = await deleteUserAction(deleteConfirm._id);
-      if (kept) {
+      const result = await deleteUserAction(deleteConfirm._id);
+      if (isAccessRefusal(result)) {
+        toast.error(accessRefusalText(t, result));
+        return;
+      }
+      if (result) {
         toast.error(
-          t("admin.users.ownsNetworks", { name: deleteConfirm.username, networks: kept.ownedNetworks.join(", ") }),
+          t("admin.users.ownsNetworks", { name: deleteConfirm.username, networks: result.ownedNetworks.join(", ") }),
         );
         setDeleteConfirm(null);
         return;
@@ -240,6 +273,8 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
           {t("admin.users.createUser")}
         </Button>
       </div>
+
+      <ImportLimitCard limit={importLimit} canEditLimit={imports.canEditLimit} onSaved={setImportLimit} />
 
       {/* Search */}
       {users.length > 0 && (
@@ -302,15 +337,18 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
                     ))}
                   </div>
                 )}
+                <ImportTotalLine total={imports.totals[user._id]} limit={importLimit} />
               </div>
               <div className="flex items-center gap-1">
                 <Switch
                   checked={user.enabled}
+                  disabled={isSelf(user) || !canChange(user)}
                   onCheckedChange={() => handleToggle(user)}
                 />
                 <Button
                   variant="ghost"
                   size="icon"
+                  disabled={!canChange(user)}
                   onClick={() => handleResetPassword(user)}
                   title={t("admin.users.resetPassword")}
                 >
@@ -319,6 +357,7 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
                 <Button
                   variant="ghost"
                   size="icon"
+                  disabled={!canChange(user)}
                   onClick={() => openEdit(user)}
                   title={t("common.edit")}
                 >
@@ -327,6 +366,7 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
                 <Button
                   variant="ghost"
                   size="icon"
+                  disabled={!canChange(user)}
                   onClick={() => setDeleteConfirm(user)}
                   title={t("common.delete")}
                   className="text-destructive hover:bg-destructive/10 hover:text-destructive"
@@ -386,6 +426,7 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
                   <div key={role._id} className="flex items-center gap-2">
                     <Checkbox
                       checked={newRoles.includes(role.name)}
+                      disabled={!canGiveRole(role.name)}
                       onCheckedChange={(checked) => {
                         if (checked) {
                           setNewRoles([...newRoles, role.name]);
@@ -451,6 +492,7 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
                   <div key={role._id} className="flex items-center gap-2">
                     <Checkbox
                       checked={editRoles.includes(role.name)}
+                      disabled={!canGiveRole(role.name) && !editUser?.roles.includes(role.name)}
                       onCheckedChange={(checked) => {
                         if (checked) {
                           setEditRoles([...editRoles, role.name]);

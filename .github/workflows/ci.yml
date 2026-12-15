@@ -30,7 +30,14 @@ jobs:
       - name: Lint
         run: npm run lint
 
+  # The test files run one after the other (each has its own database), so
+  # they are spread over machines.
   ci:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: ci (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
 
     steps:
@@ -45,7 +52,7 @@ jobs:
         run: npm ci
 
       - name: Test
-        run: npm test
+        run: npm test -- --shard=${{ matrix.shard }}/4
 
   build:
     runs-on: ubuntu-latest

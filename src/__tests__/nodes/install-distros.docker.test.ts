@@ -1,7 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
-import { CA_FILE, PANEL_PORT, exec, execAsync, machine, removeMachine, up, type Harness } from "./harness/harness";
+import {
+  CA_FILE,
+  DEBIAN_IMAGE,
+  PANEL_PORT,
+  UBUNTU_IMAGE,
+  exec,
+  execAsync,
+  machine,
+  removeMachine,
+  up,
+  type Harness,
+} from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
 import { nodeMaker } from "./maker";
 
@@ -14,8 +25,8 @@ import { nodeMaker } from "./maker";
 
 const ENABLED = process.env.NODES_TEST_DISTROS === "1";
 
-const DEBIAN = { name: "nodes-test-debian", image: "debian:bookworm-slim", ip: "172.31.250.23" };
-const UBUNTU = { name: "nodes-test-ubuntu", image: "ubuntu:24.04", ip: "172.31.250.22", volume: "nodes-test-ubuntu-docker" };
+const DEBIAN = { name: "nodes-test-debian", image: DEBIAN_IMAGE, ip: "172.31.250.23" };
+const UBUNTU = { name: "nodes-test-ubuntu", image: UBUNTU_IMAGE, ip: "172.31.250.22", volume: "nodes-test-ubuntu-docker" };
 
 let harness: Harness;
 let mongo: MongoMemoryServer;

@@ -24,13 +24,22 @@ import { toast } from "sonner";
 import { Plus, Pencil, Trash2, ShieldCheck } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
 import type { AdminRoleResponse, PermissionEntry } from "@/lib/api/types";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 
 interface AdminRolesPanelProps {
   initialRoles: AdminRoleResponse[];
+  /**
+   * The ids of the roles the user may change or delete (see adminOffer): not
+   * one allowed more than they hold, nor held by someone who is. All, if absent.
+   */
+  changeable?: string[];
 }
 
-export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
+export function AdminRolesPanel({ initialRoles, changeable }: AdminRolesPanelProps) {
   const [roles, setRoles] = useState(initialRoles);
+  // A role the user creates holds no more than they do: it is theirs to change too.
+  const [mayChange, setMayChange] = useState<ReadonlySet<string> | null>(() => (changeable ? new Set(changeable) : null));
+  const canChange = (role: AdminRoleResponse) => !mayChange || mayChange.has(role._id);
   const [createOpen, setCreateOpen] = useState(false);
   const [editRole, setEditRole] = useState<AdminRoleResponse | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<AdminRoleResponse | null>(
@@ -65,7 +74,12 @@ export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
         description: newDescription,
         permissions: newPermissions,
       });
+      if (isAccessRefusal(role)) {
+        toast.error(accessRefusalText(t, role));
+        return;
+      }
       setRoles((prev) => [...prev, role]);
+      setMayChange((prev) => (prev ? new Set([...prev, role._id]) : prev));
       toast.success(t("admin.roles.roleCreated", { name: newName }));
       setCreateOpen(false);
       resetCreateForm();
@@ -94,6 +108,10 @@ export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
         description: editDescription,
         permissions: editPermissions,
       });
+      if (isAccessRefusal(updated)) {
+        toast.error(accessRefusalText(t, updated));
+        return;
+      }
       setRoles((prev) =>
         prev.map((r) => (r._id === editRole._id ? updated : r)),
       );
@@ -111,7 +129,11 @@ export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
   const handleDelete = async () => {
     if (!deleteConfirm) return;
     try {
-      await deleteRoleAction(deleteConfirm._id);
+      const result = await deleteRoleAction(deleteConfirm._id);
+      if (isAccessRefusal(result)) {
+        toast.error(accessRefusalText(t, result));
+        return;
+      }
       setRoles((prev) => prev.filter((r) => r._id !== deleteConfirm._id));
       toast.success(t("admin.roles.roleDeleted", { name: deleteConfirm.name }));
       setDeleteConfirm(null);
@@ -180,6 +202,7 @@ export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
                   variant="ghost"
                   size="icon"
                   onClick={() => openEdit(role)}
+                  disabled={!canChange(role)}
                   title={t("common.edit")}
                 >
                   <Pencil className="h-4 w-4" />
@@ -188,6 +211,7 @@ export function AdminRolesPanel({ initialRoles }: AdminRolesPanelProps) {
                   variant="ghost"
                   size="icon"
                   onClick={() => setDeleteConfirm(role)}
+                  disabled={!canChange(role)}
                   title={t("common.delete")}
                   className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                 >

@@ -3,10 +3,11 @@ import "server-only";
 import type { ContainerConfig } from "@pruefertit/docker-orchestrator";
 import type { IServer } from "../db/models/server";
 import { CONTAINER_PREFIX_MC } from "@/host/container-spec";
+import { publishedPorts } from "@/host/rules/ports";
 import { CONFIG_LABEL, fingerprintConfig } from "./config-fingerprint";
 import { STOP_TIMEOUT_SECONDS } from "./lifecycle-ops";
 import { getDockerType } from "@/lib/config/server-types";
-import { routingEnv } from "@/lib/routing/proxy";
+import { proxyOffOf, routingEnv } from "@/lib/routing/proxy";
 import { GAME_USER_ENV, isServerEnvKey } from "./reserved-env";
 import type { ProxyKind } from "../db/models/server";
 
@@ -168,19 +169,14 @@ export function deployConfigFromDoc(
   server: IServer,
   dataDir: string,
 ): ContainerConfig & { routing?: { proxy: ProxyKind | "none" }; proxyOff?: ProxyKind } {
-  // A routed server is reached through its host's router: it publishes no game port.
+  // A routed server is reached through its host's router: it publishes no
+  // game port. What it publishes is what the panel reserved for it.
   const routed = !!server.route;
-  const ports: ContainerConfig["ports"] = routed
-    ? []
-    : [{ container: server.port, host: server.port, protocol: "tcp" as const }];
-
-  if (server.rconPort) {
-    ports.push({
-      container: server.rconPort,
-      host: server.rconPort,
-      protocol: "tcp" as const,
-    });
-  }
+  const ports: ContainerConfig["ports"] = publishedPorts({
+    port: server.port,
+    rconPort: server.rconPort,
+    routed,
+  }).map(({ port, protocol }) => ({ container: port, host: port, protocol }));
 
   const config: ContainerConfig & { routing?: { proxy: ProxyKind | "none" }; proxyOff?: ProxyKind } = {
     preset: "minecraft",
@@ -222,7 +218,7 @@ export function deployConfigFromDoc(
   config.labels = { ...config.labels, [CONFIG_LABEL]: fingerprintConfig(withoutGameUser(config)) };
 
   // What is to be turned off first is no part of the container: after the stamp.
-  const kindNow = server.route?.proxy && server.route.proxy !== "none" ? server.route.proxy : undefined;
-  if (server.proxySetUp && server.proxySetUp !== kindNow) config.proxyOff = server.proxySetUp;
+  const off = proxyOffOf(server);
+  if (off) config.proxyOff = off;
   return config;
 }

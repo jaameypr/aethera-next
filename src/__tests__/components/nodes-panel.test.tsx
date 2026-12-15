@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent, cleanup, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, cleanup, within } from "@testing-library/react";
 import { NodesPanel } from "@/components/admin/nodes-panel";
 
 // Admin → Nodes: the panel's machine first, then the nodes; adding one shows
@@ -52,6 +52,8 @@ beforeEach(() => {
   calls.length = 0;
   routes = {
     "GET /api/nodes": () => ({ status: 200, body: { local: LOCAL, nodes: [NODE], setup: { ready: true } } }),
+    // Asked before a domain is saved: how many servers get a new address.
+    "POST /api/admin/routing/preview": () => ({ status: 200, body: { changedAddresses: 0 } }),
   };
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
@@ -77,6 +79,22 @@ describe("the node list", () => {
     expect(within(rows[1]).getByText("Online")).toBeTruthy();
     expect(within(rows[1]).getByText("Runner 1.2.3")).toBeTruthy();
     expect(within(rows[1]).getByText(/2 GB free of 4 GB/)).toBeTruthy();
+  });
+
+  it("shows the panel's machine as switched off, and why, while its servers run on the node there", () => {
+    render(<NodesPanel initialLocal={{ ...LOCAL, switchedOff: true }} initialNodes={[NODE]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row")[0];
+    expect(within(row).getByText("This machine")).toBeTruthy();
+    expect(within(row).getByText("Switched off")).toBeTruthy();
+    expect(within(row).queryByText("Online")).toBeNull();
+    expect(within(row).getByText(/takes no servers: they run on the node that runs on it/)).toBeTruthy();
+  });
+
+  it("shows the panel's machine online while it takes servers", () => {
+    render(<NodesPanel initialLocal={{ ...LOCAL, switchedOff: false }} initialNodes={[NODE]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row")[0];
+    expect(within(row).getByText("Online")).toBeTruthy();
+    expect(within(row).queryByText("Switched off")).toBeNull();
   });
 
   it("shows each node's key fingerprint, to compare with the one the install printed", () => {
@@ -334,6 +352,7 @@ describe("a node's players' domain and its router", () => {
   };
 
   it("saves a players' domain and shows the DNS record with the node's address", async () => {
+    routes["POST /api/admin/routing/preview"] = () => ({ status: 200, body: { changedAddresses: 2 } });
     routes[`PATCH /api/nodes/${NODE.id}`] = () => ({ status: 200, body: { changedAddresses: 2 } });
     routes["POST /api/admin/routing/dns-check"] = () => ({
       status: 200,
@@ -343,6 +362,14 @@ describe("a node's players' domain and its router", () => {
     fireEvent.change(field, { target: { value: "node2.mc.example.com" } });
     expect(screen.getByText(/\*\.node2\.mc\.example\.com\s+A\s+203\.0\.113\.5/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save domain" }));
+    // Asked first, for this node: the admin confirms the new addresses before anything is saved.
+    await screen.findByText("2 servers get a new address, and the old ones stop working. Change the domain?");
+    const preview = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.find(
+      ([url]) => String(url) === "/api/admin/routing/preview",
+    );
+    expect(JSON.parse((preview![1] as RequestInit).body as string)).toEqual({ host: NODE.id, playersDomain: "node2.mc.example.com" });
+    expect(calls).not.toContain(`PATCH /api/nodes/${NODE.id}`);
+    fireEvent.click(screen.getByRole("button", { name: "Change domain" }));
     await waitFor(() => expect(screen.getByText(/The record works: aethera-check-1234abcd/)).toBeTruthy());
     const patch = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.find(
       ([, init]) => (init as RequestInit | undefined)?.method === "PATCH",
@@ -486,6 +513,9 @@ describe("a CloudNet node in the list", () => {
     expect(within(cn).getByRole("button", { name: "Update lobby" })).toBeTruthy();
     expect(within(cn).queryByRole("button", { name: /Settings/ })).toBeNull();
     expect(within(cn).queryByRole("button", { name: /Empty/ })).toBeNull();
+    // No hardening badge and no firewall line: both are about a servers node's containers and sync.
+    expect(within(cn).queryByText(/harden/i)).toBeNull();
+    expect(calls).not.toContain(`GET /api/nodes/${CN_NODE.id}/firewall`);
     // Revoke and remove stay.
     expect(within(cn).getByRole("button", { name: "Revoke lobby" })).toBeTruthy();
     expect(within(cn).getByRole("button", { name: "Remove lobby" })).toBeTruthy();
@@ -682,5 +712,38 @@ describe("removing a CloudNet node", () => {
     await waitFor(() => expect((within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false));
     expect(within(dialog).queryByText(/CloudNet keeps running/)).toBeNull();
     expect(calls.filter((c) => c.endsWith("/ports"))).toEqual([]);
+  });
+});
+
+describe("a node's firewall", () => {
+  const firewallRoute = (body: unknown) => ({ [`GET /api/nodes/${NODE.id}/firewall`]: () => ({ status: 200, body }) });
+  const ON = {
+    on: true,
+    ports: [{ port: 25565, proto: "tcp" }],
+    sshPorts: [22],
+    appliedAt: "2026-12-13T10:00:00Z",
+    error: "ufw said no",
+  };
+
+  it("shows the firewall line of an active node, and nothing while the answer is null", async () => {
+    routes = { ...routes, ...firewallRoute({ state: ON }) };
+    const { unmount } = render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);
+    await screen.findByText("Firewall: on — open: 22/tcp, 25565/tcp");
+    expect(screen.getByText("The firewall's last change failed: ufw said no")).toBeTruthy();
+    unmount();
+
+    routes = { ...routes, ...firewallRoute({ state: null }) };
+    calls.length = 0;
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);
+    await waitFor(() => expect(calls).toContain(`GET /api/nodes/${NODE.id}/firewall`));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.queryByText(/Firewall:/)).toBeNull();
+    cleanup();
+
+    // A node that is not active is not asked.
+    calls.length = 0;
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[{ ...NODE, state: "pending" as const }]} setup={{ ready: true }} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(calls).not.toContain(`GET /api/nodes/${NODE.id}/firewall`);
   });
 });

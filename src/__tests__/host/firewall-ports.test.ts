@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { firewallPorts, portsFileText, type FirewallContainer } from "@/host/firewall/ports";
+import { firewallList, firewallPorts, portsFileText, type FirewallContainer } from "@/host/firewall/ports";
 import { FIREWALL_FILE_MAX_BYTES, FIREWALL_PORTS_MAX, RCON_PORT_DEFAULT } from "@/host/rules/firewall";
 
 // The list the runner writes for the node's firewall: the ports Aethera's
@@ -15,12 +15,13 @@ const bind = (containerPort: number, hostPort: string, proto = "tcp", hostIp = "
   hostPort,
 });
 
-function server(identifier: string, bindings: Binding[], env: string[] = []): FirewallContainer {
+function server(identifier: string, bindings: Binding[], env: string[] = [], running = true): FirewallContainer {
   return {
     name: `aethera-mc-p1-${identifier}`,
     labels: { "aethera.type": "minecraft", "aethera.project": "p1", "aethera.identifier": identifier },
     env,
     bindings,
+    running,
   };
 }
 
@@ -29,6 +30,7 @@ const ROUTER: FirewallContainer = {
   labels: { "aethera.type": "router" },
   env: [],
   bindings: [bind(25565, "25565")],
+  running: true,
 };
 
 describe("the firewall's list of published ports", () => {
@@ -100,25 +102,28 @@ describe("the firewall's list of published ports", () => {
   });
 
   it("ignores containers that are not Aethera's servers or its router", () => {
-    const fakeRouter: FirewallContainer = { name: "aethera-router", labels: {}, env: [], bindings: [bind(25565, "25565")] };
+    const fakeRouter: FirewallContainer = { name: "aethera-router", labels: {}, env: [], bindings: [bind(25565, "25565")], running: true };
     const otherRouter: FirewallContainer = {
       name: "my-router",
       labels: { "aethera.type": "router" },
       env: [],
       bindings: [bind(25565, "25566")],
+      running: true,
     };
-    const plain: FirewallContainer = { name: "nginx", labels: {}, env: [], bindings: [bind(80, "80")] };
+    const plain: FirewallContainer = { name: "nginx", labels: {}, env: [], bindings: [bind(80, "80")], running: true };
     const helper: FirewallContainer = {
       name: "aethera-port-probe",
       labels: { "aethera.type": "port-probe" },
       env: [],
       bindings: [bind(25600, "25600")],
+      running: true,
     };
     const noIdentifier: FirewallContainer = {
       name: "aethera-mc-p1-",
       labels: { "aethera.type": "minecraft", "aethera.project": "p1" },
       env: [],
       bindings: [bind(25565, "25601")],
+      running: true,
     };
     expect(firewallPorts([fakeRouter, otherRouter, plain, helper, noIdentifier])).toEqual([]);
   });
@@ -134,15 +139,35 @@ describe("the firewall's list of published ports", () => {
       { port: 19132, proto: "udp" },
       { port: 24454, proto: "udp" },
     ]);
-    expect(portsFileText(ports)).toBe(
-      '[{"port":2000,"proto":"tcp"},{"port":25565,"proto":"tcp"},{"port":25570,"proto":"tcp"},' +
-        '{"port":19132,"proto":"udp"},{"port":24454,"proto":"udp"}]',
+    expect(portsFileText({ ports, running: ports.slice(1, 2) })).toBe(
+      '{"ports":[{"port":2000,"proto":"tcp"},{"port":25565,"proto":"tcp"},{"port":25570,"proto":"tcp"},' +
+        '{"port":19132,"proto":"udp"},{"port":24454,"proto":"udp"}],"running":[{"port":25565,"proto":"tcp"}]}',
     );
-    expect(portsFileText([])).toBe("[]");
+    expect(portsFileText({ ports: [], running: [] })).toBe('{"ports":[],"running":[]}');
   });
 
-  it("keeps the longest list the sync takes far under its 64 KiB", () => {
+  it("names the ports whose container runs apart: a stopped server's stay on the list, but are not running", () => {
+    const alpha = server("alpha", [bind(25565, "25570"), bind(19132, "19132", "udp")], [], false);
+    const bravo = server("bravo", [bind(25565, "25571")]);
+    // Two servers on one port, one of them stopped: it runs.
+    const charlie = server("charlie", [bind(25565, "25571")], [], false);
+    expect(firewallList([alpha, bravo, charlie, ROUTER])).toEqual({
+      ports: [
+        { port: 25565, proto: "tcp" },
+        { port: 25570, proto: "tcp" },
+        { port: 25571, proto: "tcp" },
+        { port: 19132, proto: "udp" },
+      ],
+      running: [
+        { port: 25565, proto: "tcp" },
+        { port: 25571, proto: "tcp" },
+      ],
+    });
+    expect(firewallList([])).toEqual({ ports: [], running: [] });
+  });
+
+  it("keeps the longest list the sync takes, every port running, far under its 64 KiB", () => {
     const widest = Array.from({ length: FIREWALL_PORTS_MAX }, (_, i) => ({ port: 65535 - i, proto: "udp" as const }));
-    expect(Buffer.byteLength(portsFileText(widest))).toBeLessThan(FIREWALL_FILE_MAX_BYTES / 4);
+    expect(Buffer.byteLength(portsFileText({ ports: widest, running: widest }))).toBeLessThan(FIREWALL_FILE_MAX_BYTES / 2);
   });
 });

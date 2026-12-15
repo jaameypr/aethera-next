@@ -5,6 +5,7 @@ import {
   buildAccessExpCookieOptions,
   buildRefreshCookieOptions,
 } from "@/lib/auth/cookie-options";
+import { CROSS_ORIGIN, CROSS_ORIGIN_TEXT, isForeignWrite } from "@/lib/auth/same-origin";
 
 const PUBLIC_PATHS = [
   "/",
@@ -115,7 +116,32 @@ function setTokenCookies(response: NextResponse, data: RefreshedTokens): void {
   );
 }
 
+/** Anyone can cause a refusal, as often as they like: the log says one an hour. */
+const REFUSAL_LOG_MS = 60 * 60_000;
+let refusalLoggedAt = -Infinity;
+
+function refuseForeignWrite(request: NextRequest): NextResponse {
+  const now = Date.now();
+  if (now - refusalLoggedAt >= REFUSAL_LOG_MS) {
+    refusalLoggedAt = now;
+    const said = (name: string) => JSON.stringify(request.headers.get(name)?.slice(0, 80) ?? null);
+    console.warn(
+      `[middleware] Refused a write from another site's page: Sec-Fetch-Site ${said("sec-fetch-site")}, ` +
+        `Origin ${said("origin")}, X-Forwarded-Host ${said("x-forwarded-host")}, Host ${said("host")}. ` +
+        "More of them are not logged for an hour.",
+    );
+  }
+  return NextResponse.json({ error: CROSS_ORIGIN_TEXT, code: CROSS_ORIGIN }, { status: 403 });
+}
+
 export async function middleware(request: NextRequest) {
+  // Before anything else, and whether or not there is a session: the login
+  // and the first setup take none, and another site must not sign the user in
+  // as somebody else or set the panel up. For pages too, not only /api/: a
+  // server action is posted to its page, and Next takes Origin "null" there
+  // for a missing one and runs the action.
+  if (isForeignWrite(request.method, request.headers)) return refuseForeignWrite(request);
+
   const { pathname } = request.nextUrl;
 
   const accessToken = request.cookies.get("access_token")?.value;
@@ -184,6 +210,8 @@ export async function middleware(request: NextRequest) {
   return NextResponse.redirect(loginUrl);
 }
 
+// What is left out here is not checked for another site's page either, so no
+// route that takes the session cookie may be (middleware-coverage.test).
 // Runner routes are left out entirely: they authenticate themselves, and a
 // body through the middleware is cut at 10 MB without a word (spike "tunnel").
 // The install script is left out by its exact path, nothing below or beside it.

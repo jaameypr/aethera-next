@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { getServer, fetchLogs } from "@/lib/services/server.service";
 import { verifyDiscordModuleApiKey } from "@/lib/services/discord-module.service";
+import { canonicalParams } from "@/lib/api/object-id";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export async function GET(
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const params = await segmentData.params;
+  const params = canonicalParams(await segmentData.params);
   const serverId = params.id;
 
   const server = await getServer(serverId);

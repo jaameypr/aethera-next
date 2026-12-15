@@ -91,7 +91,7 @@ export async function workOnNode(nodeId: string): Promise<string | null> {
     ids.length > 0
       ? AsyncJobModel.countDocuments({ status: { $in: ["pending", "running"] }, "payload.serverId": { $in: ids } })
       : 0,
-    ServerMoveModel.countDocuments({ ...MOVES_IN_FLIGHT, $or: [{ from: nodeId }, { to: nodeId }] }),
+    ServerMoveModel.countDocuments({ $and: [MOVES_IN_FLIGHT, { $or: [{ from: nodeId }, { to: nodeId }] }] }),
     HostEmptyRunModel.countDocuments({
       state: { $in: ["running", "stopping", "confirming"] },
       $or: [{ from: nodeId }, { to: nodeId }],

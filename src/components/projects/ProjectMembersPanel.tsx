@@ -34,6 +34,7 @@ import {
 } from "@/app/(app)/actions/servers";
 import type { ProjectMemberRole } from "@/lib/services/project.service";
 import { useLocale } from "@/context/locale-context";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -56,7 +57,10 @@ interface ProjectMembersPanelProps {
   projectKey: string;
   ownerUsername: string;
   members: Member[];
+  /** The owner or an admin: manages the members below them. */
   isAdmin: boolean;
+  /** The owner: also makes, changes and removes admins. */
+  isOwner: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -91,13 +95,17 @@ function Avatar({ name, role }: { name: string; role: string }) {
 function MemberRow({
   member,
   projectKey,
-  isAdmin,
+  canManage,
+  canGrantAdmin,
   onRemoved,
   onRoleChanged,
 }: {
   member: Member;
   projectKey: string;
-  isAdmin: boolean;
+  /** May change this member's role, server permissions, or remove them (as the server allows). */
+  canManage: boolean;
+  /** May make someone an admin: the owner. */
+  canGrantAdmin: boolean;
   onRemoved: (userId: string) => void;
   onRoleChanged: (userId: string, role: ProjectMemberRole) => void;
 }) {
@@ -120,7 +128,11 @@ function MemberRow({
   function handleRoleChange(newRole: ProjectMemberRole) {
     startTransition(async () => {
       try {
-        await updateProjectMemberRoleAction({ projectKey, userId: member.userId, role: newRole });
+        const result = await updateProjectMemberRoleAction({ projectKey, userId: member.userId, role: newRole });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
+        }
         onRoleChanged(member.userId, newRole);
         toast.success(t("projects.members.roleUpdated"));
       } catch (err) {
@@ -132,7 +144,11 @@ function MemberRow({
   function handleRemove() {
     startTransition(async () => {
       try {
-        await removeProjectMemberAction({ projectKey, userId: member.userId });
+        const result = await removeProjectMemberAction({ projectKey, userId: member.userId });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
+        }
         onRemoved(member.userId);
         toast.success(t("projects.members.memberRemoved", { name: member.username }));
       } catch (err) {
@@ -151,10 +167,13 @@ function MemberRow({
 
     startTransition(async () => {
       try {
-        if (newPerms.length === 0) {
-          await removeServerMemberAction({ serverId, userId: member.userId });
-        } else {
-          await updateServerAccessAction({ serverId, userId: member.userId, permissions: newPerms });
+        const result =
+          newPerms.length === 0
+            ? await removeServerMemberAction({ serverId, userId: member.userId })
+            : await updateServerAccessAction({ serverId, userId: member.userId, permissions: newPerms });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
         }
         setServerAccess((prev) =>
           prev.map((s) => s.serverId === serverId ? { ...s, permissions: newPerms } : s),
@@ -182,7 +201,7 @@ function MemberRow({
             </div>
 
             <div className="flex items-center gap-2">
-              {isAdmin && (
+              {canManage && (
                 <Select
                   value={member.role === "member" ? "manager" : member.role}
                   onValueChange={(v) => handleRoleChange(v as ProjectMemberRole)}
@@ -192,7 +211,9 @@ function MemberRow({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="admin">{t("projects.members.roles.admin")}</SelectItem>
+                    {canGrantAdmin && (
+                      <SelectItem value="admin">{t("projects.members.roles.admin")}</SelectItem>
+                    )}
                     <SelectItem value="manager">{t("projects.members.roles.editor")}</SelectItem>
                     <SelectItem value="viewer">{t("projects.members.roles.viewer")}</SelectItem>
                   </SelectContent>
@@ -210,7 +231,7 @@ function MemberRow({
                 </Button>
               )}
 
-              {isAdmin && (
+              {canManage && (
                 <Button
                   variant="ghost"
                   size="icon"
@@ -243,7 +264,7 @@ function MemberRow({
                         return (
                           <button
                             key={opt.value}
-                            disabled={isPending}
+                            disabled={isPending || !canManage}
                             onClick={() => handleTogglePerm(srv.serverId, opt.value)}
                             className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
                               active
@@ -298,6 +319,7 @@ export function ProjectMembersPanel({
   ownerUsername,
   members: initialMembers,
   isAdmin,
+  isOwner,
 }: ProjectMembersPanelProps) {
   const [members, setMembers] = useState(initialMembers);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -353,7 +375,9 @@ export function ProjectMembersPanel({
             key={m.userId}
             member={m}
             projectKey={projectKey}
-            isAdmin={isAdmin}
+            // An admin manages the members below them; an admin is the owner's.
+            canManage={isOwner || (isAdmin && m.role !== "admin")}
+            canGrantAdmin={isOwner}
             onRemoved={handleRemoved}
             onRoleChanged={handleRoleChanged}
           />
@@ -362,6 +386,7 @@ export function ProjectMembersPanel({
 
       <InviteMemberDialog
         projectKey={projectKey}
+        canGrantAdmin={isOwner}
         open={inviteOpen}
         onOpenChange={(o) => {
           setInviteOpen(o);

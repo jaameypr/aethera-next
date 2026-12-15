@@ -1,6 +1,21 @@
 export async function register() {
   // Only seed on the Node.js runtime (not edge)
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    // Server hardening as this panel applies it to the servers' containers of
+    // its own machine: in effect, and the value it was read from.
+    try {
+      const { HARDENING_ENV, hardeningStartLog, PIDS_LIMIT_ENV, pidsLimitStartWarning } = await import(
+        "@/host/rules/hardening"
+      );
+      const hardening = hardeningStartLog(process.env[HARDENING_ENV]);
+      console.log(`[aethera] ${hardening.line}`);
+      if (hardening.warning) console.warn(`[aethera] ${hardening.warning}`);
+      const pids = pidsLimitStartWarning(process.env[PIDS_LIMIT_ENV]);
+      if (pids) console.warn(`[aethera] ${pids}`);
+    } catch (error) {
+      console.error("[instrumentation] server hardening log failed:", error);
+    }
+
     try {
       const { seed } = await import("@/lib/db/seed");
       await seed();
@@ -34,6 +49,24 @@ export async function register() {
       await resetStuckJobs();
     } catch (error) {
       console.error("[instrumentation] resetStuckJobs failed:", error);
+    }
+
+    // Backups on this machine without a checksum (those v1.3.0 completed at
+    // its first start, those of before): each archive is read once to work
+    // one out, one after the other with a pause after each, in the
+    // background. After the reset above, which completes those v1.2 left
+    // unfinished.
+    void import("@/lib/services/backup-strategy.service")
+      .then(({ keepMissingChecksums }) => keepMissingChecksums())
+      .catch((error) => console.error("[instrumentation] keepMissingChecksums failed:", error));
+
+    // Jobs that ended more than a week ago: removed now, after the reset has
+    // read the jobs of before, and daily.
+    try {
+      const { scheduleEndedJobSweep } = await import("@/lib/services/ended-jobs");
+      scheduleEndedJobSweep();
+    } catch (error) {
+      console.error("[instrumentation] scheduleEndedJobSweep failed:", error);
     }
 
     // Backups whose file is not in the backup folder (it was moved): said once.
@@ -70,6 +103,26 @@ export async function register() {
     } catch (error) {
       console.error("[instrumentation] assignFolderKeys failed:", error);
     }
+
+    // Each server's port keys (one server per port of a host, kept by the
+    // database): filled in for servers stored before them, and put right
+    // where a process stopped between two writes. A port two servers shared
+    // from before is reserved by neither, and said.
+    try {
+      const { assignPortKeys } = await import("@/lib/services/port-reservations");
+      await assignPortKeys();
+    } catch (error) {
+      console.error("[instrumentation] assignPortKeys failed:", error);
+    }
+
+    // Port probes a check left on this machine when the panel stopped in the
+    // middle of one. Not awaited: a Docker that does not answer holds up nothing.
+    void import("@/lib/hosts")
+      .then(({ removeLeftoverProbes }) => removeLeftoverProbes())
+      .then((removed) => {
+        if (removed > 0) console.log(`[instrumentation] Removed ${removed} port probe(s) left by a check that did not end.`);
+      })
+      .catch((error) => console.error("[instrumentation] removeLeftoverProbes failed:", error));
 
     try {
       const { startEventListener } = await import("@/lib/docker/event-listener");
@@ -109,8 +162,10 @@ export async function register() {
     // Not awaited: a server a move had stopped is started again on its
     // source, which takes a while; the boot start leaves a moved server alone.
     // The moves are watched first (settled now, and whenever a node
-    // connects): ending the runs of "empty this host" waits for that same
-    // settling, and never holds up a node that connects meanwhile.
+    // connects). Ending the runs of "empty this host" settles the moves too:
+    // asked while that first pass runs, it waits for the pass after it
+    // (settleMoves), so the panel's start settles them twice. It never holds
+    // up a node that connects meanwhile.
     void (async () => {
       const { watchMoves } = await import("@/lib/services/server-move.service");
       watchMoves();

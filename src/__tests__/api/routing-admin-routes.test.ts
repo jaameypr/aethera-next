@@ -79,6 +79,7 @@ beforeEach(async () => {
   await ServerModel.deleteMany({});
   await SystemSettingsModel.deleteMany({});
   sync.forgetRoutes();
+  (await import("@/lib/routing/dns-check-limit")).forgetDnsCheckTurns();
   delete process.env.AETHERA_LOCAL_HOST;
   hosts.byId.clear();
   online.ids.clear();
@@ -136,6 +137,7 @@ describe("the routing routes", () => {
     const admin = await import("@/app/api/admin/routing/route");
     const adminRestart = await import("@/app/api/admin/routing/restart/route");
     const dns = await import("@/app/api/admin/routing/dns-check/route");
+    const preview = await import("@/app/api/admin/routing/preview/route");
     const p = { id: nodeId };
     const cases = [
       () => call(router.GET, `/api/nodes/${nodeId}/router`, "GET", NOT_MANAGE, undefined, p),
@@ -144,6 +146,8 @@ describe("the routing routes", () => {
       () => call(admin.PATCH, "/api/admin/routing", "PATCH", NOT_MANAGE, { playersDomain: "mc.example.com" }),
       () => call(adminRestart.POST, "/api/admin/routing/restart", "POST", NOT_MANAGE),
       () => call(dns.POST, "/api/admin/routing/dns-check", "POST", NOT_MANAGE, { domain: "mc.example.com", address: "1.2.3.4" }),
+      () => call(preview.POST, "/api/admin/routing/preview", "POST", NOT_MANAGE, { host: nodeId, playersDomain: "mc.example.com" }),
+      () => call(preview.POST, "/api/admin/routing/preview", "POST", NOT_MANAGE, { host: "local", playersDomain: "mc.example.com" }),
     ];
     for (const run of cases) expect((await run()).status).toBe(403);
     expect(await SystemSettingsModel.countDocuments()).toBe(0);
@@ -222,14 +226,152 @@ describe("the routing routes", () => {
     const { POST } = await import("@/app/api/admin/routing/dns-check/route");
     const { checkDns } = await import("@/lib/routing/dns-check");
     vi.mocked(checkDns).mockClear();
+    const { forgetDnsCheckTurns } = await import("@/lib/routing/dns-check-limit");
     for (const address of ["play.example.com", "203.0.113.5", "2001:db8::1"]) {
+      forgetDnsCheckTurns();
       const ok = await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, { domain: "mc.example.com", address });
       expect(ok.status).toBe(200);
     }
     for (const address of ["intranet_db", "a b", "http://x", "-bad.example.com", "x".repeat(254)]) {
+      forgetDnsCheckTurns();
       const refused = await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, { domain: "mc.example.com", address });
       expect(refused.status).toBe(400);
     }
     expect(checkDns).toHaveBeenCalledTimes(3);
+  });
+
+  it("POST /api/admin/routing/dns-check refuses an internal domain or address (400) and looks nothing up", async () => {
+    const { POST } = await import("@/app/api/admin/routing/dns-check/route");
+    const { checkDns } = await import("@/lib/routing/dns-check");
+    const { forgetDnsCheckTurns } = await import("@/lib/routing/dns-check-limit");
+    vi.mocked(checkDns).mockClear();
+    for (const domain of ["db.localhost", "svc.cluster.local", "metadata.google.internal", "nas.lan", "box.home.arpa", "wiki.intranet", "mail.corp", "127.0.0.0x1"]) {
+      forgetDnsCheckTurns();
+      const refused = await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, { domain, address: null });
+      expect(refused.status, domain).toBe(400);
+      expect(await refused.json(), domain).toMatchObject({ code: "DOMAIN_INTERNAL" });
+    }
+    for (const address of ["localhost", "nas.lan", "aethera-app"]) {
+      forgetDnsCheckTurns();
+      const refused = await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, { domain: "mc.example.com", address });
+      expect(refused.status, address).toBe(400);
+      expect(await refused.json(), address).toMatchObject({ code: "ADDRESS_INTERNAL" });
+    }
+    expect(checkDns).not.toHaveBeenCalled();
+  });
+
+  it("POST /api/admin/routing/dns-check answers a user 5 times a minute, then 429 DNS_CHECK_LIMIT; another user is not counted with them", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-14T12:00:00Z"), toFake: ["Date"] });
+    try {
+      const { POST } = await import("@/app/api/admin/routing/dns-check/route");
+      const { checkDns } = await import("@/lib/routing/dns-check");
+      vi.mocked(checkDns).mockClear();
+      const body = { domain: "mc.example.com", address: null };
+      for (let i = 0; i < 5; i += 1) {
+        expect((await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, body)).status).toBe(200);
+      }
+      const limited = await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, body);
+      expect(limited.status).toBe(429);
+      expect(await limited.json()).toMatchObject({ code: "DNS_CHECK_LIMIT" });
+      expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);
+      expect(checkDns).toHaveBeenCalledTimes(5);
+
+      // A refused call counts too: no lookup without a turn.
+      vi.setSystemTime(new Date("2026-12-14T12:00:30Z"));
+      expect((await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, { domain: "nonsense" })).status).toBe(429);
+
+      // Another admin has turns of their own.
+      await UserModel.collection.insertOne({
+        _id: OTHER,
+        username: "second-admin",
+        email: "second-admin@test.com",
+        passwordHash: "x",
+        roles: [],
+        permissions: MANAGE,
+        enabled: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }).catch(() => UserModel.updateOne({ _id: OTHER }, { $set: { permissions: MANAGE } }));
+      const { token } = await signAccessToken(OTHER.toString(), []);
+      const other = await POST(
+        new NextRequest("http://localhost/api/admin/routing/dns-check", {
+          method: "POST",
+          headers: { cookie: `access_token=${token}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        ctx(),
+      );
+      expect(other.status).toBe(200);
+
+      // A minute after the first: a turn again.
+      vi.setSystemTime(new Date("2026-12-14T12:01:00.001Z"));
+      expect((await call(POST, "/api/admin/routing/dns-check", "POST", MANAGE, body)).status).toBe(200);
+      expect(checkDns).toHaveBeenCalledTimes(7);
+    } finally {
+      await UserModel.updateOne({ _id: OTHER }, { $set: { permissions: NOT_MANAGE } });
+      vi.useRealTimers();
+    }
+  });
+
+  it("POST /api/admin/routing/preview says how many servers a domain change gives a new address, and saves nothing", async () => {
+    const { POST } = await import("@/app/api/admin/routing/preview/route");
+    await NodeModel.updateOne({ _id: nodeId }, { playersDomain: "n1.example.com" });
+    await ServerModel.create({
+      name: "a",
+      projectKey: "proj",
+      identifier: "a",
+      runtime: "minecraft",
+      image: "x",
+      tag: "latest",
+      port: 25001,
+      memory: 1024,
+      host: nodeId,
+      route: { name: "a" },
+      routeKey: `${nodeId}:a`,
+    });
+    const ask = (body: unknown) => call(POST, "/api/admin/routing/preview", "POST", MANAGE, body);
+
+    const changed = await ask({ host: nodeId, playersDomain: "N2.example.com" });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toEqual({ domain: "n2.example.com", changedAddresses: 1 });
+    // Only asked: the node keeps its domain, and nothing is sent to it.
+    expect((await NodeModel.findById(nodeId).lean())?.playersDomain).toBe("n1.example.com");
+    expect(nodeHost.routing.applied).toHaveLength(0);
+
+    // The same domain changes no address.
+    expect(await (await ask({ host: nodeId, playersDomain: "n1.example.com" })).json()).toEqual({
+      domain: "n1.example.com",
+      changedAddresses: 0,
+    });
+
+    // What the save refuses, the preview refuses alike.
+    const clearing = await ask({ host: nodeId, playersDomain: "" });
+    expect(clearing.status).toBe(409);
+    expect(await clearing.json()).toMatchObject({ code: "ROUTED_SERVERS", count: 1 });
+    const bad = await ask({ host: nodeId, playersDomain: "nonsense" });
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ code: "DOMAIN_INVALID" });
+    await SystemSettingsModel.updateOne({ key: "system" }, { playersDomain: "mc.example.com" }, { upsert: true });
+    const taken = await ask({ host: nodeId, playersDomain: "a.mc.example.com" });
+    expect(taken.status).toBe(409);
+    expect(await taken.json()).toMatchObject({ code: "DOMAIN_TAKEN" });
+
+    // A host that is neither this machine nor a live node.
+    expect((await ask({ host: new mongoose.Types.ObjectId().toString(), playersDomain: "x.example.com" })).status).toBe(404);
+    expect((await ask({ host: "not-a-host", playersDomain: "x.example.com" })).status).toBe(404);
+    expect((await ask({ playersDomain: "x.example.com" })).status).toBe(400);
+  });
+
+  it("POST /api/admin/routing/preview answers for this machine too", async () => {
+    const { POST } = await import("@/app/api/admin/routing/preview/route");
+    const res = await call(POST, "/api/admin/routing/preview", "POST", MANAGE, { host: "local", playersDomain: "mc.example.com" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ domain: "mc.example.com", changedAddresses: 0 });
+    expect(await SystemSettingsModel.countDocuments({ playersDomain: { $type: "string" } })).toBe(0);
+
+    process.env.AETHERA_LOCAL_HOST = "off";
+    const off = await call(POST, "/api/admin/routing/preview", "POST", MANAGE, { host: "local", playersDomain: "mc.example.com" });
+    expect(off.status).toBe(409);
+    expect(await off.json()).toMatchObject({ code: "LOCAL_HOST_OFF" });
   });
 });
