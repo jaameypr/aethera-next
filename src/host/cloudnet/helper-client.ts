@@ -55,6 +55,7 @@ export const HELPER_WIREGUARD_SEND_MIN_MS = 45_000;
 const CLUSTER_VERBS: ReadonlySet<HelperRequest["verb"]> = new Set([
   "cluster",
   "wireguard",
+  "wireguardKeep",
   "wireguardOff",
   "clusterConfig",
   "clusterLocal",
@@ -92,9 +93,11 @@ function lineOf(r: HelperRequest): string {
         ? { verb: r.verb, version: r.version }
         : r.verb === "wireguard"
           ? { verb: r.verb, address: r.address, range: r.range, peers: r.peers }
-          : r.verb === "clusterConfig"
-            ? { verb: r.verb, clusterId: r.clusterId, self: r.self, nodes: r.nodes, restart: r.restart }
-            : { verb: r.verb };
+          : r.verb === "wireguardKeep"
+            ? { verb: r.verb, peers: r.peers }
+            : r.verb === "clusterConfig"
+              ? { verb: r.verb, clusterId: r.clusterId, self: r.self, nodes: r.nodes, restart: r.restart }
+              : { verb: r.verb };
   return `${JSON.stringify(sent)}\n`;
 }
 

@@ -178,12 +178,15 @@ describe("the CloudNet runner's orders", () => {
     expect(await h["cloudnet.cluster"]!({})).toEqual(status);
     expect(await h["cloudnet.wireguard"]!(spec)).toEqual(status);
     expect(await h["cloudnet.wireguard"]!({ off: true })).toEqual(status);
+    const keep = [{ publicKey: peers[0].publicKey, address: peers[0].address }];
+    expect(await h["cloudnet.wireguard"]!({ keep })).toEqual(status);
     expect(await h["cloudnet.clusterConfig"]!(config)).toEqual({ state: "restarting" });
     expect(await h["cloudnet.clusterConfig"]!({ local: true })).toEqual({ state: "restarting" });
     expect(asked).toEqual([
       { verb: "cluster" },
       { verb: "wireguard", ...spec },
       { verb: "wireguardOff" },
+      { verb: "wireguardKeep", peers: keep },
       { verb: "clusterConfig", ...config },
       { verb: "clusterLocal" },
     ]);
@@ -192,12 +195,13 @@ describe("the CloudNet runner's orders", () => {
       { ...spec, peers: [{ ...peers[0], address: "0.0.0.0/0" }] },
       { ...spec, postUp: "sh" },
       { off: true, range: spec.range },
+      { keep: peers },
     ]) {
       await expect(h["cloudnet.wireguard"]!(bad)).rejects.toMatchObject({ code: "REFUSED" });
     }
     await expect(h["cloudnet.clusterConfig"]!({ ...config, address: "0.0.0.0" })).rejects.toMatchObject({ code: "REFUSED" });
     await expect(h["cloudnet.stop"]!({ unit: "ssh" })).rejects.toMatchObject({ code: "REFUSED" });
-    expect(asked).toHaveLength(5);
+    expect(asked).toHaveLength(6);
   });
 
   it("never ask the helper to open a reserved port", async () => {

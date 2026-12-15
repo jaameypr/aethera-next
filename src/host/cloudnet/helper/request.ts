@@ -3,9 +3,11 @@ import { parsePortList, parsePortSpec, type PortList } from "../../protocol/clou
 import {
   parseClusterConfigSpec,
   parseClusterStatus,
+  parsePeerNames,
   parseWireguardSpec,
   type ClusterConfigSpec,
   type ClusterStatus,
+  type PeerName,
   type WireguardSpec,
 } from "../../protocol/cluster";
 import { isVersion } from "../../protocol/messages";
@@ -25,6 +27,7 @@ import { isVersion } from "../../protocol/messages";
  *   {"verb":"update","version":"1.5.0"}             → {"ok":true,"state":"updating"}
  *   {"verb":"cluster"}                              → {"ok":true,"cluster":<ClusterStatus>}
  *   {"verb":"wireguard",<WireguardSpec>}            → {"ok":true,"cluster":<ClusterStatus>}
+ *   {"verb":"wireguardKeep","peers":[<PeerName>…]}  → {"ok":true,"cluster":<ClusterStatus>}
  *   {"verb":"wireguardOff"}                         → {"ok":true,"cluster":<ClusterStatus>}
  *   {"verb":"clusterConfig",<ClusterConfigSpec>}    → {"ok":true,"state":"restarting"} or "saved"
  *   {"verb":"clusterLocal"}                         → {"ok":true,"state":"restarting"} or "saved"
@@ -33,7 +36,7 @@ import { isVersion } from "../../protocol/messages";
  *
  * `update` replaces the runner with the build the runner put into its
  * folder `update` (UPDATE_FILES); the helper checks it itself (update.ts).
- * The last six are a cluster's (cluster.ts).
+ * The last seven are a cluster's (cluster.ts).
  *
  * Pure: the helper and the runner both read it.
  */
@@ -46,6 +49,7 @@ export type HelperRequest =
   | { verb: "update"; version: string }
   | { verb: "cluster" }
   | ({ verb: "wireguard" } & WireguardSpec)
+  | { verb: "wireguardKeep"; peers: PeerName[] }
   | { verb: "wireguardOff" }
   | ({ verb: "clusterConfig" } & ClusterConfigSpec)
   | { verb: "clusterLocal" }
@@ -135,6 +139,8 @@ export function parseHelperRequest(line: string): HelperRequest {
       const { address, range, peers } = object(value, ["verb", "address", "range", "peers"]);
       return { verb, ...parseWireguardSpec({ address, range, peers }) };
     }
+    case "wireguardKeep":
+      return { verb, peers: parsePeerNames(object(value, ["verb", "peers"]).peers) };
     case "clusterConfig": {
       const { clusterId, self, nodes, restart } = object(value, ["verb", "clusterId", "self", "nodes", "restart"]);
       return { verb, ...parseClusterConfigSpec({ clusterId, self, nodes, restart }) };

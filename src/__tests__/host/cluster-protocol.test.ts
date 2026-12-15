@@ -141,7 +141,14 @@ describe("the peers a node is given", () => {
   it("may be none at all any more", () => {
     expect(parseWireguardOrder({ off: true })).toBeNull();
     expect(parseWireguardOrder(spec())).toEqual(spec());
-    for (const value of [{ off: false }, { off: true, peers: [] }, null, []]) {
+    const { publicKey, address } = peer(2);
+    expect(parseWireguardOrder({ keep: [{ publicKey, address }] })).toEqual({ keep: [{ publicKey, address }] });
+    expect(parseWireguardOrder({ keep: [] })).toEqual({ keep: [] });
+    const many = Array.from({ length: CLUSTER_NODES_MAX }, () => ({ publicKey, address }));
+    for (const keep of [null, [peer(2)], [{ publicKey }], [{ publicKey, address: "8.8.8.8" }], [{ publicKey: "AAAA", address }], many]) {
+      expect(() => parseWireguardOrder({ keep })).toThrow(ProtocolError);
+    }
+    for (const value of [{ off: false }, { off: true, peers: [] }, { off: true, keep: [] }, { ...spec(), keep: [] }, null, []]) {
       expect(() => parseWireguardOrder(value)).toThrow(ProtocolError);
     }
   });

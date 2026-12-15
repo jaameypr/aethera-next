@@ -221,7 +221,8 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  * helper:
  *   cloudnet.cluster        {} → ClusterStatus; makes the node's WireGuard
  *                           key when it has none
- *   cloudnet.wireguard      a WireguardSpec, or { off: true } → ClusterStatus
+ *   cloudnet.wireguard      a WireguardSpec, { off: true }, or { keep: … }: no
+ *                           peer but these any more → ClusterStatus
  *   cloudnet.clusterConfig  a ClusterConfigSpec, or { local: true }
  *                           → { state: "restarting" | "saved" }
  *   cloudnet.stop           {} → { state: "stopping" }: CloudNet stops, and

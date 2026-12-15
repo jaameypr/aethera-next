@@ -380,6 +380,85 @@ describe("setting a node's peers", () => {
   });
 });
 
+/** A peer as an order that only takes peers away names it. */
+const named = (...peers: WireguardPeer[]) => peers.map(({ publicKey, address }) => ({ publicKey, address }));
+
+describe("ending a node's peers but those named", () => {
+  const stored = async () => JSON.parse(await readFile(path.join(dir, "wireguard", "state.json"), "utf-8"));
+
+  it("shuts the others out at once and for good, and leaves CloudNet and those named as they are", async () => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2), peer(3)), PORTS);
+    await keeper.config(clusterSpec({ nodes: [{ id: "Node-2", address: "10.80.3.2" }, { id: "Node-3", address: "10.80.3.3" }] }));
+    const status = await keeper.keep(named(peer(2)));
+    expect(status.wireguard).toMatchObject({ address: "10.80.3.1", up: true, peers: [{ publicKey: KEY(2) }] });
+    expect(m.config).toContain(KEY(2));
+    expect(m.config).not.toContain(KEY(3));
+    expect(hosts(m.rules.values())).toEqual(["10.80.3.2", "203.0.113.2"]);
+    expect(await stored()).toEqual({ current: placed(spec(peer(2))) });
+    expect((await clusterFile()).nodes).toEqual([{ id: "Node-2", address: "10.80.3.2" }]);
+    expect(m).toMatchObject({ restarted: 1, stopped: 0, link: true, addresses: ["10.80.3.1"] });
+    // After a start of the machine, too.
+    Object.assign(m, { link: false, addresses: [], config: "" });
+    await keeper.up();
+    expect(m.config).not.toContain(KEY(3));
+  });
+
+  it("can end all of them, and CloudNet's listener stays where it is", async () => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2)), PORTS);
+    await keeper.config(clusterSpec());
+    expect((await keeper.keep([])).wireguard).toMatchObject({ up: true, peers: [] });
+    expect(m.rules.size).toBe(0);
+    expect(await clusterFile()).toMatchObject({ mode: "cluster", address: "10.80.3.1", nodes: [] });
+  });
+
+  it("lets nobody in, and does nothing where there is nobody to end", async () => {
+    const { m, keeper } = machine();
+    expect((await keeper.keep(named(peer(2)))).wireguard).toBeNull();
+    expect(m.calls).toEqual([]);
+    await keeper.wireguard(spec(peer(2)), PORTS);
+    const before = m.calls.length;
+    expect((await keeper.keep(named(peer(2), peer(9)))).wireguard?.peers).toHaveLength(1);
+    expect(m.calls.slice(before)).toEqual([]);
+  });
+
+  it("ends one whose key is named with another address, and one whose address is named with another key", async () => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2), peer(3)), PORTS);
+    await keeper.keep(named(peer(2, { address: "10.80.3.9" }), peer(3, { publicKey: KEY(9) })));
+    expect(m.config).not.toContain("[Peer]");
+  });
+
+  it.each(["syncConfig", "setAddress", "unallow"])("never puts one back when %s fails, and ends it when it is asked again", async (fail) => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2), peer(3)), PORTS);
+    await keeper.config(clusterSpec({ nodes: [{ id: "Node-3", address: "10.80.3.3" }] }));
+    m.fail = fail;
+    await expect(keeper.keep(named(peer(2)))).rejects.toThrow(`${fail} failed`);
+    // What a start of the machine would bring back.
+    expect((await stored()).current.spec.peers).toHaveLength(1);
+    await keeper.keep(named(peer(2)));
+    expect(m.config).not.toContain(KEY(3));
+    expect(hosts(m.rules.values())).toEqual(["10.80.3.2", "203.0.113.2"]);
+    expect(await stored()).toEqual({ current: placed(spec(peer(2))) });
+    expect((await clusterFile()).nodes).toEqual([]);
+  });
+
+  it("ends what a helper that was killed half way had let in", async () => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2)), PORTS);
+    const wish = placed(spec(peer(2), peer(4)));
+    await writeFile(path.join(dir, "wireguard", "state.json"), JSON.stringify({ current: placed(spec(peer(2))), next: wish }), { mode: 0o600 });
+    for (const rule of rulesOf(placed(spec(peer(4))))) m.rules.set(JSON.stringify(rule), rule);
+    m.config = wireguardConfig(wish.spec, "key", 51820);
+    await keeper.keep(named(peer(2)));
+    expect(m.config).not.toContain(KEY(4));
+    expect(hosts(m.rules.values())).toEqual(["10.80.3.2", "203.0.113.2"]);
+    expect(await stored()).toEqual({ current: placed(spec(peer(2))) });
+  });
+});
+
 const clusterSpec = (more: object = {}) => ({
   clusterId: ID,
   self: "Node-1",
@@ -610,6 +689,7 @@ describe("the helper's verbs of a cluster", () => {
     const line = JSON.stringify({ verb: "wireguard", address: "10.127.255.199", range: "10.127.255.0/24", peers });
     expect(Buffer.byteLength(line)).toBeLessThan(HELPER_LINE_MAX);
     expect(parseHelperRequest(line)).toMatchObject({ verb: "wireguard" });
+    expect(parseHelperRequest(JSON.stringify({ verb: "wireguardKeep", peers: named(...peers) }))).toMatchObject({ verb: "wireguardKeep" });
     const nodes = peers.map((p, i) => ({ id: `${"n".repeat(60)}-${i}`, address: p.address }));
     expect(Buffer.byteLength(JSON.stringify({ verb: "clusterConfig", ...clusterSpec({ nodes }) }))).toBeLessThan(HELPER_LINE_MAX);
   });
@@ -619,6 +699,10 @@ describe("the helper's verbs of a cluster", () => {
     { verb: "wireguard", ...spec(peer(2, { address: "0.0.0.0/0" })) },
     { verb: "wireguard" },
     { verb: "wireguardOff", address: "10.80.3.1" },
+    { verb: "wireguardKeep" },
+    { verb: "wireguardKeep", peers: [peer(2)] },
+    { verb: "wireguardKeep", peers: named(peer(2)), range: RANGE },
+    { verb: "wireguardKeep", peers: named(peer(2, { address: "192.168.1.1" })) },
     { verb: "clusterConfig", ...clusterSpec(), address: "0.0.0.0" },
     { verb: "clusterLocal", restart: false },
     { verb: "cluster", port: 1 },
@@ -638,6 +722,10 @@ describe("the helper's verbs of a cluster", () => {
     expect(set.answer).toMatchObject({ ok: true, cluster: { wireguard: { address: "10.80.3.1" } } });
     expect(set.logs.join()).toContain("1 peer(s)");
     expect(set.logs.join()).not.toContain(KEY(2));
+    const kept = await ask({ verb: "wireguardKeep", peers: named(peer(2)) }, keeper);
+    expect(kept.answer).toMatchObject({ ok: true, cluster: { wireguard: { peers: [{ publicKey: KEY(2) }] } } });
+    expect(kept.logs.join()).toContain("no peer but 1");
+    expect(kept.logs.join()).not.toContain(KEY(2));
     const config = await ask({ verb: "clusterConfig", ...clusterSpec() }, keeper);
     expect(config.answer).toEqual({ ok: true, state: "restarting" });
     expect(config.logs.join()).not.toContain(ID);

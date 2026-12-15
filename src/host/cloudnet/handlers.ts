@@ -276,6 +276,11 @@ export function createCloudnetHandlers(d: {
     },
     "cloudnet.wireguard": async (a) => {
       const spec = checked(() => parseWireguardOrder(a));
+      if (spec && "keep" in spec) {
+        const status = await cluster({ verb: "wireguardKeep", peers: spec.keep });
+        d.log?.(`WireGuard has no peer but ${spec.keep.length} named one(s), on the panel's order.`);
+        return status;
+      }
       const status = await cluster(spec ? { verb: "wireguard", ...spec } : { verb: "wireguardOff" });
       d.log?.(
         spec
