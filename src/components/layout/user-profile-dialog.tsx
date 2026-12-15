@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { changePasswordAction } from "@/app/(app)/actions/profile";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 import { useLocale } from "@/context/locale-context";
 import { AlertCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -49,7 +50,11 @@ export function UserProfileDialog({
 
     setLoading(true);
     try {
-      await changePasswordAction({ currentPassword, newPassword });
+      const result = await changePasswordAction({ currentPassword, newPassword });
+      if (isAccessRefusal(result)) {
+        setError(accessRefusalText(t, result));
+        return;
+      }
       toast.success(t("profile.passwordChanged"));
       setCurrentPassword("");
       setNewPassword("");

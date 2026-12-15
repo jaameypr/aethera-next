@@ -1,6 +1,6 @@
 import "server-only";
 
-import { badRequest } from "@/lib/api/errors";
+import { AccessRefusalError, badRequest } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { assertNotChanged, COUNTED, stillAs, type RecordVersion } from "@/lib/db/record-version";
 import { UserModel, type IUser } from "@/lib/db/models/user";
@@ -188,6 +188,12 @@ export async function resetPassword(
   return { tempPassword, emailSent };
 }
 
+/**
+ * Changes a password by who proves the one it has. Hashing the new one takes
+ * a while: it is written only while the account still has the one that was
+ * proven, and is not disabled. An admin who gave it another one meanwhile has
+ * the last word.
+ */
 export async function changePassword(
   userId: string,
   data: { currentPassword: string; newPassword: string },
@@ -199,9 +205,17 @@ export async function changePassword(
   const valid = await comparePassword(data.currentPassword, user.passwordHash);
   if (!valid) throw new Error("Current password is incorrect");
 
-  user.passwordHash = await hashPassword(data.newPassword);
-  // In turn: a new password changes the record an admin's change may just have checked.
-  await changingAccounts(() => user.save());
+  const passwordHash = await hashPassword(data.newPassword);
+  // In turn: it changes the record an admin's change may just have checked.
+  const result = await changingAccounts(async () =>
+    UserModel.updateOne(
+      { _id: userId, passwordHash: user.passwordHash, enabled: { $ne: false } },
+      { $set: { passwordHash }, ...COUNTED },
+    ),
+  );
+  if (result.matchedCount === 0) {
+    throw new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
+  }
 }
 
 /** The longest text the user search looks for (no username is longer). */

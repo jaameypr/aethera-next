@@ -63,7 +63,8 @@ describe("the users the service hands out", () => {
     expect(updated?.enabled).toBe(false);
     expect(hashIn(updated)).toBe(false);
 
-    // The login still finds it, and the password can still be changed.
+    // The login still finds it, and the password can still be changed (once it is enabled again).
+    await service.setEnabled(id, true);
     const stored = await UserModel.findById(id).lean();
     expect(stored?.passwordHash).toMatch(/^\$2/);
     await service.changePassword(id, { currentPassword: "s3cret-pass", newPassword: "an0ther-pass" });

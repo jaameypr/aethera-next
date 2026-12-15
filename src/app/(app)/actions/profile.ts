@@ -3,6 +3,7 @@
 import { requireSession } from "@/lib/auth/guards";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import { changePassword } from "@/lib/services/user.service";
+import { accessRefusalOf } from "@/lib/api/errors";
 
 export async function changePasswordAction(data: {
   currentPassword: string;
@@ -15,6 +16,13 @@ export async function changePasswordAction(data: {
     throw new Error("New password must be at least 8 characters");
   }
 
-  await changePassword(session.userId, data);
+  try {
+    await changePassword(session.userId, data);
+  } catch (err) {
+    // Another password was set meanwhile: the dialog says so in its user's words.
+    const refusal = accessRefusalOf(err);
+    if (refusal) return refusal;
+    throw err;
+  }
   return { success: true };
 }
