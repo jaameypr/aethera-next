@@ -111,9 +111,9 @@ describe("the Players tab", () => {
 
   it("says that it is being loaded", async () => {
     const { container } = render(<NetworkPlayersPanel networkKey="lobby" />);
-    expect(container.textContent).toContain("Loading players");
+    expect(container.textContent).toContain("Loading players…");
     await screen.findByText("Anna");
-    expect(screen.queryByText("Loading players")).toBeNull();
+    expect(screen.queryByText("Loading players…")).toBeNull();
   });
 
   it("draws 100 of 500 players at first, and more on request", async () => {

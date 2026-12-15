@@ -33,9 +33,18 @@ interface Deletion {
  * Deleting the network, at the end of its Settings tab (#65): what stands in
  * the way, then a dialog that says what goes and what stays, shows the
  * uninstall commands, and asks for the network's name. The server checks
- * all of it again.
+ * all of it again. An owner who may not manage the panel's nodes
+ * (`canManageNodes`) is told to ask for the revoking.
  */
-export function DeleteNetworkSection({ networkKey, networkName }: { networkKey: string; networkName: string }) {
+export function DeleteNetworkSection({
+  networkKey,
+  networkName,
+  canManageNodes,
+}: {
+  networkKey: string;
+  networkName: string;
+  canManageNodes: boolean;
+}) {
   const { t } = useLocale();
   const router = useRouter();
   const [deletion, setDeletion] = useState<Deletion | null>(null);
@@ -111,9 +120,9 @@ export function DeleteNetworkSection({ networkKey, networkName }: { networkKey: 
           <p className="text-sm text-muted-foreground">{t("networkUpdates.remove.desc")}</p>
           {failed && <p className="text-sm text-destructive">{t("networkUpdates.remove.loadFailed")}</p>}
           {deletion && !deletion.allowed && <p className="text-sm">{t("networkUpdates.remove.ownerOnly")}</p>}
-          {deletion && blocked && (
+          {deletion?.allowed && blocked && (
             <div className="space-y-1 text-sm">
-              <p>{t("networkUpdates.remove.inTheWay")}</p>
+              <p>{t(canManageNodes ? "networkUpdates.remove.inTheWay" : "networkUpdates.remove.inTheWayAsk")}</p>
               <ul className="list-disc pl-5">
                 {deletion.inTheWay.map((node) => (
                   <li key={node.name} className="break-words">

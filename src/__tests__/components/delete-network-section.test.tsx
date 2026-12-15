@@ -47,7 +47,8 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
-const show = () => render(<DeleteNetworkSection networkKey="lobby" networkName="Lobby net" />);
+const show = (canManageNodes = true) =>
+  render(<DeleteNetworkSection networkKey="lobby" networkName="Lobby net" canManageNodes={canManageNodes} />);
 const open = () => screen.getByRole("button", { name: "Delete network" }) as HTMLButtonElement;
 const deletes = () => calls.filter((c) => c.key.startsWith("DELETE"));
 
@@ -61,10 +62,20 @@ describe("deleting a network", () => {
     expect(open().disabled).toBe(true);
   });
 
-  it("is its owner's: another admin reads so", async () => {
-    deletion = { ...deletion, allowed: false };
+  it("does not send an owner who may not revoke nodes to the Nodes tab to do it", async () => {
+    deletion = { ...deletion, inTheWay: [{ name: "lobby-1", state: "active" }] };
+    show(false);
+    await screen.findByText("lobby-1");
+    expect(screen.getByText(/Ask someone who holds the node permission to revoke them/)).toBeTruthy();
+    expect(screen.queryByText(/Revoke them in the Nodes tab/)).toBeNull();
+    expect(open().disabled).toBe(true);
+  });
+
+  it("is its owner's: another admin reads so, and not what the owner would have to do first", async () => {
+    deletion = { ...deletion, allowed: false, inTheWay: [{ name: "lobby-1", state: "active" }] };
     show();
     await screen.findByText(/Only the owner of the network/);
+    expect(screen.queryByText("lobby-1")).toBeNull();
     expect(open().disabled).toBe(true);
   });
 
