@@ -45,6 +45,7 @@ describe("the backup orders", () => {
       "backups.receive",
       "backups.runJob",
       "backups.running",
+      "backups.progress",
     ] as const) {
       expect(ORDER_TYPES).toContain(type);
       expect(typeof ORDER_RESULTS[type]).toBe("function");
@@ -66,6 +67,33 @@ describe("the backup orders", () => {
     expect(orderTimeoutMs("backups.analyse", {})).toBe(30 * 60_000);
     expect(orderTimeoutMs("backups.remove", {})).toBe(2 * 60_000);
     expect(orderTimeoutMs("backups.size", {})).toBe(2 * 60_000);
+    // A page waits for it, and the runner has it in memory.
+    expect(orderTimeoutMs("backups.progress", {})).toBeLessThanOrEqual(5_000);
+    expect(answerMaxBytes("backups.progress")).toBe(64 * 1024);
+  });
+});
+
+describe("how far a restore a runner still runs is", () => {
+  const parse = ORDER_RESULTS["backups.progress"];
+
+  it("is a percent and a text, none yet, or no restore at all", () => {
+    expect(parse(null)).toBeNull();
+    expect(parse({ progress: null })).toEqual({ progress: null });
+    expect(parse({ progress: { percent: 12.5, message: "Extracting\u0007 world" } })).toEqual({
+      progress: { percent: 12.5, message: "Extracting? world" },
+    });
+  });
+
+  it.each([
+    ["nothing", undefined],
+    ["a field more", { progress: null, server: SERVER }],
+    ["no progress", {}],
+    ["a percent over 100", { progress: { percent: 101, message: "x" } }],
+    ["a percent that is a text", { progress: { percent: "50", message: "x" } }],
+    ["a text of 201 characters", { progress: { percent: 1, message: "x".repeat(201) } }],
+    ["a field more in the progress", { progress: { percent: 1, message: "x", path: "/x" } }],
+  ])("is refused with %s", (_what, value) => {
+    expect(() => parse(value)).toThrow();
   });
 });
 

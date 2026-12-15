@@ -1340,7 +1340,31 @@ describe("the follow-ups of a move (#69)", () => {
     expect(screen.getByText(/Last seen: 63% Extracting world/)).toBeTruthy();
     cleanup();
     render(<RestoreOnNode node="berlin" restore={{ since: "2026-12-06T10:00:00.000Z", percent: null, message: null, at: null, detailed: true }} />);
-    expect(screen.getByText("The panel saw no progress of it. It shows none until the restore has ended.")).toBeTruthy();
+    expect(screen.getByText("The panel saw no progress of it, and the node does not say how far it is.")).toBeTruthy();
+  });
+
+  it("says how far a restore is now when its node says it, and looks again sooner", async () => {
+    const { RestoreOnNode } = await import("@/components/servers/restore-on-node");
+    const restore = { since: "2026-12-06T10:00:00.000Z", at: "2026-12-06T10:05:00.000Z", detailed: true, live: true as const };
+    vi.useFakeTimers();
+    try {
+      render(<RestoreOnNode node="berlin" restore={{ ...restore, percent: 63, message: "Extracting world" }} />);
+      expect(screen.getByText("Now: 63% Extracting world")).toBeTruthy();
+      expect(screen.getByText(/The node goes on with it/)).toBeTruthy();
+      expect(screen.queryByText(/Last seen/)).toBeNull();
+      const bar = screen.getByRole("progressbar");
+      expect(bar.getAttribute("aria-valuenow")).toBe("63");
+      expect(bar.getAttribute("aria-label")).toBe("Restore progress");
+      const before = router.refresh.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(router.refresh).toHaveBeenCalledTimes(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    cleanup();
+    render(<RestoreOnNode node="berlin" restore={{ ...restore, percent: null, message: null, at: null }} />);
+    expect(screen.getByText("The node has said no progress of it yet.")).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 });
 

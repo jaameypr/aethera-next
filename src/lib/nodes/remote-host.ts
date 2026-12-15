@@ -7,6 +7,7 @@ import {
   FIREWALL_PROTOCOL,
   orderTimeoutMs,
   PORT_UDP_PROTOCOL,
+  RESTORE_PROGRESS_PROTOCOL,
   ROUTING_PROTOCOL,
   TRANSFER_MAX_BYTES,
   type OrderType,
@@ -18,6 +19,7 @@ import type {
   BackupContents,
   BackupJob,
   BackupJobResult,
+  BackupProgress,
   ContainerInspection,
   ContainerMetrics,
   ContainerSummary,
@@ -234,6 +236,28 @@ export async function runningBackupJobs(nodeId: string): Promise<{ restores: str
     };
   } catch (err) {
     throw await fromOrder(nodeId, err);
+  }
+}
+
+/**
+ * How far a restore into a server is that the node's runner still runs, as it
+ * says now (`progress` null: it said nothing yet). Null when it runs none, and
+ * when that is not known: the node is away or does not answer, or its runner
+ * is from before the order. For a page that shows it, so never an error.
+ */
+export async function restoreProgressOf(
+  nodeId: string,
+  serverId: string,
+): Promise<{ progress: BackupProgress | null } | null> {
+  if (!isOnline(nodeId)) return null;
+  if ((runnerFactsOf(nodeId)?.protocol ?? RESTORE_PROGRESS_PROTOCOL) < RESTORE_PROGRESS_PROTOCOL) return null;
+  const args = { serverId };
+  try {
+    return (await sendOrder(nodeId, "backups.progress", args, orderTimeoutMs("backups.progress", args))) as {
+      progress: BackupProgress | null;
+    } | null;
+  } catch {
+    return null;
   }
 }
 

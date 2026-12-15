@@ -29,6 +29,7 @@ import {
   parsePlacedFolder,
   parsePortCheck,
   parseReceivedFolder,
+  parseRestoreProgress,
   parseRunningServers,
   parseSize,
   parseSummaries,
@@ -83,7 +84,8 @@ export { ProtocolError };
  * serverDir.ensure names the folder it moved aside, and a report may say
  * that a server stopped from inside it was kept stopped (clean-stopped); an
  * order may ask for what a refusal names besides its code (Order.detail);
- * ports.check takes the port's protocol (TCP or UDP).
+ * ports.check takes the port's protocol (TCP or UDP), and
+ * backups.progress says how far a restore is that the runner still runs.
  */
 export const PROTOCOL = 5;
 /**
@@ -100,6 +102,8 @@ export const ROUTING_PROTOCOL = 3;
 export const FIREWALL_PROTOCOL = 4;
 /** The first protocol whose runners write an add-on as it arrives; one before collects it whole in memory. */
 export const ADDON_STREAM_PROTOCOL = 5;
+/** The first protocol whose runners say how far a restore is that they still run (backups.progress). */
+export const RESTORE_PROGRESS_PROTOCOL = 5;
 /** The first protocol whose runners take a port's protocol (UDP) in ports.check. */
 export const PORT_UDP_PROTOCOL = 5;
 /** The protocol of a runner that names none: every runner before PROTOCOL 2. */
@@ -310,6 +314,13 @@ export const ORDER_TYPES = [
   "backups.runJob",
   "backups.running",
   /**
+   * How far a restore is that the runner still runs: `{ serverId }`, answered
+   * from memory. For a panel that lost sight of it (it restarted during the
+   * restore, or the node was away). A runner from before it answers
+   * UNKNOWN_ORDER: the panel then shows the last it saw.
+   */
+  "backups.progress",
+  /**
    * A new address of the panel (moving it, design 6.9), signed with its key:
    * `{ announcement: SignedAnnouncement }`. The runner keeps it as another
    * address to try when the one it talks to stops answering; it does not
@@ -473,6 +484,9 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "backups.size":
     case "backups.running":
       return 2 * MINUTE;
+    // A page waits for it, and the runner has it in memory.
+    case "backups.progress":
+      return 5_000;
     // Every byte of a server's folder, or of an archive, is read.
     case "transfer.listServer":
     case "transfer.listReceived":
@@ -995,6 +1009,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.analyse": parseBackupContents,
   "backups.size": parseArchiveSize,
   "backups.running": parseRunningJobs,
+  "backups.progress": (value) => parseRestoreProgress(value, printable),
   "backups.send": nothing,
   "backups.receive": parseBackupArchive,
   "backups.runJob": parseBackupJobResult,

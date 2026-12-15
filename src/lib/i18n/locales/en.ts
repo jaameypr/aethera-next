@@ -1160,8 +1160,12 @@ export const en = {
     restoreOnNode: {
       title: "A backup is being restored into this server on {node} (since {since}).",
       desc: "The panel lost sight of the restore: the node was away, or the panel restarted during it. It may go on there. The server can be started once the node says the restore has ended.",
-      lastSeen: "Last seen: {percent}% {message} ({at}). The panel shows no more of its progress until it has ended.",
-      noneSeen: "The panel saw no progress of it. It shows none until the restore has ended.",
+      descLive: "The panel lost sight of the restore for a while: the node was away, or the panel restarted during it. The node goes on with it. The server can be started once the restore has ended.",
+      progressLabel: "Restore progress",
+      now: "Now: {percent}% {message}",
+      noneYet: "The node has said no progress of it yet.",
+      lastSeen: "Last seen: {percent}% {message} ({at}). The node does not say how far it is now.",
+      noneSeen: "The panel saw no progress of it, and the node does not say how far it is.",
     },
 
     hosts: {

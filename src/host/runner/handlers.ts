@@ -97,6 +97,8 @@ function stream(value: unknown): string {
   return value;
 }
 
+const SERVER_ID = /^[a-f0-9]{24}$/;
+
 const TRANSFER_ID = /^[A-Za-z0-9_-]{22}$/;
 
 function transfer(value: unknown): string {
@@ -485,6 +487,11 @@ export function createHandlers(ctx: {
     "backups.running": async (a) => {
       args(a, []);
       return ctx.jobs?.list() ?? { restores: [], creates: [] };
+    },
+    "backups.progress": async (a) => {
+      const { serverId } = args(a, ["serverId"]);
+      if (typeof serverId !== "string" || !SERVER_ID.test(serverId)) refuse("Not a server id");
+      return ctx.jobs?.restoreProgress(serverId) ?? null;
     },
     "backups.runJob": async (a) => {
       const o = args(a, ["job", "stream"]);

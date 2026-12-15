@@ -1169,8 +1169,12 @@ export const de = {
     restoreOnNode: {
       title: "In diesen Server wird auf {node} ein Backup wiederhergestellt (seit {since}).",
       desc: "Das Panel hat die Wiederherstellung aus den Augen verloren: Der Node war weg, oder das Panel wurde währenddessen neu gestartet. Sie läuft dort vielleicht weiter. Du kannst den Server starten, sobald der Node sagt, dass sie fertig ist.",
-      lastSeen: "Zuletzt gesehen: {percent} % {message} ({at}). Mehr von ihrem Fortschritt zeigt das Panel erst, wenn sie fertig ist.",
-      noneSeen: "Das Panel hat keinen Fortschritt von ihr gesehen. Es zeigt keinen, bis sie fertig ist.",
+      descLive: "Das Panel hatte die Wiederherstellung kurz aus den Augen verloren: Der Node war weg, oder das Panel wurde währenddessen neu gestartet. Der Node macht damit weiter. Du kannst den Server starten, sobald sie fertig ist.",
+      progressLabel: "Fortschritt der Wiederherstellung",
+      now: "Jetzt: {percent} % {message}",
+      noneYet: "Der Node hat noch keinen Fortschritt von ihr gemeldet.",
+      lastSeen: "Zuletzt gesehen: {percent} % {message} ({at}). Wie weit sie jetzt ist, sagt der Node nicht.",
+      noneSeen: "Das Panel hat keinen Fortschritt von ihr gesehen, und der Node sagt nicht, wie weit sie ist.",
     },
 
     hosts: {

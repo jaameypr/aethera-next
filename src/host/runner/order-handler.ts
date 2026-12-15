@@ -68,6 +68,7 @@ const READS = new Set<OrderType>([
   "backups.analyse",
   "backups.size",
   "backups.running",
+  "backups.progress",
   "routing.status",
   "firewall.status",
   "cloudnet.hostMetrics",

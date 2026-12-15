@@ -1305,6 +1305,7 @@ describe("a node's backups, through the routes", () => {
 
 /** A node whose backup jobs wait at a gate before they run. */
 async function nodeWithGate(kind: "backup:create" | "backup:restore") {
+  let say: (progress: { percent: number; message: string }) => void = () => {};
   let open = () => {};
   const opened = new Promise<void>((resolve) => (open = resolve));
   let entered = false;
@@ -1315,13 +1316,14 @@ async function nodeWithGate(kind: "backup:create" | "backup:restore") {
       runJob: async (job, sink) => {
         if (job.type === kind) {
           entered = true;
+          say = (progress) => sink?.onProgress?.(progress);
           await opened;
         }
         return host.backups.runJob(job, sink);
       },
     },
   }));
-  return { r, open, entered: () => entered };
+  return { r, open, entered: () => entered, say: (progress: { percent: number; message: string }) => say(progress) };
 }
 
 /** The panel loses its node: no request comes through, and it is marked offline at once. */
@@ -1423,6 +1425,9 @@ describe("a node that goes away while a job runs on it", () => {
     );
     await jobsRunner.resetStuckJobs();
 
+    // A runner that cannot say how far a restore is now (before protocol 5).
+    const support = await import("@/lib/nodes/runner-support");
+    support.noteRunner(r.nodeId, { ...support.runnerFactsOf(r.nodeId)!, protocol: 4 });
     const left = await restores.restoreLeftToNode(await server());
     expect(left).toMatchObject({
       since: (await server()).restoringSince!.toISOString(),
@@ -1438,6 +1443,57 @@ describe("a node that goes away while a job runs on it", () => {
       at: null,
       detailed: false,
     });
+
+    open();
+    await until(async () => !(await server()).restoringSince, 15_000);
+    expect(await restores.restoreLeftToNode(await server())).toBeNull();
+  }, 60_000);
+
+  it("says how far a restore is that goes on on a node while the panel restarts, as the node says it now (#140)", async () => {
+    const { r, open, entered, say } = await nodeWithGate("backup:restore");
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    const backup = await madeBackup(id);
+    const job = await strategy.restoreBackupViaWorker(backup._id.toString(), id, ["world"], OWNER);
+    await until(() => entered());
+    const server = async () => (await ServerModel.findById(id).lean())!;
+
+    // The panel stops; the last it saw stays with the job.
+    outbox.dropAll();
+    await jobEnded(job._id.toString());
+    restores.forgetHeldRestores();
+    await AsyncJobModel.updateOne(
+      { _id: job._id },
+      { $set: { status: "running", progress: 20, message: "Extracting config" }, $unset: { error: 1 } },
+    );
+    await jobsRunner.resetStuckJobs();
+
+    // The node goes on, and says so when it is asked.
+    expect(await restores.restoreLeftToNode(await server())).toMatchObject({ live: true, percent: null, message: null });
+    say({ percent: 63.4, message: "Extracting world" });
+    const before = Date.now();
+    const now = await restores.restoreLeftToNode(await server());
+    expect(now).toMatchObject({ live: true, percent: 63, message: "Extracting world", detailed: true });
+    expect(Date.parse(now!.at!)).toBeGreaterThanOrEqual(before);
+    say({ percent: 80, message: "Extracting world" });
+    expect(await restores.restoreLeftToNode(await server())).toMatchObject({ live: true, percent: 80 });
+    // Who may not see the server's backups hears nothing of it.
+    const others = await restores.restoreLeftToNode(await server(), false);
+    expect(others).toMatchObject({ percent: null, message: null, detailed: false });
+    expect(others).not.toHaveProperty("live");
+
+    // A runner from before it can say: the last the panel saw, as before.
+    const support = await import("@/lib/nodes/runner-support");
+    const facts = support.runnerFactsOf(r.nodeId)!;
+    support.noteRunner(r.nodeId, { ...facts, protocol: 4 });
+    const last = await restores.restoreLeftToNode(await server());
+    expect(last).toMatchObject({ percent: 20, message: "Extracting config" });
+    expect(last).not.toHaveProperty("live");
+    support.noteRunner(r.nodeId, facts);
+
+    // Away: the last the panel saw as well, and at once.
+    goAway(r.nodeId);
+    expect(await restores.restoreLeftToNode(await server())).toMatchObject({ percent: 20 });
+    await comeBack(r.nodeId);
 
     open();
     await until(async () => !(await server()).restoringSince, 15_000);
