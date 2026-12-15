@@ -81,6 +81,8 @@ export interface FileSource {
   readonly rowsAtOnce?: number;
   /** Said before a folder is deleted and once it is, where that does not do all the words "deleted" say. */
   readonly folderDelete?: { ask: (path: string) => string; done: string };
+  /** Said besides when somebody drops a folder, which no source takes: how its files get here all at once, where that is possible. */
+  readonly folderDropHint?: string;
 
   /** The entries of `folder`: all below it too, unless `can.listsByFolder`. */
   list(folder: string): Promise<FileEntry[]>;

@@ -31,7 +31,7 @@ const NAME = "local/Lobby/default";
 let root: string;
 let net: NetworkFixture;
 let node: string;
-let routes: Record<"list" | "template" | "files" | "download" | "upload" | "finish" | "transfer", Record<string, unknown>>;
+let routes: Record<"list" | "template" | "copy" | "files" | "download" | "upload" | "finish" | "transfer", Record<string, unknown>>;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
 let AsyncJobModel: typeof import("@/lib/db/models/async-job").AsyncJobModel;
 let NetworkModel: typeof import("@/lib/db/models/network").NetworkModel;
@@ -44,6 +44,7 @@ beforeAll(async () => {
     list: await import("@/app/api/networks/[key]/templates/route"),
     transfer: await import("@/app/api/networks/[key]/templates/transfer/route"),
     template: await import("@/app/api/networks/[key]/templates/[storage]/[prefix]/[name]/route"),
+    copy: await import("@/app/api/networks/[key]/templates/[storage]/[prefix]/[name]/copy/route"),
     files: await import("@/app/api/networks/[key]/templates/[storage]/[prefix]/[name]/files/route"),
     download: await import("@/app/api/networks/[key]/templates/[storage]/[prefix]/[name]/download/route"),
     upload: await import("@/app/api/networks/[key]/templates/[storage]/[prefix]/[name]/uploads/[uploadId]/route"),
@@ -114,6 +115,7 @@ describe("who may", () => {
       ["list", "POST", { body: { node, storage: "local", prefix: "A", name: "b" } }],
       ["transfer", "GET", {}],
       ["template", "DELETE", {}],
+      ["copy", "POST", {}],
       ["files", "GET", {}],
       ["files", "GET", { query: { path: "server.properties" } }],
       ["files", "PUT", { body: { path: "a", content: "x" } }],
@@ -259,11 +261,46 @@ describe("an uploaded file", () => {
 });
 
 describe("a zip", () => {
-  const unpack = async (zip: Buffer) => {
+  const unpack = async (zip: Buffer, name?: unknown) => {
     const id = randomUUID();
     expect((await put(id, zip, "template-zip")).status).toBe(200);
-    return jobOf(await call("finish", "POST", { params: { uploadId: id }, body: {} }));
+    return jobOf(await call("finish", "POST", { params: { uploadId: id }, body: { name } }));
   };
+
+  it("is logged with its name and what is in it, the plugins first, and how many more there are", async () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ name: `config/${i}.yml`, data: "x" }));
+    await unpack(madeZip([...many, { name: "plugins/Late.JAR", data: "x" }, { name: "mods/b.jar", data: "x" }]), "pack.zip");
+    const [[, details]] = await log();
+    expect(details).toMatchObject({ zip: "pack.zip", count: 42 });
+    expect(details.paths).toHaveLength(30);
+    expect((details.paths as string[]).slice(0, 3)).toEqual(["plugins/Late.JAR", "mods/b.jar", "config/0.yml"]);
+  });
+
+  it("is logged without a name where the browser gave none that is a text, and with a long one cut", async () => {
+    await unpack(madeZip([{ name: "a", data: "x" }]), { $ne: 1 });
+    await unpack(madeZip([{ name: "b", data: "x" }]), "n".repeat(300));
+    expect((await log()).map(([, d]) => d.zip)).toEqual(["", "n".repeat(255)]);
+  });
+
+  it("is written no further once the right to it is gone, and let go of", async () => {
+    const now = vi.spyOn(Date, "now");
+    const start = Date.now();
+    let job;
+    try {
+      fake.now.onCall = async (what) => {
+        if (!what.startsWith("UP") || now.getMockImplementation()) return;
+        await NetworkModel.updateOne({ _id: net.id, "members.userId": net.users.manager }, { $set: { "members.$.role": "viewer" } });
+        now.mockImplementation(() => start + 40_000);
+      };
+      job = await unpack(madeZip([{ name: "a", data: "1" }, { name: "b", data: "2" }, { name: "c", data: "3" }]), "x.zip");
+    } finally {
+      now.mockRestore();
+    }
+    expect(job).toMatchObject({ status: "error", result: { canRetry: false, code: "NETWORK_FORBIDDEN", written: 1, of: 3 } });
+    expect([fake.now.text(NAME, "a"), fake.now.text(NAME, "b")]).toEqual(["1", undefined]);
+    expect((await log())[0][1]).toMatchObject({ result: "failed", error: "NETWORK_FORBIDDEN" });
+    expect(await staged()).toBe(0);
+  });
 
   it("is unpacked into the template: what is there is replaced, the rest stays", async () => {
     const job = await unpack(

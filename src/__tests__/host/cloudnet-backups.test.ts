@@ -6,7 +6,7 @@ import { gunzipSync } from "node:zlib";
 import { HostError } from "@/host/errors";
 import { readFacts, ServiceControl, taskOnConsole } from "@/host/cloudnet/backups/control";
 import { ServiceBackups } from "@/host/cloudnet/backups/jobs";
-import { BackupJournal } from "@/host/cloudnet/backups/journal";
+import { BackupJournal, notedJobs } from "@/host/cloudnet/backups/journal";
 import { Maintenance } from "@/host/cloudnet/backups/maintenance";
 import { newLines, SavedListener, Saving } from "@/host/cloudnet/backups/saving";
 import { BackupStore } from "@/host/cloudnet/backups/store";
@@ -109,6 +109,27 @@ describe("a backup of a running server", () => {
     expect(await store.list()).toEqual([{ ...made, backup: ID, service: S, createdAt: expect.any(Number) }]);
     expect(journal.now.saving).toEqual({});
     expect(cloudnet.following).toBe(0);
+  });
+
+  it("is noted on disk while it is made, for root, and no more after: also one a runner was killed in", async () => {
+    cloudnet.add(S, { running: false });
+    const seen: unknown[] = [];
+    const { backups } = await runner({
+      pack: async (name: string, parts: string[]) => {
+        seen.push(await notedJobs(dir));
+        return stand.client.pack(name, parts, true);
+      },
+    });
+    expect(await notedJobs(dir)).toEqual([]);
+    await backups.create(S, ID);
+    expect(seen).toEqual([[{ service: S, work: "create" }]]);
+    expect(await notedJobs(dir)).toEqual([]);
+
+    const { journal } = await runner();
+    await journal.change((j) => void j.creates.push(S));
+    expect(await notedJobs(dir)).toEqual([{ service: S, work: "create" }]);
+    expect((await runner()).journal.now.creates).toEqual([]);
+    expect(await notedJobs(dir)).toEqual([]);
   });
 
   it("hears that the world is written from the server's last lines, where they cannot be followed", async () => {

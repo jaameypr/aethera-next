@@ -24,7 +24,7 @@ import {
 import { assertStillHolding } from "./network-access";
 import { asTransfer } from "./template-transfers";
 import { bytesOf, makeTemplateFolder, writeTemplateBytes } from "./templates-client";
-import { assertTemplate, loggedChange, templateName, templatePathOf, type TemplatePlace } from "./templates.service";
+import { assertTemplate, loggedChange, stillAllowed, templateName, templatePathOf, type TemplatePlace } from "./templates.service";
 
 /**
  * Files and zips for a template, uploaded to the panel in pieces as a
@@ -47,6 +47,24 @@ const UNPACKING = "Writing the files of the zip";
 const WAITING = "Waiting for another template transfer on this node";
 /** A file of a zip up to this size goes in one piece, held whole. */
 const HELD_MAX_BYTES = 4 * 1024 * 1024;
+/** Characters of a zip's name in the log. */
+const ZIP_NAME_MAX = 255;
+/** Paths of a zip's files in the log, and their characters together: one is always named. */
+export const ZIP_PATHS_LOGGED = 30;
+const ZIP_PATHS_CHARS = 4000;
+
+/** What the log names of a zip's files: the plugins first, as they are code, and then the others in the zip's order. */
+export function loggedPaths(files: readonly { path: string }[]): string[] {
+  const isPlugin = ({ path }: { path: string }) => /\.jar$/i.test(path);
+  const named: string[] = [];
+  let chars = 0;
+  for (const { path } of [...files.filter(isPlugin), ...files.filter((file) => !isPlugin(file))]) {
+    chars += path.length;
+    if (named.length === ZIP_PATHS_LOGGED || (named.length > 0 && chars > ZIP_PATHS_CHARS)) break;
+    named.push(path);
+  }
+  return named;
+}
 
 export function parseTemplatePurpose(value: unknown): TemplateUploadPurpose {
   if (value === "template-file" || value === "template-zip") return value;
@@ -116,13 +134,14 @@ export async function cancelTemplateUpload(place: TemplatePlace, userId: string,
 /**
  * Starts the job that puts an upload that is whole in place, and says it;
  * the same one for a finish while it runs. `path` is where a file goes; a
- * zip goes to the template's top and takes none.
+ * zip goes to the template's top and takes none. `name` is the zip's own, for
+ * the log: as the browser says it.
  */
 export async function finishTemplateUpload(
   place: TemplatePlace,
   userId: string,
   uploadId: string,
-  body: { path?: unknown },
+  body: { path?: unknown; name?: unknown },
 ): Promise<{ jobId: string }> {
   checkId(uploadId);
   const key = keyOf(userId, uploadId);
@@ -134,6 +153,7 @@ export async function finishTemplateUpload(
     const zip = upload.purpose === "template-zip";
     if (zip && body.path !== undefined) throw badRequest("A zip goes to the top of the template: no path is taken");
     const path = zip ? null : templatePathOf(body.path);
+    const name = typeof body.name === "string" ? body.name.slice(0, ZIP_NAME_MAX) : "";
 
     return panelStore().pieceUploads.admit(userId, uploadId, openLimits(userId), async () => {
       await connectDB();
@@ -148,7 +168,7 @@ export async function finishTemplateUpload(
       const jobId = job._id.toString();
       handOvers.set(key, { serverId: targetOf(place).id, jobId });
       // Not awaited: the browser follows the job.
-      void run({ place, userId, uploadId, key, jobId, size: upload.size, path }).catch((err) =>
+      void run({ place, userId, uploadId, key, jobId, size: upload.size, path, name }).catch((err) =>
         console.error(`[uploads] Job ${jobId} of a template ended unexpectedly:`, err),
       );
       return { jobId };
@@ -165,12 +185,15 @@ interface Run {
   size: number;
   /** Where a file goes; null for a zip. */
   path: string | null;
+  /** The zip's name; "" for a file. */
+  name: string;
 }
 
 type Progress = ReturnType<typeof jobProgress>;
 
 /** Whether the same upload can never be put in place: it is let go of then, and else kept for another finish. */
 function final(err: unknown): boolean {
+  if (err instanceof CutOff) return final(err.cause);
   if (err instanceof JobInputError || isFinal(err)) return true;
   // The template or the right to it is gone, or the request was wrong.
   return err instanceof HttpError && (err.statusCode === 400 || err.statusCode === 403 || err.statusCode === 404);
@@ -257,6 +280,7 @@ class CutOff extends HttpError {
     const { text, code } = publicError(cause);
     super(502, `${written} of ${of} files were written, then: ${text}`, code ?? "ZIP_CUT_OFF");
     this.name = "CutOff";
+    this.cause = cause;
   }
 }
 
@@ -264,12 +288,18 @@ async function unpack(r: Run, zip: TemplateZip, progress: Progress): Promise<Rec
   const { place, userId } = r;
   const { node, ref } = place;
   const files = zip.files.length;
-  await loggedChange(place, "NETWORK_TEMPLATE_UNPACKED", userId, { count: files, size: zip.bytes }, async () => {
+  const details = { zip: r.name, count: files, size: zip.bytes, paths: loggedPaths(zip.files) };
+  await loggedChange(place, "NETWORK_TEMPLATE_UNPACKED", userId, details, async () => {
+    const allowed = stillAllowed(place, userId);
     let written = 0;
     let bytes = 0;
     try {
-      for (const folder of zip.folders) await makeTemplateFolder(node.id, ref, folder);
+      for (const folder of zip.folders) {
+        await allowed();
+        await makeTemplateFolder(node.id, ref, folder);
+      }
       for (const [index, file] of zip.files.entries()) {
+        await allowed();
         const data = await fileOf(zip, index);
         await writeTemplateBytes(node.id, ref, file.path, data, file.size, { kind: "user-upload", userId });
         written++;

@@ -85,6 +85,19 @@ function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
 }
 
+/** Names of the panel's own nodes, one after the other. */
+function namesOf(value: unknown): string {
+  return Array.isArray(value) ? value.map((name) => visibleText(String(name))).join(", ") : "";
+}
+
+/** The paths an entry names, each in quotes as it may hold a comma, and how many more there were. */
+function pathsOf(t: TFunction, paths: unknown, count: unknown): string {
+  if (!Array.isArray(paths) || paths.length === 0) return "";
+  const named = paths.map((path) => `"${visibleText(String(path))}"`).join(", ");
+  const more = typeof count === "number" ? count - paths.length : 0;
+  return `: ${more > 0 ? t("networkTemplates.morePaths", { paths: named, count: more }) : named}`;
+}
+
 /** A piece of a label: the panel's words (with the names in them), or a console command somebody typed. */
 export type ActivityLabelPart = { text: string } | { command: string };
 
@@ -142,6 +155,9 @@ export function activityLabelParts(
     // A template of a CloudNet network, and a file or folder in it.
     template: String(details.template ?? ""),
     path: visibleText(String(details.path ?? "")),
+    // The zip that was unpacked into it, and the nodes it was copied to.
+    zip: details.zip ? `"${visibleText(String(details.zip))}"` : t("networkTemplates.someZip"),
+    nodes: namesOf(details.nodes),
     // The node of a network another one shut out (NETWORK_NODE_SHUT_OUT).
     revoked: String(details.revokedName ?? ""),
     quota: String(details.quota ?? ""),
@@ -211,7 +227,10 @@ export function activityLabelParts(
   }
   if (TEMPLATE_CHANGE.test(action)) {
     if (action === "NETWORK_TEMPLATE_FILE_DELETED" && details.folder === true) key = "NETWORK_TEMPLATE_FILE_DELETED_FOLDER";
-    const label = t(`activity.actions.${key}`, vars);
+    let label = t(`activity.actions.${key}`, vars);
+    const away = namesOf(details.away);
+    if (action === "NETWORK_TEMPLATE_COPIED" && away) label += `; ${t("networkTemplates.copy.notReached", { nodes: away })}`;
+    if (action === "NETWORK_TEMPLATE_UNPACKED") label += pathsOf(t, details.paths, details.count);
     return [{ text: details.result === "failed" ? `${label} ${t("networkTemplates.changeFailed")}` : label }];
   }
   if (SERVICE_DISK_CHANGE.test(action)) {

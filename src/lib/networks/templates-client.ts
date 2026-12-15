@@ -11,6 +11,7 @@ import {
   type RestCall,
   type TemplateRef,
 } from "@/host/protocol/cloudnet";
+import { fitsShape, type ShapeLimits } from "@/host/protocol/json-shape";
 import { HttpError } from "@/lib/api/errors";
 import { cloudnetDownload, cloudnetRest, cloudnetUpload, type CloudnetBytes } from "@/lib/nodes/cloudnet.service";
 import type { TransferPurpose } from "@/lib/nodes/transfer";
@@ -184,18 +185,48 @@ export async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Buffe
   }
 }
 
+/** The list as JSON: an object with a list of objects, and room for more fields of each than the eight CloudNet gives. */
+const LIST_SHAPE: ShapeLimits = { depth: 4, values: 14 * FILE_TREE_MAX_ENTRIES };
+
+declare global {
+  var aetheraTemplateLists: Map<string, Promise<void>> | undefined;
+}
+
+/** `read` once no other list of the node is read: the panel holds each whole, and a node decides how large it is. */
+async function oneAtATime<T>(nodeId: string, read: () => Promise<T>): Promise<T> {
+  // The panel is one process; its routes may each have a copy of this module.
+  const lists = (globalThis.aetheraTemplateLists ??= new Map());
+  const before = lists.get(nodeId);
+  let done = () => {};
+  const mine = new Promise<void>((resolve) => (done = resolve));
+  lists.set(nodeId, mine);
+  await before;
+  try {
+    return await read();
+  } finally {
+    done();
+    if (lists.get(nodeId) === mine) lists.delete(nodeId);
+  }
+}
+
 /**
  * All files and folders of the template, as a tree: folders first, then by
  * name. CloudNet gives a folder's entries only with all below them, so the
  * whole list is asked for at once. `leftOut`: how many have a name the panel
  * cannot ask for.
  */
-export async function templateTree(nodeId: string, t: TemplateRef): Promise<{ entries: TemplateEntry[]; leftOut: number }> {
+export function templateTree(nodeId: string, t: TemplateRef): Promise<{ entries: TemplateEntry[]; leftOut: number }> {
+  return oneAtATime(nodeId, () => readTree(nodeId, t));
+}
+
+async function readTree(nodeId: string, t: TemplateRef): Promise<{ entries: TemplateEntry[]; leftOut: number }> {
   const from = { path: templatePath(t, "directory/list"), query: { deep: "true" } };
   const { stream } = await asNewRunner(() => cloudnetDownload(nodeId, from, TEMPLATE_LIST_MAX_BYTES, { kind: "user-download" }));
   let body: unknown;
   try {
-    body = JSON.parse((await bytesOf(stream)).toString("utf-8"));
+    const text = (await bytesOf(stream)).toString("utf-8");
+    if (!fitsShape(text, LIST_SHAPE)) throw tooMany();
+    body = JSON.parse(text);
   } catch (err) {
     if (err instanceof SyntaxError) throw new CloudnetAnswerError("CloudNet answered with something that is not JSON");
     throw err;

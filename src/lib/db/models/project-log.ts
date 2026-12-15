@@ -99,8 +99,10 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_TEMPLATE_FILE_DELETED",
   /** ... a folder made (`path`), ... */
   "NETWORK_TEMPLATE_FOLDER_CREATED",
-  /** ... or a zip unpacked into it (`count` files of `size` bytes). */
+  /** ... a zip unpacked into it (`zip` its name, `count` files of `size` bytes, `paths` some of them, plugins first), ... */
   "NETWORK_TEMPLATE_UNPACKED",
+  /** ... or it was sent to the other nodes of the cluster, over theirs (`nodes` their names, `away` those it did not reach). */
+  "NETWORK_TEMPLATE_COPIED",
   /**
    * An update of the network's CloudNet (networkId, networkKey, networkName, from, to; `result`: started,
    * updated, failed with `node` and `error`, or `byHand: true` for one done on its node).

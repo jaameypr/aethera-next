@@ -130,6 +130,16 @@ describe("the Members tab", () => {
     });
   });
 
+  it("says with the roles that may place plugins that those are code, to who gives them", async () => {
+    render(<NetworkMembersPanel networkKey="lobby" />);
+    expect(await screen.findByText(/a plugin runs as code on the nodes/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(/runs as code/)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Role"), { target: { value: "manager" } });
+    expect(within(dialog).getByText(/runs as code/)).toBeTruthy();
+  });
+
   it("says ALREADY_MEMBER in words", async () => {
     routes["GET /api/networks/lobby/user-search?q=car"] = () => ({
       status: 200,

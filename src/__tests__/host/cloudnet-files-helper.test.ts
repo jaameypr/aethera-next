@@ -1,9 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { Incoming } from "@/host/cloudnet/files/frames";
 import { FilesClient } from "@/host/cloudnet/files/client";
+import { FOLDER_LIST_MAX } from "@/host/protocol/cloudnet-files";
 import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
 
 // The files helper of a CloudNet node: it does all work on the files of a
@@ -198,6 +201,87 @@ describe("who asks", () => {
   it("is told when the node has no such helper yet", async () => {
     const none = new FilesClient({ socketPath: process.platform === "win32" ? "\\\\.\\pipe\\aethera-none" : "/nonexistent/s" });
     await expect(none.list(S, [])).rejects.toMatchObject(refused("FILES_HELPER_MISSING"));
+  });
+});
+
+describe("the helper's answer", () => {
+  /** A helper a plugin has taken over: it answers every request with `line`. */
+  async function answering<T>(line: string, ask: (client: FilesClient) => Promise<T>): Promise<T> {
+    const name = `aethera-taken-${randomBytes(6).toString("hex")}`;
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(stand.root, "t");
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => socket.write(`${line}\n`));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      return await ask(new FilesClient({ socketPath }));
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+  const listed = (entries: string) => `{"ok":true,"entries":${entries},"truncated":false}`;
+
+  it("takes the largest list there is, its names as long as they go", async () => {
+    const name = (i: number) => `${String(i).padStart(4, "0")}${'"'.repeat(251)}`;
+    const entries = Array.from({ length: FOLDER_LIST_MAX }, (_, i) => ({ name: name(i), kind: "file", size: Number.MAX_SAFE_INTEGER, modifiedAt: 1_700_000_000_000 }));
+    const { entries: got } = await answering(listed(JSON.stringify(entries)), (c) => c.list(S, []));
+    expect(got).toHaveLength(FOLDER_LIST_MAX);
+  });
+
+  // Small on the wire, and many times that once it is parsed.
+  it.each([
+    ["lists in lists", `${"[".repeat(1_000_000)}${"]".repeat(1_000_000)}`],
+    ["empty lists", `[${"[],".repeat(800_000)}[]]`],
+    ["empty objects", `[${"{},".repeat(800_000)}{}]`],
+  ])("is not parsed when it is made of %s", async (_what, entries) => {
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await expect(answering(listed(entries), (c) => c.list(S, []))).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+      expect(parse.mock.calls.filter(([text]) => text.length > 100_000)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("may be long for a list only", async () => {
+    const long = `{"ok":true,"processes":0,"x":"${"x".repeat(100_000)}"}`;
+    await expect(answering(long, (c) => c.working(S))).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    expect(await answering(long.replace(/x{10,}/, "x"), (c) => c.working(S))).toBe(0);
+  });
+
+  it("is asked for two lists at a time, and for the next also after one that failed", async () => {
+    const name = `aethera-slow-${randomBytes(6).toString("hex")}`;
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(stand.root, "t");
+    const asked: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => asked.push(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const slow = new FilesClient({ socketPath });
+      const all = Array.from({ length: 4 }, () => slow.list(S, []).then((l) => l.entries.length, (err: { code: string }) => err.code));
+      for (const [i, there] of [2, 3, 4, 4].entries()) {
+        await vi.waitFor(() => expect(asked).toHaveLength(there));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(asked).toHaveLength(there);
+        asked[i].end(i === 0 ? "no answer\n" : `${listed("[]")}\n`);
+      }
+      expect(await Promise.all(all)).toEqual(["HELPER_UNREACHABLE", 0, 0, 0]);
+    } finally {
+      for (const socket of asked) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("is the same in however many pieces it comes, and what comes after it is kept", async () => {
+    const pieces = ["{\"a\":\"\u00e4", "b", "c\"}\nrest", " of it\n", "too long"].map((text) => Buffer.from(text));
+    // A letter of two bytes in two pieces.
+    const incoming = new Incoming(Readable.from([pieces[0].subarray(0, 7), pieces[0].subarray(7), ...pieces.slice(1)]), 1000);
+    expect(await incoming.line(100)).toBe('{"a":"\u00e4bc"}');
+    expect(await incoming.line(11)).toBe("rest of it");
+    await expect(incoming.line(7)).rejects.toThrow("A line of more than 7 bytes");
   });
 });
 

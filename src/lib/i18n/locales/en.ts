@@ -2607,7 +2607,8 @@ export const en = {
       NETWORK_TEMPLATE_FILE_DELETED: "{actor} deleted {path} in template {template} of network {network}",
       NETWORK_TEMPLATE_FILE_DELETED_FOLDER: "{actor} deleted all files in {path} ({count}) in template {template} of network {network}",
       NETWORK_TEMPLATE_FOLDER_CREATED: "{actor} created folder {path} in template {template} of network {network}",
-      NETWORK_TEMPLATE_UNPACKED: "{actor} unpacked a zip with {count} files into template {template} of network {network}",
+      NETWORK_TEMPLATE_UNPACKED: "{actor} unpacked {zip} with {count} files into template {template} of network {network}",
+      NETWORK_TEMPLATE_COPIED: "{actor} copied template {template} of network {network} from node {node} to {nodes}",
       NETWORK_CLOUDNET_UPDATED: "{actor} updated CloudNet in network {network} from {from} to {to}",
       NETWORK_CLOUDNET_UPDATED_STARTED: "{actor} began to update CloudNet in network {network} from {from} to {to}",
       NETWORK_CLOUDNET_UPDATED_FAILED: "{actor} tried to update CloudNet in network {network} from {from} to {to}: the update failed on node {node}",
@@ -2784,6 +2785,7 @@ export const en = {
         NETWORK_TEMPLATE_FILE_DELETED: "Template file deleted",
         NETWORK_TEMPLATE_FOLDER_CREATED: "Template folder created",
         NETWORK_TEMPLATE_UNPACKED: "Zip unpacked into template",
+        NETWORK_TEMPLATE_COPIED: "Template copied to other nodes",
         NETWORK_CLOUDNET_UPDATED: "CloudNet updated",
         NETWORK_DELETED: "Network deleted",
         NETWORK_SERVICE_STARTED: "Network service started",
@@ -3206,8 +3208,9 @@ export const en = {
   },
   networkTemplates: {
     changeFailed: "(ended in an error: some or all of it may have been done)",
+    someZip: "a zip",
+    morePaths: "{paths} and {count} more",
     subtitle: "What the network's services are made of. CloudNet copies a template into a service when it creates it.",
-    node: "Node",
     noNode: "No node yet",
     noNodeHint: "The templates are on the network's CloudNet nodes. Add a node first.",
     refresh: "Refresh",
@@ -3251,16 +3254,40 @@ export const en = {
     uploadFailed: "The zip could not be unpacked.",
     explain:
       "Changes reach a service when CloudNet creates it: a rotating one at its next start, a static one only when it is made. Files here may change on their own while CloudNet installs a version.",
+    warnTrust: "A plugin you put here runs as code on the node, like every other plugin: here in every service of the game mode.",
+    rolesRunCode:
+      "Admins and managers can put plugins into files and templates, and a plugin runs as code on the nodes. Give these roles only to people you trust with that.",
+    /** Each node of a cluster has its own copy of the templates; CloudNet sends one to the others only when told to. */
+    copy: {
+      picker: "Templates on node",
+      perNode: "Each node has its own copy of the templates in the storage local, and a service is made from the copy of the node it starts on. You are looking at those of {node}.",
+      button: "Copy to the other nodes",
+      behind: "{name} was changed on {node}. The other nodes still have the old files.",
+      stillAway: "Not reached: {nodes}. The old files of {name} may still be there. Copy it again once the connection is back.",
+      title: "Copy {name} to the other nodes?",
+      desc: "CloudNet sends the template to these nodes as it is on {node} now:",
+      others: "The other nodes",
+      offline: "{node} (offline)",
+      replaces:
+        "Their copy is replaced whole: files that are only there are deleted, and changed ones are overwritten. This cannot be undone.",
+      awayNote: "A node that is away gets nothing, also not when it comes back. Copy again then.",
+      confirm: "Replace on the other nodes",
+      sent: "{name} is on its way to {nodes}. A large template takes a moment.",
+      notReached: "not reached: {nodes}",
+      deleteOnlyHere: "Only the copy on {node} is deleted. The other nodes keep theirs, and services there go on using it.",
+    },
     leftOut: "{count} files have names the panel cannot open. They are not listed here.",
     folderDeleteAsk:
       "All files in {path} are deleted one by one. The empty folders stay: CloudNet cannot remove or rename one. Files behind a link to another folder go as well.",
     folderDeleted: "The files in the folder were deleted",
+    folderDropHint: "Or put everything into one zip and use Unpack a zip.",
     /** The one large transfer of a node, while it runs. */
     transfer: {
       upload: "A file is being put into {template}.",
       unpack: "A zip is being unpacked into {template}.",
       download: "A file of {template} is being fetched.",
       pack: "CloudNet is packing {template} as a zip.",
+      push: "{template} is being sent to the other nodes.",
       writing: "A service that starts now may get only part of it.",
       slow: "Until it is done, CloudNet answers everything else on this node later, also in the console.",
     },
@@ -3285,6 +3312,14 @@ export const en = {
       treeTooLarge: "The template holds too many files to list them here. Download it as a zip instead.",
       folderTooLarge: "The folder holds too many files to delete at once. Delete its folders one by one.",
       transferBusy: "Another large transfer is running on this node. Try again when it is done.",
+      otherNodeBusy: "A large transfer is running on one of the other nodes. Try again when it is done.",
+      noOtherNode: "No other node is connected to this one right now, so nothing was copied. The Nodes tab shows which are connected.",
+      storageShared: "All nodes use this storage together, so there is nothing to copy.",
+      revokedNotShutOut:
+        "Nothing was copied: this node may still let a revoked node in, and the copy would go there too. The Nodes tab names it. Try again once it is not named there any more.",
+      strangeNode:
+        "Nothing was copied: CloudNet on this node may be connected to a node that is not one of this network's active nodes, and the copy would go there too. Type cluster nodes in this node's console to see which nodes it knows, and take that one out with cluster remove and its name.",
+      peersUnknown: "Nothing was copied: CloudNet did not say which nodes it is connected to. Try again.",
       busy: "The node is busy. Try again in a moment.",
       packFailed: "CloudNet did not pack the template in time: it has 30 seconds. Download its large files one by one.",
       noDiskRoom: "The node's disk does not have enough free space.",
@@ -3320,6 +3355,8 @@ export const en = {
       makeFailed: "It could not be created.",
       notText: "This file is not plain text, so it is not opened here. Download it instead.",
       searchOpened: "Only folders you have opened are searched.",
+      folderDropped: "{name} is a folder, and a folder cannot be uploaded as one. Open it and drop the files in it.",
+      foldersDropped: "{count} of them are folders, and a folder cannot be uploaded as one. Open them and drop the files in them.",
       clearSearch: "Clear search",
       emptyFolder: "Empty",
       showMore: "Show more ({count} left)",
@@ -3682,7 +3719,7 @@ export const en = {
       waiting:
         "{node} runs on its own so far. Connect it, so the network's services can run on it and its proxy reaches them. That restarts CloudNet, so pick a quiet moment.",
       templates:
-        "Templates and the files of static services are on each machine by itself: CloudNet does not copy them to the other nodes. A task needs its templates on every node it runs on. In the console of the node that has them, this command copies one to the others, over what they have under that name:",
+        "Templates and the files of static services are on each machine by itself: CloudNet does not copy them to the other nodes. A task needs its templates on every node it runs on. Copy to the other nodes in the Templates tab sends one there, over what they have under that name. In the console of the node that has it, this command does the same:",
       templatesExample: "cluster push templates local:Lobby/default",
       reconnect:
         "Nodes find each other when CloudNet starts. One that was cut off for a while stays apart until you connect it again. Tasks you deleted while a node was away can come back with it: look at the tasks then, and delete them again.",

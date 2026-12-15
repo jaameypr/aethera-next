@@ -12,7 +12,7 @@ import {
 import { badRequest, HttpError, publicError } from "@/lib/api/errors";
 import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
 import { assertCloudnetTransfer } from "@/lib/nodes/cloudnet.service";
-import type { NetworkAccess } from "./network-access";
+import { assertStillHolding, type NetworkAccess } from "./network-access";
 import { logNetworkAction } from "./network-log";
 import { nodeOfNetwork, type NetworkNodeRow } from "./network-nodes";
 import { asTransfer, assertNoTransfer, transferOf, type RunningTransfer } from "./template-transfers";
@@ -131,6 +131,23 @@ export async function loggedChange(
   }
   if (!changed) await ProjectLogModel.deleteOne({ _id: entry }).catch(unmarked);
   return changed;
+}
+
+/** After how long a change of many steps asks again whether its user may still make it. */
+export const RIGHT_AGAIN_MS = 30_000;
+
+/**
+ * For each step of a change that can go on for long, as a zip of 10,000
+ * files does: fails once the user's right to it is gone. A template's files
+ * are code, and who was taken out of the network writes no more of them.
+ */
+export function stillAllowed({ access }: TemplatePlace, userId: string): () => Promise<void> {
+  let asked = Date.now();
+  return async () => {
+    if (Date.now() - asked < RIGHT_AGAIN_MS) return;
+    await assertStillHolding(access.id, userId, "network.templates");
+    asked = Date.now();
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -319,8 +336,12 @@ export async function emptyFolder(place: TemplatePlace, actorId: string, path: s
   }
   if (files.length === 0) return { files: 0 };
   await loggedChange(place, "NETWORK_TEMPLATE_FILE_DELETED", actorId, { path, folder: true, count: files.length }, async () => {
-    // One that is gone by now is fine.
-    for (const file of files) await deleteTemplateFile(node.id, ref, file);
+    const allowed = stillAllowed(place, actorId);
+    for (const file of files) {
+      await allowed();
+      // One that is gone by now is fine.
+      await deleteTemplateFile(node.id, ref, file);
+    }
     return true;
   });
   return { files: files.length };

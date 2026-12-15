@@ -1,10 +1,12 @@
 import { TEXT_FILE_MAX_BYTES } from "../../limits";
 import { fail, object, ProtocolError, whole } from "../../protocol/check";
+import type { ShapeLimits } from "../../protocol/json-shape";
 import {
   backupId,
   BACKUP_BYTES_MAX,
   BACKUP_ENTRIES_MAX,
   filePath,
+  FOLDER_LIST_MAX,
   seenVersion,
   serviceName,
 } from "../../protocol/cloudnet-files";
@@ -46,8 +48,16 @@ export type FilesOp = FilesRequest["op"];
 
 /** A request line: two paths of 4096 characters, each up to six bytes as JSON. */
 export const FILES_LINE_MAX = 64 * 1024;
-/** An answer line: a folder's list. */
-export const FILES_ANSWER_MAX = 4 * 1024 * 1024;
+/** An answer line of any request but a list: a few numbers, or why it was refused. */
+export const FILES_SAID_MAX = 64 * 1024;
+/** The answer line of a list: a folder with names as long as they can be and all of them quotes. */
+export const FILES_ANSWER_MAX = 3 * 1024 * 1024;
+/**
+ * What a list takes as JSON: the answer, its list, and five values for each
+ * name. A plugin can take the helper over, and parsing 3 MiB of lists in
+ * lists would cost the runner more memory than it has.
+ */
+export const FILES_ANSWER_SHAPE: ShapeLimits = { depth: 3, values: 5 * FOLDER_LIST_MAX + 16 };
 
 /** What a text read takes; asked for as text, a larger file is refused before its bytes come. */
 export const READ_TEXT_MAX = TEXT_FILE_MAX_BYTES;

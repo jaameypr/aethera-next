@@ -1,10 +1,13 @@
 import net from "node:net";
 import { HostError, type HostErrorCode } from "../../errors";
 import { parseFolderList, type FolderList } from "../../protocol/cloudnet-files";
+import { fitsShape } from "../../protocol/json-shape";
 import { BodyFailed, ConnectionBroken, Incoming, sendBody, write } from "./frames";
-import { FILES_ANSWER_MAX, filesRequestLine, READ_TEXT_MAX, type FilesRequest } from "./request";
+import { FILES_ANSWER_MAX, FILES_ANSWER_SHAPE, FILES_SAID_MAX, filesRequestLine, READ_TEXT_MAX, type FilesRequest } from "./request";
 import type { Measured } from "./operations";
 import type { TarLimits } from "./tar";
+import { Gathered } from "../gathered";
+import { Turns } from "../turns";
 
 /**
  * How the runner reaches the files helper: one connection per request, to a
@@ -26,6 +29,8 @@ const WALK_MAX_MS = 60 * 60_000;
 
 /** Connections at once; the socket takes 16. */
 const AT_ONCE = 8;
+/** Lists among them: the one request that may be answered with a long line. */
+const LISTS_AT_ONCE = 2;
 const RETRIES = 2;
 const RETRY_PAUSE_MS = 1000;
 
@@ -67,6 +72,7 @@ interface Connection {
 export class FilesClient {
   private open = 0;
   private readonly waiting: (() => void)[] = [];
+  private readonly lists = new Turns(LISTS_AT_ONCE);
 
   constructor(private readonly options: { socketPath?: string; signal?: AbortSignal } = {}) {}
 
@@ -130,10 +136,11 @@ export class FilesClient {
   }
 
   /** The helper's next line, as an object that says it went well. */
-  private async answer(c: Connection, waitMs: number): Promise<Record<string, unknown>> {
+  private async answer(c: Connection, waitMs: number, max = FILES_SAID_MAX): Promise<Record<string, unknown>> {
     let value: unknown;
     try {
-      value = JSON.parse(await c.incoming.line(FILES_ANSWER_MAX, waitMs));
+      const line = await c.incoming.line(max, waitMs);
+      value = fitsShape(line, FILES_ANSWER_SHAPE) ? JSON.parse(line) : null;
     } catch (err) {
       throw unreachable(err instanceof ConnectionBroken ? err.message : "its answer is none");
     }
@@ -143,11 +150,11 @@ export class FilesClient {
     return answer;
   }
 
-  private async ask(r: FilesRequest, waitMs: number): Promise<Record<string, unknown>> {
+  private async ask(r: FilesRequest, waitMs: number, max?: number): Promise<Record<string, unknown>> {
     const c = await this.begin();
     try {
       await this.say(c, r);
-      return await this.answer(c, waitMs);
+      return await this.answer(c, waitMs, max);
     } finally {
       c.close();
     }
@@ -219,21 +226,23 @@ export class FilesClient {
   }
 
   async list(service: string, path: string[]): Promise<FolderList> {
-    const answer = await this.ask({ op: "list", service, path }, FILES_ASK_MAX_MS);
-    return parseFolderList({ entries: answer.entries, truncated: answer.truncated });
+    const end = await this.lists.take();
+    try {
+      const answer = await this.ask({ op: "list", service, path }, FILES_ASK_MAX_MS, FILES_ANSWER_MAX);
+      return parseFolderList({ entries: answer.entries, truncated: answer.truncated });
+    } finally {
+      end();
+    }
   }
 
   /** A file of at most READ_TEXT_MAX bytes, whole. */
   async readText(service: string, path: string[]): Promise<Buffer> {
     const { bytes } = await this.receive({ op: "read", service, path, text: true }, () => ({}));
-    const parts: Buffer[] = [];
-    let total = 0;
+    const text = new Gathered(READ_TEXT_MAX);
     for await (const part of bytes) {
-      total += part.byteLength;
-      if (total > READ_TEXT_MAX) throw new HostError("TOO_LARGE", "The file is larger than the editor takes");
-      parts.push(part);
+      if (!text.add(part)) throw new HostError("TOO_LARGE", "The file is larger than the editor takes");
     }
-    return Buffer.concat(parts);
+    return text.bytes();
   }
 
   /** A file as it is, with the size it has now: its bytes are exactly that many, or the stream fails. */

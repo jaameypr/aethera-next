@@ -42,13 +42,15 @@ export async function templateDownload(at: TemplateAt, t: TFunction, path?: stri
  *
  * `reads` counts up to have the manager read the files anew: a template may
  * change under an open page. `onListed` hears how many files have names the
- * panel cannot open, or why the list did not come.
+ * panel cannot open, or why the list did not come, `onChanged` that something
+ * was changed here.
  */
 export function templateFileSource(
   at: TemplateAt,
   t: TFunction,
   reads: number,
   onListed: (found: { leftOut: number; problem: string | null }) => void,
+  onChanged: () => void,
 ): FileSource {
   const files = (query?: Record<string, string>) => templateUrl(at, "files", query);
 
@@ -74,6 +76,7 @@ export function templateFileSource(
       listsByFolder: false,
     },
     rowsAtOnce: 300,
+    folderDropHint: t("networkTemplates.folderDropHint"),
     folderDelete: { ask: (path) => t("networkTemplates.folderDeleteAsk", { path }), done: t("networkTemplates.folderDeleted") },
 
     async list() {
@@ -100,15 +103,18 @@ export function templateFileSource(
 
     async write(path, content, seen) {
       const res = await send("PUT", { path, content, ...(seen !== undefined ? { seen } : {}) });
+      onChanged();
       return (await res.json()) as { version: string };
     },
 
     async remove(path, isDirectory) {
       await ask(files({ path, kind: isDirectory ? "folder" : "file" }), { method: "DELETE" });
+      onChanged();
     },
 
     async makeFolder(path) {
       await send("POST", { folder: path });
+      onChanged();
     },
 
     async upload(path, file, { signal, onProgress, onAccepted, onFinishing }) {
@@ -119,6 +125,7 @@ export function templateFileSource(
           onJobAccepted: onAccepted,
           onFinishing: (job) => onFinishing(Math.round(job.progress ?? 0)),
         });
+        onChanged();
       } catch (err) {
         if (err instanceof UploadError && err.kind === "cancelled") throw err;
         throw new Error(templateUploadText(err, t, t("networkTemplates.errors.generic")));

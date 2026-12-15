@@ -95,6 +95,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NETWORK_TEMPLATE_FILE_DELETED: { Icon: FileX, className: "text-destructive" },
   NETWORK_TEMPLATE_FOLDER_CREATED: { Icon: FolderPlus, className: "text-info" },
   NETWORK_TEMPLATE_UNPACKED: { Icon: FileArchive, className: "text-warning" },
+  NETWORK_TEMPLATE_COPIED: { Icon: Network, className: "text-warning" },
   NETWORK_CLOUDNET_UPDATED: { Icon: ArrowUpCircle, className: "text-info" },
   NETWORK_DELETED: { Icon: Trash2, className: "text-destructive" },
   NETWORK_SERVICE_STARTED: { Icon: Play, className: "text-brand" },

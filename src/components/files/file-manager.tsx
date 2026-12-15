@@ -53,6 +53,7 @@ import {
   type FileSource,
   type FileSourceAbilities,
 } from "./file-source";
+import { droppedFiles } from "./dropped";
 import { NewEntryDialog } from "./new-entry-dialog";
 
 /** A file on its way up: how far it is, and whether the panel is handing it over (then how far that is). */
@@ -347,7 +348,7 @@ export function FileManager({ source }: { source: FileSource }) {
     document.body.removeChild(a);
   }
 
-  async function handleUploadFiles(files: FileList, targetPath = "") {
+  async function handleUploadFiles(files: FileList | File[], targetPath = "") {
     const fileArray = Array.from(files);
     const count = fileArray.length;
     const failures: { name: string; error: string }[] = [];
@@ -410,8 +411,16 @@ export function FileManager({ source }: { source: FileSource }) {
     const internalPath = e.dataTransfer.getData(DRAG_TYPE);
     if (internalPath) {
       if (can.move) requestMove(internalPath, targetPath);
-    } else if (can.upload && e.dataTransfer.files.length > 0) {
-      handleUploadFiles(e.dataTransfer.files, targetPath);
+    } else if (can.upload) {
+      const { files, folders } = droppedFiles(e.dataTransfer);
+      if (folders.length > 0) {
+        const said =
+          folders.length === 1
+            ? t("networkTemplates.manager.folderDropped", { name: folders[0] })
+            : t("networkTemplates.manager.foldersDropped", { count: folders.length });
+        toast.error(source.folderDropHint ? `${said} ${source.folderDropHint}` : said);
+      }
+      if (files.length > 0) handleUploadFiles(files, targetPath);
     }
   }
 

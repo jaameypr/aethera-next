@@ -1,4 +1,5 @@
 import type { Readable, Writable } from "node:stream";
+import { Gathered } from "../gathered";
 
 /**
  * What runner and files helper say on their socket. A line is one JSON
@@ -48,10 +49,10 @@ export class Incoming {
     this.pieces = input[Symbol.asyncIterator]();
   }
 
-  private async more(idleMs: number): Promise<boolean> {
+  private async more(waitMs: number, tooLate: string): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new ConnectionBroken(`Nothing came for ${Math.round(idleMs / 1000)} s`)), idleMs);
+      timer = setTimeout(() => reject(new ConnectionBroken(tooLate)), waitMs);
     });
     try {
       const { done, value } = await Promise.race([this.pieces.next(), late]);
@@ -67,28 +68,37 @@ export class Incoming {
     }
   }
 
-  /** The next line, of at most `max` bytes. */
-  async line(max: number, idleMs = this.idleMs): Promise<string> {
-    for (let searched = 0; ; ) {
-      const at = this.held.indexOf(0x0a, searched);
-      if (at > max || (at < 0 && this.held.byteLength > max)) throw new ConnectionBroken(`A line of more than ${max} bytes`);
-      if (at >= 0) {
-        const line = this.held.toString("utf-8", 0, at);
-        this.held = this.held.subarray(at + 1);
-        return line;
-      }
-      searched = this.held.byteLength;
-      if (!(await this.more(idleMs))) throw new ConnectionBroken("The connection ended before a line did");
+  /**
+   * The next line, of at most `max` bytes, and whole within `waitMs`: with a
+   * limit for the silence alone, a byte now and then would hold it for good.
+   */
+  async line(max: number, waitMs = this.idleMs): Promise<string> {
+    const until = performance.now() + waitMs;
+    const late = `No whole line came within ${Math.round(waitMs / 1000)} s`;
+    const line = new Gathered(max);
+    for (;;) {
+      const at = this.held.indexOf(0x0a);
+      if (!line.add(at < 0 ? this.held : this.held.subarray(0, at))) throw new ConnectionBroken(`A line of more than ${max} bytes`);
+      this.held = this.held.subarray(at < 0 ? this.held.byteLength : at + 1);
+      if (at >= 0) return line.bytes().toString("utf-8");
+      const left = until - performance.now();
+      if (left <= 0) throw new ConnectionBroken(late);
+      if (!(await this.more(left, late))) throw new ConnectionBroken("The connection ended before a line did");
     }
   }
 
-  private async exactly(length: number): Promise<Buffer> {
+  /** Few bytes only: what is there is copied with each piece that comes. */
+  private async exactly(length: 4): Promise<Buffer> {
     while (this.held.byteLength < length) {
-      if (!(await this.more(this.idleMs))) throw new ConnectionBroken("The connection ended in the middle of a file");
+      if (!(await this.more(this.idleMs, this.silent()))) throw new ConnectionBroken("The connection ended in the middle of a file");
     }
     const bytes = this.held.subarray(0, length);
     this.held = this.held.subarray(length);
     return bytes;
+  }
+
+  private silent(): string {
+    return `Nothing came for ${Math.round(this.idleMs / 1000)} s`;
   }
 
   /**
@@ -102,7 +112,7 @@ export class Incoming {
       if (length === 0) break;
       // Handed on as it comes: a piece is not gathered first.
       for (let left = length; left > 0; ) {
-        if (!this.held.byteLength && !(await this.more(this.idleMs))) {
+        if (!this.held.byteLength && !(await this.more(this.idleMs, this.silent()))) {
           throw new ConnectionBroken("The connection ended in the middle of a file");
         }
         const part = this.held.subarray(0, left);

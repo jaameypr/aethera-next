@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { ArrowLeft, Download, FolderArchive, Loader2, RefreshCw } from "lucide-react";
+import { ArrowLeft, Copy, Download, FolderArchive, Loader2, RefreshCw } from "lucide-react";
 import { FileManager } from "@/components/files/file-manager";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -30,6 +30,8 @@ export function OpenedTemplate({
   onRefresh,
   onDownloadZip,
   onUnpackZip,
+  onChanged,
+  onCopy,
 }: {
   at: TemplateAt;
   /** Counts up to have the files read anew. */
@@ -40,16 +42,20 @@ export function OpenedTemplate({
   onRefresh: () => void;
   onDownloadZip: () => void;
   onUnpackZip: (file: File) => void;
+  /** One of its files was changed here. The same function each time, or the files are read anew. */
+  onChanged: (at: TemplateAt) => void;
+  /** Asks whether the other nodes shall get it as it is here; none where they have no copy of their own. */
+  onCopy?: () => void;
 }) {
   const { t } = useLocale();
   const [found, setFound] = useState<{ leftOut: number; problem: string | null }>({ leftOut: 0, problem: null });
   const [chosen, setChosen] = useState<File | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const { networkKey, nodeId, storage, prefix, name } = at;
-  const source = useMemo(
-    () => templateFileSource({ networkKey, nodeId, storage, prefix, name }, t, reads, setFound),
-    [networkKey, nodeId, storage, prefix, name, t, reads],
-  );
+  const source = useMemo(() => {
+    const here = { networkKey, nodeId, storage, prefix, name };
+    return templateFileSource(here, t, reads, setFound, () => onChanged(here));
+  }, [networkKey, nodeId, storage, prefix, name, t, reads, onChanged]);
 
   return (
     <div className="space-y-3">
@@ -89,9 +95,18 @@ export function OpenedTemplate({
             )}
             {t("networkTemplates.downloadZip")}
           </Button>
+          {onCopy && (
+            <Button variant="outline" size="sm" onClick={onCopy}>
+              <Copy className="mr-2 h-4 w-4" />
+              {t("networkTemplates.copy.button")}
+            </Button>
+          )}
         </div>
       </div>
-      <p className="max-w-3xl text-xs text-muted-foreground">{t("networkTemplates.explain")}</p>
+      <div className="max-w-3xl space-y-1 text-xs text-muted-foreground">
+        <p>{t("networkTemplates.explain")}</p>
+        <p>{t("networkTemplates.warnTrust")}</p>
+      </div>
       {found.problem && (
         <p role="alert" className="text-sm text-destructive">
           {found.problem}
