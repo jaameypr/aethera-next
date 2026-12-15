@@ -136,6 +136,8 @@ const shown = async (): Promise<ClusterView> => {
 async function typed(name: string, command: string): Promise<void> {
   console.log(`--- ${name} > ${command}\n${(await client.cloudnetCommand(ids[name], command)).join("\n")}`);
 }
+/** How often a machine's kernel sends again what gets no answer. */
+const triesOf = (m: { name: string }) => ok(exec(m.name, "cat /proc/sys/net/ipv4/tcp_retries2"), "cat").trim();
 /** Sets when the machines' kernels give up a connection that gets no answer. */
 const giveUpAfter = (tries: number, machines: { name: string }[]) =>
   machines.forEach((m) => ok(exec(m.name, `sysctl -w net.ipv4.tcp_retries2=${tries}`), "sysctl"));
@@ -306,6 +308,8 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
       // Only root reads the key, and only the helper's folder has it.
       expect(ok(exec(m.name, "find / -xdev -name 'private.key' -path '*aethera*' -printf '%m %u\\n'"), "find")).toMatch(/^600 root$/m);
     }
+    // The helper's unit may set it, and did.
+    expect([A, B].map(triesOf)).toEqual(["8", "8"]);
   }, 30 * MINUTE);
 
   it("3: CloudNet is updated on both, one after the other, and they are one cluster again", async () => {
@@ -412,9 +416,14 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
       ok(exec(m.name, "systemctl stop cloudnet aethera-wireguard && ip link del aethera0 2>/dev/null; true", { timeoutMs: 3 * MINUTE }), "stop");
       expect(exec(m.name, "ip link show aethera0").status).not.toBe(0);
     }
+    // The kernel's own again, and one that the machine's owner set lower.
+    giveUpAfter(15, [A]);
+    giveUpAfter(5, [B]);
     // As a boot does: CloudNet alone is wanted, and its unit brings WireGuard up before it.
     for (const m of [A, B]) ok(exec(m.name, "systemctl start cloudnet", { timeoutMs: 3 * MINUTE }), "start");
     await until("whole again", async () => (await shown()).nodes.every((n) => n.link === "connected"), 5 * MINUTE);
+    expect([A, B].map(triesOf)).toEqual(["8", "5"]);
+    giveUpAfter(8, [B]);
     for (const m of [A, B]) expect(ok(exec(m.name, "ss -Hltn | grep ':1410 '"), "ss")).toContain(await address(m.name));
   }, 20 * MINUTE);
 
@@ -436,7 +445,7 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
     console.log(`--- apart after ${(Date.now() - since) / 1000} s, while CloudNet's own READY of the other is ${await ready()}`);
     // Until each CloudNet has noticed: before that they go on as if nothing had been. That is when the kernel gives the
     // connection up, after some two minutes; here it does so within one.
-    for (const m of [A, B]) expect(ok(exec(m.name, "cat /proc/sys/net/ipv4/tcp_retries2"), "cat").trim()).toBe("8");
+    expect([A, B].map(triesOf)).toEqual(["8", "8"]);
     giveUpAfter(6, [A, B]);
     await until("both CloudNets notice", async () => (await ready()).every((count) => count === 0), 5 * MINUTE);
     console.log(`--- both noticed after ${(Date.now() - since) / 1000} s`);
