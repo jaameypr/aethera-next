@@ -296,6 +296,8 @@ describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () =>
   }, 15 * MINUTE);
 
   it("W7: while CloudNet itself starts anew the network is away with what was last known, and then back with nothing running", async () => {
+    // The row before has just put it back and started it.
+    await inPhase(STATIC, "running");
     const said: Pick<NetworkState, "stale" | "problem">[] = [];
     const phases = new Set<string>();
     let latest: NetworkState | null = null;
