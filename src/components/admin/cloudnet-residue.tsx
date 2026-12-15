@@ -16,8 +16,16 @@ type Opened = PortListView["opened"];
  * more. While the node is active and online, those ports are listed here
  * and can be closed first.
  */
-export function CloudnetResidue({ node }: { node: { id: string; state?: string; online?: boolean } }) {
+export function CloudnetResidue({
+  node,
+  portsUrl,
+}: {
+  node: { id: string; state?: string; online?: boolean };
+  /** Where the node's ports are asked and closed; the admin route of the node by default. */
+  portsUrl?: string;
+}) {
   const { t } = useLocale();
+  const url = portsUrl ?? `/api/nodes/${node.id}/ports`;
   const canAsk = node.state === "active" && node.online === true;
   const [opened, setOpened] = useState<Opened | null>(null);
   const [loading, setLoading] = useState(false);
@@ -27,7 +35,7 @@ export function CloudnetResidue({ node }: { node: { id: string; state?: string; 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/nodes/${node.id}/ports`);
+      const res = await fetch(url);
       const body = (await res.json().catch(() => ({}))) as PortListView & { error?: string; code?: string };
       if (!res.ok) {
         setError(portFailureText(body, t, t("admin.nodes.residue.loadFailed")));
@@ -39,7 +47,7 @@ export function CloudnetResidue({ node }: { node: { id: string; state?: string; 
     } finally {
       setLoading(false);
     }
-  }, [node.id, t]);
+  }, [url, t]);
 
   useEffect(() => {
     setOpened(null);
@@ -56,7 +64,7 @@ export function CloudnetResidue({ node }: { node: { id: string; state?: string; 
     for (const p of opened) {
       const key = `${p.port}/${p.proto}`;
       try {
-        const res = await fetch(`/api/nodes/${node.id}/ports`, {
+        const res = await fetch(url, {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ port: p.port, proto: p.proto }),

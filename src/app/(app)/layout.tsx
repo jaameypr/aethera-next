@@ -12,6 +12,7 @@ import { TokenRefresher } from "@/components/auth/token-refresher";
 import { MaintenanceBanner } from "@/components/layout/maintenance-banner";
 import { getMaintenanceNotice } from "@/lib/services/maintenance";
 import { hasAnyPermission, hasPermission } from "@/lib/permissions";
+import { hasAnyNetwork } from "@/lib/networks/network-access";
 import type { CurrentUserResponse, PermissionEntry } from "@/lib/api/types";
 
 export default async function AppLayout({
@@ -42,6 +43,11 @@ export default async function AppLayout({
     "admin.system",
   );
   const canManageNodes = hasPermission(user.permissions, rolePermissions, "nodes.manage");
+  // Networks: for who may make one, and for whoever owns or belongs to one
+  // (a global admin who is in none and cannot make one has nothing to see there).
+  const showNetworks =
+    hasPermission(user.permissions, rolePermissions, "networks.create") ||
+    (await hasAnyNetwork(session.userId));
   // While the panel moves (or a restore waits to be checked) every page says so.
   const maintenance = getMaintenanceNotice();
 
@@ -86,6 +92,7 @@ export default async function AppLayout({
         isAdmin={isAdmin}
         canViewAuditLog={canViewAuditLog}
         canManageNodes={canManageNodes}
+        showNetworks={showNetworks}
       >
         <TokenRefresher />
         <MaintenanceBanner notice={maintenance} canManage={canViewAuditLog} />

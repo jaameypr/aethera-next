@@ -13,6 +13,7 @@ import {
   HardDrive,
   LayoutDashboard,
   Menu,
+  Network,
   PanelLeft,
   Puzzle,
   ScrollText,
@@ -61,6 +62,8 @@ interface AppShellProps {
   canViewAuditLog?: boolean;
   /** `nodes.manage` — the node list. */
   canManageNodes?: boolean;
+  /** Owns or belongs to a network, or may create one (#57): the Networks link. */
+  showNetworks?: boolean;
 }
 
 interface NavItem {
@@ -96,6 +99,7 @@ function Shell({
   isAdmin,
   canViewAuditLog,
   canManageNodes,
+  showNetworks,
 }: AppShellProps) {
   const pathname = usePathname();
   const { t } = useLocale();
@@ -136,6 +140,7 @@ function Shell({
         items: [
           { label: t("nav.dashboard"), href: "/dashboard", icon: LayoutDashboard },
           { label: t("nav.projects"), href: "/projects", icon: FolderKanban },
+          ...(showNetworks ? [{ label: t("nav.networks"), href: "/networks", icon: Network }] : []),
         ],
       },
       {
@@ -166,7 +171,7 @@ function Shell({
           ]
         : []),
     ],
-    [t, isAdmin, canViewAuditLog, canManageNodes],
+    [t, isAdmin, canViewAuditLog, canManageNodes, showNetworks],
   );
 
   const projectLinks = useMemo(
@@ -586,6 +591,14 @@ function Breadcrumbs({
             label: c === "new" ? t("nav.newServer") : (labels[c] ?? t("nav.server")),
           });
         }
+      }
+    } else if (root === "networks") {
+      out.push({ label: t("nav.networks"), href: "/networks" });
+      if (a === "new") {
+        out.push({ label: t("networks.list.new") });
+      } else if (a) {
+        out.push({ label: labels[a] ?? a, href: `/networks/${a}` });
+        if (b) out.push({ label: t(`networks.tabs.${b}`) });
       }
     } else if (root === "verzeichnis") {
       out.push({ label: t("nav.verzeichnis"), href: "/verzeichnis" });
