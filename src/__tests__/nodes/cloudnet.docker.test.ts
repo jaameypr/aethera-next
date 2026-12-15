@@ -648,6 +648,22 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
         expect(JSON.parse(ask(dead.version)), more).toMatchObject({ ok: false, code: "UPDATE_REFUSED", message: expect.stringContaining(text) });
         ok(exec(m.name, "rm -rf /var/lib/aethera-runner/update /var/lib/aethera-runner/x"), "clean the folder");
       }
+      // A helper opened before the runner is replaced (here by the same bytes
+      // in a file of their own) takes no update any more, though this one is
+      // newer than it.
+      await put(dead, "true");
+      const stale = exec(
+        m.name,
+        [
+          `runuser -u aethera-runner -- perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "/run/aethera-cloudnet-helper.sock") or die $!; sleep 4; print $s "{\\"verb\\":\\"update\\",\\"version\\":\\"${dead.version}\\"}\\n"; $s->flush; print <$s>;' > /tmp/stale &`,
+          "sleep 2",
+          `cp -p ${BIN} ${BIN}.x && mv -f ${BIN}.x ${BIN}`,
+          "wait",
+          "cat /tmp/stale",
+        ].join("\n"),
+      ).out.trim();
+      expect(JSON.parse(stale)).toMatchObject({ ok: false, code: "UPDATE_REFUSED", message: expect.stringContaining("was replaced since this helper started") });
+      ok(exec(m.name, "rm -rf /var/lib/aethera-runner/update"), "clean the folder");
       expect(sha(BIN)).toBe(next.sha256.amd64);
       expect(exec(m.name, `test -e ${BIN}.old || test -e ${BIN}.new`).status).not.toBe(0);
       expect(presence.isOnline(nodeId)).toBe(true);

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { manifestText, RELEASE_PUBLIC_KEY_PEM } from "@/host/protocol/release";
 import {
   HELPER_RUNTIME_MAX_MS,
@@ -20,6 +20,7 @@ import { realSystem, PROGRAM_TIMEOUT_MS, type HelperSystem } from "@/host/cloudn
 import { HELPER_READ_TIMEOUT_MS, runHelper } from "@/host/cloudnet/helper/main";
 import {
   LAST_UPDATE_FILE,
+  OWN_EXE,
   readLastUpdate,
   RUNNER_BIN,
   runUpdate,
@@ -60,6 +61,8 @@ const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex")
 let dir: string;
 let updateDir: string;
 let binPath: string;
+/** The executable the helper's process runs: the installed one, under a second name (/proc/self/exe on a node). */
+let ownExe: string;
 let marker: string;
 let resultDir: string;
 
@@ -69,11 +72,13 @@ beforeEach(async () => {
   updateDir = path.join(dir, "aethera-runner", "update");
   marker = path.join(dir, "aethera-runner", "session-ok");
   binPath = path.join(dir, "bin", "aethera-runner");
+  ownExe = path.join(dir, "exe");
   resultDir = path.join(dir, "helper");
   await mkdir(updateDir, { recursive: true });
   await mkdir(path.dirname(binPath));
   await mkdir(resultDir);
   await writeFile(binPath, OLD, { mode: 0o755 });
+  await link(binPath, ownExe);
   await writeFile(marker, "1.4.0");
   exec.calls.length = 0;
 });
@@ -117,6 +122,7 @@ const options = (system: HelperSystem, over: Partial<Parameters<typeof runUpdate
   currentVersion: "1.4.0",
   updateDir,
   binPath,
+  ownExe,
   publicKeyPem: PUBLIC_KEY,
   arch: "amd64",
   system,
@@ -169,8 +175,7 @@ describe("an update the helper carries out", () => {
     const { system } = machine();
     await (await runUpdate(options(system, { arch: "arm64" }))).finish();
     expect(await readFile(binPath)).toEqual(ARM64);
-    await writeFile(binPath, OLD);
-    await rm(`${binPath}.old`);
+    await rename(`${binPath}.old`, binPath);
     await rm(resultDir, { recursive: true });
     await mkdir(resultDir);
     await refused({ arch: "amd64" }, /SHA-256/);
@@ -311,6 +316,45 @@ describe("an update the helper refuses, with nothing changed", () => {
     await first.finish();
     expect(events).toEqual(["restart new"]);
     await expect(lstat(path.join(resultDir, UPDATE_LOCK_FILE))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe("a helper that is not the installed runner's any more (opened before the runner was replaced)", () => {
+  /** The runner was replaced by hand with 1.6.0 while this helper, 1.4.0, waited for its line. */
+  const replaced = async () => {
+    await writeFile(`${binPath}.x`, OLD, { mode: 0o755 });
+    await rename(`${binPath}.x`, binPath);
+  };
+
+  it("does not measure a build by its own version: a signed 1.5.0 is refused, with nothing changed", async () => {
+    await release();
+    await replaced();
+    await refused({}, /replaced/);
+  });
+
+  it("is refused also after an update another helper carried out", async () => {
+    await release();
+    const { system } = machine();
+    await (await runUpdate(options(system))).finish();
+    await release({ version: "1.5.1" });
+    await expect(runUpdate(options(system, { version: "1.5.1" }))).rejects.toMatchObject({ code: "UPDATE_REFUSED", message: expect.stringMatching(/replaced/) });
+    expect(await readFile(binPath)).toEqual(NEW);
+    expect(await readFile(`${binPath}.old`)).toEqual(OLD);
+    expect(await readdir(resultDir)).toEqual([LAST_UPDATE_FILE]);
+  });
+
+  it("is refused when its own executable cannot be told", async () => {
+    await release();
+    await refused({ ownExe: path.join(dir, "none") }, /replaced/);
+  });
+
+  it("goes on after a rollback, which brings back the very file it runs", async () => {
+    await release();
+    const back = machine(() => null);
+    await (await runUpdate(options(back.system, { waitMs: 50 }))).finish();
+    const { system } = machine();
+    await (await runUpdate(options(system))).finish();
+    expect(await readFile(binPath)).toEqual(NEW);
   });
 });
 
@@ -524,6 +568,7 @@ describe("the helper as the program starts it", () => {
     expect(RUNNER_BIN).toBe("/usr/local/bin/aethera-runner");
     expect(UPDATE_DIR).toBe(path.join(DEFAULT_STATE_DIR, "update"));
     expect(SESSION_OK_FILE).toBe("session-ok");
+    expect(OWN_EXE).toBe("/proc/self/exe");
     const before = process.env.AETHERA_RUNNER_STATE;
     process.env.AETHERA_RUNNER_STATE = dir;
     try {

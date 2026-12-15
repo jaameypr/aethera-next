@@ -19,7 +19,7 @@ import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
 import { HELPER_RUNTIME_MAX_MS, type HelperRequest } from "./helper/request";
 import { realSystem } from "./helper/system";
-import { LAST_UPDATE_FILE, readLastUpdate, RUNNER_BIN, runUpdate } from "./helper/update";
+import { LAST_UPDATE_FILE, OWN_EXE, readLastUpdate, RUNNER_BIN, runUpdate } from "./helper/update";
 import { RestRelay } from "./rest";
 import { clearUpdate, fetchUpdate, releaseBase } from "./update";
 
@@ -84,6 +84,7 @@ export function helperOptions(instance: string | undefined, io: { input: Readabl
         currentVersion: RUNNER_VERSION,
         updateDir: UPDATE_DIR,
         binPath: RUNNER_BIN,
+        ownExe: OWN_EXE,
         publicKeyPem: RELEASE_PUBLIC_KEY_PEM,
         arch: releaseArch(process.arch),
         system,

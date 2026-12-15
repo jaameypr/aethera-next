@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { link, lstat, open, readlink, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
+import { link, lstat, open, readlink, realpath, rename, stat, unlink, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { HostError, isHostError } from "../../errors";
 import { syncFolder, writeWhole } from "../../local/write-whole";
@@ -27,12 +27,13 @@ import type { HelperSystem } from "./system";
  * The runner is not trusted with any of it. The helper takes a build only
  * when the release key, compiled into the helper, signed a manifest of
  * exactly the version asked for, when that version is newer than the one
- * that runs, and when the bytes it put in place are the ones the manifest
- * names: it hashes what it writes, so a file that changes while it is read
- * is refused. It runs nothing from the runner's folder, and follows no link
- * there: each file is opened with O_NOFOLLOW (and O_NONBLOCK, so a pipe
- * does not hold it), must be a plain file, and must lie where it was asked
- * for, also when the folder became a link meanwhile.
+ * that runs (its own, so a helper that is not the installed executable any
+ * more takes none), and when the bytes it put in place are the ones the
+ * manifest names: it hashes what it writes, so a file that changes while it
+ * is read is refused. It runs nothing from the runner's folder, and follows
+ * no link there: each file is opened with O_NOFOLLOW (and O_NONBLOCK, so a
+ * pipe does not hold it), must be a plain file, and must lie where it was
+ * asked for, also when the folder became a link meanwhile.
  *
  *   <bin>/aethera-runner.new    the copy, until it is whole and checked
  *   <bin>/aethera-runner.old    the runner before, kept after an update
@@ -44,6 +45,8 @@ import type { HelperSystem } from "./system";
  */
 
 export const RUNNER_BIN = "/usr/local/bin/aethera-runner";
+/** The executable this process runs, also after another took its place (Linux). */
+export const OWN_EXE = "/proc/self/exe";
 export const LAST_UPDATE_FILE = "last-update.json";
 export const UPDATE_LOCK_FILE = "update.lock";
 /** How long the new runner has for its first session with the panel. */
@@ -95,6 +98,21 @@ function refuse(message: string): never {
 const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? "error";
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Whether the executable this process runs (`ownExe`) is the one installed
+ * at `binPath`: the same file, not one of the same name. A helper waits up
+ * to 5 s for its line, and the runner may be replaced in that time: the
+ * version compiled into the helper then says nothing of the runner's.
+ */
+async function isInstalled(ownExe: string, binPath: string): Promise<boolean> {
+  try {
+    const [own, installed] = await Promise.all([stat(ownExe, { bigint: true }), lstat(binPath, { bigint: true })]);
+    return own.dev === installed.dev && own.ino === installed.ino;
+  } catch {
+    return false;
+  }
+}
 
 /** A plain file, opened without following a link and without waiting for a pipe's writer. */
 async function openPlain(file: string): Promise<FileHandle> {
@@ -215,10 +233,12 @@ async function sessionOf(marker: string, version: string): Promise<boolean> {
  */
 export async function runUpdate(o: {
   version: string;
-  /** The version that runs: the helper's own, since it is the same executable. */
+  /** The version that runs: the helper's own, since it is the same executable (ownExe). */
   currentVersion: string;
   updateDir: string;
   binPath: string;
+  /** This process's executable (OWN_EXE): an update is refused unless it is the one at binPath. */
+  ownExe: string;
   publicKeyPem: string;
   arch: ReleaseArch;
   system: Pick<HelperSystem, "restartRunner">;
@@ -246,6 +266,9 @@ export async function runUpdate(o: {
   });
 
   try {
+    if (!(await lstat(binPath)).isFile()) refuse(`${binPath} is not a plain file`);
+    // Under the lock, so it stays so: an update by hand takes the same one.
+    if (!(await isInstalled(o.ownExe, binPath))) refuse("The runner was replaced since this helper started: try again");
     const order = compareVersions(version, o.currentVersion);
     if (order === null || order <= 0) refuse(`The version ${version} is not newer than the runner's (${o.currentVersion})`);
     const openFile = await updateFolder(o.updateDir);
@@ -269,7 +292,6 @@ export async function runUpdate(o: {
       refuse(`The new runner's manifest is not one: ${messageOf(err)}`);
     }
     if (manifest.version !== version) refuse(`The new runner's manifest is of the version ${manifest.version}, not ${version}`);
-    if (!(await lstat(binPath)).isFile()) refuse(`${binPath} is not a plain file`);
 
     const binary = await openFile(UPDATE_FILES.binary);
     try {
