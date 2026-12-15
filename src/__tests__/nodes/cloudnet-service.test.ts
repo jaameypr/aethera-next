@@ -790,3 +790,80 @@ describe("the routes", () => {
     expect([away.status, (await away.json()).code]).toEqual([503, "HOST_UNREACHABLE"]);
   });
 });
+
+describe("a node's WireGuard peers (#63)", () => {
+  const key = (n: number) => `${String.fromCharCode(65 + n).repeat(42)}A=`;
+  const network = new mongoose.Types.ObjectId();
+  /** Node `n` of a network, with its place in the cluster. */
+  async function member(n: number, more: Record<string, unknown> = {}, state = "member") {
+    const made = await NodeModel.create({
+      name: `vm-${n}`,
+      state: "active",
+      role: "cloudnet",
+      network,
+      createdBy: admin,
+      cluster: { state, address: `10.80.3.${n}`, publicKey: key(n), cloudnetId: `Node-${n}`, outdated: false },
+      ...more,
+    });
+    return made._id.toString();
+  }
+  const peer = (n: number) => ({ publicKey: key(n), host: `203.0.113.${n}`, port: 51820, address: `10.80.3.${n}` });
+  const named = (n: number) => ({ publicKey: key(n), address: `10.80.3.${n}` });
+  const spec = (...peers: ReturnType<typeof peer>[]) => ({ address: "10.80.3.1", range: "10.80.3.0/24", peers });
+  const given = () => vi.mocked(outbox.sendOrder).mock.calls.map(([, type, args]) => [type, args]);
+
+  beforeEach(() => {
+    sent.fn = async () => ({});
+  });
+
+  it("are the active nodes of its own network, as they are when the order goes out", async () => {
+    const id = await member(1);
+    await member(2);
+    const late = await member(3);
+    await member(4, { state: "revoked" });
+    await member(5, { network: new mongoose.Types.ObjectId() });
+    // The order before it holds the line until one was revoked.
+    let go!: () => void;
+    const held = new Promise<void>((resolve) => (go = resolve));
+    sent.fn = async (_id, type) => (type === "cloudnet.cluster" ? held.then(() => ({})) : {});
+    const first = service.nodeClusterStatus(id);
+    await vi.waitFor(() => expect(given()).toHaveLength(1));
+    const order = service.setNodeWireguard(id, spec(peer(2), peer(3), peer(4), peer(5), { ...peer(6), address: "10.80.3.60" }));
+    await NodeModel.updateOne({ _id: late }, { $set: { state: "revoked" } });
+    go();
+    await Promise.all([first, order]);
+    expect(given().at(-1)).toEqual(["cloudnet.wireguard", spec(peer(2))]);
+  });
+
+  it("count with their key and their address together", async () => {
+    const id = await member(1);
+    await member(2);
+    await member(3);
+    await service.setNodeWireguard(id, spec({ ...peer(2), address: "10.80.3.3" }, { ...peer(3), address: "10.80.3.2" }));
+    expect(given()).toEqual([["cloudnet.wireguard", spec()]]);
+  });
+
+  it("are named by key and address, and no more than a node can have, when all others are to go", async () => {
+    const id = await member(1);
+    await member(2);
+    await member(3, { state: "revoked" });
+    await member(4, { cluster: undefined });
+    await service.keepNodePeers(id);
+    expect(given()).toEqual([["cloudnet.wireguard", { keep: [named(2)] }]]);
+
+    // The one that is only joining is the one too many.
+    await member(5, {}, "joining");
+    for (let n = 6; n <= 19; n++) await member(n);
+    await service.keepNodePeers(id);
+    const { keep } = given().at(-1)![1] as { keep: { address: string }[] };
+    expect(keep).toHaveLength(15);
+    expect(keep.map((one) => one.address)).not.toContain("10.80.3.5");
+  });
+
+  it("go only to a node that is there", async () => {
+    const id = await member(1);
+    online.value = false;
+    await expect(service.keepNodePeers(id)).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    expect(given()).toEqual([]);
+  });
+});

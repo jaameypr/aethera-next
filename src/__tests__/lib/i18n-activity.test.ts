@@ -149,6 +149,11 @@ describe("the changes of a network's cluster (#63)", () => {
           if (action !== "NETWORK_CLUSTER_APPLIED") expect(label).toContain("vm-b");
         }
       }
+      const shutOut = [undefined, "failed"].map((result) =>
+        formatActivityLabel(t, "NETWORK_NODE_SHUT_OUT", "ada", { ...details, revokedName: "vm-x", ...(result ? { result } : {}) }),
+      );
+      expect(new Set(shutOut).size).toBe(2);
+      for (const label of shutOut) expect(label).toMatch(/vm-b.*Hub.*vm-x.*ada/);
       for (const action of ["NETWORK_NODE_ADDED", "NETWORK_NODE_ENDPOINT"]) {
         expect(formatActivityLabel(t, action, "ada", details)).toMatch(/ada.*vm-b.*Hub/);
       }

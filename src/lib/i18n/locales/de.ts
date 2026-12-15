@@ -2627,6 +2627,9 @@ export const de = {
       NETWORK_NODE_STANDALONE_FAILED:
         "Der Node {node} des Netzwerks {network} konnte nicht wieder für sich allein laufen (gestartet von {actor})",
       NETWORK_NODE_STANDALONE_CANCELLED: "{actor} hat abgebrochen, dass der Node {node} des Netzwerks {network} wieder für sich allein läuft",
+      NETWORK_NODE_SHUT_OUT: "Der Node {node} des Netzwerks {network} lässt {revoked} nicht mehr herein (widerrufen von {actor})",
+      NETWORK_NODE_SHUT_OUT_FAILED:
+        "Der Node {node} des Netzwerks {network} lässt {revoked} vielleicht noch herein, weil er es noch nicht erfahren hat (widerrufen von {actor})",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
@@ -2747,6 +2750,7 @@ export const de = {
         NETWORK_CLUSTER_APPLIED: "Node-Adressen neu verteilt",
         NETWORK_NODE_REMOVED: "Node aus Netzwerk entfernt",
         NETWORK_NODE_STANDALONE: "Node wieder für sich allein",
+        NETWORK_NODE_SHUT_OUT: "Widerrufener Node ausgesperrt",
       },
       nodesLog: "Nodes",
     },
@@ -2878,7 +2882,13 @@ export const de = {
     first: "Erster Node",
     outdated: "Hat alte Adressen",
     address: "{address} im Cluster",
-    revoked: "Diesen Nodes wurde der Zugang zum Panel entzogen, aber die anderen Nodes des Netzwerks lassen sie noch herein: {nodes}. Entferne sie, dann tragen die anderen sie aus.",
+    revoked:
+      "Diese Nodes wurden widerrufen: {nodes}. Die anderen Nodes des Netzwerks lassen sie nicht mehr herein, außer hier ist einer genannt. Entferne sie, um sie aus der Liste zu nehmen.",
+    stillIn: {
+      away: "{node} war nicht da und lässt {revoked} vielleicht noch herein. Er erfährt es, sobald er zurück ist.",
+      note: "Die anderen Nodes des Netzwerks lassen diese Maschine ab dann nicht mehr herein. Dabei startet nichts neu.",
+      trying: "{node} hat noch nicht bestätigt, dass er {revoked} nicht mehr hereinlässt. Das Panel fragt ihn weiter.",
+    },
     actions: {
       connect: "Verbinden",
       endpoint: "Adresse",
@@ -2890,10 +2900,11 @@ export const de = {
       templates:
         "Templates und die Dateien statischer Services liegen auf jeder Maschine für sich: CloudNet kopiert sie nicht auf die anderen Nodes. Ein Task braucht seine Templates auf jedem Node, auf dem er läuft. In der Konsole des Nodes, der sie hat, kopiert dieser Befehl eines auf die anderen, und zwar über das, was sie unter diesem Namen haben:",
       templatesExample: "cluster push templates local:Lobby/default",
-      reconnect: "Nodes finden sich, wenn CloudNet startet. Einer, der eine Weile getrennt war, bleibt allein, bis du ihn wieder verbindest.",
+      reconnect:
+        "Nodes finden sich, wenn CloudNet startet. Einer, der eine Weile getrennt war, bleibt allein, bis du ihn wieder verbindest. Tasks, die du gelöscht hast, während ein Node weg war, können mit ihm zurückkommen: Sieh dann bei den Tasks nach und lösch sie noch einmal.",
     },
     apply: {
-      hint: "Einige Nodes waren nicht da, als sich der Cluster geändert hat, und haben noch die alten Adressen: {nodes}.",
+      hint: "Einige Nodes haben nicht erfahren, dass sich der Cluster geändert hat, und haben noch alte Adressen oder die alte Node-Liste von CloudNet: {nodes}.",
       button: "Neue Adressen geben",
     },
     standalone: {
@@ -2962,6 +2973,12 @@ export const de = {
       copy: "Befehl kopieren",
       copied: "Kopiert",
     },
+    split:
+      "Der Cluster ist auseinandergefallen: {keep} und {restart} laufen beide, aber ohne einander. Jede Seite hält sich für den Head und lässt vielleicht dieselben Services laufen. Von selbst heilt das nicht. Verbinde {restart} wieder: CloudNet startet dort neu, und die Services darauf stoppen.",
+    leftover: {
+      hint: "Diese Tasks gibt es nur auf {node}: {tasks}. Sie wurden auf den anderen Nodes gelöscht, während er weg war. Lösch sie in der Konsole von {node}, sonst können sie auf allen Nodes zurückkommen, wenn er neu startet:",
+      example: "tasks delete OldTask",
+    },
     loose: {
       hint: "Diese Tasks behalten ihre Dateien, sind aber an keinen Node gebunden: {tasks}. Ist der Node mit ihren Dateien weg, startet CloudNet sie mit leeren Dateien auf einem anderen, und eine Welt sieht aus, als wäre sie weg. Binde jeden in der Konsole an seinen Node:",
       example: "tasks task Survival add node Node-1",
@@ -2980,6 +2997,7 @@ export const de = {
       restartOne: "CloudNet startet auf {node} neu, und jeder Service auf ihm stoppt. Die anderen Nodes laufen weiter.",
       statics: "Statische Services behalten ihre Dateien. Die, die CloudNet nicht von selbst startet, musst du danach wieder starten.",
       tasks: "Die Tasks und Gruppen von {first} gelten dann für das ganze Netzwerk. Die, die auf {node} selbst angelegt wurden, werden ersetzt.",
+      apart: "Tasks und Gruppen, die auf {node} geändert wurden, während er getrennt war, werden durch die der anderen Nodes ersetzt.",
       tied: "Statische Tasks werden an {first} gebunden, denn ihre Dateien sind nur dort. Sonst würde CloudNet sie mit leeren Dateien auf einem anderen Node starten, wenn {first} weg ist.",
       reached: "Hier erreichen sich die Nodes (UDP). Stimmt eine Adresse nicht, zum Beispiel hinter einem Router? Dann setz sie zuerst unter Adresse.",
       notKnown: "nicht bekannt",

@@ -2610,6 +2610,9 @@ export const en = {
       NETWORK_NODE_STANDALONE_REQUESTED: "{actor} started taking node {node} of network {network} back to running on its own",
       NETWORK_NODE_STANDALONE_FAILED: "Node {node} of network {network} could not be taken back to running on its own (started by {actor})",
       NETWORK_NODE_STANDALONE_CANCELLED: "{actor} stopped taking node {node} of network {network} back to running on its own",
+      NETWORK_NODE_SHUT_OUT: "Node {node} of network {network} lets {revoked} in no more (revoked by {actor})",
+      NETWORK_NODE_SHUT_OUT_FAILED:
+        "Node {node} of network {network} may still let {revoked} in, as it could not be told yet (revoked by {actor})",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "size not known",
@@ -2730,6 +2733,7 @@ export const en = {
         NETWORK_CLUSTER_APPLIED: "Node addresses given again",
         NETWORK_NODE_REMOVED: "Node removed from network",
         NETWORK_NODE_STANDALONE: "Node on its own again",
+        NETWORK_NODE_SHUT_OUT: "Revoked node shut out",
       },
       nodesLog: "Nodes",
     },
@@ -2861,7 +2865,13 @@ export const en = {
     first: "First node",
     outdated: "Has old addresses",
     address: "{address} in the cluster",
-    revoked: "The panel's access to these nodes was revoked, but the network's other nodes still let them in: {nodes}. Remove them, and the others let go of them.",
+    revoked:
+      "These nodes were revoked: {nodes}. The network's other nodes let them in no more, unless one is named here. Remove them to take them off the list.",
+    stillIn: {
+      away: "{node} was away and may still let {revoked} in. It is told as soon as it is back.",
+      note: "The network's other nodes let this machine in no more from then on. That restarts nothing.",
+      trying: "{node} has not confirmed yet that it lets {revoked} in no more. The panel keeps asking it.",
+    },
     actions: {
       connect: "Connect",
       endpoint: "Address",
@@ -2873,10 +2883,11 @@ export const en = {
       templates:
         "Templates and the files of static services are on each machine by itself: CloudNet does not copy them to the other nodes. A task needs its templates on every node it runs on. In the console of the node that has them, this command copies one to the others, over what they have under that name:",
       templatesExample: "cluster push templates local:Lobby/default",
-      reconnect: "Nodes find each other when CloudNet starts. One that was cut off for a while stays apart until you connect it again.",
+      reconnect:
+        "Nodes find each other when CloudNet starts. One that was cut off for a while stays apart until you connect it again. Tasks you deleted while a node was away can come back with it: look at the tasks then, and delete them again.",
     },
     apply: {
-      hint: "Some nodes were away when the cluster changed, and still have the old addresses: {nodes}.",
+      hint: "Some nodes could not be told when the cluster changed, and still have old addresses or CloudNet's old list of nodes: {nodes}.",
       button: "Give them the new ones",
     },
     standalone: {
@@ -2945,6 +2956,12 @@ export const en = {
       copy: "Copy command",
       copied: "Copied",
     },
+    split:
+      "The cluster came apart: {keep} and {restart} both run, but without each other. Each side counts as the head and may run the same services. This does not heal by itself. Connect {restart} again: its CloudNet restarts, and the services on it stop.",
+    leftover: {
+      hint: "These tasks are on {node} only: {tasks}. They were deleted on the other nodes while it was away. Delete them in the console of {node}, or they can come back on every node when it restarts:",
+      example: "tasks delete OldTask",
+    },
     loose: {
       hint: "These tasks keep their files, but are tied to no node: {tasks}. When the node with their files is away, CloudNet starts them on another one with empty files, and a world looks as if it were gone. Tie each one to its node in the console:",
       example: "tasks task Survival add node Node-1",
@@ -2964,6 +2981,7 @@ export const en = {
         "CloudNet restarts on {node}, and every service on it stops. The other nodes run on.",
       statics: "Static services keep their files. Those CloudNet does not start by itself have to be started again by you.",
       tasks: "The tasks and groups of {first} become those of the whole network. Those made on {node} itself are replaced.",
+      apart: "Tasks and groups changed on {node} while it was apart are replaced by those of the other nodes.",
       tied: "Static tasks are tied to {first}, as their files are only there. Else CloudNet would start them on another node with empty files when {first} is away.",
       reached: "The nodes reach each other here (UDP). Is an address wrong, for example behind a router? Set it with Address first.",
       notKnown: "not known",

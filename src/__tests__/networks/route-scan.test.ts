@@ -105,11 +105,12 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/network-tabs.tsx": ["tabs"],
   "src/components/networks/network-wizard.tsx": ["keys"],
   // A network's state is read when one of its nodes connects: nobody is told it here. Changes of a cluster a restart ended are marked.
-  "src/instrumentation.ts": ["cluster-job", "network-state"],
+  "src/instrumentation.ts": ["cluster-job", "cluster-shut-out", "network-state"],
   // The role names of the record.
   "src/lib/db/models/network.ts": ["keys", "permissions"],
   // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
-  "src/lib/nodes/node.service.ts": ["account", "ids", "model", "network-access"],
+  // Revoking one has the others of its network shut it out.
+  "src/lib/nodes/node.service.ts": ["account", "cluster-shut-out", "ids", "model", "network-access"],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.

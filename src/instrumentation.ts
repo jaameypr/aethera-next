@@ -166,6 +166,15 @@ export async function register() {
       console.error("[instrumentation] startClusters failed:", error);
     }
 
+    // Nodes that were away when one of their network was revoked: they shut
+    // it out as soon as they are back.
+    try {
+      const { followShutOuts } = await import("@/lib/networks/cluster-shut-out");
+      await followShutOuts();
+    } catch (error) {
+      console.error("[instrumentation] followShutOuts failed:", error);
+    }
+
     // Restarts that were planned before the panel went down: the plans are
     // on record, the timers that carry them out are not.
     try {

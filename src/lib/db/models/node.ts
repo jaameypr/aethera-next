@@ -132,6 +132,12 @@ export interface INode extends Document {
   createdAt: Date;
   revokedAt?: Date;
   revokedBy?: mongoose.Types.ObjectId;
+  /**
+   * Of a revoked (or removed) node: those of its network that may still have
+   * it as a WireGuard peer. Set with the revoke itself; one goes once it said
+   * that it has not (lib/networks/cluster-shut-out.ts).
+   */
+  stillPeerOf?: mongoose.Types.ObjectId[];
   removedAt?: Date;
   removedBy?: mongoose.Types.ObjectId;
 }
@@ -219,6 +225,8 @@ const NodeSchema = new Schema<INode>({
   createdAt: { type: Date, default: Date.now },
   revokedAt: { type: Date },
   revokedBy: { type: Schema.Types.ObjectId, ref: "User" },
+  // No default: most nodes never have it.
+  stillPeerOf: { type: [Schema.Types.ObjectId], default: undefined },
   removedAt: { type: Date },
   removedBy: { type: Schema.Types.ObjectId, ref: "User" },
 });
