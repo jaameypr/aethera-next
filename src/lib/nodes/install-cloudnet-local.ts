@@ -432,8 +432,24 @@ AETHERA_UNIT
 # The panel, its database, every container and the servers' RCON are out of
 # reach. A connection to a port of its own that is none of CloudNet's gets no
 # answer either, which holds where systemd cannot limit its ports.
+# The address of Docker's bridge, where a proxy listens for the panel's
+# router, is the machine's: a neighbour on its network can send for it here.
+# At CloudNet's ports only the machine and its containers are let in to it.
 cl_nft() {
   cl_number=$(id -u cloudnet) || fail "$CN_FAILED"
+  cl_in=
+  [ -z "$CL_BRIDGE" ] || cl_in="
+  chain in {
+    type filter hook input priority filter; policy accept;
+    ip daddr $CL_BRIDGE tcp dport { $PROXY_PORT, $CL_FROM-$CL_TO } jump proxy
+    ip daddr $CL_BRIDGE udp dport { $CL_FROM-$CL_TO } jump proxy
+  }
+  chain proxy {
+    iifname \\"lo\\" accept
+    iifname \\"docker0\\" accept
+    iifname \\"br-*\\" accept
+    drop
+  }"
   cat > "$CN_ETC/cloudnet.nft" <<AETHERA_NFT && chmod 0644 "$CN_ETC/cloudnet.nft" || fail "$CN_FAILED"
 # Aethera: keeps CloudNet (uid $cl_number) away from what else runs on this
 # machine. Loaded by aethera-cloudnet-net.service. For a plugin that needs a
@@ -460,7 +476,7 @@ table inet aethera_cloudnet {
     oifname "docker0" reject
     oifname "br-*" reject
     ip daddr 169.254.0.0/16 reject
-  }
+  }$cl_in
 }
 AETHERA_NFT
   cn_unit aethera-cloudnet-net.service <<AETHERA_UNIT
@@ -538,7 +554,9 @@ cl_net_on() {
 # CloudNet runs: its limit is the kernel's, not only its unit's, and its
 # service sees nothing of the panel's.
 cl_confined() {
-  cl_limit=$(cat "$CL_CGROUP/system.slice/cloudnet.service/memory.max" 2>/dev/null) || cl_limit=
+  # systemd says where the unit's group is: in its slice, below a container's where systemd runs in one.
+  cl_group=$(systemctl show -p ControlGroup --value cloudnet.service 2>/dev/null) || cl_group=
+  cl_limit=$(cat "$CL_CGROUP$cl_group/memory.max" 2>/dev/null) || cl_limit=
   [ "$cl_limit" = $((CL_MAX_MB * 1048576)) ] ||
     fail "CloudNet runs without its memory limit (the kernel says \${cl_limit:-nothing}, not $CL_MAX_MB MB). $CN_FAILED"
   cl_isolated_unit cloudnet.service

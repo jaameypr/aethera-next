@@ -690,11 +690,12 @@ const LOCAL_STUBS: Record<string, string[]> = {
     'case "$*" in',
     '  --version) log "$@"; echo "systemd 255 (255.4-1ubuntu8)"; echo "+PAM +AUDIT ${STUB_BPF:--BPF_FRAMEWORK} +XKBCOMMON"; exit 0 ;;',
     '  "show -p MainPID --value "*) log "$@"; echo "${STUB_PID-4242}"; exit 0 ;;',
+    '  "show -p ControlGroup --value cloudnet.service") log "$@"; echo "/a.slice/cloudnet.service"; exit 0 ;;',
     '  "enable --now aethera-cloudnet-net.service") log "$@"; [ -z "${STUB_NO_NET:-}" ] || exit 1; exit 0 ;;',
     '  "enable --now cloudnet.service aethera-cloudnet-helper.socket")',
     // The kernel's limit, as systemd sets it from the unit.
     '    m=$(sed -n "s/^MemoryMax=\\([0-9]*\\)M$/\\1/p" "$STUB_DIR/root/etc/systemd/system/cloudnet.service.d/50-aethera-local.conf")',
-    '    g="$STUB_DIR/root/sys/fs/cgroup/system.slice/cloudnet.service"; mkdir -p "$g"',
+    '    g="$STUB_DIR/root/sys/fs/cgroup/a.slice/cloudnet.service"; mkdir -p "$g"',
     '    if [ -n "${STUB_NO_LIMIT:-}" ]; then echo max; else echo $((m * 1048576)); fi > "$g/memory.max" ;;',
     "esac",
     'exec "$STUB_DIR/kit/systemctl-of-any" "$@"',
@@ -1563,6 +1564,20 @@ Environment="CLOUDNET_CONFIG_IPALIASES=public;172.17.0.1" CLOUDNET_CONFIG_MAXMEM
         'oifname "br-*" reject',
         "ip daddr 169.254.0.0/16 reject",
       ]);
+      // Who may reach a proxy at the bridge's address: the router's container, and no neighbour of the machine's.
+      expect(rules.slice(rules.indexOf("chain in {"), -2)).toEqual([
+        "chain in {",
+        "type filter hook input priority filter; policy accept;",
+        "ip daddr 172.17.0.1 tcp dport { 44950, 44955-45954 } jump proxy",
+        "ip daddr 172.17.0.1 udp dport { 44955-45954 } jump proxy",
+        "}",
+        "chain proxy {",
+        'iifname "lo" accept',
+        'iifname "docker0" accept',
+        'iifname "br-*" accept',
+        "drop",
+        "}",
+      ]);
       const loaded = lines.indexOf("systemctl enable --now aethera-cloudnet-net.service");
       expect(loaded).toBeGreaterThan(0);
       expect(loaded).toBeLessThan(lines.findIndex((line) => line.startsWith("systemctl enable --now cloudnet.service")));
@@ -1620,6 +1635,7 @@ Environment="CLOUDNET_CONFIG_IPALIASES=public;172.17.0.1" CLOUDNET_CONFIG_MAXMEM
       expect(res.out).toContain("Docker has no bridge of its own here (docker0)");
       expect(res.out).not.toContain("set hostAddress public");
       expect(read("etc/systemd/system/cloudnet.service.d/50-aethera-local.conf")).toContain("\nEnvironment=CLOUDNET_CONFIG_MAXMEMORY=");
+      expect(read("etc/aethera-runner/cloudnet.nft")).not.toContain("chain in {");
       expect(config().local?.proxyAddress).toBeNull();
     });
 
