@@ -231,6 +231,26 @@ if ! command -v curl &>/dev/null; then
   exit 1
 fi
 
+# CloudNet runs plugins from the internet. Beside a panel that is safe only
+# with the walls of a node that was installed there for it (its role names it
+# "local"). Any other CloudNet of this machine's could reach the panel and its
+# database.
+open_cloudnet_here() {
+  local role=/etc/aethera-runner/role unit=/etc/systemd/system/cloudnet.service
+  if [ -e "$role" ] && grep -qx local "$role"; then return 1; fi
+  { [ -e "$role" ] && grep -qx cloudnet "$role"; } || [ -e "$unit" ]
+}
+if open_cloudnet_here; then
+  if docker container inspect aethera-app >/dev/null 2>&1; then
+    warn "⚠  CloudNet runs on this machine, and nothing keeps it away from the panel and its database."
+    warn "   Remove it (a node of a panel: on its page there, Remove), and add it again from this panel, which installs it next to itself with walls around it."
+  else
+    err "❌  CloudNet runs on this machine, and nothing would keep it away from the panel and its database."
+    err "   Put the panel on another machine. Or remove CloudNet first (a node of a panel: on its page there, Remove), install the panel, and add CloudNet again from the panel, which installs it next to itself with walls around it. Nothing was changed."
+    exit 1
+  fi
+fi
+
 # ── Restore a moved panel ────────────────────
 # Same version, same paths, the bundle's settings and data: done by
 # aethera-migrate.sh of this installer's ref.
@@ -676,6 +696,12 @@ if [ -z "$(read_env CURSEFORGE_API_KEY)" ]; then
   step "CurseForge modpacks need an API key. To add one later:"
   echo "    1. Edit $(pwd)/.env  →  set  CURSEFORGE_API_KEY=<your key>"
   echo "    2. Apply it:  docker compose -f ${COMPOSE_FILE} up -d   (recreates the app with the new key)"
+  echo ""
+fi
+
+if grep -qsx local /etc/aethera-runner/role; then
+  step "CloudNet runs next to this panel. So that the walls around it fit this installation, run the update of its node once:"
+  echo "    curl -fsSL <this panel's address>/api/nodes/install.sh | sudo sh -s -- --role cloudnet --update"
   echo ""
 fi
 
