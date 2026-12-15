@@ -1,9 +1,76 @@
 import "server-only";
 
+import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { ProjectModel } from "@/lib/db/models/project";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { forbidden, notFound } from "@/lib/api/errors";
+import { UserModel } from "@/lib/db/models/user";
+import { badRequest, forbidden, notFound } from "@/lib/api/errors";
+
+/** The permissions a server's access list can hold. */
+export const SERVER_PERMISSIONS: readonly string[] = [
+  "server.start",
+  "server.stop",
+  "server.console",
+  "server.files",
+  "server.backups",
+  "server.settings",
+];
+
+/**
+ * Whether `actorId` may change `userId`'s entry in the server's access list
+ * (give one with `permissions`, change it to them, or, without them, take it
+ * away), and the two as checked. It takes server.settings on the server, or
+ * owning its project. Who is not the owner hands out no more than they hold:
+ *
+ * - only permissions a server knows, and of them only those they hold on it;
+ * - not to or from someone who holds more on it than they do;
+ * - not to or from the project's owner or its admins: the owner's to change,
+ *   as their roles are (see assertMayChangeMember).
+ *
+ * `newEntry`: a grant, which is for an existing, enabled account.
+ */
+export async function assertMayChangeServerAccess(
+  server: IServer,
+  actorId: string,
+  userId: unknown,
+  permissions?: unknown,
+  newEntry = false,
+): Promise<{ userId: string; permissions?: string[] }> {
+  await connectDB();
+  const project = await ProjectModel.findOne({ key: server.projectKey }).select("owner members").lean();
+  if (!project) throw notFound("Project not found");
+
+  const isOwner = project.owner.toString() === actorId;
+  const actorHolds = server.access?.find((a) => a.userId.toString() === actorId)?.permissions ?? [];
+  if (!isOwner && !actorHolds.includes("server.settings")) throw forbidden("Permission denied");
+
+  if (typeof userId !== "string" || !mongoose.isValidObjectId(userId)) throw badRequest("Invalid user id");
+  let wanted: string[] | undefined;
+  if (permissions !== undefined) {
+    if (!Array.isArray(permissions) || permissions.some((p) => typeof p !== "string" || !SERVER_PERMISSIONS.includes(p))) {
+      throw badRequest("Unknown permission");
+    }
+    wanted = [...new Set(permissions as string[])];
+  }
+
+  if (!isOwner) {
+    const targetIsAdmin = project.members.some((m) => m.userId.toString() === userId && m.role === "admin");
+    const targetHolds = server.access?.find((a) => a.userId.toString() === userId)?.permissions ?? [];
+    const beyond = (list: string[]) => list.some((p) => !actorHolds.includes(p));
+    if (project.owner.toString() === userId || targetIsAdmin || beyond(targetHolds) || (wanted && beyond(wanted))) {
+      throw forbidden("Permission denied");
+    }
+  }
+
+  if (newEntry) {
+    const account = await UserModel.findById(userId).select("enabled").lean();
+    // A disabled account is not told apart from none.
+    if (!account || account.enabled === false) throw notFound("User not found");
+  }
+
+  return { userId, permissions: wanted };
+}
 
 /**
  * Check whether a user may access a server at all (read-level gate).

@@ -29,7 +29,11 @@ import {
   assertMayClaimBlueprint,
   type IBlueprint,
 } from "@/lib/services/blueprint.service";
-import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
+import {
+  assertMayChangeServerAccess,
+  assertServerPermission,
+  canAccessServer,
+} from "@/lib/services/server-access";
 import { assertProjectAdmin } from "@/lib/services/project-access";
 import { createRefusalOf, type CreateRefusal } from "@/lib/routing/refusals";
 import { isRouteNameFree } from "@/lib/routing/server-routing.service";
@@ -248,6 +252,15 @@ export async function fetchLogsAction(data: {
 // Server Access Management
 // ---------------------------------------------------------------------------
 
+/** The server the access actions are about: by an id that is text, as the API's routes take it. */
+async function accessServer(serverId: unknown) {
+  if (typeof serverId !== "string" || !mongoose.isValidObjectId(serverId)) throw new Error("Server not found");
+  const server = await ServerModel.findById(serverId);
+  if (!server) throw new Error("Server not found");
+  return server;
+}
+
+/** Gives someone access to the server: see assertMayChangeServerAccess for who may give what. */
 export async function grantServerAccessAction(data: {
   serverId: string;
   userId: string;
@@ -258,25 +271,24 @@ export async function grantServerAccessAction(data: {
   await connectDB();
 
   try {
-    const server = await ServerModel.findById(data.serverId);
-    if (!server) throw new Error("Server not found");
-    await assertServerPermission(server, session.userId, "server.settings");
-
-    const existing = server.access.some(
-      (a) => a.userId.toString() === data.userId,
+    const server = await accessServer(data.serverId);
+    const { userId, permissions } = await assertMayChangeServerAccess(
+      server,
+      session.userId,
+      data.userId,
+      data.permissions,
+      true,
     );
-    if (existing) throw new Error("User already has access to this server");
+    if (!permissions || permissions.length === 0) throw new Error("Choose at least one permission");
 
-    await ServerModel.updateOne(
-      { _id: data.serverId },
-      {
-        $push: {
-          access: { userId: data.userId, permissions: data.permissions },
-        },
-      },
+    // Only while they have no entry yet: two grants at once make one entry.
+    const granted = await ServerModel.updateOne(
+      { _id: server._id, "access.userId": { $ne: userId } },
+      { $push: { access: { userId, permissions } } },
     );
+    if (granted.modifiedCount === 0) throw new Error("User already has access to this server");
 
-    revalidateServer(data.serverId, server.projectKey);
+    revalidateServer(String(server._id), server.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to grant access"),
@@ -284,6 +296,7 @@ export async function grantServerAccessAction(data: {
   }
 }
 
+/** Takes someone's access to the server away: see assertMayChangeServerAccess for whose. */
 export async function removeServerMemberAction(data: {
   serverId: string;
   userId: string;
@@ -293,16 +306,15 @@ export async function removeServerMemberAction(data: {
   await connectDB();
 
   try {
-    const server = await ServerModel.findById(data.serverId);
-    if (!server) throw new Error("Server not found");
-    await assertServerPermission(server, session.userId, "server.settings");
+    const server = await accessServer(data.serverId);
+    const { userId } = await assertMayChangeServerAccess(server, session.userId, data.userId);
 
     await ServerModel.updateOne(
-      { _id: data.serverId },
-      { $pull: { access: { userId: data.userId } } },
+      { _id: server._id },
+      { $pull: { access: { userId } } },
     );
 
-    revalidateServer(data.serverId, server.projectKey);
+    revalidateServer(String(server._id), server.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to remove member"),
@@ -310,6 +322,7 @@ export async function removeServerMemberAction(data: {
   }
 }
 
+/** Changes someone's permissions on the server: see assertMayChangeServerAccess for who may give what. */
 export async function updateServerAccessAction(data: {
   serverId: string;
   userId: string;
@@ -320,20 +333,24 @@ export async function updateServerAccessAction(data: {
   await connectDB();
 
   try {
-    const server = await ServerModel.findById(data.serverId);
-    if (!server) throw new Error("Server not found");
-    await assertServerPermission(server, session.userId, "server.settings");
+    const server = await accessServer(data.serverId);
+    const { userId, permissions } = await assertMayChangeServerAccess(
+      server,
+      session.userId,
+      data.userId,
+      data.permissions ?? null,
+    );
 
     const result = await ServerModel.updateOne(
-      { _id: data.serverId, "access.userId": data.userId },
-      { $set: { "access.$.permissions": data.permissions } },
+      { _id: server._id, "access.userId": userId },
+      { $set: { "access.$.permissions": permissions } },
     );
 
     if (result.matchedCount === 0) {
       throw new Error("Server or access entry not found");
     }
 
-    revalidateServer(data.serverId, server.projectKey);
+    revalidateServer(String(server._id), server.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to update access"),
