@@ -39,6 +39,8 @@ export const PANEL_HOSTS = [
   { name: "nodes-test-cn-panel-jammy", image: "ubuntu:22.04", ip: "172.31.250.35", volume: "nodes-test-cn-panel-jammy-docker" },
   { name: "nodes-test-cn-panel-noble", image: "ubuntu:24.04", ip: "172.31.250.34", volume: "nodes-test-cn-panel-noble-docker" },
 ] as const;
+/** The second node of a network whose first is on such a machine: a machine of CloudNet's own. */
+export const PANEL_HOSTS_REMOTE = { name: "nodes-test-cn-panel-remote", ip: "172.31.250.45" } as const;
 /** Another machine on the stand-ins' network, for a moment: one that may set its own routes. */
 export const NEIGHBOUR = "nodes-test-cn-neighbour";
 /** Where the stand-ins keep what the harness gives them. */
@@ -457,6 +459,7 @@ export function down(log: (line: string) => void = console.log): void {
     "nodes-test-cn-spike-jammy",
     "nodes-test-cn-sea",
     ...PANEL_HOSTS.map((m) => m.name),
+    PANEL_HOSTS_REMOTE.name,
     NEIGHBOUR,
   ]) {
     if (exists("container", name)) {

@@ -18,15 +18,19 @@ import { ROUTER_BRIDGE } from "@/host/rules/routing";
 import type { CloudnetInstall } from "@/lib/nodes/install-script";
 import {
   CA_FILE,
+  DEBIAN_IMAGE,
   NEIGHBOUR,
   NETWORK,
   NODE1,
   PANEL_HOSTS,
+  PANEL_HOSTS_REMOTE,
   PANEL_PORT,
   cloudnetRunnerBinary,
   docker,
   exec,
   execAsync,
+  machine,
+  removeMachine,
   up,
   version,
   type Harness,
@@ -55,10 +59,14 @@ import { nodeMaker } from "./maker";
 // What the panel asks of its own machine is asked there, from inside its
 // container, by the host code of this checkout.
 //
+// One row puts it in a cluster with a node on another machine, whose root
+// then tries all it can: the panel's machine is what it must not get.
+//
 // Debian 12 runs every row; Ubuntu 22.04 and 24.04 (other systemds, other
 // nftables) the install, the walls, the memory limit, the servers beside it,
-// the ports, the router's way to the proxy and the uninstall. Opt in: it
-// downloads Docker, Java, CloudNet and Velocity, and takes half an hour or more.
+// the ports, the router's way to the proxy, the cluster and the uninstall.
+// Opt in: it downloads Docker, Java, CloudNet and Velocity, and takes half an
+// hour or more.
 //
 //   NODES_TEST_LOCAL_NODE=1 npx vitest run src/__tests__/nodes/local-node.docker.test.ts
 
@@ -68,6 +76,8 @@ const RELEASE_PATH = "/test/cloudnet/";
 const UPDATES_PATH = "/test/releases/";
 /** All of CloudNet may have: enough for its node and two small proxies, and little enough to eat up in a row. */
 const MEMORY_MB = 2560;
+/** What all of CloudNet's work is in, with that limit. */
+const SLICE = "system-aethera.slice";
 const PROXY_PORT = LOCAL_PROXY_PORT_DEFAULT;
 const [FROM, TO] = LOCAL_SERVICE_PORTS_DEFAULT;
 /** The players' domain of the stand-in. */
@@ -123,6 +133,12 @@ let localRoutes: typeof import("@/lib/networks/local-route.service");
 let ports: typeof import("@/lib/services/port-check.service");
 let presence: typeof import("@/lib/nodes/presence");
 let updates: typeof import("@/lib/nodes/node-update.service");
+let connect: typeof import("@/lib/networks/cluster-connect");
+let jobs: typeof import("@/lib/networks/cluster-job");
+let view: typeof import("@/lib/networks/cluster-view");
+let firewall: typeof import("@/lib/networks/panel-machine-firewall");
+let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+let NetworkModel: typeof import("@/lib/db/models/network").NetworkModel;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
 const admin = new mongoose.Types.ObjectId().toString();
 
@@ -222,6 +238,12 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
     presence = await import("@/lib/nodes/presence");
     updates = await import("@/lib/nodes/node-update.service");
     updates.watchRunnerUpdates();
+    connect = await import("@/lib/networks/cluster-connect");
+    jobs = await import("@/lib/networks/cluster-job");
+    view = await import("@/lib/networks/cluster-view");
+    firewall = await import("@/lib/networks/panel-machine-firewall");
+    ({ NodeModel } = await import("@/lib/db/models/node"));
+    ({ NetworkModel } = await import("@/lib/db/models/network"));
     ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
     panel = new TestPanel({
       host: harness.listenHost,
@@ -318,6 +340,14 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       // Its side stays open for a while, as a client's does: a router drops one that says it is done.
       return exec(NODE1.name, `{ printf '${octal}'; sleep 2; } | nc -w 5 ${m.ip} 25565 2>/dev/null`).out;
     };
+    /** Whether a TCP connection from `from` (a machine, or a network namespace of this one) gets through within three seconds. */
+    const gets = (from: string, at: string, port: number, inside = "") =>
+      exec(from, `${inside} timeout 3 bash -c 'exec 3<>/dev/tcp/${at}/${port}'`).status === 0;
+    /** curl's exit code for a user of this machine: 7 is no connection. */
+    const reach = (user: string, url: string) =>
+      exec(m.name, `runuser -u ${user} -- curl -s -o /dev/null --http0.9 --max-time 10 '${url}'`).status;
+    /** The other node of this network, on a machine of its own (row 14b). */
+    let remoteId = "";
     const serverAnswers = () => exec(NODE1.name, `nc -w 5 ${m.ip} ${SERVER_PORT} </dev/null`).out.includes("here");
 
     /** Enrolls a runner that claims to be on the panel's machine, as anybody's program could: past the script. */
@@ -392,6 +422,30 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       }
     }
 
+    /** CloudNet reaches its own ports, name service and the internet, its runner the REST API: nothing else of this machine. */
+    function reachOnlyTheirs(own = "127.0.0.1") {
+      const mongod = on("docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' aethera-mongo").trim();
+      for (const url of [
+        "http://127.0.0.1:27017/",
+        "http://127.0.0.1:3000/",
+        `http://127.0.0.1:${SERVER_PORT}/`,
+        `http://${m.ip}:${SERVER_PORT}/`,
+        `http://${bridge()}:${SERVER_PORT}/`,
+        `http://${mongod}:27017/`,
+      ]) {
+        expect(reach("root", url), `root: ${url}`).toBe(0);
+        for (const user of ["cloudnet", "aethera-runner"]) expect(reach(user, url), `${user}: ${url}`).toBe(7);
+      }
+      for (const user of ["cloudnet", "aethera-runner"]) {
+        expect(reach(user, `http://[::1]:${SERVER_PORT}/`), user).toBe(7);
+        expect(reach(user, "http://127.0.0.1:2812/api/v3/node"), user).toBe(0);
+      }
+      // The node port is CloudNet's alone.
+      expect(exec(m.name, `runuser -u cloudnet -- bash -c 'exec 3<>/dev/tcp/${own}/1410'`).status).toBe(0);
+      expect(exec(m.name, `runuser -u aethera-runner -- bash -c 'exec 3<>/dev/tcp/${own}/1410'`).status).not.toBe(0);
+    }
+    const wallsSaid = async () => (await localRoutes.localRouteOf(network, true))?.setup?.walls;
+
     /** Installs the node `token` is for, or a new one, until the panel shows it online. */
     async function installs() {
       if (!token) ({ nodeId, token, network } = await newNode());
@@ -409,6 +463,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       const left = "find /etc/systemd/system /usr/local/bin /usr/local/lib /etc/aethera-runner /var/lib/aethera-runner /var/lib/aethera 2>/dev/null | grep -E 'aethera|cloudnet' || true";
       expect(on(left).trim()).toBe("");
       expect(exec(m.name, "nft list tables | grep aethera").status).not.toBe(0);
+      expect(exec(m.name, "ip link show aethera0").status).not.toBe(0);
       // No rule for a single user on the panel's folders, and the rights they had.
       expect(on(`getfacl -cpn ${DATA} ${BACKUPS} ${UPLOADS} ${COMPOSE} | grep -E '^(user:[0-9]|mask)' || true`).trim()).toBe("");
       expect(on(`stat -c '%a' ${DATA} ${BACKUPS} ${UPLOADS} ${COMPOSE}`).trim().split("\n")).toEqual(["755", "755", "755", "755"]);
@@ -425,13 +480,14 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       here.host = null;
       delete process.env.AETHERA_LOCAL_HOST;
       removePanelHost(m);
+      removeMachine(PANEL_HOSTS_REMOTE.name);
     }, 3 * MINUTE);
     // A row that fails shows what the runner and CloudNet said.
     beforeEach(({ onTestFailed }) => {
       onTestFailed(() => {
         const said = exec(
           m.name,
-          "journalctl -a --no-pager -o short-precise -u aethera-runner -u cloudnet -u aethera-cloudnet-net -u 'aethera-cloudnet-helper@*' -n 80 2>&1; systemctl --no-pager status aethera-runner cloudnet aethera-cloudnet-net 2>&1 | head -n 40; docker ps -a 2>&1; nft list table inet aethera_cloudnet 2>&1",
+          "journalctl -a --no-pager -o short-precise -u aethera-runner -u cloudnet -u aethera-cloudnet-net -u 'aethera-cloudnet-helper@*' -n 80 2>&1; systemctl --no-pager status aethera-runner cloudnet aethera-cloudnet-net 2>&1 | head -n 40; journalctl -n 15 --no-pager -u aethera-cloudnet-walls -u aethera-wireguard 2>&1; docker ps -a 2>&1; nft list table inet aethera_cloudnet 2>&1",
         );
         console.log(`--- ${m.name}: what the node said\n${said.out}`);
       });
@@ -522,32 +578,45 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       walledOff();
     }, 10 * MINUTE);
 
-    it("7: CloudNet reaches its own ports, name service and the internet, and nothing else of this machine", () => {
-      const reach = (user: string, url: string) =>
-        exec(m.name, `runuser -u ${user} -- curl -s -o /dev/null --http0.9 --max-time 10 '${url}'`).status;
-      const mongod = on("docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' aethera-mongo").trim();
-      for (const url of [
-        "http://127.0.0.1:27017/",
-        "http://127.0.0.1:3000/",
-        `http://127.0.0.1:${SERVER_PORT}/`,
-        `http://${m.ip}:${SERVER_PORT}/`,
-        `http://${bridge()}:${SERVER_PORT}/`,
-        `http://${mongod}:27017/`,
-      ]) {
-        expect(reach("root", url), `root: ${url}`).toBe(0);
-        // 7: no connection.
-        expect(reach("cloudnet", url), `cloudnet: ${url}`).toBe(7);
-      }
-      expect(reach("cloudnet", `http://[::1]:${SERVER_PORT}/`)).toBe(7);
-      expect(reach("cloudnet", "http://127.0.0.1:2812/api/v3/node")).toBe(0);
+    it("7: CloudNet and its runner reach their own ports, name service and the internet, and nothing else of this machine", () => {
+      reachOnlyTheirs();
       expect(exec(m.name, "runuser -u cloudnet -- getent ahosts deb.debian.org").status).toBe(0);
       expect(reach("cloudnet", "https://deb.debian.org/")).toBe(0);
     }, 5 * MINUTE);
 
+    it("7b: the rules come back by themselves when another program takes them away, and the node's page says so", async () => {
+      const table = () => exec(m.name, "nft list table inet aethera_cloudnet").status === 0;
+      await until("the node's word on them", async () => (await wallsSaid())?.state === "kept", MINUTE);
+      expect(await wallsSaid()).toEqual({ state: "kept", lostAt: null });
+      const gone = Date.now();
+      on("nft delete table inet aethera_cloudnet");
+      // This is what they keep away.
+      expect(reach("aethera-runner", "http://127.0.0.1:27017/")).toBe(0);
+      await until("the rules", table, MINUTE);
+      console.log(`--- ${m.name}: the rules were back ${Math.round((Date.now() - gone) / 1000)} s after they were taken away`);
+      expect(reach("aethera-runner", "http://127.0.0.1:27017/")).toBe(7);
+      await until("the page says so", async () => (await wallsSaid())?.lostAt != null, MINUTE);
+      expect((await wallsSaid())!.state).toBe("kept");
+      expect((await wallsSaid())!.lostAt! * 1000).toBeGreaterThan(gone - 5000);
+
+      const rulesFile = "/etc/aethera-runner/cloudnet.nft";
+      on(`mv ${rulesFile} ${rulesFile}.away`);
+      try {
+        await until("the page says they do not load", async () => (await wallsSaid())?.state === "failed", 2 * MINUTE);
+        // What stood stays.
+        expect(table()).toBe(true);
+      } finally {
+        on(`mv ${rulesFile}.away ${rulesFile}`);
+      }
+      await until("the page says they stand", async () => (await wallsSaid())?.state === "kept", 2 * MINUTE);
+    }, 10 * MINUTE);
+
     it("8: CloudNet's memory has an end, and only its own processes meet it", async () => {
       const group = `/sys/fs/cgroup${on("systemctl show -p ControlGroup --value cloudnet.service").trim()}`;
-      expect(on(`cat ${group}/memory.max`).trim()).toBe(String(MEMORY_MB * 1024 * 1024));
-      const kills = () => Number(on(`awk '$1 == "oom_kill" { print $2 }' ${group}/memory.events`));
+      const slice = `/sys/fs/cgroup${on(`systemctl show -p ControlGroup --value ${SLICE}`).trim()}`;
+      expect(group.startsWith(`${slice}/`), group).toBe(true);
+      expect(on(`cat ${slice}/memory.max`).trim()).toBe(String(MEMORY_MB * 1024 * 1024));
+      const kills = () => Number(on(`awk '$1 == "oom_kill" { print $2 }' ${slice}/memory.events`));
       const killsBefore = kills();
       const pid = pidOf("cloudnet.service");
       const started = Date.now();
@@ -652,8 +721,8 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       const { setPlayersDomain } = await import("@/lib/routing/routing.service");
       await setPlayersDomain("local", DOMAIN, admin);
       await localRoutes.setLocalRoute(network, admin, { name: lobby, proxyProtocol: false });
-      await until("the route", async () => (await localRoutes.localRouteOf(network))?.route.live === true, 5 * MINUTE);
-      expect((await localRoutes.localRouteOf(network))?.route).toMatchObject({ hostname: `${lobby}.${DOMAIN}`, reason: null, why: null });
+      await until("the route", async () => (await localRoutes.localRouteOf(network, false))?.route.live === true, 5 * MINUTE);
+      expect((await localRoutes.localRouteOf(network, false))?.route).toMatchObject({ hostname: `${lobby}.${DOMAIN}`, reason: null, why: null });
       await until("Velocity's answer", () => ping(`${lobby}.${DOMAIN}`).includes("Velocity"), MINUTE);
       expect(ping(`other.${DOMAIN}`)).not.toContain("Velocity");
       // Past the router it is closed: at the machine's own address, and at
@@ -709,6 +778,53 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       // The router is one of the panel's containers from here on.
       containersBefore = containers();
     }, 15 * MINUTE);
+
+    it("12b: CloudNet's ports are shut at every address of the machine, IPv6 and UDP too", async () => {
+      // A machine on another network of this one's, IPv4 and IPv6: a namespace with a wire to it.
+      on(
+        [
+          "set -e",
+          "sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0",
+          "ip netns add test-out && ip link add test-in type veth peer name test-far netns test-out",
+          "ip addr add 10.99.0.1/24 dev test-in && ip link set test-in up && ip -6 addr add fd99::1/64 dev test-in nodad",
+          "ip -n test-out addr add 10.99.0.2/24 dev test-far && ip -n test-out link set test-far up && ip -n test-out -6 addr add fd99::2/64 dev test-far nodad",
+          "ip -n test-out route add default via 10.99.0.1",
+          // Two programs at every address: one on a port of CloudNet's, one next to them.
+          "cat > /tmp/any.pl <<'PERL'",
+          "use Socket qw(:all);",
+          "my ($kind, $port) = @ARGV;",
+          'socket(my $s, AF_INET6, $kind eq "tcp" ? SOCK_STREAM : SOCK_DGRAM, 0) or die $!;',
+          "setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);",
+          "bind($s, pack_sockaddr_in6($port, IN6ADDR_ANY)) or die $!;",
+          'if ($kind eq "tcp") { listen($s, 5); while (accept(my $c, $s)) { print $c "here\\n"; close $c } }',
+          "while (defined(recv($s, my $b, 512, 0))) { open(my $f, '>>', '/tmp/any-heard'); print $f \"$port $b\\n\"; close $f }",
+          "PERL",
+          "rm -f /tmp/any-heard",
+          ...[FROM + 6, FROM - 1].flatMap((port) =>
+            ["tcp", "udp"].map((kind) => `systemd-run --quiet --unit=test-any-${kind}-${port} perl /tmp/any.pl ${kind} ${port}`),
+          ),
+        ].join("\n"),
+        "a machine on another network",
+      );
+      try {
+        await until("the listeners", () => listening(FROM + 6).length > 0 && listening(FROM - 1).length > 0, 10_000);
+        const out = "ip netns exec test-out";
+        const addresses = ["10.99.0.1", "fd99::1", bridge(), m.ip];
+        for (const at of addresses) {
+          expect(gets(m.name, at, FROM - 1, out), `${at}: the port next to CloudNet's`).toBe(true);
+          expect(gets(m.name, at, FROM + 6, out), `${at}: a port of CloudNet's`).toBe(false);
+          for (const port of [FROM - 1, FROM + 6]) exec(m.name, `${out} bash -c 'echo -n ${at} > /dev/udp/${at}/${port}'`);
+        }
+        expect(gets(NODE1.name, m.ip, FROM + 6)).toBe(false);
+        for (const port of [1410, 2812, PROXY_PORT]) expect(gets(m.name, bridge(), port, out), String(port)).toBe(false);
+        await until("the datagrams", () => exec(m.name, `grep -c '^${FROM - 1} ' /tmp/any-heard`).out.trim() === String(addresses.length), 10_000);
+        expect(exec(m.name, `grep '^${FROM + 6} ' /tmp/any-heard`).out.trim()).toBe("");
+      } finally {
+        on(
+          `for kind in tcp udp; do for port in ${FROM + 6} ${FROM - 1}; do systemctl stop test-any-$kind-$port 2>/dev/null; done; done; ip netns del test-out; ip link del test-in 2>/dev/null; rm -f /tmp/any.pl /tmp/any-heard`,
+        );
+      }
+    }, 5 * MINUTE);
 
     onDebian("13: after a restart of the machine everything is back, in the right order", async () => {
       const run = docker(["restart", "-t", "120", m.name], { timeoutMs: 5 * MINUTE });
@@ -785,6 +901,120 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       walledOff();
     }, 20 * MINUTE);
 
+    it("14b: in a cluster with a node on another machine: its services are reached, and whoever has that machine gets nothing else here", async () => {
+      const far = PANEL_HOSTS_REMOTE;
+      machine(far.name, DEBIAN_IMAGE, far.ip, { systemd: true, packages: ["openssh-server", "iproute2", "procps"] });
+      const added = await nodes.addNode(`far-${letter}`, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
+      remoteId = added.nodeId;
+      const run = await execAsync(far.name, `${setup.cloudnetInstallCommand(harness.panelUrl, added.token, 25565)} --ca-cert ${CA_FILE} --accept-eula`, {
+        timeoutMs: 20 * MINUTE,
+      });
+      expect(run.status, run.out).toBe(0);
+      await until("the other node online", async () => (await row(remoteId))?.online === true, 2 * MINUTE);
+
+      // Nobody knows by itself where the others reach this machine.
+      expect(await refusal(connect.connectNode(network.id, remoteId, admin))).toBe("CLUSTER_NO_ENDPOINT");
+      for (const [id, host] of [[nodeId, m.ip], [remoteId, far.ip]]) await view.setNodeEndpoint(network.id, id, admin, { host });
+
+      // The owner's own firewall is on, and gets what Connect says, as it says it.
+      on("export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq ufw >/dev/null && ufw --force enable >/dev/null", "ufw");
+      const opened = firewall.panelFirewallCommands([far.ip], [FROM, TO]);
+      expect(opened).toHaveLength(2);
+      for (const command of opened) on(command);
+      const owners = on("LC_ALL=C ufw show added");
+
+      for (const task of ["Proxy", "Inner"]) await client.cloudnetCommand(nodeId, `tasks task ${task} set minServiceCount 0`);
+      await connect.connectNode(network.id, remoteId, admin);
+      await jobs.jobDone(network.id);
+      const job = (await NetworkModel.findById(network.id).lean())!.cluster!.job!;
+      expect(job).toMatchObject({ state: "done", error: null });
+      const shown = async () => {
+        globalThis.aetheraClustersSeen?.clear();
+        return view.clusterView(network.id, { manage: true });
+      };
+      expect((await shown()).nodes.map((n) => [n.link, n.local !== null])).toEqual([["connected", true], ["connected", false]]);
+      expect(on("LC_ALL=C ufw show added")).toBe(owners);
+
+      const addressOf = async (id: string) => (await NodeModel.findById(id).lean())!.cluster!.address;
+      const [own, theirs] = [await addressOf(nodeId), await addressOf(remoteId)];
+      await until("the node port at the private address", () => listening(1410).includes(`${own}:1410`), MINUTE);
+      expect(listening(1410)).toEqual([`${own}:1410`]);
+      expect(listening(2812)).toEqual(["127.0.0.1:2812"]);
+
+      // A service on each, and each reached from the other machine.
+      await client.cloudnetCommand(nodeId, "cluster push templates local:Inner/default");
+      await until("the template there", () => exec(far.name, "ls /opt/cloudnet/local/templates/Inner/default/*.jar").status === 0, 2 * MINUTE);
+      for (const id of [nodeId, remoteId]) {
+        await client.cloudnetCommand(nodeId, `create by Inner 1 --start --node ${await client.cloudnetIdentity(id)}`);
+      }
+      await client.cloudnetCommand(nodeId, `create by Proxy 1 --start --node ${await client.cloudnetIdentity(nodeId)}`);
+      await until("the services", () => gets(far.name, own, FROM) && gets(m.name, theirs, FROM, "runuser -u cloudnet --"), 5 * MINUTE);
+      expect(listening(FROM)).toEqual([`${own}:${FROM}`]);
+      await until("the proxy", () => listening(PROXY_PORT).length > 0, 5 * MINUTE);
+      expect(listening(PROXY_PORT)).toEqual([`${bridge()}:${PROXY_PORT}`]);
+      expect((await shown()).reach).toEqual([]);
+      // The owner's rule is what lets it in, where the firewall is on.
+      on(opened[1].replace("ufw allow", "ufw delete allow"));
+      expect(gets(far.name, own, FROM)).toBe(false);
+      on(opened[1]);
+      expect(gets(far.name, own, FROM)).toBe(true);
+      // From here on our rules stand alone.
+      on("ufw --force reset >/dev/null && ufw --force disable >/dev/null && rm -f /etc/ufw/*.rules.2*");
+
+      // The walls are what they were, for the users here.
+      reachOnlyTheirs(own);
+      walledOff();
+      for (const [user, at, through] of [
+        ["cloudnet", theirs, true],
+        ["aethera-runner", theirs, false],
+        // Nobody of the network.
+        ["cloudnet", `${own.split(".").slice(0, 3).join(".")}.200`, false],
+      ] as const) {
+        expect(gets(m.name, at, 1410, `runuser -u ${user} --`), `${user} to ${at}`).toBe(through);
+      }
+      // No container of the panel's gets onto the network's wire.
+      const container = (at: string, port: number) =>
+        exec(
+          m.name,
+          `docker run --rm node:26-slim node -e 'const s = require("net").connect(${port}, "${at}", () => process.exit(0)); s.on("error", () => process.exit(1)); s.setTimeout(4000, () => process.exit(1))'`,
+          { timeoutMs: MINUTE },
+        ).status === 0;
+      expect(container(far.ip, 22)).toBe(true);
+      expect(container(theirs, 1410)).toBe(false);
+
+      // Its root, after someone took it over: every port of this machine over the wire, and what is behind this machine.
+      const mongod = on("docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' aethera-mongo").trim();
+      const key = ok(exec(far.name, "wg show aethera0 peers"), "wg show").trim();
+      ok(
+        exec(
+          far.name,
+          `wg set aethera0 peer '${key}' allowed-ips ${own}/32,${bridge()}/32,${mongod}/32 && ip route add ${bridge()}/32 dev aethera0 && ip route add ${mongod}/32 dev aethera0`,
+        ),
+        "the routes of one who has the other node",
+      );
+      const server = () => gets(far.name, bridge(), SERVER_PORT);
+      function nothingMore() {
+        expect(gets(far.name, own, 1410)).toBe(true);
+        for (const port of [2812, PROXY_PORT, 3000, 27017, SERVER_PORT, FROM - 1]) expect(gets(far.name, own, port), `${own}:${port}`).toBe(false);
+        for (const port of [PROXY_PORT, SERVER_PORT, FROM, 2812]) expect(gets(far.name, bridge(), port), `${bridge()}:${port}`).toBe(false);
+        expect(gets(far.name, mongod, 27017)).toBe(false);
+      }
+      nothingMore();
+      // That way is there: without the rules a server's port answers. They come back with the peers in them.
+      on("systemctl stop aethera-cloudnet-walls.timer && nft delete table inet aethera_cloudnet");
+      try {
+        expect(server()).toBe(true);
+      } finally {
+        on("systemctl start aethera-cloudnet-walls.timer");
+      }
+      await until("the rules", () => !server(), MINUTE);
+      nothingMore();
+
+      await until("the hostname", () => ping(`${lobby}.${DOMAIN}`).includes("Velocity"), 3 * MINUTE);
+      expect(containers()).toBe(containersBefore);
+      expect((await shown()).nodes.map((n) => n.link)).toEqual(["connected", "connected"]);
+    }, 60 * MINUTE);
+
     it("15: the uninstall leaves the panel's machine as it was, and its place is free again", async () => {
       const gone = await script("--role cloudnet --uninstall --yes", 20 * MINUTE);
       expect(gone.out).toContain("Done: the CloudNet node is removed from this machine.");
@@ -795,11 +1025,16 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       expect(purged.status).toBe(0);
       removed(false);
 
-      // In the panel: the hostname goes with the node, and so do the ports kept for it.
+      // In the panel: the hostname goes when the node is revoked, the ports kept for it when it is removed.
       await nodes.revokeNode(nodeId, admin);
+      expect(await ports.findPortUse({ host: null, ports: [FROM] })).toMatchObject({ port: FROM, by: "cloudnet" });
+      const { removeFromNetwork } = await import("@/lib/networks/cluster-remove");
+      for (const id of [nodeId, remoteId].filter(Boolean)) {
+        await removeFromNetwork(network.id, id, admin, { wait: false });
+        await jobs.jobDone(network.id);
+      }
       expect(await localNodes.localNode()).toBeNull();
       expect(await ports.findPortUse({ host: null, ports: [FROM] })).toBeNull();
-      const { NetworkModel } = await import("@/lib/db/models/network");
       expect((await NetworkModel.findById(network.id).lean())?.localRoute).toBeUndefined();
       const told = await askPanelHost<{ routes: { name: string }[] }>(m, "routing-status");
       expect(told.routes).toEqual([]);
@@ -834,7 +1069,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       );
       await until("the listener", () => listening(PROXY_PORT).length > 0, 10_000);
       await localRoutes.setLocalRoute(network, admin, { name: "hub", proxyProtocol: true });
-      await until("the route", async () => (await localRoutes.localRouteOf(network))?.route.live === true, 5 * MINUTE);
+      await until("the route", async () => (await localRoutes.localRouteOf(network, false))?.route.live === true, 5 * MINUTE);
       const name = Buffer.from(`hub.${DOMAIN}`).toString("hex");
       const heard = () => on("cat /tmp/heard").trim().split("\n").filter(Boolean);
       await until("the handshake", () => {
