@@ -4367,17 +4367,19 @@ describe("the follow-ups of a move (#69)", () => {
     return { id: backup._id.toString(), location, bytes };
   }
 
-  /** A server moved from a to b, a backup made on b, and gone back to a. */
-  async function wentBackWithBackup(sha256?: string) {
+  /** A server moved from a to b, a backup made on b (and `also`), and gone back to a. */
+  async function wentBackWithBackup(sha256?: string, also: string[] = []) {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
     const { id } = await serverOn(a, { backups: 1 });
     await moves.requestMove(id, b.nodeId, OWNER);
     expect((await finished(id)).state).toBe("moved");
     const made = await backupMadeOn(b, id, "made-there.tar.gz", sha256);
+    const others = [];
+    for (const name of also) others.push(await backupMadeOn(b, id, name));
     await moves.revertMove(id, OWNER, { understood: true });
     expect((await finished(id)).state).toBe("reverted");
-    return { a, b, id, made };
+    return { a, b, id, made, others };
   }
 
   it("says how many bytes of its copy passed while it copies, of its files and its backups", async () => {
@@ -4686,8 +4688,8 @@ describe("the follow-ups of a move (#69)", () => {
   }, 90_000);
 
   it("moves the backups back once when asked twice at once, and keeps none while they move (beh 4, sec 7)", async () => {
-    const { a, b, id, made } = await wentBackWithBackup();
-    const second = await backupMadeOn(b, id, "second.tar.gz");
+    const { a, id, made, others } = await wentBackWithBackup(undefined, ["second.tar.gz"]);
+    const [second] = others;
     // The first archive's copy waits on its way to the source.
     let hold: () => void = () => {};
     const held = new Promise<void>((resolve) => (hold = resolve));
@@ -4699,17 +4701,9 @@ describe("the follow-ups of a move (#69)", () => {
       }
     };
     try {
-      const asked = await Promise.allSettled([
-        moves.moveTargetBackups(id, OWNER),
-        moves.moveTargetBackups(id, OWNER),
-        moves.keepTargetBackups(id, OWNER),
-      ]);
+      const asked = await Promise.allSettled([moves.moveTargetBackups(id, OWNER), moves.moveTargetBackups(id, OWNER)]);
       expect(asked.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-      if (asked[2].status === "fulfilled") {
-        // The keep came first: nothing moves.
-        expect(await BackupModel.findById(made.id).lean()).toMatchObject({ host: b.nodeId });
-        return;
-      }
+      expect(asked.find((r) => r.status === "rejected")).toMatchObject({ reason: { statusCode: 409, code: "NO_TARGET_BACKUPS" } });
       await until(() => reached);
       await expect(moves.keepTargetBackups(id, OWNER)).rejects.toMatchObject({ code: "NO_TARGET_BACKUPS" });
       await expect(moves.moveTargetBackups(id, OWNER)).rejects.toMatchObject({ code: "NO_TARGET_BACKUPS" });
@@ -4722,12 +4716,36 @@ describe("the follow-ups of a move (#69)", () => {
     for (const backup of [made, second]) {
       expect(await BackupModel.findById(backup.id).lean()).toMatchObject({ host: a.nodeId });
     }
+    // Moved once: nothing listed as failed, one entry in the log for both.
+    expect((await ServerMoveModel.findOne({ serverId: id }).lean())?.targetBackupsFailed).toBeUndefined();
+    expect(await ProjectLogModel.find({ action: "SERVER_MOVE_BACKUPS_BACK" }).lean()).toEqual([
+      expect.objectContaining({ details: expect.objectContaining({ count: 2 }) }),
+    ]);
     expect(await ProjectLogModel.countDocuments({ action: "SERVER_MOVE_BACKUPS_KEPT" })).toBe(0);
   }, 90_000);
 
-  it("stops moving the backups back before the next one once they are kept meanwhile (beh 4)", async () => {
+  it("keeps them or moves them back, never both, when asked for both at once (beh 4)", async () => {
     const { a, b, id, made } = await wentBackWithBackup();
-    const second = await backupMadeOn(b, id, "second.tar.gz");
+    const asked = await Promise.allSettled([moves.moveTargetBackups(id, OWNER), moves.keepTargetBackups(id, OWNER)]);
+    expect(asked.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(asked.find((r) => r.status === "rejected")).toMatchObject({ reason: { statusCode: 409, code: "NO_TARGET_BACKUPS" } });
+    if (asked[1].status === "fulfilled") {
+      // Kept: nothing moves, and moving them back is said no more.
+      expect((await ServerMoveModel.findOne({ serverId: id }).lean())?.targetBackupsMoving).toBeUndefined();
+      expect(await BackupModel.findById(made.id).lean()).toMatchObject({ host: b.nodeId });
+      expect(await ProjectLogModel.countDocuments({ action: "SERVER_MOVE_BACKUPS_BACK" })).toBe(0);
+    } else {
+      await until(async () => (await BackupModel.findById(made.id).lean())?.host === a.nodeId);
+      expect((await ServerMoveModel.findOne({ serverId: id }).lean())?.targetBackupsKept).toBeFalsy();
+      expect(await ProjectLogModel.countDocuments({ action: "SERVER_MOVE_BACKUPS_KEPT" })).toBe(0);
+    }
+  }, 90_000);
+
+  it("stops moving the backups back before the next one once they are kept meanwhile (beh 4)", async () => {
+    const { a, b, id, made, others } = await wentBackWithBackup(undefined, ["second.tar.gz"]);
+    const [second] = others;
+    // Both are listed: made on the target while the server was there.
+    expect((await moves.moveView(id, OWNER))!.targetBackups!.items).toHaveLength(2);
     let hold: () => void = () => {};
     const held = new Promise<void>((resolve) => (hold = resolve));
     let reached = false;
