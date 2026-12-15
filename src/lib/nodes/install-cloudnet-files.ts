@@ -117,7 +117,7 @@ cn_units_update() {
   trap 'exit 129' HUP
   CN_TMP=$(mktemp -d) || fail "$CN_FAILED"
   cn_update_lock
-  cn_restart_add
+  cn_cloudnet_renew
   cn_files_add
   systemctl restart aethera-runner.service || fail "The runner did not start again (journalctl -u aethera-runner). $CN_FAILED"
   trap - EXIT INT TERM HUP

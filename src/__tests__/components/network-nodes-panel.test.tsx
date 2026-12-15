@@ -1,7 +1,23 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent, cleanup, act } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 import { NetworkNodesPanel } from "@/components/networks/network-nodes-panel";
+
+/**
+ * The testing library's own asks again by setInterval, which is faked here: it
+ * would see nothing that changes without the page changing, such as the focus.
+ */
+async function waitFor(check: () => void): Promise<void> {
+  const end = Date.now() + 5_000;
+  for (;;) {
+    try {
+      return check();
+    } catch (error) {
+      if (Date.now() >= end) throw error;
+    }
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  }
+}
 
 // The Nodes tab: everyone who can see the network sees its nodes; adding,
 // revoking and ports only for who may (canManage, from the server).
@@ -348,7 +364,7 @@ describe("the network's CloudNet", () => {
   it("shows what failed, that the old one runs again, and how to do it by hand, as text only", async () => {
     const update = {
       to: "4.0.0-RC17", from: "4.0.0-RC16", at: new Date().toISOString(), state: "failed",
-      nodes: [{ name: "a1", state: "failed", step: "start", error: "<img src=x onerror=alert(1)>", back: true, missing: [] }],
+      nodes: [{ name: "a1", state: "failed", step: "start", error: "<img src=x onerror=alert(1)>", back: true, missing: [], unread: true }],
     };
     withCloudnet({ update });
     const { container, unmount } = render(<NetworkNodesPanel networkKey="lobby" />);
@@ -356,6 +372,7 @@ describe("the network's CloudNet", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByText("sudo /usr/local/bin/aethera-runner update-cloudnet 4.0.0-RC17")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toMatch(/runs there again as the version before/);
+    expect(screen.getByRole("status").textContent).toMatch(/did not say which static services ran/);
     expect(updateButton()).toBeTruthy();
     unmount();
 

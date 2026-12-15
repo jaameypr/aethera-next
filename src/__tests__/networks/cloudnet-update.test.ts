@@ -54,6 +54,7 @@ let nodesRoute: typeof import("@/app/api/networks/[key]/nodes/route");
 let NetworkModel: typeof import("@/lib/db/models/network").NetworkModel;
 let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
+let UserModel: typeof import("@/lib/db/models/user").UserModel;
 let f: NetworkFixture;
 
 const PACE = { pollMs: 5, unknownMaxMs: 60, maxMs: 5000 };
@@ -70,6 +71,7 @@ beforeAll(async () => {
   NetworkModel = (await import("@/lib/db/models/network")).NetworkModel;
   NodeModel = (await import("@/lib/db/models/node")).NodeModel;
   ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
+  UserModel = (await import("@/lib/db/models/user")).UserModel;
   // Several nodes in a network come with clusters; the update is made for them.
   await NodeModel.collection.dropIndex("network_1").catch(() => {});
 });
@@ -81,7 +83,6 @@ beforeEach(async () => {
   fake.states.clear();
   f = await networkFixture();
   await NetworkModel.updateOne({ _id: f.id }, { $set: { cloudnetVersion: OLD } });
-  const { UserModel } = await import("@/lib/db/models/user");
   await UserModel.updateMany({ _id: { $in: [f.users.manager, f.users.outsider] } }, { $push: { permissions: { name: "nodes.manage", allow: true } } });
   // Starting one is told apart from carrying it out: the tests do that themselves.
   globalThis.aetheraCloudnetUpdates = new Set([f.id]);
@@ -266,6 +267,34 @@ describe("the update of a network's nodes", () => {
     await start();
     await service.carryOutCloudnetUpdate(f.id, PACE);
     expect(await updateOf()).toMatchObject({ state: "failed", nodes: [{ state: "failed", back: true, error: expect.stringContaining("The disk is full") }] });
+  });
+
+  it.each([
+    ["nodes.manage", async (id: string) => void (await UserModel.updateOne({ _id: id }, { $pull: { permissions: { name: "nodes.manage" } } }))],
+    ["the network", async (id: string) => void (await NetworkModel.updateOne({ _id: f.id }, { $pull: { members: { userId: new mongoose.Types.ObjectId(id) } } }))],
+    ["the account", async (id: string) => void (await UserModel.updateOne({ _id: id }, { $set: { enabled: false } }))],
+  ])("touches no further node once who started it has lost %s", async (_what, lose) => {
+    const [a, b] = [await node("a1"), await node("b1")];
+    plays(a, {}, () => lose(f.users.manager));
+    plays(b);
+    expect((await start()).status).toBe(202);
+    await service.carryOutCloudnetUpdate(f.id, PACE);
+    expect(orders().map((o) => o.nodeId)).toEqual([a]);
+    expect(await updateOf()).toMatchObject({
+      state: "failed",
+      nodes: [{ state: "done" }, { state: "failed", back: true, error: expect.stringMatching(/Who started this update may no longer/) }],
+    });
+    expect((await entries()).at(-1)).toMatchObject({ result: "failed", nodeName: "b1" });
+  });
+
+  it("says of a node that its services could not be read before", async () => {
+    const [a, b] = [await node("a1"), await node("b1")];
+    plays(a, { unread: true });
+    plays(b, { unread: true, ok: false, reason: "no", back: true });
+    await start();
+    await service.carryOutCloudnetUpdate(f.id, PACE);
+    const { update } = await service.networkCloudnetView(f.id, true);
+    expect(update!.nodes.map((n) => [n.state, n.unread])).toEqual([["done", true], ["failed", true]]);
   });
 
   const backupRuns = () => {

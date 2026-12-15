@@ -751,6 +751,23 @@ describe("the helper's port book, when helpers overlap", () => {
     expect(await booked()).toEqual(["25571/tcp"]);
   });
 
+  it("is held by one at a time, and refused to none, when many want it at once", async () => {
+    await mkdir(path.dirname(lockFile()), { recursive: true });
+    let inside = 0;
+    let most = 0;
+    const take = async () => {
+      for (let i = 0; i < 25; i++) {
+        const letGo = await takeLock(lockFile(), { waitMs: 60_000, staleMs: 120_000, pollMs: 1 });
+        most = Math.max(most, ++inside);
+        await Promise.resolve();
+        inside--;
+        await letGo();
+      }
+    };
+    await Promise.all([take(), take(), take(), take()]);
+    expect(most).toBe(1);
+  }, 90_000);
+
   it("drops only its own port when it undoes an open: a port booked meanwhile stays", async () => {
     const { system } = ufwStandIn(async () => {
       // Another writer, in the moment ufw runs.

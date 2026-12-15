@@ -3933,6 +3933,7 @@ export const en = {
       stillBefore: "CloudNet runs there again as the version before.",
       notBack: "CloudNet does not answer there: look on the machine.",
       missing: "These static services ran before and did not start again. Start them yourself: {names}",
+      unread: "CloudNet did not say which static services ran here before the update. Check that yours are running again.",
       byHand: "You can update the node on its machine instead, as root:",
     },
     remove: {
