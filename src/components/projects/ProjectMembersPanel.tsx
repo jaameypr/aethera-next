@@ -34,6 +34,7 @@ import {
 } from "@/app/(app)/actions/servers";
 import type { ProjectMemberRole } from "@/lib/services/project.service";
 import { useLocale } from "@/context/locale-context";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -127,7 +128,11 @@ function MemberRow({
   function handleRoleChange(newRole: ProjectMemberRole) {
     startTransition(async () => {
       try {
-        await updateProjectMemberRoleAction({ projectKey, userId: member.userId, role: newRole });
+        const result = await updateProjectMemberRoleAction({ projectKey, userId: member.userId, role: newRole });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
+        }
         onRoleChanged(member.userId, newRole);
         toast.success(t("projects.members.roleUpdated"));
       } catch (err) {
@@ -139,7 +144,11 @@ function MemberRow({
   function handleRemove() {
     startTransition(async () => {
       try {
-        await removeProjectMemberAction({ projectKey, userId: member.userId });
+        const result = await removeProjectMemberAction({ projectKey, userId: member.userId });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
+        }
         onRemoved(member.userId);
         toast.success(t("projects.members.memberRemoved", { name: member.username }));
       } catch (err) {
@@ -158,10 +167,13 @@ function MemberRow({
 
     startTransition(async () => {
       try {
-        if (newPerms.length === 0) {
-          await removeServerMemberAction({ serverId, userId: member.userId });
-        } else {
-          await updateServerAccessAction({ serverId, userId: member.userId, permissions: newPerms });
+        const result =
+          newPerms.length === 0
+            ? await removeServerMemberAction({ serverId, userId: member.userId })
+            : await updateServerAccessAction({ serverId, userId: member.userId, permissions: newPerms });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
         }
         setServerAccess((prev) =>
           prev.map((s) => s.serverId === serverId ? { ...s, permissions: newPerms } : s),

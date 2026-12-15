@@ -78,15 +78,29 @@ export function mergePermissions(
   rolePerms: PermissionEntry[],
   userPerms: PermissionEntry[],
 ): PermissionEntry[] {
-  const map = new Map<string, PermissionEntry>();
-  const put = (p: PermissionEntry) => {
-    const name = canonicalPermissionName(p.name);
-    map.set(name, name === p.name ? p : { ...p, name });
-  };
-  rolePerms.forEach(put);
   // User-level overrides role-level
-  userPerms.forEach(put);
+  const map = levelOf(rolePerms);
+  for (const [name, entry] of levelOf(userPerms)) map.set(name, entry);
   return Array.from(map.values());
+}
+
+/**
+ * One level's entries (a user's own, or all of their roles'), each under the
+ * name it is checked by. Within a level a later entry of the same name wins;
+ * where an old name and the name it has now meet, a denial wins, whichever
+ * came first (the two were once different permissions, so neither "overrides"
+ * the other).
+ */
+function levelOf(perms: PermissionEntry[]): Map<string, PermissionEntry> {
+  const map = new Map<string, { entry: PermissionEntry; spelled: string }>();
+  for (const p of perms) {
+    const name = canonicalPermissionName(p.name);
+    const entry = name === p.name ? p : { ...p, name };
+    const before = map.get(name);
+    if (before && before.spelled !== p.name && before.entry.allow === false) continue;
+    map.set(name, { entry, spelled: p.name });
+  }
+  return new Map([...map].map(([name, { entry }]) => [name, entry]));
 }
 
 /**

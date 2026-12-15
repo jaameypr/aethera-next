@@ -9,6 +9,7 @@ import {
 } from "@/lib/auth/password";
 import { sendPasswordResetMail } from "./smtp-module.service";
 import { mayAddPeople } from "./project-access";
+import { AccessRefusalError } from "@/lib/api/errors";
 import type { PermissionEntry } from "@/lib/api/types";
 
 /**
@@ -100,6 +101,7 @@ export async function updateUser(
     roles?: string[];
     permissions?: PermissionEntry[];
   },
+  expected?: Expected,
 ): Promise<PublicUser | null> {
   await connectDB();
   const update: Record<string, unknown> = {};
@@ -109,33 +111,44 @@ export async function updateUser(
   if (patch.roles !== undefined) update.roles = patch.roles;
   if (patch.permissions !== undefined) update.permissions = patch.permissions;
 
-  return UserModel.findByIdAndUpdate(id, update, { returnDocument: "after" }).select(NO_HASH).lean<PublicUser>();
+  const user = await UserModel.findOneAndUpdate(asChecked(id, expected), update, { returnDocument: "after" })
+    .select(NO_HASH)
+    .lean<PublicUser>();
+  if (!user) await assertNotChanged(id, expected);
+  return user;
 }
 
 export async function setEnabled(
   id: string,
   enabled: boolean,
+  expected?: Expected,
 ): Promise<void> {
   await connectDB();
-  await UserModel.findByIdAndUpdate(id, { enabled });
+  const result = await UserModel.updateOne(asChecked(id, expected), { $set: { enabled } });
+  if (result.matchedCount === 0) await assertNotChanged(id, expected);
 }
 
-export async function deleteUser(id: string): Promise<void> {
+export async function deleteUser(id: string, expected?: Expected): Promise<void> {
   await connectDB();
-  await UserModel.findByIdAndDelete(id);
+  const result = await UserModel.deleteOne(asChecked(id, expected));
+  if (result.deletedCount === 0) await assertNotChanged(id, expected);
 }
 
 export async function resetPassword(
   id: string,
+  expected?: Expected,
 ): Promise<{ tempPassword: string; emailSent: boolean }> {
   await connectDB();
-  const user = await UserModel.findById(id);
+  const user = await UserModel.findById(id).select("email username").lean();
   if (!user) throw new Error("User not found");
 
   const tempPassword = generateTempPassword();
   const passwordHash = await hashPassword(tempPassword);
-  user.passwordHash = passwordHash;
-  await user.save();
+  const result = await UserModel.updateOne(asChecked(id, expected), { $set: { passwordHash } });
+  if (result.matchedCount === 0) {
+    await assertNotChanged(id, expected);
+    throw new Error("User not found");
+  }
 
   let emailSent = false;
   if (user.email) {
@@ -203,6 +216,26 @@ export async function searchUsersToAdd(
 /** `text` as a pattern that matches it literally. */
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The version of a user an access check read (its `updatedAt`, null for a
+ * record that has none): a write given it goes through only while the user is
+ * still that one, so what was checked is what is changed.
+ */
+export interface Expected {
+  updatedAt: Date | null;
+}
+
+function asChecked(id: string, expected?: Expected): Record<string, unknown> {
+  return expected ? { _id: id, updatedAt: expected.updatedAt } : { _id: id };
+}
+
+/** After a checked write that found nothing: 409 when the user is there, changed; else nothing (not found). */
+async function assertNotChanged(id: string, expected?: Expected): Promise<void> {
+  if (expected && (await UserModel.exists({ _id: id }))) {
+    throw new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
+  }
 }
 
 export async function getUserCount(): Promise<number> {

@@ -6,8 +6,8 @@ import { assertMayManageUser } from "@/lib/services/grant-limits";
 
 export const POST = withPermission("admin.users", async (_req: NextRequest, { session, params }) => {
   try {
-    await assertMayManageUser(session.userId, params.userId);
-    const result = await resetPassword(params.userId);
+    const checked = await assertMayManageUser(session.userId, params.userId, "reset");
+    const result = await resetPassword(params.userId, checked);
     return Response.json({
       tempPassword: result.tempPassword,
       emailSent: result.emailSent,

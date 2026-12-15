@@ -11,8 +11,9 @@ import { assertMayAddMember, assertMayChangeMember } from "@/lib/services/projec
 export const POST = withAuth(async (req: NextRequest, { session, params }) => {
   try {
     const body = await req.json();
-    const { userId, role } = await assertMayAddMember(params.key, session.userId, body?.userId, body?.role);
-    await addMember(params.key, userId, role);
+    const checked = await assertMayAddMember(params.key, session.userId, body?.userId, body?.role);
+    const { userId, role } = checked;
+    await addMember(params.key, userId, role, checked);
     await logAction(params.key, "MEMBER_ADDED", session.userId, { userId, role });
     return Response.json({ success: true }, { status: 201 });
   } catch (error) {
@@ -24,8 +25,9 @@ export const DELETE = withAuth(
   async (req: NextRequest, { session, params }) => {
     try {
       const body = await req.json();
-      const { userId } = await assertMayChangeMember(params.key, session.userId, body?.userId);
-      await removeMember(params.key, userId);
+      const checked = await assertMayChangeMember(params.key, session.userId, body?.userId);
+      const { userId } = checked;
+      await removeMember(params.key, userId, checked);
       await logAction(params.key, "MEMBER_REMOVED", session.userId, { userId });
       return new Response(null, { status: 204 });
     } catch (error) {

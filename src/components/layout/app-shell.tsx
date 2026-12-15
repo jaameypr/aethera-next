@@ -35,7 +35,7 @@ import {
 import { UserProfileButton } from "./user-profile-button";
 import { NotificationBell } from "./NotificationBell";
 import { CommandPalette, type PaletteItem } from "./command-palette";
-import { CrumbProvider, useCrumbLabels } from "./crumbs";
+import { CrumbProvider, crumbTrail, useCrumbLabels } from "./crumbs";
 import { Logo } from "./logo";
 import { LanguageSwitcher } from "@/components/ui/language-switcher";
 import { ThemeSwitcher } from "@/components/ui/theme-switcher";
@@ -588,52 +588,10 @@ function Breadcrumbs({
   const { t } = useLocale();
   const labels = useCrumbLabels();
 
-  const crumbs = useMemo(() => {
-    const seg = pathname.split("/").filter(Boolean);
-    const out: Array<{ label: string; href?: string }> = [];
-    const [root, a, b, c] = seg;
-
-    if (root === "dashboard") {
-      out.push({ label: t("nav.dashboard") });
-    } else if (root === "projects") {
-      out.push({ label: t("nav.projects"), href: "/projects" });
-      if (a) {
-        const name = projects.find((p) => p.key === a)?.name ?? a;
-        out.push({ label: name, href: `/projects/${a}` });
-        if (b === "servers" && c) {
-          out.push({
-            label: c === "new" ? t("nav.newServer") : (labels[c] ?? t("nav.server")),
-          });
-        }
-      }
-    } else if (root === "verzeichnis") {
-      out.push({ label: t("nav.verzeichnis"), href: "/verzeichnis" });
-      const sub: Record<string, string> = {
-        upload: t("nav.upload"),
-        backups: t("nav.backups"),
-        dateien: t("nav.files"),
-      };
-      if (a) out.push({ label: sub[a] ?? a });
-    } else if (root === "admin") {
-      out.push({ label: t("nav.admin"), href: adminHome ? "/admin" : undefined });
-      const sub: Record<string, string> = {
-        users: t("nav.users"),
-        roles: t("nav.roles"),
-        modules: t("nav.modules"),
-        nodes: t("nav.nodes"),
-        "audit-log": t("nav.auditLog"),
-        "panel-move": t("nav.panelMove"),
-      };
-      if (a) out.push({ label: sub[a] ?? a, href: `/admin/${a}` });
-      if (a === "modules" && b) out.push({ label: labels[b] ?? b });
-    } else if (root === "modules" && a) {
-      out.push({ label: t("nav.modules") });
-      out.push({ label: labels[a] ?? a });
-    }
-    // The last crumb is the current page: never a link.
-    if (out.length) delete out[out.length - 1].href;
-    return out;
-  }, [pathname, projects, labels, t, adminHome]);
+  const crumbs = useMemo(
+    () => crumbTrail({ pathname, projects, labels, t, adminHome }),
+    [pathname, projects, labels, t, adminHome],
+  );
 
   if (crumbs.length === 0) return <div className="flex-1" />;
 

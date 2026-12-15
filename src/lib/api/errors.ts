@@ -1,6 +1,7 @@
 import { isHostError } from "@/host/errors";
 import { withoutHostPaths } from "@/host/paths";
 import { formatBytes } from "@/lib/formatters";
+import { isAccessRefusalCode, type AccessRefusal, type AccessRefusalCode } from "@/lib/access-refusals";
 
 export class HttpError extends Error {
   public code?: string;
@@ -136,6 +137,29 @@ export class ImportLimitError extends HttpError {
     );
     this.name = "ImportLimitError";
   }
+}
+
+/**
+ * A refusal of who may do what that a page says in its user's words (see
+ * access-refusals): its code, and the limit it names (PROJECT_LIMIT).
+ */
+export class AccessRefusalError extends HttpError {
+  constructor(
+    status: number,
+    message: string,
+    code: AccessRefusalCode,
+    public readonly limit?: number,
+  ) {
+    super(status, message, code);
+    this.name = "AccessRefusalError";
+  }
+}
+
+/** The refusal an action passes on to its page (`{ refusal }`), or null for any other error. */
+export function accessRefusalOf(error: unknown): AccessRefusal | null {
+  if (!(error instanceof HttpError) || !isAccessRefusalCode(error.code)) return null;
+  const limit = error instanceof AccessRefusalError ? error.limit : undefined;
+  return { refusal: error.code, ...(limit !== undefined ? { limit } : {}) };
 }
 
 /** How the panel says that a node's runner is too old to route by name, wherever it says it. */
@@ -275,6 +299,7 @@ export function errorResponse(error: unknown) {
     body.limit = error.limit;
     body.used = error.used;
   }
+  if (error instanceof AccessRefusalError && error.limit !== undefined) body.limit = error.limit;
   return Response.json(body, { status });
 }
 

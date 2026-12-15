@@ -6,7 +6,7 @@ import {
   deleteRole,
 } from "@/lib/services/role.service";
 import { errorResponse } from "@/lib/api/errors";
-import { assertMayManageRole } from "@/lib/services/grant-limits";
+import { assertMayChangeRole } from "@/lib/services/grant-limits";
 
 export const GET = withPermission("admin.roles", async (_req: NextRequest, { params }) => {
   try {
@@ -22,9 +22,9 @@ export const GET = withPermission("admin.roles", async (_req: NextRequest, { par
 
 export const PATCH = withPermission("admin.roles", async (req: NextRequest, { session, params }) => {
   try {
-    const body = await req.json();
-    await assertMayManageRole(session.userId, params.roleId, body?.permissions);
-    const role = await updateRole(params.roleId, body);
+    const body = (await req.json()) ?? {};
+    const checked = await assertMayChangeRole(session.userId, params.roleId, body);
+    const role = await updateRole(params.roleId, body, checked);
     if (!role) {
       return Response.json({ error: "Role not found" }, { status: 404 });
     }
@@ -45,8 +45,8 @@ export const PATCH = withPermission("admin.roles", async (req: NextRequest, { se
 
 export const DELETE = withPermission("admin.roles", async (_req: NextRequest, { session, params }) => {
   try {
-    await assertMayManageRole(session.userId, params.roleId);
-    await deleteRole(params.roleId);
+    const checked = await assertMayChangeRole(session.userId, params.roleId, {}, true);
+    await deleteRole(params.roleId, checked);
     return Response.json({ success: true });
   } catch (error) {
     if (

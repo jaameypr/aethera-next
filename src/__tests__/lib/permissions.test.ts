@@ -43,3 +43,21 @@ describe("which entry decides", () => {
     expect(hasPermission([], [], "project.create")).toBe(false);
   });
 });
+
+describe("the old name and the new one on the same level", () => {
+  // Saved side by side, they were two permissions: neither overrides the
+  // other by where it stands in the list, and a denial of either holds.
+  it("deny, whichever comes first, on the user", () => {
+    expect(hasPermission([allow("project.create"), deny("projects.create")], [], "project.create")).toBe(false);
+    expect(hasPermission([deny("projects.create"), allow("project.create")], [], "project.create")).toBe(false);
+  });
+
+  it("deny, whichever comes first, across roles", () => {
+    expect(hasPermission([], [allow("projects.create"), deny("project.create")], "project.create")).toBe(false);
+    expect(hasPermission([], [deny("project.create"), allow("projects.create")], "project.create")).toBe(false);
+  });
+
+  it("still lets a later entry of the same name win, as before", () => {
+    expect(hasPermission([], [deny("project.create"), allow("project.create")], "project.create")).toBe(true);
+  });
+});

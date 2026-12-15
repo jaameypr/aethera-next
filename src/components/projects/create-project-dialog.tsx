@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createProjectAction } from "@/app/(app)/actions/projects";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 import { useLocale } from "@/context/locale-context";
 
 type FormValues = { name: string; key: string };
@@ -75,7 +76,11 @@ export function CreateProjectDialog({ canCreate = true }: { canCreate?: boolean 
 
   async function onSubmit(data: FormValues) {
     try {
-      await createProjectAction({ key: data.key, name: data.name });
+      const result = await createProjectAction({ key: data.key, name: data.name });
+      if (isAccessRefusal(result)) {
+        toast.error(accessRefusalText(t, result));
+        return;
+      }
       toast.success(t("projects.create.title"));
       reset();
       setOpen(false);

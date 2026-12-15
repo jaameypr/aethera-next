@@ -5,7 +5,8 @@ import { connectDB } from "@/lib/db/connection";
 import { ProjectModel } from "@/lib/db/models/project";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { UserModel } from "@/lib/db/models/user";
-import { badRequest, forbidden, notFound } from "@/lib/api/errors";
+import { AccessRefusalError, badRequest, forbidden, notFound } from "@/lib/api/errors";
+import { canonicalObjectId } from "@/lib/db/object-id";
 
 /** The permissions a server's access list can hold. */
 export const SERVER_PERMISSIONS: readonly string[] = [
@@ -16,6 +17,18 @@ export const SERVER_PERMISSIONS: readonly string[] = [
   "server.backups",
   "server.settings",
 ];
+
+/** A server access change as checked: whose entry, the permissions it gets, and what the write must still find. */
+export interface CheckedServerAccess {
+  userId: string;
+  permissions?: string[];
+  /**
+   * Conditions on the server document: the entries the check read (the
+   * target's, and the caller's when they are not the owner) are still as they
+   * were. The write is conditioned on them; finding none, it was changed.
+   */
+  seen: Record<string, unknown>[];
+}
 
 /**
  * Whether `actorId` may change `userId`'s entry in the server's access list
@@ -28,7 +41,8 @@ export const SERVER_PERMISSIONS: readonly string[] = [
  * - not to or from the project's owner or its admins: the owner's to change,
  *   as their roles are (see assertMayChangeMember).
  *
- * `newEntry`: a grant, which is for an existing, enabled account.
+ * Refusals of the last two kinds carry a code a page says in its user's words
+ * (ACCESS_*). `newEntry`: a grant, which is for an existing, enabled account.
  */
 export async function assertMayChangeServerAccess(
   server: IServer,
@@ -36,16 +50,19 @@ export async function assertMayChangeServerAccess(
   userId: unknown,
   permissions?: unknown,
   newEntry = false,
-): Promise<{ userId: string; permissions?: string[] }> {
+): Promise<CheckedServerAccess> {
   await connectDB();
   const project = await ProjectModel.findOne({ key: server.projectKey }).select("owner members").lean();
   if (!project) throw notFound("Project not found");
 
-  const isOwner = project.owner.toString() === actorId;
-  const actorHolds = server.access?.find((a) => a.userId.toString() === actorId)?.permissions ?? [];
+  const actor = canonicalObjectId(actorId);
+  const isOwner = project.owner.toString() === actor;
+  const actorEntry = server.access?.find((a) => a.userId.toString() === actor);
+  const actorHolds = actorEntry?.permissions ?? [];
   if (!isOwner && !actorHolds.includes("server.settings")) throw forbidden("Permission denied");
 
-  if (typeof userId !== "string" || !mongoose.isValidObjectId(userId)) throw badRequest("Invalid user id");
+  const target = canonicalObjectId(userId);
+  if (!target) throw badRequest("Invalid user id");
   let wanted: string[] | undefined;
   if (permissions !== undefined) {
     if (!Array.isArray(permissions) || permissions.some((p) => typeof p !== "string" || !SERVER_PERMISSIONS.includes(p))) {
@@ -54,22 +71,31 @@ export async function assertMayChangeServerAccess(
     wanted = [...new Set(permissions as string[])];
   }
 
+  const targetEntry = server.access?.find((a) => a.userId.toString() === target);
   if (!isOwner) {
-    const targetIsAdmin = project.members.some((m) => m.userId.toString() === userId && m.role === "admin");
-    const targetHolds = server.access?.find((a) => a.userId.toString() === userId)?.permissions ?? [];
+    const targetIsAdmin = project.members.some((m) => m.userId.toString() === target && m.role === "admin");
     const beyond = (list: string[]) => list.some((p) => !actorHolds.includes(p));
-    if (project.owner.toString() === userId || targetIsAdmin || beyond(targetHolds) || (wanted && beyond(wanted))) {
-      throw forbidden("Permission denied");
+    if (project.owner.toString() === target || targetIsAdmin) {
+      throw new AccessRefusalError(403, "Permission denied", "ACCESS_OWNER_ONLY");
     }
+    if (beyond(targetEntry?.permissions ?? [])) throw new AccessRefusalError(403, "Permission denied", "ACCESS_HOLDS_MORE");
+    if (wanted && beyond(wanted)) throw new AccessRefusalError(403, "Permission denied", "ACCESS_NOT_HELD");
   }
 
   if (newEntry) {
-    const account = await UserModel.findById(userId).select("enabled").lean();
+    const account = await UserModel.findById(target).select("enabled").lean();
     // A disabled account is not told apart from none.
     if (!account || account.enabled === false) throw notFound("User not found");
   }
 
-  return { userId, permissions: wanted };
+  const entryAsSeen = (id: string, entry: { permissions: string[] } | undefined) =>
+    entry
+      ? { access: { $elemMatch: { userId: new mongoose.Types.ObjectId(id), permissions: [...entry.permissions] } } }
+      : { "access.userId": { $ne: new mongoose.Types.ObjectId(id) } };
+  const seen = [entryAsSeen(target, targetEntry)];
+  if (!isOwner && actor) seen.push(entryAsSeen(actor, actorEntry));
+
+  return { userId: target, permissions: wanted, seen };
 }
 
 /**

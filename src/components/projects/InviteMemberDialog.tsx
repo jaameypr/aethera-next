@@ -18,6 +18,7 @@ import {
 } from "@/app/(app)/actions/projects";
 import type { ProjectMemberRole } from "@/lib/services/project.service";
 import { useLocale } from "@/context/locale-context";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 
 interface UserResult {
   _id: string;
@@ -125,7 +126,11 @@ export function InviteMemberDialog({
     if (!selected) return;
     startTransition(async () => {
       try {
-        await addProjectMemberAction({ projectKey, userId: selected._id, role });
+        const result = await addProjectMemberAction({ projectKey, userId: selected._id, role });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
+        }
         toast.success(t("projects.invite.inviteSuccess", { name: selected.username }));
         onOpenChange(false);
       } catch (err) {

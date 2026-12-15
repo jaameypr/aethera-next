@@ -1,5 +1,6 @@
 import "server-only";
 
+import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { ProjectModel, type IProject } from "@/lib/db/models/project";
 import { ServerModel } from "@/lib/db/models/server";
@@ -10,7 +11,7 @@ import {
   type IProjectLog,
   type ProjectLogAction,
 } from "@/lib/db/models/project-log";
-import { badRequest, conflict, forbidden, notFound } from "@/lib/api/errors";
+import { AccessRefusalError, badRequest, conflict, notFound } from "@/lib/api/errors";
 import { UserModel } from "@/lib/db/models/user";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
 import { heldPermissions } from "@/lib/services/permission-check";
@@ -31,18 +32,29 @@ export const ROLE_SERVER_PERMISSIONS: Record<ProjectMemberRole, string[]> = {
   viewer:  [],
 };
 
-/** Auto-grant server-level permissions across all servers in a project for a given role. */
+/**
+ * Auto-grant server-level permissions across all servers in a project for a
+ * given role. Given by `grantor` (an admin; null: the owner), each server's
+ * are cut down to what the grantor holds on it: no one hands out more than
+ * they hold.
+ */
 async function grantServerPermissionsForRole(
   projectKey: string,
   userId: string,
   role: ProjectMemberRole,
+  grantor: string | null = null,
 ): Promise<void> {
-  const perms = ROLE_SERVER_PERMISSIONS[role] ?? [];
-  if (perms.length === 0) return;
+  const preset = ROLE_SERVER_PERMISSIONS[role] ?? [];
+  if (preset.length === 0) return;
 
-  const servers = await ServerModel.find({ projectKey }).select("_id").lean();
+  const servers = await ServerModel.find({ projectKey }).select("_id access").lean();
   for (const server of servers) {
     const sid = server._id.toString();
+    const held = grantor
+      ? (server.access?.find((a) => a.userId.toString() === grantor)?.permissions ?? [])
+      : null;
+    const perms = held ? preset.filter((p) => held.includes(p)) : preset;
+    if (perms.length === 0) continue;
     const existing = await ServerModel.findOne({ _id: sid, "access.userId": userId });
     if (existing) {
       await ServerModel.updateOne(
@@ -154,20 +166,22 @@ export function parseProjectName(name: unknown): string {
  * old name `projects.create` counts as it, see permissions), and own fewer
  * projects than the limit its entry names, if it names one. 403 otherwise.
  */
-async function assertMayCreateProject(userId: string): Promise<void> {
+async function assertMayCreateProject(userId: string): Promise<number | null> {
   const held = await heldPermissions(userId);
   const entry = held && decidingPermission(held.userPermissions, held.rolePermissions, "project.create");
-  if (!entry?.allow) throw forbidden("Insufficient permissions");
+  if (!entry?.allow) throw new AccessRefusalError(403, "Insufficient permissions", "PROJECT_CREATE_DENIED");
 
   // A limit is named on the entry itself; a wildcard that grants it names none.
-  if (entry.name !== "project.create" || entry.value == null) return;
+  if (entry.name !== "project.create" || entry.value == null) return null;
   const limit = parseInt(String(entry.value), 10);
-  if (isNaN(limit) || limit <= 0) return;
+  if (isNaN(limit) || limit <= 0) return null;
   const existingCount = await ProjectModel.countDocuments({ owner: userId });
-  if (existingCount >= limit) {
-    throw forbidden(`Project limit reached (${limit})`);
-  }
+  if (existingCount >= limit) throw projectLimit(limit);
+  return limit;
 }
+
+const projectLimit = (limit: number) =>
+  new AccessRefusalError(403, `Project limit reached (${limit})`, "PROJECT_LIMIT", limit);
 
 export async function createProject(data: {
   name: string;
@@ -177,7 +191,7 @@ export async function createProject(data: {
   await connectDB();
 
   // Who may, before anything about the request is answered.
-  await assertMayCreateProject(data.owner);
+  const limit = await assertMayCreateProject(data.owner);
 
   const key = typeof data.key === "string" ? data.key.toLowerCase().trim() : "";
   if (!KEY_REGEX.test(key)) {
@@ -198,6 +212,20 @@ export async function createProject(data: {
     owner: data.owner,
     members: [],
   });
+
+  // Creates at once all counted the projects before any of them: of the
+  // owner's projects, the first `limit` stay, a later one goes again.
+  if (limit !== null) {
+    const first = await ProjectModel.find({ owner: data.owner })
+      .sort({ createdAt: 1, _id: 1 })
+      .limit(limit)
+      .select("_id")
+      .lean();
+    if (!first.some((p) => String(p._id) === String(project._id))) {
+      await ProjectModel.deleteOne({ _id: project._id });
+      throw projectLimit(limit);
+    }
+  }
 
   // --- Auto-Permissions für den Ersteller ---
   await grantIfAbsent(data.owner, `project.read:${key}`);
@@ -264,10 +292,24 @@ export function deletedProjectHolder(projectId: unknown): string {
 // Members
 // ---------------------------------------------------------------------------
 
+/**
+ * How a member change was checked (see project-access): the conditions the
+ * project document must still meet, and who hands out server permissions.
+ * Without it (no caller to check), the write is unconditioned and the owner's.
+ */
+export interface MemberChangeChecked {
+  seen: Record<string, unknown>[];
+  grantor: string | null;
+}
+
+const changedMeanwhile = () =>
+  new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
+
 export async function addMember(
   projectKey: string,
   userId: string,
   role: ProjectMemberRole,
+  checked?: MemberChangeChecked,
 ): Promise<void> {
   await connectDB();
 
@@ -283,50 +325,63 @@ export async function addMember(
 
   // Only while they are not in it yet: two adds at once make one member.
   const added = await ProjectModel.updateOne(
-    { key: projectKey, owner: { $ne: userId }, "members.userId": { $ne: userId } },
+    {
+      key: projectKey,
+      owner: { $ne: userId },
+      "members.userId": { $ne: userId },
+      ...(checked ? { $and: checked.seen } : {}),
+    },
     { $push: { members: { userId, role } } },
   );
   if (added.modifiedCount === 0) {
+    if (checked) throw changedMeanwhile();
     throw conflict("User is already a member of this project");
   }
 
   // Auto-grant server permissions based on role
-  await grantServerPermissionsForRole(projectKey, userId, role);
+  await grantServerPermissionsForRole(projectKey, userId, role, checked?.grantor ?? null);
 }
 
 export async function updateMemberRole(
   projectKey: string,
   userId: string,
   role: ProjectMemberRole,
+  checked?: MemberChangeChecked,
 ): Promise<void> {
   await connectDB();
 
   const result = await ProjectModel.updateOne(
-    { key: projectKey, "members.userId": userId },
-    { $set: { "members.$.role": role } },
+    { key: projectKey, "members.userId": userId, ...(checked ? { $and: checked.seen } : {}) },
+    { $set: { "members.$[member].role": role } },
+    { arrayFilters: [{ "member.userId": new mongoose.Types.ObjectId(userId) }] },
   );
 
   if (result.matchedCount === 0) {
+    if (checked && (await ProjectModel.exists({ key: projectKey, "members.userId": userId }))) {
+      throw changedMeanwhile();
+    }
     throw notFound("Member not found in project");
   }
 
   // Re-apply server permissions for new role
   await revokeServerPermissionsForProject(projectKey, userId);
-  await grantServerPermissionsForRole(projectKey, userId, role);
+  await grantServerPermissionsForRole(projectKey, userId, role, checked?.grantor ?? null);
 }
 
 export async function removeMember(
   projectKey: string,
   userId: string,
+  checked?: MemberChangeChecked,
 ): Promise<void> {
   await connectDB();
 
   const result = await ProjectModel.updateOne(
-    { key: projectKey },
+    { key: projectKey, ...(checked ? { $and: checked.seen } : {}) },
     { $pull: { members: { userId } } },
   );
 
   if (result.matchedCount === 0) {
+    if (checked && (await ProjectModel.exists({ key: projectKey }))) throw changedMeanwhile();
     throw notFound(`Project "${projectKey}" not found`);
   }
 

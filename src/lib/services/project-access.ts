@@ -6,6 +6,7 @@ import { ProjectModel } from "@/lib/db/models/project";
 import { UserModel } from "@/lib/db/models/user";
 import { ServerModel } from "@/lib/db/models/server";
 import { badRequest, conflict, forbidden, notFound } from "@/lib/api/errors";
+import { canonicalObjectId } from "@/lib/db/object-id";
 
 export type ProjectRole = "owner" | "admin" | "manager" | "viewer";
 
@@ -64,8 +65,35 @@ function parseRole(role: unknown): AssignableProjectRole {
 }
 
 function parseUserId(userId: unknown): string {
-  if (typeof userId !== "string" || !mongoose.isValidObjectId(userId)) throw badRequest("Invalid user id");
-  return userId;
+  const id = canonicalObjectId(userId);
+  if (!id) throw badRequest("Invalid user id");
+  return id;
+}
+
+/**
+ * A member change as checked: whose, the role they get, the conditions on the
+ * project document under which it was checked (the caller still is what they
+ * were, the member still has the role they had: the write is conditioned on
+ * them), and who hands out the role's server permissions: null for the owner,
+ * else the admin, who gives on each server no more than they hold there.
+ */
+export interface CheckedMemberChange {
+  userId: string;
+  role?: AssignableProjectRole;
+  seen: Record<string, unknown>[];
+  grantor: string | null;
+}
+
+/** The project document still has `actorId` as the owner, or as an admin. */
+function actorAsSeen(actor: "owner" | "admin", actorId: string): Record<string, unknown> {
+  const id = new mongoose.Types.ObjectId(actorId);
+  return actor === "owner" ? { owner: id } : { members: { $elemMatch: { userId: id, role: "admin" } } };
+}
+
+/** The role stored for `userId` in the project ("member" included), or null. */
+async function storedRole(projectKey: string, userId: string): Promise<string | null> {
+  const project = await ProjectModel.findOne({ key: projectKey }).select("members").lean();
+  return project?.members.find((m) => m.userId.toString() === userId)?.role ?? null;
 }
 
 /** The role `actor` may give: only one below their own (the owner makes admins; admins managers and viewers). */
@@ -85,7 +113,7 @@ export async function assertMayAddMember(
   actorId: string,
   userId: unknown,
   role: unknown,
-): Promise<{ userId: string; role: AssignableProjectRole }> {
+): Promise<CheckedMemberChange & { role: AssignableProjectRole }> {
   const actor = await memberManager(projectKey, actorId);
   const given = assertMayGive(actor, role);
   const target = parseUserId(userId);
@@ -97,7 +125,12 @@ export async function assertMayAddMember(
   // A disabled account is not told apart from none.
   if (!account || account.enabled === false) throw notFound("User not found");
 
-  return { userId: target, role: given };
+  return {
+    userId: target,
+    role: given,
+    seen: [actorAsSeen(actor, actorId)],
+    grantor: actor === "owner" ? null : canonicalObjectId(actorId),
+  };
 }
 
 /**
@@ -111,7 +144,7 @@ export async function assertMayChangeMember(
   actorId: string,
   userId: unknown,
   role?: unknown,
-): Promise<{ userId: string; role?: AssignableProjectRole }> {
+): Promise<CheckedMemberChange> {
   const actor = await memberManager(projectKey, actorId);
   const target = parseUserId(userId);
 
@@ -119,8 +152,16 @@ export async function assertMayChangeMember(
   if (current === null) throw notFound("Member not found in project");
   if (RANK[current] >= RANK[actor]) throw forbidden();
 
-  if (role === undefined) return { userId: target };
-  return { userId: target, role: assertMayGive(actor, role) };
+  const checked: CheckedMemberChange = {
+    userId: target,
+    seen: [
+      actorAsSeen(actor, actorId),
+      { members: { $elemMatch: { userId: new mongoose.Types.ObjectId(target), role: await storedRole(projectKey, target) } } },
+    ],
+    grantor: actor === "owner" ? null : canonicalObjectId(actorId),
+  };
+  if (role === undefined) return checked;
+  return { ...checked, role: assertMayGive(actor, role) };
 }
 
 /**
@@ -129,9 +170,10 @@ export async function assertMayChangeMember(
  * access (server.settings on it).
  */
 export async function mayAddPeople(userId: string): Promise<boolean> {
-  if (typeof userId !== "string" || !mongoose.isValidObjectId(userId)) return false;
+  const canonical = canonicalObjectId(userId);
+  if (!canonical) return false;
   await connectDB();
-  const id = new mongoose.Types.ObjectId(userId);
+  const id = new mongoose.Types.ObjectId(canonical);
 
   if (await ProjectModel.exists({ $or: [{ owner: id }, { members: { $elemMatch: { userId: id, role: "admin" } } }] })) {
     return true;

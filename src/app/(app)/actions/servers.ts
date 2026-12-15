@@ -260,19 +260,30 @@ async function accessServer(serverId: unknown) {
   return server;
 }
 
+/** An access action's refusal as its code (see access-refusals), or the error as no more than publicErrorMessage lets out. */
+function accessFailure(err: unknown, fallback: string): AccessRefusal {
+  const refusal = accessRefusalOf(err);
+  if (refusal) return refusal;
+  throw new Error(publicErrorMessage(err, fallback));
+}
+
+/** The write found the entries no longer as checked. */
+const changedMeanwhile = () =>
+  new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
+
 /** Gives someone access to the server: see assertMayChangeServerAccess for who may give what. */
 export async function grantServerAccessAction(data: {
   serverId: string;
   userId: string;
   permissions: string[];
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
   await connectDB();
 
   try {
     const server = await accessServer(data.serverId);
-    const { userId, permissions } = await assertMayChangeServerAccess(
+    const { userId, permissions, seen } = await assertMayChangeServerAccess(
       server,
       session.userId,
       data.userId,
@@ -280,19 +291,20 @@ export async function grantServerAccessAction(data: {
       true,
     );
     if (!permissions || permissions.length === 0) throw new Error("Choose at least one permission");
+    if (server.access?.some((a) => a.userId.toString() === userId)) {
+      throw new Error("User already has access to this server");
+    }
 
-    // Only while they have no entry yet: two grants at once make one entry.
+    // Only while the entries are as checked (they have none yet): two grants at once make one entry.
     const granted = await ServerModel.updateOne(
-      { _id: server._id, "access.userId": { $ne: userId } },
+      { _id: server._id, $and: seen },
       { $push: { access: { userId, permissions } } },
     );
-    if (granted.modifiedCount === 0) throw new Error("User already has access to this server");
+    if (granted.modifiedCount === 0) throw changedMeanwhile();
 
     revalidateServer(String(server._id), server.projectKey);
   } catch (err) {
-    throw new Error(
-      publicErrorMessage(err, "Failed to grant access"),
-    );
+    return accessFailure(err, "Failed to grant access");
   }
 }
 
@@ -300,25 +312,24 @@ export async function grantServerAccessAction(data: {
 export async function removeServerMemberAction(data: {
   serverId: string;
   userId: string;
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
   await connectDB();
 
   try {
     const server = await accessServer(data.serverId);
-    const { userId } = await assertMayChangeServerAccess(server, session.userId, data.userId);
+    const { userId, seen } = await assertMayChangeServerAccess(server, session.userId, data.userId);
 
-    await ServerModel.updateOne(
-      { _id: server._id },
+    const result = await ServerModel.updateOne(
+      { _id: server._id, $and: seen },
       { $pull: { access: { userId } } },
     );
+    if (result.matchedCount === 0) throw changedMeanwhile();
 
     revalidateServer(String(server._id), server.projectKey);
   } catch (err) {
-    throw new Error(
-      publicErrorMessage(err, "Failed to remove member"),
-    );
+    return accessFailure(err, "Failed to remove member");
   }
 }
 
@@ -327,34 +338,33 @@ export async function updateServerAccessAction(data: {
   serverId: string;
   userId: string;
   permissions: string[];
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
   await connectDB();
 
   try {
     const server = await accessServer(data.serverId);
-    const { userId, permissions } = await assertMayChangeServerAccess(
+    const { userId, permissions, seen } = await assertMayChangeServerAccess(
       server,
       session.userId,
       data.userId,
       data.permissions ?? null,
     );
-
-    const result = await ServerModel.updateOne(
-      { _id: server._id, "access.userId": userId },
-      { $set: { "access.$.permissions": permissions } },
-    );
-
-    if (result.matchedCount === 0) {
+    if (!server.access?.some((a) => a.userId.toString() === userId)) {
       throw new Error("Server or access entry not found");
     }
 
+    const result = await ServerModel.updateOne(
+      { _id: server._id, $and: seen },
+      { $set: { "access.$[entry].permissions": permissions } },
+      { arrayFilters: [{ "entry.userId": new mongoose.Types.ObjectId(userId) }] },
+    );
+    if (result.matchedCount === 0) throw changedMeanwhile();
+
     revalidateServer(String(server._id), server.projectKey);
   } catch (err) {
-    throw new Error(
-      publicErrorMessage(err, "Failed to update access"),
-    );
+    return accessFailure(err, "Failed to update access");
   }
 }
 
@@ -365,7 +375,8 @@ export async function updateServerAccessAction(data: {
 import type { IPackReference } from "@/lib/db/models/server";
 import type { PackSource } from "@/lib/config/server-types";
 import type { ResolvedPackInfo } from "@/lib/services/pack-resolution.service";
-import { publicErrorMessage } from "@/lib/api/errors";
+import { AccessRefusalError, accessRefusalOf, publicErrorMessage } from "@/lib/api/errors";
+import type { AccessRefusal } from "@/lib/access-refusals";
 
 export async function resolvePackAction(data: {
   source: PackSource;

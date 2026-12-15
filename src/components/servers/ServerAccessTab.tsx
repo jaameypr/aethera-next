@@ -21,20 +21,34 @@ import {
   updateServerAccessAction,
 } from "@/app/(app)/actions/servers";
 import { searchUsersAction } from "@/app/(app)/actions/projects";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 
 interface AccessEntry {
   userId: string;
   username: string;
   permissions: string[];
+  /** The project's owner or an admin: only the owner changes their access. */
+  ownerOnly?: boolean;
 }
 
 interface ServerAccessTabProps {
   serverId: string;
   access: AccessEntry[];
+  /** Owns the server's project: may change anyone's access, to anything. */
+  isOwner?: boolean;
+  /** The permissions the user holds on the server: who is not the owner gives no more (see assertMayChangeServerAccess). */
+  held?: string[];
 }
 
-export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
+export function ServerAccessTab({ serverId, access, isOwner = true, held = [] }: ServerAccessTabProps) {
   const { t } = useLocale();
+
+  // What the server allows, offered as such: who is not the owner gives only
+  // what they hold here, and changes only entries holding no more than that
+  // (and not the owner's or an admin's).
+  const mayGive = (perm: string) => isOwner || held.includes(perm);
+  const mayChange = (entry: AccessEntry) =>
+    isOwner || (!entry.ownerOnly && entry.permissions.every((p) => held.includes(p)));
 
   const PERMISSION_OPTIONS = [
     { value: "server.start",    label: t("servers.access.permStart") },
@@ -57,7 +71,7 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
   const [debounce, setDebounce] = useState<ReturnType<typeof setTimeout> | null>(null);
 
   // Selected permissions for new invite
-  const [selectedPerms, setSelectedPerms] = useState<string[]>(["server.console"]);
+  const [selectedPerms, setSelectedPerms] = useState<string[]>(() => (mayGive("server.console") ? ["server.console"] : []));
 
   useEffect(() => {
     setEntries(access);
@@ -93,19 +107,27 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
       try {
         if (existing) {
           const merged = [...new Set([...existing.permissions, ...selectedPerms])];
-          await updateServerAccessAction({ serverId, userId: selected._id, permissions: merged });
+          const result = await updateServerAccessAction({ serverId, userId: selected._id, permissions: merged });
+          if (isAccessRefusal(result)) {
+            toast.error(accessRefusalText(t, result));
+            return;
+          }
           setEntries((prev) =>
             prev.map((e) => e.userId === selected._id ? { ...e, permissions: merged } : e),
           );
         } else {
-          await grantServerAccessAction({ serverId, userId: selected._id, permissions: selectedPerms });
+          const result = await grantServerAccessAction({ serverId, userId: selected._id, permissions: selectedPerms });
+          if (isAccessRefusal(result)) {
+            toast.error(accessRefusalText(t, result));
+            return;
+          }
           setEntries((prev) => [...prev, { userId: selected._id, username: selected.username, permissions: selectedPerms }]);
         }
         toast.success(t("servers.access.accessGranted", { username: selected.username }));
         setQuery("");
         setSelected(null);
         setResults([]);
-        setSelectedPerms(["server.console"]);
+        setSelectedPerms(mayGive("server.console") ? ["server.console"] : []);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : t("common.error"));
       }
@@ -115,7 +137,11 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
   function handleRemove(userId: string) {
     startTransition(async () => {
       try {
-        await removeServerMemberAction({ serverId, userId });
+        const result = await removeServerMemberAction({ serverId, userId });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
+        }
         setEntries((prev) => prev.filter((e) => e.userId !== userId));
         toast.success(t("servers.access.accessRemoved"));
       } catch (err) {
@@ -135,7 +161,11 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
 
     startTransition(async () => {
       try {
-        await updateServerAccessAction({ serverId, userId, permissions: newPermissions });
+        const result = await updateServerAccessAction({ serverId, userId, permissions: newPermissions });
+        if (isAccessRefusal(result)) {
+          toast.error(accessRefusalText(t, result));
+          return;
+        }
         setEntries((prev) =>
           prev.map((e) =>
             e.userId === userId ? { ...e, permissions: newPermissions } : e,
@@ -204,10 +234,11 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
                   <button
                     key={opt.value}
                     type="button"
+                    disabled={!mayGive(opt.value)}
                     onClick={() => toggleNewPerm(opt.value)}
                     aria-pressed={active}
                     className={cn(
-                      "flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-[background-color,color,transform] duration-150 active:scale-95",
+                      "flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-[background-color,color,transform] duration-150 active:scale-95 disabled:pointer-events-none disabled:opacity-50",
                       active
                         ? "bg-info-muted text-info"
                         : "bg-secondary text-muted-foreground hover:bg-accent",
@@ -256,7 +287,7 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
                       return (
                         <button
                           key={opt.value}
-                          disabled={isPending}
+                          disabled={isPending || !mayChange(entry) || !mayGive(opt.value)}
                           onClick={() => handleTogglePermission(entry.userId, opt.value)}
                           aria-pressed={active}
                           className={cn(
@@ -276,7 +307,7 @@ export function ServerAccessTab({ serverId, access }: ServerAccessTabProps) {
                 <Button
                   variant="ghost"
                   size="icon"
-                  disabled={isPending}
+                  disabled={isPending || !mayChange(entry)}
                   onClick={() => handleRemove(entry.userId)}
                 >
                   <Trash2 className="h-4 w-4 text-muted-foreground transition-colors hover:text-destructive" />

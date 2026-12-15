@@ -21,9 +21,9 @@ function hasAccess(
 
 export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
   try {
+    // A project the caller is not in is not told apart from none.
     const project = await getProject(params.key);
-    if (!project) return Response.json({ error: "Project not found" }, { status: 404 });
-    if (!hasAccess(project, session.userId)) throw forbidden();
+    if (!project || !hasAccess(project, session.userId)) throw notFound("Project not found");
 
     return Response.json(project);
   } catch (error) {
@@ -48,8 +48,9 @@ export const PATCH = withAuth(async (req: NextRequest, { session, params }) => {
 export const DELETE = withAuth(
   async (req: NextRequest, { session, params }) => {
     try {
+      // A project the caller is not in is not told apart from none; its members learn it is the owner's.
       const project = await getProject(params.key);
-      if (!project) throw notFound("Project not found");
+      if (!project || !hasAccess(project, session.userId)) throw notFound("Project not found");
       if (project.owner.toString() !== session.userId) throw forbidden();
 
       const { confirmationName } = await req.json();

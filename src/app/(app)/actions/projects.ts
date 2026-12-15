@@ -20,11 +20,19 @@ import {
   assertProjectAdmin,
 } from "@/lib/services/project-access";
 import { searchUsersToAdd } from "@/lib/services/user.service";
-import { publicErrorMessage } from "@/lib/api/errors";
+import { accessRefusalOf, publicErrorMessage } from "@/lib/api/errors";
+import type { AccessRefusal } from "@/lib/access-refusals";
 
 // Every action here is a public endpoint (its id is in the page's bundle): it
 // decides on its own who may call it, whatever the page offers. The rules are
 // the API routes' (project-access), so both ways in agree.
+
+/** A refusal a page says in its user's words (see access-refusals), or the error as no more than publicErrorMessage lets out. */
+function failure(err: unknown, fallback: string): AccessRefusal {
+  const refusal = accessRefusalOf(err);
+  if (refusal) return refusal;
+  throw new Error(publicErrorMessage(err, fallback));
+}
 
 function revalidateProject(projectKey?: string) {
   revalidatePath("/projects");
@@ -36,7 +44,7 @@ function revalidateProject(projectKey?: string) {
 export async function createProjectAction(data: {
   key: string;
   name: string;
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
@@ -44,7 +52,7 @@ export async function createProjectAction(data: {
     const project = await createProject({ key: data.key, name: data.name, owner: session.userId });
     await logAction(project.key, "PROJECT_CREATED", session.userId, { name: project.name });
   } catch (err) {
-    throw new Error(publicErrorMessage(err, "Failed to create project"));
+    return failure(err, "Failed to create project");
   }
 
   revalidateProject(data.key);
@@ -100,16 +108,17 @@ export async function addProjectMemberAction(data: {
   projectKey: string;
   userId: string;
   role: ProjectMemberRole;
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
   try {
-    const { userId, role } = await assertMayAddMember(data.projectKey, session.userId, data.userId, data.role);
-    await addMember(data.projectKey, userId, role);
+    const checked = await assertMayAddMember(data.projectKey, session.userId, data.userId, data.role);
+    const { userId, role } = checked;
+    await addMember(data.projectKey, userId, role, checked);
     await logAction(data.projectKey, "MEMBER_ADDED", session.userId, { userId, role });
   } catch (err) {
-    throw new Error(publicErrorMessage(err, "Failed to add member"));
+    return failure(err, "Failed to add member");
   }
 
   revalidateProject(data.projectKey);
@@ -120,22 +129,18 @@ export async function updateProjectMemberRoleAction(data: {
   projectKey: string;
   userId: string;
   role: ProjectMemberRole;
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
   try {
     // A change names its role: none at all is refused as an unknown one, not read as a removal.
-    const { userId, role } = await assertMayChangeMember(
-      data.projectKey,
-      session.userId,
-      data.userId,
-      data.role ?? null,
-    );
-    await updateMemberRole(data.projectKey, userId, role!);
+    const checked = await assertMayChangeMember(data.projectKey, session.userId, data.userId, data.role ?? null);
+    const { userId, role } = checked;
+    await updateMemberRole(data.projectKey, userId, role!, checked);
     await logAction(data.projectKey, "MEMBER_ROLE_CHANGED", session.userId, { userId, role });
   } catch (err) {
-    throw new Error(publicErrorMessage(err, "Failed to update member role"));
+    return failure(err, "Failed to update member role");
   }
 
   revalidateProject(data.projectKey);
@@ -145,16 +150,17 @@ export async function updateProjectMemberRoleAction(data: {
 export async function removeProjectMemberAction(data: {
   projectKey: string;
   userId: string;
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
   try {
-    const { userId } = await assertMayChangeMember(data.projectKey, session.userId, data.userId);
-    await removeMember(data.projectKey, userId);
+    const checked = await assertMayChangeMember(data.projectKey, session.userId, data.userId);
+    const { userId } = checked;
+    await removeMember(data.projectKey, userId, checked);
     await logAction(data.projectKey, "MEMBER_REMOVED", session.userId, { userId });
   } catch (err) {
-    throw new Error(publicErrorMessage(err, "Failed to remove member"));
+    return failure(err, "Failed to remove member");
   }
 
   revalidateProject(data.projectKey);

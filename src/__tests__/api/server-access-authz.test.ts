@@ -10,7 +10,9 @@ import mongoose from "mongoose";
 // - only the permissions a server knows, and of them only those the caller holds;
 // - not to or from someone who holds more on the server than the caller;
 // - not to or from the project's owner or its admins: those are the owner's;
-// - a new entry is for an existing, enabled account.
+// - a new entry is for an existing, enabled account;
+// - an id is the one id it is, in capitals too;
+// - a change goes through only while the entries checked are as they were.
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 // The access list is all these actions touch: the services that run servers stay out.
@@ -148,11 +150,49 @@ async function permissionsOf(userId: string) {
   return (await accessList()).find((a) => a.userId === userId)?.permissions;
 }
 
-async function expectRefused(call: () => Promise<unknown>) {
+/**
+ * The action is refused, and the list is as it was: it throws, or answers
+ * with a refusal (with `refusal`, that one: the code its page says in words).
+ */
+async function expectRefused(call: () => Promise<unknown>, refusal?: string) {
   const before = await accessList();
-  await expect(call()).rejects.toThrow();
+  const outcome = await call().then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  if ("value" in outcome) expect(outcome.value).toMatchObject({ refusal: refusal ?? expect.any(String) });
+  else expect(refusal, `threw ${String(outcome.error)}`).toBeUndefined();
   expect(await accessList()).toEqual(before);
 }
+
+/**
+ * Lets `change` land just before the first write to the server is sent, as a
+ * request at the same time would (the query stays a query).
+ */
+function meanwhile(change: () => Promise<unknown>) {
+  const target = ServerModel as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const original = target.updateOne.bind(ServerModel);
+  let ran = false;
+  const spy = vi.spyOn(target, "updateOne").mockImplementation((...args: unknown[]) => {
+    if (ran) return original(...args);
+    ran = true;
+    const query = original(...args) as { exec: (...a: unknown[]) => Promise<unknown> };
+    const exec = query.exec.bind(query);
+    query.exec = async (...a: unknown[]) => {
+      await change();
+      return exec(...a);
+    };
+    return query;
+  });
+  return () => spy.mockRestore();
+}
+
+/** Sets someone's permissions on the server in the database, as the owner at the same time would. */
+const setPermissions = (userId: string, permissions: string[]) =>
+  ServerModel.collection.updateOne(
+    { _id: SERVER_ID, "access.userId": new mongoose.Types.ObjectId(userId) },
+    { $set: { "access.$.permissions": permissions } },
+  );
 
 const grant = (actor: string, userId: unknown, permissions: unknown) =>
   as(actor).then(() => actions.grantServerAccessAction({ serverId: SID, userId, permissions } as never));
@@ -240,5 +280,63 @@ describe("removeServerMemberAction", () => {
   ])("lets %s go", async (_who, actor, target) => {
     await remove(actor, target);
     expect(await permissionsOf(target)).toBeUndefined();
+  });
+});
+
+describe("what the page says of a refusal", () => {
+  it.each([
+    ["changing an admin", () => update(KEEPER, ADMIN, ["server.console"]), "ACCESS_OWNER_ONLY"],
+    ["changing who holds more", () => update(KEEPER, MANAGER, ["server.console"]), "ACCESS_HOLDS_MORE"],
+    ["giving what they do not hold", () => grant(KEEPER, TARGET, ["server.files"]), "ACCESS_NOT_HELD"],
+  ])("a holder of server.settings %s: its code", async (_what, call, refusal) => {
+    await expectRefused(call, refusal);
+  });
+});
+
+describe("an id in capitals is the one id it is", () => {
+  it.each([
+    ["removing an admin", () => remove(KEEPER, ADMIN.toUpperCase())],
+    ["removing who holds more", () => remove(KEEPER, MANAGER.toUpperCase())],
+    ["changing who holds more", () => update(KEEPER, MANAGER.toUpperCase(), ["server.console"])],
+    ["giving someone who has an entry a second one", () => grant(OWNER, PLAIN.toUpperCase(), ["server.start"])],
+  ])("refuses a holder of server.settings (or the owner) %s by it", async (_what, call) => {
+    await expectRefused(call);
+  });
+
+  it("lets the owner change someone named by it", async () => {
+    await update(OWNER, MANAGER.toUpperCase(), ["server.console"]);
+    expect(await permissionsOf(MANAGER)).toEqual(["server.console"]);
+  });
+});
+
+describe("a change goes through only to what was checked", () => {
+  it("refuses changing someone given more than the caller holds meanwhile", async () => {
+    const restore = meanwhile(() => setPermissions(PLAIN, ["server.console", "server.files"]));
+    try {
+      expect(await update(KEEPER, PLAIN, ["server.settings"])).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(PLAIN)).toEqual(["server.console", "server.files"]);
+  });
+
+  it("refuses removing someone given more than the caller holds meanwhile", async () => {
+    const restore = meanwhile(() => setPermissions(PLAIN, ALL));
+    try {
+      expect(await remove(KEEPER, PLAIN)).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(PLAIN)).toEqual(ALL);
+  });
+
+  it("refuses who lost server.settings meanwhile", async () => {
+    const restore = meanwhile(() => setPermissions(KEEPER, ["server.console"]));
+    try {
+      expect(await grant(KEEPER, TARGET, ["server.console"])).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(TARGET)).toBeUndefined();
   });
 });

@@ -98,6 +98,8 @@ interface SettingsTabProps {
   canMove?: boolean;
   /** What the server's host does for routing: the Connection section needs it. */
   routingHost?: ConnectionHost;
+  /** Whether the user owns or is a member of the server's project (else they came by a server-level grant). */
+  inProject?: boolean;
 }
 
 export function SettingsTab({
@@ -107,6 +109,7 @@ export function SettingsTab({
   hostRemoved = false,
   canMove = false,
   routingHost,
+  inProject = true,
 }: SettingsTabProps) {
   const router = useRouter();
   const { t } = useLocale();
@@ -195,7 +198,8 @@ export function SettingsTab({
         throw new Error(body.error ?? t("servers.settings.deleteFailed"));
       }
       toast.success(t("servers.settings.deleted"));
-      router.push(`/projects/${projectKey}`);
+      // The project's page is for its owner and members; who got here by a server-level grant goes home.
+      router.push(inProject ? `/projects/${projectKey}` : "/dashboard");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("servers.settings.deleteFailed"));
       setDeleting(false);

@@ -16,6 +16,11 @@ import mongoose from "mongoose";
 //   to the limit its entry names;
 // - finding users by name: for who may add someone (owner or admin of a
 //   project, or who holds server.settings on a server), as text, not a pattern.
+// - the server permissions a role brings, an admin gives on each server only
+//   as far as they hold them there (the owner gives them all);
+// - a change goes through only while what was checked still holds (the
+//   caller's role, the member's), else it is refused as changed meanwhile;
+// - a project the caller is not in is not told apart from none (404).
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
@@ -44,6 +49,8 @@ const LEGACY_CREATOR = oid(); // projects.create, through a role
 const PRESET_ADMIN = oid(); // project.*, through a role (the "Administrator" preset)
 const LIMITED = oid(); // project.create with a limit of 1
 const DENIED = oid(); // project.create from a role, denied on the user
+const LEGACY_LIMITED = oid(); // projects.create up to 1 from a role, project.create (no limit) on the user
+const LIMITED_BY_OLD_NAME = oid(); // project.create from a role, projects.create up to 1 on the user
 const NOBODY = oid(); // no account
 
 const KEY = "guarded";
@@ -92,6 +99,7 @@ beforeAll(async () => {
     { name: "legacy-creators", permissions: [{ name: "projects.create", allow: true }] },
     { name: "administrators", permissions: [{ name: "project.*", allow: true }] },
     { name: "creators", permissions: [{ name: "project.create", allow: true }] },
+    { name: "legacy-limited", permissions: [{ name: "projects.create", allow: true, value: 1 }] },
   ]);
   await UserModel.collection.insertMany([
     user(OWNER, "owner"),
@@ -109,6 +117,14 @@ beforeAll(async () => {
     user(PRESET_ADMIN, "preset-admin", { roles: ["administrators"] }),
     user(LIMITED, "limited", { permissions: [{ name: "project.create", allow: true, value: 1 }] }),
     user(DENIED, "denied", { roles: ["creators"], permissions: [{ name: "project.create", allow: false }] }),
+    user(LEGACY_LIMITED, "legacy-limited", {
+      roles: ["legacy-limited"],
+      permissions: [{ name: "project.create", allow: true }],
+    }),
+    user(LIMITED_BY_OLD_NAME, "limited-by-old-name", {
+      roles: ["creators"],
+      permissions: [{ name: "projects.create", allow: true, value: 1 }],
+    }),
     ...Array.from({ length: 12 }, (_, i) => user(oid(), `bulk${String(i).padStart(2, "0")}`)),
   ]);
 });
@@ -191,12 +207,58 @@ async function serverAccessOf(userId: string) {
     ?.permissions;
 }
 
-/** The action is refused, and nothing in the database changed. */
-async function expectRefused(call: () => Promise<unknown>) {
+/**
+ * The action is refused, and nothing in the database changed: it throws, or
+ * answers with a refusal (with `refusal`, that one: the code its page says in
+ * its user's words).
+ */
+async function expectRefused(call: () => Promise<unknown>, refusal?: Record<string, unknown> | string) {
   const before = await dbState();
-  await expect(call()).rejects.toThrow();
+  const outcome = await call().then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  if ("value" in outcome) {
+    expect(outcome.value).toMatchObject(
+      typeof refusal === "object" ? refusal : { refusal: refusal ?? expect.any(String) },
+    );
+  } else {
+    expect(refusal, `threw ${String(outcome.error)}`).toBeUndefined();
+  }
   expect(await dbState()).toEqual(before);
 }
+
+/**
+ * Lets `change` land between an action's check and its write: the first call
+ * of `method` on `model` runs it just before the database is asked,
+ * as a request at the same time would. A query stays a query (`.lean()` and
+ * the like still chain); `create` runs it before it saves.
+ */
+function meanwhile(model: object, method: string, change: () => Promise<unknown>) {
+  const target = model as Record<string, (...args: unknown[]) => unknown>;
+  const original = target[method].bind(model);
+  let ran = false;
+  const spy = vi.spyOn(target, method).mockImplementation((...args: unknown[]) => {
+    if (ran) return original(...args);
+    ran = true;
+    if (method === "create") return change().then(() => original(...args));
+    const query = original(...args) as { exec: (...a: unknown[]) => Promise<unknown> };
+    const exec = query.exec.bind(query);
+    query.exec = async (...a: unknown[]) => {
+      await change();
+      return exec(...a);
+    };
+    return query;
+  });
+  return () => spy.mockRestore();
+}
+
+/** Sets a member's role in the database, as the owner's request at the same time would. */
+const setRole = (userId: string, role: string) =>
+  ProjectModel.collection.updateOne(
+    { key: KEY, "members.userId": new mongoose.Types.ObjectId(userId) },
+    { $set: { "members.$.role": role } },
+  );
 
 async function api(userId: string, method: string, path: string, body?: unknown) {
   const { token } = await signAccessToken(userId, []);
@@ -268,6 +330,42 @@ describe("addProjectMemberAction", () => {
 
     expect(await roleOf(TARGET)).toBe(role);
   });
+
+  it("lets an admin add a manager with no more on a server than the admin holds there", async () => {
+    // The owner narrowed the admin on this server.
+    await ServerModel.collection.updateOne(
+      { _id: SERVER_ID, "access.userId": new mongoose.Types.ObjectId(ADMIN) },
+      { $set: { "access.$.permissions": ["server.start", "server.console"] } },
+    );
+    await add(ADMIN, { userId: TARGET, role: "manager" });
+
+    expect(await roleOf(TARGET)).toBe("manager");
+    expect(await serverAccessOf(TARGET)).toEqual(["server.start", "server.console"]);
+  });
+
+  it("lets the owner add a manager with all a manager's server permissions", async () => {
+    await add(OWNER, { userId: TARGET, role: "manager" });
+    expect(await serverAccessOf(TARGET)).toEqual(MANAGING);
+  });
+
+  it("refuses an admin made a viewer between the check and the write", async () => {
+    await as(ADMIN);
+    const restore = meanwhile(ProjectModel, "updateOne", () => setRole(ADMIN, "viewer"));
+    try {
+      expect(await actions.addProjectMemberAction({ projectKey: KEY, userId: TARGET, role: "manager" })).toMatchObject({
+        refusal: "CHANGED_MEANWHILE",
+      });
+    } finally {
+      restore();
+    }
+    expect(await roleOf(TARGET)).toBeUndefined();
+    expect(await serverAccessOf(TARGET)).toBeUndefined();
+  });
+
+  it("keeps the id it is given in capitals as the one id it is", async () => {
+    await add(OWNER, { userId: TARGET.toUpperCase(), role: "viewer" });
+    expect(await roleOf(TARGET)).toBe("viewer");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -292,6 +390,34 @@ describe("updateProjectMemberRoleAction", () => {
     ["the owner, with someone who is not in the project", OWNER, TARGET, "viewer"],
   ])("refuses %s", async (_who, actor, target, role) => {
     await expectRefused(() => change(actor, target, role));
+  });
+
+  it("lets the owner change a member named by an id in capitals", async () => {
+    await change(OWNER, MANAGER.toUpperCase(), "viewer");
+    expect(await roleOf(MANAGER)).toBe("viewer");
+  });
+
+  it("refuses an admin changing someone the owner made an admin meanwhile", async () => {
+    await as(ADMIN);
+    const restore = meanwhile(ProjectModel, "updateOne", () => setRole(MANAGER, "admin"));
+    try {
+      expect(
+        await actions.updateProjectMemberRoleAction({ projectKey: KEY, userId: MANAGER, role: "viewer" }),
+      ).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect(await roleOf(MANAGER)).toBe("admin");
+    expect(await serverAccessOf(MANAGER)).toEqual(MANAGING);
+  });
+
+  it("lets an admin make a viewer a manager with no more on a server than the admin holds there", async () => {
+    await ServerModel.collection.updateOne(
+      { _id: SERVER_ID, "access.userId": new mongoose.Types.ObjectId(ADMIN) },
+      { $set: { "access.$.permissions": ["server.console"] } },
+    );
+    await change(ADMIN, VIEWER, "manager");
+    expect(await serverAccessOf(VIEWER)).toEqual(["server.console"]);
   });
 
   it("lets the owner make a manager an admin, with the admin's server permissions", async () => {
@@ -351,6 +477,19 @@ describe("removeProjectMemberAction", () => {
     await remove(ADMIN, target);
 
     expect(await roleOf(target)).toBeUndefined();
+  });
+
+  it("refuses an admin removing someone the owner made an admin meanwhile", async () => {
+    await as(ADMIN);
+    const restore = meanwhile(ProjectModel, "updateOne", () => setRole(MANAGER, "admin"));
+    try {
+      expect(await actions.removeProjectMemberAction({ projectKey: KEY, userId: MANAGER })).toMatchObject({
+        refusal: "CHANGED_MEANWHILE",
+      });
+    } finally {
+      restore();
+    }
+    expect(await roleOf(MANAGER)).toBe("admin");
   });
 });
 
@@ -412,8 +551,8 @@ describe("createProjectAction", () => {
   it.each([
     ["who holds no right to", STRANGER],
     ["whose role grants it, but who is denied it themselves", DENIED],
-  ])("refuses %s", async (_who, actor) => {
-    await expectRefused(() => create(actor, "fresh"));
+  ])("refuses %s, in words the page says", async (_who, actor) => {
+    await expectRefused(() => create(actor, "fresh"), "PROJECT_CREATE_DENIED");
     expect(await ProjectModel.exists({ key: "fresh" })).toBeNull();
   });
 
@@ -428,11 +567,43 @@ describe("createProjectAction", () => {
     expect(created?.owner.toString()).toBe(actor);
   });
 
-  it("keeps to the limit the permission names", async () => {
+  it("keeps to the limit the permission names, and says it", async () => {
     await create(LIMITED, "first");
     expect(await ProjectModel.exists({ key: "first" })).not.toBeNull();
 
-    await expectRefused(() => create(LIMITED, "second"));
+    await expectRefused(() => create(LIMITED, "second"), { refusal: "PROJECT_LIMIT", limit: 1 });
+  });
+
+  it("keeps to the limit when another create counted the projects at the same time", async () => {
+    // The other create counted none too, and saved its project first.
+    const restore = meanwhile(ProjectModel, "create", () =>
+      ProjectModel.collection.insertOne({
+        name: "Parallel",
+        key: "parallel",
+        owner: new mongoose.Types.ObjectId(LIMITED),
+        members: [],
+        createdAt: new Date(Date.now() - 1000),
+        updatedAt: new Date(),
+      }),
+    );
+    try {
+      expect(await create(LIMITED, "second")).toMatchObject({ refusal: "PROJECT_LIMIT", limit: 1 });
+    } finally {
+      restore();
+    }
+    expect(await ProjectModel.countDocuments({ owner: LIMITED })).toBe(1);
+    expect(await ProjectModel.exists({ key: "second" })).toBeNull();
+  });
+
+  it("reads a limit from a role under the old name as overridden by the user's own entry without one", async () => {
+    await create(LEGACY_LIMITED, "first");
+    await create(LEGACY_LIMITED, "second");
+    expect(await ProjectModel.countDocuments({ owner: LEGACY_LIMITED })).toBe(2);
+  });
+
+  it("keeps to a limit on the user under the old name over a role's entry without one", async () => {
+    await create(LIMITED_BY_OLD_NAME, "first");
+    await expectRefused(() => create(LIMITED_BY_OLD_NAME, "second"), { refusal: "PROJECT_LIMIT", limit: 1 });
   });
 });
 
@@ -588,5 +759,52 @@ describe("GET /api/users/search", () => {
   it("reads the query as text, not as a pattern", async () => {
     expect(await get(OWNER, ".*")).toEqual([]);
     expect((await get(OWNER, "targ")).map((u) => u.username)).toEqual(["target"]);
+  });
+});
+
+describe("a project the caller is not in is not told apart from none", () => {
+  const get = async (actor: string, key: string) => {
+    const { GET } = await import("@/app/api/projects/[key]/route");
+    return GET(await api(actor, "GET", `/api/projects/${key}`), params({ key }));
+  };
+  const del = async (actor: string, key: string) => {
+    const { DELETE } = await import("@/app/api/projects/[key]/route");
+    return DELETE(await api(actor, "DELETE", `/api/projects/${key}`, { confirmationName: "Guarded" }), params({ key }));
+  };
+  const logs = async (actor: string, key: string) => {
+    const { GET } = await import("@/app/api/projects/[key]/logs/route");
+    return GET(await api(actor, "GET", `/api/projects/${key}/logs`), params({ key }));
+  };
+
+  it.each([
+    ["GET /api/projects/[key]", get],
+    ["DELETE /api/projects/[key]", del],
+    ["GET /api/projects/[key]/logs", logs],
+  ])("%s: 404 for someone outside it, as for no project", async (_what, call) => {
+    const before = await dbState();
+    expect((await call(STRANGER, KEY)).status).toBe(404);
+    expect((await call(STRANGER, "nope")).status).toBe(404);
+    expect(await dbState()).toEqual(before);
+  });
+
+  it("DELETE /api/projects/[key]: 403 for a member who is not the owner", async () => {
+    expect((await del(ADMIN, KEY)).status).toBe(403);
+  });
+
+  it("GET /api/projects/[key]: the project for a member", async () => {
+    expect((await get(VIEWER, KEY)).status).toBe(200);
+  });
+});
+
+describe("POST /api/projects at the limit", () => {
+  it("answers 403 with the limit's code and the limit", async () => {
+    const { POST } = await import("@/app/api/projects/route");
+    const post = async (key: string) =>
+      POST(await api(LIMITED, "POST", "/api/projects", { key, name: `Project ${key}` }), params({}));
+    expect((await post("first")).status).toBe(201);
+
+    const res = await post("second");
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "PROJECT_LIMIT", limit: 1 });
   });
 });

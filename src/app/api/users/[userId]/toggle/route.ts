@@ -21,8 +21,8 @@ export const POST = withPermission("admin.users", async (req: NextRequest, { ses
       return Response.json({ error: "User not found" }, { status: 404 });
     }
 
-    await assertMayManageUser(session.userId, params.userId);
-    await setEnabled(params.userId, enabled);
+    const checked = await assertMayManageUser(session.userId, params.userId, "toggle");
+    await setEnabled(params.userId, enabled, checked);
     return Response.json({ success: true, enabled });
   } catch (error) {
     return errorResponse(error);
