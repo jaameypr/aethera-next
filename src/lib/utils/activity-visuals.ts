@@ -115,6 +115,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NETWORK_CLUSTER_APPLIED: { Icon: RotateCw, className: "text-info" },
   NETWORK_NODE_REMOVED: { Icon: ServerOff, className: "text-destructive" },
   NETWORK_NODE_STANDALONE: { Icon: ServerCog, className: "text-warning" },
+  NETWORK_NODE_SHUT_OUT: { Icon: ServerOff, className: "text-warning" },
   ROUTE_LIMITS_CHANGED: { Icon: Network, className: "text-warning" },
   ROUTE_HOLD_RELEASED: { Icon: Network, className: "text-warning" },
 };

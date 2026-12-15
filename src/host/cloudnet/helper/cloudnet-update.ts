@@ -165,6 +165,18 @@ export async function runCloudnetUpdate(o: {
     }
   };
 
+  /**
+   * Gives services the time to end. CloudNet reads it at its next start, and
+   * now where it is alone: in a cluster, reading its config anew puts this
+   * node's tasks in place of those of all others. Not known is in one.
+   */
+  const giveTime = async (): Promise<void> => {
+    if (!(await o.system.files.raiseStopTime())) return;
+    const nodes = record(await o.rest.call("GET", "/api/v3/cluster"))?.nodes;
+    if (Array.isArray(nodes) && nodes.length <= 1) await o.rest.call("POST", "/api/v3/node/reload?type=config");
+    else log("CloudNet may be in a cluster, so it is not told to read its config anew: its services have more time to end from its next start on");
+  };
+
   /** The services noted before CloudNet was stopped; none when the update ended before that. */
   const noted = async (): Promise<Service[]> => {
     try {
@@ -264,11 +276,7 @@ export async function runCloudnetUpdate(o: {
   try {
     const services = await running();
     await writeWhole(folder, SERVICES_FILE, JSON.stringify(services), { dir: 0o755, file: 0o600 });
-    try {
-      if (await o.system.files.raiseStopTime()) await o.rest.call("POST", "/api/v3/node/reload?type=config");
-    } catch (err) {
-      log(`CloudNet's time to stop a service could not be raised: ${messageOf(err)}`);
-    }
+    await giveTime().catch((err: unknown) => log(`CloudNet's time to stop a service could not be raised: ${messageOf(err)}`));
     await at("stopping");
     log(`Stopping CloudNet ${work.from} and its services...`);
     await o.system.stopCloudnet();

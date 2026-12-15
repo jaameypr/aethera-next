@@ -2681,6 +2681,9 @@ export const de = {
       NETWORK_NODE_STANDALONE_FAILED:
         "Der Node {node} des Netzwerks {network} konnte nicht wieder für sich allein laufen (gestartet von {actor})",
       NETWORK_NODE_STANDALONE_CANCELLED: "{actor} hat abgebrochen, dass der Node {node} des Netzwerks {network} wieder für sich allein läuft",
+      NETWORK_NODE_SHUT_OUT: "Der Node {node} des Netzwerks {network} lässt {revoked} nicht mehr herein (widerrufen von {actor})",
+      NETWORK_NODE_SHUT_OUT_FAILED:
+        "Der Node {node} des Netzwerks {network} lässt {revoked} vielleicht noch herein, weil er es noch nicht erfahren hat (widerrufen von {actor})",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
@@ -2828,6 +2831,7 @@ export const de = {
         NETWORK_CLUSTER_APPLIED: "Node-Adressen neu verteilt",
         NETWORK_NODE_REMOVED: "Node aus Netzwerk entfernt",
         NETWORK_NODE_STANDALONE: "Node wieder für sich allein",
+        NETWORK_NODE_SHUT_OUT: "Widerrufener Node ausgesperrt",
       },
       nodesLog: "Nodes",
     },
@@ -3673,6 +3677,7 @@ export const de = {
       generic: "Das hat nicht geklappt. Versuch es noch einmal.",
       load: "Die Backups konnten nicht geladen werden.",
       busy: "Der Node arbeitet schon an einem Backup dieses Services oder an so vielen, wie er auf einmal schafft. Versuch es noch einmal, wenn das fertig ist.",
+      nodeUpdating: "Auf diesem Node wird gerade CloudNet oder der Runner aktualisiert. Versuch es noch einmal, wenn das fertig ist.",
       inUse: "Dieses Backup wird gerade erstellt, wiederhergestellt oder heruntergeladen.",
       filesChanging: "Gerade wurde eine Datei dieses Services geändert. Versuch es noch einmal, wenn das fertig ist.",
       notStopped: "Der Service hat nicht rechtzeitig gestoppt.",
@@ -3702,7 +3707,13 @@ export const de = {
     first: "Erster Node",
     outdated: "Hat alte Adressen",
     address: "{address} im Cluster",
-    revoked: "Diesen Nodes wurde der Zugang zum Panel entzogen, aber die anderen Nodes des Netzwerks lassen sie noch herein: {nodes}. Entferne sie, dann tragen die anderen sie aus.",
+    revoked:
+      "Diese Nodes wurden widerrufen: {nodes}. Die anderen Nodes des Netzwerks lassen sie nicht mehr herein, außer hier ist einer genannt. Entferne sie, um sie aus der Liste zu nehmen.",
+    stillIn: {
+      away: "{node} war nicht da und lässt {revoked} vielleicht noch herein. Er erfährt es, sobald er zurück ist.",
+      note: "Die anderen Nodes des Netzwerks lassen diese Maschine ab dann nicht mehr herein. Dabei startet nichts neu.",
+      trying: "{node} hat noch nicht bestätigt, dass er {revoked} nicht mehr hereinlässt. Das Panel fragt ihn weiter.",
+    },
     actions: {
       connect: "Verbinden",
       endpoint: "Adresse",
@@ -3714,10 +3725,11 @@ export const de = {
       templates:
         "Templates und die Dateien statischer Services liegen auf jeder Maschine für sich: CloudNet kopiert sie nicht auf die anderen Nodes. Ein Task braucht seine Templates auf jedem Node, auf dem er läuft. In der Konsole des Nodes, der sie hat, kopiert dieser Befehl eines auf die anderen, und zwar über das, was sie unter diesem Namen haben:",
       templatesExample: "cluster push templates local:Lobby/default",
-      reconnect: "Nodes finden sich, wenn CloudNet startet. Einer, der eine Weile getrennt war, bleibt allein, bis du ihn wieder verbindest.",
+      reconnect:
+        "Nodes finden sich, wenn CloudNet startet. Einer, der eine Weile getrennt war, bleibt allein, bis du ihn wieder verbindest. Tasks, die du gelöscht hast, während ein Node weg war, können mit ihm zurückkommen: Sieh dann bei den Tasks nach und lösch sie noch einmal.",
     },
     apply: {
-      hint: "Einige Nodes waren nicht da, als sich der Cluster geändert hat, und haben noch die alten Adressen: {nodes}.",
+      hint: "Einige Nodes haben nicht erfahren, dass sich der Cluster geändert hat, und haben noch alte Adressen oder die alte Node-Liste von CloudNet: {nodes}.",
       button: "Neue Adressen geben",
     },
     standalone: {
@@ -3786,6 +3798,12 @@ export const de = {
       copy: "Befehl kopieren",
       copied: "Kopiert",
     },
+    split:
+      "Der Cluster ist auseinandergefallen: {keep} und {restart} laufen beide, aber ohne einander. Jede Seite hält sich für den Head und lässt vielleicht dieselben Services laufen. Von selbst heilt das nicht. Verbinde {restart} wieder: CloudNet startet dort neu, und die Services darauf stoppen.",
+    leftover: {
+      hint: "Diese Tasks gibt es nur auf {node}: {tasks}. Sie wurden auf den anderen Nodes gelöscht, während er weg war. Lösch sie in der Konsole von {node}, sonst können sie auf allen Nodes zurückkommen, wenn er neu startet:",
+      example: "tasks delete OldTask",
+    },
     loose: {
       hint: "Diese Tasks behalten ihre Dateien, sind aber an keinen Node gebunden: {tasks}. Ist der Node mit ihren Dateien weg, startet CloudNet sie mit leeren Dateien auf einem anderen, und eine Welt sieht aus, als wäre sie weg. Binde jeden in der Konsole an seinen Node:",
       example: "tasks task Survival add node Node-1",
@@ -3804,6 +3822,7 @@ export const de = {
       restartOne: "CloudNet startet auf {node} neu, und jeder Service auf ihm stoppt. Die anderen Nodes laufen weiter.",
       statics: "Statische Services behalten ihre Dateien. Die, die CloudNet nicht von selbst startet, musst du danach wieder starten.",
       tasks: "Die Tasks und Gruppen von {first} gelten dann für das ganze Netzwerk. Die, die auf {node} selbst angelegt wurden, werden ersetzt.",
+      apart: "Tasks und Gruppen, die auf {node} geändert wurden, während er getrennt war, werden durch die der anderen Nodes ersetzt.",
       tied: "Statische Tasks werden an {first} gebunden, denn ihre Dateien sind nur dort. Sonst würde CloudNet sie mit leeren Dateien auf einem anderen Node starten, wenn {first} weg ist.",
       reached: "Hier erreichen sich die Nodes (UDP). Stimmt eine Adresse nicht, zum Beispiel hinter einem Router? Dann setz sie zuerst unter Adresse.",
       notKnown: "nicht bekannt",
@@ -3867,6 +3886,7 @@ export const de = {
       notRegistered: "CloudNet auf einem laufenden Node hat den anderen nicht aufgenommen. Mehr sagt die Konsole des Nodes.",
       notWhole: "Nicht jeder Node sieht jeden anderen. Die, die sich sehen, laufen weiter. Verbinde den fehlenden noch einmal.",
       nodeFailed: "Ein Node hat die Änderung nicht angenommen. Warum, steht im Log des Panels.",
+      backupRuns: "Auf einem Node wird gerade ein Backup gemacht oder wiederhergestellt. Verbinde ihn noch einmal, wenn das fertig ist. Sein CloudNet wurde nicht neu gestartet.",
       notAlone: "Im Cluster ist mehr als ein Node.",
       notInOne: "Dieses Netzwerk hat keinen Cluster.",
       notRemoving: "Auf die Services dieses Nodes wartet niemand mehr.",
@@ -3913,6 +3933,7 @@ export const de = {
         lost: "Andere Services, die jemand von Hand gestartet hat, und alles auf rotierenden Services ist weg.",
         stays: "Konfiguration, Templates und die Dateien statischer Services bleiben. Module, die du selbst hinzugefügt hast, werden nicht aktualisiert: Prüfe, ob sie mit der neuen Version laufen.",
         back: "Antwortet die neue Version nicht, geht der Node auf die vorherige zurück.",
+        backup: "Wird auf einem Node gerade ein Backup gemacht oder wiederhergestellt, wartet das Update dort bis zu 30 Minuten. Reicht das nicht, lässt es den Node aus und macht mit dem nächsten weiter.",
         cancel: "Abbrechen",
         confirm: "CloudNet stoppen und aktualisieren",
       },
@@ -3922,6 +3943,7 @@ export const de = {
       failed: "Das Update von CloudNet auf {version} ist fehlgeschlagen",
       node: {
         waiting: "wartet, bis er dran ist",
+        backup: "wartet, bis das Backup dort fertig ist",
         running: "beginnt",
         download: "lädt die neue Version herunter",
         stop: "Services werden gestoppt, Welten werden gespeichert",
@@ -3930,6 +3952,7 @@ export const de = {
         done: "aktualisiert",
         failed: "fehlgeschlagen",
         skipped: "unverändert",
+        leftForBackup: "unverändert: Dort wurde noch ein Backup gemacht oder wiederhergestellt. Aktualisiere CloudNet noch einmal, wenn es fertig ist",
       },
       stillBefore: "CloudNet läuft dort wieder in der vorherigen Version.",
       notBack: "CloudNet antwortet dort nicht: Sieh auf der Maschine nach.",

@@ -62,6 +62,7 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   CLUSTER_NOT_REGISTERED: "networkCluster.errors.notRegistered",
   CLUSTER_NOT_WHOLE: "networkCluster.errors.notWhole",
   CLUSTER_NODE_FAILED: "networkCluster.errors.nodeFailed",
+  CLUSTER_BACKUP_RUNS: "networkCluster.errors.backupRuns",
   CLUSTER_NOT_ALONE: "networkCluster.errors.notAlone",
   CLUSTER_NOT_IN_ONE: "networkCluster.errors.notInOne",
   CLUSTER_NOT_REMOVING: "networkCluster.errors.notRemoving",

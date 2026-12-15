@@ -41,6 +41,7 @@ const BACKUP_TEXTS: Readonly<Record<string, string>> = {
   BACKUP_BUSY: "busy",
   HELPER_BUSY: "busy",
   FILES_CHANGING: "filesChanging",
+  NODE_UPDATING: "nodeUpdating",
   NO_DISK_ROOM: "noDiskRoom",
   TOO_LARGE: "tooLarge",
   REFUSED: "refused",

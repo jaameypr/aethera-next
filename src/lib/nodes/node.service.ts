@@ -384,19 +384,31 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
  * Takes a node's key away: its sessions end at once, its connections close,
  * its waiting orders fail, and it cannot open a session again. Its record
  * stays, with the key, so the key can never be enrolled again.
+ *
+ * The other nodes of a CloudNet node's network shut its machine out of their
+ * WireGuard net, at once and without this waiting for them or failing over
+ * them. `told` are those that did already.
  */
-export async function revokeNode(nodeId: string, actorId: string): Promise<void> {
+export async function revokeNode(nodeId: string, actorId: string, options: { told?: readonly string[] } = {}): Promise<void> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
   await connectDB();
   const now = new Date();
+  // Every one there is, also while the node has no place in the cluster yet: a change may be giving it one.
+  const others = (await othersOf(nodeId)).filter((id) => !options.told?.includes(id.toString()));
   const node = await NodeModel.findOneAndUpdate(
     { _id: nodeId, state: { $in: ["pending", "active"] } },
-    { $set: { state: "revoked", revokedAt: now, revokedBy: actorId } },
+    { $set: { state: "revoked", revokedAt: now, revokedBy: actorId, ...(others.length > 0 ? { stillPeerOf: others } : {}) } },
     { new: true },
   ).lean<INode>();
   if (!node) throw notFound("Node not found");
   // As its record has it, however the caller wrote it: all that follows goes by the id's text.
   nodeId = node._id.toString();
+  if (others.length > 0) {
+    // Only here: a panel without a network has no use for it.
+    void import("@/lib/networks/cluster-shut-out")
+      .then(({ shutOutAt }) => Promise.all(others.map((id) => shutOutAt(id.toString()))))
+      .catch((err: unknown) => console.error(`[nodes] The others of the network of ${node.name} were not told it is revoked:`, err));
+  }
 
   await InstallTokenModel.updateMany(
     { node: node._id, usedAt: { $exists: false }, expiresAt: { $gt: now } },
@@ -416,6 +428,16 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
     await forgetServicesOfNode(nodeId).catch((err) => console.warn("[nodes] The services of a revoked node are still remembered:", err));
     await settleBackupsOfNode(nodeId).catch((err) => console.warn("[nodes] Backups a revoked node was at are not settled yet:", err));
   }
+}
+
+/** The active nodes of the same network as `nodeId`; none for a servers node. */
+async function othersOf(nodeId: string): Promise<mongoose.Types.ObjectId[]> {
+  const node = await NodeModel.findById(nodeId).select("network").lean<Pick<INode, "_id" | "network">>();
+  if (!node?.network) return [];
+  const others = await NodeModel.find({ _id: { $ne: node._id }, network: node.network, state: "active" })
+    .select("_id")
+    .lean<Pick<INode, "_id">[]>();
+  return others.map((one) => one._id);
 }
 
 // ---------------------------------------------------------------------------
@@ -499,7 +521,8 @@ export interface NodeRemoval {
 export async function removeNode(
   nodeId: string,
   actorId: string,
-  options: { leaveData: boolean; leftCluster?: boolean },
+  /** `told`: the nodes of its network that have it as a peer no more. */
+  options: { leaveData: boolean; leftCluster?: boolean; told?: readonly string[] },
 ): Promise<NodeRemoval> {
   const left = await leftOnNode(nodeId);
   const node = await NodeModel.findById(nodeId)
@@ -518,10 +541,16 @@ export async function removeNode(
       "NODE_NOT_EMPTY",
     );
   }
-  if (node.state === "pending" || node.state === "active") await revokeNode(nodeId, actorId);
+  const { told = [] } = options;
+  if (node.state === "pending" || node.state === "active") await revokeNode(nodeId, actorId, { told });
   const removed = await NodeModel.findOneAndUpdate(
     { _id: nodeId, state: "revoked" },
-    { $set: { state: "removed", removedAt: new Date(), removedBy: actorId }, $unset: { update: 1 } },
+    {
+      $set: { state: "removed", removedAt: new Date(), removedBy: actorId },
+      $unset: { update: 1 },
+      // One that was revoked before, and these could not be told then.
+      ...(told.length > 0 ? { $pull: { stillPeerOf: { $in: told.map((id) => new mongoose.Types.ObjectId(id)) } } } : {}),
+    },
   );
   if (!removed) throw conflict("The node changed meanwhile");
   forgetNode(nodeId);

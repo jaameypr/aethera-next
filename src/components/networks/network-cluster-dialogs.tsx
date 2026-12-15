@@ -83,7 +83,7 @@ function Failure({ text }: { text: string | null }) {
 export function ConnectNodeDialog({ networkKey, view, node, onClose, onChanged }: DialogProps & { node: ClusterNodeView }) {
   const { t } = useLocale();
   const { busy, error, send } = useSend();
-  const others = view.nodes.filter((n) => n.id !== node.id && n.link !== "joining" && n.link !== "alone");
+  const others = view.nodes.filter((n) => n.id !== node.id && !n.revoked && n.link !== "joining" && n.link !== "alone");
   const first = view.nodes.find((n) => n.first);
   // While nobody is in a cluster, the first one becomes a cluster's node along with this one.
   const both = others.length === 0 && first && first.id !== node.id;
@@ -110,6 +110,7 @@ export function ConnectNodeDialog({ networkKey, view, node, onClose, onChanged }
           {first && first.id !== node.id && node.link !== "apart" && (
             <p className="text-muted-foreground">{t("networkCluster.connect.tasks", { first: first.name, node: node.name })}</p>
           )}
+          {node.link === "apart" && <p className="text-muted-foreground">{t("networkCluster.connect.apart", { node: node.name })}</p>}
           <div className="space-y-2">
             <p className="text-muted-foreground">{t("networkCluster.connect.reached")}</p>
             <dl className="space-y-1">

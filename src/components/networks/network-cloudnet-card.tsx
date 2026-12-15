@@ -35,7 +35,7 @@ export interface CloudnetView {
     nodes: {
       name: string;
       state: NodeUpdateState;
-      step: "download" | "stop" | "start" | "back" | null;
+      step: "backup" | "download" | "stop" | "start" | "back" | null;
       error: string | null;
       back: boolean | null;
       missing: string[];
@@ -57,6 +57,13 @@ const STATE_BADGES: Record<CloudnetView["state"], "enabled" | "default" | "stopp
   "too-new": "stopped",
   unknown: "disabled",
 };
+
+/** What the line of a node says: a backup in its way before all else, and a step only of one at work. */
+function nodeText({ state, step }: { state: NodeUpdateState; step: string | null }): string {
+  if (step === "backup" && state === "skipped") return "leftForBackup";
+  if (step === "backup" && (state === "waiting" || state === "running")) return "backup";
+  return state === "running" && step ? step : state;
+}
 
 function NodeMark({ state }: { state: NodeUpdateState }) {
   if (state === "running") return <Loader2 aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-info motion-safe:animate-spin" />;
@@ -191,6 +198,7 @@ export function NetworkCloudnetCard({
               <li>{t("networkUpdates.cloudnet.dialog.lost")}</li>
               <li>{t("networkUpdates.cloudnet.dialog.stays")}</li>
               <li>{t("networkUpdates.cloudnet.dialog.back")}</li>
+              <li>{t("networkUpdates.cloudnet.dialog.backup")}</li>
             </ul>
             {error && (
               <p role="alert" className="text-sm text-destructive">
@@ -230,7 +238,7 @@ function UpdateProgress({ update, canManage }: { update: NonNullable<CloudnetVie
               <p className="break-words">
                 <span className="font-medium">{node.name}</span>{" "}
                 <span className="text-muted-foreground">
-                  {t(`networkUpdates.cloudnet.node.${node.state === "running" && node.step ? node.step : node.state}`)}
+                  {t(`networkUpdates.cloudnet.node.${nodeText(node)}`)}
                 </span>
               </p>
               {node.error && <p className="break-words text-destructive">{node.error}</p>}

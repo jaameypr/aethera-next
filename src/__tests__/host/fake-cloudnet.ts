@@ -45,6 +45,8 @@ export class FakeCloudnet {
   noLive = false;
   /** A start is answered as taken, and nothing starts. */
   refuseStart = false;
+  /** CloudNet's own name of the node: another one once it joined a cluster that has this one. */
+  node = "Node-1";
   /** Makes no service from a configuration. */
   refuseConfiguration = false;
   /** What a service was made from over REST, as it was sent. */
@@ -178,7 +180,7 @@ export class FakeCloudnet {
       body: body === undefined ? "" : JSON.stringify(body),
     });
     const [, , , kind, name, what] = c.path.split("/");
-    if (kind === "node") return answer(200, { nodeInfoSnapshot: { node: { uniqueId: "Node-1" } } });
+    if (kind === "node") return answer(200, { nodeInfoSnapshot: { node: { uniqueId: this.node } } });
     if (kind === "task") {
       const task = this.tasks.get(name);
       return task ? answer(200, { name, ...task }) : answer(404);
@@ -190,7 +192,7 @@ export class FakeCloudnet {
       if (set) {
         this.tasks.get(set[1])!.maintenance = this.stuckMaintenance || set[2] === "true";
         this.switched.push(`${set[1]} ${set[2]}`);
-      } else if (create) {
+      } else if (create && create[3] === this.node && this.tasks.has(create[1])) {
         this.add(`${create[1]}-${create[2]}`, { running: false, autoDelete: true, node: create[3] });
       }
       return answer(200, { lines: [] });

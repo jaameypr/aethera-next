@@ -4,9 +4,11 @@ import { isUpdateId } from "../../protocol/cloudnet-releases";
 import {
   parseClusterConfigSpec,
   parseClusterStatus,
+  parsePeerNames,
   parseWireguardSpec,
   type ClusterConfigSpec,
   type ClusterStatus,
+  type PeerName,
   type WireguardSpec,
 } from "../../protocol/cluster";
 import { isVersion } from "../../protocol/messages";
@@ -28,6 +30,7 @@ import { isVersion } from "../../protocol/messages";
  *                                                   → {"ok":true,"state":"updating"}
  *   {"verb":"cluster"}                              → {"ok":true,"cluster":<ClusterStatus>}
  *   {"verb":"wireguard",<WireguardSpec>}            → {"ok":true,"cluster":<ClusterStatus>}
+ *   {"verb":"wireguardKeep","peers":[<PeerName>…]}  → {"ok":true,"cluster":<ClusterStatus>}
  *   {"verb":"wireguardOff"}                         → {"ok":true,"cluster":<ClusterStatus>}
  *   {"verb":"clusterConfig",<ClusterConfigSpec>}    → {"ok":true,"state":"restarting"} or "saved"
  *   {"verb":"clusterLocal"}                         → {"ok":true,"state":"restarting"} or "saved"
@@ -39,7 +42,7 @@ import { isVersion } from "../../protocol/messages";
  * `updateCloudnet` takes CloudNet's files from the runner's folder
  * `cloudnet`, checked the same way, and starts the unit that puts them in
  * place (cloudnet-work.ts); its end is in a file, not in an answer.
- * The last six are a cluster's (cluster.ts).
+ * The last seven are a cluster's (cluster.ts).
  *
  * Pure: the helper and the runner both read it.
  */
@@ -53,6 +56,7 @@ export type HelperRequest =
   | { verb: "updateCloudnet"; id: string; version: string }
   | { verb: "cluster" }
   | ({ verb: "wireguard" } & WireguardSpec)
+  | { verb: "wireguardKeep"; peers: PeerName[] }
   | { verb: "wireguardOff" }
   | ({ verb: "clusterConfig" } & ClusterConfigSpec)
   | { verb: "clusterLocal" }
@@ -95,6 +99,12 @@ export const HELPER_UPDATE_RUNTIME_MAX_MS = 300_000;
  * the runner before (30 s).
  */
 export const HELPER_STOP_MAX_MS = 90_000;
+/**
+ * The age from which an update's lock is one left behind: no helper is at
+ * work that long, also not one its unit stops at the end of its time and
+ * that goes back to the runner before.
+ */
+export const HELPER_UPDATE_LOCK_STALE_MS = HELPER_UPDATE_RUNTIME_MAX_MS + HELPER_STOP_MAX_MS;
 
 /** The most the helper runs for `r`. */
 export function helperRuntimeMaxMs(r: HelperRequest): number {
@@ -155,6 +165,8 @@ export function parseHelperRequest(line: string): HelperRequest {
       const { address, range, peers } = object(value, ["verb", "address", "range", "peers"]);
       return { verb, ...parseWireguardSpec({ address, range, peers }) };
     }
+    case "wireguardKeep":
+      return { verb, peers: parsePeerNames(object(value, ["verb", "peers"]).peers) };
     case "clusterConfig": {
       const { clusterId, self, nodes, restart } = object(value, ["verb", "clusterId", "self", "nodes", "restart"]);
       return { verb, ...parseClusterConfigSpec({ clusterId, self, nodes, restart }) };

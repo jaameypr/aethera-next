@@ -631,6 +631,31 @@ cn_unit() {
   cat > "$UNIT_DIR/$1" && chmod 0644 "$UNIT_DIR/$1" || fail "$CN_FAILED"
 }
 
+# Whether CloudNet's unit is from before it had Restart=always and OOMPolicy
+# (see step 7). What its owner chose instead of them stays as it is.
+cn_restart_old() {
+  grep -qsx 'Restart=on-failure' "$UNIT_DIR/cloudnet.service"
+}
+cn_oom_old() {
+  [ -f "$UNIT_DIR/cloudnet.service" ] && ! grep -q '^OOMPolicy=' "$UNIT_DIR/cloudnet.service"
+}
+
+# Gives it them. systemd reads it with the next daemon-reload, and CloudNet
+# keeps running.
+cn_cloudnet_renew() {
+  cn_again=
+  cn_oom=
+  if cn_restart_old; then cn_again=1; fi
+  if cn_oom_old; then cn_oom=1; fi
+  [ -n "$cn_again$cn_oom" ] || return 0
+  awk -v again="$cn_again" -v oom="$cn_oom" '
+    again && $0 == "Restart=on-failure" { $0 = "Restart=always" }
+    { print }
+    again && /^Description=/ { print "StartLimitIntervalSec=0" }
+    oom && $0 == "[Service]" { print "OOMPolicy=continue" }
+  ' "$UNIT_DIR/cloudnet.service" > "$CN_TMP/unit" && cn_unit cloudnet.service < "$CN_TMP/unit" || fail "$CN_FAILED"
+}
+
 ${CLOUDNET_FILES_FUNCTIONS}
 cn_install() {
   umask 022
@@ -746,14 +771,23 @@ AETHERA_LAUNCHER_CNL
   # on. Then it sets the interface up before CloudNet starts, which listens
   # at its address, and CloudNet's config takes its cluster at each start
   # (aethera-runner cloudnet-config).
+  # Restart=always: when the kernel ends CloudNet's own process, its launcher
+  # says all went well. Whoever means to stop CloudNet stops the unit. It is
+  # started again without a limit: past one, systemd refuses every start, the
+  # panel's, and the one that puts the CloudNet before an update back, too.
+  # OOMPolicy=continue: a service of CloudNet's the kernel ends as memory ran
+  # out is one service less, which CloudNet sees; systemd's own choice would
+  # be to stop all of them.
   cn_step=7
   cn_unit cloudnet.service <<AETHERA_UNIT
 [Unit]
 Description=CloudNet node (Aethera)
+StartLimitIntervalSec=0
 After=network-online.target aethera-wireguard.service
 Wants=network-online.target aethera-wireguard.service
 
 [Service]
+OOMPolicy=continue
 Type=simple
 User=cloudnet
 Group=cloudnet
@@ -765,7 +799,7 @@ Environment=CLOUDNET_CONFIG_IPALIASES=${PUBLIC_ADDRESS_NAME};$CN_PUBLIC_ADDRESS 
 ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
 ExecStartPre=/bin/sh -c '[ ! -e $CN_HELPER_STATE/cluster/cluster.json ] || exec $CN_BIN/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25
-Restart=on-failure
+Restart=always
 RestartSec=10
 SuccessExitStatus=143
 TimeoutStopSec=${CLOUDNET_STOP_SECONDS}
@@ -1095,8 +1129,8 @@ cn_undo() {
 # One update of the runner at a time: a file holding this shell's pid, made
 # only where there is none, the same the root helper takes for an update the
 # panel ordered. One whose process is gone was left behind, and so was one
-# older than any update runs (5 minutes, as the helper has it): its number
-# may be another process's by now.
+# older than any update runs (7 minutes; the helper has 6.5): its number may
+# be another process's by now.
 cn_update_lock() {
   cn_stale=
   cn_pid=$(head -c 20 "$CN_HELPER_STATE/update.lock" 2>/dev/null) || cn_pid=
@@ -1104,7 +1138,7 @@ cn_update_lock() {
     "" | *[!0-9]*) ;;
     *) kill -0 "$cn_pid" 2>/dev/null || cn_stale=1 ;;
   esac
-  [ -z "$(find "$CN_HELPER_STATE/update.lock" -prune -type f -mmin +5 2>/dev/null)" ] || cn_stale=1
+  [ -z "$(find "$CN_HELPER_STATE/update.lock" -prune -type f -mmin +7 2>/dev/null)" ] || cn_stale=1
   if [ -n "$cn_stale" ]; then
     rm -f "$CN_HELPER_STATE/update.lock"
     # Killed after it replaced the runner and before it wrote how that ended.
@@ -1128,8 +1162,8 @@ cn_update() {
   [ -f "$CN_BIN/aethera-runner" ] && [ ! -L "$CN_BIN/aethera-runner" ] && [ -d "$CN_HELPER_STATE" ] ||
     fail "The runner of this CloudNet node is not as the install left it ($CN_BIN/aethera-runner, $CN_HELPER_STATE). $CN_FAILED"
   if [ "$(sha256sum "$CN_BIN/aethera-runner" | cut -d' ' -f1)" = "$CN_RUNNER_SHA256" ]; then
-    if cn_files_missing; then
-      cn_files_update
+    if cn_files_missing || cn_restart_old || cn_oom_old; then
+      cn_units_update
       return 0
     fi
     say "The runner is this panel's already ($CN_RUNNER_VERSION): nothing to update."
@@ -1148,6 +1182,7 @@ cn_update() {
   systemctl stop aethera-runner.service || fail "The runner did not stop. $CN_FAILED"
   # What the new runner needs of the machine, where the node is from before
   # it. The runner before runs with it too, should it come back.
+  cn_cloudnet_renew
   cn_files_add
   # The runner before gets its second name first; the new one then takes the
   # first in one step.

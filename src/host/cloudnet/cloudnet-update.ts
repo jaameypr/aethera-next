@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { HostError } from "../errors";
 import {
@@ -14,7 +15,17 @@ import {
   type CloudnetUpdateState,
 } from "../protocol/cloudnet-releases";
 import { printable } from "../protocol/messages";
-import { CLOUDNET_FILE_MAX_BYTES, readLastCloudnetUpdate, readWork, type Phase } from "./helper/cloudnet-work";
+import { notedJobs } from "./backups/journal";
+import {
+  CLOUDNET_FILE_MAX_BYTES,
+  readLastCloudnetUpdate,
+  readWork,
+  releaseToUpdateTo,
+  stageCloudnetUpdate,
+  workFolder,
+  type Phase,
+} from "./helper/cloudnet-work";
+import { updateFolder } from "./helper/update";
 import { unzipOne } from "./unzip";
 
 /**
@@ -30,6 +41,8 @@ import { unzipOne } from "./unzip";
 export const CLOUDNET_DOWNLOAD_MAX_MS = 5 * 60_000;
 /** In the runner's state folder: where the helper takes CloudNet's files from. */
 export const CLOUDNET_FOLDER = "cloudnet";
+
+const BUSY = "A backup is being made or restored on this node: update CloudNet once that is done";
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -98,13 +111,29 @@ export class CloudnetUpdates {
       installed: () => Promise<string>;
       /** Asks the helper to take the files in `dir`. */
       install: (order: { id: string; version: string }) => Promise<void>;
+      /** A backup is made or restored on this node now: its service is not stopped under it. */
+      diskBusy: () => boolean;
       fetch: typeof fetch;
       releases?: readonly CloudnetRelease[];
       log?: (line: string) => void;
     },
   ) {}
 
-  /** Begins the update `order` names; refused (UPDATE_REFUSED) when it is none this build knows, or one is under way. */
+  /** Its files are downloaded now; from there on it is root's work (underWay). */
+  get downloading(): boolean {
+    return this.download !== null;
+  }
+
+  /** Whether an update is under way, its download or root's part. */
+  async underWay(): Promise<boolean> {
+    return this.downloading || (await readWork(this.o.helperDir)) !== null;
+  }
+
+  /**
+   * Begins the update `order` names; refused (UPDATE_REFUSED) when it is none
+   * this build knows, or one is under way, and BACKUP_BUSY while a backup is
+   * made or restored: the panel waits for that one and asks again.
+   */
   async start(order: CloudnetUpdateOrder): Promise<{ state: "updating" }> {
     const refuse = (message: string): never => {
       throw new HostError("UPDATE_REFUSED", message);
@@ -115,7 +144,9 @@ export class CloudnetUpdates {
     const from = await this.o.installed();
     const newer = compareCloudnetVersions(order.version, from);
     if (newer === null || newer <= 0) refuse(`CloudNet ${order.version} is not newer than the one installed (${from})`);
-    if (this.download || (await readWork(this.o.helperDir))) refuse("An update of CloudNet is under way on this node");
+    if ((await readWork(this.o.helperDir)) || this.download) refuse("An update of CloudNet is under way on this node");
+    // Nothing is waited for from here to the next line: a backup that would begin asks for it (handlers.ts).
+    if (this.o.diskBusy()) throw new HostError("BACKUP_BUSY", BUSY);
     this.download = { id: order.id, version: order.version };
     this.ended = null;
     this.o.log?.(`CloudNet is updated from ${from} to ${order.version}, on the panel's order.`);
@@ -126,6 +157,7 @@ export class CloudnetUpdates {
   private async carryOut(order: CloudnetUpdateOrder, release: CloudnetRelease, from: string): Promise<void> {
     try {
       await fetchCloudnet({ release, dir: this.o.dir, fetch: this.o.fetch });
+      if (this.o.diskBusy()) throw new Error(BUSY);
       await this.o.install({ id: order.id, version: order.version });
     } catch (err) {
       const reason = printable(messageOf(err)).slice(0, UPDATE_REASON_MAX) || "Failed";
@@ -151,4 +183,64 @@ export class CloudnetUpdates {
         : null;
     return { installed: await this.o.installed(), running, last };
   }
+}
+
+/** Refuses while the runner notes a backup or a restore: the update would stop CloudNet, and its services, under it. */
+async function refuseOverBackup(backupsDir: string, version: string): Promise<void> {
+  const anyway = `To update all the same: aethera-runner update-cloudnet ${version} --anyway`;
+  const jobs = await notedJobs(backupsDir).catch((err: unknown) => {
+    throw new HostError("BACKUP_BUSY", `Whether a backup is being made or restored here is not known: ${messageOf(err)}. ${anyway}`);
+  });
+  if (!jobs.length) return;
+  const said = jobs.slice(0, 5).map(({ service, work }) => (work === "create" ? `a backup of ${service} is being made` : `${service} is being restored`));
+  throw new HostError(
+    "BACKUP_BUSY",
+    `On this node ${said.join(", ")}: run this command again once that is done. If nothing is being done there any more, ` +
+      `systemctl restart aethera-runner brings what was left to its end. ${anyway}`,
+  );
+}
+
+/**
+ * The update by root's hand on the node: root downloads the files itself,
+ * nothing of the runner's folder or the panel is used, and the same unit does
+ * the work. `anyway`: also where the runner notes a backup under way, as when
+ * the runner is broken; its notes stay, so it ends a restore later.
+ */
+export async function updateByHand(o: {
+  version: string;
+  anyway: boolean;
+  backupsDir: string;
+  helperDir: string;
+  installed: () => Promise<string>;
+  fetch: typeof fetch;
+  startUnit: () => Promise<void>;
+  log: (line: string) => void;
+  releases?: readonly CloudnetRelease[];
+  pollMs?: number;
+}): Promise<CloudnetUpdateResult> {
+  const { version, helperDir, installed, log, releases } = o;
+  const release = releaseToUpdateTo(version, await installed(), releases);
+  const refuse = async () => {
+    if (!o.anyway) await refuseOverBackup(o.backupsDir, version);
+  };
+  await refuse();
+  // Under a folder of root's alone, as updateFolder wants its parent.
+  const own = await mkdtemp(path.join(os.tmpdir(), "aethera-update-cloudnet-"));
+  const dir = path.join(own, CLOUDNET_FOLDER);
+  const id = `byhand${Date.now().toString(36)}`;
+  try {
+    log(`Fetching CloudNet ${version}...`);
+    await fetchCloudnet({ release, dir, fetch: o.fetch });
+    // One that began meanwhile. From the next step on, the runner begins none.
+    await refuse();
+    await stageCloudnetUpdate({ id, version, helperDir, installed, source: () => updateFolder(dir), startUnit: o.startUnit, releases });
+  } finally {
+    await rm(own, { recursive: true, force: true });
+  }
+  log("CloudNet stops its services one after another, then starts as the new version: this takes minutes.");
+  log("It goes on when this command is ended (journalctl -fu aethera-cloudnet-update).");
+  while (await lstat(workFolder(helperDir)).then(() => true, () => false)) await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? 2000));
+  const last = await readLastCloudnetUpdate(helperDir);
+  if (last?.id !== id) throw new Error("The update did not say how it ended: see journalctl -u aethera-cloudnet-update");
+  return last;
 }

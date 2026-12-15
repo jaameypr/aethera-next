@@ -54,7 +54,13 @@ const CLOUDNET_UPDATE_RESULTS: Record<string, string> = { started: "STARTED", fa
  * A change of a network's cluster (#63), logged twice: when it was asked for,
  * and with what came of it minutes later (no result: it is done).
  */
-const CLUSTER_CHANGES = new Set(["NETWORK_NODE_CONNECTED", "NETWORK_CLUSTER_APPLIED", "NETWORK_NODE_REMOVED", "NETWORK_NODE_STANDALONE"]);
+const CLUSTER_CHANGES = new Set([
+  "NETWORK_NODE_CONNECTED",
+  "NETWORK_CLUSTER_APPLIED",
+  "NETWORK_NODE_REMOVED",
+  "NETWORK_NODE_STANDALONE",
+  "NETWORK_NODE_SHUT_OUT",
+]);
 const CLUSTER_RESULTS: Record<string, string> = { requested: "REQUESTED", failed: "FAILED", cancelled: "CANCELLED" };
 
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
@@ -136,6 +142,8 @@ export function activityLabelParts(
     // A template of a CloudNet network, and a file or folder in it.
     template: String(details.template ?? ""),
     path: visibleText(String(details.path ?? "")),
+    // The node of a network another one shut out (NETWORK_NODE_SHUT_OUT).
+    revoked: String(details.revokedName ?? ""),
     quota: String(details.quota ?? ""),
     hours: String(details.holdHours ?? ""),
     // A route name (ROUTE_HOLD_RELEASED).

@@ -108,8 +108,8 @@ cn_files_add() {
 
 # The same on a node whose runner is this panel's already, as after an update
 # the panel ordered: the runner only starts again, to get at its folder.
-cn_files_update() {
-  CN_FAILED="The files and backups of static services do not work on this node yet."
+cn_units_update() {
+  CN_FAILED="This node still lacks units this panel needs: the files and backups of static services may not work on it."
   umask 022
   trap 'cn_update_undo' EXIT
   trap 'exit 130' INT
@@ -117,11 +117,12 @@ cn_files_update() {
   trap 'exit 129' HUP
   CN_TMP=$(mktemp -d) || fail "$CN_FAILED"
   cn_update_lock
+  cn_cloudnet_renew
   cn_files_add
   systemctl restart aethera-runner.service || fail "The runner did not start again (journalctl -u aethera-runner). $CN_FAILED"
   trap - EXIT INT TERM HUP
   rm -f "$CN_HELPER_STATE/update.lock"
   rm -rf "$CN_TMP"
-  say "Done: the runner is this panel's already ($CN_RUNNER_VERSION), and the node has now what the files and backups of static services need."
+  say "Done: the runner is this panel's already ($CN_RUNNER_VERSION), and the node has now the units it lacked."
 }
 `;

@@ -14,6 +14,7 @@ import {
   WIREGUARD_KEY,
   type ClusterConfigSpec,
   type ClusterStatus,
+  type PeerName,
   type WireguardSpec,
 } from "../../protocol/cluster";
 import { CLUSTER_FILE, CLUSTER_FOLDER, readClusterFile, type ClusterFile } from "../cluster-file";
@@ -52,6 +53,10 @@ import { RULE_PORTS_MAX, type PeerRule, type WireguardSystem } from "./wireguard
  * first, then the new rules, the interface, and the old rules' end; if a
  * step fails, what held before is put back. A helper that was killed half
  * way leaves its wish in `next`, and the change after it clears up.
+ *
+ * Ending the peers of machines that were lost or taken over (`keep`) is the
+ * one change that is never taken back: it lets nobody in, so half of it is
+ * better than none, and it is asked for again until it went through.
  */
 
 export const WIREGUARD_FOLDER = "wireguard";
@@ -339,6 +344,48 @@ export class ClusterKeeper {
           throw new Error(`WireGuard could not be set up: ${said(err)}. Putting back what was there failed too: ${said(undo)}`);
         }
         throw new Error(`WireGuard could not be set up, and is as it was: ${said(err)}`);
+      }
+      return this.read();
+    });
+  }
+
+  /**
+   * Ends every peer that is none of `named`, which it must be by its key and
+   * its address: no packet of it arrives any more, also after a start of the
+   * machine. CloudNet runs on where it listens. It goes by what is there and
+   * not by whom to end, so what an earlier change left behind ends as well.
+   */
+  async keep(named: readonly PeerName[]): Promise<ClusterStatus> {
+    return this.locked(async () => {
+      const key = await this.privateKey();
+      const { system } = this.d;
+      const { current, next: left } = await this.state();
+      const rest: Placed | null = current && {
+        ...current,
+        spec: {
+          ...current.spec,
+          peers: current.spec.peers.filter((p) => named.some((one) => one.publicKey === p.publicKey && one.address === p.address)),
+        },
+      };
+      const had = rulesOf(current);
+      const want = rulesOf(rest);
+      if (left !== undefined) {
+        // Those a change that was cut short let in go first: the state has no room for them and for those of now.
+        await this.putInterface(rest, key, [left]);
+        for (const rule of without(rulesOf(left), had)) await system.unallow(rule);
+      }
+      if (left !== undefined || rest?.spec.peers.length !== current?.spec.peers.length) {
+        // From here on no start of the machine brings them back, and `next` still says whose rules are to go.
+        await this.save({ current: rest, next: current });
+        await this.putInterface(rest, key, []);
+        for (const rule of without(had, want)) await system.unallow(rule);
+        if (left !== undefined) for (const rule of want) await system.allow(rule);
+        await this.save({ current: rest });
+      }
+      const file = await readClusterFile(this.configDir);
+      if (file?.mode === "cluster") {
+        const nodes = file.nodes.filter((n) => rest?.spec.peers.some((p) => p.address === n.address));
+        if (nodes.length < file.nodes.length) await this.writeConfig({ ...file, nodes });
       }
       return this.read();
     });

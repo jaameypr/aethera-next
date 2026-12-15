@@ -96,6 +96,7 @@ function describe(r: HelperRequest | null): string {
   if (!r) return "A request";
   if (r.verb === "update" || r.verb === "updateCloudnet") return `${r.verb} ${r.version}`;
   if (r.verb === "wireguard") return `${r.verb} ${r.address} with ${r.peers.length} peer(s)`;
+  if (r.verb === "wireguardKeep") return `${r.verb}: no peer but ${r.peers.length} named one(s)`;
   if (r.verb === "clusterConfig") return `${r.verb} ${r.self} with ${r.nodes.length} other node(s)`;
   return r.verb === "openPort" || r.verb === "closePort" ? `${r.verb} ${r.port}/${r.proto}` : r.verb;
 }
@@ -125,7 +126,7 @@ export async function runHelper(o: {
   /** Whether an update of CloudNet is at work: neither CloudNet nor the runner is touched meanwhile. */
   cloudnetUpdating?: () => Promise<boolean>;
   /** What it does for a network over several machines (cluster.ts); without it, its verbs are refused. */
-  cluster?: Pick<ClusterKeeper, "status" | "wireguard" | "config" | "stop">;
+  cluster?: Pick<ClusterKeeper, "status" | "wireguard" | "keep" | "config" | "stop">;
   /** Told the request once it is read: how long the helper may run depends on it. */
   onRequest?: (r: HelperRequest) => void;
   log: (line: string) => void;
@@ -213,6 +214,8 @@ async function carryOut(
       const spec = { address: r.address, range: r.range, peers: r.peers };
       return { answer: { ok: true, cluster: await cluster().wireguard(spec, await o.config()) } };
     }
+    case "wireguardKeep":
+      return { answer: { ok: true, cluster: await cluster().keep(r.peers) } };
     case "wireguardOff":
       return { answer: { ok: true, cluster: await cluster().wireguard(null, await o.config()) } };
     // The next three stop or restart CloudNet, under the update that is swapping it.

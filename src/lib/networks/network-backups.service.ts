@@ -19,6 +19,7 @@ import { assertCloudnetReachable, cloudnetDiskOrder } from "@/lib/nodes/cloudnet
 import { isOnline } from "@/lib/nodes/presence";
 import { assertTransferRoom, receiveForOrder, type TransferPurpose } from "@/lib/nodes/transfer";
 import { endUnmade, endUnseen, markBackupEntry, settleBackupsOfNode } from "./backups-of-node";
+import { cloudnetUpdatesNode } from "./cloudnet-update";
 import { canonicalId, objectIdOf } from "./ids";
 import {
   BACKUP_DAYS_MAX,
@@ -121,7 +122,7 @@ async function learn(networkId: string, nodeId: string): Promise<BackupList> {
       const ready = await NetworkBackupModel.findOneAndUpdate(
         { _id: record._id, state: record.state },
         { $set: { state: "ready", error: null, ...facts(there) } },
-        { new: true },
+        { returnDocument: "after" },
       ).lean<BackupDoc>();
       if (record.state === "creating" && ready) await applyRule(networkId, ready);
     } else if (record.state === "creating" && running.get(id) !== "create") {
@@ -331,8 +332,9 @@ function toRow(d: BackupDoc, node: NodeFacts, users: Map<string, string>): Backu
 // Making one
 // ---------------------------------------------------------------------------
 
-/** Refuses a job the node would refuse: one of this service runs, or as many as it takes. */
+/** Refuses a job the node would refuse: its CloudNet is updated, one of this service runs, or as many as it takes. */
 async function assertNodeFree(networkId: string, nodeId: string, service: string): Promise<void> {
+  if (await cloudnetUpdatesNode(networkId, nodeId)) throw new HttpError(409, "CloudNet is being updated on this node", "NODE_UPDATING");
   const { running } = await learn(networkId, nodeId);
   if (running.some((r) => r.service === service)) throw busy("A backup of this service is being made or restored");
   if (running.length >= BACKUP_JOBS_MAX) throw busy("This node makes or restores as many backups as it takes at once");
@@ -384,7 +386,7 @@ async function make({ access, node, service }: ServicePlace, id: string): Promis
   const ready = await NetworkBackupModel.findOneAndUpdate(
     { _id: id, state: "creating" },
     { $set: { state: "ready", ...facts(made) } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean<BackupDoc>();
   if (ready) await applyRule(access.id, ready);
 }

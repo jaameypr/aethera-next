@@ -5,26 +5,32 @@ import { NetworkModel, type ClusterJob } from "@/lib/db/models/network";
 import { NodeModel } from "@/lib/db/models/node";
 import { HttpError } from "@/lib/api/errors";
 import { cloudnetUninstallCommand } from "@/lib/nodes/setup";
-import { clusterSeenBy, looseStatics, serviceReach, type SeenNode } from "./cluster-cloudnet";
+import { clusterLiveAt, serviceReach, tasksAt, type SeenNode } from "./cluster-cloudnet";
 import { applyCluster } from "./cluster-connect";
 import { settled } from "./cluster-job";
+import { stillLetIn } from "./cluster-shut-out";
 import { clusterNodesOf, ClusterProblem, firstNode, isMember, parseEndpoint, type ClusterNode } from "./cluster-nodes";
 import type { ClusterJobView, ClusterNodeView, ClusterView, NodeLink, ServiceReach } from "./cluster-types";
+import { groupsOf } from "./cluster-whole";
 import { logNetworkAction } from "./network-log";
 
 /** A network's cluster for its Nodes tab (#63), and where its nodes reach each other. */
 
 interface Seen {
-  /** The cluster as one of its nodes sees it; null: none of them said. */
-  nodes: SeenNode[] | null;
+  /** The members in groups that are connected (cluster-whole.ts), by their ids; null: none of them said anything. */
+  groups: string[][] | null;
+  /** Those that answered. */
+  said: string[];
+  draining: string[];
   reach: ServiceReach[];
   loose: string[];
+  leftover: { id: string; tasks: string[] }[];
 }
-const NOTHING_SEEN: Seen = { nodes: null, reach: [], loose: [] };
+const NOTHING_SEEN: Seen = { groups: null, said: [], draining: [], reach: [], loose: [], leftover: [] };
 
-/** As old as what CloudNet said may be, and how long the page waits for it. */
+/** As old as what CloudNet said may be, and how long the page waits for it: longer than it takes to find a node silent (LIVE). */
 const SEEN_FRESH_MS = 10_000;
-const SEEN_WAIT_MS = 4_000;
+const SEEN_WAIT_MS = 10_000;
 
 interface Kept {
   /** What it was asked about: another change of the cluster, or another node in it, makes it worthless. */
@@ -38,30 +44,49 @@ declare global {
   var aetheraClustersSeen: Map<string, Kept> | undefined;
 }
 
-/** Asks the members one after the other, until one answers. */
+/**
+ * Asks every member: after a cut each side of a cluster takes itself for all
+ * of it, and one of them alone would not tell. A revoked one is not one of
+ * them any more, whatever its machine still does.
+ */
 async function look(members: ClusterNode[]): Promise<Seen> {
   const addresses = new Map(members.flatMap((n) => (n.cluster?.cloudnetId ? [[n.cluster.cloudnetId, n.cluster.address] as const] : [])));
-  for (const member of members) {
-    if (member.state !== "active" || !member.online) continue;
-    try {
-      const nodes = await clusterSeenBy(member.id);
-      const [reach, loose] = await Promise.all([
-        serviceReach(member.id, addresses).catch(() => []),
-        members.length > 1 ? looseStatics(member.id).catch(() => []) : [],
-      ]);
-      return { nodes, reach, loose };
-    } catch {
-      // The next one may answer.
-    }
-  }
-  return NOTHING_SEEN;
+  const told = await Promise.all(
+    members
+      .filter((n) => n.state === "active")
+      .map(async (n) => {
+        const seen: SeenNode[] | null = n.online ? await clusterLiveAt(n.id).catch(() => null) : null;
+        return { id: n.id, cloudnetId: n.cluster!.cloudnetId ?? null, seen };
+      }),
+  );
+  const said = told.flatMap((one) => (one.seen ? [one.id] : []));
+  if (said.length === 0) return NOTHING_SEEN;
+  const groups = groupsOf(told);
+  const draining = told.flatMap((one) => (told.some((by) => by.seen?.some((n) => n.draining && n.cloudnetId === one.cloudnetId)) ? [one.id] : []));
+  // What the cluster is made of, as the node says that the others take for its head.
+  const [first, ...rest] = groups[0].filter((id) => said.includes(id));
+  if (first === undefined) return { ...NOTHING_SEEN, groups, said, draining };
+  const tasksOf = async (id: string) => (told.length > 1 ? await tasksAt(id).catch(() => null) : null);
+  const [reach, tasks, ...others] = await Promise.all([serviceReach(first, addresses).catch(() => []), tasksOf(first), ...rest.map(tasksOf)]);
+  const known = new Set(tasks?.map((task) => task.name));
+  return {
+    groups,
+    said,
+    draining,
+    reach,
+    loose: (tasks ?? []).flatMap((task) => (task.loose ? [task.name] : [])),
+    leftover: rest.flatMap((id, i) => {
+      const only = tasks ? (others[i] ?? []).flatMap((task) => (known.has(task.name) ? [] : [task.name])) : [];
+      return only.length ? [{ id, tasks: only }] : [];
+    }),
+  };
 }
 
 /** What CloudNet last said of the cluster: asked again when that is old, and waited for only while nothing is known. */
 async function seenOf(networkId: string, members: ClusterNode[], job: ClusterJob | null): Promise<Seen> {
   if (members.length === 0) return NOTHING_SEEN;
   const kept = (globalThis.aetheraClustersSeen ??= new Map());
-  const of = JSON.stringify([job?.id, job?.state, members.map((n) => [n.id, n.cluster?.state])]);
+  const of = JSON.stringify([job?.id, job?.state, members.map((n) => [n.id, n.state, n.cluster?.state])]);
   let mine = kept.get(networkId);
   if (!mine || mine.of !== of) {
     mine = { of, at: 0, seen: NOTHING_SEEN, reading: null };
@@ -80,17 +105,23 @@ async function seenOf(networkId: string, members: ClusterNode[], job: ClusterJob
   return entry.seen;
 }
 
-function linkOf(node: ClusterNode, members: ClusterNode[], seen: SeenNode[] | null): NodeLink {
+function linkOf(node: ClusterNode, members: ClusterNode[], seen: Seen): NodeLink {
   if (!node.cluster) return "alone";
   if (node.cluster.state === "joining") return "joining";
   if (node.cluster.state === "leaving") return "draining";
-  if (seen === null) return "unknown";
-  const said = seen.find((one) => one.cloudnetId === node.cluster!.cloudnetId);
-  if (said?.draining) return "draining";
-  if (!said?.ready) return "apart";
-  // The one that was asked sees itself: it is connected if it sees another, or is the only one.
-  const others = members.filter((n) => n.id !== node.id);
-  return others.length === 0 || seen.some((one) => one.ready && one.cloudnetId !== said.cloudnetId) ? "connected" : "apart";
+  if (seen.groups === null) return "unknown";
+  if (seen.draining.includes(node.id)) return "draining";
+  const [main] = seen.groups;
+  const alone = members.every((n) => n.id === node.id || n.state !== "active");
+  return main.includes(node.id) && (main.length > 1 || alone) ? "connected" : "apart";
+}
+
+/** Two sides of the cluster that both run: one of them has to restart. A node that just is not there is no side. */
+function splitOf(nodes: ClusterNode[], seen: Seen): ClusterView["split"] {
+  const [main, ...others] = (seen.groups ?? []).map((group) => group.filter((id) => seen.said.includes(id))).filter((group) => group.length > 0);
+  if (!main || others.length === 0) return null;
+  const names = (ids: string[]) => nodes.filter((n) => ids.includes(n.id)).map((n) => n.name);
+  return { keep: names(main), restart: names(others.flat()) };
 }
 
 function jobView(job: ClusterJob | null): ClusterJobView | null {
@@ -112,9 +143,10 @@ function jobView(job: ClusterJob | null): ClusterJobView | null {
 /** The cluster as the network's Nodes tab shows it. `manage`: the reader holds nodes.manage, and gets addresses too. */
 export async function clusterView(networkId: string, options: { manage: boolean }): Promise<ClusterView> {
   await connectDB();
-  const [nodes, network] = await Promise.all([
+  const [nodes, network, letIn] = await Promise.all([
     clusterNodesOf(networkId),
     NetworkModel.findById(networkId).select("cluster.job").lean<{ cluster?: { job?: ClusterJob | null } }>(),
+    stillLetIn(networkId),
   ]);
   const job = settled(network?.cluster?.job);
   const members = nodes.filter(isMember);
@@ -124,7 +156,7 @@ export async function clusterView(networkId: string, options: { manage: boolean 
   const inIt = nodes.filter((n) => n.cluster !== null);
   return {
     nodes: nodes.map((node): ClusterNodeView => {
-      const link = linkOf(node, members, seen.nodes);
+      const link = linkOf(node, members, seen);
       return {
         id: node.id,
         name: node.name,
@@ -138,6 +170,8 @@ export async function clusterView(networkId: string, options: { manage: boolean 
           !node.local &&
           // One whose removal ended half way, or that was told to drain by hand, may be wanted again.
           (["alone", "joining", "apart"].includes(link) || (link === "draining" && job?.state !== "running")) &&
+          // Those the others were lost to run on: restarting them would heal nothing.
+          !(link === "apart" && seen.groups?.[0].includes(node.id)) &&
           others(node) &&
           (first?.id !== node.id || members.length > 1),
         address: options.manage ? (node.cluster?.address ?? null) : null,
@@ -146,6 +180,11 @@ export async function clusterView(networkId: string, options: { manage: boolean 
     }),
     job: jobView(job),
     reach: seen.reach,
+    stillIn: nodes
+      .filter((n) => n.state === "active" && n.cluster !== null)
+      .flatMap((n) => letIn.filter((one) => one.nodeId === n.id).map(({ revoked }) => ({ node: n.name, online: n.online, revoked }))),
+    split: splitOf(nodes, seen),
+    leftover: seen.leftover.flatMap(({ id, tasks }) => nodes.filter((n) => n.id === id).map((n) => ({ node: n.name, tasks }))),
     loose: seen.loose,
     clustered: members.length > 1,
     canStandalone: options.manage && inIt.length === 1 && inIt[0].online,

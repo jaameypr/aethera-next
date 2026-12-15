@@ -150,7 +150,7 @@ export class ServiceBackups {
   }
 
   async create(service: string, backup: string): Promise<BackupMade> {
-    return this.job({ service, backup, work: "create" }, async () => {
+    return this.job({ service, backup, work: "create" }, () => this.noted(service, async () => {
       const { files, saving, store } = this.d;
       const sum = await files.measure(service);
       if (sum.entries > BACKUP_ENTRIES_MAX || sum.bytes > BACKUP_BYTES_MAX) {
@@ -176,7 +176,22 @@ export class ServiceBackups {
       } finally {
         if (off) await saving.on(service);
       }
+    }));
+  }
+
+  /** On disk while `work` makes a backup, for who cannot ask this runner: root, updating CloudNet by hand. */
+  private async noted<T>(service: string, work: () => Promise<T>): Promise<T> {
+    const { journal } = this.d;
+    const others = (all: string[]) => all.filter((one) => one !== service);
+    await journal.change((j) => {
+      j.creates = [...others(j.creates), service];
     });
+    try {
+      return await work();
+    } finally {
+      // The backup is as good without this: the next change, or start, takes it out.
+      await journal.change((j) => void (j.creates = others(j.creates))).catch(() => {});
+    }
   }
 
   /** `saved`, unless the server was started or stopped while its files were read: then it wrote as it liked. */
@@ -224,7 +239,7 @@ export class ServiceBackups {
             return { started: false };
           }
           const made = { task: before.task, number: before.number, node: before.node };
-          if (before.configuration.autoDeleteOnStop !== false) await journal.keepConfiguration(backup, before.configuration);
+          await journal.keepConfiguration(backup, before.configuration);
           await note({ made, run: true });
           await maintenance.on(before.task, service);
           await this.putInPlace(service, backup);
@@ -293,12 +308,17 @@ export class ServiceBackups {
 
   /** Has the service run in the folder that is in place now. */
   private async startAgain(service: string, again: Again): Promise<void> {
-    const { control, files } = this.d;
+    const { control, files, log } = this.d;
     const facts = await control.facts(service);
     if (!facts) {
       // It went with its stop (autoDeleteOnStop).
       if (!again.made) throw new Error("The service is gone, and it is not known how to make it again");
-      await control.createAgain(service, again.made, again.configuration);
+      // Here, where its folder is, whatever CloudNet calls this node by now.
+      const made = { ...again.made, node: await control.ownNode() };
+      if (!(await control.createAgain(service, made, again.configuration))) {
+        log(`${service} is not started again: CloudNet has its game mode ${made.task} no more.`);
+        return;
+      }
     } else if (facts.running) {
       // Somebody was faster. In the folder that is in place: well done.
       if ((await files.working(service)) > 0) return;

@@ -268,6 +268,79 @@ describe("the update of a network's nodes", () => {
     expect(await updateOf()).toMatchObject({ state: "failed", nodes: [{ state: "failed", back: true, error: expect.stringContaining("The disk is full") }] });
   });
 
+  const backupRuns = () => {
+    throw new outbox.OrderError("The node refused", "BACKUP_BUSY", "A backup is being made or restored on this node");
+  };
+  const WAITS = { ...PACE, busyPollMs: 5, busyMaxMs: 5000 };
+
+  it("waits where a backup is made or restored, says so meanwhile, and asks again: the node after it has its turn then", async () => {
+    const [a, b] = [await node("a1"), await node("b1")];
+    let asked = 0;
+    fake.takes.set(a, (async (order) => {
+      if (++asked === 2) {
+        const { nodes, state } = (await updateOf())!;
+        expect([state, nodes[0].step, nodes[1].state]).toEqual(["running", "backup", "waiting"]);
+      }
+      if (asked < 3) backupRuns();
+      fake.states.set(a, ended(order.id));
+      return { state: "updating" };
+    }) satisfies Played);
+    plays(b);
+    await start();
+    await service.carryOutCloudnetUpdate(f.id, WAITS);
+
+    expect(orders().map((o) => o.nodeId)).toEqual([a, a, a, b]);
+    expect(new Set(orders().map((o) => o.args.id)).size).toBe(4);
+    expect(await updateOf()).toMatchObject({ state: "done", nodes: [{ state: "done" }, { state: "done" }] });
+    expect((await entries()).map((e) => e.result)).toEqual(["started", "updated"]);
+  });
+
+  it("leaves a node out whose backup takes too long, names it, and updates the others all the same", async () => {
+    const [a, b] = [await node("a1"), await node("b1")];
+    fake.takes.set(a, backupRuns);
+    plays(b);
+    await start();
+    await service.carryOutCloudnetUpdate(f.id, { ...WAITS, busyMaxMs: 30 });
+
+    const network = await NetworkModel.findById(f.id).lean();
+    expect(network?.cloudnetUpdate).toMatchObject({ state: "failed", nodes: [{ state: "skipped", step: "backup" }, { state: "done" }] });
+    // Not every node has it, so it is not the network's yet.
+    expect(network?.cloudnetVersion).toBe(OLD);
+    expect((await entries()).at(-1)).toMatchObject({ result: "failed", nodeName: "a1", error: expect.stringMatching(/backup/) });
+    expect((await NodeModel.findById(a).lean())?.cloudnetVersion).toBe(OLD);
+
+    // Again, once the backup is done: the node that was left out.
+    fake.sent.length = 0;
+    plays(a);
+    expect((await start()).status).toBe(202);
+    await service.carryOutCloudnetUpdate(f.id, WAITS);
+    expect(orders().map((o) => o.nodeId)).toEqual([a]);
+    expect((await NetworkModel.findById(f.id).lean())?.cloudnetVersion).toBe(NEW);
+  });
+
+  it("goes on waiting after a restart of the panel, and no longer in all; a node that is revoked meanwhile ends it", async () => {
+    const a = await node("a1");
+    const waited = (ms: number) =>
+      NetworkModel.updateOne(
+        { _id: f.id },
+        { $set: { "cloudnetUpdate.nodes.0.step": "backup", "cloudnetUpdate.nodes.0.busySince": new Date(Date.now() - ms) } },
+      );
+    fake.takes.set(a, backupRuns);
+    await start();
+    await waited(6000);
+    await service.carryOutCloudnetUpdate(f.id, WAITS);
+    expect(orders()).toHaveLength(1);
+    expect(await updateOf()).toMatchObject({ nodes: [{ state: "skipped" }] });
+
+    fake.takes.set(a, async () => {
+      await NodeModel.updateOne({ _id: a }, { $set: { state: "revoked" } });
+      return backupRuns();
+    });
+    await start();
+    await service.carryOutCloudnetUpdate(f.id, WAITS);
+    expect(await updateOf()).toMatchObject({ state: "failed", nodes: [{ state: "failed", error: expect.stringContaining("revoked") }] });
+  });
+
   it("asks a node whose answer was lost, and goes by what it says then", async () => {
     const a = await node("a1");
     fake.takes.set(a, ((order) => {

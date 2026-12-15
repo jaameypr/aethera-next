@@ -6,7 +6,11 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile 
 import { ORDER_RESULTS, orderTimeoutMs, ordersFor, parseVersion } from "@/host/protocol/messages";
 import { cloudnetAsset, MANIFEST_NAME, manifestText, parseReleasePin, RELEASE_BASE, SIGNATURE_NAME } from "@/host/protocol/release";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
+import { CloudnetUpdates } from "@/host/cloudnet/cloudnet-update";
 import { createCloudnetHandlers } from "@/host/cloudnet/handlers";
+import { writeWork } from "@/host/cloudnet/helper/cloudnet-work";
+import type { HostError } from "@/host/errors";
+import { releaseDigest, type CloudnetRelease, type CloudnetUpdateState } from "@/host/protocol/cloudnet-releases";
 import {
   askHelper,
   HELPER_ASK_MAX_MS,
@@ -261,6 +265,7 @@ function handlers(
     fetchUpdate?: (pin: typeof PIN, install: () => Promise<void>) => Promise<void>;
     lastUpdate?: () => Promise<LastUpdate | null>;
     diskBusy?: () => boolean;
+    disk?: Partial<Parameters<typeof createCloudnetHandlers>[0]["disk"]>;
     cloudnet?: Pick<Parameters<typeof createCloudnetHandlers>[0], "cloudnetUpdates" | "cloudnetVersion">;
   } = {},
 ) {
@@ -280,7 +285,7 @@ function handlers(
     store: new StateStore(dir, {} as RunnerState),
     update: o.fetchUpdate ?? ((_pin, install) => install()),
     lastUpdate: o.lastUpdate ?? (async () => null),
-    disk: noDisk(),
+    disk: { ...noDisk(), ...o.disk },
     diskBusy: o.diskBusy ?? (() => false),
     ...o.cloudnet,
   });
@@ -488,7 +493,7 @@ describe("the orders of an update of CloudNet itself", () => {
       cloudnet: {
         cloudnetUpdates: (i) => {
           install = i;
-          return { start, state: async () => STATE };
+          return { start, state: async () => STATE, underWay: async () => false, downloading: false };
         },
       },
     });
@@ -509,6 +514,105 @@ describe("the orders of an update of CloudNet itself", () => {
     const { h } = handlers();
     await expect(h["cloudnet.updateCloudnet"](ORDER)).rejects.toMatchObject({ code: "REFUSED" });
     await expect(h["cloudnet.updateState"]({})).rejects.toMatchObject({ code: "REFUSED" });
+  });
+
+  describe("and a backup or a restore", () => {
+    const RELEASE: CloudnetRelease = { version: ORDER.version, files: [{ name: "x.jar", url: "https://files.test/x.jar", sha256: "a".repeat(64), to: "x.jar" }] };
+    const OF = { service: "Survival-1", backup: "b".repeat(24) };
+
+    /** A node whose downloads and backups take as long as the test says. */
+    async function node() {
+      let downloaded!: () => void;
+      const download = new Promise<never>((_, reject) => (downloaded = () => reject(new Error("404"))));
+      // It may end before anybody asked for it.
+      download.catch(() => {});
+      let done!: () => void;
+      const work = new Promise<void>((resolve) => (done = resolve));
+      let jobs = 0;
+      const job = vi.fn(async () => {
+        jobs++;
+        await work;
+        jobs--;
+        return {};
+      });
+      const helperDir = path.join(dir, "helper");
+      await mkdir(helperDir, { recursive: true });
+      const { h, asked } = handlers({
+        diskBusy: () => jobs > 0,
+        disk: { "cloudnet.backups.create": job, "cloudnet.backups.restore": job },
+        cloudnet: {
+          cloudnetUpdates: (install, diskBusy) =>
+            new CloudnetUpdates({
+              dir: path.join(dir, "cloudnet"),
+              helperDir,
+              installed: async () => "4.0.0-RC16",
+              install,
+              diskBusy,
+              fetch: () => download,
+              releases: [RELEASE],
+            }),
+        },
+      });
+      const update = () => h["cloudnet.updateCloudnet"]({ ...ORDER, digest: releaseDigest(RELEASE) });
+      return { h, asked, job, update, downloaded, done, helperDir };
+    }
+
+    it.each(["cloudnet.backups.create", "cloudnet.backups.restore"] as const)("keep each other out: %s", async (order) => {
+      const { h, job, update, downloaded, done, helperDir } = await node();
+      const first = h[order](OF);
+      await vi.waitFor(() => expect(job).toHaveBeenCalledTimes(1));
+      await expect(update()).rejects.toMatchObject({ code: "BACKUP_BUSY", message: expect.stringMatching(/backup/) });
+      done();
+      await first;
+
+      // Its download…
+      expect(await update()).toEqual({ state: "updating" });
+      await expect(h[order](OF)).rejects.toMatchObject({ code: "NODE_UPDATING" });
+      downloaded();
+      await vi.waitFor(async () => expect((await h["cloudnet.updateState"]({})) as CloudnetUpdateState).toMatchObject({ running: null }));
+      // …and root's part, also one the runner was started in the middle of.
+      await writeWork(helperDir, { id: ORDER.id, from: "4.0.0-RC16", version: ORDER.version, phase: "stopping" });
+      await expect(h[order](OF)).rejects.toMatchObject({ code: "NODE_UPDATING" });
+      expect(job).toHaveBeenCalledTimes(1);
+      await rm(path.join(helperDir, "cloudnet-update"), { recursive: true });
+      await h[order](OF);
+      expect(job).toHaveBeenCalledTimes(2);
+    });
+
+    it("of which one at most begins when both are asked for at once, whichever is first", async () => {
+      for (const updateFirst of [true, false]) {
+        const { h, job, update, downloaded, done } = await node();
+        const backup = () => h["cloudnet.backups.restore"](OF);
+        const both = updateFirst ? [update(), backup()] : [backup(), update()];
+        // The one that began goes on until the test says so; the other is refused.
+        const refused = await Promise.race(both.map((one) => one.then(() => new Promise<never>(() => {}), (err: HostError) => err.code)));
+        expect(["BACKUP_BUSY", "NODE_UPDATING"]).toContain(refused);
+        const updating = ((await h["cloudnet.updateState"]({})) as CloudnetUpdateState).running !== null;
+        expect([updating, job.mock.calls.length > 0].filter(Boolean)).toHaveLength(1);
+        downloaded();
+        done();
+        await Promise.allSettled(both);
+        await vi.waitFor(async () => expect((await h["cloudnet.updateState"]({})) as CloudnetUpdateState).toMatchObject({ running: null }));
+      }
+    });
+
+    it("no backup begins while the runner itself is replaced, which would cut it short", async () => {
+      let go!: () => void;
+      const downloaded = new Promise<void>((resolve) => (go = resolve));
+      const job = vi.fn(async () => ({}));
+      const { h } = handlers({ fetchUpdate: () => downloaded.then(() => Promise.reject(new Error("404"))), disk: { "cloudnet.backups.create": job } });
+      const under = h["cloudnet.update"](PIN).catch(() => {});
+      await expect(h["cloudnet.backups.create"](OF)).rejects.toMatchObject({ code: "NODE_UPDATING" });
+      go();
+      await under;
+      await h["cloudnet.backups.create"](OF);
+      expect(job).toHaveBeenCalledTimes(1);
+    });
+
+    it("the list, a download and a deletion of backups go on", async () => {
+      const { h } = handlers({ disk: { "cloudnet.backups.list": async () => ({ backups: [], running: [] }) }, cloudnet: { cloudnetUpdates: () => ({ start: vi.fn(), state: async () => STATE, underWay: async () => true, downloading: true }) } });
+      expect(await h["cloudnet.backups.list"]({})).toEqual({ backups: [], running: [] });
+    });
   });
 
   it("the node's version is the one of root's record now, not of when the runner started", async () => {

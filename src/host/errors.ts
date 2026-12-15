@@ -72,6 +72,8 @@ export type HostErrorCode =
   | "BACKUP_BUSY"
   /** A file of the service is being changed, so no backup of it is restored now. */
   | "FILES_CHANGING"
+  /** CloudNet or the runner of the node is being updated: no backup is made or restored meanwhile. */
+  | "NODE_UPDATING"
   /** The node has no files helper: it was installed before there was one. */
   | "FILES_HELPER_MISSING"
   /** A cluster's range that holds an address or a network a CloudNet node uses already. */
