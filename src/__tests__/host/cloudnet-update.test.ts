@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { ORDER_RESULTS, orderTimeoutMs, ordersFor, parseVersion } from "@/host/protocol/messages";
 import { cloudnetAsset, MANIFEST_NAME, manifestText, parseReleasePin, RELEASE_BASE, SIGNATURE_NAME } from "@/host/protocol/release";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
@@ -22,7 +22,7 @@ import {
   type HelperRequest,
 } from "@/host/cloudnet/helper/request";
 import type { LastUpdate } from "@/host/cloudnet/helper/update";
-import { DOWNLOAD_MAX_MS, fetchUpdate, releaseBase } from "@/host/cloudnet/update";
+import { clearUpdate, DOWNLOAD_MAX_MS, fetchUpdate, releaseBase } from "@/host/cloudnet/update";
 import { answerError } from "@/host/runner/answer-error";
 import { StateStore, type RunnerState } from "@/host/runner/state";
 import { RUNNER_VERSION } from "@/host/runner/version";
@@ -32,6 +32,7 @@ import { RUNNER_VERSION } from "@/host/runner/version";
 // signature, the panel's SHA-256s, the executable's own), and only then asks
 // the root helper, which checks it all again, to replace it.
 
+const linux = process.platform === "linux";
 const keys = generateKeyPairSync("ed25519");
 const PUBLIC_KEY = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
 const BINARY = Buffer.from("the new runner\n".repeat(50_000));
@@ -221,6 +222,35 @@ const CONFIG: CloudnetConfig = {
   eulaAcceptedAt: "2026-12-13T10:00:00Z",
 };
 const LIST = { opened: [], fixed: [] };
+
+describe("the folder of an update", () => {
+  it("is taken away, and one that is not there is no error", async () => {
+    await mkdir(path.join(updateDir, "a"), { recursive: true });
+    await writeFile(path.join(updateDir, "a", "b"), "x");
+    await clearUpdate(updateDir);
+    await clearUpdate(updateDir);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  // As root nothing is kept from it: the tests run as another user there.
+  it.skipIf(!linux || process.getuid?.() === 0)("is taken away also when the runner before took the write bit from it, and from a folder in it", async () => {
+    const elsewhere = path.join(dir, "elsewhere");
+    await mkdir(elsewhere);
+    await writeFile(path.join(elsewhere, "kept"), "x");
+    await chmod(elsewhere, 0o500);
+    await mkdir(path.join(updateDir, "a"), { recursive: true });
+    await writeFile(path.join(updateDir, "a", "b"), "x");
+    await symlink(elsewhere, path.join(updateDir, "link"));
+    await chmod(path.join(updateDir, "a"), 0o500);
+    await chmod(updateDir, 0o500);
+    await clearUpdate(updateDir);
+    // A link in it is a name to remove, not a folder to open up.
+    expect(await readdir(dir)).toEqual(["elsewhere"]);
+    expect(await readdir(elsewhere)).toEqual(["kept"]);
+    expect((await stat(elsewhere)).mode & 0o777).toBe(0o500);
+    await chmod(elsewhere, 0o700);
+  });
+});
 
 /** The runner's handlers, over a helper that answers `answer` and an update that asks for the helper at once. */
 function handlers(

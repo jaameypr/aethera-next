@@ -1,6 +1,6 @@
 import { withPermission } from "@/lib/auth/guards";
 import { addNode, isNodeName, listNodes, localHostRow } from "@/lib/nodes/node.service";
-import { installCommand, nodeSetup, updateCommand } from "@/lib/nodes/setup";
+import { cloudnetUpdateCommand, installCommand, nodeSetup, updateCommand } from "@/lib/nodes/setup";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +17,7 @@ export const GET = withPermission("nodes.manage", async () => {
     nodes,
     setup: setup.ready ? { ready: true } : { ready: false, reason: setup.reason },
     updateCommand: updateCommand(),
+    cloudnetUpdateCommand: cloudnetUpdateCommand(),
   });
 });
 

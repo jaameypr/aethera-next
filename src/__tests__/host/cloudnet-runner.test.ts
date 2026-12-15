@@ -529,7 +529,7 @@ describe("the CloudNet runner's program", () => {
       const ended = new Promise<void>((resolve) => output.on("end", resolve));
       input.write(line);
       vi.spyOn(console, "error").mockImplementation(() => {});
-      await runHelper(helperOptions(instance, { input, output }));
+      await runHelper(helperOptions(instance, { input, output, signal: new AbortController().signal }));
       await ended;
       return { answer: JSON.parse(Buffer.concat(chunks).toString("utf-8")) as Record<string, unknown>, unread: input.readableLength };
     };

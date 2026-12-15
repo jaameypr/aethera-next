@@ -366,6 +366,11 @@ describe("the node list's roles", () => {
         cloudnetVersion: "4.0.0-RC17",
       });
       expect(byName.old).toMatchObject({ role: "servers", network: null, cloudnetVersion: null });
+      // What updates each role's runner by hand on its node.
+      expect(list.updateCommand).toMatch(/\/api\/nodes\/install\.sh \| sudo sh -s -- --update$/);
+      expect(list.cloudnetUpdateCommand).toMatch(/\/api\/nodes\/install\.sh \| sudo sh -s -- --role cloudnet --update$/);
+      process.env.AETHERA_CLOUDNET_RUNNER = "";
+      expect((await (await GET(req("/api/nodes", "GET", headers), ctx())).json()).cloudnetUpdateCommand).toBeNull();
     } finally {
       delete process.env.AETHERA_CLOUDNET_RUNNER;
       await mongoose.connection.collection("networks").deleteMany({});

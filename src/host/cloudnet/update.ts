@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { HostError } from "../errors";
 import {
@@ -82,9 +82,30 @@ async function small(get: typeof fetch, url: string, signal: AbortSignal): Promi
   return Buffer.concat(parts);
 }
 
-/** Takes the update's folder away: what is in it is of no use once the helper answered, or after a failure. */
+/** Gives the runner `dir` and the folders in it back to write to; links are left as they are. */
+async function openUp(dir: string): Promise<void> {
+  if (!(await lstat(dir)).isDirectory()) return;
+  await chmod(dir, 0o700);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) await openUp(path.join(dir, entry.name));
+  }
+}
+
+/**
+ * Takes the update's folder away: what is in it is of no use once the helper
+ * answered, or after a failure. Also one the runner before made without its
+ * write bit: the folder is this runner's all the same.
+ */
 export async function clearUpdate(updateDir: string): Promise<void> {
-  await rm(updateDir, { recursive: true, force: true });
+  const remove = () => rm(updateDir, { recursive: true, force: true });
+  try {
+    await remove();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "EACCES" && code !== "EPERM") throw err;
+    await openUp(updateDir);
+    await remove();
+  }
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -205,6 +206,7 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=300
+TimeoutStopSec=90
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/aethera/cloudnet-helper /etc/ufw /usr/local/bin /run
@@ -282,7 +284,7 @@ const osRelease = (id: string, version: string | null, codename = "bookworm") =>
 /** The machine's own tools on PATH; every other name there is a stub. */
 const LINKS = [
   "sh", "grep", "sed", "awk", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "chmod", "tr", "cut", "head", "tail", "wc", "dirname", "basename",
-  "readlink", "mktemp", "cmp", "openssl", "sha256sum", "unzip", "timeout", "sort", "ln",
+  "readlink", "mktemp", "cmp", "openssl", "sha256sum", "unzip", "timeout", "sort", "ln", "find",
 ];
 /**
  * The tools the script may hand a secret to: each logs its arguments to
@@ -1189,6 +1191,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
     const OLD_RUNNER = FAKE_RUNNER.replaceAll(RUNNER_VERSION, "1.3.0");
     const RUNNER = "usr/local/bin/aethera-runner";
     const LOCK = "var/lib/aethera/cloudnet-helper/update.lock";
+    const RESULT = "var/lib/aethera/cloudnet-helper/last-update.json";
 
     /** A CloudNet node as an install left it, with the runner 1.3.0. */
     beforeEach(() => {
@@ -1221,6 +1224,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         [RUNNER]: FAKE_RUNNER,
         [`${RUNNER}.old`]: OLD_RUNNER,
         "var/lib/aethera-runner/session-ok": RUNNER_VERSION,
+        [RESULT]: expect.stringContaining('"ok":true'),
       });
       // Checked before the runner stops; the runner is never run by the script, and nothing but it is restarted.
       const steps = res.calls.split("\n").filter((line) => /^(curl|install|systemctl|aethera-runner|runuser|ufw|apt-get)/.test(line));
@@ -1279,7 +1283,10 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
     it("waits for no other update: one under way refuses it, one whose process is gone does not", () => {
       writeFileSync(sys(LOCK), `${process.pid}\n`);
       const res = run(UPDATE);
-      expect(res.out).toContain(`An update of this runner is under way (${sys(LOCK)}): try again in a few minutes.`);
+      expect(res.out).toContain(
+        `An update of this runner is under way (${sys(LOCK)}): try again in a few minutes. ` +
+          "If it stays so, stop the runner (systemctl stop aethera-runner) and run this command again.",
+      );
       expect(res.status).toBe(1);
       expect(res.calls).not.toContain("systemctl");
       expect(readFileSync(sys(RUNNER), "utf-8")).toBe(OLD_RUNNER);
@@ -1289,6 +1296,82 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       writeFileSync(sys(LOCK), `${gone}\n`);
       expect(run(UPDATE).status).toBe(0);
       expect(existsSync(sys(LOCK))).toBe(false);
+    });
+
+    it("takes a lock older than any update runs as left behind, also when its number is another process's now, or it has none", () => {
+      const minutesOld = (minutes: number) => {
+        const at = new Date(Date.now() - minutes * 60_000);
+        utimesSync(sys(LOCK), at, at);
+      };
+      for (const holder of [`${process.pid}\n`, ""]) {
+        writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+        writeFileSync(sys(LOCK), holder);
+        // A helper its unit stops after 5 minutes has 90 s more to go back.
+        minutesOld(6);
+        expect(run(UPDATE).out).toContain("An update of this runner is under way");
+        minutesOld(8);
+        const res = run(UPDATE);
+        expect(res.status, res.out).toBe(0);
+        expect(existsSync(sys(LOCK))).toBe(false);
+      }
+    });
+
+    it("says that an update before was cut short (a power cut), and where the runner before that is", () => {
+      const CUT_SHORT = "An update before this one was cut short";
+      writeFileSync(sys(`${RUNNER}.old`), OLD_RUNNER);
+      const gone = spawnSync(sh, ["-c", "echo $$"]).stdout.toString().trim();
+      writeFileSync(sys(LOCK), `${gone}\n`);
+      const res = run(UPDATE);
+      expect(res.out).toContain(CUT_SHORT);
+      expect(res.out).toContain(`${sys(RUNNER)}.old`);
+      expect(res.status, res.out).toBe(0);
+      // Not of one that had ended: its result is there.
+      writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+      writeFileSync(sys(LOCK), `${gone}\n`);
+      writeFileSync(sys(RESULT), '{"version":"1.4.0","ok":true,"at":"2026-12-13T10:00:00.000Z"}');
+      const next = run(UPDATE);
+      expect(next.out).not.toContain(CUT_SHORT);
+      expect(next.status, next.out).toBe(0);
+    });
+
+    it("writes how it ended in place of how the update before did, as the helper would, and nothing when it failed", async () => {
+      writeFileSync(sys(RESULT), '{"version":"1.4.0","ok":false,"at":"2026-12-13T10:00:00.000Z","reason":"The new runner had no session"}');
+      expect(run(UPDATE).status).toBe(0);
+      const { readLastUpdate } = await import("@/host/cloudnet/helper/update");
+      const said = await readLastUpdate(sys(RESULT));
+      expect(said).toEqual({ version: RUNNER_VERSION, ok: true, at: expect.any(String) });
+      expect(Math.abs(Date.now() - Date.parse(said!.at))).toBeLessThan(60_000);
+      expect(mode(sys(RESULT))).toBe(0o644);
+
+      writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+      rmSync(sys(`${RUNNER}.old`));
+      back(run(UPDATE, { STUB_START_FAIL: "1" }));
+      expect(existsSync(sys(RESULT))).toBe(false);
+    });
+
+    it("goes through where the runner before put a folder, or a link to one, in session-ok's place", () => {
+      const marker = sys("var/lib/aethera-runner/session-ok");
+      const elsewhere = path.join(dir, "elsewhere");
+      mkdirSync(elsewhere);
+      writeFileSync(path.join(elsewhere, "kept"), "x");
+      for (const plant of [
+        () => {
+          mkdirSync(path.join(marker, "a"), { recursive: true });
+          writeFileSync(path.join(marker, "a", "b"), "x");
+          symlinkSync(elsewhere, path.join(marker, "link"));
+        },
+        () => symlinkSync(elsewhere, marker),
+      ]) {
+        writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+        rmSync(marker, { recursive: true, force: true });
+        plant();
+        const res = run(UPDATE);
+        expect(res.status, res.out).toBe(0);
+        expect(readFileSync(marker, "utf-8")).toBe(RUNNER_VERSION);
+        expect(lstatSync(marker).isFile()).toBe(true);
+        // Only the link goes, never what it leads to.
+        expect(readdirSync(elsewhere)).toEqual(["kept"]);
+      }
     });
 
     it.each([

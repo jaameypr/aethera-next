@@ -807,6 +807,7 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=300
+TimeoutStopSec=90
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=$CN_HELPER_STATE $UFW_DIR $CN_BIN /run
@@ -946,15 +947,26 @@ cn_undo() {
 
 # One update of the runner at a time: a file holding this shell's pid, made
 # only where there is none, the same the root helper takes for an update the
-# panel ordered. One whose process is gone was left behind.
+# panel ordered. One whose process is gone was left behind, and so was one
+# older than any update runs (7 minutes; the helper has 6.5): its number may
+# be another process's by now.
 cn_update_lock() {
+  cn_stale=
   cn_pid=$(head -c 20 "$CN_HELPER_STATE/update.lock" 2>/dev/null) || cn_pid=
   case "$cn_pid" in
     "" | *[!0-9]*) ;;
-    *) kill -0 "$cn_pid" 2>/dev/null || rm -f "$CN_HELPER_STATE/update.lock" ;;
+    *) kill -0 "$cn_pid" 2>/dev/null || cn_stale=1 ;;
   esac
+  [ -z "$(find "$CN_HELPER_STATE/update.lock" -prune -type f -mmin +7 2>/dev/null)" ] || cn_stale=1
+  if [ -n "$cn_stale" ]; then
+    rm -f "$CN_HELPER_STATE/update.lock"
+    # Killed after it replaced the runner and before it wrote how that ended.
+    if [ -f "$CN_BIN/aethera-runner.old" ] && [ ! -e "$CN_HELPER_STATE/last-update.json" ]; then
+      say "An update before this one was cut short (as by a power cut): nobody saw whether the runner it put in place works. The one before that is $CN_BIN/aethera-runner.old, until this update replaces it."
+    fi
+  fi
   (umask 077 && set -C && printf '%s\\n' "$$" > "$CN_HELPER_STATE/update.lock") 2>/dev/null ||
-    fail "An update of this runner is under way ($CN_HELPER_STATE/update.lock): try again in a few minutes. $CN_FAILED"
+    fail "An update of this runner is under way ($CN_HELPER_STATE/update.lock): try again in a few minutes. If it stays so, stop the runner (systemctl stop aethera-runner) and run this command again. $CN_FAILED"
   cn_locked=1
 }
 
@@ -988,14 +1000,21 @@ cn_update() {
   rm -f "$CN_BIN/aethera-runner.old" && ln "$CN_BIN/aethera-runner" "$CN_BIN/aethera-runner.old" || fail "$CN_FAILED"
   cn_replaced=1
   mv -f "$CN_BIN/aethera-runner.new" "$CN_BIN/aethera-runner" || fail "$CN_FAILED"
+  # How an update before this one ended says nothing of this runner. There is
+  # none now until this one has ended (cn_update_lock tells by it).
+  rm -f "$CN_HELPER_STATE/last-update.json" || fail "$CN_FAILED"
   # A session the new runner had before, if it ran here once, is none of now.
-  rm -f "$CN_STATE/session-ok" || fail "$CN_FAILED"
+  # The folder is the runner's own: whatever it put there goes, a folder too
+  # (a link alone, never what it leads to).
+  rm -rf "$CN_STATE/session-ok" || fail "$CN_FAILED"
   systemctl start aethera-runner.service || fail "The new runner did not start (journalctl -u aethera-runner). $CN_FAILED"
   if ! cn_wait 60 cn_session_ok; then
     journalctl -u aethera-runner -n 20 --no-pager >&2 || true
     fail "The new runner did not reach the panel within a minute (see above). $CN_FAILED"
   fi
   trap - EXIT INT TERM HUP
+  # As the helper writes it (helper/update.ts, LastUpdate).
+  printf '{"version":"%s","ok":true,"at":"%s"}\\n' "$CN_RUNNER_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$CN_HELPER_STATE/last-update.json" || :
   rm -f "$CN_HELPER_STATE/update.lock"
   rm -rf "$CN_TMP"
   say "Done: the runner is $CN_RUNNER_VERSION. The one before is kept as $CN_BIN/aethera-runner.old."

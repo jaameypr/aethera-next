@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { link, lstat, open, readlink, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
+import { link, lstat, open, readlink, realpath, rename, stat, unlink, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { HostError, isHostError } from "../../errors";
 import { syncFolder, writeWhole } from "../../local/write-whole";
@@ -11,7 +11,7 @@ import { compareVersions } from "../../protocol/semver";
 import { readSmall } from "../config";
 import { takeLock } from "./lock";
 import {
-  HELPER_UPDATE_RUNTIME_MAX_MS,
+  HELPER_UPDATE_LOCK_STALE_MS,
   UPDATE_BINARY_MAX_BYTES,
   UPDATE_FILES,
   UPDATE_MANIFEST_MAX_BYTES,
@@ -27,12 +27,13 @@ import type { HelperSystem } from "./system";
  * The runner is not trusted with any of it. The helper takes a build only
  * when the release key, compiled into the helper, signed a manifest of
  * exactly the version asked for, when that version is newer than the one
- * that runs, and when the bytes it put in place are the ones the manifest
- * names: it hashes what it writes, so a file that changes while it is read
- * is refused. It runs nothing from the runner's folder, and follows no link
- * there: each file is opened with O_NOFOLLOW (and O_NONBLOCK, so a pipe
- * does not hold it), must be a plain file, and must lie where it was asked
- * for, also when the folder became a link meanwhile.
+ * that runs (its own, so a helper that is not the installed executable any
+ * more takes none), and when the bytes it put in place are the ones the
+ * manifest names: it hashes what it writes, so a file that changes while it
+ * is read is refused. It runs nothing from the runner's folder, and follows
+ * no link there: each file is opened with O_NOFOLLOW (and O_NONBLOCK, so a
+ * pipe does not hold it), must be a plain file, and must lie where it was
+ * asked for, also when the folder became a link meanwhile.
  *
  *   <bin>/aethera-runner.new    the copy, until it is whole and checked
  *   <bin>/aethera-runner.old    the runner before, kept after an update
@@ -41,9 +42,16 @@ import type { HelperSystem } from "./system";
  *   <results>/update.lock       while an update is at work: one at a time,
  *                               also against an update by hand on the node
  *                               (install-cloudnet.ts, cn_update)
+ *
+ * A helper that is stopped while it waits (SIGTERM, as on a reboot) goes back
+ * to the runner before at once: nobody would see any more whether the new
+ * one works. One that is killed (a power cut) cannot: the new runner stays,
+ * and the next update, or the one by hand, finds the lock and says so.
  */
 
 export const RUNNER_BIN = "/usr/local/bin/aethera-runner";
+/** The executable this process runs, also after another took its place (Linux). */
+export const OWN_EXE = "/proc/self/exe";
 export const LAST_UPDATE_FILE = "last-update.json";
 export const UPDATE_LOCK_FILE = "update.lock";
 /** How long the new runner has for its first session with the panel. */
@@ -55,6 +63,7 @@ export const UPDATE_WAIT_MS = 120_000;
  */
 export const UPDATE_RESTART_DELAY_MS = 2_000;
 const POLL_MS = 1_000;
+const CUT_SHORT = "The update was cut short before the new runner had a session with the panel: the helper was stopped, as on a reboot";
 /** session-ok holds a version, nothing else. */
 const MARKER_MAX_BYTES = 64;
 const RESULT_MAX_BYTES = 4 * 1024;
@@ -94,7 +103,38 @@ function refuse(message: string): never {
 
 const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? "error";
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Waits `ms`, or until `signal`. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+  });
+}
+
+/** Whether there is anything at `file`. */
+const isThere = (file: string) => lstat(file).then(() => true, () => false);
+
+/**
+ * Whether the executable this process runs (`ownExe`) is the one installed
+ * at `binPath`: the same file, not one of the same name. A helper waits up
+ * to 5 s for its line, and the runner may be replaced in that time: the
+ * version compiled into the helper then says nothing of the runner's.
+ */
+async function isInstalled(ownExe: string, binPath: string): Promise<boolean> {
+  try {
+    const [own, installed] = await Promise.all([stat(ownExe, { bigint: true }), lstat(binPath, { bigint: true })]);
+    return own.dev === installed.dev && own.ino === installed.ino;
+  } catch {
+    return false;
+  }
+}
 
 /** A plain file, opened without following a link and without waiting for a pipe's writer. */
 async function openPlain(file: string): Promise<FileHandle> {
@@ -215,10 +255,12 @@ async function sessionOf(marker: string, version: string): Promise<boolean> {
  */
 export async function runUpdate(o: {
   version: string;
-  /** The version that runs: the helper's own, since it is the same executable. */
+  /** The version that runs: the helper's own, since it is the same executable (ownExe). */
   currentVersion: string;
   updateDir: string;
   binPath: string;
+  /** This process's executable (OWN_EXE): an update is refused unless it is the one at binPath. */
+  ownExe: string;
   publicKeyPem: string;
   arch: ReleaseArch;
   system: Pick<HelperSystem, "restartRunner">;
@@ -229,23 +271,34 @@ export async function runUpdate(o: {
   waitMs?: number;
   restartDelayMs?: number;
   pollMs?: number;
+  /** The helper is being stopped (SIGTERM): what is not done is taken back, at once. */
+  signal?: AbortSignal;
   log?: (line: string) => void;
   /** For tests: runs after the update's folder was looked at, before a file of it is opened. */
   beforeRead?: () => Promise<void>;
 }): Promise<{ answer: HelperAnswer & { ok: true }; finish: () => Promise<void> }> {
-  const { version, binPath } = o;
+  const { version, binPath, signal } = o;
   const waitMs = o.waitMs ?? UPDATE_WAIT_MS;
   const log = o.log ?? (() => {});
   const copy = `${binPath}.new`;
   const before = `${binPath}.old`;
+  let leftBehind = false;
   const release = await takeLock(path.join(o.resultDir, UPDATE_LOCK_FILE), {
     waitMs: 0,
-    staleMs: HELPER_UPDATE_RUNTIME_MAX_MS,
+    staleMs: HELPER_UPDATE_LOCK_STALE_MS,
     what: "The update's lock",
     busy: () => new HostError("UPDATE_REFUSED", "An update of this runner is under way"),
+    onLeftBehind: () => (leftBehind = true),
   });
 
   try {
+    // Killed after it replaced the runner and before it wrote how that ended.
+    if (leftBehind && (await isThere(before)) && !(await isThere(path.join(o.resultDir, LAST_UPDATE_FILE)))) {
+      log(`An update before this one was cut short (its helper was killed, as by a power cut): nobody saw whether the runner it put in place works. The one before that is ${before}.`);
+    }
+    if (!(await lstat(binPath)).isFile()) refuse(`${binPath} is not a plain file`);
+    // Under the lock, so it stays so: an update by hand takes the same one.
+    if (!(await isInstalled(o.ownExe, binPath))) refuse("The runner was replaced since this helper started: try again");
     const order = compareVersions(version, o.currentVersion);
     if (order === null || order <= 0) refuse(`The version ${version} is not newer than the runner's (${o.currentVersion})`);
     const openFile = await updateFolder(o.updateDir);
@@ -269,7 +322,6 @@ export async function runUpdate(o: {
       refuse(`The new runner's manifest is not one: ${messageOf(err)}`);
     }
     if (manifest.version !== version) refuse(`The new runner's manifest is of the version ${manifest.version}, not ${version}`);
-    if (!(await lstat(binPath)).isFile()) refuse(`${binPath} is not a plain file`);
 
     const binary = await openFile(UPDATE_FILES.binary);
     try {
@@ -278,6 +330,7 @@ export async function runUpdate(o: {
       await binary.close();
     }
 
+    if (signal?.aborted) throw new Error(CUT_SHORT);
     // The runner before gets its second name first, and the new one then
     // takes the first in one step: there is a runner at every moment.
     await unlink(before).catch((err) => {
@@ -305,20 +358,25 @@ export async function runUpdate(o: {
 
   const finish = async () => {
     try {
-      await sleep(o.restartDelayMs ?? UPDATE_RESTART_DELAY_MS);
-      let why: string | null = null;
+      await sleep(o.restartDelayMs ?? UPDATE_RESTART_DELAY_MS, signal);
+      let why: string | null = signal?.aborted ? CUT_SHORT : null;
       try {
-        await o.system.restartRunner();
+        if (why === null) await o.system.restartRunner();
         const until = Date.now() + waitMs;
-        while (!(await sessionOf(o.sessionMarker, version))) {
+        while (why === null && !(await sessionOf(o.sessionMarker, version))) {
+          if (signal?.aborted) {
+            why = CUT_SHORT;
+            break;
+          }
           if (Date.now() >= until) {
             why = `The new runner had no session with the panel within ${Math.round(waitMs / 1000)} s`;
             break;
           }
-          await sleep(o.pollMs ?? POLL_MS);
+          await sleep(o.pollMs ?? POLL_MS, signal);
         }
       } catch (err) {
-        why = `The new runner could not be started: ${messageOf(err)}`;
+        // A stop ends the systemctl it waits for as well.
+        why = signal?.aborted ? CUT_SHORT : `The new runner could not be started: ${messageOf(err)}`;
       }
       const at = () => new Date().toISOString();
       if (why === null) {
