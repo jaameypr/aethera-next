@@ -89,6 +89,12 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NETWORK_SERVICE_STOPPED: { Icon: Square, className: "text-warning" },
   NETWORK_SERVICE_RESTARTED: { Icon: RotateCw, className: "text-warning" },
   NETWORK_SERVICE_COMMAND: { Icon: TerminalSquare, className: "text-info" },
+  NETWORK_NODE_ADDED: { Icon: ServerCog, className: "text-brand" },
+  NETWORK_NODE_CONNECTED: { Icon: Network, className: "text-brand" },
+  NETWORK_NODE_ENDPOINT: { Icon: Network, className: "text-warning" },
+  NETWORK_CLUSTER_APPLIED: { Icon: RotateCw, className: "text-info" },
+  NETWORK_NODE_REMOVED: { Icon: ServerOff, className: "text-destructive" },
+  NETWORK_NODE_STANDALONE: { Icon: ServerCog, className: "text-warning" },
   ROUTE_LIMITS_CHANGED: { Icon: Network, className: "text-warning" },
   ROUTE_HOLD_RELEASED: { Icon: Network, className: "text-warning" },
 };

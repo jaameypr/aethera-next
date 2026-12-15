@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import { writeWhole } from "../local/write-whole";
 import { fail, list, object, whole } from "../protocol/check";
-import { isCloudnetVersion } from "../protocol/cloudnet";
+import { isCloudnetVersion, PORT_MIN } from "../protocol/cloudnet";
 
 /**
  * What a CloudNet runner is told by its install, and nothing it can change
@@ -40,6 +40,8 @@ export interface CloudnetConfig {
   nodePort: number;
   restPort: number;
   wireguardPort: number;
+  /** The first and last TCP port services are reached at from the network's other nodes; SERVICE_PORTS when it names none. */
+  servicePorts?: [number, number];
   /** When the owner accepted Mojang's EULA at the install. */
   eulaAcceptedAt: string;
 }
@@ -73,7 +75,7 @@ function port(value: unknown, what: string): number {
 }
 
 export function parseCloudnetConfig(v: unknown): CloudnetConfig {
-  const o = object(v, FIELDS);
+  const o = object(v, FIELDS, ["servicePorts"]);
   if (typeof o.cloudnetDir !== "string" || o.cloudnetDir.length > FOLDER_MAX || !FOLDER.test(o.cloudnetDir)) {
     fail("Not CloudNet's folder");
   }
@@ -94,6 +96,12 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
   if (Number.isNaN(accepted.getTime()) || accepted.toISOString().slice(0, 19) !== o.eulaAcceptedAt.slice(0, 19)) {
     fail("Not when the EULA was accepted");
   }
+  let servicePorts: [number, number] | undefined;
+  if (o.servicePorts !== undefined) {
+    const [from, to, more] = list(o.servicePorts, 2, "service ports").map((one) => whole(one, PORT_MIN, 65535, "a service's port"));
+    if (from === undefined || to === undefined || more !== undefined || from > to) fail("Not the first and last port of services");
+    servicePorts = [from, to];
+  }
   return {
     cloudnetDir: o.cloudnetDir,
     restUrl: o.restUrl,
@@ -103,6 +111,7 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
     nodePort,
     restPort,
     wireguardPort,
+    ...(servicePorts ? { servicePorts } : {}),
     eulaAcceptedAt: o.eulaAcceptedAt,
   };
 }

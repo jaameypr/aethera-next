@@ -26,6 +26,7 @@ import {
   parseRestartAnswer,
   parseUpdatingAnswer,
 } from "@/host/protocol/cloudnet";
+import { parseClusterConfigAnswer, parseClusterStatus, parseStoppingAnswer } from "@/host/protocol/cluster";
 
 // A node has one role: it runs servers (Docker) or CloudNet. Every order
 // belongs to exactly one role, or to both for the few that are about the
@@ -66,6 +67,12 @@ describe("the roles of a node", () => {
       "cloudnet.openPort",
       "cloudnet.closePort",
       "cloudnet.update",
+      "cloudnet.updateCloudnet",
+      "cloudnet.updateState",
+      "cloudnet.cluster",
+      "cloudnet.wireguard",
+      "cloudnet.clusterConfig",
+      "cloudnet.stop",
     ]);
     for (const t of [...SHARED_ORDERS, ...CLOUDNET_ORDERS]) expect(ORDER_TYPES).toContain(t);
     expect(new Set(ORDER_TYPES).size).toBe(ORDER_TYPES.length);
@@ -136,6 +143,10 @@ describe("the CloudNet orders' answers and timeouts", () => {
     expect(ORDER_RESULTS["cloudnet.openPort"]).toBe(parsePortList);
     expect(ORDER_RESULTS["cloudnet.closePort"]).toBe(parsePortList);
     expect(ORDER_RESULTS["cloudnet.update"]).toBe(parseUpdatingAnswer);
+    expect(ORDER_RESULTS["cloudnet.cluster"]).toBe(parseClusterStatus);
+    expect(ORDER_RESULTS["cloudnet.wireguard"]).toBe(parseClusterStatus);
+    expect(ORDER_RESULTS["cloudnet.clusterConfig"]).toBe(parseClusterConfigAnswer);
+    expect(ORDER_RESULTS["cloudnet.stop"]).toBe(parseStoppingAnswer);
   });
 
   it("lets a relayed answer be large enough for 1 MiB escaped, every other one small", () => {
@@ -151,6 +162,9 @@ describe("the CloudNet orders' answers and timeouts", () => {
     expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBe(ORDER_TIMEOUT_MS);
     expect(orderTimeoutMs("cloudnet.ports", {})).toBe(60_000);
     expect(orderTimeoutMs("cloudnet.update", {})).toBe(600_000);
+    for (const t of ["cloudnet.cluster", "cloudnet.wireguard", "cloudnet.clusterConfig", "cloudnet.stop"] as const) {
+      expect(orderTimeoutMs(t, {}), t).toBe(120_000);
+    }
   });
 
   it("speaks protocol 5, keeps serving 2, and the firewall and routing stay at 4 and 3", () => {

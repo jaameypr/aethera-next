@@ -106,6 +106,14 @@ describe("the CloudNet config", () => {
     }
   });
 
+  it("takes the ports of services as a first and a last one from 1024 on, or none", () => {
+    expect(parseCloudnetConfig(CONFIG)).not.toHaveProperty("servicePorts");
+    expect(parseCloudnetConfig({ ...CONFIG, servicePorts: [44955, 65535] }).servicePorts).toEqual([44955, 65535]);
+    for (const servicePorts of [[], [44955], [1023, 2000], [2000, 1999], [44955, 65536], [1, 2, 3], ["44955", "65535"], "44955:65535", null]) {
+      expect(() => parseCloudnetConfig({ ...CONFIG, servicePorts }), JSON.stringify(servicePorts)).toThrow();
+    }
+  });
+
   it("takes a plain absolute folder, a printable version and a UTC time", () => {
     for (const cloudnetDir of ["opt/cloudnet", "/", "/opt/../etc", "/opt/./cloudnet", "/opt//cloudnet", "/opt/cloudnet/", "/opt/cloud net", "/opt/clöud", `/${"a".repeat(256)}`, 1]) {
       expect(() => parseCloudnetConfig({ ...CONFIG, cloudnetDir }), String(cloudnetDir)).toThrow();

@@ -1,12 +1,13 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
+import { isClusterRange } from "@/host/protocol/cluster";
 import { NETWORK_KEY, NETWORK_KEY_MAX, NETWORK_KEY_MIN, networkKeyProblem } from "@/lib/networks/keys";
 import { NETWORK_ROLES, type NetworkMemberRole } from "@/lib/networks/permissions";
 
 /**
  * A CloudNet network (design 6.1, 6.10): the record CloudNet nodes belong
- * to, with an owner and members with roles, like a project. Until clusters
- * (#63) a network has one live node (the partial unique index on
- * nodes.network).
+ * to, with an owner and members with roles, like a project. Its nodes are
+ * one CloudNet cluster over a WireGuard net of their own once there is more
+ * than one (#63, `cluster`).
  *
  * There is no migration for the fields #57 added: #56 is unreleased, and
  * readers default a missing field (description "", members [], clusterId
@@ -53,6 +54,38 @@ export interface INetworkCloudnetUpdate {
   nodes: INetworkUpdateNode[];
 }
 
+/** What is done to a network's cluster, one at a time (lib/networks/cluster-job.ts). */
+export const CLUSTER_JOB_KINDS = ["connect", "apply", "remove", "standalone"] as const;
+export type ClusterJobKind = (typeof CLUSTER_JOB_KINDS)[number];
+
+export interface ClusterJob {
+  /** A random id: who holds it may go on; a job taken over by another has a new one. */
+  id: string;
+  kind: ClusterJobKind;
+  /** The node it is about; its name stays readable once the node is removed. None for "apply". */
+  nodeId: mongoose.Types.ObjectId | null;
+  nodeName: string;
+  step: string;
+  state: "running" | "failed" | "done";
+  by: mongoose.Types.ObjectId;
+  startedAt: Date;
+  /** Written again every few seconds while it runs: one that stopped is of a panel that was restarted. */
+  beat: Date;
+  /** What a person said while it waits for services to go: not to wait, or to stay. */
+  asked: "now" | "cancel" | null;
+  /** Why it failed, as a code, and the names of the nodes it is about. */
+  error: string | null;
+  errorNodes: string[];
+}
+
+export interface NetworkCluster {
+  /** The network's own private range (a /24); none before its second node. No other network has it. */
+  range?: string | null;
+  /** The host number the next node gets in the range. It only grows: an address is never given twice. */
+  nextHost: number;
+  job?: ClusterJob | null;
+}
+
 export interface INetwork extends Document {
   _id: mongoose.Types.ObjectId;
   /** Shown; trimmed, 1–40 characters. */
@@ -78,6 +111,8 @@ export interface INetwork extends Document {
    */
   cloudnetVersion: string | null;
   cloudnetUpdate?: INetworkCloudnetUpdate;
+  /** The WireGuard net and the cluster of its nodes; none while it never had a second one (#63). */
+  cluster?: NetworkCluster;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -119,6 +154,33 @@ const CloudnetUpdateSchema = new Schema<INetworkCloudnetUpdate>(
   { _id: false },
 );
 
+const ClusterJobSchema = new Schema<ClusterJob>(
+  {
+    id: { type: String, required: true },
+    kind: { type: String, enum: CLUSTER_JOB_KINDS, required: true },
+    nodeId: { type: Schema.Types.ObjectId, ref: "Node", default: null },
+    nodeName: { type: String, default: "" },
+    step: { type: String, required: true, maxlength: 32 },
+    state: { type: String, enum: ["running", "failed", "done"], required: true },
+    by: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    startedAt: { type: Date, required: true },
+    beat: { type: Date, required: true },
+    asked: { type: String, enum: ["now", "cancel", null], default: null },
+    error: { type: String, default: null, maxlength: 64 },
+    errorNodes: { type: [String], default: [] },
+  },
+  { _id: false },
+);
+
+const NetworkClusterSchema = new Schema<NetworkCluster>(
+  {
+    range: { type: String, default: null, validate: (range: unknown) => range === null || isClusterRange(range) },
+    nextHost: { type: Number, default: 1, min: 1 },
+    job: { type: ClusterJobSchema, default: null },
+  },
+  { _id: false },
+);
+
 const NetworkSchema = new Schema<INetwork>(
   {
     name: { type: String, required: true, trim: true, minlength: 1, maxlength: NETWORK_NAME_MAX },
@@ -138,6 +200,7 @@ const NetworkSchema = new Schema<INetwork>(
     clusterId: { type: String, default: null, select: false, immutable: true },
     cloudnetVersion: { type: String, default: null },
     cloudnetUpdate: { type: CloudnetUpdateSchema },
+    cluster: { type: NetworkClusterSchema },
   },
   { timestamps: true },
 );
@@ -146,6 +209,8 @@ NetworkSchema.index({ key: 1 }, { unique: true });
 // The networks a user is a member of (the list, the nav entry, access).
 NetworkSchema.index({ "members.userId": 1 });
 NetworkSchema.index({ owner: 1 });
+// A range belongs to one network of the panel.
+NetworkSchema.index({ "cluster.range": 1 }, { unique: true, partialFilterExpression: { "cluster.range": { $type: "string" } } });
 
 export const NetworkModel: Model<INetwork> =
   mongoose.models.Network || mongoose.model<INetwork>("Network", NetworkSchema);

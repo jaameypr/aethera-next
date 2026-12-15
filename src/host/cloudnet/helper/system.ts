@@ -128,7 +128,8 @@ function said(stderr: unknown, stdout: unknown): string {
   return text.length > SAID_MAX ? `…${text.slice(-SAID_MAX)}` : text;
 }
 
-function run(file: string, args: string[], o: { timeoutMs?: number; uid?: number; gid?: number } = {}): Promise<string> {
+/** Runs `file` with `args`, and nothing around them; resolves to what it printed. Also wireguard-system.ts's. */
+export function run(file: string, args: string[], o: { timeoutMs?: number; uid?: number; gid?: number } = {}): Promise<string> {
   const timeoutMs = o.timeoutMs ?? PROGRAM_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     execFile(

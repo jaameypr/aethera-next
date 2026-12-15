@@ -1,4 +1,5 @@
 import { CLOUDNET_NODE_PORT, CLOUDNET_REST_PORT, PORT_MIN, PROXY_PORT_DEFAULT, WIREGUARD_PORT } from "@/host/protocol/cloudnet";
+import { SERVICE_PORTS } from "@/host/protocol/cluster";
 import { isVersion } from "@/host/protocol/messages";
 import { MANIFEST_NAME, SIGNATURE_NAME } from "@/host/protocol/release";
 import {
@@ -197,7 +198,7 @@ cn_leftovers() {
   for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_BIN/aethera-runner" \\
     "$UNIT_DIR/cloudnet.service" "$UNIT_DIR/aethera-runner.service" \\
     "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service" \\
-    "$UNIT_DIR/aethera-cloudnet-update.service" "$CN_BACKUPS" "$CN_SCRIPT"; do
+    "$UNIT_DIR/aethera-cloudnet-update.service" "$UNIT_DIR/aethera-wireguard.service" "$CN_BACKUPS" "$CN_SCRIPT"; do
     case " $* " in *" $cn_path "*) continue ;; esac
     if [ -e "$cn_path" ] || [ -L "$cn_path" ]; then cn_left="$cn_left, $cn_path"; fi
   done
@@ -636,6 +637,9 @@ cn_install() {
   install -d -m 0700 -o aethera-runner -g aethera-runner "$CN_STATE" || fail "$CN_FAILED"
   mkdir -p "\${CN_HELPER_STATE%/*}" && install -d -m 0755 -o root -g root "$CN_HELPER_STATE" || fail "$CN_FAILED"
   install -d -m 0750 -o cloudnet -g cloudnet "$CN_DIR" || fail "$CN_FAILED"
+  # What the helper tells CloudNet of its cluster: root writes it, and
+  # CloudNet's user may read it (its group, by the folder's set-group bit).
+  install -d -m 2750 -o root -g cloudnet "$CN_HELPER_STATE/cluster" || fail "$CN_FAILED"
   # The panel's CA: its certificates alone, which openssl reads. A CA is
   # public: root's, readable by all.
   if [ -n "$CA_CERT" ]; then
@@ -698,13 +702,17 @@ AETHERA_LAUNCHER_CNL
   chown -R cloudnet:cloudnet "$CN_DIR" || fail "$CN_FAILED"
 
   # 7: the units. CloudNet first, until its REST API answers on 127.0.0.1;
-  # then its REST user, for the runner alone.
+  # then its REST user, for the runner alone. The one for WireGuard does
+  # nothing on a node that is alone in its network: the helper's state, its
+  # condition, is there from the second node on. Then it sets the interface
+  # up before CloudNet starts, which listens at its address, and CloudNet's
+  # config takes its cluster at each start (aethera-runner cloudnet-config).
   cn_step=7
   cn_unit cloudnet.service <<AETHERA_UNIT
 [Unit]
 Description=CloudNet node (Aethera)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target aethera-wireguard.service
+Wants=network-online.target aethera-wireguard.service
 
 [Service]
 Type=simple
@@ -715,6 +723,7 @@ RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%$CN_NODE_PORT CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=$JAVA25
 ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
+ExecStartPre=/bin/sh -c '[ ! -e $CN_HELPER_STATE/cluster/cluster.json ] || exec $CN_BIN/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25
 Restart=on-failure
 RestartSec=10
@@ -876,8 +885,41 @@ InaccessiblePaths=-/var/run/docker.sock -$DOCKER_SOCKET
 [Install]
 WantedBy=multi-user.target
 AETHERA_UNIT
+  cn_unit aethera-wireguard.service <<AETHERA_UNIT
+[Unit]
+Description=Aethera WireGuard between the nodes of a CloudNet network
+After=network-pre.target
+Before=cloudnet.service
+ConditionPathExists=$CN_HELPER_STATE/wireguard/state.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$CN_BIN/aethera-runner wireguard
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$CN_HELPER_STATE
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_UNIT
   systemctl daemon-reload || fail "$CN_FAILED"
   systemctl enable aethera-cloudnet-update.service >/dev/null 2>&1 || fail "$CN_FAILED"
+  systemctl enable aethera-wireguard.service >/dev/null 2>&1 || fail "$CN_FAILED"
   systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket >/dev/null 2>&1 ||
     fail "CloudNet did not start (journalctl -a -u cloudnet). $CN_FAILED"
   say "CloudNet starts for the first time and fetches its libraries (up to 5 minutes)..."
@@ -923,7 +965,7 @@ AETHERA_UNIT
   # it has had a session with the panel.
   cn_step=9
   cn_ssh_json=$(printf '%s' "$SSH_PORTS" | tr ' ' ',')
-  (umask 077 && printf '{"cloudnetDir":"%s","restUrl":"http://127.0.0.1:%s","cloudnetVersion":"%s","proxyPort":%s,"sshPorts":[%s],"nodePort":%s,"restPort":%s,"wireguardPort":%s,"eulaAcceptedAt":"%s"}\\n' \\
+  (umask 077 && printf '{"cloudnetDir":"%s","restUrl":"http://127.0.0.1:%s","cloudnetVersion":"%s","proxyPort":%s,"sshPorts":[%s],"nodePort":%s,"restPort":%s,"wireguardPort":%s,"servicePorts":[${SERVICE_PORTS.join(",")}],"eulaAcceptedAt":"%s"}\\n' \\
     "$CN_DIR" "$CN_REST_PORT" "$CLOUDNET_VERSION" "$PROXY_PORT" "$cn_ssh_json" "$CN_NODE_PORT" "$CN_REST_PORT" "$CN_WIREGUARD_PORT" "$CN_EULA_AT" > "$CN_TMP/cloudnet.json") ||
     fail "$CN_FAILED"
   install -m 0644 -o root -g root "$CN_TMP/cloudnet.json" "$CN_ETC/cloudnet.json" || fail "$CN_FAILED"
@@ -958,13 +1000,13 @@ cn_undo() {
   trap - EXIT INT TERM
   [ -n "$cn_step" ] || return 0
   say "The install stopped at step $cn_step of 9. Undoing what it did..."
-  for cn_unit_name in aethera-runner.service aethera-cloudnet-update.service cloudnet.service aethera-cloudnet-helper.socket; do
+  for cn_unit_name in aethera-runner.service aethera-cloudnet-update.service cloudnet.service aethera-cloudnet-helper.socket aethera-wireguard.service; do
     systemctl disable --now "$cn_unit_name" >/dev/null 2>&1
   done
   systemctl stop 'aethera-cloudnet-helper@*.service' >/dev/null 2>&1
   rm -f "$UNIT_DIR/aethera-runner.service" "$UNIT_DIR/cloudnet.service" \\
     "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service" \\
-    "$UNIT_DIR/aethera-cloudnet-update.service"
+    "$UNIT_DIR/aethera-cloudnet-update.service" "$UNIT_DIR/aethera-wireguard.service"
   systemctl daemon-reload >/dev/null 2>&1
   cn_ufw_undone=
   cn_ufw_left=

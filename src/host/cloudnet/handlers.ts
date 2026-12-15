@@ -10,6 +10,7 @@ import {
   type RestCall,
 } from "../protocol/cloudnet";
 import { parseCloudnetUpdateOrder } from "../protocol/cloudnet-releases";
+import { parseClusterConfigOrder, parseWireguardOrder, type ClusterStatus } from "../protocol/cluster";
 import { PROTOCOL, type CloudnetOrderType, type SHARED_ORDERS, type UpdateFailed } from "../protocol/messages";
 import { parseReleasePin, type ReleaseManifest } from "../protocol/release";
 import { compareVersions } from "../protocol/semver";
@@ -47,6 +48,7 @@ const HELPER_CODES = new Set<HostErrorCode>([
   "OPEN_OUTSIDE_PANEL",
   "HELPER_UNREACHABLE",
   "UPDATE_REFUSED",
+  "RANGE_TAKEN",
   "REFUSED",
 ]);
 
@@ -160,6 +162,12 @@ export function createCloudnetHandlers(d: {
     const answer = await ask(r);
     if (!answer.ports) throw new Error("The CloudNet helper answered without the ports");
     return answer.ports;
+  }
+
+  async function cluster(r: HelperRequest): Promise<ClusterStatus> {
+    const answer = await ask(r);
+    if (!answer.cluster) throw new Error("The CloudNet helper answered without the cluster");
+    return answer.cluster;
   }
 
   // One update at a time, from its download on. Once the helper carries one
@@ -280,6 +288,41 @@ export function createCloudnetHandlers(d: {
       args(a);
       if (!cloudnetUpdates) refuse("This runner does not update CloudNet");
       return cloudnetUpdates.state();
+    },
+
+    // A network over several machines: the helper checks each of these again (helper/cluster.ts).
+    "cloudnet.cluster": async (a) => {
+      args(a);
+      return cluster({ verb: "cluster" });
+    },
+    "cloudnet.wireguard": async (a) => {
+      const spec = checked(() => parseWireguardOrder(a));
+      const status = await cluster(spec ? { verb: "wireguard", ...spec } : { verb: "wireguardOff" });
+      d.log?.(
+        spec
+          ? `WireGuard is set to ${spec.address} with ${spec.peers.length} peer(s), on the panel's order.`
+          : "WireGuard is off, on the panel's order.",
+      );
+      return status;
+    },
+    "cloudnet.clusterConfig": async (a) => {
+      const spec = checked(() => parseClusterConfigOrder(a));
+      const answer = await ask(spec ? { verb: "clusterConfig", ...spec } : { verb: "clusterLocal" });
+      if (answer.state !== "restarting" && answer.state !== "saved") {
+        throw new Error("The CloudNet helper did not say what became of CloudNet's config");
+      }
+      d.log?.(
+        `CloudNet's cluster is set to ${spec ? `${spec.nodes.length} other node(s)` : "none"}` +
+          `${answer.state === "restarting" ? ", and CloudNet restarts" : ""}, on the panel's order.`,
+      );
+      return { state: answer.state };
+    },
+    "cloudnet.stop": async (a) => {
+      args(a);
+      const answer = await ask({ verb: "stopCloudnet" });
+      if (answer.state !== "stopping") throw new Error("The CloudNet helper did not say CloudNet stops");
+      d.log?.("CloudNet stops and stays off, on the panel's order.");
+      return { state: "stopping" };
     },
   };
 }

@@ -153,3 +153,28 @@ describe("the network actions (#57)", () => {
     }
   });
 });
+
+describe("the changes of a network's cluster (#63)", () => {
+  const details = { networkName: "Hub", nodeName: "vm-b" };
+
+  it("say what was asked for, what failed, what was taken back and what is done, in both languages", () => {
+    for (const dict of [en, de]) {
+      const t = buildT(dict);
+      for (const action of ["NETWORK_NODE_CONNECTED", "NETWORK_CLUSTER_APPLIED", "NETWORK_NODE_REMOVED", "NETWORK_NODE_STANDALONE"]) {
+        const labels = [undefined, "requested", "failed", "cancelled"].map((result) =>
+          formatActivityLabel(t, action, "ada", { ...details, ...(result ? { result } : {}) }),
+        );
+        expect(new Set(labels).size, action).toBe(4);
+        for (const label of labels) {
+          expect(label).toContain("ada");
+          expect(label).toContain("Hub");
+          expect(label).not.toMatch(/activity\.|[{}]/);
+          if (action !== "NETWORK_CLUSTER_APPLIED") expect(label).toContain("vm-b");
+        }
+      }
+      for (const action of ["NETWORK_NODE_ADDED", "NETWORK_NODE_ENDPOINT"]) {
+        expect(formatActivityLabel(t, action, "ada", details)).toMatch(/ada.*vm-b.*Hub/);
+      }
+    }
+  });
+});

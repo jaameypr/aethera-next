@@ -82,6 +82,20 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/state/stream/route.ts": {
     GET: { permission: "network.view" },
   },
+  "[key]/cluster/route.ts": {
+    GET: { permission: "network.view" },
+    POST: VIEW_AND_NODES,
+  },
+  "[key]/nodes/[nodeId]/connect/route.ts": {
+    POST: VIEW_AND_NODES,
+  },
+  "[key]/nodes/[nodeId]/endpoint/route.ts": {
+    PUT: VIEW_AND_NODES,
+  },
+  "[key]/nodes/[nodeId]/removal/route.ts": {
+    GET: VIEW_AND_NODES,
+    POST: VIEW_AND_NODES,
+  },
 };
 
 /** The one route without a network in its path: a user's own networks, and a new one. Its handlers, as written. */
@@ -117,6 +131,10 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/network-card.tsx": ["permissions"],
   "src/components/networks/network-console.tsx": ["console-dialogs", "console-text"],
   "src/components/networks/network-members-panel.tsx": ["permissions"],
+  "src/components/networks/network-cluster-dialogs.tsx": ["cluster-types"],
+  "src/components/networks/network-cluster-status.tsx": ["cluster-types"],
+  "src/components/networks/network-nodes-panel.tsx": ["cluster-types"],
+  "src/components/networks/use-network-cluster.ts": ["cluster-types"],
   "src/components/networks/network-tabs.tsx": ["tabs"],
   "src/components/networks/network-wizard.tsx": ["keys"],
   "src/components/networks/services/service-actions.tsx": ["service-changes", "service-names", "service-types"],
@@ -125,8 +143,9 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
   "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
-  // At the panel's start: a network's state is read when one of its nodes connects (nobody is told it here), and its updates go on.
-  "src/instrumentation.ts": ["cloudnet-update", "network-state"],
+  // At the panel's start: a network's state is read when one of its nodes connects (nobody is told it here), its updates go on, and changes of
+  // its cluster a restart ended are marked.
+  "src/instrumentation.ts": ["cloudnet-update", "cluster-job", "network-state"],
   // The role names of the record.
   "src/lib/db/models/network.ts": ["keys", "permissions"],
   // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account

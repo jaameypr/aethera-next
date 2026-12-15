@@ -17,7 +17,7 @@ import {
 import { parseHostMetrics, type PortList, type RestCall } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
 import type { HelperAnswer, HelperRequest } from "@/host/cloudnet/helper/request";
-import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS, type HelperCall } from "@/host/cloudnet/helper-client";
+import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS, HELPER_WIREGUARD_ASK_MAX_MS, type HelperCall } from "@/host/cloudnet/helper-client";
 import { HELPER_RUNTIME_MAX_MS } from "@/host/cloudnet/helper/request";
 import { createCloudnetHandlers } from "@/host/cloudnet/handlers";
 import { HOST_METRICS_MAX_MS } from "@/host/cloudnet/metrics";
@@ -167,6 +167,39 @@ describe("the CloudNet runner's orders", () => {
     await expect(h["cloudnet.openPort"]!({ port: "25570", proto: "tcp" })).rejects.toMatchObject({ code: "REFUSED" });
   });
 
+  it("hand a cluster to the helper only as its parts, and refuse anything else unasked (#63)", async () => {
+    const status = { publicKey: `${"B".repeat(42)}A=`, cloudnet: "active" as const, wireguard: null, config: { mode: "local" as const }, used: [] };
+    const { helper, asked } = fakeHelper({ ok: true, cluster: status, state: "restarting" });
+    const logs: string[] = [];
+    const { h } = await handlers({ helper, log: (line) => logs.push(line) });
+    const peers = [{ publicKey: `${"C".repeat(42)}A=`, host: "203.0.113.2", port: 51820, address: "10.80.3.2" }];
+    const spec = { address: "10.80.3.1", range: "10.80.3.0/24", peers };
+    const config = { clusterId: "0f7d2a6c-3f55-4a0e-9b62-6f0d7f6a1b2c", self: "Node-1", nodes: [{ id: "Node-2", address: "10.80.3.2" }], restart: true };
+    expect(await h["cloudnet.cluster"]!({})).toEqual(status);
+    expect(await h["cloudnet.wireguard"]!(spec)).toEqual(status);
+    expect(await h["cloudnet.wireguard"]!({ off: true })).toEqual(status);
+    expect(await h["cloudnet.clusterConfig"]!(config)).toEqual({ state: "restarting" });
+    expect(await h["cloudnet.clusterConfig"]!({ local: true })).toEqual({ state: "restarting" });
+    expect(asked).toEqual([
+      { verb: "cluster" },
+      { verb: "wireguard", ...spec },
+      { verb: "wireguardOff" },
+      { verb: "clusterConfig", ...config },
+      { verb: "clusterLocal" },
+    ]);
+    expect(logs.join("\n")).not.toContain(config.clusterId);
+    for (const bad of [
+      { ...spec, peers: [{ ...peers[0], address: "0.0.0.0/0" }] },
+      { ...spec, postUp: "sh" },
+      { off: true, range: spec.range },
+    ]) {
+      await expect(h["cloudnet.wireguard"]!(bad)).rejects.toMatchObject({ code: "REFUSED" });
+    }
+    await expect(h["cloudnet.clusterConfig"]!({ ...config, address: "0.0.0.0" })).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(h["cloudnet.stop"]!({ unit: "ssh" })).rejects.toMatchObject({ code: "REFUSED" });
+    expect(asked).toHaveLength(5);
+  });
+
   it("never ask the helper to open a reserved port", async () => {
     const { helper } = fakeHelper({ ok: true, ports: LIST });
     const { h } = await handlers({ helper });
@@ -226,6 +259,7 @@ describe("the CloudNet runner's orders", () => {
       ["OPEN_OUTSIDE_PANEL", "OPEN_OUTSIDE_PANEL"],
       ["RESERVED_PORT", "RESERVED_PORT"],
       ["HELPER_UNREACHABLE", "HELPER_UNREACHABLE"],
+      ["RANGE_TAKEN", "RANGE_TAKEN"],
       ["HOST_MESSAGE", "HOST_MESSAGE"],
       ["TIMEOUT", "HOST_MESSAGE"],
       ["CONTAINER_NOT_FOUND", "HOST_MESSAGE"],
@@ -370,6 +404,10 @@ describe("the CloudNet runner's orders", () => {
     // The helper's orders: their turn and the request, within HELPER_ASK_MAX_MS.
     for (const type of ["cloudnet.ports", "cloudnet.openPort", "cloudnet.closePort", "cloudnet.restart"] as const) {
       expect(orderTimeoutMs(type, {}), type).toBeGreaterThanOrEqual(HELPER_ASK_MAX_MS + 10_000);
+    }
+    // A cluster's: the same, within HELPER_WIREGUARD_ASK_MAX_MS.
+    for (const type of ["cloudnet.cluster", "cloudnet.wireguard", "cloudnet.clusterConfig", "cloudnet.stop"] as const) {
+      expect(orderTimeoutMs(type, {}), type).toBeGreaterThanOrEqual(HELPER_WIREGUARD_ASK_MAX_MS + 10_000);
     }
     // The metrics: the disk within HOST_METRICS_MAX_MS.
     expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBeGreaterThanOrEqual(HOST_METRICS_MAX_MS + 10_000);

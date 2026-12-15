@@ -137,7 +137,7 @@ const FIXED = [
 ];
 
 describe("a request to the helper", () => {
-  it("is one of six verbs, with exactly their fields", () => {
+  it("is one of its verbs, with exactly their fields", () => {
     expect(parseHelperRequest('{"verb":"restart"}')).toEqual({ verb: "restart" });
     expect(parseHelperRequest('{"verb":"ports"}')).toEqual({ verb: "ports" });
     expect(parseHelperRequest('{"verb":"openPort","port":25570,"proto":"tcp"}')).toEqual({

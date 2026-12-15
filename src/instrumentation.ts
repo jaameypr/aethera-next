@@ -166,6 +166,15 @@ export async function register() {
       console.error("[instrumentation] followNetworkNodes failed:", error);
     }
 
+    // Changes of a network's cluster the last process left under way: they
+    // ended with it, and the Nodes tab says so.
+    try {
+      const { startClusters } = await import("@/lib/networks/cluster-job");
+      await startClusters();
+    } catch (error) {
+      console.error("[instrumentation] startClusters failed:", error);
+    }
+
     // Restarts that were planned before the panel went down: the plans are
     // on record, the timers that carry them out are not.
     try {

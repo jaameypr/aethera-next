@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { AlertTriangle, DoorOpen, Loader2, Plus, RefreshCw, ServerCog, ShieldOff, TerminalSquare } from "lucide-react";
+import { AlertTriangle, DoorOpen, Link2, Loader2, MapPin, Plus, RefreshCw, ServerCog, ServerOff, ShieldOff, TerminalSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -20,11 +20,15 @@ import { CloudnetResidue } from "@/components/admin/cloudnet-residue";
 import { NodePortsDialog } from "@/components/admin/node-ports-dialog";
 import { RunnerBadge, RunnerNote, RunnerUpdateButton, type RunnerNode, type RunnerSupportView } from "@/components/admin/node-runner";
 import { useLocale } from "@/context/locale-context";
+import type { ClusterView } from "@/lib/networks/cluster-types";
 import { cn } from "@/lib/utils";
 import { AddNetworkNodeDialog } from "./add-network-node-dialog";
 import { networkErrorText } from "./error-text";
 import { SetupProblemText } from "./install-command";
+import { ConnectNodeDialog, NodeEndpointDialog, RemoveNodeDialog, StandaloneDialog } from "./network-cluster-dialogs";
 import { NetworkCloudnetCard, type CloudnetView } from "./network-cloudnet-card";
+import { NetworkClusterStatus } from "./network-cluster-status";
+import { useNetworkCluster } from "./use-network-cluster";
 import type { CloudnetSetupView } from "./network-wizard";
 import { UninstallCommands, type CloudnetUninstall } from "./node-commands";
 
@@ -100,6 +104,8 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const [portsOf, setPortsOf] = useState<NetworkNodeView | null>(null);
   const [uninstallOf, setUninstallOf] = useState<NetworkNodeView | null>(null);
+  // What a cluster's dialog is open for (#63).
+  const [clusterDialog, setClusterDialog] = useState<{ kind: "connect" | "endpoint" | "remove" | "standalone"; id: string } | null>(null);
   const mounted = useRef(true);
 
   const load = useCallback(
@@ -180,6 +186,14 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
     }
   };
 
+  const cluster = useNetworkCluster(networkKey, () => void load(true));
+  const clusterChanged = () => {
+    void cluster.reload();
+    void load(true);
+  };
+  const changing = cluster.view?.job?.state === "running";
+  const several = (data?.nodes.length ?? 0) > 1;
+
   const canManage = data?.canManage === true;
   const setup = data?.setup;
   const hasCloudnet = data?.nodes.some((n) => n.state === "active") || !!data?.cloudnet?.update;
@@ -218,6 +232,21 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         </p>
       )}
 
+      {cluster.view && (
+        <NetworkClusterStatus
+          networkKey={networkKey}
+          view={cluster.view}
+          canManage={canManage}
+          onChanged={clusterChanged}
+          onStandalone={(node) => setClusterDialog({ kind: "standalone", id: node.id })}
+        />
+      )}
+      {cluster.failed && several && (
+        <p role="status" className="text-sm text-warning">
+          {t("networkCluster.errors.load")}
+        </p>
+      )}
+
       {data && data.nodes.length === 0 && (
         <EmptyState
           icon={<ServerCog className="h-6 w-6" />}
@@ -237,7 +266,9 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
       )}
 
       <div className="space-y-2">
-        {data?.nodes.map((node) => (
+        {data?.nodes.map((node) => {
+          const place = cluster.view?.nodes.find((one) => one.id === node.id);
+          return (
           <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "opacity-60")}>
             <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 p-4">
               <div
@@ -264,6 +295,21 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   ) : (
                     <StatusBadge variant="disabled">{t("networks.nodes.offline")}</StatusBadge>
                   )}
+                  {place && node.state !== "pending" && (several || place.link !== "alone") && (
+                    <StatusBadge hideDot variant={place.link === "connected" ? "enabled" : place.link === "apart" ? "stopped" : "default"}>
+                      {t(`networkCluster.link.${place.link}`)}
+                    </StatusBadge>
+                  )}
+                  {place?.first && several && (
+                    <StatusBadge hideDot variant="default">
+                      {t("networkCluster.first")}
+                    </StatusBadge>
+                  )}
+                  {place?.outdated && (
+                    <StatusBadge hideDot variant="default" className="bg-warning-muted text-warning">
+                      {t("networkCluster.outdated")}
+                    </StatusBadge>
+                  )}
                   <RunnerBadge node={runnerNode(node, data.runners?.[node.id])} t={t} />
                 </div>
                 {node.cloudnetVersion && (
@@ -274,8 +320,36 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   </p>
                 )}
                 <RunnerNote node={runnerNode(node, data.runners?.[node.id])} byHand={data.runnerUpdateCommand ?? null} t={t} />
+                {place?.address && (
+                  <p className="text-sm text-muted-foreground">{t("networkCluster.address", { address: place.address })}</p>
+                )}
               </div>
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+                {canManage && place?.canConnect && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={`${t("networkCluster.actions.connect")} ${node.name}`}
+                    disabled={changing}
+                    onClick={() => setClusterDialog({ kind: "connect", id: node.id })}
+                  >
+                    <Link2 className="h-4 w-4 sm:mr-1" />
+                    <span className="hidden sm:inline">{t("networkCluster.actions.connect")}</span>
+                  </Button>
+                )}
+                {canManage && place && several && node.state === "active" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`${t("networkCluster.actions.endpoint")} ${node.name}`}
+                    title={t("networkCluster.actions.endpoint")}
+                    disabled={changing}
+                    onClick={() => setClusterDialog({ kind: "endpoint", id: node.id })}
+                  >
+                    <MapPin className="h-4 w-4 sm:mr-1" />
+                    <span className="hidden sm:inline">{t("networkCluster.actions.endpoint")}</span>
+                  </Button>
+                )}
                 {canManage && (
                   <RunnerUpdateButton
                     node={runnerNode(node, data.runners?.[node.id])}
@@ -338,10 +412,25 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                     <span className="hidden sm:inline">{t("networks.nodes.revoke")}</span>
                   </Button>
                 )}
+                {canManage && place && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`${t("networkCluster.actions.remove")} ${node.name}`}
+                    title={t("networkCluster.actions.remove")}
+                    disabled={changing}
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={() => setClusterDialog({ kind: "remove", id: node.id })}
+                  >
+                    <ServerOff className="h-4 w-4 sm:mr-1" />
+                    <span className="hidden sm:inline">{t("networkCluster.actions.remove")}</span>
+                  </Button>
+                )}
               </div>
             </CardContent>
           </Card>
-        ))}
+          );
+        })}
       </div>
 
       {canManage && (
@@ -375,6 +464,18 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
               </DialogFooter>
             </DialogContent>
           </Dialog>
+
+          {clusterDialog && cluster.view && (
+            <ClusterDialog
+              key={`${clusterDialog.kind} ${clusterDialog.id}`}
+              kind={clusterDialog.kind}
+              nodeId={clusterDialog.id}
+              networkKey={networkKey}
+              view={cluster.view}
+              onClose={() => setClusterDialog(null)}
+              onChanged={clusterChanged}
+            />
+          )}
 
           <Dialog open={!!revoking} onOpenChange={(next) => !next && closeRevoke()}>
             <DialogContent>
@@ -420,4 +521,26 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
       )}
     </div>
   );
+}
+
+const CLUSTER_DIALOGS = { connect: ConnectNodeDialog, endpoint: NodeEndpointDialog, remove: RemoveNodeDialog };
+
+/** The open dialog of a node's place in the cluster; none once the node is gone. */
+function ClusterDialog({
+  kind,
+  nodeId,
+  ...rest
+}: {
+  kind: keyof typeof CLUSTER_DIALOGS | "standalone";
+  nodeId: string;
+  networkKey: string;
+  view: ClusterView;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const node = rest.view.nodes.find((one) => one.id === nodeId);
+  if (!node) return null;
+  if (kind === "standalone") return <StandaloneDialog node={node} {...rest} />;
+  const Open = CLUSTER_DIALOGS[kind];
+  return <Open node={node} {...rest} />;
 }

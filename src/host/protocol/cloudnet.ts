@@ -226,6 +226,12 @@ export function consoleCommandPath(nodeId: string): string {
   return `/api/v3/cluster/${nodeId}/command`;
 }
 
+/** The path that lets the node `nodeId` of the cluster start no new services, or start them again (#63). */
+export function drainPath(nodeId: string): string {
+  if (typeof nodeId !== "string" || !CLOUDNET_NODE_ID.test(nodeId)) fail("Not the id of a CloudNet node");
+  return `/api/v3/cluster/${nodeId}/drain`;
+}
+
 // ---------------------------------------------------------------------------
 // The REST relay
 // ---------------------------------------------------------------------------
@@ -253,7 +259,12 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  *                                         hold no credentials, at any level
  *   POST /api/v3/cluster/<node>/command   one line for the node's console
  *                                         (#57)
- *   GET  /api/v3/cluster                  the cluster's nodes (#58)
+ *   PATCH /api/v3/cluster/<node>/drain    no new services on that node of the
+ *                                         cluster, or again (`draining`, a
+ *                                         query of true or false; no body)
+ *                                         (#63)
+ *   GET  /api/v3/cluster                  the cluster's nodes (#58), connected
+ *                                         or not, draining or not (#63)
  *   GET  /api/v3/service                  the cluster's services (#58)
  *   GET  /api/v3/task                     the tasks (#58)
  *   GET  /api/v3/player/online            the players online, 25 at most
@@ -313,6 +324,7 @@ export const RELAY_ALLOWED: RelayPairs = [
   ["GET", /^\/api\/v3\/node\/logLines$/],
   ["POST", /^\/api\/v3\/cluster\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/command$/],
   ["GET", /^\/api\/v3\/cluster$/],
+  ["PATCH", /^\/api\/v3\/cluster\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/drain$/],
   ["GET", /^\/api\/v3\/service$/],
   ["GET", /^\/api\/v3\/task$/],
   ["GET", /^\/api\/v3\/player\/online$/],
@@ -390,6 +402,13 @@ const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown, q
       const { taskName } = object(body, ["taskName"]);
       if (typeof taskName !== "string" || !TASK_NAME.test(taskName)) fail("Not the name of a task");
       if (object(query, ["start"]).start !== "true") fail("A service is made to be started");
+    },
+  ],
+  [
+    "PATCH",
+    /^\/api\/v3\/cluster\/[^/]+\/drain$/,
+    (body) => {
+      if (body !== undefined) fail("This call takes no body");
     },
   ],
 ];

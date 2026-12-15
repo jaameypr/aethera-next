@@ -82,7 +82,8 @@ export function NodeRemoveDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ leaveData }),
       });
-      const body = (await res.json().catch(() => null)) as (Removed & { error?: string }) | null;
+      const body = (await res.json().catch(() => null)) as (Removed & { error?: string; code?: string }) | null;
+      if (body?.code === "NODE_IN_CLUSTER") throw new Error(t("networkCluster.errors.nodeInCluster"));
       if (!res.ok || !body) throw new Error(body?.error ?? String(res.status));
       toast.success(t("admin.nodes.removal.removedToast", { name: node.name }));
       setRemoved(body);

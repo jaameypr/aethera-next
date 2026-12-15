@@ -16,6 +16,7 @@ import {
   REST_COMMAND_WORDS,
   WIREGUARD_PORT,
   consoleCommandPath,
+  drainPath,
   consoleCommandProblem,
   consoleWords,
   isCloudnetCommand,
@@ -84,6 +85,7 @@ describe("a call the relay makes", () => {
       ["GET", "^\\/api\\/v3\\/node\\/logLines$"],
       ["POST", "^\\/api\\/v3\\/cluster\\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\\/command$"],
       ["GET", "^\\/api\\/v3\\/cluster$"],
+      ["PATCH", "^\\/api\\/v3\\/cluster\\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\\/drain$"],
       ["GET", "^\\/api\\/v3\\/service$"],
       ["GET", "^\\/api\\/v3\\/task$"],
       ["GET", "^\\/api\\/v3\\/player\\/online$"],
@@ -115,6 +117,8 @@ describe("a call the relay makes", () => {
     ["POST", "/api/v3/module/evil/load"], ["POST", "/api/v3/module/reload"], ["DELETE", "/api/v3/module/x/uninstall"],
     ["PUT", "/api/v3/module/x/config"], ["PUT", "/api/v3/node/config"], ["GET", "/api/v3/node/config"],
     ["POST", "/api/v3/node/reload"], ["POST", "/api/v3/cluster"], ["PUT", "/api/v3/cluster"],
+    ["DELETE", "/api/v3/cluster"], ["PATCH", "/api/v3/cluster"], ["GET", "/api/v3/cluster/Node-1/drain"],
+    ["PATCH", "/api/v3/cluster/Node-1"], ["PATCH", "/api/v3/cluster/Node-1/drain/x"], ["GET", "/api/v3/cluster/Node-1"],
     ["DELETE", "/api/v3/cluster/Node-2"], ["POST", "/api/v3/cluster/Node-1/command/x"],
     ["GET", "/api/v3/cluster/Node-1/command"], ["DELETE", "/api/v3/cluster/Node-1/command"],
     ["POST", "/api/v3/cluster/.hidden/command"], ["POST", "/api/v3/cluster//command"],
@@ -385,6 +389,12 @@ describe("the call of a console command", () => {
 
   it("goes to the node's own path, made only of a node id CloudNet could have", () => {
     expect(consoleCommandPath("Node-1")).toBe("/api/v3/cluster/Node-1/command");
+    expect(drainPath("Node-1")).toBe("/api/v3/cluster/Node-1/drain");
+    expect(() => drainPath("a/b")).toThrow();
+    // The drain carries its one word in the query, and no body.
+    const drain = { method: "PATCH", path: "/api/v3/cluster/Node-1/drain", query: { draining: "true" } };
+    expect(parseRestCall(drain)).toEqual(drain);
+    expect(() => parseRestCall({ ...drain, body: {} })).toThrow(/no body/);
     expect(relayCallProblem("POST", consoleCommandPath("Node-YR18"))).toBeNull();
     for (const id of ["a/b", "", ".", "..", ".hidden", "a b", "a%2Fb", "Node-1\n", "n".repeat(65), "n\u00F6de"]) {
       expect(CLOUDNET_NODE_ID.test(id), JSON.stringify(id)).toBe(false);

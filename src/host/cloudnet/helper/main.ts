@@ -3,6 +3,7 @@ import { HostError, isHostError } from "../../errors";
 import { ProtocolError } from "../../protocol/check";
 import type { CloudnetConfig } from "../config";
 import { portList } from "../port-rules";
+import type { ClusterKeeper } from "./cluster";
 import { PortBook } from "./ports";
 import {
   ANSWER_MESSAGE_MAX,
@@ -94,6 +95,8 @@ function failure(err: unknown): HelperAnswer {
 function describe(r: HelperRequest | null): string {
   if (!r) return "A request";
   if (r.verb === "update" || r.verb === "updateCloudnet") return `${r.verb} ${r.version}`;
+  if (r.verb === "wireguard") return `${r.verb} ${r.address} with ${r.peers.length} peer(s)`;
+  if (r.verb === "clusterConfig") return `${r.verb} ${r.self} with ${r.nodes.length} other node(s)`;
   return r.verb === "openPort" || r.verb === "closePort" ? `${r.verb} ${r.port}/${r.proto}` : r.verb;
 }
 
@@ -121,6 +124,8 @@ export async function runHelper(o: {
   updateCloudnet?: (r: { id: string; version: string }) => Promise<void>;
   /** Whether an update of CloudNet is at work: neither CloudNet nor the runner is touched meanwhile. */
   cloudnetUpdating?: () => Promise<boolean>;
+  /** What it does for a network over several machines (cluster.ts); without it, its verbs are refused. */
+  cluster?: Pick<ClusterKeeper, "status" | "wireguard" | "config" | "stop">;
   /** Told the request once it is read: how long the helper may run depends on it. */
   onRequest?: (r: HelperRequest) => void;
   log: (line: string) => void;
@@ -167,8 +172,12 @@ async function notWhileCloudnetUpdates(o: Pick<Parameters<typeof runHelper>[0], 
 
 async function carryOut(
   r: HelperRequest,
-  o: Pick<Parameters<typeof runHelper>[0], "config" | "book" | "lockWaitMs" | "system" | "update" | "updateCloudnet" | "cloudnetUpdating">,
+  o: Pick<Parameters<typeof runHelper>[0], "config" | "book" | "lockWaitMs" | "system" | "update" | "updateCloudnet" | "cloudnetUpdating" | "cluster">,
 ): Promise<Done> {
+  const cluster = () => {
+    if (!o.cluster) throw new Error("This helper sets up no cluster");
+    return o.cluster;
+  };
   switch (r.verb) {
     case "restart":
       await notWhileCloudnetUpdates(o);
@@ -198,5 +207,22 @@ async function carryOut(
       if (!o.updateCloudnet) throw new Error("This helper updates no CloudNet");
       await o.updateCloudnet({ id: r.id, version: r.version });
       return { answer: { ok: true, state: "updating" } };
+    case "cluster":
+      return { answer: { ok: true, cluster: await cluster().status() } };
+    case "wireguard": {
+      const spec = { address: r.address, range: r.range, peers: r.peers };
+      return { answer: { ok: true, cluster: await cluster().wireguard(spec, await o.config()) } };
+    }
+    case "wireguardOff":
+      return { answer: { ok: true, cluster: await cluster().wireguard(null, await o.config()) } };
+    case "clusterConfig": {
+      const spec = { clusterId: r.clusterId, self: r.self, nodes: r.nodes, restart: r.restart };
+      return { answer: { ok: true, state: await cluster().config(spec) } };
+    }
+    case "clusterLocal":
+      return { answer: { ok: true, state: await cluster().config(null) } };
+    case "stopCloudnet":
+      await cluster().stop();
+      return { answer: { ok: true, state: "stopping" } };
   }
 }

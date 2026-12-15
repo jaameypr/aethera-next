@@ -174,12 +174,17 @@ describe("adding a CloudNet node", () => {
     expect(await InstallTokenModel.countDocuments({ expiresAt: { $gt: new Date() } })).toBe(1);
   });
 
-  it("refuses a network that has a node: more come with clusters", async () => {
+  it("takes more nodes into a network, up to 16, the revoked ones included", async () => {
     const first = await nodes.addNode("lobby-1", admin, await net("Main", "main"));
-    const refused = await status(nodes.addNode("lobby-2", admin, cloudnet({ id: first.networkId! })));
-    expect(refused).toEqual({ status: 409, message: "This network has a node; more come with clusters" });
-    expect(await refusal(nodes.addNode("lobby-2", admin, cloudnet({ id: first.networkId! })))).toBe("NETWORK_HAS_NODE");
-    expect(await NodeModel.countDocuments()).toBe(1);
+    const into = cloudnet({ id: first.networkId! });
+    for (let i = 2; i <= 16; i++) expect((await nodes.addNode(`lobby-${i}`, admin, into)).networkId).toBe(first.networkId);
+    await NodeModel.updateOne({ name: "lobby-2" }, { $set: { state: "revoked" } });
+    expect(await status(nodes.addNode("lobby-17", admin, into))).toEqual({ status: 409, message: "A network has at most 16 nodes" });
+    expect(await refusal(nodes.addNode("lobby-17", admin, into))).toBe("NETWORK_FULL");
+    // One that waits for its install still gets a new command.
+    expect((await nodes.addNode("lobby-3", admin, into)).nodeName).toBe("lobby-3");
+    await NodeModel.updateOne({ name: "lobby-2" }, { $set: { state: "removed" } });
+    expect((await nodes.addNode("lobby-17", admin, into)).nodeName).toBe("lobby-17");
   });
 
   it("leaves the network alone when the node cannot be made (B-M-1)", async () => {

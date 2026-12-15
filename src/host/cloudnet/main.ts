@@ -14,18 +14,21 @@ import { OrderHandler } from "../runner/order-handler";
 import { DEFAULT_STATE_DIR, loadKey, stateDir } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
 import { CLOUDNET_FOLDER, CloudnetUpdates, fetchCloudnet } from "./cloudnet-update";
+import { applyClusterFile, CLUSTER_FOLDER } from "./cluster-file";
 import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials, saveCloudnetVersion } from "./config";
 import { createCloudnetHandlers } from "./handlers";
 import { askHelper, type HelperCall } from "./helper-client";
 import { raiseStopTime, swapBack, swapIn } from "./helper/cloudnet-files";
 import { runCloudnetUpdate } from "./helper/cloudnet-update";
 import { readLastCloudnetUpdate, readWork, releaseToUpdateTo, stageCloudnetUpdate, workFolder } from "./helper/cloudnet-work";
+import { ClusterKeeper } from "./helper/cluster";
 import { runHelper } from "./helper/main";
 import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
 import { HELPER_RUNTIME_MAX_MS, type HelperRequest } from "./helper/request";
 import { cloudnetUpdateSystem, realSystem, startCloudnetUpdateUnit } from "./helper/system";
 import { LAST_UPDATE_FILE, OWN_EXE, readLastUpdate, RUNNER_BIN, runUpdate, updateFolder } from "./helper/update";
+import { realWireguardSystem } from "./helper/wireguard-system";
 import { localRest } from "./local-rest";
 import { RestRelay } from "./rest";
 import { clearUpdate, fetchUpdate, releaseBase } from "./update";
@@ -42,6 +45,8 @@ import { clearUpdate, fetchUpdate, releaseBase } from "./update";
  *   cloudnet-update              root's unit: an update of CloudNet the helper took in (helper/cloudnet-update.ts)
  *   cloudnet-files <what> …      that unit's work in CloudNet's folder, as CloudNet's user (helper/cloudnet-files.ts)
  *   update-cloudnet [<version>]  the same update by hand, as root, for when the panel's failed
+ *   wireguard                    as root at boot, before CloudNet: the cluster's WireGuard interface as it was
+ *   cloudnet-config              as the user cloudnet, before each start of CloudNet: its cluster into its config
  *
  * It holds no Docker code and runs no program itself: ports and CloudNet's
  * restart go to the root helper, CloudNet's REST API is reached on
@@ -56,7 +61,7 @@ const UPDATE_FOLDER = "update";
 export const UPDATE_DIR = path.join(DEFAULT_STATE_DIR, UPDATE_FOLDER);
 
 const USAGE =
-  "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | update-cloudnet [<version>] | version";
+  "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | wireguard | cloudnet-config | update-cloudnet [<version>] | version";
 
 /** CloudNet's version by root's own record, read each time: an update changes it. */
 const installedCloudnet = async () => (await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).cloudnetVersion;
@@ -119,6 +124,7 @@ export function helperOptions(
         startUnit: startCloudnetUpdateUnit,
       }),
     cloudnetUpdating: async () => (await readWork(HELPER_STATE_DIR)) !== null,
+    cluster: clusterKeeper(),
     log,
   };
 }
@@ -193,6 +199,15 @@ async function updateCloudnetByHand(version: string): Promise<CloudnetUpdateResu
   const last = await readLastCloudnetUpdate(HELPER_STATE_DIR);
   if (last?.id !== id) throw new Error("The update did not say how it ended: see journalctl -u aethera-cloudnet-update");
   return parseCloudnetUpdateResult(last);
+}
+
+/** A cluster's part of the helper, at its fixed place. */
+function clusterKeeper(): ClusterKeeper {
+  return new ClusterKeeper({
+    dir: HELPER_STATE_DIR,
+    system: realWireguardSystem(),
+    restartCloudnet: () => realSystem().restartCloudnet(),
+  });
 }
 
 /**
@@ -382,6 +397,16 @@ export async function main(args: string[]): Promise<number> {
     if (end.ok) console.log(`[aethera] CloudNet is ${end.version} now.`);
     else console.error(`[aethera] CloudNet was not updated: ${end.reason}`);
     return end.ok ? 0 : 1;
+  }
+  if (command === "wireguard" && rest.length === 0) {
+    console.error(`[aethera-helper] ${await clusterKeeper().up()}`);
+    return 0;
+  }
+  if (command === "cloudnet-config" && rest.length === 0) {
+    // What root wrote into CloudNet's folder, CloudNet could not write any more.
+    if (process.getuid?.() === 0) throw new Error("cloudnet-config runs as the user cloudnet, not as root");
+    console.error(`[aethera] ${await applyClusterFile(path.join(HELPER_STATE_DIR, CLUSTER_FOLDER), { configPath: CLOUDNET_CONFIG_PATH })}`);
+    return 0;
   }
   console.error(USAGE);
   return 2;
