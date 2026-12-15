@@ -225,6 +225,54 @@ async function crashStopped(
   }
 }
 
+/**
+ * A server stopped from inside it (a /stop in the game) that its node kept
+ * stopped while the panel could not reach it, as the panel itself keeps such
+ * a server: stopped, not in error (the node's own stop may have ended with a
+ * kill, which the compare took for a crash). Only after the compare, for the
+ * container the node stopped, and never over a crash recorded after it.
+ */
+async function cleanStopped(
+  nodeId: string,
+  nodeName: string,
+  item: Extract<AloneItem, { type: "clean-stopped" }>,
+): Promise<void> {
+  const server = await serverOf(nodeId, item);
+  if (!server || isLifecycleOpActive(server._id.toString())) return;
+
+  const at = nodeTime(item.at);
+  // Once per report id, as a crash report is.
+  const changed = await ServerModel.findOneAndUpdate(
+    {
+      _id: server._id,
+      containerId: item.containerId,
+      status: { $in: ["stopped", "error"] },
+      nodeReports: { $ne: item.id },
+      $or: [{ crash: null }, { "crash.halted": { $ne: true } }, { "crash.lastAt": { $lt: at } }],
+    },
+    {
+      $set: { status: "stopped", containerStatus: "exited" },
+      $push: { nodeReports: { $each: [item.id], $slice: -REPORTS_KEPT_PER_SERVER } },
+    },
+  );
+  if (!changed) return;
+
+  void sendServerEventToDiscordModule(
+    server._id.toString(),
+    "SERVER_STOPPED",
+    server.name,
+    "Server was stopped from inside the server while the panel could not reach its node; the node kept it stopped.",
+  );
+  const owner = await ownerOf(server.projectKey);
+  if (owner) {
+    await logAction(server.projectKey, "SERVER_STOPPED_BY_NODE", owner, {
+      serverId: server._id.toString(),
+      serverName: server.name,
+      nodeName,
+    });
+  }
+}
+
 async function bootStarted(
   nodeId: string,
   nodeName: string,
@@ -276,6 +324,7 @@ export async function takeReport(
     try {
       if (item.type === "booted") booted = true;
       else if (item.type === "crash-stopped") await crashStopped(nodeId, nodeName, item);
+      else if (item.type === "clean-stopped") await cleanStopped(nodeId, nodeName, item);
       else if (item.type === "boot-started") await bootStarted(nodeId, nodeName, item);
       // boot-missing and boot-failed: the boot start below takes those servers.
     } catch (err) {

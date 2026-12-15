@@ -16,7 +16,10 @@ import { writeWhole } from "./state";
  *   - after the node booted, it starts the kept containers of the servers
  *     set to start with the host;
  *   - a server that crashes `limit` times in a row (the panel's own rule) is
- *     stopped, so Docker does not restart it forever.
+ *     stopped, so Docker does not restart it forever;
+ *   - a server stopped from inside it (a /stop typed in the game: a clean
+ *     exit nobody asked for) is kept stopped, as the panel keeps it, where
+ *     Docker's restart policy would start it again.
  *
  * Nothing else: everything else waits for the panel. The list, the boot it
  * last handled and what it did are kept on the node's disk, so they survive
@@ -102,6 +105,8 @@ export class Autonomy {
   private kept: Kept = { list: null, bootId: null, items: [] };
   private saving: Promise<void> = Promise.resolve();
   private readonly streaks = new Map<string, { streak: CrashStreak; server: AloneServer; oom: boolean }>();
+  /** Per container, the time of its last exit from inside (clean, not asked for), until alone() looks at it. */
+  private readonly cleanExits = new Map<string, { at: number; server: AloneServer }>();
   private readonly signalled = new Map<string, number>();
   private readonly outOfMemory = new Map<string, number>();
 
@@ -199,9 +204,12 @@ export class Autonomy {
     }
     if (event.action === "destroy") {
       this.streaks.delete(id);
+      this.cleanExits.delete(id);
       return;
     }
     if (event.action !== "die") return;
+    // Only a container's last exit can be one from inside it.
+    this.cleanExits.delete(id);
 
     const recent = (map: Map<string, number>) => {
       const at = map.get(id);
@@ -218,10 +226,13 @@ export class Autonomy {
     }
     const exitCode = Number.parseInt(event.attributes.exitCode ?? "", 10);
     if (!Number.isFinite(exitCode)) return;
-    if (exitCode === 0 && !oom) return;
-
     const projectKey = event.attributes["aethera.project"];
     const identifier = event.attributes["aethera.identifier"];
+    if (exitCode === 0 && !oom) {
+      // No crash: a stop from inside the server, for alone() to keep.
+      if (projectKey && identifier) this.cleanExits.set(id, { at: event.time, server: { projectKey, identifier } });
+      return;
+    }
     if (!projectKey || !identifier) return;
 
     const before = this.streaks.get(id)?.streak;
@@ -234,10 +245,17 @@ export class Autonomy {
 
   /**
    * An event the panel did not get (it could not be reached). If it ends a
-   * row of crashes as long as the limit, the container is stopped here.
+   * row of crashes as long as the limit, the container is stopped here; a
+   * stop from inside the server is kept (keepStopped).
    */
   async alone(event: HostContainerEvent): Promise<void> {
     if (event.action !== "die") return;
+    const clean = this.cleanExits.get(event.containerId);
+    if (clean && clean.at === event.time) {
+      this.cleanExits.delete(event.containerId);
+      await this.keepStopped(event.containerId, clean);
+      return;
+    }
     const limit = this.kept.list?.crash.limit;
     const row = this.streaks.get(event.containerId);
     if (!limit || !row || row.streak.halted || row.streak.count < limit || row.streak.lastAt !== event.time) return;
@@ -265,6 +283,27 @@ export class Autonomy {
       oom: row.oom,
       firstAt: row.streak.firstAt,
     });
+    await this.save();
+  }
+
+  /**
+   * A server stopped from inside it while the panel could not be reached:
+   * stopped again as the panel would (Docker has started it again, or is
+   * about to; the host's stop waits for that), and kept for the panel. Only
+   * by a runner that has the panel's list: it acts on the panel's rules.
+   */
+  private async keepStopped(containerId: string, exit: { server: AloneServer }): Promise<void> {
+    if (!this.kept.list) return;
+    const name = `${exit.server.projectKey}/${exit.server.identifier}`;
+    try {
+      await this.options.host.containers.stop(containerId, STOP_SECONDS);
+    } catch (err) {
+      // The panel's compare finds the server as it is once it is back.
+      this.log(`Could not keep ${name} stopped after a stop from inside it: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    this.log(`Server ${name} was stopped from inside it while the panel could not be reached: kept stopped.`);
+    this.record({ id: itemId(), type: "clean-stopped", at: this.now(), server: exit.server, containerId });
     await this.save();
   }
 

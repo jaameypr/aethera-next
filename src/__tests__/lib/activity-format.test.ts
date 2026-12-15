@@ -253,6 +253,7 @@ describe("formatActivityLabel for a CloudNet change whose outcome is not known",
 describe("formatActivityLabel for a planned restart that was dropped", () => {
   const tde = buildT(de);
   const at = "2026-12-15T10:00:00.000Z";
+
   it("says why: its time passed during maintenance, or while the panel was not running", () => {
     const details = { serverId: "s1", serverName: "mc-1", at };
     expect(formatActivityLabel(t, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "maintenance" })).toBe(
@@ -266,6 +267,20 @@ describe("formatActivityLabel for a planned restart that was dropped", () => {
     );
     expect(formatActivityLabel(tde, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "panelStopped" })).toBe(
       "Der von alice geplante Neustart von Server mc-1 wurde verworfen: Seine Zeit ist verstrichen, während das Panel nicht lief",
+    );
+  });
+});
+
+describe("formatActivityLabel for a server its node kept stopped", () => {
+  const tde = buildT(de);
+
+  it("says that it was stopped from inside it while the panel could not reach the node", () => {
+    const details = { serverId: "s1", serverName: "mc-1", nodeName: "berlin" };
+    expect(formatActivityLabel(t, "SERVER_STOPPED_BY_NODE", "alice", details)).toBe(
+      "Node berlin kept server mc-1 stopped: it was stopped from inside the server while the panel could not reach the node",
+    );
+    expect(formatActivityLabel(tde, "SERVER_STOPPED_BY_NODE", "alice", details)).toBe(
+      "Node berlin hat Server mc-1 gestoppt gelassen: Er wurde im Server selbst gestoppt, während das Panel den Node nicht erreichen konnte",
     );
   });
 });

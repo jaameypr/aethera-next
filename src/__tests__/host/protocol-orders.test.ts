@@ -262,8 +262,17 @@ describe("what a runner reports it did alone", () => {
       { id, type: "boot-started", at: 1, server, containerId: ID },
       { id, type: "boot-missing", at: 1, server },
       { id, type: "crash-stopped", at: 1, server, containerId: ID, count: 3, exitCode: 1, oom: false, firstAt: 1 },
+      { id, type: "clean-stopped", at: 1, server, containerId: ID },
     ];
     expect(parseReport({ items })).toEqual(items);
+  });
+
+  it("takes a server stopped from inside it with its container, and nothing more (protocol 5)", () => {
+    expect(() => parseReport({ items: [{ id, type: "clean-stopped", at: 1, server }] })).toThrow();
+    expect(() => parseReport({ items: [{ id, type: "clean-stopped", at: 1, server, containerId: "x" }] })).toThrow();
+    expect(() =>
+      parseReport({ items: [{ id, type: "clean-stopped", at: 1, server, containerId: ID, exitCode: 0 }] }),
+    ).toThrow();
   });
 
   it("refuses an unknown kind, a server reference that names a path, and more than 200 items", () => {

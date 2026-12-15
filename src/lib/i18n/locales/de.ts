@@ -2261,6 +2261,8 @@ export const de = {
       SERVER_VERSION_UPDATED: "{actor} hat Server {server} von {from} auf {to} aktualisiert",
       SERVER_STARTED_BY_NODE: "Node {node} hat Server {server} nach seinem Neustart gestartet",
       SERVER_HALTED_BY_NODE: "Node {node} hat Server {server} gestoppt: er ist {count}-mal hintereinander abgestürzt",
+      SERVER_STOPPED_BY_NODE:
+        "Node {node} hat Server {server} gestoppt gelassen: Er wurde im Server selbst gestoppt, während das Panel den Node nicht erreichen konnte",
       SERVER_RESTART_DROPPED: "Der von {actor} geplante Neustart von Server {server} wurde verworfen",
       SERVER_RESTART_DROPPED_MAINTENANCE:
         "Der von {actor} geplante Neustart von Server {server} wurde verworfen: Seine Zeit ist verstrichen, während das Panel in Wartung war",
@@ -2389,6 +2391,7 @@ export const de = {
         SERVER_VERSION_UPDATED: "Version aktualisiert",
         SERVER_STARTED_BY_NODE: "Von einem Node gestartet",
         SERVER_HALTED_BY_NODE: "Von einem Node gestoppt",
+        SERVER_STOPPED_BY_NODE: "Von einem Node gestoppt gelassen",
         SERVER_RESTART_DROPPED: "Geplanter Neustart verworfen",
         BACKUP_CREATED: "Backup erstellt",
         BACKUP_RESTORED: "Backup wiederhergestellt",
