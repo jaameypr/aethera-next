@@ -17,6 +17,7 @@ import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { badRequest, conflict, HttpError, notFound } from "@/lib/api/errors";
 import { HostError } from "@/host/errors";
 import { ProjectModel } from "@/lib/db/models/project";
+import { canonicalObjectId } from "@/lib/db/object-id";
 import { ServerModel } from "@/lib/db/models/server";
 import { BackupModel } from "@/lib/db/models/backup";
 import { RESTORE_COPY_SWEPT_MS, RestoreCopyModel, type IRestoreCopy } from "@/lib/db/models/restore-copy";
@@ -374,6 +375,8 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
     { new: true },
   ).lean<INode>();
   if (!node) throw notFound("Node not found");
+  // As its record has it, however the caller wrote it: all that follows goes by the id's text.
+  nodeId = node._id.toString();
 
   await InstallTokenModel.updateMany(
     { node: node._id, usedAt: { $exists: false }, expiresAt: { $gt: now } },
@@ -408,6 +411,8 @@ export async function leftOnNode(
   nodeId: string,
 ): Promise<{ servers: number; backups: number; restoreCopies: LeftRestoreCopy[] }> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
+  // A record names its host by the id's text: one in another spelling would find nothing on the node.
+  nodeId = canonicalObjectId(nodeId) ?? nodeId;
   await connectDB();
   const [servers, backups, restoreCopies] = await Promise.all([
     ServerModel.countDocuments({ host: nodeId }),
@@ -474,8 +479,9 @@ export async function removeNode(
   const left = await leftOnNode(nodeId);
   const node = await NodeModel.findById(nodeId)
     .select("name state role")
-    .lean<Pick<INode, "name" | "state" | "role">>();
+    .lean<Pick<INode, "_id" | "name" | "state" | "role">>();
   if (!node || node.state === "removed") throw notFound("Node not found");
+  nodeId = node._id.toString();
   if ((left.servers > 0 || left.backups > 0) && !options.leaveData) {
     throw new HttpError(
       409,
@@ -748,19 +754,20 @@ export async function placementFor(
     }
     return undefined;
   }
-  if (typeof host !== "string" || !/^[a-f0-9]{24}$/.test(host)) throw badRequest("Not a host");
+  const nodeId = canonicalObjectId(host);
+  if (!nodeId) throw badRequest("Not a host");
   await connectDB();
-  const node = await NodeModel.findOne({ _id: host, state: "active", ...roleFilter("servers") })
+  const node = await NodeModel.findOne({ _id: nodeId, state: "active", ...roleFilter("servers") })
     .select("allowedProjects")
     .lean<INode>();
   if (!node) throw badRequest("No such node");
   if (!isOpenTo(node, projectKey)) {
     throw new HttpError(403, "This node is not open to the project", NODE_NOT_OPEN);
   }
-  if (options.mustBeOnline !== false && !isOnline(host)) {
+  if (options.mustBeOnline !== false && !isOnline(nodeId)) {
     throw new HostError("HOST_UNREACHABLE", "The node cannot be reached right now");
   }
-  return host;
+  return nodeId;
 }
 
 // ---------------------------------------------------------------------------

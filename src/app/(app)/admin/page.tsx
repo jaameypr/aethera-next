@@ -24,21 +24,21 @@ import { serverHardening } from "@/host/rules/hardening";
 export default async function AdminDashboardPage() {
   const session = await requireSession();
   const user = await getUserById(session.userId);
-  if (!user) redirect("/login");
+  if (!user || user.enabled === false) redirect("/login");
 
   const { t } = await getServerT();
 
   const allRoles = await listAllRoles();
   const userRoles = allRoles.filter((r) => user.roles.includes(r.name));
   const rolePermissions: PermissionEntry[] = userRoles.flatMap(
-    (r) => r.permissions,
+    (r) => r.permissions ?? [],
   );
 
   const canSystem =
-    hasPermission(user.permissions, rolePermissions, "admin.system") ||
-    hasPermission(user.permissions, rolePermissions, "admin.users");
+    hasPermission(user.permissions ?? [], rolePermissions, "admin.system") ||
+    hasPermission(user.permissions ?? [], rolePermissions, "admin.users");
   // The routing card of this machine is on this page too: nodes.manage opens it for that card alone.
-  const canManageNodes = hasPermission(user.permissions, rolePermissions, "nodes.manage");
+  const canManageNodes = hasPermission(user.permissions ?? [], rolePermissions, "nodes.manage");
 
   if (!canSystem && !canManageNodes) redirect("/unauthorized");
 
@@ -53,7 +53,7 @@ export default async function AdminDashboardPage() {
   }
 
   // Moving the panel is for system admins only (the page and its routes need it too).
-  const canMovePanel = hasPermission(user.permissions, rolePermissions, "admin.system");
+  const canMovePanel = hasPermission(user.permissions ?? [], rolePermissions, "admin.system");
 
   // Gather system data server-side
   let dockerHealth = null;

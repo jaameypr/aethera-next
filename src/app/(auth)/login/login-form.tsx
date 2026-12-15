@@ -19,6 +19,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { AlertCircle } from "lucide-react";
 import { motion } from "framer-motion";
 import { useLocale } from "@/context/locale-context";
+import { CROSS_ORIGIN } from "@/lib/auth/same-origin";
 import { spring } from "@/lib/motion";
 import { Logo } from "@/components/layout/logo";
 
@@ -45,7 +46,7 @@ export function LoginForm() {
 
       if (!res.ok) {
         const data = await res.json();
-        setError(data.error || t("auth.login.loginFailed"));
+        setError(data.code === CROSS_ORIGIN ? t("auth.crossOrigin") : data.error || t("auth.login.loginFailed"));
         return;
       }
 

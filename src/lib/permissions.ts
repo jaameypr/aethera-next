@@ -1,30 +1,60 @@
 import type { PermissionEntry } from "@/lib/api/types";
 
+/**
+ * Names a permission was once checked under, and the name it has now. A role
+ * or user saved with the old name keeps what it was given: the old name is
+ * read as the new one wherever a permission is checked.
+ */
+const LEGACY_NAMES: Record<string, string> = {
+  // The project pages and the create service asked for "projects.create";
+  // the permission list, its presets and POST /api/projects for "project.create".
+  "projects.create": "project.create",
+};
+
+/** The name a permission is checked under (an old name read as the one it has now). */
+export function canonicalPermissionName(name: string): string {
+  return Object.hasOwn(LEGACY_NAMES, name) ? LEGACY_NAMES[name] : name;
+}
+
+/**
+ * The entry that decides `permName` for someone (user-level over role-level):
+ * the exact one, else "*", else the closest scoped wildcard ("project.*" for
+ * "project.read"). Null when none does: not granted.
+ */
+export function decidingPermission(
+  userPermissions: PermissionEntry[],
+  rolePermissions: PermissionEntry[],
+  permName: string,
+): PermissionEntry | null {
+  // Merge: user-level overrides role-level
+  const merged = mergePermissions(rolePermissions, userPermissions);
+  const name = canonicalPermissionName(permName);
+
+  // Check exact match
+  const exact = merged.find((p) => p.name === name);
+  if (exact) return exact;
+
+  // Check wildcard
+  const wildcard = merged.find((p) => p.name === "*");
+  if (wildcard) return wildcard;
+
+  // Check scoped wildcard (e.g., "project.*" matches "project.read"): the
+  // longest one the name is under. One pass over the entries, whatever the
+  // name: trying each of a long name's parts would take minutes.
+  let scoped: PermissionEntry | null = null;
+  for (const p of merged) {
+    if (typeof p.name !== "string" || !p.name.endsWith(".*") || !name.startsWith(p.name.slice(0, -1))) continue;
+    if (!scoped || p.name.length > scoped.name.length) scoped = p;
+  }
+  return scoped;
+}
+
 export function hasPermission(
   userPermissions: PermissionEntry[],
   rolePermissions: PermissionEntry[],
   permName: string,
 ): boolean {
-  // Merge: user-level overrides role-level
-  const merged = mergePermissions(rolePermissions, userPermissions);
-
-  // Check exact match
-  const exact = merged.find((p) => p.name === permName);
-  if (exact) return exact.allow;
-
-  // Check wildcard
-  const wildcard = merged.find((p) => p.name === "*");
-  if (wildcard) return wildcard.allow;
-
-  // Check scoped wildcard (e.g., "project.*" matches "project.read")
-  const parts = permName.split(".");
-  for (let i = parts.length - 1; i > 0; i--) {
-    const pattern = parts.slice(0, i).join(".") + ".*";
-    const scoped = merged.find((p) => p.name === pattern);
-    if (scoped) return scoped.allow;
-  }
-
-  return false;
+  return decidingPermission(userPermissions, rolePermissions, permName)?.allow === true;
 }
 
 export function hasAnyPermission(
@@ -43,19 +73,40 @@ export function hasScopedPermission(
   return hasPermission(userPermissions, rolePermissions, pattern);
 }
 
-function mergePermissions(
+/** Someone's entries as they count: user-level over role-level, each under the name it is checked by. */
+export function mergePermissions(
   rolePerms: PermissionEntry[],
   userPerms: PermissionEntry[],
 ): PermissionEntry[] {
-  const map = new Map<string, PermissionEntry>();
-  for (const p of rolePerms) {
-    map.set(p.name, p);
-  }
   // User-level overrides role-level
-  for (const p of userPerms) {
-    map.set(p.name, p);
-  }
+  const map = levelOf(rolePerms);
+  for (const [name, entry] of levelOf(userPerms)) map.set(name, entry);
   return Array.from(map.values());
+}
+
+/**
+ * One level's entries (a user's own, or all of their roles'), each under the
+ * name it is checked by. Within a level a later entry of the same name wins;
+ * where an old name and the name it has now meet, a denial either ends in
+ * wins, whichever came first (the two were once different permissions, so
+ * neither "overrides" the other).
+ */
+function levelOf(perms: PermissionEntry[]): Map<string, PermissionEntry> {
+  // Per name, the last entry of each of its spellings, the latest at the end.
+  const names = new Map<string, Map<string, PermissionEntry>>();
+  for (const p of perms) {
+    const name = canonicalPermissionName(p.name);
+    const spellings = names.get(name) ?? new Map<string, PermissionEntry>();
+    spellings.delete(p.name);
+    spellings.set(p.name, name === p.name ? p : { ...p, name });
+    names.set(name, spellings);
+  }
+  return new Map(
+    [...names].map(([name, spellings]) => {
+      const last = [...spellings.values()];
+      return [name, last.find((e) => e.allow === false) ?? last[last.length - 1]];
+    }),
+  );
 }
 
 /**

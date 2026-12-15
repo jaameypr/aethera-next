@@ -33,6 +33,8 @@ export const en = {
     breadcrumb: "Breadcrumb",
   },
   auth: {
+    crossOrigin:
+      "The panel took this request for one from another site and refused it. If you reach the panel through a reverse proxy, the proxy must pass on the address you opened (Host or X-Forwarded-Host).",
     login: {
       subtitle: "Sign in to your account",
       usernameOrEmail: "Username or Email",
@@ -2274,6 +2276,19 @@ export const en = {
       selectMinOne: "Select at least one component",
       analysisFailed: "Backup analysis failed",
     },
+  },
+  accessRefusals: {
+    PROJECT_LIMIT: "You have reached your project limit ({limit}).",
+    PROJECT_CREATE_DENIED: "You may not create projects.",
+    GRANT_NOT_HELD: "You can only grant permissions you hold yourself.",
+    HOLDS_MORE: "This holds permissions you do not hold yourself.",
+    OWN_ACCOUNT: "You cannot enable or disable your own account.",
+    ROLE_IN_USE: "This role is assigned to users, so it cannot be renamed.",
+    UNKNOWN_ROLE: "There is no role of that name.",
+    ACCESS_NOT_HELD: "You can only grant server permissions you hold on this server yourself.",
+    ACCESS_HOLDS_MORE: "This user holds more on this server than you do.",
+    ACCESS_OWNER_ONLY: "Only the project's owner changes the access of the owner and the project's admins.",
+    CHANGED_MEANWHILE: "This was changed in the meantime. Reload and try again.",
   },
   common: {
     cancel: "Cancel",

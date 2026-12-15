@@ -4,6 +4,7 @@ import { BackupModel } from "@/lib/db/models/backup";
 import { NodeModel } from "@/lib/db/models/node";
 import { ServerModel } from "@/lib/db/models/server";
 import type { IServerMove } from "@/lib/db/models/server-move";
+import { canonicalObjectId } from "@/lib/db/object-id";
 import { badRequest } from "@/lib/api/errors";
 import { HostError } from "@/host/errors";
 import type { Host, ServerRef } from "@/host/types";
@@ -139,8 +140,9 @@ export function refOf(move: IServerMove): ServerRef {
 
 export function normaliseHost(value: unknown): string {
   if (value === LOCAL_HOST_ID) return LOCAL_HOST_ID;
-  if (typeof value === "string" && /^[a-f0-9]{24}$/.test(value)) return value;
-  throw badRequest("Not a host");
+  const id = canonicalObjectId(value);
+  if (!id) throw badRequest("Not a host");
+  return id;
 }
 
 export async function hostName(id: string): Promise<string> {

@@ -6,7 +6,7 @@ import type { ReactElement } from "react";
 // alone gets that card only: nothing of the system is read for them or sent
 // to their browser.
 
-const user = vi.hoisted(() => ({ permissions: [] as { name: string; allow: boolean }[] }));
+const user = vi.hoisted(() => ({ permissions: [] as { name: string; allow: boolean }[], enabled: true }));
 const host = vi.hoisted(() => ({
   system: {
     health: vi.fn(async () => ({ daemon: "connected", circuit: "closed", activeStreams: 0, pendingOperations: 0 })),
@@ -29,7 +29,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/auth/guards", () => ({ requireSession: async () => ({ userId: "u1" }) }));
 vi.mock("@/lib/services/user.service", () => ({
-  getUserById: async () => ({ _id: "u1", roles: [], permissions: user.permissions }),
+  getUserById: async () => ({ _id: "u1", roles: [], permissions: user.permissions, enabled: user.enabled }),
 }));
 vi.mock("@/lib/services/role.service", () => ({ listAllRoles: async () => [] }));
 vi.mock("@/lib/hosts", () => ({ getLocalHost: () => host, LOCAL_HOST_ID: "local" }));
@@ -67,6 +67,7 @@ const allow = (...names: string[]) => names.map((name) => ({ name, allow: true }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  user.enabled = true;
 });
 
 describe("Admin → System", () => {
@@ -225,5 +226,18 @@ describe("the admin area", () => {
   it("sends nodes.manage away when it is denied", async () => {
     user.permissions = [{ name: "*", allow: true }, ...["admin.users", "admin.roles", "admin.system", "admin.mail", "nodes.manage"].map((name) => ({ name, allow: false }))];
     await expect(AdminLayout({ children: null })).rejects.toThrow("redirect /unauthorized");
+  });
+});
+
+describe("an account disabled while it was signed in", () => {
+  it.each([
+    ["the admin area", () => AdminLayout({ children: null })],
+    ["Admin → System", () => AdminDashboardPage()],
+  ])("is sent to the login from %s, with nothing read", async (_where, open) => {
+    user.permissions = allow("*");
+    user.enabled = false;
+
+    await expect(open()).rejects.toThrow("redirect /login");
+    expect(host.containers.list).not.toHaveBeenCalled();
   });
 });

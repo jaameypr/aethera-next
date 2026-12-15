@@ -29,7 +29,11 @@ import {
   assertMayClaimBlueprint,
   type IBlueprint,
 } from "@/lib/services/blueprint.service";
-import { assertServerPermission, canAccessServer } from "@/lib/services/server-access";
+import {
+  assertMayChangeServerAccess,
+  assertServerPermission,
+  canAccessServer,
+} from "@/lib/services/server-access";
 import { assertProjectAdmin } from "@/lib/services/project-access";
 import { createRefusalOf, type CreateRefusal } from "@/lib/routing/refusals";
 import { isRouteNameFree } from "@/lib/routing/server-routing.service";
@@ -102,6 +106,10 @@ export async function createServerAction(data: {
 
 // ---------------------------------------------------------------------------
 // Lifecycle
+//
+// What follows the lookup goes by the server's own id, not by the one that was
+// sent: an operation is held by the id's text, and the database also finds a
+// server by its id in upper-case hex, or in a list.
 // ---------------------------------------------------------------------------
 
 export async function startServerAction(data: {
@@ -113,10 +121,11 @@ export async function startServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.start");
 
-    const result = await startServer(data.serverId, session.userId);
-    revalidateServer(data.serverId, server.projectKey);
+    const result = await startServer(serverId, session.userId);
+    revalidateServer(serverId, server.projectKey);
     return result;
   } catch (err) {
     throw new Error(
@@ -134,9 +143,10 @@ export async function stopServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.stop");
-    await stopServer(data.serverId, session.userId);
-    revalidateServer(data.serverId, server?.projectKey);
+    await stopServer(serverId, session.userId);
+    revalidateServer(serverId, server?.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to stop server"),
@@ -153,9 +163,10 @@ export async function recreateServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.start");
-    await recreateServer(data.serverId, session.userId);
-    revalidateServer(data.serverId, server?.projectKey);
+    await recreateServer(serverId, session.userId);
+    revalidateServer(serverId, server?.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to recreate server"),
@@ -176,9 +187,10 @@ export async function deleteServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.settings");
-    await deleteServer(data.serverId, session.userId);
-    revalidateServer(data.serverId, server.projectKey);
+    await deleteServer(serverId, session.userId);
+    revalidateServer(serverId, server.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to delete server"),
@@ -196,9 +208,10 @@ export async function updateServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.settings");
-    const updated = await updateServer(data.serverId, data.patch);
-    revalidateServer(data.serverId, updated.projectKey);
+    const updated = await updateServer(serverId, data.patch);
+    revalidateServer(serverId, updated.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to update server"),
@@ -220,8 +233,9 @@ export async function sendConsoleCommandAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.console");
-    await sendConsoleCommand(data.serverId, data.command);
+    await sendConsoleCommand(serverId, data.command);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to send command"),
@@ -239,10 +253,11 @@ export async function fetchLogsAction(data: {
     // Same gate as GET /api/servers/[id]/logs and the log stream.
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     if (!(await canAccessServer(server, session.userId))) {
       throw new Error("Permission denied");
     }
-    return await fetchLogs(data.serverId, data.lines);
+    return await fetchLogs(serverId, data.lines);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to fetch logs"),
@@ -254,96 +269,119 @@ export async function fetchLogsAction(data: {
 // Server Access Management
 // ---------------------------------------------------------------------------
 
+/** The server the access actions are about: by an id that is text, as the API's routes take it. */
+async function accessServer(serverId: unknown) {
+  if (typeof serverId !== "string" || !mongoose.isValidObjectId(serverId)) throw new Error("Server not found");
+  const server = await ServerModel.findById(serverId);
+  if (!server) throw new Error("Server not found");
+  return server;
+}
+
+/** An access action's refusal as its code (see access-refusals), or the error as no more than publicErrorMessage lets out. */
+function accessFailure(err: unknown, fallback: string): AccessRefusal {
+  const refusal = accessRefusalOf(err);
+  if (refusal) return refusal;
+  throw new Error(publicErrorMessage(err, fallback));
+}
+
+/** The write found the entries no longer as checked. */
+const changedMeanwhile = () =>
+  new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
+
+/** Gives someone access to the server: see assertMayChangeServerAccess for who may give what. */
 export async function grantServerAccessAction(data: {
   serverId: string;
   userId: string;
   permissions: string[];
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
   await connectDB();
 
   try {
-    const server = await ServerModel.findById(data.serverId);
-    if (!server) throw new Error("Server not found");
-    await assertServerPermission(server, session.userId, "server.settings");
-
-    const existing = server.access.some(
-      (a) => a.userId.toString() === data.userId,
+    const server = await accessServer(data.serverId);
+    const { userId, permissions, seen } = await assertMayChangeServerAccess(
+      server,
+      session.userId,
+      data.userId,
+      data.permissions,
+      true,
     );
-    if (existing) throw new Error("User already has access to this server");
+    if (!permissions || permissions.length === 0) throw new Error("Choose at least one permission");
+    if (server.access?.some((a) => a.userId.toString() === userId)) {
+      throw new Error("User already has access to this server");
+    }
 
-    await ServerModel.updateOne(
-      { _id: data.serverId },
-      {
-        $push: {
-          access: { userId: data.userId, permissions: data.permissions },
-        },
-      },
+    // Only while the entries are as checked (they have none yet): two grants at once make one entry.
+    const granted = await ServerModel.updateOne(
+      { _id: server._id, $and: seen },
+      { $push: { access: { userId, permissions } } },
     );
+    if (granted.modifiedCount === 0) throw changedMeanwhile();
 
-    revalidateServer(data.serverId, server.projectKey);
+    revalidateServer(String(server._id), server.projectKey);
   } catch (err) {
-    throw new Error(
-      publicErrorMessage(err, "Failed to grant access"),
-    );
+    return accessFailure(err, "Failed to grant access");
   }
 }
 
+/** Takes someone's access to the server away: see assertMayChangeServerAccess for whose. */
 export async function removeServerMemberAction(data: {
   serverId: string;
   userId: string;
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
   await connectDB();
 
   try {
-    const server = await ServerModel.findById(data.serverId);
-    if (!server) throw new Error("Server not found");
-    await assertServerPermission(server, session.userId, "server.settings");
+    const server = await accessServer(data.serverId);
+    const { userId, seen } = await assertMayChangeServerAccess(server, session.userId, data.userId);
 
-    await ServerModel.updateOne(
-      { _id: data.serverId },
-      { $pull: { access: { userId: data.userId } } },
+    const result = await ServerModel.updateOne(
+      { _id: server._id, $and: seen },
+      { $pull: { access: { userId } } },
     );
+    if (result.matchedCount === 0) throw changedMeanwhile();
 
-    revalidateServer(data.serverId, server.projectKey);
+    revalidateServer(String(server._id), server.projectKey);
   } catch (err) {
-    throw new Error(
-      publicErrorMessage(err, "Failed to remove member"),
-    );
+    return accessFailure(err, "Failed to remove member");
   }
 }
 
+/** Changes someone's permissions on the server: see assertMayChangeServerAccess for who may give what. */
 export async function updateServerAccessAction(data: {
   serverId: string;
   userId: string;
   permissions: string[];
-}): Promise<void> {
+}): Promise<void | AccessRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
   await connectDB();
 
   try {
-    const server = await ServerModel.findById(data.serverId);
-    if (!server) throw new Error("Server not found");
-    await assertServerPermission(server, session.userId, "server.settings");
-
-    const result = await ServerModel.updateOne(
-      { _id: data.serverId, "access.userId": data.userId },
-      { $set: { "access.$.permissions": data.permissions } },
+    const server = await accessServer(data.serverId);
+    const { userId, permissions, seen } = await assertMayChangeServerAccess(
+      server,
+      session.userId,
+      data.userId,
+      data.permissions ?? null,
     );
-
-    if (result.matchedCount === 0) {
+    if (!server.access?.some((a) => a.userId.toString() === userId)) {
       throw new Error("Server or access entry not found");
     }
 
-    revalidateServer(data.serverId, server.projectKey);
-  } catch (err) {
-    throw new Error(
-      publicErrorMessage(err, "Failed to update access"),
+    const result = await ServerModel.updateOne(
+      { _id: server._id, $and: seen },
+      { $set: { "access.$[entry].permissions": permissions } },
+      { arrayFilters: [{ "entry.userId": new mongoose.Types.ObjectId(userId) }] },
     );
+    if (result.matchedCount === 0) throw changedMeanwhile();
+
+    revalidateServer(String(server._id), server.projectKey);
+  } catch (err) {
+    return accessFailure(err, "Failed to update access");
   }
 }
 
@@ -354,7 +392,8 @@ export async function updateServerAccessAction(data: {
 import type { IPackReference } from "@/lib/db/models/server";
 import type { PackSource } from "@/lib/config/server-types";
 import type { ResolvedPackInfo } from "@/lib/services/pack-resolution.service";
-import { publicErrorMessage } from "@/lib/api/errors";
+import { AccessRefusalError, accessRefusalOf, publicErrorMessage } from "@/lib/api/errors";
+import type { AccessRefusal } from "@/lib/access-refusals";
 
 export async function resolvePackAction(data: {
   source: PackSource;

@@ -29,6 +29,9 @@ export default async function ProjectDetailPage({ params }: Props) {
   const member = project.members.find(
     (m) => m.userId.toString() === session.userId,
   );
+  // The page (its members, and what each may do on each server) is for who is
+  // in the project, as GET /api/projects/[key]; for everyone else there is none.
+  if (!isOwner && !member) return notFound();
   const isAdmin = isOwner || member?.role === "admin";
   const canInitialize = isOwner || (member !== undefined && member.role !== "viewer");
 
@@ -92,6 +95,7 @@ export default async function ProjectDetailPage({ params }: Props) {
             ownerUsername={ownerUsername}
             members={membersData}
             isAdmin={!!isAdmin}
+            isOwner={isOwner}
           />
         </aside>
       </div>
