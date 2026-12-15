@@ -81,7 +81,7 @@ export const en = {
   },
   profile: {
     changePassword: "Change Password",
-    changePasswordDesc: "Enter your current password and choose a new one.",
+    changePasswordDesc: "Enter your current password and choose a new one. You stay signed in here and are signed out everywhere else.",
     currentPassword: "Current Password",
     newPassword: "New Password",
     confirmNewPassword: "Confirm New Password",

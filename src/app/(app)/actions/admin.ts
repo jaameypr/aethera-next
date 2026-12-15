@@ -1,7 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { requirePermission } from "@/lib/auth/guards";
+import { goOnAfterNewPassword } from "@/lib/auth/sessions";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import * as userService from "@/lib/services/user.service";
 import * as roleService from "@/lib/services/role.service";
@@ -109,10 +111,17 @@ export async function disableUserAction(userId: string) {
 export async function resetUserPasswordAction(userId: string) {
   const session = await requirePermission("admin.users");
   assertNotInMaintenance();
-  return refusing(
-    () => userService.resetPassword(userId, () => assertMayManageUser(session.userId, userId, "reset")),
-    "Failed to reset password",
-  );
+  return refusing(async () => {
+    const { account, tempPassword, emailSent } = await userService.resetPassword(userId, () =>
+      assertMayManageUser(session.userId, userId, "reset"),
+    );
+    // Their own: they go on, or the page with the new password would be gone before it was read.
+    if (String(account._id) === session.userId) {
+      const jar = await cookies();
+      await goOnAfterNewPassword(account, jar, jar);
+    }
+    return { tempPassword, emailSent };
+  }, "Failed to reset password");
 }
 
 /** Sets the most each user may import in all, in bytes (0: no imports). A panel setting: admin.system. */

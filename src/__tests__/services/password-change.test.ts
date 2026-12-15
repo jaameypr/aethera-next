@@ -32,6 +32,7 @@ const jar = vi.hoisted(() => ({ token: "" }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({
     get: (name: string) => (name === "access_token" && jar.token ? { value: jar.token } : undefined),
+    set: () => {},
   }),
 }));
 

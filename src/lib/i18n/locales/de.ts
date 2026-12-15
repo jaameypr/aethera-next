@@ -84,7 +84,7 @@ export const de = {
   profile: {
     changePassword: "Passwort ändern",
     changePasswordDesc:
-      "Gib dein aktuelles Passwort ein und wähle ein neues.",
+      "Gib dein aktuelles Passwort ein und wähle ein neues. Hier bleibst du angemeldet, überall sonst wirst du abgemeldet.",
     currentPassword: "Aktuelles Passwort",
     newPassword: "Neues Passwort",
     confirmNewPassword: "Neues Passwort bestätigen",

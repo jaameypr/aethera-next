@@ -15,19 +15,30 @@ export interface Session {
   roles: string[];
 }
 
-// A token runs on after its account was disabled or deleted. So every guard
-// asks for the account as well (see ./account), and nothing else in the panel
-// reads the token: a new route or page gets its session from one of these.
+// A token runs on after its account was disabled or deleted, or got a new
+// password. So every guard asks for the account as well (see ./account), and
+// nothing else in the panel reads the token: a new route or page gets its
+// session from one of these.
+
+/** A session as its token tells it: with the number its account had when it was started. */
+interface TokenSession extends Session {
+  epoch: number;
+}
+
+const sessionIn = (payload: AccessTokenPayload): TokenSession => ({
+  userId: payload.sub,
+  roles: payload.roles,
+  epoch: payload.epoch ?? 0,
+});
 
 /** Whose token the request carries. Says nothing of the account: for the guards here only. */
-async function getSession(): Promise<Session | null> {
+async function getSession(): Promise<TokenSession | null> {
   const cookieStore = await cookies();
   const accessToken = cookieStore.get("access_token")?.value;
   if (!accessToken) return null;
 
   try {
-    const payload: AccessTokenPayload = await verifyAccessToken(accessToken);
-    return { userId: payload.sub, roles: payload.roles };
+    return sessionIn(await verifyAccessToken(accessToken));
   } catch {
     return null;
   }
@@ -45,7 +56,7 @@ export async function getConfirmedSession(): Promise<Session | null> {
   if (!session) return null;
 
   try {
-    return (await accountIsOpen(session.userId)) ? session : null;
+    return (await accountIsOpen(session.userId, session.epoch)) ? session : null;
   } catch {
     // Database trouble must not take the login page down with it.
     return null;
@@ -55,7 +66,7 @@ export async function getConfirmedSession(): Promise<Session | null> {
 /** The session of a page or a server action; without one, or with its account closed, the login page. */
 export async function requireSession(): Promise<Session> {
   const session = await getSession();
-  if (!session || !(await accountIsOpen(session.userId))) {
+  if (!session || !(await accountIsOpen(session.userId, session.epoch))) {
     redirect("/login");
   }
   return session;
@@ -63,8 +74,8 @@ export async function requireSession(): Promise<Session> {
 
 export async function requirePermission(permissionName: string): Promise<Session> {
   const session = await getSession();
-  // None: no such account, or a disabled one.
-  const held = session && (await heldPermissions(session.userId));
+  // None: no such account, a disabled one, or a session that is over.
+  const held = session && (await heldPermissions(session.userId, session.epoch));
   if (!held) redirect("/login");
 
   if (!hasPermission(held.userPermissions, held.rolePermissions, permissionName)) {
@@ -100,7 +111,7 @@ type Handler<P> = (
  * while the panel is in maintenance.
  */
 function guarded<P extends RouteParams>(
-  admit: (session: Session) => Promise<void>,
+  admit: (session: TokenSession) => Promise<void>,
   handler: Handler<P>,
   options: RouteOptions,
 ) {
@@ -110,10 +121,9 @@ function guarded<P extends RouteParams>(
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    let session: Session;
+    let session: TokenSession;
     try {
-      const payload = await verifyAccessToken(accessToken);
-      session = { userId: payload.sub, roles: payload.roles };
+      session = sessionIn(await verifyAccessToken(accessToken));
     } catch {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -130,7 +140,7 @@ function guarded<P extends RouteParams>(
       const params = canonicalParams(await segmentData.params);
       const response = await handler(req, { session, params });
       const channel = channelOf(response);
-      if (channel) endWithAccount(session.userId, channel);
+      if (channel) endWithAccount(session.userId, session.epoch, channel);
       return response;
     } catch (error) {
       // An HttpError is an answer (401 unknown user, 403 missing permission…).
@@ -149,7 +159,7 @@ export function withAuth<P extends RouteParams = Record<string, string>>(
 ) {
   return guarded<P>(
     async (session) => {
-      if (!(await accountIsOpen(session.userId))) throw unauthorized();
+      if (!(await accountIsOpen(session.userId, session.epoch))) throw unauthorized();
     },
     handler,
     options,
@@ -163,8 +173,8 @@ export function withPermission<P extends RouteParams = Record<string, string>>(
 ) {
   return guarded<P>(
     async (session) => {
-      // None: no such account, or a disabled one (not told apart).
-      const held = await heldPermissions(session.userId);
+      // None: no such account, a disabled one, or a session that is over (not told apart).
+      const held = await heldPermissions(session.userId, session.epoch);
       if (!held) throw unauthorized("User not found");
 
       if (!hasPermission(held.userPermissions, held.rolePermissions, permission)) {

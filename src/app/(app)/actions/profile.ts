@@ -1,6 +1,8 @@
 "use server";
 
+import { cookies } from "next/headers";
 import { requireSession } from "@/lib/auth/guards";
+import { goOnAfterNewPassword } from "@/lib/auth/sessions";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import { changePassword } from "@/lib/services/user.service";
 import { accessRefusalOf } from "@/lib/api/errors";
@@ -17,7 +19,9 @@ export async function changePasswordAction(data: {
   }
 
   try {
-    await changePassword(session.userId, data);
+    const account = await changePassword(session.userId, data);
+    const jar = await cookies();
+    await goOnAfterNewPassword(account, jar, jar);
   } catch (err) {
     // Another password was set meanwhile: the dialog says so in its user's words.
     const refusal = accessRefusalOf(err);

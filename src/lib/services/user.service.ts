@@ -10,6 +10,8 @@ import {
   generateTempPassword,
 } from "@/lib/auth/password";
 import { accountClosed } from "@/lib/auth/account";
+import { revokeAccountSessions } from "@/lib/auth/refresh-rotation";
+import type { SessionAccount } from "@/lib/auth/sessions";
 import { changingAccounts } from "./access-turns";
 import { sendPasswordResetMail } from "./smtp-module.service";
 import { mayAddPeople } from "./project-access";
@@ -18,11 +20,12 @@ import type { PermissionEntry } from "@/lib/api/types";
 /**
  * A user as the service hands it out: to the users page, its actions and the
  * user API, and so to a browser. The password hash stays in the database;
- * only the login and the password changes read it.
+ * only the login and the password changes read it. So does the number its
+ * sessions go by.
  */
-export type PublicUser = Omit<IUser, "passwordHash">;
+export type PublicUser = Omit<IUser, "passwordHash" | "sessionEpoch">;
 
-const NO_HASH = "-passwordHash";
+const NO_HASH = "-passwordHash -sessionEpoch";
 
 // The writes to a user take `expected`, the version an access check read (see
 // record-version): they go through only while the user is still that one.
@@ -150,28 +153,42 @@ export async function deleteUser(id: string, expected?: RecordVersion): Promise<
 }
 
 /**
+ * A new password, and with it the account's next number: whatever was opened
+ * with the one before is over, from the moment this is written (see
+ * auth/account). In the same turn the refresh tokens are revoked.
+ */
+const newPassword = (passwordHash: string) => ({
+  $set: { passwordHash },
+  $inc: { ...COUNTED.$inc, sessionEpoch: 1 },
+});
+
+/**
  * Gives the account a new password, and mails it if it can. `check` refuses
  * who may not, and gives the version it read; it takes its turn together with
  * the write (see access-turns), while the hashing and the mail, which take
- * long, are outside it.
+ * long, are outside it. Every session of the account ends; `account` is what
+ * a new one is started from, for who reset their own.
  */
 export async function resetPassword(
   id: string,
   check?: () => Promise<RecordVersion | undefined>,
-): Promise<{ tempPassword: string; emailSent: boolean }> {
+): Promise<{ tempPassword: string; emailSent: boolean; account: SessionAccount }> {
   await connectDB();
   const tempPassword = generateTempPassword();
   const passwordHash = await hashPassword(tempPassword);
 
   const user = await changingAccounts(async () => {
     const expected = await check?.();
-    const changed = await UserModel.findOneAndUpdate(stillAs(id, expected), { $set: { passwordHash }, ...COUNTED })
-      .select("email username")
-      .lean<Pick<IUser, "email" | "username">>();
+    const changed = await UserModel.findOneAndUpdate(stillAs(id, expected), newPassword(passwordHash), {
+      returnDocument: "after",
+    })
+      .select("email username roles sessionEpoch")
+      .lean<Pick<IUser, "email" | "username"> & SessionAccount>();
     if (!changed) {
       await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
       throw new Error("User not found");
     }
+    await revokeAccountSessions(changed._id);
     return changed;
   });
 
@@ -185,19 +202,21 @@ export async function resetPassword(
     emailSent = result.sent;
   }
 
-  return { tempPassword, emailSent };
+  const { _id, roles, sessionEpoch } = user;
+  return { tempPassword, emailSent, account: { _id, roles, sessionEpoch } };
 }
 
 /**
  * Changes a password by who proves the one it has. Hashing the new one takes
  * a while: it is written only while the account still has the one that was
  * proven, and is not disabled. An admin who gave it another one meanwhile has
- * the last word.
+ * the last word. Every session of the account ends, the caller's too: it goes
+ * on with a new one (see goOnAfterNewPassword), started from what this returns.
  */
 export async function changePassword(
   userId: string,
   data: { currentPassword: string; newPassword: string },
-): Promise<void> {
+): Promise<SessionAccount> {
   await connectDB();
   const user = await UserModel.findById(userId);
   if (!user) throw new Error("User not found");
@@ -207,15 +226,20 @@ export async function changePassword(
 
   const passwordHash = await hashPassword(data.newPassword);
   // In turn: it changes the record an admin's change may just have checked.
-  const result = await changingAccounts(async () =>
-    UserModel.updateOne(
+  return changingAccounts(async () => {
+    const changed = await UserModel.findOneAndUpdate(
       { _id: userId, passwordHash: user.passwordHash, enabled: { $ne: false } },
-      { $set: { passwordHash }, ...COUNTED },
-    ),
-  );
-  if (result.matchedCount === 0) {
-    throw new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
-  }
+      newPassword(passwordHash),
+      { returnDocument: "after" },
+    )
+      .select("roles sessionEpoch")
+      .lean<SessionAccount>();
+    if (!changed) {
+      throw new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
+    }
+    await revokeAccountSessions(changed._id);
+    return changed;
+  });
 }
 
 /** The longest text the user search looks for (no username is longer). */

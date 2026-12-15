@@ -17,6 +17,8 @@ const jar = vi.hoisted(() => ({ token: "" }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({
     get: (name: string) => (name === "access_token" && jar.token ? { value: jar.token } : undefined),
+    // Who resets their own password goes on with a new token.
+    set: (name: string, value: string) => void (name === "access_token" && (jar.token = value)),
   }),
 }));
 
