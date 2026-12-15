@@ -584,7 +584,8 @@ describe("what a node did alone", () => {
     expect(after?.status).toBe("error");
     expect(after?.crash).toMatchObject({ count: 3, halted: true });
     expect(after?.containerStatus).toMatch(/stopped by the node/);
-    expect(await ProjectLogModel.exists({ action: "SERVER_HALTED_BY_NODE" })).toBeTruthy();
+    // The activity entry is written after the record.
+    await until(async () => !!(await ProjectLogModel.exists({ action: "SERVER_HALTED_BY_NODE" })));
     // Not node-a's to report.
     expect((await ServerModel.findById(elsewhere._id).lean())?.status).toBe("running");
     // Taken: the runner forgets it.

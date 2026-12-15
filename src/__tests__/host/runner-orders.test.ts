@@ -308,7 +308,8 @@ describe("a container order", () => {
     const h = await handler(host);
     const envelope = order("containers.deploy", { server: SERVER, spec: { preset: "minecraft" } });
     const first = h.handle(envelope);
-    await new Promise((r) => setTimeout(r, 20));
+    // Not a fixed time: on a slow machine the order is not under way yet after it.
+    await vi.waitFor(() => expect(orchestrator.deploy).toHaveBeenCalled(), { timeout: 5_000 });
     const second = h.handle(envelope);
     await new Promise((r) => setTimeout(r, 20));
     release();
