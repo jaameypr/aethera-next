@@ -1,46 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { openEventStream } from "@/lib/streams/event-stream";
-
-/** Stands in for the browser's EventSource. */
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-
-  onopen: (() => void) | null = null;
-  onmessage: ((event: { data: string }) => void) | null = null;
-  closed = false;
-  private listeners = new Map<string, ((event: { data?: string }) => void)[]>();
-
-  constructor(public url: string) {
-    FakeEventSource.instances.push(this);
-  }
-
-  addEventListener(type: string, handler: (event: { data?: string }) => void) {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), handler]);
-  }
-
-  close() {
-    this.closed = true;
-  }
-
-  // --- what the server / network does ---
-  open() {
-    this.onopen?.();
-  }
-  message(data: unknown) {
-    this.onmessage?.({ data: JSON.stringify(data) });
-  }
-  emit(type: string, data?: unknown) {
-    for (const handler of this.listeners.get(type) ?? []) {
-      handler(data === undefined ? {} : { data: JSON.stringify(data) });
-    }
-  }
-}
+import { FakeEventSource } from "./fake-event-source";
 
 const sources = () => FakeEventSource.instances;
 const latest = () => sources()[sources().length - 1];
 
 beforeEach(() => {
-  FakeEventSource.instances = [];
+  FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.useFakeTimers();
 });
@@ -188,5 +154,127 @@ describe("openEventStream", () => {
     vi.advanceTimersByTime(60_000);
 
     expect(sources()).toHaveLength(1);
+  });
+});
+
+describe("a stream that asks why it was refused", () => {
+  const answer = (status: number, body: unknown = null) =>
+    ({ status, json: async () => (body === null ? Promise.reject(new SyntaxError("no JSON")) : body) }) as Response;
+  const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+
+  beforeEach(() => {
+    fetched.mockReset();
+    vi.stubGlobal("fetch", fetched);
+  });
+
+  const open = () => {
+    const onRefused = vi.fn();
+    const onDown = vi.fn();
+    return { onRefused, onDown, stream: openEventStream({ url: "/s", onEvent: vi.fn(), onDown, onRefused }) };
+  };
+
+  it.each([
+    [401, { error: "Unauthorized" }, undefined],
+    [404, { error: "Node not found", code: "NODE_NOT_FOUND" }, "NODE_NOT_FOUND"],
+    [403, null, undefined],
+    [429, { code: 5 }, undefined],
+  ])("is told a %i once, with its code, and does not connect again by itself", async (status, body, code) => {
+    fetched.mockResolvedValue(answer(status, body));
+    const { onRefused, onDown, stream } = open();
+    latest().refuse();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(fetched.mock.calls[0][0]).toBe("/s");
+    expect(new Headers(fetched.mock.calls[0][1].headers).get("accept")).toBe("text/event-stream");
+    expect(onRefused.mock.calls).toEqual([[{ status, code }]]);
+    expect(onDown).toHaveBeenCalledTimes(1);
+
+    stream.wake();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sources()).toHaveLength(1);
+    // Only who holds it can say that it is worth another try.
+    stream.reconnect();
+    expect(sources()).toHaveLength(2);
+    stream.close();
+  });
+
+  it("goes on trying after an answer that may pass: a 5xx, none at all, or a stream", async () => {
+    const signals: AbortSignal[] = [];
+    const answers = [() => answer(502), () => Promise.reject(new TypeError("Failed to fetch")), () => answer(200)];
+    fetched.mockImplementation(async (_url, init) => {
+      signals.push(init.signal!);
+      return answers[signals.length - 1]();
+    });
+    const { onRefused, stream } = open();
+    for (const wait of [1_000, 2_000, 4_000]) {
+      latest().refuse();
+      const before = sources().length;
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(sources()).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sources()).toHaveLength(before + 1);
+    }
+    expect(onRefused).not.toHaveBeenCalled();
+    // What was a stream after all is let go of.
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    stream.close();
+  });
+
+  it("goes on when the question itself gets no answer", async () => {
+    fetched.mockImplementation(
+      (_url, init) => new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(new Error("aborted")))),
+    );
+    const { onRefused, stream } = open();
+    latest().refuse();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(sources()).toHaveLength(2);
+    expect(onRefused).not.toHaveBeenCalled();
+    stream.close();
+  });
+
+  it("asks only after a refusal: not when the network failed, nor when an open connection dropped", async () => {
+    const { stream } = open();
+    latest().emit("error");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sources()).toHaveLength(2);
+    latest().open();
+    latest().refuse();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sources()).toHaveLength(3);
+    latest().emit("end", {});
+    expect(fetched).not.toHaveBeenCalled();
+    stream.close();
+  });
+
+  it("says nothing once it was closed, or connected again, while it asked", async () => {
+    let say!: (res: Response) => void;
+    fetched.mockImplementation(() => new Promise((resolve) => (say = resolve)));
+    const first = open();
+    latest().refuse();
+    first.stream.close();
+    say(answer(404));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(first.onRefused).not.toHaveBeenCalled();
+    expect(sources()).toHaveLength(1);
+
+    const second = open();
+    latest().refuse();
+    second.stream.wake();
+    expect(sources()).toHaveLength(3);
+    say(answer(404));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(second.onRefused).not.toHaveBeenCalled();
+    expect(sources()).toHaveLength(3);
+    second.stream.close();
+  });
+
+  it("is an option: without it nothing is asked, and it tries again as ever", async () => {
+    const stream = openEventStream({ url: "/s", onEvent: vi.fn() });
+    latest().refuse();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sources()).toHaveLength(2);
+    expect(fetched).not.toHaveBeenCalled();
+    stream.close();
   });
 });
