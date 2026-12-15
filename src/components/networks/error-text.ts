@@ -18,6 +18,7 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   BAD_DESCRIPTION: "networks.errors.badDescription",
   NOTHING_TO_CHANGE: "networks.errors.nothingToChange",
   MAINTENANCE: "networks.errors.maintenance",
+  ACTION_LIMIT: "networks.errors.actionLimit",
   // Nodes
   NETWORK_FULL: "networks.errors.networkFull",
   WAITING_OTHER_NETWORK: "networks.errors.waitingOtherNetwork",

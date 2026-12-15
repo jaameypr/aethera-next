@@ -4,15 +4,17 @@ import { isHostError } from "@/host/errors";
 import { HttpError } from "@/lib/api/errors";
 import type { ProjectLogAction } from "@/lib/db/models/project-log";
 import { CloudnetAnswerError } from "./cloudnet-client";
+import { assertWithinChangeLimit } from "./console.service";
 import type { NetworkAccess } from "./network-access";
 import { nodeOfNetwork, type NetworkNodeRow } from "./network-nodes";
-import { getNetworkState, serviceOf } from "./network-state";
+import { getNetworkState, networkChanged, serviceOf } from "./network-state";
 import type { ServiceChange } from "./service-changes";
 import {
   createService,
   serviceGone,
   serviceNow,
   setLifecycle,
+  startIfLeft,
   stopCommandOf,
   taskSituation,
   writeToService,
@@ -43,6 +45,7 @@ import { beginStop, isStopping } from "./service-stops";
  *   lowest free number and a node of its choice. So it is started only when
  *   both can be nothing but its own: otherwise another, empty service would
  *   start in its place.
+ * - A start of one that has been started sends nothing and is in no log.
  * - One change of a service at a time; and each has one entry in the
  *   network's log, written before it is sent and marked with its end.
  */
@@ -51,9 +54,10 @@ export interface ChangeOutcome {
   /**
    * stopping: it was told to, and ends in its own time (ServiceView.stopping).
    * unknown: it was sent, and CloudNet did not say in time how it ended. It is
-   * not sent again.
+   * not sent again. already: there was nothing to start; nothing was sent, and
+   * the log has no entry.
    */
-  outcome: "done" | "stopping" | "unknown";
+  outcome: "done" | "stopping" | "unknown" | "already";
   /** The service that was changed: for a start, the one that CloudNet says it started. */
   name: string;
 }
@@ -90,6 +94,7 @@ export async function changeNetworkService(
   run?: unknown,
 ): Promise<ChangeOutcome> {
   if (!isServiceName(name)) throw serviceGone();
+  assertWithinChangeLimit(access.id, actorId);
   return alone(`${access.id}/${name}`, async () => {
     const found = await serviceOf(access.id, name);
     if (found) {
@@ -124,6 +129,7 @@ async function changeListed(
   const { name, uniqueId, startedAt } = now;
   const what = { asked, node: await nodeOfNetwork(access, home), name, task: now.task, static: now.static };
   if (change === "start") {
+    if (now.phase !== "stopped" && !now.prepared) return { outcome: "already", name };
     return carryOut(access, actorId, ACTIONS.start, what, async () => {
       await setLifecycle(asked, uniqueId, "start");
       return { outcome: "done", name };
@@ -179,7 +185,7 @@ async function startForgotten(access: NetworkAccess, actorId: string, name: stri
     if (!task?.static) throw serviceGone();
     const back = services.find((one) => one.name === name);
     // CloudNet made it again by itself, since the state was read.
-    if (back) return changeListed(access, actorId, "start", { ...back, environment: null }, asked.id, asked.id);
+    if (back) return changeListed(access, actorId, "start", await serviceNow(asked.id, back.uniqueId), asked.id, asked.id);
 
     const taken = services.filter((one) => one.task === task.name).map((one) => one.name);
     const next = nextNumber(task.name, taken);
@@ -198,6 +204,7 @@ async function startForgotten(access: NetworkAccess, actorId: string, name: stri
     return carryOut(access, actorId, ACTIONS.start, { asked: asked.id, node, name, task: task.name, static: true, created: true }, async () => {
       const made = await createService(asked.id, task.name);
       if (!made) throw new HttpError(409, "CloudNet did not start it: no node takes it now", "SERVICE_NOT_STARTED");
+      await startIfLeft(asked.id, made.uniqueId);
       return { outcome: "done", name: made.name };
     });
   });
@@ -250,5 +257,7 @@ async function carryOut(
     console.warn(`[networks] The end of a service's change (${action}) is not known:`, err);
     await markEntry(entry, { result: "unknown" });
     return { outcome: "unknown", name };
+  } finally {
+    if (sent) networkChanged(access.id);
   }
 }

@@ -126,6 +126,16 @@ export function withinLimit(key: string): boolean {
 }
 
 /**
+ * Counts a change of a service, or a kick or a send of a player, and throws
+ * 429 ACTION_LIMIT for one too many in a minute: each is an entry in the log
+ * and an order to CloudNet. As many as commands, in a count of their own.
+ */
+export function assertWithinChangeLimit(networkId: string, actorId: string): void {
+  if (withinLimit(`change:${networkId}:${actorId}`)) return;
+  throw new HttpError(429, `At most ${CONSOLE_COMMANDS_PER_MINUTE} changes a minute`, "ACTION_LIMIT");
+}
+
+/**
  * Gives a node of the network one console command, for a user who passed
  * network.node-console there. `nodeId` and `raw` are as the browser sent
  * them.

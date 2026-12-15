@@ -10,7 +10,7 @@ import type { ServiceView } from "@/lib/networks/service-types";
 
 const { replace, toast, path } = vi.hoisted(() => ({
   replace: vi.fn(),
-  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
   path: { now: "/networks/hub/services/Lobby-1/console" },
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }), usePathname: () => path.now }));
@@ -39,6 +39,7 @@ const view = (over: Partial<ServiceView> = {}): ServiceView => ({
   kind: "server",
   static: false,
   listed: true,
+  old: false,
   uniqueId: "u1",
   phase: "running",
   node: { id: "n1", name: "cn1", connected: true },
@@ -125,7 +126,13 @@ describe("the Services tab", () => {
     await screen.findByText("No node of this network is connected to the panel right now.");
     expect(button("Stop Lobby-1").disabled).toBe(true);
     cleanup();
-    routes[LIST] = list([view({ node: { id: "n1", name: "cn1", connected: false } })]);
+    routes[LIST] = list([view({ old: true, node: { id: "n1", name: "cn1", connected: false } })]);
+    render(<NetworkServicesPanel networkKey="hub" canChange />);
+    await screen.findByText("Lobby-1");
+    expect(button("Stop Lobby-1").disabled).toBe(true);
+    cleanup();
+    // Its runner is there, CloudNet beside it is not.
+    routes[LIST] = list([view({ old: true })]);
     render(<NetworkServicesPanel networkKey="hub" canChange />);
     await screen.findByText("Lobby-1");
     expect(button("Stop Lobby-1").disabled).toBe(true);
@@ -255,6 +262,10 @@ describe("the buttons of a service", () => {
     routes[CHANGE] = () => ({ status: 200, body: { outcome: "unknown", name: "Lobby-1" } });
     await restart();
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("did not answer in time")));
+    cleanup();
+    routes[CHANGE] = () => ({ status: 200, body: { outcome: "already", name: "Lobby-1" } });
+    await restart();
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("Lobby-1 was started already, so nothing was sent."));
     cleanup();
     routes[CHANGE] = () => ({ status: 500, body: { error: "raw text", code: "ODD" } });
     await restart();

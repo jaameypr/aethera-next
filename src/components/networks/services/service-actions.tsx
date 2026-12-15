@@ -99,6 +99,7 @@ export function ServiceActions({
         setAsking("force");
       } else if (!res.ok) toast.error(serviceErrorText(body, t, t("networkServices.errors.failed")));
       else if (body?.outcome === "unknown") toast.warning(t("networkServices.outcomeUnknown", { name }));
+      else if (body?.outcome === "already") toast.info(t("networkServices.alreadyStarted", { name }));
       else if (action === "force" && body?.outcome === "stopping") toast.warning(t("networkServices.stoppingByForce"));
       else toast.success(t(`networkServices.done.${action}`, { name: typeof body?.name === "string" ? body.name : name }));
     } catch {
