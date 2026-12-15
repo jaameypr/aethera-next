@@ -151,7 +151,9 @@ export async function runCloudnet(options: {
       const config = await loadCloudnetConfig(options.configPath);
       const updateDir = path.join(dir, UPDATE_FOLDER);
       // A download a stop cut short, or that the helper took for this runner.
-      await clearUpdate(updateDir).catch(() => {});
+      await clearUpdate(updateDir).catch((err) =>
+        setup.log(`The folder of the last update could not be removed (${updateDir}): ${err instanceof Error ? err.message : String(err)}`),
+      );
       const relay = new RestRelay({ baseUrl: config.restUrl, credentials: () => loadRestCredentials(dir) });
       const handlers = createCloudnetHandlers({
         config,
