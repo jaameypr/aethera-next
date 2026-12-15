@@ -1,7 +1,9 @@
 import { HostError } from "../errors";
 import {
+  leftOutOf,
   RELAY_BODY_MAX,
   RELAY_METHODS,
+  RELAY_WHOLE_MAX,
   relayBodyBytes,
   relayCallProblem,
   type RelayCheckOptions,
@@ -29,7 +31,9 @@ import {
  * - The method and path are checked again here (relayCallProblem: the
  *   allowed pairs only), and the URL made of them must name exactly that
  *   path at CloudNet's own address.
- * - An answer of more than RELAY_BODY_MAX bytes is not read: TOO_LARGE.
+ * - An answer of more than RELAY_BODY_MAX bytes is not read: TOO_LARGE. One
+ *   with fields the panel is not given (leftOutOf) is read up to
+ *   RELAY_WHOLE_MAX, and goes on without them if that is small enough.
  *
  * Fails with a HostError: CLOUDNET_UNREACHABLE when CloudNet does not
  * answer, REST_AUTH_FAILED when it takes no credentials or token, TOO_LARGE,
@@ -93,6 +97,24 @@ async function readAtMost(res: Response, max: number): Promise<string> {
     chunks.push(value);
   }
   return Buffer.concat(chunks).toString("utf-8");
+}
+
+/** The JSON `body` without the fields `names`, at any depth; nothing of a body that is not JSON, as it cannot be looked through. */
+function without(body: string, names: ReadonlySet<string>): string {
+  try {
+    return JSON.stringify(JSON.parse(body, (name, value: unknown) => (names.has(name) ? undefined : value)));
+  } catch {
+    return "";
+  }
+}
+
+/** The answer's body as the panel is given it; TooLarge past RELAY_BODY_MAX. */
+async function bodyOf(res: Response, call: RestCall): Promise<string> {
+  const names = leftOutOf(call.method, call.path);
+  if (!names) return readAtMost(res, RELAY_BODY_MAX);
+  const body = without(await readAtMost(res, RELAY_WHOLE_MAX), names);
+  if (Buffer.byteLength(body) > RELAY_BODY_MAX) throw new TooLarge();
+  return body;
 }
 
 function contentTypeOf(res: Response): string | null {
@@ -168,7 +190,7 @@ export class RestRelay {
       }
     }
     try {
-      return { status: res.status, contentType: contentTypeOf(res), body: await readAtMost(res, RELAY_BODY_MAX) };
+      return { status: res.status, contentType: contentTypeOf(res), body: await bodyOf(res, c) };
     } catch (err) {
       if (err instanceof TooLarge) {
         throw new HostError("TOO_LARGE", `CloudNet's answer is larger than the relay takes (${RELAY_BODY_MAX} bytes)`);

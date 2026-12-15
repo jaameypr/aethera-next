@@ -206,6 +206,16 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  *                                         hold no credentials, at any level
  *   POST /api/v3/cluster/<node>/command   one line for the node's console
  *                                         (#57)
+ *   GET  /api/v3/cluster                  the cluster's nodes (#58)
+ *   GET  /api/v3/service                  the cluster's services (#58)
+ *   GET  /api/v3/task                     the tasks (#58)
+ *   GET  /api/v3/player/online            the players online, 25 at most
+ *                                         (#58)
+ *
+ * The answers of the four of #58 hold more than the panel's pages need:
+ * passwords in environment variables and Java options, players' addresses.
+ * module-rest has no narrower ones, so the runner takes that out before they
+ * leave the node (leftOutOf).
  *
  * The command pair has a rule for its body (BODY_RULES), which parseRestCall
  * applies on both sides: exactly `{"command": <text>}`, and the text one
@@ -235,7 +245,37 @@ export const RELAY_ALLOWED: RelayPairs = [
   ["GET", /^\/api\/v3\/node\/ping$/],
   ["GET", /^\/api\/v3\/node\/logLines$/],
   ["POST", /^\/api\/v3\/cluster\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/command$/],
+  ["GET", /^\/api\/v3\/cluster$/],
+  ["GET", /^\/api\/v3\/service$/],
+  ["GET", /^\/api\/v3\/task$/],
+  ["GET", /^\/api\/v3\/player\/online$/],
 ];
+
+/**
+ * The fields the runner takes out of an answer, at any depth, by method and
+ * path: where a task or a service may carry a password (its variables, Java
+ * options, parameters and download addresses), a player's address, and the
+ * list of every thread of a process, most of an answer's size.
+ */
+const LEFT_OUT: ReadonlyArray<readonly [RelayMethod, RegExp, ReadonlySet<string>]> = [
+  [
+    "GET",
+    /^\/api\/v3\/(cluster|service|task)$/,
+    new Set(["environmentVariables", "jvmOptions", "processParameters", "includes", "deployments", "threads"]),
+  ],
+  [
+    "GET",
+    /^\/api\/v3\/player\/online$/,
+    new Set(["address", "listener", "xBoxId", "lastNetworkPlayerProxyInfo", "onlineProperties"]),
+  ],
+];
+/** Bytes of CloudNet's answer the runner reads before it takes fields out; what is left is RELAY_BODY_MAX at most. */
+export const RELAY_WHOLE_MAX = 16 * 1_048_576;
+
+/** The fields the runner takes out of the answer to this call; null: it goes as it is. */
+export function leftOutOf(method: string, path: string): ReadonlySet<string> | null {
+  return LEFT_OUT.find(([one, pattern]) => one === method && pattern.test(path))?.[2] ?? null;
+}
 
 /**
  * What the body of a pair must be, by method and path: each rule throws a
@@ -333,7 +373,7 @@ export function parseRestCall(v: unknown, o: RelayCheckOptions = {}): RestCall {
   return call;
 }
 
-/** What CloudNet answered, as it answered it: its status (a redirect too, never followed), its type and its body. */
+/** What CloudNet answered, as it answered it (but for leftOutOf): its status (a redirect too, never followed), its type and its body. */
 export interface RestAnswer {
   status: number;
   contentType: string | null;
