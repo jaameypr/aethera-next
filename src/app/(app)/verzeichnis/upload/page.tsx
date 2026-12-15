@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLocale } from "@/context/locale-context";
+import { USER_FILE_MAX_BYTES } from "@/lib/utils/user-file-limit";
 
 const IDENTIFIER_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -18,6 +19,9 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** A limit in whole megabytes ("9 MB"). */
+const limitText = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
 
 export default function UploadPage() {
   const { t } = useLocale();
@@ -34,6 +38,12 @@ export default function UploadPage() {
       ? t("verzeichnis.upload.identifierError")
       : null;
 
+  // The file comes in one request, and the panel passes on only so much of one (user-file-limit).
+  const fileError =
+    file && file.size > USER_FILE_MAX_BYTES
+      ? t("verzeichnis.upload.tooLarge", { limit: limitText(USER_FILE_MAX_BYTES) })
+      : null;
+
   function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setDragOver(false);
@@ -44,7 +54,7 @@ export default function UploadPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!file || !identifier || identifierError) return;
+    if (!file || !identifier || identifierError || fileError) return;
 
     setUploading(true);
     setProgress(0);
@@ -72,7 +82,11 @@ export default function UploadPage() {
       if (status < 200 || status >= 300) {
         let errMsg = t("verzeichnis.upload.uploadFailed");
         try {
-          errMsg = JSON.parse(body).error ?? errMsg;
+          const answer = JSON.parse(body) as { error?: string; code?: string; limit?: number };
+          errMsg =
+            answer.code === "FILE_TOO_LARGE"
+              ? t("verzeichnis.upload.tooLarge", { limit: limitText(answer.limit ?? USER_FILE_MAX_BYTES) })
+              : (answer.error ?? errMsg);
         } catch {}
         throw new Error(errMsg);
       }
@@ -175,6 +189,7 @@ export default function UploadPage() {
                 className="hidden"
                 onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               />
+              {fileError && <p className="text-xs text-destructive">{fileError}</p>}
             </div>
 
             {uploading && progress !== null && (
@@ -194,7 +209,7 @@ export default function UploadPage() {
             <Button
               type="submit"
               variant="brand"
-              disabled={uploading || !file || !identifier || !!identifierError}
+              disabled={uploading || !file || !identifier || !!identifierError || !!fileError}
               className="w-full"
             >
               <Upload className="mr-1.5 h-4 w-4" />

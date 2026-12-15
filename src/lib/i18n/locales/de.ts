@@ -2192,6 +2192,7 @@ export const de = {
       uploadBtn: "Hochladen",
       uploadSuccess: "Datei erfolgreich hochgeladen",
       uploadFailed: "Upload fehlgeschlagen",
+      tooLarge: "Diese Datei ist größer als {limit}, dem Maximum für diesen Upload.",
     },
     backups: {
       title: "Backups",

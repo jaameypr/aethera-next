@@ -2181,6 +2181,7 @@ export const en = {
       uploadBtn: "Upload",
       uploadSuccess: "File uploaded successfully",
       uploadFailed: "Upload failed",
+      tooLarge: "This file is larger than {limit}, the most that can be uploaded here.",
     },
     backups: {
       title: "Backups",
