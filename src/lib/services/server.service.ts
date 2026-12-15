@@ -269,11 +269,18 @@ export function defaultServerImage(): string {
   return DEFAULT_SERVER_IMAGE;
 }
 
+/**
+ * A server as createServer made it. `folderMovedAside` names the folder a
+ * deleted server left under its name, which its host moved aside (in the
+ * host's data folder), if there was one.
+ */
+export type CreatedServer = IServer & { folderMovedAside?: string };
+
 export async function createServer(
   projectKey: string,
   dataInput: ServerCreateInput,
   actorId: string,
-): Promise<IServer> {
+): Promise<CreatedServer> {
   await connectDB();
 
   // `dataInput` is what a client sent: typed, but not checked at runtime.
@@ -329,6 +336,8 @@ export async function createServer(
   }
   const published = publishedPorts({ port: named.port, rconPort: named.rconPort, routed: !!routeName });
 
+  // The folder a deleted server left under this name, if the host moved one aside.
+  let movedAside = null as string | null;
   // The check of the ports and the names, the record and the folder as one
   // step among the creates on this host: two creates whose ports or names
   // meet cannot both pass. Another panel process does not share this lock:
@@ -391,11 +400,12 @@ export async function createServer(
       throw err;
     }
 
-    // A folder a deleted server left under this name is moved aside. If that
-    // fails, the record goes again: a server whose folder is someone else's
-    // world must not be left behind to start in it.
+    // A folder a deleted server left under this name is moved aside, and
+    // named to the one who creates the server. If that fails, the record goes
+    // again: a server whose folder is someone else's world must not be left
+    // behind to start in it.
     try {
-      await hostFor(created).serverDir.ensure(serverRef(created));
+      ({ movedAside } = await hostFor(created).serverDir.ensure(serverRef(created)));
     } catch (err) {
       await ServerModel.deleteOne({ _id: created._id });
       throw err;
@@ -462,6 +472,7 @@ export async function createServer(
     serverId: server._id.toString(),
     name: data.name,
     identifier: data.identifier,
+    ...(movedAside ? { folderMovedAside: movedAside } : {}),
   });
 
   // --- Auto-Permissions für den Ersteller ---
@@ -489,7 +500,7 @@ export async function createServer(
     }
   }
 
-  return server.toObject() as IServer;
+  return Object.assign(server.toObject() as IServer, movedAside ? { folderMovedAside: movedAside } : {});
 }
 
 const CONFIG_FIELDS = new Set([

@@ -37,6 +37,12 @@ import { normaliseRouteName } from "@/host/rules/routing";
 import type { PortProtocol } from "@/host/rules/ports";
 import { hostsOpenTo, placementFor, type HostChoice } from "@/lib/nodes/node.service";
 
+/**
+ * A server made. `folderMovedAside` names the folder a deleted server left
+ * under its name, which its host moved aside: the wizard tells the creator.
+ */
+type CreatedServerView = { serverId: string; folderMovedAside?: string };
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -63,7 +69,7 @@ export async function createServerAction(data: {
   projectKey: string;
   input: ServerCreateInput;
   autoStartNow?: boolean;
-}): Promise<{ serverId: string } | CreateRefusal> {
+}): Promise<CreatedServerView | CreateRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
@@ -84,7 +90,7 @@ export async function createServerAction(data: {
     }
 
     revalidateServer(serverId, data.projectKey);
-    return { serverId };
+    return { serverId, ...(server.folderMovedAside ? { folderMovedAside: server.folderMovedAside } : {}) };
   } catch (err) {
     const refusal = createRefusalOf(err);
     if (refusal) return refusal;
@@ -686,12 +692,12 @@ export async function initializeBlueprintAction(data: {
   projectKey: string;
   input: ServerCreateInput;
   autoStartNow?: boolean;
-}): Promise<{ serverId: string } | CreateRefusal> {
+}): Promise<CreatedServerView | CreateRefusal> {
   const session = await requireSession();
   assertNotInMaintenance();
 
   try {
-    const { serverId } = await initializeBlueprint(
+    const { serverId, folderMovedAside } = await initializeBlueprint(
       data.blueprintId,
       data.input,
       session.userId,
@@ -707,7 +713,7 @@ export async function initializeBlueprintAction(data: {
 
     revalidateServer(serverId, data.projectKey);
     revalidatePath(`/projects/${data.projectKey}`);
-    return { serverId };
+    return { serverId, ...(folderMovedAside ? { folderMovedAside } : {}) };
   } catch (err) {
     const refusal = createRefusalOf(err);
     if (refusal) return refusal;

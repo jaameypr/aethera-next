@@ -142,7 +142,7 @@ export async function initializeBlueprint(
   blueprintId: string,
   serverData: ServerCreateInput,
   actorId: string,
-): Promise<{ serverId: string }> {
+): Promise<{ serverId: string; folderMovedAside?: string }> {
   await connectDB();
 
   const blueprint = await BlueprintModel.findById(blueprintId);
@@ -201,5 +201,5 @@ export async function initializeBlueprint(
     serverId,
   });
 
-  return { serverId };
+  return { serverId, ...(server.folderMovedAside ? { folderMovedAside: server.folderMovedAside } : {}) };
 }

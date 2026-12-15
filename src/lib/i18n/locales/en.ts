@@ -1980,6 +1980,8 @@ export const en = {
       backupRestored: "Backup restored!",
       backupRestoring: "Restoring the backup… {percent} %",
       serverCreated: "Server created!",
+      folderMovedAside:
+        "A folder of a deleted server had this server's name on its host. It was moved aside to \"{folder}\" and nothing was removed; the new server starts with an empty folder.",
       modrinthSlugPlaceholder: "all-the-mods-9",
       modrinthIdPlaceholder: "12345678",
       curseforgeSlugPlaceholder: "fabulously-optimized",

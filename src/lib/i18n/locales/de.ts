@@ -1990,6 +1990,8 @@ export const de = {
       backupRestored: "Backup wiederhergestellt!",
       backupRestoring: "Backup wird wiederhergestellt… {percent} %",
       serverCreated: "Server erstellt!",
+      folderMovedAside:
+        "Auf seinem Host lag ein Ordner eines gelöschten Servers unter dem Namen dieses Servers. Er wurde nach „{folder}“ verschoben und nichts wurde entfernt; der neue Server beginnt mit einem leeren Ordner.",
       modrinthSlugPlaceholder: "all-the-mods-9",
       modrinthIdPlaceholder: "12345678",
       curseforgeSlugPlaceholder: "fabulously-optimized",

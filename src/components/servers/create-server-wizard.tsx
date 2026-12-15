@@ -1452,6 +1452,13 @@ export function CreateServerWizard({
         }
 
         toast.success(t("servers.create.serverCreated"));
+        // A folder a deleted server left under this name: its host moved it
+        // aside, and the one who made the server should know where it went.
+        if (result.folderMovedAside) {
+          toast.message(t("servers.create.folderMovedAside", { folder: result.folderMovedAside }), {
+            duration: 20_000,
+          });
+        }
         onOpenChange(false);
         router.push(`/projects/${projectKey}/servers/${result.serverId}`);
       } catch (err) {

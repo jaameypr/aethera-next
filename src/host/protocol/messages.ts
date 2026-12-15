@@ -922,7 +922,8 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "containers.followMetrics": nothing,
   "stream.stop": nothing,
   "ports.check": parsePortCheck,
-  "serverDir.ensure": nothing,
+  // Where a folder a deleted server left went; a runner of before says nothing.
+  "serverDir.ensure": (value) => (value == null ? { movedAside: null } : parsePlacedFolder(value)),
   "serverDir.size": parseSize,
   "textFiles.read": parseTextFileRead,
   "textFiles.write": parseTextFileWrite,

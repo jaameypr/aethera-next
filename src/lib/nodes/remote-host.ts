@@ -363,7 +363,7 @@ export function createRemoteHost(nodeId: string): Host {
     },
 
     serverDir: {
-      ensure: (server) => call<void>("serverDir.ensure", { server: ref(server) }),
+      ensure: (server) => call<{ movedAside: string | null }>("serverDir.ensure", { server: ref(server) }),
       size: (server) => call<number>("serverDir.size", { server: ref(server) }),
       remove: (server) => call<void>("serverDir.remove", { server: ref(server) }),
       locate: async () => notYet(),
