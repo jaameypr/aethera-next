@@ -1,6 +1,7 @@
 import { addNode, isNodeName } from "@/lib/nodes/node.service";
 import { cloudnetInstallCommand, cloudnetSetup, isProxyPort } from "@/lib/nodes/setup";
 import { checkPermission } from "@/lib/services/permission-check";
+import { logNetworkAction } from "@/lib/networks/network-log";
 import { listNodesOfNetwork } from "@/lib/networks/network-nodes";
 import { jsonObject, notAnObject, withNetwork } from "@/lib/networks/route";
 import { PROXY_PORT_DEFAULT } from "@/host/protocol/cloudnet";
@@ -53,6 +54,12 @@ export const POST = withNetwork(
       );
     }
     const added = await addNode(name, session.userId, { role: "cloudnet", network: { id: access.id } });
+    await logNetworkAction(access.id, "NETWORK_NODE_ADDED", session.userId, {
+      networkId: access.id,
+      networkName: access.name,
+      nodeId: added.nodeId,
+      nodeName: added.nodeName,
+    });
     return Response.json(
       {
         nodeId: added.nodeId,
