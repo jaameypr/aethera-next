@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, open, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import archiver from "archiver";
@@ -171,6 +171,8 @@ const running: Running[] = [];
 let counter = 0;
 /** The free space a node says its data disk has, where a test says one; as it is otherwise. */
 let nodeFree: number | null = null;
+/** The disk a node's backup folder is on, where a test gives it one of its own; that of its data otherwise. */
+let nodeBackupDisk: { total: number; free: number } | null = null;
 /** What a node refuses a file with, where a test says it. */
 let nodeRefuses: (() => Error) | null = null;
 /** What the panel's answer route is told of an order, before the panel reads it (a runner of before says less). */
@@ -201,7 +203,9 @@ function nodeHost(data: string): Host {
     ...local.system,
     capacity: async () => {
       const seen = await local.system.capacity();
-      return nodeFree === null ? seen : { ...seen, disk: { ...seen.disk, data: { total: 1e12, free: nodeFree } } };
+      if (nodeFree === null) return seen;
+      const data = { total: 1e12, free: nodeFree };
+      return { ...seen, disk: { data, backup: nodeBackupDisk ?? data } };
     },
   };
   const files: Host["files"] = {
@@ -249,6 +253,7 @@ async function nodeRunning(): Promise<Running> {
 
 afterEach(async () => {
   nodeFree = null;
+  nodeBackupDisk = null;
   nodeRefuses = null;
   onAnswer = null;
   for (const r of running.splice(0)) {
@@ -707,6 +712,65 @@ describe("a world zip put on a server in pieces", () => {
         expect(restore).toMatchObject({ type: "backup:restore", status: "done" });
         expect(await fileSum(path.join(folder, "world", "level.dat"))).toBe(levelSum);
         expect(await fileSum(path.join(folder, "world", "region", "r.0.0.mca"))).toBe(regionSum);
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+        await rm(zipFile, { force: true });
+      }
+    },
+    240_000,
+  );
+
+  it(
+    "goes to a node whose backups are on a disk of their own when each disk has room for its part, and is refused when the backups' has none for the archive",
+    async () => {
+      const name = `world${++counter}`;
+      const r = await nodeRunning();
+      const folder = path.join(r.data, "servers", `proj-${name}`);
+      await mkdir(folder, { recursive: true });
+      const server = await ServerModel.create({
+        name: "World",
+        projectKey: "proj",
+        identifier: name,
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "stable",
+        port: 29500 + ++counter,
+        memory: 1024,
+        status: "stopped",
+        host: r.nodeId,
+      });
+      const zipFile = path.join(root, `${name}.zip`);
+      try {
+        const { level, levelSum } = await writeWorldZip(zipFile);
+        const zip = await readFile(zipFile);
+        const sendWorld = () =>
+          putInPieces(String(server._id), {}, {
+            size: zip.byteLength,
+            purpose: "world",
+            dropAt: -1,
+            pieceOf: async (index, length) => zip.subarray(index * PIECE, index * PIECE + length),
+          });
+        const unpacked = level.byteLength + REGION_SIZE;
+
+        // Plenty for the world, but the archive does not fit where the node keeps it.
+        nodeFree = 1e11;
+        nodeBackupDisk = { total: 5e11, free: receiveMargin(1) };
+        expect((await sendWorld()).job).toMatchObject({ status: "error", result: { canRetry: false, code: "NO_ROOM" } });
+        expect(await readdir(folder)).toEqual([]);
+
+        // The data disk has room for the world and not a byte for the archive, which is on the other.
+        nodeFree = unpacked + receiveMargin(unpacked);
+        nodeBackupDisk = { total: 5e11, free: 1e11 };
+        const sent = await sendWorld();
+
+        expect(sent.job).toMatchObject({ type: "upload:finish", status: "done", result: { restoreJobId: expect.any(String) } });
+        const { restoreJobId } = sent.job.result as { restoreJobId: string };
+        const restore = await until(async () => {
+          const found = await AsyncJobModel.findById(restoreJobId).lean();
+          return found && (found.status === "done" || found.status === "error") ? found : null;
+        }, 120_000);
+        expect(restore).toMatchObject({ type: "backup:restore", status: "done" });
+        expect(await fileSum(path.join(folder, "world", "level.dat"))).toBe(levelSum);
       } finally {
         await rm(folder, { recursive: true, force: true });
         await rm(zipFile, { force: true });

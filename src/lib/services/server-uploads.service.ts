@@ -24,6 +24,7 @@ import { assertNotMoving } from "@/lib/services/server-move-gate";
 import { checkAddonUpload } from "@/host/guard";
 import { ADDON_MAX_BYTES } from "@/host/limits";
 import type { AddonKind } from "@/host/types";
+import { onSameDisk } from "@/lib/utils/same-disk";
 
 /**
  * A server's uploads that arrive in pieces. Each piece is staged on the
@@ -801,17 +802,24 @@ async function restoreFailedBefore(run: HandOverRun): Promise<boolean> {
  * Refuses a world of `unpacked` bytes that the disk of the server's host has
  * no room for, with a margin left free besides. A node also keeps the
  * converted archive, `archive` bytes, copied to it until the unpack has ended:
- * it is counted there. On the panel's machine the archive is on its disk
- * already when the free space is read. No room is refused for good: freeing
- * space is the user's to do, and another finish would convert the world all
- * over again. A disk whose free space the host cannot tell is refused for now.
+ * it is counted there, on the disk of the node's backup folder, where the copy
+ * goes (the same as the servers', or one of its own). On the panel's machine
+ * the archive is on its disk already when the free space is read. No room is
+ * refused for good: freeing space is the user's to do, and another finish
+ * would convert the world all over again. A disk whose free space the host
+ * cannot tell is refused for now.
  */
 async function checkRoomForWorld(server: IServer, unpacked: number, archive: number): Promise<void> {
   const capacity = await hostFor(server).system.capacity();
-  const free = capacity.disk.data?.free;
-  if (typeof free !== "number" || !Number.isFinite(free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT, ROOM_UNKNOWN);
-  const needed = isLocalHost(server) ? unpacked : unpacked + archive;
-  if (free < needed + receiveMargin(needed)) throw new UploadRefused(NO_ROOM_TEXT, NO_ROOM);
+  const { data, backup } = capacity.disk;
+  if (!data || !Number.isFinite(data.free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT, ROOM_UNKNOWN);
+  const fits = (free: number, bytes: number) => free >= bytes + receiveMargin(bytes);
+  const room = isLocalHost(server)
+    ? fits(data.free, unpacked)
+    : backup && !onSameDisk(data, backup)
+      ? fits(data.free, unpacked) && fits(backup.free, archive)
+      : fits(data.free, unpacked + archive);
+  if (!room) throw new UploadRefused(NO_ROOM_TEXT, NO_ROOM);
 }
 
 /**
