@@ -202,7 +202,7 @@ const IMPORTERS: Record<string, string[]> = {
   "src/lib/db/models/network.ts": ["keys", "network-backup-types", "permissions"],
   // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account
   // and still have access. A revoked one takes its services with it.
-  "src/lib/nodes/node.service.ts": ["account", "cloudnet-version", "ids", "model", "network-access", "service-records"],
+  "src/lib/nodes/node.service.ts": ["account", "backups-of-node", "cloudnet-version", "ids", "model", "network-access", "service-records"],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.

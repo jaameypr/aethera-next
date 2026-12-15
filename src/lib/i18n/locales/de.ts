@@ -3601,6 +3601,12 @@ export const de = {
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an.",
     accessLost: "Du darfst die Backups dieses Netzwerks nicht mehr sehen.",
     nodeProblem: "{node} kann nicht sagen, welche Backups er hat: {why}",
+    elsewhere:
+      "{name} ist jetzt auf {node}, es gibt aber Backups davon auf: {others}. Du kannst sie herunterladen, aber nicht auf {node} wiederherstellen.",
+    elsewhereFiles:
+      "Das sind die Dateien auf {node}, wo {name} jetzt ist. Backups davon gibt es auf: {others}. Fehlen hier Dateien, dann liegen sie dort.",
+    leaving: "Backups statischer Services auf diesem Node: {count}. Ist er entfernt, kann das Panel sie weder wiederherstellen noch herunterladen. Lade vorher herunter, was du noch brauchst.",
+    leave: "Auf jener Maschine lassen. Ihre Einträge bleiben in den Backups des Netzwerks und lassen sich dort nur noch löschen.",
     by: "von {user}",
     state: {
       creating: "Wird erstellt",

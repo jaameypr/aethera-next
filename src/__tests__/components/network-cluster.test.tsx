@@ -186,6 +186,7 @@ describe("a network's cluster in the Nodes tab", () => {
         known: true,
         drains: true,
         online: true,
+        backups: 7,
       },
     };
     await show();
@@ -194,6 +195,7 @@ describe("a network's cluster in the Nodes tab", () => {
     expect(await dialog.findByText("Survival-1")).toBeTruthy();
     expect(dialog.getByText("static, stopped")).toBeTruthy();
     expect(dialog.getByText(/files of static services stay on that machine/)).toBeTruthy();
+    expect(dialog.getByText(/Backups of static services on this node: 7/)).toBeTruthy();
     const confirm = dialog.getByRole("button", { name: "Remove node" });
     fireEvent.click(confirm);
     expect(dialog.getByRole("alert").textContent).toMatch(/cannot be undone/);
@@ -211,12 +213,13 @@ describe("a network's cluster in the Nodes tab", () => {
     cluster.nodes = [place(A, "vm-a", { link: "alone" })];
     answers[`GET ${API}/nodes/${A}/removal`] = {
       status: 200,
-      body: { services: [{ name: "Lobby-1", static: false, stopped: false }], known: true, drains: false, online: true },
+      body: { services: [{ name: "Lobby-1", static: false, stopped: false }], known: true, drains: false, online: true, backups: 0 },
     };
     await show();
     fireEvent.click(await screen.findByRole("button", { name: "Remove vm-a" }));
     const dialog = within(await screen.findByRole("dialog"));
     expect(await dialog.findByText(/its services stop at once/)).toBeTruthy();
+    expect(dialog.queryByText(/Backups of static services/)).toBeNull();
     expect(dialog.getByText(/the network's only node/)).toBeTruthy();
     expect(dialog.queryByRole("radio")).toBeNull();
     const confirm = dialog.getByRole("button", { name: "Remove node" });

@@ -3,6 +3,7 @@ import "server-only";
 import { HttpError } from "@/lib/api/errors";
 import { nodeClusterStatus, setNodeWireguard, stopNodeCloudnet } from "@/lib/nodes/cloudnet.service";
 import { removeNode } from "@/lib/nodes/node.service";
+import { countBackupsOfNode } from "./backups-of-node";
 import { clusterSeenBy, setDraining } from "./cluster-cloudnet";
 import { startJob, type JobHandle } from "./cluster-job";
 import type { LeavingService, RemovalView } from "./cluster-types";
@@ -77,6 +78,7 @@ export async function removalOf(networkId: string, nodeId: string): Promise<Remo
     known: isKnown(state),
     drains: node.online && speaker(nodes, node) !== null,
     online: node.online,
+    backups: await countBackupsOfNode(nodeId),
   };
 }
 

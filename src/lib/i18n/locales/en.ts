@@ -3568,6 +3568,12 @@ export const en = {
     loginEnded: "Your login has ended. Log in again.",
     accessLost: "You may not see the backups of this network any more.",
     nodeProblem: "{node} cannot say which backups it has: {why}",
+    elsewhere:
+      "{name} is on {node} now, but there are backups of it on: {others}. They can be downloaded, but not restored on {node}.",
+    elsewhereFiles:
+      "These are the files on {node}, where {name} is now. There are backups of it on: {others}. If files are missing here, they are there.",
+    leaving: "Backups of static services on this node: {count}. Once it is removed, the panel can neither restore nor download them. Download what you still need first.",
+    leave: "Leave them on that machine. Their entries stay in the network's backups and can only be deleted there.",
     by: "by {user}",
     state: {
       creating: "Being made",

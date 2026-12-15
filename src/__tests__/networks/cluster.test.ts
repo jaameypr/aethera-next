@@ -367,6 +367,13 @@ describe("removing a node", () => {
     const [a, b] = await cluster("vm-a", "vm-b");
     a.services = [{ task: "Proxy", environment: "VELOCITY" }];
     b.services = [{ task: "Lobby" }, { task: "Survival", isStatic: true }];
+    const { NetworkBackupModel } = await import("@/lib/db/models/network-backup");
+    const backup = { network: f.id, service: "Survival-2", node: b.id, createdBy: actor };
+    const [, making] = await NetworkBackupModel.create([
+      { ...backup, state: "ready" },
+      { ...backup, state: "creating" },
+      { ...backup, node: a.id, state: "ready" },
+    ]);
     expect(await remove.removalOf(f.id, b.id)).toEqual({
       services: [
         { name: "Lobby-1", static: false, stopped: false },
@@ -375,6 +382,7 @@ describe("removing a node", () => {
       known: true,
       drains: true,
       online: true,
+      backups: 1,
     });
     const run = a.run!.startedAt;
     const job = await leave(b, true, async () => {
@@ -390,6 +398,8 @@ describe("removing a node", () => {
     });
     expect(job).toMatchObject({ state: "done", nodeName: "vm-b", errorNodes: [] });
     expect((await nodeDoc(b)).state).toBe("removed");
+    // Nothing waits for a backup it was at: it will never say how that ended.
+    expect(await NetworkBackupModel.findById(making._id)).toMatchObject({ state: "failed", error: "INTERRUPTED" });
     expect(b.unit).toBe("inactive");
     expect([b.wireguard, b.config]).toEqual([null, null]);
     // The first one: not restarted, without the peer, and without the entry now and at its next start.
