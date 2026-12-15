@@ -3,6 +3,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
 import { RELEASE_PUBLIC_KEY_PEM } from "@/host/protocol/release";
+import { nodeMaker } from "./maker";
 
 // The admin side of nodes: list, add (an install command, shown once),
 // revoke, and the install script. Every route checks nodes.manage, except
@@ -296,7 +297,7 @@ describe("adding a CloudNet node from the node list (#57)", () => {
   it("is refused with 400 ADD_FROM_NETWORK, and makes nothing: it is added from its network's Nodes tab", async () => {
     const { POST } = await import("@/app/api/nodes/route");
     const { createNetwork } = await import("@/lib/networks/network.service");
-    const network = await createNetwork("Main", "main", new mongoose.Types.ObjectId().toString());
+    const network = await createNetwork("Main", "main", await nodeMaker());
     const headers = await headersFor(MANAGER);
     for (const extra of [{ network: { id: network.id } }, { network: { name: "Main", key: "main2" } }, {}]) {
       const res = await POST(req("/api/nodes", "POST", headers, { name: "cn1", role: "cloudnet", ...extra }), ctx());
@@ -348,7 +349,7 @@ describe("the node list's roles", () => {
       const { createNetwork } = await import("@/lib/networks/network.service");
       const headers = await headersFor(MANAGER);
       const admin = new mongoose.Types.ObjectId().toString();
-      const network = await createNetwork("Main", "main", admin);
+      const network = await createNetwork("Main", "main", await nodeMaker(admin));
       const added = await addNode("lobby", admin, { role: "cloudnet", network: { id: network.id } });
       await NodeModel.updateOne({ _id: added.nodeId }, { $set: { cloudnetVersion: "4.0.0-RC17" } });
       await NodeModel.collection.insertOne({

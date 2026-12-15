@@ -75,7 +75,10 @@ export function RouterState({ hostId, hostName, view }: { hostId: string; hostNa
         ) : (
           <span>{line}</span>
         )}
-        {state?.current === false && state.router === "running" && <span>{t("admin.nodes.router.updateReady")}</span>}
+        {state?.current === false && state.router === "running" && (
+          // Only a router this host leaves to another one comes with a reason.
+          <span>{t(state.detail ? "admin.nodes.router.otherHost" : "admin.nodes.router.updateReady")}</span>
+        )}
         {online && (
           <Button type="button" variant="outline" size="sm" className="h-7" onClick={() => setAsking(true)}>
             {t("admin.nodes.router.restart")}

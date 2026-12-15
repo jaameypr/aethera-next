@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } 
 import { NextRequest } from "next/server";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
+import { SignJWT } from "jose";
 import { ends, goesOn } from "../helpers/streams";
 
 // A stream is one request for as long as its page is open: what it was opened
@@ -129,8 +130,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function open(route: Route, user: string, params: Record<string, string> = {}): Promise<Response> {
-  const { token } = await signAccessToken(user, []);
+async function open(route: Route, user: string, params: Record<string, string> = {}, login?: string): Promise<Response> {
+  const token = login ?? (await signAccessToken(user, [])).token;
   const request = new NextRequest("http://localhost/api/x", {
     headers: { cookie: `access_token=${token}` },
     signal: abort.signal,
@@ -198,6 +199,22 @@ describe("a stream for who has a permission", () => {
 describe("what a stream was opened with", () => {
   const streaming = (allowed: () => Promise<boolean>) =>
     guards.withAuth(async (req) => sse.sseResponse(req.signal, () => {}, { allowed })) as Route;
+
+  it("ends with the login it was opened with, also when its user has signed out meanwhile and nobody renews it", async () => {
+    const until = (seconds: number) =>
+      new SignJWT({ roles: [], type: "access" })
+        .setProtectedHeader({ alg: "HS256" })
+        .setSubject(OWNER)
+        .setIssuer("aethera-test")
+        .setIssuedAt()
+        .setExpirationTime(Math.floor(Date.now() / 1000) + seconds)
+        .sign(new TextEncoder().encode(process.env.JWT_SECRET));
+    const short = await open(streaming(async () => true), OWNER, {}, await until(2));
+    const long = await open(streaming(async () => true), OWNER, {}, await until(30));
+    expect(await goesOn(short)).toBe(true);
+    expect(await ends(short)).toBe(true);
+    expect(await goesOn(long)).toBe(true);
+  });
 
   it("is asked at once as well: it may have been taken away while the stream was opened", async () => {
     expect(await ends(await open(streaming(async () => false), OWNER))).toBe(true);

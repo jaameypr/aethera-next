@@ -89,6 +89,11 @@ describe("a TYPE the user sets in the server's env (#138)", () => {
     for (const TYPE of ["MODRINTH", "AUTO_CURSEFORGE"]) {
       expect(proxy.proxyKindRead(server({ serverType: "modrinth", resolvedLoader: "Fabric", env: { TYPE } }))).toBe("fabric");
     }
+    // The loader its settings give comes before what the pack says, for a pack only.
+    expect(proxy.proxyKindRead(server({ serverType: "curseforge", resolvedLoader: "forge", proxyLoader: "NeoForge" }))).toBe("neoforge");
+    expect(proxy.proxyKindRead(server({ serverType: "modrinth", resolvedLoader: undefined, proxyLoader: "fabric" }))).toBe("fabric");
+    expect(proxy.proxyKindRead(server({ serverType: "modrinth", resolvedLoader: "fabric", proxyLoader: null } as never))).toBe("fabric");
+    expect(proxy.proxyKindRead(server({ serverType: "paper", proxyLoader: "fabric" }))).toBe("paper");
     // A user's TYPE for a pack server is the software that runs, as for any other.
     expect(proxy.proxyKindRead(server({ serverType: "modrinth", resolvedLoader: "fabric", env: { TYPE: "NEOFORGE" } }))).toBe("neoforge");
   });

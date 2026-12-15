@@ -40,7 +40,7 @@ import { PORT_RESERVED, portKey, publishedPorts, type PublishedPort } from "@/ho
  * (keyedAs), so a change made meanwhile is not overwritten with keys that do
  * not fit it.
  *
- * A start holds its server to its ports (reserveForStart): one that another
+ * A start holds its server to its ports (start-ports): one that another
  * server reserves is not taken from it. Servers stored before keys existed
  * may share a port of their host, and their owner runs one at a time: such a
  * port is reserved by neither, until one of them is the only one. No write
@@ -51,8 +51,10 @@ import { PORT_RESERVED, portKey, publishedPorts, type PublishedPort } from "@/ho
 export const PORT_IN_USE = "PORT_IN_USE";
 /** A write that works out a server's ports found the server changed since it was read. */
 export const SERVER_CHANGED = "SERVER_CHANGED";
+/** A change of a server's ports while it starts: its container is being made with the ones it has. */
+export const SERVER_STARTING = "SERVER_STARTING";
 
-type Keyed = Pick<IServer, "port" | "rconPort" | "route"> & {
+export type Keyed = Pick<IServer, "port" | "rconPort" | "route"> & {
   host?: string | null;
   move?: Pick<IServerMoveMark, "to" | "port" | "routeName"> | null;
 };
@@ -143,7 +145,13 @@ export function serverChanged(): HttpError {
   return new HttpError(409, "The server was changed meanwhile; try again", SERVER_CHANGED);
 }
 
-type Stored = Keyed & { _id: mongoose.Types.ObjectId; portKeys?: string[]; move?: IServerMoveMark | null };
+/** The refusal (409) of a change of a server's ports while its container is being made with them. */
+export function serverStarting(): HttpError {
+  return new HttpError(409, "The server is starting: its ports can be changed once it runs, or is stopped", SERVER_STARTING);
+}
+
+/** What a server's ports and keys are worked out from, as read from its record (KEYED_FIELDS). */
+export type Stored = Keyed & { _id: mongoose.Types.ObjectId; portKeys?: string[]; move?: IServerMoveMark | null };
 
 /** Of `keys`, those another server than `serverId` reserves. */
 export async function keysHeldByOthers(
@@ -203,7 +211,7 @@ export async function keysForChange(server: Stored, ports: readonly PublishedPor
 const numbersOf = (keys: readonly string[]) => keys.map((key) => Number(/:(\d{1,5})\//.exec(key)![1]));
 
 /** The refusal (409, PORT_RESERVED) of a start, by the ports it wants. Says which, never whose. */
-function portReservedRefusal(keys: readonly string[]): HttpError {
+export function portReservedRefusal(keys: readonly string[]): HttpError {
   const ports = numbersOf(keys);
   return new HttpError(
     409,
@@ -216,47 +224,20 @@ function portReservedRefusal(keys: readonly string[]): HttpError {
 /**
  * The ports of its own that another server of the host reserves, while it
  * does not move: it is not started until one of the two has another port.
- * For its page; nothing is asked of the database for a server that reserves
- * what it publishes.
+ * Not its RCON port: its next start takes another one (start-ports). For its
+ * page; nothing is asked of the database for a server that reserves what it
+ * publishes.
  */
 export async function portsTakenFrom(server: Stored): Promise<number[]> {
   if (server.move) return [];
-  const lacking = keysOn(server.host, ownPorts(server)).filter((key) => !server.portKeys?.includes(key));
+  const lacking = keysOn(server.host, ownPorts({ ...server, rconPort: undefined })).filter(
+    (key) => !server.portKeys?.includes(key),
+  );
   return numbersOf(await keysHeldByOthers(server._id, lacking));
 }
 
-/**
- * Sees to it, before a server starts, that the ports it is about to publish
- * are its own. One that another server reserves refuses the start (409
- * PORT_RESERVED): the server came back from a move without it, and the port
- * was given to another one meanwhile. One that nobody reserves becomes its
- * own now (a server stored before keys existed); one it shares from before
- * keys existed with another server is left as it is: both start as ever, and
- * Docker says when the other one runs.
- */
-export async function reserveForStart(serverId: string | mongoose.Types.ObjectId): Promise<void> {
-  // Once more when the record or a key changed between the look and the write.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const server = await ServerModel.findById(serverId).select(KEYED_FIELDS).lean<Stored>();
-    if (!server) return;
-    const lacking = keysOn(server.host, ownPorts(server)).filter((key) => !server.portKeys?.includes(key));
-    if (lacking.length === 0) return;
-    const held = await keysHeldByOthers(server._id, lacking);
-    if (held.length > 0) throw portReservedRefusal(held);
-    const shared = new Set(await keysSharedFromBefore(server._id, lacking));
-    const free = lacking.filter((key) => !shared.has(key));
-    if (free.length === 0) return;
-    try {
-      const written = await ServerModel.updateOne(asRead(server), { $addToSet: { portKeys: { $each: free } } });
-      if (written.matchedCount > 0) return;
-    } catch (err) {
-      if (!isPortKeyTaken(err)) throw err;
-    }
-  }
-}
-
 /** The filter that finds a server's record only with the ports, the host and the mark it was read with. */
-function asRead(server: Stored): Record<string, unknown> {
+export function asRead(server: Stored): Record<string, unknown> {
   return {
     _id: server._id,
     ...keyedAs(server),
@@ -264,7 +245,7 @@ function asRead(server: Stored): Record<string, unknown> {
   };
 }
 
-const KEYED_FIELDS = "host port rconPort route move portKeys";
+export const KEYED_FIELDS = "host port rconPort route move portKeys";
 
 /**
  * How long a step that failed waits before it is tried again: the build of

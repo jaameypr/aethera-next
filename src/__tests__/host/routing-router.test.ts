@@ -324,6 +324,22 @@ describe("router container", () => {
     expect(docker.containers.get("aethera-router")!.labels["aethera.host"]).toBe("host-1");
   });
 
+  it("tries a takeover that failed again at once: only one that went through is left alone for a while", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const docker = new FakeRoutingDocker();
+    const other = { "aethera.type": "router", "aethera.host": "65f0000000000000000000a1" };
+    docker.addContainer({ name: "aethera-router", labels: other, running: true, env: ["ROUTES_CONFIG=/routes/routes.json"], image: ROUTER_IMAGE });
+    const pull = docker.pull.bind(docker);
+    docker.pull = async () => {
+      throw new Error("no such host");
+    };
+    await expect(ensureRouter(docker, setup)).rejects.toThrow("no such host");
+
+    docker.pull = pull;
+    expect((await ensureRouter(docker, setup)).detail).toBeNull();
+    expect(docker.containers.get("aethera-router")!.labels["aethera.host"]).toBe("host-1");
+  });
+
   it("removes a router another enrolment left when routing is turned off, and replaces it on a restart (#92)", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const docker = new FakeRoutingDocker();

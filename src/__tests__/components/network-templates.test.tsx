@@ -17,11 +17,12 @@ vi.mock("@/lib/utils/server-upload", async (original) => {
   const real = await original<typeof import("@/lib/utils/server-upload")>();
   return { ...real, uploadTo: (...a: Parameters<typeof real.uploadTo>) => (upload.as ? upload.as(...a) : real.uploadTo(...a)) };
 });
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), dismiss: vi.fn() } }));
 
 import { NetworkTemplates } from "@/components/networks/network-templates";
 import { KNOWN_TEMPLATE_CODES, templateErrorText } from "@/components/networks/template-error-text";
 import { buildT, getTranslations } from "@/lib/i18n/index";
+import { UploadError } from "@/lib/utils/upload-chunked";
 
 const NODE = { id: "65f0000000000000000000a1", name: "cn-1", online: true };
 const T = `/api/networks/lobby/templates`;
@@ -303,6 +304,26 @@ describe("a zip on its way", () => {
     await act(async () => end({ result: { files: 3 } }));
     expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked: 3 files");
     expect(screen.getByTestId("template-behind")).toBeTruthy();
+  });
+
+  it("that stopped at the panel's full disk goes on as it was when the user says so", async () => {
+    type Told = { goOn?: string; onStarted: (id: string) => void };
+    upload.as = vi.fn(async (...a: unknown[]) => {
+      const told = a[4] as Told;
+      told.onStarted("u-1");
+      if (told.goOn === "u-1") return { result: { files: 3 } };
+      throw new UploadError("refused", "API English", 507, "DISK_FULL", { kept: true, keptBytes: 1 });
+    });
+    show();
+    await openLobby();
+    const file = new File(["x"], "base.zip");
+    await act(async () => fireEvent.change(screen.getByTestId("template-zip"), { target: { files: [file] } }));
+    await click(screen.findByRole("button", { name: "Unpack" }));
+    const [said, options] = vi.mocked(toast.error).mock.lastCall as unknown as [string, { action: { onClick: (e: { preventDefault(): void }) => void } }];
+    expect(said).toContain("The disk is full");
+    await act(async () => options.action.onClick({ preventDefault() {} }));
+    expect(vi.mocked(upload.as!).mock.calls[1].slice(1, 4)).toEqual([file, "template-zip", { name: "base.zip" }]);
+    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked: 3 files");
   });
 });
 

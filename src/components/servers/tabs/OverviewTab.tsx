@@ -47,7 +47,12 @@ import { cn } from "@/lib/utils";
 import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components/servers/MetricsCharts";
 import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
-import { PORT_IN_USE_STATUS, PORT_RESERVED } from "@/host/rules/ports";
+import {
+  PORT_IN_USE_STATUS,
+  PORT_RESERVED,
+  RCON_PORT_NONE_FREE,
+  RCON_PORT_NONE_FREE_STATUS,
+} from "@/host/rules/ports";
 import { AUTOPAUSE_HARDENED, AUTOPAUSE_HARDENED_TEXT } from "@/host/rules/hardening";
 import { PROXY_KIND_UNKNOWN, PROXY_KIND_UNKNOWN_TEXT } from "@/host/rules/routing";
 
@@ -264,6 +269,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         if (body.code === AUTOPAUSE_HARDENED) throw new Error(t("servers.overview.autopauseHardened"));
         // Refused for a port another server reserves since: the page's notice says which, once the status says it.
         if (body.code === PORT_RESERVED) throw new Error(t("servers.overview.portReserved"));
+        // Its RCON port is another server's, and its host has no free one for it.
+        if (body.code === RCON_PORT_NONE_FREE) throw new Error(t("servers.overview.rconPortNoneFree"));
         // Refused while several PROXY switches may be on and the one its software reads cannot be told.
         if (body.code === PROXY_KIND_UNKNOWN) throw new Error(t("servers.overview.proxyKindUnknown"));
         throw new Error(body.error ?? t("servers.overview.actionFailed"));
@@ -363,11 +370,13 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
   const containerStatus =
     storedStatus === PORT_IN_USE_STATUS
       ? t("servers.create.portTaken")
-      : storedStatus === AUTOPAUSE_HARDENED_TEXT
-        ? t("servers.overview.autopauseHardened")
-        : storedStatus === PROXY_KIND_UNKNOWN_TEXT
-          ? t("servers.overview.proxyKindUnknown")
-          : storedStatus;
+      : storedStatus === RCON_PORT_NONE_FREE_STATUS
+        ? t("servers.overview.rconPortNoneFree")
+        : storedStatus === AUTOPAUSE_HARDENED_TEXT
+          ? t("servers.overview.autopauseHardened")
+          : storedStatus === PROXY_KIND_UNKNOWN_TEXT
+            ? t("servers.overview.proxyKindUnknown")
+            : storedStatus;
 
   const spinnerOrIcon = (
     Icon: React.ComponentType<{ className?: string }>,

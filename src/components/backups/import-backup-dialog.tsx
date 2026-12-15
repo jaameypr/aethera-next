@@ -6,6 +6,8 @@ import { useLocale } from "@/context/locale-context";
 import {
   finishRefusal,
   refusal,
+  discardChunks,
+  keptChunks,
   uploadChunked,
   uploadErrorText,
   UploadError,
@@ -67,6 +69,9 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
+/** Where the pieces of an archive go. */
+const CHUNKS = "/api/backups/import/chunk";
+
 interface ImportBackupDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -121,7 +126,10 @@ export function ImportBackupDialog({
 
   const used = usage ? usage.stored + usage.inProgress : 0;
   /** The file would take the user past the limit: it is not sent (the panel would refuse it). */
-  const fileTooLarge = usage !== null && file !== null && (used >= usage.limit || file.size > usage.limit - used);
+  // What is kept of an upload that stopped at a full disk counts as under way; it goes on, or is let go of first.
+  const usedByOthers = used - (file ? Math.min(used, keptChunks(CHUNKS)) : 0);
+  const fileTooLarge =
+    usage !== null && file !== null && (usedByOthers >= usage.limit || file.size > usage.limit - usedByOthers);
 
   /** The words for a refusal because of the limit, with what the user has now. */
   async function limitText(): Promise<string> {
@@ -145,7 +153,11 @@ export function ImportBackupDialog({
   }
 
   function handleOpenChange(open: boolean) {
-    if (!open) reset();
+    if (!open) {
+      // One under way goes on; one that stopped at a full disk goes with the dialog, as its file does.
+      discardChunks(CHUNKS);
+      reset();
+    }
     onOpenChange(open);
   }
 
@@ -219,11 +231,11 @@ export function ImportBackupDialog({
 
         const { status, body } = await uploadChunked(
           file,
-          "/api/backups/import/chunk",
+          CHUNKS,
           "/api/backups/import",
           {},
           (p) => setProgress(p),
-          { cancelUrl: "/api/backups/import/chunk" },
+          { cancelUrl: CHUNKS },
         );
         setProgress(null);
 
@@ -439,7 +451,7 @@ export function ImportBackupDialog({
         {tab === "upload" && fileTooLarge && usage && usage.limit > 0 && (
           <p className="flex items-center gap-1.5 text-xs text-warning" role="alert">
             <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-            {t("backupDialogs.import.fileTooLarge", { size: formatSize(Math.max(0, usage.limit - used)) })}
+            {t("backupDialogs.import.fileTooLarge", { size: formatSize(Math.max(0, usage.limit - usedByOthers)) })}
           </p>
         )}
 

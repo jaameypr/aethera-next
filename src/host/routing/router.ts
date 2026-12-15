@@ -116,7 +116,12 @@ function shown(value: unknown): string {
  */
 export const TAKEOVER_COOLDOWN_MS = 10 * 60_000;
 
-const takeovers = new Map<string, number>();
+declare global {
+  /** When each host last took a router over. On globalThis: the panel's routes and its own timers may each have a copy of this module. */
+  var aetheraRouterTakeovers: Map<string, number> | undefined;
+}
+
+const takeovers = () => (globalThis.aetheraRouterTakeovers ??= new Map());
 
 function takeoverKey(o: RouterOwner): string {
   return `${o.hostId}\n${o.dataDir}`;
@@ -124,7 +129,7 @@ function takeoverKey(o: RouterOwner): string {
 
 /** Forgets the takeovers this process made (for tests). */
 export function forgetTakeovers(): void {
-  takeovers.clear();
+  takeovers().clear();
 }
 
 /** The detail of a router that another host holds and this one leaves be. */
@@ -232,15 +237,16 @@ export async function ensureRouter(docker: RoutingDocker, o: RouterSetup): Promi
   const c = await docker.inspectContainer(ROUTER_NAME);
   if (c && !isAetheras(c)) return NAME_TAKEN;
   if (c && !isOurs(c, o)) {
-    const last = takeovers.get(takeoverKey(o));
+    const last = takeovers().get(takeoverKey(o));
     // A router of another host, soon after this host took one over: that host took it back. Left alone.
     if (last !== undefined && Date.now() - last < TAKEOVER_COOLDOWN_MS) {
       return { ...(await describe(c, docker, o)), current: false, detail: otherHostsText(c) };
     }
-    takeovers.set(takeoverKey(o), Date.now());
   }
   if (!c || !isOurs(c, o)) {
     const id = await replace(docker, o, c);
+    // Once it went through: one that failed (no image to be had) is tried again.
+    if (c) takeovers().set(takeoverKey(o), Date.now());
     return afterStart(docker, o, await startOrWait(docker, id));
   }
   if (c.running || c.status === "restarting") return describe(c, docker, o);

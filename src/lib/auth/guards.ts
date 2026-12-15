@@ -112,7 +112,7 @@ type Handler<P> = (
  * A route for who has a session and passes `admit` (which throws the refusal
  * otherwise). Who may not do it is told so first; who may is told to wait
  * while the panel is in maintenance. A stream stays open only for as long as
- * its request would be let in again.
+ * its request would be let in again, with the same login.
  */
 function guarded<P extends RouteParams>(
   admit: (session: TokenSession) => Promise<void>,
@@ -153,7 +153,7 @@ function guarded<P extends RouteParams>(
             throw error;
           }
           return stream.allowed ? stream.allowed() : true;
-        });
+        }, session.expiresAt);
       }
       return response;
     } catch (error) {

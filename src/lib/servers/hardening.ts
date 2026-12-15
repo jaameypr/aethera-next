@@ -7,7 +7,7 @@ import { serverEnvFromDoc } from "@/lib/docker/helpers";
 import { EnvKeysError } from "@/lib/api/errors";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
 import { assertProxyKindKnown } from "@/lib/routing/proxy";
-import { reserveForStart } from "@/lib/services/port-reservations";
+import { reserveForStart } from "@/lib/services/start-ports";
 import {
   AUTOPAUSE_HARDENED,
   AUTOPAUSE_HARDENED_TEXT,
@@ -73,10 +73,11 @@ export async function assertNoAutopauseWhenHardened(server: Partial<IServer>, ho
 /**
  * Refuses the start of a server, by its id (a start, a restart, a rebuild):
  * one whose env turns autopause on while its host hardens (409
- * AUTOPAUSE_HARDENED), and one that would publish a port another server
- * reserves (409 PORT_RESERVED). Before anything is claimed or asked of a
- * host: a running server keeps running as it is. Nothing for a server that is
- * not there, or that moves (the caller says so).
+ * AUTOPAUSE_HARDENED), and one that would publish a game port another server
+ * reserves (409 PORT_RESERVED); an RCON port another server reserves is
+ * replaced by a free one. Before anything is claimed: a running server keeps
+ * running as it is. Nothing for a server that is not there, or that moves
+ * (the caller says so).
  */
 export async function assertStartAllowed(serverId: string): Promise<void> {
   await connectDB();

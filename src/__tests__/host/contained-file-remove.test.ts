@@ -35,11 +35,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, lstat, rm, default: { ...real, lstat, rm } };
 });
 
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile, lstat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile, lstat } from "node:fs/promises";
 import {
   ensureFolderInside,
   openForReplaceInside,
   removeInside,
+  replaceFileInside,
 } from "@/host/local/contained-file";
 
 let root: string;
@@ -106,6 +107,68 @@ describe("removing a name in a server's folder", () => {
     expect(await removeInside(server, [])).toBe(true);
 
     await expect(lstat(server)).rejects.toMatchObject({ code: "ENOENT" });
+    await outsideIntact();
+    expect(fs.rmCalls).toEqual([]);
+  });
+});
+
+describe("what a write that was killed left beside its file", () => {
+  const OLD = new Date(Date.now() - 24 * 60 * 60_000);
+  /** A file of the name a write gives its new content, left `when`. */
+  async function left(name: string, when = OLD, folder = server) {
+    await writeFile(path.join(folder, name), "half");
+    await utimes(path.join(folder, name), when, when);
+    return name;
+  }
+
+  it("is removed by the next write into that folder", async () => {
+    const world = path.join(server, "world");
+    await left(".aethera-0123456789ab.tmp", OLD, world);
+    await left(".aethera-ba9876543210.tmp", OLD, world);
+    const elsewhere = await left(".aethera-0123456789ab.tmp");
+
+    await replaceFileInside(server, ["world", "notes.txt"], "new");
+
+    expect((await readdir(world)).sort()).toEqual(["level.dat", "notes.txt", "region"]);
+    expect(await readFile(path.join(world, "notes.txt"), "utf8")).toBe("new");
+    // Only the folder that is written to is looked through.
+    expect((await readdir(server)).sort()).toEqual([elsewhere, "world"]);
+  });
+
+  it("stays while a write may still be at it, and so does every file of another name", async () => {
+    const kept = [
+      await left(".aethera-aaaaaaaaaaaa.tmp", new Date(Date.now() - 60 * 60_000)),
+      // Not the panel's names.
+      await left(".aethera-0123456789AB.tmp"),
+      await left(".aethera-0123.tmp"),
+      await left(".aethera-0123456789ab.tmp.bak"),
+      await left("x.aethera-0123456789ab.tmp"),
+    ];
+
+    await replaceFileInside(server, ["notes.txt"], "new");
+
+    expect((await readdir(server)).sort()).toEqual([...kept, "notes.txt", "world"].sort());
+  });
+
+  it("is never a link or a folder of that name, nor what is behind one", async () => {
+    await symlink(path.join(outside, "secret.txt"), path.join(server, ".aethera-0123456789ab.tmp"), "file");
+    await utimes(path.join(outside, "secret.txt"), OLD, OLD);
+    await symlink(outside, path.join(server, ".aethera-1123456789ab.tmp"), "dir");
+    const folder = path.join(server, ".aethera-2123456789ab.tmp");
+    await mkdir(folder);
+    await writeFile(path.join(folder, "a.txt"), "a");
+    await utimes(folder, OLD, OLD);
+
+    await replaceFileInside(server, ["notes.txt"], "new");
+
+    expect((await readdir(server)).sort()).toEqual([
+      ".aethera-0123456789ab.tmp",
+      ".aethera-1123456789ab.tmp",
+      ".aethera-2123456789ab.tmp",
+      "notes.txt",
+      "world",
+    ]);
+    expect(await readdir(folder)).toEqual(["a.txt"]);
     await outsideIntact();
     expect(fs.rmCalls).toEqual([]);
   });

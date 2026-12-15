@@ -377,9 +377,9 @@ describe("a file a node refuses", () => {
     for (const name of await readdir(staging)) await rm(path.join(staging, name), { recursive: true, force: true });
   });
 
-  async function refusedOnNode() {
+  async function refusedOnNode(node?: Awaited<ReturnType<typeof nodeRunning>>) {
     const name = `refused${++counter}`;
-    const r = await nodeRunning();
+    const r = node ?? (await nodeRunning());
     await mkdir(path.join(r.data, "servers", `proj-${name}`), { recursive: true });
     const server = await ServerModel.create({
       name: "Refused",
@@ -425,6 +425,22 @@ describe("a file a node refuses", () => {
 
     expect(job).toMatchObject({ status: "error", result: { canRetry: false, code: "TOO_LARGE", limit: 4 * MiB } });
     expect(said(job, de)).toBe("Die Datei ist größer als 4 MiB, mehr darf ein Upload nicht sein.");
+  });
+
+  it("by a name no host gives is said by its general code and the node's own words, not as the panel's", async () => {
+    const node = await nodeRunning();
+    nodeRefuses = () => new HostError("REFUSED", "Said by the node", { reason: "IMPORT_LIMIT" });
+    expect((await refusedOnNode(node)).job).toMatchObject({ status: "error", error: "Said by the node", result: { code: "REFUSED" } });
+
+    // A text of the node's without a code of the host's.
+    nodeRefuses = () => Object.assign(new Error("Said by the node"), { reason: "PORT_IN_USE" }) as never;
+    const { job } = await refusedOnNode(node);
+    expect(job).toMatchObject({ status: "error", error: expect.stringMatching(/^Node .*: Said by the node$/) });
+    expect(JSON.stringify(job.result)).not.toContain("PORT_IN_USE");
+
+    // One a runner gives goes on.
+    nodeRefuses = () => new HostError("REFUSED", "Said by the node", { reason: "NODE_BUSY" });
+    expect((await refusedOnNode(node)).job).toMatchObject({ status: "error", result: { code: "NODE_BUSY" } });
   });
 
   it("through a runner that answers only a code and a text is said as before", async () => {

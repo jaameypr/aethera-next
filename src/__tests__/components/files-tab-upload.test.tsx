@@ -11,7 +11,7 @@ vi.mock("@/context/locale-context", async () => {
   const t = i18n.buildT(i18n.getTranslations("en"));
   return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
 });
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), dismiss: vi.fn() } }));
 
 import { toast } from "sonner";
 import { jobPolling } from "@/components/backups/follow-job";
@@ -34,6 +34,8 @@ const everyMs = jobPolling.everyMs;
 let jobGate: Promise<void> | null = null;
 /** While set, the finish is answered only once it resolves. */
 let finishGate: Promise<void> | null = null;
+/** The panel's disk is full for the files of these names. */
+const full = new Set<string>();
 /** While set, the job that puts a file in place says it runs, this far. */
 let jobAt: number | null = null;
 
@@ -67,7 +69,10 @@ class FakeXhr {
       name,
       release: () => {
         open--;
-        if (name === "c.txt") {
+        if (full.has(name)) {
+          this.status = 507;
+          this.responseText = JSON.stringify({ error: "full", code: "DISK_FULL" });
+        } else if (name === "c.txt") {
           this.status = 400;
           this.responseText = JSON.stringify({ error: REFUSAL });
         } else if (name === "busy.txt") {
@@ -92,6 +97,7 @@ beforeEach(() => {
   jobAt = null;
   requests = [];
   names.clear();
+  full.clear();
   jobPolling.everyMs = 0;
   vi.mocked(toast.success).mockClear();
   vi.mocked(toast.error).mockClear();
@@ -152,6 +158,37 @@ async function chooseFiles(container: HTMLElement, files: File[]) {
 }
 
 describe("files chosen to upload", () => {
+  it("that stopped at a full disk go on as they were when the user says so; one refused for good does not", async () => {
+    full.add("a.txt").add("b.txt");
+    const { container } = render(<ServerFilesTab serverId="s1" />);
+    await chooseFiles(container, ["a.txt", "b.txt", "c.txt", "d.txt"].map((name) => new File(["x"], name)));
+    for (let released = 0; released < 4; released++) {
+      await waitFor(() => expect(held.length).toBeGreaterThan(released));
+      await letGo(held[released]);
+    }
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    const [said, options] = vi.mocked(toast.error).mock.lastCall as unknown as [string, {
+      id: string;
+      action: { label: string; onClick: (e: { preventDefault(): void }) => void };
+      cancel: { label: string; onClick: () => void };
+    }];
+    expect(said).toContain("The disk is full");
+    const deletes = () => requests.filter((r) => r.method === "DELETE").map((r) => r.url);
+    // Only the one refused for good is let go of.
+    expect(deletes()).toEqual([`/api/servers/s1/uploads/${idOf(3)}`]);
+
+    full.clear();
+    await act(async () => options.action.onClick({ preventDefault() {} }));
+    expect(toast.dismiss).toHaveBeenCalledWith(options.id);
+    await waitFor(() => expect(held).toHaveLength(6));
+    await letGo(held[4]);
+    await letGo(held[5]);
+    await waitFor(() => expect(requests.filter((r) => r.url.endsWith("/finish"))).toHaveLength(3));
+    const again = requests.filter((r) => r.method === "PUT").slice(4);
+    expect(again.map((r) => r.headers["X-Upload-Id"]).sort()).toEqual([idOf(1), idOf(2)]);
+    expect(deletes()).toHaveLength(1);
+  });
+
   it("go up two at a time, and one that fails says what the panel answered", async () => {
     const { container } = render(<ServerFilesTab serverId="s1" />);
     const files = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"].map((name) => new File(["x"], name));

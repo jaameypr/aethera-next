@@ -132,6 +132,18 @@ describe("changing one's password", () => {
     expect(await opens(STOLEN)).toBe(true);
   });
 
+  it("by an admin for their own account sends no mail: the answer shows it, and nothing holds the answer up", async () => {
+    const mail = vi.spyOn(await import("@/lib/services/smtp-module.service"), "sendPasswordResetMail").mockResolvedValue({ sent: true } as never);
+    mail.mockClear();
+    const own = await service.resetPassword(id, undefined, id.toUpperCase());
+    expect(own.emailSent).toBe(false);
+    expect(await opens(own.tempPassword)).toBe(true);
+    expect(mail).not.toHaveBeenCalled();
+    expect((await service.resetPassword(id, undefined, "65f0000000000000000000ff")).emailSent).toBe(true);
+    expect(mail).toHaveBeenCalledTimes(1);
+    mail.mockRestore();
+  });
+
   it("answers the API with 409", async () => {
     const landed = meanwhile(() => service.resetPassword(id));
     const response = await overApi({ currentPassword: STOLEN, newPassword: THIEFS });

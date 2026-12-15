@@ -9,7 +9,7 @@ import { HttpError } from "@/lib/api/errors";
 import { RestoreCopyModel } from "@/lib/db/models/restore-copy";
 import { BackupModel } from "@/lib/db/models/backup";
 import { ARCHIVE_CHANGED, ARCHIVE_CHANGED_CODE } from "@/lib/utils/backup-checksum";
-import { BACKUP_NOT_COMPLETED, BACKUP_NOT_COMPLETED_CODE } from "@/lib/utils/backup-status";
+import { BACKUP_MOVED, BACKUP_MOVED_CODE, BACKUP_NOT_COMPLETED, BACKUP_NOT_COMPLETED_CODE } from "@/lib/utils/backup-status";
 
 export const ONE_COPY_PER_USER =
   "You have a backup being copied for a restore already. Wait until it has been copied, then restore this one.";
@@ -58,10 +58,13 @@ export function restoreSource(backup: BackupRecordPlaces, server: { host?: strin
   return backupPlaces(backup).find((place) => onHostOf(place, server)) ?? readablePlace(backup);
 }
 
-/** A restore found the archive it had read from the record of a backup in another place: it asks again. */
-export class RestoreSourceMoved extends Error {
+/**
+ * A restore found the archive it had read from the record of a backup in
+ * another place: it asks again, a few times; then this is its refusal (409).
+ */
+export class RestoreSourceMoved extends HttpError {
   constructor() {
-    super("The backup was moved while the restore began");
+    super(409, BACKUP_MOVED, BACKUP_MOVED_CODE);
   }
 }
 

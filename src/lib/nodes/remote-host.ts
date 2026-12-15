@@ -12,6 +12,7 @@ import {
   TRANSFER_MAX_BYTES,
   type OrderType,
 } from "@/host/protocol/messages";
+import { isHostReason } from "@/host/rules/host-reasons";
 import { NO_DISK_ROOM, NODE_NO_DISK_ROOM, roomText } from "@/host/rules/room-figures";
 import type {
   AddonFile,
@@ -162,12 +163,13 @@ async function nodeName(nodeId: string): Promise<string> {
 /**
  * What a node's refusal names besides its code, as the panel keeps it: the
  * node's disk is named as the node's, and the figures of a full one go to
- * the panel's log (the node's own has them too), never to whoever asked.
+ * the panel's log (the node's own has them too), never to whoever asked. A
+ * name no host gives is dropped: the refusal is then told by its code.
  */
 function refusalDetail(nodeId: string, message: string, { reason, limit, room }: HostErrorDetail): HostErrorDetail {
   if (room) console.warn(`[nodes] Node ${nodeId} refused for want of room: ${message}: ${roomText(room)}`);
   return {
-    ...(reason !== undefined ? { reason: reason === NO_DISK_ROOM ? NODE_NO_DISK_ROOM : reason } : {}),
+    ...(reason !== undefined && isHostReason(reason) ? { reason: reason === NO_DISK_ROOM ? NODE_NO_DISK_ROOM : reason } : {}),
     ...(limit !== undefined ? { limit } : {}),
   };
 }

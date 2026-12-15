@@ -1,8 +1,7 @@
 import type { TFunction } from "@/lib/i18n/index";
 import { serviceHref } from "@/lib/networks/service-names";
-import { uploadTo } from "@/lib/utils/server-upload";
-import { UploadError } from "@/lib/utils/upload-chunked";
 import { FileChangedError, FileNotOpenedError, type FileEntry, type FileSource } from "@/components/files/file-source";
+import { uploadFile } from "@/components/files/upload-file";
 import { codeOf, fileErrorText, fileUploadText } from "./disk-error-text";
 
 /** The address of a route of a service's files. */
@@ -95,19 +94,9 @@ export function serviceFileSource(
       await send("POST", { from, to });
     },
 
-    async upload(path, file, { signal, onProgress, onAccepted, onFinishing }) {
+    async upload(path, file, options) {
       const placeFor = (uploadId: string) => ({ url: url(`uploads/${uploadId}`), finishUrl: url(`uploads/${uploadId}/finish`) });
-      try {
-        await uploadTo(placeFor, file, "service-file", { path }, {
-          signal,
-          onProgress: (p) => onProgress(p.percent),
-          onJobAccepted: onAccepted,
-          onFinishing: (job) => onFinishing(Math.round(job.progress ?? 0)),
-        });
-      } catch (err) {
-        if (err instanceof UploadError && err.kind === "cancelled") throw err;
-        throw new Error(fileUploadText(err, t));
-      }
+      await uploadFile(placeFor, file, "service-file", path, options, (err) => fileUploadText(err, t));
     },
 
     async download(path, isDirectory) {

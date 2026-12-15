@@ -27,7 +27,8 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
-import { uploadPercent } from "@/lib/utils/server-upload";
+import { offerToGoOn } from "@/components/servers/upload-again";
+import { discardStopped, uploadPercent } from "@/lib/utils/server-upload";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 import {
   ContextMenu,
@@ -49,6 +50,7 @@ import {
   FileNotOpenedError,
   folderOf,
   NO_FILE,
+  UploadStoppedError,
   type FileEntry,
   type FileSource,
   type FileSourceAbilities,
@@ -348,10 +350,13 @@ export function FileManager({ source }: { source: FileSource }) {
     document.body.removeChild(a);
   }
 
-  async function handleUploadFiles(files: FileList | File[], targetPath = "") {
+  /** Uploads the files; those in `goOn` (by their upload's id) go on with one that stopped. */
+  async function handleUploadFiles(files: Iterable<File>, targetPath = "", goOn?: ReadonlyMap<File, string>) {
     const fileArray = Array.from(files);
     const count = fileArray.length;
     const failures: { name: string; error: string }[] = [];
+    /** Those that stopped at the panel's full disk, which keeps what arrived of them. */
+    const stopped = new Map<File, string>();
     let cancelled = 0;
     // A few at a time: on a node, each upload takes one of a few transfer slots.
     let next = 0;
@@ -368,6 +373,7 @@ export function FileManager({ source }: { source: FileSource }) {
         try {
           await source.upload(uploadPath, file, {
             signal: controller.signal,
+            goOn: goOn?.get(file),
             onProgress: (percent) => update({ percent }),
             onAccepted: () => update({ finishing: true, percent: 0 }),
             onFinishing: (percent) => update({ percent }),
@@ -375,7 +381,10 @@ export function FileManager({ source }: { source: FileSource }) {
         } catch (err) {
           // A cancel is the user's own doing: nothing to report.
           if (err instanceof UploadError && err.kind === "cancelled") cancelled++;
-          else failures.push({ name: file.name, error: uploadErrorText(err, t, err instanceof Error ? err.message : String(err)) });
+          else {
+            if (err instanceof UploadStoppedError) stopped.set(file, err.uploadId);
+            failures.push({ name: file.name, error: uploadErrorText(err, t, err instanceof Error ? err.message : String(err)) });
+          }
         } finally {
           uploadControllers.current.delete(key);
           setUploads((rows) => rows.filter((r) => r.key !== key));
@@ -392,7 +401,20 @@ export function FileManager({ source }: { source: FileSource }) {
     } else {
       const [first] = failures;
       const more = failures.length > 1 ? ` ${t("servers.files.uploadFailedMore", { count: failures.length - 1 })}` : "";
-      toast.error(`${t("servers.files.uploadFailedWith", { name: first.name, error: first.error })}${more}`);
+      const said = `${t("servers.files.uploadFailedWith", { name: first.name, error: first.error })}${more}`;
+      if (stopped.size > 0) {
+        toast.error(
+          said,
+          offerToGoOn(
+            t,
+            `upload-${[...stopped.values()][0]}`,
+            () => void handleUploadFiles(stopped.keys(), targetPath, stopped),
+            () => stopped.forEach((uploadId) => void discardStopped(uploadId)),
+          ),
+        );
+      } else {
+        toast.error(said);
+      }
     }
     if (uploaded > 0) refresh(targetPath);
   }

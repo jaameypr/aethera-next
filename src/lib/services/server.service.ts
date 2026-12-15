@@ -72,10 +72,19 @@ import {
   keysOn,
   portsTakenFrom,
   portTakenRefusal,
-  reserveForStart,
+  serverStarting,
   serverChanged,
 } from "@/lib/services/port-reservations";
-import { portKey, PORT_IN_USE_STATUS, PORT_RESERVED, publishedPorts, saysPortInUse } from "@/host/rules/ports";
+import {
+  portKey,
+  PORT_IN_USE_STATUS,
+  PORT_RESERVED,
+  publishedPorts,
+  RCON_PORT_NONE_FREE,
+  RCON_PORT_NONE_FREE_STATUS,
+  saysPortInUse,
+} from "@/host/rules/ports";
+import { reserveForStart } from "@/lib/services/start-ports";
 import {
   assertServerNamesFree,
   assertStillOn,
@@ -530,6 +539,7 @@ const CONFIG_FIELDS = new Set([
   "resolvedMinecraftVersion",
   "resolvedLoader",
   "resolvedLoaderVersion",
+  "proxyLoader",
   "javaArgs",
   "javaVersion",
   "env",
@@ -569,8 +579,12 @@ export async function updateServer(
   assertNotMoving(server);
 
   // A modpack's loader is a plain name: it becomes the pack's loader in the container's environment.
-  if (patch.resolvedLoader !== undefined && !/^[A-Za-z]{2,24}$/.test(String(patch.resolvedLoader))) {
-    throw badRequest("A loader is a plain name such as fabric, quilt, neoforge or forge");
+  // The one set for the PROXY protocol is none, or a plain name too.
+  for (const [field, value] of [["resolvedLoader", patch.resolvedLoader], ["proxyLoader", patch.proxyLoader]] as const) {
+    if (value === undefined || (field === "proxyLoader" && value === null)) continue;
+    if (typeof value !== "string" || !/^[A-Za-z]{2,24}$/.test(value)) {
+      throw badRequest("A loader is a plain name such as fabric, quilt, neoforge or forge");
+    }
   }
 
   // A new image must be an allowed one; a server keeps the one it has.
@@ -619,11 +633,18 @@ export async function updateServer(
   const hostId = hostIdOf(server.host);
   const had = new Set(before.map((port) => portKey(hostId, port)));
   const newPorts = after.filter((port) => !had.has(portKey(hostId, port)));
+  // While it starts, its container is made with the ports it has: one it gave
+  // up now would go to another server, and it would come up on it all the same.
+  const changesPorts = newPorts.length > 0 || after.length !== before.length;
+  if (changesPorts && server.status === "starting") throw serverStarting();
   // The record's reservations, changed in the same write as its ports, and
   // only on the record as it was read: a change of its ports, its route or
   // its host meanwhile is refused rather than given the wrong keys.
   const reserve = touchesPorts ? { portKeys: await keysForChange(server, after) } : {};
-  const asRead = touchesPorts ? { ...keyedAs(server), move: null } : {};
+  const asRead = {
+    ...(touchesPorts ? { ...keyedAs(server), move: null } : {}),
+    ...(changesPorts ? { status: { $ne: "starting" } } : {}),
+  };
 
   // A container runs with the configuration it was created from, whatever is
   // stored afterwards. A change to it is counted, so that a running server
@@ -654,9 +675,10 @@ export async function updateServer(
 
   /** Why a write found no record as it was read: gone, moving, or changed meanwhile. */
   const notWritten = async (): Promise<never> => {
-    const now = await ServerModel.findById(serverId).select("host move").lean<IServer>();
+    const now = await ServerModel.findById(serverId).select("host move status").lean<IServer>();
     if (!now) throw new Error("Server not found");
     if (now.move || hostIdOf(now.host) !== hostId) throw new HttpError(409, SERVER_MOVING_MESSAGE, SERVER_MOVING);
+    if (changesPorts && now.status === "starting") throw serverStarting();
     throw serverChanged();
   };
 
@@ -813,6 +835,7 @@ function notifyDiscord(
 /** What the record of a server says of a start that failed: a port it could not have is said as the page says it, not in Docker's words. */
 function startFailure(err: unknown): string {
   const text = errorText(err, "deploy failed");
+  if (errorCode(err) === RCON_PORT_NONE_FREE) return RCON_PORT_NONE_FREE_STATUS;
   return errorCode(err) === PORT_RESERVED || saysPortInUse(text) ? PORT_IN_USE_STATUS : text;
 }
 
@@ -977,6 +1000,21 @@ async function readyRoutedStart(server: IServer): Promise<IServer> {
 }
 
 /**
+ * Sees to it that the ports the server's container is about to be made with
+ * are its own (reserveForStart); looked at before the claim already
+ * (assertStartAllowed), but for a move's own start. From the claim on they do
+ * not change any more: a change of them is refused while the server starts
+ * (updateServer, setServerRouting). Returns the record the container is made
+ * from: read again when the server got another RCON port.
+ */
+async function withItsPorts(server: IServer): Promise<IServer> {
+  if (!(await reserveForStart(server._id, server))) return server;
+  const now = await ServerModel.findById(server._id);
+  if (!now) throw new Error("Server not found");
+  return now;
+}
+
+/**
  * Brings the server's container up and stores the result.
  * Expects the status to be "starting", claimed by the caller.
  */
@@ -994,8 +1032,7 @@ async function _executeStartServer(
   await applyPropertiesBeforeStart(server);
 
   try {
-    // Looked at before the claim already (assertStartAllowed), but for a move's own start.
-    await reserveForStart(serverId);
+    server = await withItsPorts(server);
     server = await readyRoutedStart(server);
     if (!containerId || !(await startExistingContainer(server, containerId))) {
       const result = await deployContainer(server);
@@ -1374,7 +1411,7 @@ async function _executeVersionUpdateAndStart(
     //    reached by name is made ready as on every start (its PROXY mod
     //    follows the new version).
     await applyPropertiesBeforeStart(fresh);
-    await reserveForStart(serverId);
+    fresh = await withItsPorts(fresh);
     fresh = await readyRoutedStart(fresh);
     result = await deployContainer(fresh);
   } catch (err) {

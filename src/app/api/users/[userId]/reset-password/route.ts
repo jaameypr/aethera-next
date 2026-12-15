@@ -7,8 +7,10 @@ import { assertMayManageUser } from "@/lib/services/grant-limits";
 
 export const POST = withPermission("admin.users", async (req: NextRequest, { session, params }) => {
   try {
-    const { account, tempPassword, emailSent } = await resetPassword(params.userId, () =>
-      assertMayManageUser(session.userId, params.userId, "reset"),
+    const { account, tempPassword, emailSent } = await resetPassword(
+      params.userId,
+      () => assertMayManageUser(session.userId, params.userId, "reset"),
+      session.userId,
     );
     const response = NextResponse.json({ tempPassword, emailSent });
     // Their own: they go on, or the page with the new password would be gone before it was read.

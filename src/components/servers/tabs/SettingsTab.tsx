@@ -85,6 +85,8 @@ export interface ServerPlain {
   serverType?: string;
   /** The loader of a modpack server, as the panel read it from the pack (none when it could not). */
   resolvedLoader?: string;
+  /** The loader set here for the PROXY protocol, before the one read from the pack. */
+  proxyLoader?: string | null;
   javaArgs?: string;
   javaVersion?: string;
   startOnBoot: boolean;
@@ -123,9 +125,11 @@ export function SettingsTab({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [javaVersion, setJavaVersion] = useState(server.javaVersion ?? "21");
-  // A modpack's loader: read from the pack at its creation; where the panel could not, it is set here.
+  // A modpack's loader for the PROXY protocol: the one read from the pack at its creation, or the one
+  // set here. What the pack installs is not changed by it.
   const isPack = server.serverType === "modrinth" || server.serverType === "curseforge";
-  const savedPackLoader = server.resolvedLoader?.toLowerCase() ?? "";
+  const ownPackLoader = server.resolvedLoader?.toLowerCase() ?? "";
+  const savedPackLoader = server.proxyLoader?.toLowerCase() || ownPackLoader;
   const [packLoader, setPackLoader] = useState(savedPackLoader);
   const packLoaderChanged = isPack && packLoader !== savedPackLoader;
   const [savedFlash, setSavedFlash] = useState(false);
@@ -169,7 +173,8 @@ export function SettingsTab({
           version: data.version || undefined,
           modLoader: data.modLoader,
           javaArgs: data.javaArgs || undefined,
-          ...(packLoaderChanged && packLoader ? { resolvedLoader: packLoader } : {}),
+          // The pack's own again: nothing is set here any more.
+          ...(packLoaderChanged ? { proxyLoader: packLoader === ownPackLoader ? null : packLoader } : {}),
           javaVersion,
           tag: `java${javaVersion}`,
           startOnBoot: data.startOnBoot,

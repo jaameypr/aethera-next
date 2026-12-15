@@ -1,7 +1,9 @@
 import { SERVER_FOLDER_ITSELF } from "@/host/rules/server-folder";
 import type { TFunction } from "@/lib/i18n/index";
-import { uploadToServer } from "@/lib/utils/server-upload";
+import { placeOf } from "@/lib/utils/server-upload";
+import { uploadErrorText } from "@/lib/utils/upload-chunked";
 import { encodePath, FileNotOpenedError, type FileEntry, type FileSource } from "@/components/files/file-source";
+import { uploadFile } from "@/components/files/upload-file";
 
 /** What an answer that is not ok says, as the panel said it; "" when it says nothing. */
 async function said(res: Response): Promise<{ error: string; code?: string }> {
@@ -73,13 +75,10 @@ export function serverFileSource(serverId: string, t: TFunction): FileSource {
       if (!res.ok) throw new Error((await said(res)).error || `HTTP ${res.status}`);
     },
 
-    async upload(path, file, { signal, onProgress, onAccepted, onFinishing }) {
-      await uploadToServer(serverId, file, "file", { path }, {
-        signal,
-        onProgress: (p) => onProgress(p.percent),
-        onJobAccepted: onAccepted,
-        onFinishing: (job) => onFinishing(Math.round(job.progress ?? 0)),
-      });
+    async upload(path, file, options) {
+      await uploadFile((uploadId) => placeOf(serverId, uploadId), file, "file", path, options, (err) =>
+        uploadErrorText(err, t, err instanceof Error ? err.message : String(err)),
+      );
     },
 
     async download(path) {

@@ -298,7 +298,7 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
     // Networks are made on their own, and a node joins one by its id (#57).
     const addCloudnetNode = async (name: string) => {
       const { createNetwork } = await import("@/lib/networks/network.service");
-      const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, admin);
+      const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, await nodeMaker(admin));
       networkKey = network.key;
       return nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
     };
@@ -1061,7 +1061,7 @@ describe.skipIf(LOOP < 1)(`the CloudNet install, ${LOOP} times on one Debian 12`
     it(`install ${round} of ${LOOP}`, async () => {
       const since = ok(exec(m.name, "date +%s"), "date").trim();
       const { createNetwork } = await import("@/lib/networks/network.service");
-      const network = await createNetwork(`Loop ${round}`, `loop${round}`, admin);
+      const network = await createNetwork(`Loop ${round}`, `loop${round}`, await nodeMaker(admin));
       const { token } = await nodes.addNode(`loop-${round}`, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
       const started = Date.now();
       const run = await execAsync(m.name, `${setup.cloudnetInstallCommand(harness.panelUrl, token, 25565)} --ca-cert ${CA_FILE} --accept-eula`, {

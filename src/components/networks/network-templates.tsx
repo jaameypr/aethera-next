@@ -12,7 +12,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { useLocale } from "@/context/locale-context";
 import { cn } from "@/lib/utils";
-import { uploadPercent, uploadTo } from "@/lib/utils/server-upload";
+import { offerToGoOn } from "@/components/servers/upload-again";
+import { discardStopped, uploadPercent, uploadTo } from "@/lib/utils/server-upload";
 import { UploadError } from "@/lib/utils/upload-chunked";
 import { CopyTemplateDialog, CreateTemplateDialog, DeleteTemplateDialog } from "./template-dialogs";
 import { templateErrorText, templateUploadText } from "./template-error-text";
@@ -156,7 +157,9 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
     }
   }
 
-  async function unpackZip(to: TemplateAt, file: File) {
+  /** Uploads a zip and has it unpacked; with `goOn`, goes on with the upload of it that stopped at a full disk. */
+  async function unpackZip(to: TemplateAt, file: File, goOn?: string) {
+    let uploadId = "";
     const end = new AbortController();
     zipEnd.current = end;
     setZip({ file: file.name, percent: 0, unpacking: false });
@@ -165,6 +168,8 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
     try {
       const job = await uploadTo(templateUploadPlace(to), file, "template-zip", { name: file.name }, {
         signal: end.signal,
+        goOn,
+        onStarted: (started) => (uploadId = started),
         onProgress: (p) => update({ percent: p.percent }),
         onJobAccepted: () => {
           update({ unpacking: true, percent: 0 });
@@ -185,6 +190,9 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
         if (typeof written === "number" && written > 0) onChanged(to);
         toast.error(
           typeof written === "number" && typeof of === "number" ? t("networkTemplates.zip.cutOff", { written, of, why }) : why,
+          err instanceof UploadError && err.kept
+            ? offerToGoOn(t, `upload-${uploadId}`, () => void unpackZip(to, file, uploadId), () => void discardStopped(uploadId))
+            : undefined,
         );
       }
     } finally {

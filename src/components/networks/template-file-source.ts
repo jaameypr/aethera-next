@@ -1,7 +1,7 @@
 import type { TFunction } from "@/lib/i18n/index";
-import { uploadTo, type UploadPlace } from "@/lib/utils/server-upload";
-import { UploadError } from "@/lib/utils/upload-chunked";
+import type { UploadPlace } from "@/lib/utils/server-upload";
 import { FileChangedError, FileNotOpenedError, type FileEntry, type FileSource } from "@/components/files/file-source";
+import { uploadFile } from "@/components/files/upload-file";
 import { templateErrorText, templateUploadText } from "./template-error-text";
 
 export interface TemplateAt {
@@ -117,19 +117,11 @@ export function templateFileSource(
       onChanged();
     },
 
-    async upload(path, file, { signal, onProgress, onAccepted, onFinishing }) {
-      try {
-        await uploadTo(templateUploadPlace(at), file, "template-file", { path }, {
-          signal,
-          onProgress: (p) => onProgress(p.percent),
-          onJobAccepted: onAccepted,
-          onFinishing: (job) => onFinishing(Math.round(job.progress ?? 0)),
-        });
-        onChanged();
-      } catch (err) {
-        if (err instanceof UploadError && err.kind === "cancelled") throw err;
-        throw new Error(templateUploadText(err, t, t("networkTemplates.errors.generic")));
-      }
+    async upload(path, file, options) {
+      await uploadFile(templateUploadPlace(at), file, "template-file", path, options, (err) =>
+        templateUploadText(err, t, t("networkTemplates.errors.generic")),
+      );
+      onChanged();
     },
 
     async download(path) {

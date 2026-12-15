@@ -125,18 +125,34 @@ async function putInPlaceAgain(serverId: string, uploadId: string, text: WorldUp
  * button to try the restore again. Says whether the world is in place.
  */
 export async function uploadWorldInToast(serverId: string, file: File, text: WorldUploadText): Promise<boolean> {
-  const id = `world-upload-${serverId}`;
+  return sendWorld(serverId, file, text, `world-upload-${serverId}`);
+}
+
+/** Sends the world (uploadWorldInToast); with `goOn`, goes on with the upload of it that stopped at a full disk. */
+async function sendWorld(serverId: string, file: File, text: WorldUploadText, id: string, goOn?: string): Promise<boolean> {
   let uploadId = "";
   let restoreJobId: string;
   try {
     const job = await uploadToServer(serverId, file, "world", {}, {
+      goOn,
       onStarted: (started) => (uploadId = started),
       onProgress: ({ percent }) => toast.message(text.uploading(percent), { id }),
       onFinishing: converting(text, id),
     });
     restoreJobId = restoreJobOf(job);
   } catch (err) {
-    toast.error(`${text.uploadFailed}: ${text.errorText(err)}`, { id });
+    const said = `${text.uploadFailed}: ${text.errorText(err)}`;
+    // Stopped at a full disk: what arrived is kept, to go on with once there is room.
+    const again = {
+      label: text.tryAgain,
+      onClick: () => {
+        // The toast that offered it goes on as any.
+        toast.message(text.uploading(0), { id, duration: undefined, action: undefined, cancel: undefined });
+        void sendWorld(serverId, file, text, id, uploadId);
+      },
+    };
+    const discard = { label: text.discard, onClick: () => void discardUpload(serverId, uploadId) };
+    toast.error(said, { id, ...(err instanceof UploadError && err.kept ? offerAgain(again, discard) : {}) });
     return false;
   }
   return followWorld(serverId, uploadId, restoreJobId, text, id);

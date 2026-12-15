@@ -738,20 +738,27 @@ describe("a backup that is moved back in the moment it is restored (#140)", () =
    * under another name, its record says so, the old one is gone. Done when the
    * restore asks to claim its server: it has read the record, has no job yet.
    */
-  async function movedWhenClaiming(server: { id: string; dir: string }, backup: { _id: mongoose.Types.ObjectId; path: string }) {
+  async function movedWhenClaiming(
+    server: { id: string; dir: string },
+    backup: { _id: mongoose.Types.ObjectId; path: string },
+    times = 1,
+  ) {
     const { rename } = await import("node:fs/promises");
     const moved = path.join(path.dirname(backup.path), "moved-back.tar.gz");
     const real = ServerModel.findOneAndUpdate.bind(ServerModel);
-    let first = true;
+    let left = times;
     // The claim is a query with .lean(): the move happens as it is run.
     const spy = vi.spyOn(ServerModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
       const query = (real as (...a: unknown[]) => { lean: <T>() => Promise<T> })(...args);
-      if (!first) return query;
-      first = false;
+      if (left <= 0) return query;
+      left--;
       return {
         lean: async () => {
-          await rename(backup.path, moved);
-          await BackupModel.updateOne({ _id: backup._id }, { $set: { path: moved } });
+          // To and fro, when it is moved more than once.
+          const now = (await BackupModel.findById(backup._id).lean())!.path!;
+          const to = now === moved ? backup.path : moved;
+          await rename(now, to);
+          await BackupModel.updateOne({ _id: backup._id }, { $set: { path: to } });
           return query.lean();
         },
       };
@@ -785,6 +792,24 @@ describe("a backup that is moved back in the moment it is restored (#140)", () =
       race.done();
     }
     expect(await server.content("world/level.dat")).toBe("made");
+    expect((await ServerModel.findById(server.id).lean())?.restoringSince).toBeFalsy();
+  });
+
+  it.each([
+    ["the job", (id: string, server: string) => strategy.restoreBackupViaWorker(id, server, ["world"], ACTOR)],
+    ["the panel's own process", (id: string, server: string) => backups.restoreBackup(id, server, ACTOR)],
+  ])("is refused (409), and the server as it was, when it is moved at every try (%s)", async (_way, restore) => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    await writeFile(path.join(server.dir, "world/level.dat"), "current");
+    const race = await movedWhenClaiming(server, backup, 100);
+    try {
+      const refused = await restore(String(backup._id), server.id).then(() => null, (err: Error) => err);
+      expect(refused).toMatchObject({ statusCode: 409, code: "BACKUP_MOVED", message: "The backup was moved; try again" });
+    } finally {
+      race.done();
+    }
+    expect(await server.content("world/level.dat")).toBe("current");
     expect((await ServerModel.findById(server.id).lean())?.restoringSince).toBeFalsy();
   });
 });
