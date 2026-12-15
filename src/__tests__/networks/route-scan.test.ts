@@ -209,8 +209,6 @@ const IMPORTERS: Record<string, string[]> = {
   "src/instrumentation.ts": ["cloudnet-update", "cluster-job", "cluster-shut-out", "network-state"],
   // The role names of the record, and the limits of its rule for backups.
   "src/lib/db/models/network.ts": ["keys", "network-backup-types", "permissions"],
-  // The role names, to say a member's role in the audit log.
-  "src/lib/utils/activity-format.ts": ["permissions"],
   // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account
   // and still have access. A revoked one takes its services and the hostname of its network (#64) with it, its backups
   // are settled, and the others of its network shut it out.

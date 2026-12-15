@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vite
 import mongoose from "mongoose";
 import type { ClusterConfigSpec, WireguardSpec } from "@/host/protocol/cluster";
 import type { NetworkState } from "@/lib/networks/state-types";
+import { CLOUDNET_FUNCTIONS } from "@/lib/nodes/install-cloudnet";
 import { FakeVms, type Vm } from "./fake-vms";
 import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 
@@ -83,7 +84,11 @@ beforeAll(async () => {
   ({ UserModel } = await import("@/lib/db/models/user"));
 });
 
+/** How long the panel really waits for a CloudNet that restarts. */
+let realBackMs = 0;
+
 beforeEach(async () => {
+  realBackMs ||= members.CLUSTER_WAITS.backMs;
   Object.assign(members.CLUSTER_WAITS, { pollMs: 5, handshakeMs: 60, backMs: 60, wholeMs: 60, stopMs: 60 });
   cloudnet.LIVE.waitMs = 1;
   shut.SHUT_OUT.againMs = 10;
@@ -153,6 +158,13 @@ async function tab(manage = true) {
   return view.clusterView(f.id, { manage });
 }
 const keys = (one: Vm) => one.wireguard!.peers.map((p) => p.publicKey).sort();
+
+describe("a CloudNet that restarts", () => {
+  it("is waited for longer than its unit may take to end it, and a start on top", () => {
+    const unit = /\nTimeoutStopSec=(\d+)\n/.exec(CLOUDNET_FUNCTIONS.slice(CLOUDNET_FUNCTIONS.indexOf("CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS")))!;
+    expect(realBackMs).toBeGreaterThanOrEqual((30 + Number(unit[1]) + 60) * 1000);
+  });
+});
 
 describe("the second node of a network", () => {
   it("is connected: a range, keys, the tunnel, and only then CloudNet, the first node's before its own", async () => {
