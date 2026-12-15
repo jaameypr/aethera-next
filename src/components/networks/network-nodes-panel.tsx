@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { AddNetworkNodeDialog } from "./add-network-node-dialog";
 import { networkErrorText } from "./error-text";
 import { SetupProblemText } from "./install-command";
+import { LocalNodeCard } from "./local-node-card";
 import type { CloudnetSetupView } from "./network-wizard";
 import { UninstallCommands, type CloudnetUninstall } from "./node-commands";
 
@@ -290,6 +291,8 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
           </Card>
         ))}
       </div>
+
+      {data?.nodes.some((node) => node.local && node.state === "active") && <LocalNodeCard networkKey={networkKey} />}
 
       {canManage && (
         <>

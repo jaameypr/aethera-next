@@ -42,6 +42,11 @@ const EXPECTED: Record<string, Record<string, Row>> = {
     POST: VIEW_AND_NODES,
     DELETE: VIEW_AND_NODES,
   },
+  "[key]/local-route/route.ts": {
+    GET: { permission: "network.view" },
+    PUT: { permission: "network.settings", global: "nodes.manage" },
+    DELETE: { permission: "network.settings", global: "nodes.manage" },
+  },
   "[key]/console/route.ts": {
     POST: { permission: "network.node-console" },
   },
@@ -83,7 +88,11 @@ const IMPORTERS: Record<string, string[]> = {
   // The role names of the record.
   "src/lib/db/models/network.ts": ["keys", "permissions"],
   // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
-  "src/lib/nodes/node.service.ts": ["account", "ids", "model", "network-access"],
+  // A revoked node takes the hostname of its network along (#64).
+  "src/lib/nodes/node.service.ts": ["account", "ids", "local-route.service", "model", "network-access"],
+  // The hostname of the network on the panel's machine, for its router and beside the servers' names.
+  "src/lib/nodes/local-node.ts": ["model"],
+  "src/lib/routing/route-holds.ts": ["model"],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
+import { NetworkModel, type INetwork } from "@/lib/db/models/network";
 import { NodeModel, type INode } from "@/lib/db/models/node";
 import { panelEngineId } from "@/lib/hosts";
 import type { LocalPorts } from "@/host/rules/local-node";
@@ -61,4 +62,23 @@ export async function localNode(): Promise<LocalNode | null> {
     memoryMaxMb,
     hosts: [...hosts],
   };
+}
+
+/** The name the panel's router passes on to that node's proxy, and the port the proxy has. */
+export interface LocalNodeRoute {
+  networkId: string;
+  name: string;
+  port: number;
+  proxyProtocol: boolean;
+}
+
+/** That route, while the node is there; null without the node or without a name for it. */
+export async function localNodeRoute(): Promise<LocalNodeRoute | null> {
+  const node = await localNode();
+  if (!node?.networkId) return null;
+  const network = await NetworkModel.findById(node.networkId).select("localRoute").lean<Pick<INetwork, "localRoute">>();
+  const route = network?.localRoute;
+  return route?.name
+    ? { networkId: node.networkId, name: route.name, port: node.proxyPort, proxyProtocol: route.proxyProtocol === true }
+    : null;
 }

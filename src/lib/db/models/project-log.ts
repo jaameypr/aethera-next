@@ -83,6 +83,8 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_MEMBER_REMOVED",
   /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
   "NETWORK_CONSOLE_COMMAND",
+  /** The hostname of a network on the panel's router was set, changed or taken away (networkId, networkKey, networkName, from, to, proxyProtocol). */
+  "NETWORK_ROUTE_CHANGED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

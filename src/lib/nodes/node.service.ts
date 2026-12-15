@@ -28,6 +28,7 @@ import { parseEnrollRequest, statement, type EnrollRequest, type LocalClaim, typ
 import { NetworkModel } from "@/lib/db/models/network";
 import { accountIsOpen } from "@/lib/networks/account";
 import { canonicalId } from "@/lib/networks/ids";
+import { dropLocalRoute } from "@/lib/networks/local-route.service";
 import { resolveNetworkAccessById } from "@/lib/networks/network-access";
 import { checkPermission } from "@/lib/services/permission-check";
 import { forgetActiveNodeIds } from "./gateway";
@@ -509,6 +510,12 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
     nodeName: node.name,
     ...(node.keyFingerprint ? { keyFingerprint: node.keyFingerprint } : {}),
   });
+  // Its network's hostname on the panel's router leads nowhere now.
+  if (node.local && node.network) {
+    await dropLocalRoute(node.network.toString()).catch((err) =>
+      console.error(`[nodes] The hostname of the revoked node "${node.name}" could not be taken away:`, err),
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

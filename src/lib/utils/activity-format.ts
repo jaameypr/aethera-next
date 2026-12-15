@@ -35,6 +35,7 @@ const NETWORK_CHANGES = new Set([
   "NETWORK_MEMBER_ADDED",
   "NETWORK_MEMBER_ROLE_CHANGED",
   "NETWORK_MEMBER_REMOVED",
+  "NETWORK_ROUTE_CHANGED",
 ]);
 
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
@@ -162,6 +163,8 @@ export function activityLabelParts(
   ) {
     key = LOCAL_REFUSALS[details.reason];
   }
+  // A network's hostname on the panel's router, set or changed (the plain label), or taken away.
+  if (action === "NETWORK_ROUTE_CHANGED" && details.to == null) key = "NETWORK_ROUTE_CHANGED_GONE";
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";

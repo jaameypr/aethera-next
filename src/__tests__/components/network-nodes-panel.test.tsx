@@ -79,6 +79,8 @@ describe("the Nodes tab", () => {
     expect(screen.queryByRole("button", { name: /Add node/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Revoke/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Ports/ })).toBeNull();
+    // Only a node on the panel's machine has a hostname to ask for.
+    expect(calls.some((c) => c.key.includes("local-route"))).toBe(false);
   });
 
   it("adds a node: posts the name and port, and shows the command", async () => {
@@ -144,8 +146,18 @@ describe("the Nodes tab", () => {
       status: 200,
       body: { nodes: [{ ...NODE, local: true }], canManage: true, setup: { ready: true }, localPlace: "taken" },
     });
+    routes["GET /api/networks/lobby/local-route"] = () => ({
+      status: 200,
+      body: {
+        route: { reason: null, domain: "mc.example.com", name: "lobby", hostname: "lobby.mc.example.com", proxyProtocol: false, live: true, why: null },
+        setup: null,
+        canChange: false,
+      },
+    });
     render(<NetworkNodesPanel networkKey="lobby" />);
     await screen.findByText("On the panel's machine");
+    // And how players get to it.
+    await screen.findByText("lobby.mc.example.com");
     // What stays there when it is revoked has its own words: no ports to close, an uninstall to run.
     fireEvent.click(screen.getByRole("button", { name: "Revoke lobby-1" }));
     expect(screen.getByText(/--role cloudnet --uninstall/)).toBeTruthy();
