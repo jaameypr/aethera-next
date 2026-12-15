@@ -9,6 +9,7 @@ import {
   comparePassword,
   generateTempPassword,
 } from "@/lib/auth/password";
+import { accountClosed } from "@/lib/auth/account";
 import { sendPasswordResetMail } from "./smtp-module.service";
 import { mayAddPeople } from "./project-access";
 import type { PermissionEntry } from "@/lib/api/types";
@@ -127,6 +128,7 @@ export async function updateUser(
     .select(NO_HASH)
     .lean<PublicUser>();
   if (!user) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
+  if (user?.enabled === false) accountClosed(id);
   return user;
 }
 
@@ -138,12 +140,14 @@ export async function setEnabled(
   await connectDB();
   const result = await UserModel.updateOne(stillAs(id, expected), { $set: { enabled }, ...COUNTED });
   if (result.matchedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
+  else if (!enabled) accountClosed(id);
 }
 
 export async function deleteUser(id: string, expected?: RecordVersion): Promise<void> {
   await connectDB();
   const result = await UserModel.deleteOne(stillAs(id, expected));
   if (result.deletedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
+  else accountClosed(id);
 }
 
 export async function resetPassword(

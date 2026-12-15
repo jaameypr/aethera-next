@@ -53,6 +53,13 @@ export interface SseOptions {
   backlogBytes?: number;
 }
 
+const channels = new WeakMap<Response, SseChannel>();
+
+/** The channel of a stream sseResponse made; null for any other response. The guards end it with its account. */
+export function channelOf(response: Response): SseChannel | null {
+  return channels.get(response) ?? null;
+}
+
 export function sseResponse(
   signal: AbortSignal,
   setup: (channel: SseChannel) => void | Promise<void>,
@@ -192,5 +199,7 @@ export function sseResponse(
     { highWaterMark: QUEUE_BYTES, size: (chunk) => chunk.byteLength },
   );
 
-  return new Response(stream, { headers: SSE_HEADERS });
+  const response = new Response(stream, { headers: SSE_HEADERS });
+  channels.set(response, channel);
+  return response;
 }
