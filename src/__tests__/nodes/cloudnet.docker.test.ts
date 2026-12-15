@@ -382,14 +382,18 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       const connect = exec(m.name, "runuser -u cloudnet -- curl -sS --max-time 5 --unix-socket /run/aethera-cloudnet-helper.sock http://helper/; echo \"exit $?\"");
       expect(connect.out).toMatch(/(^|\n)exit 7(\n|$)/);
       // The password CloudNet's console was given, whole or in part: in
-      // neither its journal nor its log files.
+      // neither its journal nor any file of its folder (logs, database, history).
       expect(exec(m.name, "test -d /opt/cloudnet/local/logs").status).toBe(0);
       expect(ok(exec(m.name, echoed()), "the password in the journal").trim()).toBe("0");
+      // Its console's history is there, with the line after it: the create
+      // was left out of it, not the history.
+      const history = ok(exec(m.name, "cat /opt/cloudnet/local/.consolehistory"), "the console's history");
+      expect(history).toContain("rest user aethera add scope global:admin");
       const files = ok(
-        exec(m.name, [READ_PASSWORD, 'test -n "$p"', 'h=$(printf %s "$p" | cut -c1-12)', 'grep -rlE "user create aethera [0-9a-f]|$h" /opt/cloudnet/local/logs | wc -l'].join("\n")),
-        "the password in the log files",
+        exec(m.name, [READ_PASSWORD, 'test -n "$p"', 'h=$(printf %s "$p" | cut -c1-12)', 'grep -rlaE "user create aethera|$h" /opt/cloudnet || true'].join("\n")),
+        "the password in CloudNet's folder",
       );
-      expect(files.trim()).toBe("0");
+      expect(files.trim()).toBe("");
     });
 
     it("8: the REST relay reaches the real CloudNet, and refuses a path it does not allow", async () => {
@@ -591,7 +595,7 @@ describe.skipIf(LOOP < 1)(`the CloudNet install, ${LOOP} times on one Debian 12`
         const before = ok(exec(m.name, "date +%s"), "date").trim();
         ok(exec(m.name, "printf 'rest user aethera add scope global:admin\\n' | runuser -u cloudnet -- timeout 10 sh -c 'cat >> /run/cloudnet/console'"), "the scope again");
         await new Promise((r) => setTimeout(r, 3000));
-        ok(exec(m.name, [READ_PASSWORD, "printf 'rest user create aethera %s\\n' \"$p\" | runuser -u cloudnet -- timeout 10 sh -c 'cat >> /run/cloudnet/console'"].join("\n")), "the user again");
+        ok(exec(m.name, [READ_PASSWORD, "printf ' rest user create aethera %s\\n' \"$p\" | runuser -u cloudnet -- timeout 10 sh -c 'cat >> /run/cloudnet/console'"].join("\n")), "the user again");
         await new Promise((r) => setTimeout(r, 3000));
         const rest = ok(exec(m.name, REST_CHECK), "the REST API");
         console.log(`[loop] typed again on a working node:\n${restLines(m.name, before)}\n${rest.trim()}`);
