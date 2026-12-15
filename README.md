@@ -229,6 +229,39 @@ A node is another Linux machine with Docker whose servers the panel runs through
 
 **Removing a node.** **Admin → Nodes → Remove**. While servers or backups are on the node, move them first (Empty this host), or tick "leave their data on that machine": they then stay in the panel, marked as on a removed node, and can only be deleted. The node's key is revoked, and the page shows two commands to run on the machine as root: `--uninstall` removes the runner, its key and its servers' containers (their files and backups stay), `--uninstall --purge` also deletes the data and backup folders the runner was given. Both ask before they remove anything (`--yes` skips the question). **Revoke** alone cuts a node off at once and for good, without removing it from the list.
 
+### CloudNet on the panel's machine
+
+A CloudNet network's node usually has a machine of its own. One CloudNet node, and only one, may run on the panel's own machine instead. **CloudNet runs plugins and server files that others wrote, here right next to the panel and its database.** The install walls it off (below), but a machine of its own is still the safer place.
+
+**Installing it.** On the network's **Nodes** tab, **Add node**, turn on **On the panel's machine**, and run the command as root on that machine. It is the usual command with `--force-local`, which the install takes only where that panel really runs. It needs 64-bit Debian 12 or newer or Ubuntu 22.04 or newer with systemd, 20 GB of free disk space, at least 1.5 GB of memory left over for CloudNet, and `nftables.service` turned off. Nothing is changed when a check fails, and a failure later on is undone.
+
+**Ports.** They stay clear of the panel's Docker servers, also of stopped ones; a server that has one of them keeps it, and the install says so. From then on the panel gives no server one of these:
+
+| Port | Used by | Reachable from |
+|------|---------|----------------|
+| 44950/tcp (`--proxy-port`) | CloudNet's proxy | the panel's router, on this machine |
+| 44955 to 45954 (`--service-ports <from>-<to>`) | CloudNet's services, such as lobbies | this machine only |
+| 1410/tcp, 2812/tcp | CloudNet itself and its REST API | this machine only |
+
+The firewall is never turned on or off, and its defaults stay. Where ufw is on, one rule is added, so that the panel's router reaches the proxy. No port is opened to the internet, and none can be opened from the panel: players come through the panel's router on 25565.
+
+**Memory.** CloudNet and all its services together get a limit the kernel holds: what is left after the limits of the panel, its database and all servers and 1 GB for the system, at most half of the machine's memory. `--memory <MB>` sets another one. When the machine runs out of memory, CloudNet's services end first.
+
+**What CloudNet cannot reach.** It runs as a user of its own, without Docker's socket and with no right to the panel's data, backup and compose folders, its database or the servers' files. A rule of nftables (`/etc/aethera-runner/cloudnet.nft`) refuses its connections to everything else on this machine, such as the database, the panel and the servers' RCON; the internet stays open to it. A plugin that needs a port of this machine (say, MySQL) needs a line in that file, which explains it. The install tries all this as CloudNet's own users, and stops if one of them gets at something. After the panel gets a new data folder, run the `--role cloudnet --update` command once more, so that the new folder is shut off too.
+
+**Players.** Give the panel's machine a players' domain (**Admin → Nodes**). Then set a hostname on the network's **Nodes** tab, and tell the proxy to listen where the router reaches it, in CloudNet's console, with your proxy task's name for `Proxy`:
+
+```
+tasks task Proxy set startPort 44950
+tasks task Proxy set hostAddress public
+```
+
+Stop the proxy's service afterwards: the next one CloudNet starts listens there. `public` is this machine's address on Docker's bridge here, not the one the internet sees. Services need Java 25, which the install brings.
+
+**Removing it.** Remove the node in the panel, or run `sudo sh /usr/local/lib/aethera/cloudnet-node.sh --role cloudnet --uninstall` on the machine. CloudNet, its users, its rules and its limit go; Docker, the panel, its folders and the rest of the firewall stay as they are.
+
+**After the panel moves to another machine** the node stays where it is and becomes a node on another machine; its hostname on the router is gone. For players to reach its proxy directly, set `public` in `ipAliases` of `/opt/cloudnet/config.json` to `0.0.0.0`, have CloudNet read it again (`POST /api/v3/node/reload?type=config` of its REST API, or a restart), stop the proxy's service, and open the proxy's port in the machine's firewall.
+
 ### Upgrading from 1.3.0
 
 **Server hardening** (`AETHERA_SERVER_HARDENING`) is now on for new installations and new nodes. An installation from before keeps what it had: off, its containers created as before. The installer writes `AETHERA_SERVER_HARDENING=false` into its `.env` and says so; its runners keep their setting across updates.

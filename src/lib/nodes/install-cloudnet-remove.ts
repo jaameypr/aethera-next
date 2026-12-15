@@ -185,7 +185,8 @@ cn_ufw_back() {
 # What other parts of a CloudNet node put on the machine, taken away here:
 # its units are stopped, its state is still there. Each part adds a line.
 cn_remove_more() {
-  :
+  # Next to the panel: the rights on its folders, the rules and the drop-ins.
+  [ -z "$cn_is_local" ] || cl_undo
 }
 
 # Makes the folder $1 root's alone, with a note that says what it is.
@@ -317,7 +318,11 @@ cn_remove() {
   [ -z "$cn_left" ] ||
     fail "Not everything could be removed: $cn_left. Run this again, or remove it by hand, with $CN_ETC last."
   rm -rf "$CN_ETC"
-  say "What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  if [ -n "$cn_is_local" ]; then
+    say "What apt installed stays (Java and the rest), and Adoptium's apt source. The panel and its containers are as they were."
+  else
+    say "What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  fi
   cn_data_here
   if [ -n "$PURGE" ]; then
     say "Done: the CloudNet node and its data are removed from this machine."
