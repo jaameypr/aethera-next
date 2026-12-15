@@ -19,6 +19,9 @@ const MOVE_RESULTS: Record<string, string> = {
 const CLOUDNET_CHANGES = new Set(["NODE_PORT_OPENED", "NODE_PORT_CLOSED", "CLOUDNET_RESTARTED"]);
 const CHANGE_RESULTS: Record<string, string> = { requested: "REQUESTED", refused: "REFUSED", unknown: "UNKNOWN" };
 
+/** A node console command that got a hint, or was refused, instead of being sent: its own label. */
+const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
+
 /** A host as logged: a node's name, or "local" for the panel's own machine. */
 function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
@@ -54,6 +57,8 @@ export function formatActivityLabel(
     network: String(details.networkName ?? ""),
     port: String(details.port ?? ""),
     proto: String(details.proto ?? ""),
+    // A node console command, in full as it was typed (rendered as text, never as markup).
+    command: String(details.command ?? ""),
   };
   // A move that failed, went back to the state before it, or was given up says so.
   let key =
@@ -70,6 +75,13 @@ export function formatActivityLabel(
   // A port change or a CloudNet restart asked for, refused, or whose outcome the node did not say.
   if (CLOUDNET_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CHANGE_RESULTS, details.result)) {
     key = `${action}_${CHANGE_RESULTS[details.result]}`;
+  }
+  if (
+    action === "NETWORK_CONSOLE_COMMAND" &&
+    typeof details.outcome === "string" &&
+    Object.hasOwn(CONSOLE_OUTCOMES, details.outcome)
+  ) {
+    key = CONSOLE_OUTCOMES[details.outcome];
   }
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {

@@ -184,7 +184,6 @@ describe("the permission and the audit actions", () => {
       "NODE_ADDED",
       "NODE_REVOKED",
       "NODE_ENROLL_REFUSED",
-      "NETWORK_CREATED",
       "NODE_PORT_OPENED",
       "NODE_PORT_CLOSED",
       "CLOUDNET_RESTARTED",
@@ -194,6 +193,9 @@ describe("the permission and the audit actions", () => {
       expect(en.activity.audit.actionLabels[action]).toBeTypeOf("string");
       expect(de.activity.audit.actionLabels[action]).toBeTypeOf("string");
     }
+    // A network's creation is logged under the network, in its own group (#57).
+    expect(ACTION_GROUPS.find((g) => g.key === "network")?.actions).toContain("NETWORK_CREATED");
+    expect(en.activity.audit.actionLabels.NETWORK_CREATED).toBeTypeOf("string");
   });
 });
 

@@ -8,6 +8,8 @@ import {
   type ProjectLogAction,
 } from "@/lib/db/models/project-log";
 import { ProjectModel } from "@/lib/db/models/project";
+import { NetworkModel } from "@/lib/db/models/network";
+import { NETWORK_LOG_PREFIX } from "@/lib/constants/nodes";
 import { ServerModel } from "@/lib/db/models/server";
 import { UserModel } from "@/lib/db/models/user";
 
@@ -84,7 +86,13 @@ export async function getAuditLog(opts: AuditQuery): Promise<AuditPage> {
     ),
   ];
 
-  const [users, projects, servers] = await Promise.all([
+  // A network's entries carry "_network:<id>": shown under the network's name now.
+  const networkIds = projectKeys
+    .filter((k) => k.startsWith(NETWORK_LOG_PREFIX))
+    .map((k) => k.slice(NETWORK_LOG_PREFIX.length))
+    .filter((id) => mongoose.Types.ObjectId.isValid(id));
+
+  const [users, projects, servers, networks] = await Promise.all([
     UserModel.find({ _id: { $in: actorIds } })
       .select("_id username")
       .lean(),
@@ -98,10 +106,16 @@ export async function getAuditLog(opts: AuditQuery): Promise<AuditPage> {
     })
       .select("_id name")
       .lean(),
+    networkIds.length
+      ? NetworkModel.find({ _id: { $in: networkIds } })
+          .select("_id name")
+          .lean()
+      : Promise.resolve([]),
   ]);
 
   const userMap = new Map(users.map((u) => [u._id.toString(), u.username as string]));
   const projectMap = new Map(projects.map((p) => [p.key as string, p.name as string]));
+  for (const n of networks) projectMap.set(NETWORK_LOG_PREFIX + n._id.toString(), n.name);
   const serverMap = new Map(servers.map((s) => [s._id.toString(), s.name as string]));
 
   return {

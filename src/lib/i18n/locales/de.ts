@@ -2182,6 +2182,14 @@ export const de = {
       NODE_PORT_CLOSED_REFUSED:
         "{actor} konnte den Port {port}/{proto} auf dem Node {node} nicht schließen: abgelehnt, nichts wurde geändert",
       CLOUDNET_RESTARTED_REFUSED: "{actor} konnte CloudNet auf dem Node {node} nicht neu starten: abgelehnt, nichts wurde geändert",
+      NETWORK_UPDATED: "{actor} hat das Netzwerk {network} aktualisiert",
+      NETWORK_MEMBER_ADDED: "{actor} hat Mitglied {member} zum Netzwerk {network} hinzugefügt",
+      NETWORK_MEMBER_REMOVED: "{actor} hat Mitglied {member} aus dem Netzwerk {network} entfernt",
+      NETWORK_MEMBER_ROLE_CHANGED: "{actor} hat die Rolle von {member} im Netzwerk {network} auf {role} geändert",
+      NETWORK_CONSOLE_COMMAND: "{actor} hat „{command}“ im Netzwerk {network} ausgeführt",
+      NETWORK_CONSOLE_COMMAND_HINT:
+        "{actor} hat „{command}“ im Netzwerk {network} eingegeben; die Konsole hat mit einem Hinweis geantwortet",
+      NETWORK_CONSOLE_COMMAND_REFUSED: "{actor} hat „{command}“ im Netzwerk {network} eingegeben; der Befehl wurde abgelehnt",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
@@ -2240,6 +2248,7 @@ export const de = {
         member: "Mitglieder",
         project: "Projekt & Einstellungen",
         node: "Nodes",
+        network: "Netzwerke",
       },
       actionLabels: {
         SERVER_CREATED: "Server erstellt",
@@ -2280,6 +2289,11 @@ export const de = {
         NODE_PORT_OPENED: "Port geöffnet",
         NODE_PORT_CLOSED: "Port geschlossen",
         CLOUDNET_RESTARTED: "CloudNet neu gestartet",
+        NETWORK_UPDATED: "Netzwerk aktualisiert",
+        NETWORK_MEMBER_ADDED: "Netzwerkmitglied hinzugefügt",
+        NETWORK_MEMBER_ROLE_CHANGED: "Netzwerkrolle geändert",
+        NETWORK_MEMBER_REMOVED: "Netzwerkmitglied entfernt",
+        NETWORK_CONSOLE_COMMAND: "Node-Konsolenbefehl",
       },
       nodesLog: "Nodes",
     },

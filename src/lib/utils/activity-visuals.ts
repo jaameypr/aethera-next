@@ -22,6 +22,7 @@ import {
   ServerCog,
   ServerOff,
   ShieldAlert,
+  TerminalSquare,
   Truck,
   Wrench,
   type LucideIcon,
@@ -72,6 +73,11 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NODE_PORT_OPENED: { Icon: DoorOpen, className: "text-warning" },
   NODE_PORT_CLOSED: { Icon: DoorClosed, className: "text-muted-foreground" },
   CLOUDNET_RESTARTED: { Icon: RotateCw, className: "text-warning" },
+  NETWORK_UPDATED: { Icon: Network, className: "text-warning" },
+  NETWORK_MEMBER_ADDED: { Icon: UserPlus, className: "text-brand" },
+  NETWORK_MEMBER_ROLE_CHANGED: { Icon: Users, className: "text-warning" },
+  NETWORK_MEMBER_REMOVED: { Icon: UserMinus, className: "text-destructive" },
+  NETWORK_CONSOLE_COMMAND: { Icon: TerminalSquare, className: "text-info" },
 };
 
 const FALLBACK: ActivityVisual = { Icon: Activity, className: "text-muted-foreground" };

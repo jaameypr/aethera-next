@@ -2,9 +2,10 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { HttpError } from "@/lib/api/errors";
+import { CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
 
-// A network is the minimal record a CloudNet node belongs to (#56): a name,
-// a key like a project's, and who made it. Until clusters, a network has one
+// A network is the record a CloudNet node belongs to (#56, #57): a name, a
+// key like a project's, and who made it. Until clusters, a network has one
 // live node.
 
 let mongo: MongoMemoryServer;
@@ -66,15 +67,21 @@ describe("a network's key", () => {
 });
 
 describe("creating a network", () => {
-  it("keeps its trimmed name, its key and its owner, and logs it with the nodes", async () => {
+  it("keeps its trimmed name, its key and its owner, and logs it under the network", async () => {
     const made = await networks.createNetwork("  Main network ", "main", owner.toString());
-    expect(made).toEqual({ id: expect.stringMatching(/^[a-f0-9]{24}$/), name: "Main network", key: "main" });
+    expect(made).toEqual({
+      id: expect.stringMatching(/^[a-f0-9]{24}$/),
+      name: "Main network",
+      key: "main",
+      description: "",
+      cloudnetVersion: CLOUDNET_VERSION,
+    });
     const doc = await NetworkModel.findById(made.id).lean();
     expect(doc).toMatchObject({ name: "Main network", key: "main" });
     expect(doc?.owner.toString()).toBe(owner.toString());
     expect(doc?.createdAt).toBeInstanceOf(Date);
     const log = await ProjectLogModel.findOne({ action: "NETWORK_CREATED" }).lean();
-    expect(log?.projectKey).toBe("_nodes");
+    expect(log?.projectKey).toBe(`_network:${made.id}`);
     expect(log?.actor.toString()).toBe(owner.toString());
     expect(log?.details).toEqual({ networkId: made.id, networkName: "Main network", networkKey: "main" });
   });
@@ -122,7 +129,7 @@ describe("the free networks", () => {
 
     const free = await networks.listFreeNetworks();
     expect(free.map((n) => n.key).sort()).toEqual(["removed", "revoked", "unused"]);
-    expect(free.find((n) => n.key === "unused")).toEqual(unused);
+    expect(free.find((n) => n.key === "unused")).toEqual({ id: unused.id, name: unused.name, key: unused.key });
   });
 
   it("are sorted by name", async () => {
