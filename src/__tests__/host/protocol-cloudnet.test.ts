@@ -18,7 +18,9 @@ import {
   consoleCommandPath,
   consoleCommandProblem,
   consoleWords,
+  isCloudnetCommand,
   isRestCommand,
+  leftOutOf,
   parseHostMetrics,
   parsePortList,
   parsePortSpec,
@@ -28,6 +30,7 @@ import {
   RELAY_ALLOWED,
   relayCallProblem,
   relayPathProblem,
+  servicePath,
   type RelayPairs,
 } from "@/host/protocol/cloudnet";
 
@@ -44,6 +47,10 @@ const WITH_BODIES: RelayPairs = [
   ["POST", /^\/api\/v3\/service\/[^/]+\/command$/],
   ["GET", /^\/api\/v3\/a+$/],
 ];
+
+/** One run of a service, and what its id looks like in a pair. */
+const ID = "1c8d2d4f-6d1e-4a4a-8b4f-3e9b5a1a2b02";
+const UUID = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 
 function thrownBy(fn: () => unknown): unknown {
   try {
@@ -80,6 +87,11 @@ describe("a call the relay makes", () => {
       ["GET", "^\\/api\\/v3\\/service$"],
       ["GET", "^\\/api\\/v3\\/task$"],
       ["GET", "^\\/api\\/v3\\/player\\/online$"],
+      ["GET", `^\\/api\\/v3\\/service\\/${UUID}$`],
+      ["GET", `^\\/api\\/v3\\/service\\/${UUID}\\/logLines$`],
+      ["PATCH", `^\\/api\\/v3\\/service\\/${UUID}\\/lifecycle$`],
+      ["POST", `^\\/api\\/v3\\/service\\/${UUID}\\/command$`],
+      ["POST", "^\\/api\\/v3\\/service\\/create\\/taskName$"],
     ]);
     expect(relayCallProblem("GET", "/api/v3/node")).toBeNull();
     expect(relayCallProblem("GET", "/api/v3/node/ping")).toBeNull();
@@ -115,6 +127,15 @@ describe("a call the relay makes", () => {
     ["GET", "/api/v3/node/liveConsole"],
     ["POST", "/api/v3/node/logLines"], ["GET", "/api/v3/node/loglines"], ["GET", "/api/v3/node/logLines/x"],
     ["GET", "/api/v3/Node"], ["GET", "/api/v3/node/ping/x"],
+    // Nothing of #59 removes a service or its files, or makes one of a configuration the panel writes.
+    ["DELETE", `/api/v3/service/${ID}`], ["DELETE", `/api/v3/service/${ID}/deleteFiles`],
+    ["POST", `/api/v3/service/${ID}/deleteFiles`], ["GET", `/api/v3/service/${ID}/deleteFiles`],
+    ["POST", "/api/v3/service/create/task"], ["POST", "/api/v3/service/create/serviceConfig"], ["POST", "/api/v3/service/create"],
+    ["PATCH", `/api/v3/service/${ID}`], ["POST", `/api/v3/service/${ID}/lifecycle`], ["GET", `/api/v3/service/${ID}/liveLog`],
+    ["POST", `/api/v3/service/${ID}/add/template`], ["PATCH", `/api/v3/service/${ID}/lifecycle/x`],
+    // By its id only: the next service of the same name is another.
+    ["GET", "/api/v3/service/Lobby-1"], ["PATCH", "/api/v3/service/Lobby-1/lifecycle"], ["POST", "/api/v3/service/Lobby-1/command"],
+    ["GET", `/api/v3/service/${ID.toUpperCase()}`],
   ])("refuses %s %s, PATH_REFUSED", (method, path) => {
     expect(relayCallProblem(method, path)).not.toBeNull();
     const thrown = thrownBy(() => parseRestCall({ method, path, query: {} }));
@@ -370,6 +391,82 @@ describe("the call of a console command", () => {
       expect(() => consoleCommandPath(id), JSON.stringify(id)).toThrow(ProtocolError);
     }
     expect(CLOUDNET_NODE_ID.test("n".repeat(64))).toBe(true);
+  });
+});
+
+describe("the calls for one service", () => {
+  const call = (method: string, path: string, query: unknown, body?: unknown) =>
+    parseRestCall({ method, path, query, ...(body === undefined ? {} : { body }) });
+
+  it("have paths made of a service's id only", () => {
+    expect(servicePath(ID)).toBe(`/api/v3/service/${ID}`);
+    expect(servicePath(ID, "lifecycle")).toBe(`/api/v3/service/${ID}/lifecycle`);
+    for (const id of ["Lobby-1", "", "..", `${ID}/x`, `${ID}\n`, ID.toUpperCase(), null, undefined]) {
+      expect(() => servicePath(id as never), String(id)).toThrow(ProtocolError);
+    }
+  });
+
+  it("set the lifecycle to start or stop, and to nothing else", () => {
+    for (const target of ["start", "stop"]) {
+      expect(call("PATCH", servicePath(ID, "lifecycle"), { target })).toMatchObject({ query: { target } });
+    }
+    const refused: [unknown, unknown?][] = [
+      // CloudNet's restart destroys a service that it deletes when it stops, and says that it worked.
+      [{ target: "restart" }],
+      [{}], [{ target: "delete" }], [{ target: "deleted" }], [{ target: "STOP" }], [{ target: "" }], [{ target: "stop", force: "true" }],
+      [{ target: "stop" }, {}], [{ target: "stop" }, { target: "start" }], [{ target: "stop" }, null],
+    ];
+    for (const [query, body] of refused) {
+      expect(() => call("PATCH", servicePath(ID, "lifecycle"), query, body), JSON.stringify([query, body])).toThrow(ProtocolError);
+    }
+  });
+
+  it("make a service of nothing but its task's name, and start it", () => {
+    const path = "/api/v3/service/create/taskName";
+    expect(call("POST", path, { start: "true" }, { taskName: "Survival" }).body).toEqual({ taskName: "Survival" });
+    const refused: [unknown, unknown?][] = [
+      [{ start: "true" }], [{ start: "true" }, {}], [{ start: "true" }, { taskName: "" }], [{ start: "true" }, { taskName: "a/b" }],
+      [{ start: "true" }, { taskName: "a b" }], [{ start: "true" }, { taskName: "x".repeat(129) }], [{ start: "true" }, { taskName: 1 }],
+      [{ start: "true" }, { taskName: "Survival", javaCommand: "/tmp/java" }], [{}, { taskName: "Survival" }],
+      [{ start: "false" }, { taskName: "Survival" }], [{ start: "true", node: "x" }, { taskName: "Survival" }],
+    ];
+    for (const [query, body] of refused) {
+      expect(() => call("POST", path, query, body), JSON.stringify([query, body])).toThrow(ProtocolError);
+    }
+  });
+
+  it("give its console one line: CloudNet runs each line of a text as a command", () => {
+    const path = servicePath(ID, "command");
+    for (const command of ["list", "/say hi", "op Steve", "rest user x", "cloudy", "say cloudnet rest", "a".repeat(1024)]) {
+      expect(call("POST", path, {}, { command }).body).toEqual({ command });
+    }
+    for (const command of ["say hi\nop Steve", "say hi\r\nop Steve", "say hi\rop Steve", "list\n", "\u2028list", "li\u0000st", "", "  ", "a".repeat(1025), 1, null]) {
+      expect(() => call("POST", path, {}, { command }), JSON.stringify(command)).toThrow(ProtocolError);
+    }
+    expect(() => call("POST", path, {})).toThrow(ProtocolError);
+    expect(() => call("POST", path, {}, { command: "list", as: "x" })).toThrow(ProtocolError);
+    expect(() => call("POST", path, { x: "1" }, { command: "list" })).toThrow(ProtocolError);
+  });
+
+  it("never give it CloudNet's own command, which a proxy runs on the node", () => {
+    for (const command of [
+      "cloudnet", "cloudnet tasks list", "cloud tasks list", "CLOUD rest user x", "/cloudnet tasks list", "  / cloudnet x", "//cloud x",
+      '"cloudnet" tasks list', "'cloud' x", "\u3000cloudnet x", "\uFF43loud x", "c\u006Coudnet\u2003x", "bridge:cloudnet x", "/bridge:cloud x",
+    ]) {
+      expect(isCloudnetCommand(command), command).toBe(true);
+      expect(() => call("POST", servicePath(ID, "command"), {}, { command }), command).toThrow(ProtocolError);
+    }
+    for (const command of ["list", "say cloudnet is great", "cloudnets", "lp user cloud info", "server cloud"]) {
+      expect(isCloudnetCommand(command), command).toBe(false);
+    }
+  });
+
+  it("answer without what a service's configuration may hold", () => {
+    const list = leftOutOf("GET", "/api/v3/service");
+    expect(list?.has("environmentVariables") && list.has("jvmOptions")).toBe(true);
+    expect(leftOutOf("GET", servicePath(ID))).toBe(list);
+    expect(leftOutOf("POST", "/api/v3/service/create/taskName")).toBe(list);
+    expect(leftOutOf("GET", servicePath(ID, "logLines"))).toBeNull();
   });
 });
 
